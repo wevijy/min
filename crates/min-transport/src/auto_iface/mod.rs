@@ -12,10 +12,23 @@
 //! - Link-local address refresh,
 //! - Multicast echo carrier-loss detection.
 
+pub mod data;
 pub mod discovery;
 pub mod group;
 pub mod peer_table;
 pub mod supervisor;
+
+use std::collections::HashMap;
+use std::io;
+use std::net::Ipv6Addr;
+use std::sync::Arc;
+
+use tokio::net::UdpSocket;
+use tokio::sync::{mpsc, RwLock};
+use tokio::task::JoinHandle;
+use tracing::info;
+
+use crate::tcp_client::IncomingPacket;
 
 pub use discovery::{
     if_nametoindex, start as start_discovery, DiscoveryConfig, DiscoveryEvent, DiscoveryHandle,
@@ -29,13 +42,122 @@ pub use group::{
 pub use peer_table::{PeerEvent, PeerState, PeerTable, TickOutcome};
 pub use supervisor::{start as start_supervisor, SupervisorHandle};
 
-/// Высокоуровневый запуск AutoInterface: discovery + supervisor одной функцией.
+/// Live-peers cache для broadcast'а: `addr → scope_id`.
 ///
-/// Возвращает [`SupervisorHandle`] с каналом `peer_events` (Connected/Disconnected)
-/// и тремя background задачами (announce, recv, coordinator).
-pub fn start_auto_interface(cfg: DiscoveryConfig) -> std::io::Result<SupervisorHandle> {
+/// Обновляется middleware'ной task'ой на каждое `PeerEvent::{Connected,Disconnected}`.
+type LivePeers = Arc<RwLock<HashMap<Ipv6Addr, u32>>>;
+
+/// Полноценный handle на работающий AutoInterface — discovery + supervisor + data plane.
+pub struct AutoInterfaceHandle {
+    /// События пир-таблицы: первое появление и таймаут.
+    pub peer_events: mpsc::Receiver<PeerEvent>,
+    /// Входящие data-пакеты (любого типа: Announce / Data / LR / LP / PathRequest).
+    pub incoming: mpsc::Receiver<(Ipv6Addr, IncomingPacket)>,
+
+    data_sock: Arc<UdpSocket>,
+    data_port: u16,
+    live_peers: LivePeers,
+
+    // background tasks — храним handle'ы чтобы они не дропались.
+    _announce_task: JoinHandle<()>,
+    _discovery_recv_task: JoinHandle<()>,
+    _coordinator_task: JoinHandle<()>,
+    _peer_event_forwarder: JoinHandle<()>,
+    _data_recv_task: JoinHandle<()>,
+}
+
+impl AutoInterfaceHandle {
+    /// Послать `bytes` одному пиру (unicast).
+    ///
+    /// `scope_id` — ifindex для link-local addresses (из `PeerState.scope_id`).
+    pub async fn send_to_peer(
+        &self,
+        addr: Ipv6Addr,
+        scope_id: u32,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        data::send_to(&self.data_sock, addr, scope_id, self.data_port, bytes).await
+    }
+
+    /// Послать `bytes` всем живым пирам (N unicast'ов). Возвращает список ошибок per-peer.
+    /// Если все ушли успешно — пустой Vec.
+    pub async fn broadcast(&self, bytes: &[u8]) -> Vec<(Ipv6Addr, io::Error)> {
+        let snapshot: Vec<(Ipv6Addr, u32)> = {
+            let map = self.live_peers.read().await;
+            map.iter().map(|(a, s)| (*a, *s)).collect()
+        };
+        let mut errors = Vec::new();
+        for (addr, scope_id) in snapshot {
+            if let Err(e) =
+                data::send_to(&self.data_sock, addr, scope_id, self.data_port, bytes).await
+            {
+                errors.push((addr, e));
+            }
+        }
+        errors
+    }
+
+    /// Сколько пиров в live-cache.
+    pub async fn live_peer_count(&self) -> usize {
+        self.live_peers.read().await.len()
+    }
+}
+
+/// Запустить полный AutoInterface: discovery + supervisor + data plane.
+pub fn start_auto_interface(cfg: DiscoveryConfig) -> io::Result<AutoInterfaceHandle> {
     let group_id = cfg.group_id.clone();
-    let port = cfg.discovery_port;
+    let discovery_port = cfg.discovery_port;
+    let data_port = DEFAULT_DATA_PORT;
+    let own_addr = cfg.own_link_local;
+
     let discovery = start_discovery(cfg)?;
-    Ok(start_supervisor(discovery, group_id, port))
+    let supervisor = start_supervisor(discovery, group_id, discovery_port);
+
+    let data_sock = Arc::new(data::build_data_socket(data_port)?);
+    info!(port = data_port, "auto_iface data socket bound");
+
+    // Middleware: пишет в live_peers cache И форвардит наружу.
+    let live_peers: LivePeers = Arc::new(RwLock::new(HashMap::new()));
+    let (user_peer_tx, user_peer_rx) = mpsc::channel::<PeerEvent>(64);
+    let live_for_forwarder = Arc::clone(&live_peers);
+    let mut supervisor_events = supervisor.peer_events;
+
+    let peer_event_forwarder = tokio::spawn(async move {
+        while let Some(event) = supervisor_events.recv().await {
+            match &event {
+                PeerEvent::Connected(state) => {
+                    live_for_forwarder
+                        .write()
+                        .await
+                        .insert(state.addr, state.scope_id);
+                }
+                PeerEvent::Disconnected(addr) => {
+                    live_for_forwarder.write().await.remove(addr);
+                }
+            }
+            if user_peer_tx.send(event).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    let (data_tx, data_rx) = mpsc::channel::<(Ipv6Addr, IncomingPacket)>(64);
+    let data_recv_task = tokio::spawn(data::recv_loop(
+        Arc::clone(&data_sock),
+        own_addr,
+        data_tx,
+    ));
+
+    Ok(AutoInterfaceHandle {
+        peer_events: user_peer_rx,
+        incoming: data_rx,
+        data_sock,
+        data_port,
+        live_peers,
+        _announce_task: supervisor.announce_task,
+        _discovery_recv_task: supervisor.recv_task,
+        _coordinator_task: supervisor.coordinator_task,
+        _peer_event_forwarder: peer_event_forwarder,
+        _data_recv_task: data_recv_task,
+    })
 }
