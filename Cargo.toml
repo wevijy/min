@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/min-identity",
+    # Добавляются по мере реализации:
+    # "crates/min-packet",     # Шаг 1b
+    # "crates/min-transport",  # Шаг 1c
+    # "crates/min-cli",        # Шаг 1c
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.75"
+license = "LicenseRef-Proprietary"
+publish = false
+authors = ["Min project"]
+
+[workspace.dependencies]
+# Cryptography
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+sha2 = "0.10"
+rand = "0.8"
+rand_core = "0.6"
+
+# Runtime
+tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "net", "io-util", "signal", "sync", "time"] }
+bytes = "1.7"
+
+# CLI / observability
+clap = { version = "4.5", features = ["derive"] }
+anyhow = "1.0"
+thiserror = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+hex = "0.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

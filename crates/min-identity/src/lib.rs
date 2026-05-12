@@ -1,0 +1,365 @@
+//! Криптографическая identity и destination-адресация Reticulum-протокола.
+//!
+//! Реализация по `python-rns` (markqvist) как референс. Beechat-кода не используется.
+//! См. ROADMAP.md, раздел "Zero-Beechat policy".
+//!
+//! Reticulum identity состоит из двух пар ключей:
+//! - Ed25519 — подпись (announce, link proof и т.д.).
+//! - X25519  — Diffie-Hellman key exchange для последующего симметричного шифрования.
+//!
+//! Identity hash = `SHA-256(pub_x25519 || pub_ed25519)[:16]`.
+//! Destination hash (для SINGLE) = `SHA-256( SHA-256(name_utf8)[:10] || identity_hash )[:16]`,
+//! где `name_utf8` это `app_name` либо `app_name.aspect1.aspect2…` без identity hex.
+
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use rand::rngs::OsRng;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use x25519_dalek::{PublicKey, StaticSecret};
+
+/// Длина усечённого хеша identity и destination — 16 байт (128 бит).
+pub const TRUNCATED_HASH_LEN: usize = 16;
+/// Длина хеша имени, используемого для destination — 10 байт (80 бит).
+pub const NAME_HASH_LEN: usize = 10;
+
+#[derive(Debug, Error)]
+pub enum IdentityError {
+    #[error("неверная длина публичного ключа: ожидалось {expected}, получено {got}")]
+    InvalidKeyLength { expected: usize, got: usize },
+    #[error("неверный Ed25519 ключ: {0}")]
+    InvalidEd25519(#[from] ed25519_dalek::SignatureError),
+}
+
+#[derive(Debug, Error)]
+pub enum DestinationError {
+    #[error("app_name не может содержать точку: {0:?}")]
+    DotInAppName(String),
+    #[error("aspect не может содержать точку: {0:?}")]
+    DotInAspect(String),
+}
+
+/// Приватная identity — пара секретных ключей.
+pub struct PrivateIdentity {
+    sign_key: SigningKey,
+    enc_secret: StaticSecret,
+}
+
+impl PrivateIdentity {
+    /// Сгенерировать новую identity с криптографически стойкой случайностью.
+    pub fn generate() -> Self {
+        let sign_key = SigningKey::generate(&mut OsRng);
+        let enc_secret = StaticSecret::random_from_rng(OsRng);
+        Self {
+            sign_key,
+            enc_secret,
+        }
+    }
+
+    /// Публичная часть identity.
+    pub fn public(&self) -> PublicIdentity {
+        PublicIdentity {
+            verifying_key: self.sign_key.verifying_key(),
+            encryption_pub: PublicKey::from(&self.enc_secret),
+        }
+    }
+
+    /// Усечённый identity hash (16 байт).
+    pub fn hash(&self) -> [u8; TRUNCATED_HASH_LEN] {
+        self.public().hash()
+    }
+
+    /// Подписать произвольное сообщение Ed25519 ключом.
+    pub fn sign(&self, message: &[u8]) -> [u8; 64] {
+        self.sign_key.sign(message).to_bytes()
+    }
+
+    /// Сырое представление публичной части в формате Reticulum:
+    /// X25519 pub (32) || Ed25519 pub (32) = 64 байта.
+    pub fn public_bytes(&self) -> [u8; 64] {
+        self.public().to_bytes()
+    }
+}
+
+/// Публичная identity — то, что можно показывать другим участникам сети.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicIdentity {
+    verifying_key: VerifyingKey,
+    encryption_pub: PublicKey,
+}
+
+impl PublicIdentity {
+    /// Создать из сырых 64 байт (X25519 pub || Ed25519 pub).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, IdentityError> {
+        if bytes.len() != 64 {
+            return Err(IdentityError::InvalidKeyLength {
+                expected: 64,
+                got: bytes.len(),
+            });
+        }
+        let mut enc_arr = [0u8; 32];
+        enc_arr.copy_from_slice(&bytes[..32]);
+        let encryption_pub = PublicKey::from(enc_arr);
+
+        let mut sig_arr = [0u8; 32];
+        sig_arr.copy_from_slice(&bytes[32..]);
+        let verifying_key = VerifyingKey::from_bytes(&sig_arr)?;
+
+        Ok(Self {
+            verifying_key,
+            encryption_pub,
+        })
+    }
+
+    /// 64 байта: X25519 pub (32) || Ed25519 pub (32).
+    pub fn to_bytes(&self) -> [u8; 64] {
+        let mut out = [0u8; 64];
+        out[..32].copy_from_slice(self.encryption_pub.as_bytes());
+        out[32..].copy_from_slice(self.verifying_key.as_bytes());
+        out
+    }
+
+    /// Identity hash = `SHA-256(X25519_pub || Ed25519_pub)[:16]`.
+    pub fn hash(&self) -> [u8; TRUNCATED_HASH_LEN] {
+        let mut hasher = Sha256::new();
+        hasher.update(self.encryption_pub.as_bytes());
+        hasher.update(self.verifying_key.as_bytes());
+        let digest = hasher.finalize();
+        let mut out = [0u8; TRUNCATED_HASH_LEN];
+        out.copy_from_slice(&digest[..TRUNCATED_HASH_LEN]);
+        out
+    }
+
+    /// Identity hash в hex (32 символа) — для отображения и для display name destination.
+    pub fn hex_hash(&self) -> String {
+        hex::encode(self.hash())
+    }
+
+    /// Проверить подпись Ed25519 ключом identity.
+    pub fn verify(&self, message: &[u8], signature_bytes: &[u8; 64]) -> bool {
+        let Ok(sig) = Signature::from_slice(signature_bytes) else {
+            return false;
+        };
+        self.verifying_key.verify_strict(message, &sig).is_ok()
+    }
+}
+
+/// Тип destination. Шаг 1 поддерживает только SINGLE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DestinationType {
+    Single,
+    // Group, Plain, Link — реализуются на следующих Шагах.
+}
+
+/// Destination — адресуемый endpoint в сети Reticulum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    destination_type: DestinationType,
+    /// Hash самой identity (16 байт).
+    pub identity_hash: [u8; TRUNCATED_HASH_LEN],
+    /// Hash destination как такового (16 байт). Это адрес, на который шлются пакеты.
+    pub hash: [u8; TRUNCATED_HASH_LEN],
+    /// Полное display name: `app_name.identity_hex.aspect1.aspect2`.
+    pub display_name: String,
+}
+
+impl Destination {
+    /// SINGLE destination — однозначно адресуется к конкретной identity.
+    ///
+    /// Возвращает ошибку, если в `app_name` или любом aspect встречается точка —
+    /// reference `python-rns` тоже это запрещает, и тихая разница ломает wire-compat.
+    ///
+    /// Аргументы:
+    /// - `identity` — public-часть владельца destination.
+    /// - `app_name` — имя приложения (например, `"min"` или `"lxmf"`).
+    /// - `aspects` — уточнения иерархии (`["delivery"]`, `["v1", "chat"]` и т.д.). Может быть пустым.
+    pub fn single_input(
+        identity: &PublicIdentity,
+        app_name: &str,
+        aspects: &[&str],
+    ) -> Result<Self, DestinationError> {
+        if app_name.contains('.') {
+            return Err(DestinationError::DotInAppName(app_name.to_string()));
+        }
+        for aspect in aspects {
+            if aspect.contains('.') {
+                return Err(DestinationError::DotInAspect((*aspect).to_string()));
+            }
+        }
+
+        let identity_hash = identity.hash();
+        let hashing_name = build_hashing_name(app_name, aspects);
+        let display_name = build_display_name(app_name, &identity.hex_hash(), aspects);
+        let hash = compute_destination_hash(&hashing_name, &identity_hash);
+
+        Ok(Self {
+            destination_type: DestinationType::Single,
+            identity_hash,
+            hash,
+            display_name,
+        })
+    }
+
+    pub fn destination_type(&self) -> DestinationType {
+        self.destination_type
+    }
+
+    pub fn hex_hash(&self) -> String {
+        hex::encode(self.hash)
+    }
+}
+
+/// Имя для хеширования destination — без identity hex.
+/// Пример: app="min", aspects=["delivery", "v1"]  =>  "min.delivery.v1".
+/// Учебный момент: пустые/whitespace aspects сейчас просто конкатенируются, мы НЕ panic'аем
+/// и НЕ фильтруем — потому что это решение должен принять автор приложения, и менять
+/// поведение позже легче, чем откатывать silent-фильтрацию из релизной wire-format.
+fn build_hashing_name(app_name: &str, aspects: &[&str]) -> String {
+    if aspects.is_empty() {
+        app_name.to_string()
+    } else {
+        let mut s = String::with_capacity(app_name.len() + 1 + aspects.iter().map(|a| a.len() + 1).sum::<usize>());
+        s.push_str(app_name);
+        for aspect in aspects {
+            s.push('.');
+            s.push_str(aspect);
+        }
+        s
+    }
+}
+
+/// Display name — для UI и логов. Включает hex-hash identity.
+/// Пример: "min.5b1a…f0.delivery".
+fn build_display_name(app_name: &str, identity_hex: &str, aspects: &[&str]) -> String {
+    let mut s = String::new();
+    s.push_str(app_name);
+    s.push('.');
+    s.push_str(identity_hex);
+    for aspect in aspects {
+        s.push('.');
+        s.push_str(aspect);
+    }
+    s
+}
+
+/// Destination hash = SHA-256( SHA-256(name_utf8)[:10] || identity_hash )[:16].
+fn compute_destination_hash(
+    hashing_name: &str,
+    identity_hash: &[u8; TRUNCATED_HASH_LEN],
+) -> [u8; TRUNCATED_HASH_LEN] {
+    let mut name_hasher = Sha256::new();
+    name_hasher.update(hashing_name.as_bytes());
+    let name_full = name_hasher.finalize();
+    let name_prefix = &name_full[..NAME_HASH_LEN];
+
+    let mut hasher = Sha256::new();
+    hasher.update(name_prefix);
+    hasher.update(identity_hash);
+    let digest = hasher.finalize();
+
+    let mut out = [0u8; TRUNCATED_HASH_LEN];
+    out.copy_from_slice(&digest[..TRUNCATED_HASH_LEN]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_roundtrip_bytes() {
+        let priv_id = PrivateIdentity::generate();
+        let pub_id = priv_id.public();
+        let bytes = pub_id.to_bytes();
+        let parsed = PublicIdentity::from_bytes(&bytes).expect("parse");
+        assert_eq!(parsed, pub_id);
+        assert_eq!(parsed.hash(), pub_id.hash());
+    }
+
+    #[test]
+    fn identity_hash_is_16_bytes_and_stable() {
+        let priv_id = PrivateIdentity::generate();
+        let pub_id = priv_id.public();
+        let h1 = pub_id.hash();
+        let h2 = pub_id.hash();
+        assert_eq!(h1.len(), TRUNCATED_HASH_LEN);
+        assert_eq!(h1, h2);
+    }
+
+    #[test]
+    fn identity_signs_and_verifies() {
+        let priv_id = PrivateIdentity::generate();
+        let pub_id = priv_id.public();
+        let msg = b"hello reticulum";
+        let sig = priv_id.sign(msg);
+        assert!(pub_id.verify(msg, &sig));
+        // tamper: should fail
+        let mut bad = sig;
+        bad[0] ^= 0x01;
+        assert!(!pub_id.verify(msg, &bad));
+    }
+
+    #[test]
+    fn destination_hash_is_deterministic() {
+        let priv_id = PrivateIdentity::generate();
+        let pub_id = priv_id.public();
+        let d1 = Destination::single_input(&pub_id, "min", &["chat"]).unwrap();
+        let d2 = Destination::single_input(&pub_id, "min", &["chat"]).unwrap();
+        assert_eq!(d1.hash, d2.hash);
+        assert_eq!(d1.identity_hash, pub_id.hash());
+    }
+
+    #[test]
+    fn destination_hashing_name_excludes_identity_hex() {
+        // Учебный момент: hashing name НЕ должно содержать identity hex —
+        // оно идёт в hash отдельным бинарным аргументом. Этот тест защищает
+        // от регрессии, где кто-нибудь подмешает hex в hashing_name.
+        let name_no_aspects = build_hashing_name("min", &[]);
+        assert_eq!(name_no_aspects, "min");
+        let name_with = build_hashing_name("min", &["delivery", "v1"]);
+        assert_eq!(name_with, "min.delivery.v1");
+    }
+
+    #[test]
+    fn destination_display_name_contains_identity_hex() {
+        let priv_id = PrivateIdentity::generate();
+        let pub_id = priv_id.public();
+        let dest = Destination::single_input(&pub_id, "min", &["chat"]).unwrap();
+        assert!(dest.display_name.starts_with("min."));
+        assert!(dest.display_name.ends_with(".chat"));
+        assert!(dest.display_name.contains(&pub_id.hex_hash()));
+    }
+
+    #[test]
+    fn different_app_names_produce_different_destinations() {
+        let priv_id = PrivateIdentity::generate();
+        let pub_id = priv_id.public();
+        let d1 = Destination::single_input(&pub_id, "min", &["chat"]).unwrap();
+        let d2 = Destination::single_input(&pub_id, "lxmf", &["chat"]).unwrap();
+        assert_ne!(d1.hash, d2.hash);
+    }
+
+    #[test]
+    fn different_aspects_produce_different_destinations() {
+        let priv_id = PrivateIdentity::generate();
+        let pub_id = priv_id.public();
+        let d1 = Destination::single_input(&pub_id, "min", &["chat"]).unwrap();
+        let d2 = Destination::single_input(&pub_id, "min", &["delivery"]).unwrap();
+        assert_ne!(d1.hash, d2.hash);
+    }
+
+    #[test]
+    fn app_name_with_dot_is_rejected() {
+        let priv_id = PrivateIdentity::generate();
+        let pub_id = priv_id.public();
+        let err = Destination::single_input(&pub_id, "min.evil", &["chat"]).unwrap_err();
+        assert!(matches!(err, DestinationError::DotInAppName(_)));
+    }
+
+    #[test]
+    fn aspect_with_dot_is_rejected() {
+        let priv_id = PrivateIdentity::generate();
+        let pub_id = priv_id.public();
+        let err = Destination::single_input(&pub_id, "min", &["chat.v1"]).unwrap_err();
+        assert!(matches!(err, DestinationError::DotInAspect(_)));
+    }
+}
