@@ -8,6 +8,8 @@
 //! - `run` — длинноживущий процесс: announce + listen + decrypt incoming LXMF.
 //! - `send` — однократная отправка LXMF-сообщения к destination.
 
+mod config;
+
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -25,6 +27,8 @@ use min_transport::{IncomingPacket, ServerEvent, ServerHandle, TcpAnnounceClient
 use rand::RngCore;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
+
+use config::Config;
 
 #[derive(Parser, Debug)]
 #[command(name = "min", version, about = "Min — privacy-first mesh-мессенджер (Шаг 1c CLI)")]
@@ -158,6 +162,15 @@ async fn main() -> Result<()> {
     init_tracing();
     let cli = Cli::parse();
 
+    let cfg = config::load_or_default().context("load config")?;
+    tracing::debug!(
+        transport_mode = ?cfg.transport.mode,
+        self_announce_interval = cfg.announce.self_interval_secs,
+        rate_cap_percent = cfg.announce.rate_cap_percent,
+        interfaces = cfg.interface.len(),
+        "config loaded"
+    );
+
     match cli.command {
         Command::IdentityCreate { name, force } => identity_create(name, force),
         Command::IdentityShow { name, app, aspect } => identity_show(name, app, aspect),
@@ -177,11 +190,11 @@ async fn main() -> Result<()> {
             aspect,
             seconds,
         } => match (server, listen, auto) {
-            (Some(s), None, false) => run_client(identity, s, aspect, seconds).await,
-            (None, Some(l), false) => run_server(identity, l, aspect, seconds).await,
+            (Some(s), None, false) => run_client(identity, s, aspect, seconds, &cfg).await,
+            (None, Some(l), false) => run_server(identity, l, aspect, seconds, &cfg).await,
             (None, None, true) => {
                 let dev = device.expect("clap requires=device garantees Some");
-                run_auto(identity, dev, aspect, seconds).await
+                run_auto(identity, dev, aspect, seconds, &cfg).await
             }
             (None, None, false) => Err(anyhow::anyhow!(
                 "одно из --server, --listen или --auto --device обязательно"
@@ -354,7 +367,9 @@ async fn run_client(
     server: String,
     aspect: String,
     seconds: u64,
+    cfg: &Config,
 ) -> Result<()> {
+    let self_announce_interval = Duration::from_secs(cfg.announce.self_interval_secs);
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
     let my_pub = me.public();
@@ -426,7 +441,7 @@ async fn run_client(
             Err(e) => return Err(e.into()),
         }
 
-        if last_announce.elapsed() >= SELF_ANNOUNCE_INTERVAL {
+        if last_announce.elapsed() >= self_announce_interval {
             let announce = build_self_announce(&me, &identity_name, &my_lxmf_dest);
             if let Err(e) = client.send_announce(&announce).await {
                 warn!(error = %e, "re-announce failed");
@@ -444,7 +459,9 @@ async fn run_server(
     listen_addr: String,
     aspect: String,
     seconds: u64,
+    cfg: &Config,
 ) -> Result<()> {
+    let self_announce_interval = Duration::from_secs(cfg.announce.self_interval_secs);
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
     let my_pub = me.public();
@@ -478,9 +495,9 @@ async fn run_server(
 
     // Periodic self-announce — wire-compat поведение reference RNS.
     // Reference приложения (Sideband, Nomadnet) вызывают `destination.announce()`
-    // периодически на application-уровне; RNS только rate-limit'ит. Здесь —
-    // упрощённо, фиксированный интервал. В 3e/4 — конфигурируемо.
-    let mut announce_tick = tokio::time::interval(SELF_ANNOUNCE_INTERVAL);
+    // периодически на application-уровне; RNS только rate-limit'ит. Интервал —
+    // из `config.toml` (`[announce] self_interval_secs`, default 10s).
+    let mut announce_tick = tokio::time::interval(self_announce_interval);
 
     loop {
         let deadline_fut = async {
@@ -571,12 +588,15 @@ async fn run_auto(
     device: String,
     aspect: String,
     seconds: u64,
+    app_cfg: &Config,
 ) -> Result<()> {
     use min_transport::auto_iface::{
         compute_multicast_group, find_link_local, start_auto_interface, DiscoveryConfig,
         MulticastAddressType, MulticastScope, PeerEvent, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
         DEFAULT_GROUP_ID,
     };
+
+    let self_announce_interval = Duration::from_secs(app_cfg.announce.self_interval_secs);
 
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
@@ -626,7 +646,7 @@ async fn run_auto(
         Some(tokio::time::Instant::now() + Duration::from_secs(seconds))
     };
 
-    let mut announce_tick = tokio::time::interval(SELF_ANNOUNCE_INTERVAL);
+    let mut announce_tick = tokio::time::interval(self_announce_interval);
 
     loop {
         let deadline_fut = async {
@@ -704,11 +724,6 @@ async fn run_auto(
         }
     }
 }
-
-/// Интервал periodic self-announce. Reference RNS rate-limit по default'у —
-/// `announce_rate_target = 240` сек, но в практике приложения часто шлют чаще.
-/// Для 3a тестов 10 сек — компромисс между шумом и UX (peer узнаёт нас быстро).
-const SELF_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Initiator side: установить Link с responder'ом.
 ///

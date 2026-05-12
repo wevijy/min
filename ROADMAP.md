@@ -15,8 +15,11 @@ Min не использует ни одной зависимости от Beecha
 | **1c** | `min-transport` + `min-cli` — TCP-клиент, interop с python rnsd | 3-5 дней |
 | **2** | Data/Proof packets + Token encryption + Path table + LXMF minimal + persistent identity | 2-3 недели |
 | **3** | TCPServerInterface + AutoInterface + Link layer + Transport routing + transport-mode (off/auto/on) | 3-4 недели |
+| **3e** | transport-mode `off/auto/on` + `~/.config/min/config.toml` + transport hygiene: Link keepalive/LINKCLOSE (G1), path-table TTL (G2), announce rate-cap (G3), path-request retry (G4) | 1-1.5 недели |
+| **3f** | App persistence: Outbox/Inbox SQLite + PROOF receipts (top-level 0x03, G5) + `known_destinations` cache на диск (G16) | 1-1.5 недели |
 | **4** | UniFFI + Android skeleton + IFAC + Reticulum config | 2-3 недели |
-| **5** | Compose UI 1-on-1 chat | 2-3 недели |
+| **4.5** | LXMF Propagation Node MVP — серверный режим `min propagation-node`, store-and-forward для оффлайн peer'ов, sync-protocol поверх Link | 1-2 недели |
+| **5** | Compose UI 1-on-1 chat (требует 3f + 4.5) | 2-3 недели |
 | **6** | BLEInterface (Rust trait + Kotlin BluetoothGatt wrapper) | 3-4 недели |
 | **7+** | Группы, Resource, Ratchet, foreground service, polishing | — |
 | **позднее (v0.3+)** | rnsd-style standalone daemon, I2PInterface, UDPInterface, RNode/LoRa, Tauri 2 Desktop, iOS | — |

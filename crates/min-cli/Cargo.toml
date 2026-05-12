@@ -26,3 +26,5 @@ tracing-subscriber = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 dirs = { workspace = true }
+serde = { version = "1.0.228", features = ["derive"] }
+toml = "0.9.6"
