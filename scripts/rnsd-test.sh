@@ -24,7 +24,7 @@ cat > "${CFG_DIR}/config" <<EOF
   instance_control_port = 37429
 
 [logging]
-  loglevel = 6
+  loglevel = 7
 
 [interfaces]
   [[Min Test TCP]]
