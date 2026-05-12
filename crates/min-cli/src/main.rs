@@ -15,6 +15,10 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
+use min_packet::link::{
+    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
+    MODE_AES256_CBC, RNS_MTU,
+};
 use min_packet::{AnnouncePacket, DataPacket};
 use min_path::PathTable;
 use min_transport::{IncomingPacket, ServerEvent, ServerHandle, TcpAnnounceClient};
@@ -95,6 +99,25 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         seconds: u64,
     },
+    /// Установить Link с responder'ом: LINKREQUEST → LRPROOF → verify подписи + derive session key.
+    /// Шаг 3b. Использует прямое TCP-подключение (без rnsd).
+    Link {
+        /// Имя persistent identity initiator'а (наша identity).
+        #[arg(long)]
+        identity: String,
+        /// Адрес responder'а: host:port (наш сервер или rnsd).
+        #[arg(long)]
+        server: String,
+        /// Hex destination_hash responder'а (16 байт = 32 hex chars). Из `min run` на той стороне.
+        #[arg(long)]
+        to: String,
+        /// Long-term public key responder'а (64 байта = 128 hex chars) — нужен для verify подписи.
+        #[arg(long)]
+        to_pub: String,
+        /// Сколько секунд ждать LRPROOF.
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
+    },
     /// Отправить одноразовое LXMF-сообщение к recipient destination.
     Send {
         /// Имя persistent identity отправителя.
@@ -152,6 +175,13 @@ async fn main() -> Result<()> {
             to_pub,
             text,
         } => send(identity, server, to, to_pub, text).await,
+        Command::Link {
+            identity,
+            server,
+            to,
+            to_pub,
+            timeout,
+        } => link_initiator(identity, server, to, to_pub, timeout).await,
     }
 }
 
@@ -354,6 +384,14 @@ async fn run_client(
             Ok(Some(IncomingPacket::Data(data))) => {
                 handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
             }
+            Ok(Some(IncomingPacket::LinkRequest(_))) => {
+                // run_client получает LR только если он сервер ответа — мы клиент, игнорируем.
+                tracing::debug!("LR в client-mode не поддерживается, игнор");
+            }
+            Ok(Some(IncomingPacket::LinkProof(_))) => {
+                // Будет обработан CLI `link` subcommand'ом. В `run`-loop'е — игнор.
+                tracing::debug!("LP в run-loop'е не ожидается, игнор");
+            }
             Ok(None) => {} // recv-таймаут, продолжаем — проверим пора ли ре-announce
             Err(min_transport::ClientError::PeerClosed) => {
                 warn!("peer closed connection, exiting run");
@@ -447,6 +485,14 @@ async fn run_server(
                             tracing::debug!(%from, "data from peer");
                             handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
                         }
+                        IncomingPacket::LinkRequest(lr) => {
+                            tracing::info!(%from, link_id = %hex::encode(min_packet::compute_link_id(&lr)), "LR received");
+                            handle_incoming_link_request(&lr, &me, &my_lxmf_dest, &server.outbound);
+                        }
+                        IncomingPacket::LinkProof(_) => {
+                            // Server-mode не инициирует Link'ов, LP в эту сторону — ошибка.
+                            tracing::debug!(%from, "LP в server-mode не ожидается, игнор");
+                        }
                     },
                 }
             }
@@ -463,6 +509,204 @@ async fn run_server(
 /// `announce_rate_target = 240` сек, но в практике приложения часто шлют чаще.
 /// Для 3a тестов 10 сек — компромисс между шумом и UX (peer узнаёт нас быстро).
 const SELF_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Initiator side: установить Link с responder'ом.
+///
+/// 1. Сгенерировать ephemeral identity (X25519 + Ed25519 — для LR обе нужны).
+/// 2. Собрать LR с pinned dest_hash и отправить через TCP.
+/// 3. Ждать LP (с timeout'ом).
+/// 4. Verify подписи через **long-term** Ed25519 pub key responder'а (`--to-pub`).
+/// 5. derive_session_key(ECDH(my_ephemeral, responder_x25519_pub), link_id).
+/// 6. Логируем session key (для verify сравнения с responder-side).
+async fn link_initiator(
+    identity_name: String,
+    server: String,
+    to_hex: String,
+    to_pub_hex: String,
+    timeout_secs: u64,
+) -> Result<()> {
+    let path = identity_path(&identity_name)?;
+    let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
+
+    let to_bytes = hex::decode(&to_hex).context("--to не hex")?;
+    if to_bytes.len() != 16 {
+        anyhow::bail!("--to должен быть 16 байт, получено {}", to_bytes.len());
+    }
+    let mut to_dest = [0u8; 16];
+    to_dest.copy_from_slice(&to_bytes);
+
+    let to_pub_bytes = hex::decode(&to_pub_hex).context("--to-pub не hex")?;
+    if to_pub_bytes.len() != 64 {
+        anyhow::bail!(
+            "--to-pub должен быть 64 байта, получено {}",
+            to_pub_bytes.len()
+        );
+    }
+    let mut to_pub_arr = [0u8; 64];
+    to_pub_arr.copy_from_slice(&to_pub_bytes);
+    let responder_pub = PublicIdentity::from_bytes(&to_pub_arr)
+        .map_err(|e| anyhow::anyhow!("--to-pub не валидный PublicIdentity: {e}"))?;
+    let mut responder_long_term_ed25519_pub = [0u8; 32];
+    responder_long_term_ed25519_pub.copy_from_slice(&to_pub_arr[32..]);
+
+    // 1. Ephemeral identity для этого Link'а.
+    let ephemeral = PrivateIdentity::generate();
+    let my_x25519_pub = ephemeral.public().encryption_pub_bytes();
+    let mut my_ed25519_pub = [0u8; 32];
+    my_ed25519_pub.copy_from_slice(&ephemeral.public().to_bytes()[32..]);
+
+    // 2. Собрать LR.
+    let lr = LinkRequest {
+        destination_hash: to_dest,
+        hops: 0,
+        initiator_x25519_pub: my_x25519_pub,
+        initiator_ed25519_pub: my_ed25519_pub,
+        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+    };
+    let expected_link_id = compute_link_id(&lr);
+    info!(
+        from = %me.public().hex_hash(),
+        to = %hex::encode(to_dest),
+        link_id = %hex::encode(expected_link_id),
+        "sending LINK_REQUEST"
+    );
+
+    let mut client = TcpAnnounceClient::connect(&server)
+        .await
+        .with_context(|| format!("connect {server}"))?;
+
+    // Сразу шлём свой identity announce — responder должен знать кто мы для будущего обмена.
+    // (Здесь не критично для самого handshake — proof валидируется через --to-pub, не наш.)
+    let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])?;
+    let initial_announce = build_self_announce(&me, &identity_name, &my_lxmf_dest);
+    client.send_announce(&initial_announce).await.ok();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // 3. Отправить LR и ждать LP.
+    client.send_link_request(&lr).await.context("send LR")?;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let lp = loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            anyhow::bail!("timeout: LRPROOF не получен за {timeout_secs} сек");
+        }
+        let remaining = deadline - now;
+        match client.recv_packet(remaining).await? {
+            Some(IncomingPacket::LinkProof(lp)) if lp.link_id == expected_link_id => break lp,
+            Some(IncomingPacket::LinkProof(lp)) => {
+                tracing::debug!(
+                    received_link_id = %hex::encode(lp.link_id),
+                    "LP с чужим link_id, пропускаем (broadcast от responder'а на все peer'ы)"
+                );
+            }
+            Some(_) => continue, // announce/data — игнорируем
+            None => continue,    // timeout slice
+        }
+    };
+
+    // 4. Verify подписи через responder long-term Ed25519 pub.
+    let signalling = lp
+        .signalling
+        .ok_or_else(|| anyhow::anyhow!("LP без signalling — non-compat"))?;
+    let signed = signed_data_for_proof(
+        &expected_link_id,
+        &lp.responder_x25519_pub,
+        &responder_long_term_ed25519_pub,
+        Some(&signalling),
+    );
+    if !responder_pub.verify(&signed, &lp.signature) {
+        anyhow::bail!("LP signature INVALID — responder не подписан long-term Ed25519 ключом");
+    }
+
+    // 5. derive session key.
+    let shared = ephemeral.diffie_hellman(&lp.responder_x25519_pub);
+    let derived_key = min_crypto::derive_session_key(&shared, &expected_link_id);
+
+    println!("[link established]");
+    println!("link_id     : {}", hex::encode(expected_link_id));
+    println!("session_key : {} (64 bytes AES_256_CBC)", hex::encode(derived_key));
+    println!("signature   : verified ({} bytes)", lp.signature.len());
+
+    info!(
+        link_id = %hex::encode(expected_link_id),
+        derived_key_preview = %hex::encode(&derived_key[..8]),
+        "Link established (initiator side)"
+    );
+
+    client.close().await.ok();
+    Ok(())
+}
+
+/// Responder side: получили LR от initiator'а, генерируем LP и broadcast'им.
+///
+/// Алгоритм по `RNS.Link.validate_request` + `Link.prove`:
+/// 1. Парсим Alice's ephemeral X25519 и Ed25519 pubs из LR.
+/// 2. Генерируем СВОИ ephemeral X25519 (через `PrivateIdentity::generate`; Ed25519
+///    из identity ниже мы не используем — для proof'а нужен long-term identity).
+/// 3. Считаем `link_id` из LR (одинаково с обеих сторон).
+/// 4. X25519 DH: shared = ECDH(my_eph_x25519_priv, initiator_x25519_pub).
+/// 5. `derived_key = HKDF(shared, salt=link_id, info=b"", 64)`.
+/// 6. `signed_data = link_id || my_x25519_pub || my_long_term_Ed25519_pub || signalling`.
+/// 7. `signature = my_identity.sign(signed_data)`.
+/// 8. Сборка LP и broadcast.
+///
+/// **3b limit:** derived_key никуда не сохраняется — после handshake responder
+/// его теряет (нет link-state hashmap). Это для verify-цели достаточно (логируем
+/// hex). Полноценный Link-state — Шаг 3 финализация.
+fn handle_incoming_link_request(
+    lr: &LinkRequest,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    outbound: &tokio::sync::broadcast::Sender<std::sync::Arc<Vec<u8>>>,
+) {
+    if lr.destination_hash != my_lxmf_dest.hash {
+        tracing::debug!(
+            target_hash = %hex::encode(lr.destination_hash),
+            my_hash = %hex::encode(my_lxmf_dest.hash),
+            "LR не к нашему destination, игнор"
+        );
+        return;
+    }
+
+    let link_id = compute_link_id(lr);
+    let my_ephemeral = PrivateIdentity::generate();
+    let my_x25519_pub = my_ephemeral.public().encryption_pub_bytes();
+    let my_long_term_pub = me.public().to_bytes();
+    let mut my_long_term_ed25519_pub = [0u8; 32];
+    my_long_term_ed25519_pub.copy_from_slice(&my_long_term_pub[32..]);
+
+    let shared = my_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
+    let derived_key = min_crypto::derive_session_key(&shared, &link_id);
+
+    let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+    let signed = signed_data_for_proof(
+        &link_id,
+        &my_x25519_pub,
+        &my_long_term_ed25519_pub,
+        Some(&signalling),
+    );
+    let signature = me.sign(&signed);
+
+    let lp = LinkProof {
+        link_id,
+        hops: 0,
+        signature,
+        responder_x25519_pub: my_x25519_pub,
+        signalling: Some(signalling),
+    };
+
+    info!(
+        link_id = %hex::encode(link_id),
+        derived_key_preview = %hex::encode(&derived_key[..8]),
+        "Link established (responder side) — broadcasting LRPROOF"
+    );
+
+    let raw = lp.to_bytes();
+    if outbound.send(std::sync::Arc::new(raw)).is_err() {
+        warn!("LP broadcast: нет подписчиков (peer отвалился?)");
+    }
+}
 
 /// Собрать AnnouncePacket с нашим LXMF-destination и random_hash.
 fn build_self_announce(

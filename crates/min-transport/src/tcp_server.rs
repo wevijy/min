@@ -17,15 +17,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use min_packet::{
-    hdlc_decode_frame, hdlc_encode, split_hdlc_frames, AnnouncePacket, AnnounceParseError,
-    DataPacket,
+    hdlc_decode_frame, hdlc_encode, split_hdlc_frames, AnnouncePacket, DataPacket, LinkProof,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info, trace, warn};
 
-use crate::tcp_client::{ClientError, IncomingPacket};
+use crate::tcp_client::{try_parse_packet, ClientError, IncomingPacket};
 
 /// Размер read-chunk при чтении с peer-сокета.
 const READ_CHUNK: usize = 8192;
@@ -74,6 +73,17 @@ impl ServerHandle {
 
     /// Отправить data-пакет всем подключённым peer'ам.
     pub fn broadcast_data(&self, packet: &DataPacket) -> usize {
+        self.broadcast_raw(packet.to_bytes())
+    }
+
+    /// Отправить LRPROOF всем подключённым peer'ам.
+    ///
+    /// ⚠️ 3b limit: рассылка идёт всем peer'ам, потому что `broadcast::Sender`
+    /// не таргетит конкретного. Initiator (по link_id == свой) принимает LP,
+    /// остальные peer'ы видят чужой link_id и игнорируют. Это утечка metadata
+    /// (Charlie узнаёт что Alice ответила Bob'у) — закрывается в 3e
+    /// (per-peer mpsc вместо broadcast).
+    pub fn broadcast_link_proof(&self, packet: &LinkProof) -> usize {
         self.broadcast_raw(packet.to_bytes())
     }
 
@@ -222,17 +232,7 @@ fn drain_frames(
                 continue;
             }
         };
-        let parsed = match AnnouncePacket::from_bytes(&raw) {
-            Ok(p) => Some(IncomingPacket::Announce(p)),
-            Err(AnnounceParseError::UnsupportedFlags(_)) => DataPacket::from_bytes(&raw)
-                .ok()
-                .map(IncomingPacket::Data),
-            Err(e) => {
-                warn!(%peer_addr, error = %e, "ошибка announce parse, пропускаем");
-                None
-            }
-        };
-        if let Some(packet) = parsed {
+        if let Some(packet) = try_parse_packet(&raw) {
             if events_tx
                 .send(ServerEvent::Packet {
                     from: peer_addr,
@@ -244,7 +244,7 @@ fn drain_frames(
                 return Err(ClientError::PeerClosed);
             }
         } else {
-            trace!(%peer_addr, "пакет не announce и не data, пропускаем");
+            trace!(%peer_addr, "неизвестный тип пакета, пропускаем");
         }
     }
     Ok(())

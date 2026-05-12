@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use min_packet::{
     hdlc_decode_frame, hdlc_encode, split_hdlc_frames, AnnouncePacket, AnnounceParseError,
-    DataPacket, HdlcError,
+    DataPacket, HdlcError, LinkProof, LinkRequest, PacketDestinationType, PacketFlags, PacketType,
 };
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -57,6 +57,16 @@ impl TcpAnnounceClient {
 
     /// Отправить data-пакет (зашифрованный envelope внутри).
     pub async fn send_data(&mut self, packet: &DataPacket) -> Result<(), ClientError> {
+        self.send_raw(&packet.to_bytes()).await
+    }
+
+    /// Отправить LINK_REQUEST (initiator side).
+    pub async fn send_link_request(&mut self, packet: &LinkRequest) -> Result<(), ClientError> {
+        self.send_raw(&packet.to_bytes()).await
+    }
+
+    /// Отправить LRPROOF (responder side).
+    pub async fn send_link_proof(&mut self, packet: &LinkProof) -> Result<(), ClientError> {
         self.send_raw(&packet.to_bytes()).await
     }
 
@@ -174,19 +184,10 @@ impl TcpAnnounceClient {
                     continue;
                 }
             };
-            match AnnouncePacket::from_bytes(&raw) {
-                Ok(packet) => return Ok(Some(IncomingPacket::Announce(packet))),
-                Err(AnnounceParseError::UnsupportedFlags(_)) => {
-                    // Не announce — пробуем как data.
-                    if let Ok(d) = DataPacket::from_bytes(&raw) {
-                        return Ok(Some(IncomingPacket::Data(d)));
-                    }
-                    trace!("пакет не announce и не data, пропускаем");
-                }
-                Err(e) => {
-                    warn!(error = %e, "ошибка парсинга announce, пропускаем");
-                }
+            if let Some(p) = try_parse_packet(&raw) {
+                return Ok(Some(p));
             }
+            trace!("неизвестный тип пакета, пропускаем");
         }
         Ok(None)
     }
@@ -196,6 +197,56 @@ impl TcpAnnounceClient {
 pub enum IncomingPacket {
     Announce(AnnouncePacket),
     Data(DataPacket),
+    LinkRequest(LinkRequest),
+    LinkProof(LinkProof),
+}
+
+/// Попытаться распарсить wire-байты как один из известных пакет-типов.
+///
+/// Dispatch'ит по байту `flags` (packet_type + destination_type), а затем
+/// делегирует конкретному парсеру. Это быстрее и устойчивее, чем
+/// каскад "пробуем парсер за парсером" (избегаем TooShort / mismatch'ей).
+pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
+    if raw.is_empty() {
+        return None;
+    }
+    let flags = PacketFlags::unpack(raw[0]);
+    match (flags.packet_type, flags.destination_type) {
+        (PacketType::Announce, PacketDestinationType::Single) => match AnnouncePacket::from_bytes(raw) {
+            Ok(a) => Some(IncomingPacket::Announce(a)),
+            Err(e) => {
+                warn!(error = %e, "Announce parse failed");
+                None
+            }
+        },
+        (PacketType::Data, _) => match DataPacket::from_bytes(raw) {
+            Ok(d) => Some(IncomingPacket::Data(d)),
+            Err(e) => {
+                warn!(error = %e, "Data parse failed");
+                None
+            }
+        },
+        (PacketType::LinkRequest, PacketDestinationType::Single) => {
+            match LinkRequest::from_bytes(raw) {
+                Ok(lr) => Some(IncomingPacket::LinkRequest(lr)),
+                Err(e) => {
+                    warn!(error = %e, "LinkRequest parse failed");
+                    None
+                }
+            }
+        }
+        (PacketType::Proof, PacketDestinationType::Link) => match LinkProof::from_bytes(raw) {
+            Ok(lp) => Some(IncomingPacket::LinkProof(lp)),
+            Err(e) => {
+                warn!(error = %e, "LinkProof parse failed");
+                None
+            }
+        },
+        (pt, dt) => {
+            trace!(?pt, ?dt, "пакет неизвестного типа, пропускаем");
+            None
+        }
+    }
 }
 
 /// Удобный one-shot: подключиться, отправить один announce, корректно закрыть.
