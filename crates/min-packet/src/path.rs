@@ -1,0 +1,249 @@
+//! Path-request: PLAIN-data пакет (без шифрования) для запроса пути до destination.
+//!
+//! Wire-format (HEADER_1, BROADCAST, PLAIN, DATA, без context_flag):
+//!
+//! ```text
+//! flags (1)         = 0x08
+//! hops (1)
+//! destination_hash (16)   = PATH_REQUEST_DESTINATION_HASH (фиксированный)
+//! context (1)             = 0x00 (NONE)
+//! payload:
+//!   target_hash (16)
+//!   [transport_id (16)]   // только если transport_enabled у отправителя
+//!   tag (16)
+//! ```
+//!
+//! Destination hash детерминированный для всей сети:
+//! `SHA-256( SHA-256("rnstransport.path.request")[:10] )[:16]` — все RNS-ноды
+//! шлют path-request на один и тот же адрес (PLAIN destination, `Transport.APP_NAME="rnstransport"`,
+//! aspects=`["path","request"]`).
+//!
+//! Reference: `python-rns/RNS/Transport.py::request_path`, `Destination.hash`.
+
+use min_identity::TRUNCATED_HASH_LEN;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
+
+/// `Identity.NAME_HASH_LENGTH // 8 = 10`. RNS обрезает name_hash до 10 байт.
+const NAME_HASH_LEN: usize = 10;
+/// Anti-loop tag (16 байт), генерируется отправителем.
+pub const TAG_LEN: usize = TRUNCATED_HASH_LEN;
+/// Context для path-request — NONE (0x00). PATH_RESPONSE context (0x0B) ставится на announce-response.
+pub const PATH_REQUEST_CONTEXT: u8 = 0x00;
+const HEADER1_OVERHEAD: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
+
+/// Полное имя PLAIN destination для path-request (`Transport.APP_NAME + ".path.request"`).
+pub const PATH_REQUEST_FULL_NAME: &str = "rnstransport.path.request";
+
+/// Получить **фиксированный** destination_hash для path-request.
+/// Формула: `SHA-256( SHA-256("rnstransport.path.request")[:10] )[:16]`.
+pub fn path_request_destination_hash() -> [u8; TRUNCATED_HASH_LEN] {
+    let name_hash_full = Sha256::digest(PATH_REQUEST_FULL_NAME.as_bytes());
+    let name_hash = &name_hash_full[..NAME_HASH_LEN];
+    let addr = Sha256::digest(name_hash);
+    let mut out = [0u8; TRUNCATED_HASH_LEN];
+    out.copy_from_slice(&addr[..TRUNCATED_HASH_LEN]);
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathRequest {
+    pub target_hash: [u8; TRUNCATED_HASH_LEN],
+    pub tag: [u8; TAG_LEN],
+    /// `transport_id` запрашивающего узла. Мы как клиент (не-transport) **не шлём**
+    /// (Transport.py:2771-2772 — только если `transport_enabled`). При парсинге
+    /// принимаем оба варианта (16 или 32 байта payload).
+    pub transport_id: Option<[u8; TRUNCATED_HASH_LEN]>,
+    pub hops: u8,
+}
+
+#[derive(Debug, Error)]
+pub enum PathParseError {
+    #[error("слишком короткий буфер: {got} байт, минимум {min}")]
+    TooShort { got: usize, min: usize },
+    #[error("неподдерживаемые flags 0x{0:02x}: ожидался PLAIN+DATA path-request")]
+    UnsupportedFlags(u8),
+    #[error("неожиданный context 0x{0:02x}, ожидался 0x00 для path-request")]
+    UnexpectedContext(u8),
+    #[error("неверная длина payload: {got} байт, ожидается 32 (target+tag) или 48 (target+transport_id+tag)")]
+    BadPayloadLen { got: usize },
+    #[error("destination_hash в заголовке не равен константному PATH_REQUEST hash")]
+    WrongDestinationHash,
+}
+
+impl PathRequest {
+    /// Создать path-request без transport_id (мы — обычный клиент).
+    pub fn new(target_hash: [u8; TRUNCATED_HASH_LEN], tag: [u8; TAG_LEN]) -> Self {
+        Self {
+            target_hash,
+            tag,
+            transport_id: None,
+            hops: 0,
+        }
+    }
+
+    /// Сериализовать в wire-байты (HEADER_1, PLAIN, DATA).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let flags = PacketFlags {
+            header_type: HeaderType::Header1,
+            context_flag: false,
+            transport_type: TransportType::Broadcast,
+            destination_type: DestinationType::Plain,
+            packet_type: PacketType::Data,
+        };
+        let payload_len = TRUNCATED_HASH_LEN
+            + self.transport_id.map_or(0, |_| TRUNCATED_HASH_LEN)
+            + TAG_LEN;
+
+        let mut out = Vec::with_capacity(HEADER1_OVERHEAD + payload_len);
+        out.push(flags.pack());
+        out.push(self.hops);
+        out.extend_from_slice(&path_request_destination_hash());
+        out.push(PATH_REQUEST_CONTEXT);
+        out.extend_from_slice(&self.target_hash);
+        if let Some(tid) = self.transport_id {
+            out.extend_from_slice(&tid);
+        }
+        out.extend_from_slice(&self.tag);
+        out
+    }
+
+    /// Парсить wire-байты. Принимает payload длины 32 (target+tag) или 48 (target+transport_id+tag).
+    pub fn from_bytes(buf: &[u8]) -> Result<Self, PathParseError> {
+        let min_total = HEADER1_OVERHEAD + TRUNCATED_HASH_LEN + TAG_LEN; // 19 + 32 = 51
+        if buf.len() < min_total {
+            return Err(PathParseError::TooShort {
+                got: buf.len(),
+                min: min_total,
+            });
+        }
+
+        let flags_byte = buf[0];
+        let flags = PacketFlags::unpack(flags_byte);
+        let supported = !flags.context_flag
+            && flags.destination_type == DestinationType::Plain
+            && flags.packet_type == PacketType::Data
+            // HEADER_2 (transport-relayed) добавляет transport_id перед dest_hash; вне scope 3c.
+            && flags.header_type == HeaderType::Header1;
+        if !supported {
+            return Err(PathParseError::UnsupportedFlags(flags_byte));
+        }
+
+        let hops = buf[1];
+        let mut cursor = 2usize;
+
+        let mut dest_hash = [0u8; TRUNCATED_HASH_LEN];
+        dest_hash.copy_from_slice(&buf[cursor..cursor + TRUNCATED_HASH_LEN]);
+        cursor += TRUNCATED_HASH_LEN;
+        if dest_hash != path_request_destination_hash() {
+            return Err(PathParseError::WrongDestinationHash);
+        }
+
+        let context = buf[cursor];
+        if context != PATH_REQUEST_CONTEXT {
+            return Err(PathParseError::UnexpectedContext(context));
+        }
+        cursor += 1;
+
+        let payload = &buf[cursor..];
+        match payload.len() {
+            32 => {
+                let mut target_hash = [0u8; TRUNCATED_HASH_LEN];
+                target_hash.copy_from_slice(&payload[..TRUNCATED_HASH_LEN]);
+                let mut tag = [0u8; TAG_LEN];
+                tag.copy_from_slice(&payload[TRUNCATED_HASH_LEN..]);
+                Ok(Self { target_hash, tag, transport_id: None, hops })
+            }
+            48 => {
+                let mut target_hash = [0u8; TRUNCATED_HASH_LEN];
+                target_hash.copy_from_slice(&payload[..TRUNCATED_HASH_LEN]);
+                let mut tid = [0u8; TRUNCATED_HASH_LEN];
+                tid.copy_from_slice(&payload[TRUNCATED_HASH_LEN..2 * TRUNCATED_HASH_LEN]);
+                let mut tag = [0u8; TAG_LEN];
+                tag.copy_from_slice(&payload[2 * TRUNCATED_HASH_LEN..]);
+                Ok(Self { target_hash, tag, transport_id: Some(tid), hops })
+            }
+            n => Err(PathParseError::BadPayloadLen { got: n }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_request_destination_hash_matches_reference_rns() {
+        // Сверено с `python-rns` 1.2.5:
+        //   RNS.Destination(None, OUT, PLAIN, "rnstransport", "path", "request").hash
+        //   = 6b9f66014d9853faab220fba47d02761
+        let h = path_request_destination_hash();
+        assert_eq!(
+            hex::encode(h),
+            "6b9f66014d9853faab220fba47d02761",
+            "path-request dest_hash должен совпадать с RNS reference",
+        );
+    }
+
+    #[test]
+    fn build_without_transport_id_roundtrip() {
+        let pr = PathRequest::new([0xAA; TRUNCATED_HASH_LEN], [0x55; TAG_LEN]);
+        let bytes = pr.to_bytes();
+        // 19 header + 32 payload = 51
+        assert_eq!(bytes.len(), 51);
+        assert_eq!(bytes[0], 0x08);
+        assert_eq!(bytes[1], 0); // hops
+        let parsed = PathRequest::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed, pr);
+        assert_eq!(parsed.transport_id, None);
+    }
+
+    #[test]
+    fn parses_payload_with_transport_id() {
+        let pr = PathRequest {
+            target_hash: [0xAA; TRUNCATED_HASH_LEN],
+            tag: [0x55; TAG_LEN],
+            transport_id: Some([0xBB; TRUNCATED_HASH_LEN]),
+            hops: 0,
+        };
+        let bytes = pr.to_bytes();
+        assert_eq!(bytes.len(), 51 + TRUNCATED_HASH_LEN); // 67
+        let parsed = PathRequest::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed, pr);
+    }
+
+    #[test]
+    fn rejects_non_plain_flags() {
+        let pr = PathRequest::new([0xAA; TRUNCATED_HASH_LEN], [0x55; TAG_LEN]);
+        let mut bytes = pr.to_bytes();
+        bytes[0] = 0x00; // SINGLE+DATA
+        assert!(matches!(
+            PathRequest::from_bytes(&bytes),
+            Err(PathParseError::UnsupportedFlags(0x00))
+        ));
+    }
+
+    #[test]
+    fn rejects_wrong_destination_hash() {
+        let pr = PathRequest::new([0xAA; TRUNCATED_HASH_LEN], [0x55; TAG_LEN]);
+        let mut bytes = pr.to_bytes();
+        bytes[2] ^= 0xFF; // ломаем dest_hash
+        assert!(matches!(
+            PathRequest::from_bytes(&bytes),
+            Err(PathParseError::WrongDestinationHash)
+        ));
+    }
+
+    #[test]
+    fn rejects_bad_payload_len() {
+        let pr = PathRequest::new([0xAA; TRUNCATED_HASH_LEN], [0x55; TAG_LEN]);
+        let mut bytes = pr.to_bytes();
+        bytes.push(0x00); // 33 байта payload — неверная длина
+        assert!(matches!(
+            PathRequest::from_bytes(&bytes),
+            Err(PathParseError::BadPayloadLen { got: 33 })
+        ));
+    }
+}

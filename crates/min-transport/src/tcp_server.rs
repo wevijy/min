@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use min_packet::{
     hdlc_decode_frame, hdlc_encode, split_hdlc_frames, AnnouncePacket, DataPacket, LinkProof,
+    PathRequest,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -84,6 +85,12 @@ impl ServerHandle {
     /// (Charlie узнаёт что Alice ответила Bob'у) — закрывается в 3e
     /// (per-peer mpsc вместо broadcast).
     pub fn broadcast_link_proof(&self, packet: &LinkProof) -> usize {
+        self.broadcast_raw(packet.to_bytes())
+    }
+
+    /// Отправить PATH_REQUEST всем подключённым peer'ам. Используется CLI-отправителем,
+    /// который не знает напрямую адрес relay — broadcast по уже открытым соединениям.
+    pub fn broadcast_path_request(&self, packet: &PathRequest) -> usize {
         self.broadcast_raw(packet.to_bytes())
     }
 

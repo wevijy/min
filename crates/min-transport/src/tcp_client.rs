@@ -5,6 +5,7 @@ use std::time::Duration;
 use min_packet::{
     hdlc_decode_frame, hdlc_encode, split_hdlc_frames, AnnouncePacket, AnnounceParseError,
     DataPacket, HdlcError, LinkProof, LinkRequest, PacketDestinationType, PacketFlags, PacketType,
+    PathRequest,
 };
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -67,6 +68,11 @@ impl TcpAnnounceClient {
 
     /// Отправить LRPROOF (responder side).
     pub async fn send_link_proof(&mut self, packet: &LinkProof) -> Result<(), ClientError> {
+        self.send_raw(&packet.to_bytes()).await
+    }
+
+    /// Отправить PATH_REQUEST (PLAIN-data к фиксированному `rnstransport.path.request` адресу).
+    pub async fn send_path_request(&mut self, packet: &PathRequest) -> Result<(), ClientError> {
         self.send_raw(&packet.to_bytes()).await
     }
 
@@ -199,6 +205,7 @@ pub enum IncomingPacket {
     Data(DataPacket),
     LinkRequest(LinkRequest),
     LinkProof(LinkProof),
+    PathRequest(PathRequest),
 }
 
 /// Попытаться распарсить wire-байты как один из известных пакет-типов.
@@ -216,6 +223,13 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
             Ok(a) => Some(IncomingPacket::Announce(a)),
             Err(e) => {
                 warn!(error = %e, "Announce parse failed");
+                None
+            }
+        },
+        (PacketType::Data, PacketDestinationType::Plain) => match PathRequest::from_bytes(raw) {
+            Ok(p) => Some(IncomingPacket::PathRequest(p)),
+            Err(e) => {
+                warn!(error = %e, "PathRequest parse failed");
                 None
             }
         },

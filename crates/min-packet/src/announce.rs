@@ -30,6 +30,9 @@ pub const PUBLIC_KEY_LEN: usize = 64;
 pub const RANDOM_HASH_LEN: usize = 10;
 pub const SIGNATURE_LEN: usize = 64;
 pub const CONTEXT_NONE: u8 = 0x00;
+/// `Packet.PATH_RESPONSE = 0x0B` — announce, отправленный в ответ на path-request.
+/// Wire-формат идентичен обычному announce; различается только байт context.
+pub const CONTEXT_PATH_RESPONSE: u8 = 0x0B;
 /// Минимальный размер announce-пакета HEADER_1 без app_data:
 /// header (19) + payload (148) = 167 байт.
 pub const MIN_ANNOUNCE_LEN_HEADER1: usize =
@@ -53,13 +56,16 @@ pub struct AnnouncePacket {
     /// Transport id релея — присутствует только если пакет пришёл с HEADER_2.
     /// При сериализации через `to_bytes()` мы всегда выдаём HEADER_1 (исходящий announce без relay).
     pub transport_id: Option<[u8; TRUNCATED_HASH_LEN]>,
+    /// `true`, если announce был получен с `context = PATH_RESPONSE (0x0B)` —
+    /// это ответ узла-relay на path-request от нас. Wire-format идентичен обычному announce.
+    pub is_path_response: bool,
 }
 
 #[derive(Debug, Error)]
 pub enum AnnounceParseError {
     #[error("слишком короткий буфер: {got} байт, минимум {min}")]
     TooShort { got: usize, min: usize },
-    #[error("неожиданный context = 0x{0:02x}, ожидался 0x00 (NONE) для базового announce")]
+    #[error("неожиданный context = 0x{0:02x}, ожидался 0x00 (NONE) или 0x0B (PATH_RESPONSE)")]
     UnexpectedContext(u8),
     #[error("неподдерживаемые flags 0x{0:02x}: Шаг 1b принимает только базовый announce без ratchet/HEADER_2")]
     UnsupportedFlags(u8),
@@ -101,6 +107,7 @@ impl AnnouncePacket {
             app_data: app_data.to_vec(),
             hops: 0,
             transport_id: None,
+            is_path_response: false,
         }
     }
 
@@ -119,7 +126,7 @@ impl AnnouncePacket {
         out.push(flags.pack());
         out.push(self.hops);
         out.extend_from_slice(&self.destination_hash);
-        out.push(CONTEXT_NONE);
+        out.push(if self.is_path_response { CONTEXT_PATH_RESPONSE } else { CONTEXT_NONE });
         out.extend_from_slice(&self.public_key);
         out.extend_from_slice(&self.name_hash);
         out.extend_from_slice(&self.random_hash);
@@ -169,9 +176,11 @@ impl AnnouncePacket {
         cursor += TRUNCATED_HASH_LEN;
 
         let context_byte = buf[cursor];
-        if context_byte != CONTEXT_NONE {
-            return Err(AnnounceParseError::UnexpectedContext(context_byte));
-        }
+        let is_path_response = match context_byte {
+            CONTEXT_NONE => false,
+            CONTEXT_PATH_RESPONSE => true,
+            other => return Err(AnnounceParseError::UnexpectedContext(other)),
+        };
         cursor += 1;
 
         let mut public_key = [0u8; PUBLIC_KEY_LEN];
@@ -201,6 +210,7 @@ impl AnnouncePacket {
             app_data,
             hops,
             transport_id,
+            is_path_response,
         })
     }
 
@@ -344,5 +354,36 @@ mod tests {
         buf[0] = 0x00; // DATA
         let err = AnnouncePacket::from_bytes(&buf).unwrap_err();
         assert!(matches!(err, AnnounceParseError::UnsupportedFlags(0x00)));
+    }
+
+    #[test]
+    fn parses_path_response_context() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(9), b"");
+        // Симулируем path-response: помечаем флаг → to_bytes выдаёт context=0x0B.
+        announce.is_path_response = true;
+        let bytes = announce.to_bytes();
+        // context-байт после flags(1) + hops(1) + dest_hash(16) = offset 18.
+        assert_eq!(bytes[1 + 1 + TRUNCATED_HASH_LEN], CONTEXT_PATH_RESPONSE);
+
+        let parsed = AnnouncePacket::from_bytes(&bytes).unwrap();
+        assert!(parsed.is_path_response);
+        // Подпись остаётся валидной — она не покрывает context.
+        let verified = parsed.verify().expect("path-response announce должен валидироваться");
+        assert_eq!(verified.hash(), id.public().hash());
+    }
+
+    #[test]
+    fn from_bytes_rejects_unknown_context() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let announce = AnnouncePacket::build(&id, &dest, make_random_hash(10), b"");
+        let mut bytes = announce.to_bytes();
+        bytes[1 + 1 + TRUNCATED_HASH_LEN] = 0x42; // неизвестный context
+        assert!(matches!(
+            AnnouncePacket::from_bytes(&bytes),
+            Err(AnnounceParseError::UnexpectedContext(0x42))
+        ));
     }
 }

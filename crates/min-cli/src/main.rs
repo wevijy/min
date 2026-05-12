@@ -392,6 +392,11 @@ async fn run_client(
                 // Будет обработан CLI `link` subcommand'ом. В `run`-loop'е — игнор.
                 tracing::debug!("LP в run-loop'е не ожидается, игнор");
             }
+            Ok(Some(IncomingPacket::PathRequest(_))) => {
+                // run_client не отвечает на path-request'ы (не relay). 3c flow path-response
+                // обрабатывает rnsd-relay, а не Min-клиент. См. план 3e (transport=on).
+                tracing::debug!("PathRequest в client-mode не поддерживается, игнор");
+            }
             Ok(None) => {} // recv-таймаут, продолжаем — проверим пора ли ре-announce
             Err(min_transport::ClientError::PeerClosed) => {
                 warn!("peer closed connection, exiting run");
@@ -504,6 +509,17 @@ async fn run_server(
                                 &server.outbound,
                                 &mut live_links,
                             );
+                        }
+                        IncomingPacket::PathRequest(pr) => {
+                            tracing::debug!(
+                                %from,
+                                target = %hex::encode(pr.target_hash),
+                                tag = %hex::encode(pr.tag),
+                                "PathRequest from peer (server-mode не relay'ит, ignore)",
+                            );
+                            // 3c: server-mode не отвечает на path-request'ы напрямую.
+                            // Это закрывается в 3e (transport=on) — пока мы только инициируем
+                            // path-request'ы наружу (см. `min send` без --to-pub).
                         }
                         IncomingPacket::LinkProof(_) => {
                             // Server-mode не инициирует Link'ов, LP в эту сторону — ошибка.

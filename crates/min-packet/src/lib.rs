@@ -13,6 +13,7 @@ pub mod data;
 pub mod hdlc;
 pub mod header;
 pub mod link;
+pub mod path;
 
 pub use announce::{AnnouncePacket, AnnounceParseError};
 pub use data::{DataPacket, DataParseError};
@@ -22,4 +23,8 @@ pub use link::{
     compute_link_id, parse_signalling, signalling_bytes, signed_data_for_proof, LinkParseError,
     LinkProof, LinkRequest, LRPROOF_CONTEXT, LR_CONTEXT_NONE, MODE_AES256_CBC, RNS_MTU,
     SIGNALLING_LEN,
+};
+pub use path::{
+    path_request_destination_hash, PathParseError, PathRequest, PATH_REQUEST_CONTEXT,
+    PATH_REQUEST_FULL_NAME, TAG_LEN,
 };
