@@ -1,0 +1,150 @@
+//! Сохранение и загрузка `PrivateIdentity` в файл.
+//!
+//! Формат файла — 64 байта `X25519_priv (32) || Ed25519_priv (32)`, идентичен
+//! `RNS.Identity.load_private_key`. Pаrole-шифрования на этом этапе нет (Шаг 4+).
+//!
+//! Решения по security/UX:
+//! - **Права файла 0600** — личный ключ, не виден другим пользователям.
+//! - **fsync** до возвращения — гарантия что после `save_identity` ключ на диске
+//!   даже при немедленном kill -9 / power-loss.
+//! - **Конфликт без `force`** — возвращаем `StorageError::Exists`, потому что
+//!   тихая перезапись private-key файла — это потерянный ключ. `force = true`
+//!   разрешает overwrite (используется в `--force` CLI).
+//! - **Parent directory** создаётся автоматически (mkdir -p), также с 0700.
+
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+
+use thiserror::Error;
+
+use crate::PrivateIdentity;
+
+const IDENTITY_FILE_LEN: usize = 64;
+const IDENTITY_FILE_MODE: u32 = 0o600;
+const IDENTITY_DIR_MODE: u32 = 0o700;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("файл уже существует: {0} (используйте --force для перезаписи)")]
+    Exists(String),
+    #[error("неверный размер файла identity: ожидалось {expected} байт, получено {got}")]
+    InvalidSize { expected: usize, got: usize },
+    #[error("I/O: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Сохранить identity в файл с правами 0600 и fsync. Создаёт parent dir при необходимости.
+pub fn save_identity(path: &Path, identity: &PrivateIdentity, force: bool) -> Result<(), StorageError> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent)?;
+            let mut perms = fs::metadata(parent)?.permissions();
+            perms.set_mode(IDENTITY_DIR_MODE);
+            fs::set_permissions(parent, perms)?;
+        }
+    }
+
+    if path.exists() && !force {
+        return Err(StorageError::Exists(path.display().to_string()));
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true).mode(IDENTITY_FILE_MODE);
+    let mut file = opts.open(path)?;
+
+    let bytes = identity.private_bytes();
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Загрузить identity из файла. Проверяет размер; права файла не валидирует
+/// (чтобы можно было импортировать identity из других источников).
+pub fn load_identity(path: &Path) -> Result<PrivateIdentity, StorageError> {
+    let mut file = fs::File::open(path)?;
+    let mut buf = Vec::with_capacity(IDENTITY_FILE_LEN);
+    file.read_to_end(&mut buf)?;
+
+    if buf.len() != IDENTITY_FILE_LEN {
+        return Err(StorageError::InvalidSize {
+            expected: IDENTITY_FILE_LEN,
+            got: buf.len(),
+        });
+    }
+    let mut bytes = [0u8; IDENTITY_FILE_LEN];
+    bytes.copy_from_slice(&buf);
+    Ok(PrivateIdentity::from_private_bytes(&bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    fn tempfile() -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("min-id-test-{}-{}", std::process::id(), rand::random::<u64>()));
+        p.push("identity");
+        p
+    }
+
+    #[test]
+    fn save_then_load_roundtrips_hash() {
+        let id = PrivateIdentity::generate();
+        let path = tempfile();
+        save_identity(&path, &id, false).unwrap();
+        let loaded = load_identity(&path).unwrap();
+        assert_eq!(loaded.hash(), id.hash());
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(path.parent().unwrap());
+    }
+
+    #[test]
+    fn save_sets_mode_0600() {
+        let id = PrivateIdentity::generate();
+        let path = tempfile();
+        save_identity(&path, &id, false).unwrap();
+        let mode = fs::metadata(&path).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o600, "ожидался mode 0o600, получено 0o{:o}", mode);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(path.parent().unwrap());
+    }
+
+    #[test]
+    fn save_refuses_overwrite_without_force() {
+        let id = PrivateIdentity::generate();
+        let path = tempfile();
+        save_identity(&path, &id, false).unwrap();
+        let err = save_identity(&path, &id, false).unwrap_err();
+        assert!(matches!(err, StorageError::Exists(_)));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(path.parent().unwrap());
+    }
+
+    #[test]
+    fn save_overwrites_with_force() {
+        let id1 = PrivateIdentity::generate();
+        let id2 = PrivateIdentity::generate();
+        let path = tempfile();
+        save_identity(&path, &id1, false).unwrap();
+        save_identity(&path, &id2, true).unwrap();
+        let loaded = load_identity(&path).unwrap();
+        assert_eq!(loaded.hash(), id2.hash());
+        assert_ne!(loaded.hash(), id1.hash());
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(path.parent().unwrap());
+    }
+
+    #[test]
+    fn load_rejects_wrong_size() {
+        let path = tempfile();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"too short").unwrap();
+        let err = load_identity(&path).unwrap_err();
+        assert!(matches!(err, StorageError::InvalidSize { .. }));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(path.parent().unwrap());
+    }
+}

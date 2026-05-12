@@ -1,0 +1,18 @@
+//! Token-шифрование Reticulum для Min: AES-256-CBC encrypt, AES-256+AES-128 decrypt
+//! (forward-compat), HKDF-SHA256 для derived keys, ConstantTime HMAC compare.
+//!
+//! Wire-format Identity.encrypt output (как в reference RNS 1.2.5):
+//! ```text
+//! ephemeral_pub_x25519 (32) || iv (16) || aes-cbc_ciphertext || hmac_sha256 (32)
+//! ```
+//!
+//! Reference: `RNS/Identity.py:909-936`, `RNS/Cryptography/Token.py:40-115`,
+//! `RNS/Cryptography/HKDF.py`. Код не копируется — реализация по описанию.
+
+pub mod hkdf_kdf;
+pub mod identity_crypto;
+pub mod pkcs7;
+pub mod token;
+
+pub use identity_crypto::{decrypt, encrypt, IdentityCryptoError};
+pub use token::{Token, TokenError};

@@ -11,6 +11,8 @@
 //! Destination hash (для SINGLE) = `SHA-256( SHA-256(name_utf8)[:10] || identity_hash )[:16]`,
 //! где `name_utf8` это `app_name` либо `app_name.aspect1.aspect2…` без identity hex.
 
+pub mod storage;
+
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
@@ -44,6 +46,15 @@ pub struct PrivateIdentity {
     enc_secret: StaticSecret,
 }
 
+impl std::fmt::Debug for PrivateIdentity {
+    /// Безопасный Debug: показывает только публичный hash, без приватных ключей.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateIdentity")
+            .field("hash", &hex::encode(self.hash()))
+            .finish_non_exhaustive()
+    }
+}
+
 impl PrivateIdentity {
     /// Сгенерировать новую identity с криптографически стойкой случайностью.
     pub fn generate() -> Self {
@@ -65,6 +76,25 @@ impl PrivateIdentity {
             sign_key,
             enc_secret,
         }
+    }
+
+    /// Сериализовать приватные ключи в 64 байта: `X25519_priv (32) || Ed25519_priv (32)`.
+    /// Тот же формат, что `RNS.Identity.load_private_key` — даёт прозрачную совместимость
+    /// для импорта/экспорта identity между Min и reference RNS.
+    pub fn private_bytes(&self) -> [u8; 64] {
+        let mut out = [0u8; 64];
+        out[..32].copy_from_slice(&self.enc_secret.to_bytes());
+        out[32..].copy_from_slice(&self.sign_key.to_bytes());
+        out
+    }
+
+    /// Восстановить identity из 64-байтового представления (формат `RNS`).
+    pub fn from_private_bytes(bytes: &[u8; 64]) -> Self {
+        let mut enc_arr = [0u8; 32];
+        enc_arr.copy_from_slice(&bytes[..32]);
+        let mut sign_arr = [0u8; 32];
+        sign_arr.copy_from_slice(&bytes[32..]);
+        Self::from_seeds(sign_arr, enc_arr)
     }
 
     /// Публичная часть identity.
@@ -89,6 +119,12 @@ impl PrivateIdentity {
     /// X25519 pub (32) || Ed25519 pub (32) = 64 байта.
     pub fn public_bytes(&self) -> [u8; 64] {
         self.public().to_bytes()
+    }
+
+    /// X25519 Diffie-Hellman: общий secret с peer'ом по его X25519 public key.
+    pub fn diffie_hellman(&self, peer_pub: &[u8; 32]) -> [u8; 32] {
+        let peer = PublicKey::from(*peer_pub);
+        self.enc_secret.diffie_hellman(&peer).to_bytes()
     }
 }
 
@@ -128,6 +164,11 @@ impl PublicIdentity {
         out[..32].copy_from_slice(self.encryption_pub.as_bytes());
         out[32..].copy_from_slice(self.verifying_key.as_bytes());
         out
+    }
+
+    /// Сырые 32 байта X25519 публичного ключа.
+    pub fn encryption_pub_bytes(&self) -> [u8; 32] {
+        *self.encryption_pub.as_bytes()
     }
 
     /// Identity hash = `SHA-256(X25519_pub || Ed25519_pub)[:16]`.

@@ -1,14 +1,17 @@
-//! `min` — минимальный CLI для smoke-test Reticulum interop в Шаге 1c.
+//! `min` — CLI для Min (privacy-first mesh-мессенджер).
 //!
 //! Subcommands:
-//! - `identity-show` — сгенерировать identity, напечатать hashes (отладочный).
+//! - `identity-create` — сгенерировать persistent identity, сохранить в `~/.config/min/<name>.identity`.
+//! - `identity-show` — показать hash identity (по имени из файла или эфемерной).
 //! - `announce` — подключиться к серверу, отправить announce, закрыть.
-//! - `listen` — подключиться к серверу, печатать входящие announce пока есть peer.
+//! - `listen` — подключиться к серверу, печатать входящие announce.
 
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity};
 use min_packet::AnnouncePacket;
 use min_transport::TcpAnnounceClient;
@@ -25,8 +28,21 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Сгенерировать identity и напечатать её хеши.
+    /// Сгенерировать новую persistent identity и сохранить в `~/.config/min/<name>.identity`.
+    IdentityCreate {
+        /// Имя identity (используется как имя файла).
+        #[arg(long)]
+        name: String,
+        /// Перезаписать существующий файл (по умолчанию операция падает).
+        #[arg(long, default_value_t = false)]
+        force: bool,
+    },
+    /// Показать hash identity и destination. Если задано `--name` — загрузить из файла,
+    /// иначе сгенерировать эфемерную (только для отладки).
     IdentityShow {
+        /// Имя сохранённой identity. Если не задано — генерируется новая.
+        #[arg(long)]
+        name: Option<String>,
         #[arg(long, default_value = "min")]
         app: String,
         #[arg(long)]
@@ -63,7 +79,8 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Command::IdentityShow { app, aspect } => identity_show(app, aspect),
+        Command::IdentityCreate { name, force } => identity_create(name, force),
+        Command::IdentityShow { name, app, aspect } => identity_show(name, app, aspect),
         Command::Announce {
             server,
             app,
@@ -74,17 +91,44 @@ async fn main() -> Result<()> {
     }
 }
 
+/// Путь к persistent identity-файлу по имени.
+fn identity_path(name: &str) -> Result<PathBuf> {
+    let base = dirs::config_dir()
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .context("не удалось определить config-директорию")?;
+    Ok(base.join("min").join(format!("{name}.identity")))
+}
+
+fn identity_create(name: String, force: bool) -> Result<()> {
+    let path = identity_path(&name)?;
+    let id = PrivateIdentity::generate();
+    save_identity(&path, &id, force)
+        .with_context(|| format!("сохранение identity в {}", path.display()))?;
+    println!("created identity: {}", id.public().hex_hash());
+    println!("path: {}", path.display());
+    Ok(())
+}
+
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
-fn identity_show(app: String, aspect: Vec<String>) -> Result<()> {
-    let id = PrivateIdentity::generate();
+fn identity_show(name: Option<String>, app: String, aspect: Vec<String>) -> Result<()> {
+    let (id, source) = match name {
+        Some(n) => {
+            let path = identity_path(&n)?;
+            let id = load_identity(&path)
+                .with_context(|| format!("загрузка identity из {}", path.display()))?;
+            (id, format!("loaded from {}", path.display()))
+        }
+        None => (PrivateIdentity::generate(), "ephemeral (not saved)".to_string()),
+    };
     let pub_id = id.public();
     let aspect_refs: Vec<&str> = aspect.iter().map(|s| s.as_str()).collect();
     let dest = Destination::single_input(&pub_id, &app, &aspect_refs)?;
 
+    println!("source           : {source}");
     println!("identity_hash    : {}", pub_id.hex_hash());
     println!("destination_hash : {}", dest.hex_hash());
     println!("display_name     : {}", dest.display_name);

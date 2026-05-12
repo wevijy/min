@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/min-identity",
     "crates/min-packet",
+    "crates/min-crypto",
     "crates/min-transport",
     "crates/min-cli",
 ]
@@ -22,6 +23,11 @@ x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 sha2 = "0.10"
 rand = "0.8"
 rand_core = "0.6"
+aes = "0.8"
+cbc = { version = "0.1", features = ["std"] }
+hmac = "0.12"
+hkdf = "0.12"
+subtle = "2.5"
 
 # Runtime
 tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "net", "io-util", "signal", "sync", "time"] }
@@ -34,6 +40,7 @@ thiserror = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 hex = "0.4"
+dirs = "5.0"
 
 [profile.release]
 lto = "thin"

@@ -9,9 +9,11 @@
 //! `python-rns/RNS/Interfaces/TCPInterface.py::HDLC`.
 
 pub mod announce;
+pub mod data;
 pub mod hdlc;
 pub mod header;
 
 pub use announce::{AnnouncePacket, AnnounceParseError};
+pub use data::{DataPacket, DataParseError};
 pub use hdlc::{hdlc_decode_frame, hdlc_encode, split_hdlc_frames, HdlcError};
 pub use header::{PacketFlags, PacketType, DestinationType as PacketDestinationType, HeaderType, TransportType};

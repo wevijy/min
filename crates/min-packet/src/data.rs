@@ -1,0 +1,196 @@
+//! Data-пакет Reticulum к SINGLE destination.
+//!
+//! Wire-format (HEADER_1, BROADCAST, SINGLE, DATA, без ratchet):
+//! ```text
+//! flags (1)         = 0x00
+//! hops (1)
+//! destination_hash (16)
+//! context (1)       = 0x00 (NONE)
+//! encrypted_token   = ephemeral_pub(32) || iv(16) || ciphertext(N*16) || hmac(32)
+//! ```
+//!
+//! HEADER_2 (transport-relay) добавляет `transport_id (16)` между `hops` и `destination_hash`.
+//! Мы как originator всегда шлём HEADER_1; принимаем оба.
+
+use min_identity::TRUNCATED_HASH_LEN;
+use thiserror::Error;
+
+use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
+
+pub const CONTEXT_NONE: u8 = 0x00;
+/// Минимальный envelope (Token output) — 32 ephemeral + 16 iv + 16 ciphertext + 32 hmac = 96.
+const MIN_TOKEN_LEN: usize = 32 + 16 + 16 + 32;
+const HEADER1_OVERHEAD: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
+const HEADER2_OVERHEAD: usize = HEADER1_OVERHEAD + TRUNCATED_HASH_LEN; // 35
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataPacket {
+    pub destination_hash: [u8; TRUNCATED_HASH_LEN],
+    pub context: u8,
+    pub hops: u8,
+    pub transport_id: Option<[u8; TRUNCATED_HASH_LEN]>,
+    pub encrypted_token: Vec<u8>,
+}
+
+#[derive(Debug, Error)]
+pub enum DataParseError {
+    #[error("слишком короткий буфер: {got} байт, минимум {min}")]
+    TooShort { got: usize, min: usize },
+    #[error("неподдерживаемые flags 0x{0:02x}: ожидался базовый DATA-пакет к SINGLE")]
+    UnsupportedFlags(u8),
+}
+
+impl DataPacket {
+    /// Собрать пакет с уже зашифрованным envelope (`min-crypto::encrypt` output).
+    pub fn new(
+        destination_hash: [u8; TRUNCATED_HASH_LEN],
+        encrypted_token: Vec<u8>,
+        context: u8,
+    ) -> Self {
+        Self {
+            destination_hash,
+            context,
+            hops: 0,
+            transport_id: None,
+            encrypted_token,
+        }
+    }
+
+    /// Сериализовать в HEADER_1 wire-байты (мы — originator).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let flags = PacketFlags {
+            header_type: HeaderType::Header1,
+            context_flag: false,
+            transport_type: TransportType::Broadcast,
+            destination_type: DestinationType::Single,
+            packet_type: PacketType::Data,
+        };
+        let mut out = Vec::with_capacity(HEADER1_OVERHEAD + self.encrypted_token.len());
+        out.push(flags.pack());
+        out.push(self.hops);
+        out.extend_from_slice(&self.destination_hash);
+        out.push(self.context);
+        out.extend_from_slice(&self.encrypted_token);
+        out
+    }
+
+    /// Парсить wire-байты. Принимаются HEADER_1 и HEADER_2 (без ratchet).
+    pub fn from_bytes(buf: &[u8]) -> Result<Self, DataParseError> {
+        if buf.len() < HEADER1_OVERHEAD + MIN_TOKEN_LEN {
+            return Err(DataParseError::TooShort {
+                got: buf.len(),
+                min: HEADER1_OVERHEAD + MIN_TOKEN_LEN,
+            });
+        }
+        let flags_byte = buf[0];
+        let flags = PacketFlags::unpack(flags_byte);
+        let supported = !flags.context_flag
+            && flags.destination_type == DestinationType::Single
+            && flags.packet_type == PacketType::Data;
+        if !supported {
+            return Err(DataParseError::UnsupportedFlags(flags_byte));
+        }
+
+        let hops = buf[1];
+        let (transport_id, mut cursor) = match flags.header_type {
+            HeaderType::Header1 => (None, 2usize),
+            HeaderType::Header2 => {
+                if buf.len() < HEADER2_OVERHEAD + MIN_TOKEN_LEN {
+                    return Err(DataParseError::TooShort {
+                        got: buf.len(),
+                        min: HEADER2_OVERHEAD + MIN_TOKEN_LEN,
+                    });
+                }
+                let mut tid = [0u8; TRUNCATED_HASH_LEN];
+                tid.copy_from_slice(&buf[2..2 + TRUNCATED_HASH_LEN]);
+                (Some(tid), 2 + TRUNCATED_HASH_LEN)
+            }
+        };
+
+        let mut destination_hash = [0u8; TRUNCATED_HASH_LEN];
+        destination_hash.copy_from_slice(&buf[cursor..cursor + TRUNCATED_HASH_LEN]);
+        cursor += TRUNCATED_HASH_LEN;
+
+        let context = buf[cursor];
+        cursor += 1;
+
+        let encrypted_token = buf[cursor..].to_vec();
+
+        Ok(Self {
+            destination_hash,
+            context,
+            hops,
+            transport_id,
+            encrypted_token,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_token(len: usize) -> Vec<u8> {
+        // Имитация envelope с минимальным валидным размером, заполнен 0xAB.
+        vec![0xABu8; len.max(MIN_TOKEN_LEN)]
+    }
+
+    #[test]
+    fn header1_to_from_bytes_roundtrip() {
+        let pkt = DataPacket::new([0x11; TRUNCATED_HASH_LEN], dummy_token(120), CONTEXT_NONE);
+        let bytes = pkt.to_bytes();
+        let parsed = DataPacket::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed, pkt);
+        assert_eq!(parsed.transport_id, None);
+    }
+
+    #[test]
+    fn data_packet_flags_byte_is_zero() {
+        // HEADER_1, BROADCAST, SINGLE, DATA, без context_flag → 0x00
+        let pkt = DataPacket::new([0u8; 16], dummy_token(96), CONTEXT_NONE);
+        let bytes = pkt.to_bytes();
+        assert_eq!(bytes[0], 0x00);
+        assert_eq!(bytes[1], 0); // hops
+        assert_eq!(bytes[2 + TRUNCATED_HASH_LEN], CONTEXT_NONE);
+    }
+
+    #[test]
+    fn from_bytes_rejects_non_data_flags() {
+        let mut buf = vec![0u8; HEADER1_OVERHEAD + MIN_TOKEN_LEN];
+        buf[0] = 0x01; // ANNOUNCE flags
+        assert!(matches!(
+            DataPacket::from_bytes(&buf),
+            Err(DataParseError::UnsupportedFlags(0x01))
+        ));
+    }
+
+    #[test]
+    fn from_bytes_rejects_short_buffer() {
+        let short = vec![0u8; 30];
+        assert!(matches!(
+            DataPacket::from_bytes(&short),
+            Err(DataParseError::TooShort { .. })
+        ));
+    }
+
+    #[test]
+    fn header2_parsing_extracts_transport_id() {
+        // Construct HEADER_2 DATA packet by hand.
+        // flags = HEADER_2 (1<<6) | SINGLE (0<<2) | DATA (0) = 0x40, плюс transport bit для relay
+        // RNS использует transport_type=TRANSPORT (1<<4) при HEADER_2 → 0x50.
+        let mut buf = Vec::new();
+        buf.push(0x50); // header2 + transport + single + data
+        buf.push(1); // hops = 1
+        let transport_id = [0x55u8; TRUNCATED_HASH_LEN];
+        buf.extend_from_slice(&transport_id);
+        let dest_hash = [0x77u8; TRUNCATED_HASH_LEN];
+        buf.extend_from_slice(&dest_hash);
+        buf.push(CONTEXT_NONE);
+        buf.extend_from_slice(&dummy_token(100));
+
+        let parsed = DataPacket::from_bytes(&buf).unwrap();
+        assert_eq!(parsed.transport_id, Some(transport_id));
+        assert_eq!(parsed.destination_hash, dest_hash);
+        assert_eq!(parsed.hops, 1);
+    }
+}
