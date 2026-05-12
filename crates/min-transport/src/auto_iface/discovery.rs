@@ -58,8 +58,10 @@ pub enum DiscoveryEvent {
 }
 
 /// Handle вокруг запущенного discovery: rx-канал событий + join-handles на background задачи.
+/// `sock` экспонирован чтобы supervisor мог слать unicast реверс-announce'ы через тот же сокет.
 pub struct DiscoveryHandle {
     pub events: mpsc::Receiver<DiscoveryEvent>,
+    pub sock: Arc<UdpSocket>,
     pub announce_task: JoinHandle<()>,
     pub recv_task: JoinHandle<()>,
 }
@@ -226,6 +228,7 @@ pub fn start(cfg: DiscoveryConfig) -> io::Result<DiscoveryHandle> {
 
     Ok(DiscoveryHandle {
         events: rx,
+        sock,
         announce_task,
         recv_task,
     })

@@ -14,6 +14,8 @@
 
 pub mod discovery;
 pub mod group;
+pub mod peer_table;
+pub mod supervisor;
 
 pub use discovery::{
     if_nametoindex, start as start_discovery, DiscoveryConfig, DiscoveryEvent, DiscoveryHandle,
@@ -24,3 +26,16 @@ pub use group::{
     ANNOUNCE_INTERVAL, PEER_JOB_INTERVAL, PEERING_TIMEOUT, REVERSE_PEERING_INTERVAL,
     PEERING_HASH_LEN,
 };
+pub use peer_table::{PeerEvent, PeerState, PeerTable, TickOutcome};
+pub use supervisor::{start as start_supervisor, SupervisorHandle};
+
+/// Высокоуровневый запуск AutoInterface: discovery + supervisor одной функцией.
+///
+/// Возвращает [`SupervisorHandle`] с каналом `peer_events` (Connected/Disconnected)
+/// и тремя background задачами (announce, recv, coordinator).
+pub fn start_auto_interface(cfg: DiscoveryConfig) -> std::io::Result<SupervisorHandle> {
+    let group_id = cfg.group_id.clone();
+    let port = cfg.discovery_port;
+    let discovery = start_discovery(cfg)?;
+    Ok(start_supervisor(discovery, group_id, port))
+}
