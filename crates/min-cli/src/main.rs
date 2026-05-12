@@ -129,13 +129,18 @@ enum Command {
         /// вывода на стороне получателя.
         #[arg(long)]
         to: String,
-        /// Public key получателя (64 байта = 128 hex chars). Должен быть известен заранее
-        /// (на этом этапе нет path-discovery через path-request).
+        /// Public key получателя (64 байта = 128 hex chars). Если опустить — отправится
+        /// path-request, и публичный ключ получится из path-response (announce от relay).
+        /// Reference: `RNS/Transport.py::request_path` (3c).
         #[arg(long)]
-        to_pub: String,
+        to_pub: Option<String>,
         /// Текст сообщения (UTF-8).
         #[arg(long)]
         text: String,
+        /// Таймаут ожидания path-response (RNS PATH_REQUEST_TIMEOUT = 15s).
+        /// Игнорируется, если `--to-pub` указан.
+        #[arg(long, default_value_t = 15)]
+        path_timeout: u64,
     },
 }
 
@@ -174,7 +179,8 @@ async fn main() -> Result<()> {
             to,
             to_pub,
             text,
-        } => send(identity, server, to, to_pub, text).await,
+            path_timeout,
+        } => send(identity, server, to, to_pub, text, path_timeout).await,
         Command::Link {
             identity,
             server,
@@ -879,12 +885,17 @@ fn handle_incoming_data(
 }
 
 /// Однократно отправить LXMF-сообщение к destination.
+///
+/// Если `to_pub_hex.is_none()` — отправляет path-request и ждёт path-response
+/// (announce от relay) с матчем `destination_hash == to`. Reference RNS:
+/// `Transport.py::request_path`, `PATH_REQUEST_TIMEOUT=15s`.
 async fn send(
     identity_name: String,
     server: String,
     to_hex: String,
-    to_pub_hex: String,
+    to_pub_hex: Option<String>,
     text: String,
+    path_timeout_secs: u64,
 ) -> Result<()> {
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
@@ -896,14 +907,40 @@ async fn send(
     let mut to_arr = [0u8; 16];
     to_arr.copy_from_slice(&to_bytes);
 
-    let to_pub_bytes = hex::decode(&to_pub_hex).context("--to-pub не hex")?;
-    if to_pub_bytes.len() != 64 {
-        anyhow::bail!("--to-pub должен быть 64 байта (128 hex chars), получено {}", to_pub_bytes.len());
-    }
-    let mut to_pub_arr = [0u8; 64];
-    to_pub_arr.copy_from_slice(&to_pub_bytes);
-    let recipient_pub = PublicIdentity::from_bytes(&to_pub_arr)
-        .map_err(|e| anyhow::anyhow!("--to-pub не валидный PublicIdentity: {e}"))?;
+    // Persistent connection: announce + (path-request) + data в одном TCP. rnsd удаляет path
+    // при закрытии TCP, так что если разделить — data придёт от «unknown peer».
+    let mut client = TcpAnnounceClient::connect(&server).await?;
+
+    // 1. Свой announce — обеспечивает рreverse-path для recipient (rnsd должен знать обратный путь).
+    let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])?;
+    let initial_announce = AnnouncePacket::build(
+        &me,
+        &my_lxmf_dest,
+        generate_random_hash(),
+        identity_name.as_bytes(),
+    );
+    client.send_announce(&initial_announce).await.context("send sender announce")?;
+    info!(my_dest = %hex::encode(my_lxmf_dest.hash), "sent sender announce");
+    tokio::time::sleep(Duration::from_millis(500)).await; // дать rnsd commit
+
+    // 2. Получить публичный ключ адресата (из CLI или через path-request).
+    let recipient_pub = match to_pub_hex {
+        Some(hex) => {
+            let bytes = hex::decode(&hex).context("--to-pub не hex")?;
+            if bytes.len() != 64 {
+                anyhow::bail!("--to-pub должен быть 64 байта (128 hex chars), получено {}", bytes.len());
+            }
+            let mut arr = [0u8; 64];
+            arr.copy_from_slice(&bytes);
+            PublicIdentity::from_bytes(&arr)
+                .map_err(|e| anyhow::anyhow!("--to-pub не валидный PublicIdentity: {e}"))?
+        }
+        None => {
+            resolve_via_path_request(&mut client, to_arr, Duration::from_secs(path_timeout_secs))
+                .await
+                .context("path-request → path-response")?
+        }
+    };
 
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -920,20 +957,6 @@ async fn send(
         "sending LXMF"
     );
 
-    // Persistent connection: announce + data в одном TCP. rnsd удаляет path
-    // при закрытии TCP, так что если разделить — data придёт от «unknown peer».
-    let mut client = TcpAnnounceClient::connect(&server).await?;
-
-    let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])?;
-    let initial_announce = AnnouncePacket::build(
-        &me,
-        &my_lxmf_dest,
-        generate_random_hash(),
-        identity_name.as_bytes(),
-    );
-    client.send_announce(&initial_announce).await.context("send sender announce")?;
-    tokio::time::sleep(Duration::from_millis(2000)).await;
-
     let wire = packet.to_bytes();
     info!(
         wire_bytes = wire.len(),
@@ -946,6 +969,77 @@ async fn send(
     client.close().await.ok();
     info!("LXMF sent");
     Ok(())
+}
+
+/// Сгенерировать 16-байтовый случайный tag для path-request
+/// (`Identity.get_random_hash()` — `TRUNCATED_HASHLENGTH/8 = 16` байт).
+fn random_tag() -> [u8; 16] {
+    let mut out = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut out);
+    out
+}
+
+/// Отправить path-request на `target_hash` и дождаться announce от relay с матчем
+/// `destination_hash == target_hash`. Принимает оба context'а (NONE / PATH_RESPONSE)
+/// и оба header (HEADER_1 / HEADER_2) — `verify()` + dest-match является основным gate'ом.
+async fn resolve_via_path_request(
+    client: &mut TcpAnnounceClient,
+    target_hash: [u8; 16],
+    timeout: Duration,
+) -> Result<PublicIdentity> {
+    let tag = random_tag();
+    let pr = min_packet::PathRequest::new(target_hash, tag);
+    info!(
+        target = %hex::encode(target_hash),
+        tag = %hex::encode(tag),
+        timeout_s = timeout.as_secs(),
+        "sending path-request",
+    );
+    client.send_path_request(&pr).await.context("send path-request")?;
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            anyhow::bail!(
+                "path-request timeout {}s — relay не вернул announce для {}",
+                timeout.as_secs(),
+                hex::encode(target_hash),
+            );
+        }
+        let remaining = deadline - now;
+        match client.recv_packet(remaining).await? {
+            Some(IncomingPacket::Announce(announce)) => {
+                if announce.destination_hash != target_hash {
+                    tracing::debug!(
+                        got = %hex::encode(announce.destination_hash),
+                        want = %hex::encode(target_hash),
+                        "announce от другого destination, пропускаем",
+                    );
+                    continue;
+                }
+                let verified = announce
+                    .verify()
+                    .map_err(|e| anyhow::anyhow!("path-response announce.verify: {e}"))?;
+                info!(
+                    is_path_response = announce.is_path_response,
+                    hops = announce.hops,
+                    identity = %verified.hex_hash(),
+                    "path-response received",
+                );
+                return Ok(verified);
+            }
+            Some(other) => {
+                tracing::debug!(?other, "пакет не announce, пропускаем");
+            }
+            None => {
+                anyhow::bail!(
+                    "path-request timeout {}s (recv_packet returned None)",
+                    timeout.as_secs()
+                );
+            }
+        }
+    }
 }
 
 fn generate_random_hash() -> [u8; 10] {
