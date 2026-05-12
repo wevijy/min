@@ -8,6 +8,7 @@
 //! - `run` — длинноживущий процесс: announce + listen + decrypt incoming LXMF.
 //! - `send` — однократная отправка LXMF-сообщения к destination.
 
+mod announce_rate;
 mod config;
 mod link_state;
 
@@ -510,6 +511,12 @@ async fn run_server(
     // Skip первый мгновенный тик (он сразу после старта бесполезен).
     path_gc_tick.tick().await;
 
+    let mut announce_limiter = announce_rate::AnnounceRateLimiter::new(
+        cfg.announce.capacity_bps,
+        cfg.announce.rate_cap_percent,
+        Duration::from_secs(cfg.announce.window_secs),
+    );
+
     loop {
         let deadline_fut = async {
             match deadline {
@@ -521,11 +528,21 @@ async fn run_server(
         tokio::select! {
             _ = announce_tick.tick() => {
                 let raw = build_self_announce(&me, &identity_name, &my_lxmf_dest).to_bytes();
-                let n = sender.broadcast(raw).await;
-                if n > 0 {
-                    tracing::debug!(receivers = n, "self-announce broadcast");
+                let bytes = raw.len() as u64;
+                let now = std::time::Instant::now();
+                if !announce_limiter.can_send(now, bytes) {
+                    tracing::warn!(
+                        bytes_in_window = announce_limiter.bytes_in_window(now),
+                        "announce rate-cap hit, skipping self-announce"
+                    );
                 } else {
-                    tracing::trace!("self-announce: no peers connected");
+                    let n = sender.broadcast(raw).await;
+                    if n > 0 {
+                        announce_limiter.record_sent(now, bytes);
+                        tracing::debug!(receivers = n, "self-announce broadcast");
+                    } else {
+                        tracing::trace!("self-announce: no peers connected");
+                    }
                 }
             }
 
@@ -706,6 +723,12 @@ async fn run_auto(
         tokio::time::interval(Duration::from_secs(config::PATH_GC_INTERVAL_SECS));
     path_gc_tick.tick().await;
 
+    let mut announce_limiter = announce_rate::AnnounceRateLimiter::new(
+        app_cfg.announce.capacity_bps,
+        app_cfg.announce.rate_cap_percent,
+        Duration::from_secs(app_cfg.announce.window_secs),
+    );
+
     loop {
         let deadline_fut = async {
             match deadline {
@@ -717,12 +740,20 @@ async fn run_auto(
         tokio::select! {
             _ = announce_tick.tick() => {
                 let raw = build_self_announce(&me, &identity_name, &my_lxmf_dest).to_bytes();
+                let bytes = raw.len() as u64;
+                let now = std::time::Instant::now();
                 let peer_n = handle.live_peer_count().await;
                 if peer_n == 0 {
                     tracing::trace!("self-announce skipped: no live peers yet");
+                } else if !announce_limiter.can_send(now, bytes) {
+                    tracing::warn!(
+                        bytes_in_window = announce_limiter.bytes_in_window(now),
+                        "announce rate-cap hit, skipping self-announce"
+                    );
                 } else {
                     let errors = handle.broadcast(&raw).await;
                     if errors.is_empty() {
+                        announce_limiter.record_sent(now, bytes);
                         tracing::debug!(peers = peer_n, "self-announce broadcast");
                     } else {
                         for (addr, e) in errors {

@@ -15,6 +15,10 @@ use serde::Deserialize;
 pub const DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS: u64 = 10;
 /// Default `rate_cap_percent` — 2% bandwidth. Зеркалит `Reticulum.py:ANNOUNCE_CAP = 2.0`.
 pub const DEFAULT_ANNOUNCE_RATE_CAP_PERCENT: f32 = 2.0;
+/// Default `capacity_bps` для rate-cap. 1 Mbps — разумно для Wi-Fi/Ethernet.
+pub const DEFAULT_ANNOUNCE_CAPACITY_BPS: u64 = 1_000_000;
+/// Default `window_secs` для rolling-window счётчика байт.
+pub const DEFAULT_ANNOUNCE_WINDOW_SECS: u64 = 60;
 /// Default `[path] ttl_secs` — 7 дней. Зеркалит `Transport.py:DESTINATION_TIMEOUT = 7*24*60*60`.
 pub const DEFAULT_PATH_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 /// Интервал GC-тика для path-table'а. 60 секунд: достаточно часто, чтобы TTL рабочий,
@@ -61,6 +65,11 @@ pub struct AnnounceConfig {
     pub self_interval_secs: u64,
     /// Потолок bandwidth для announce'ов на интерфейсе, проценты.
     pub rate_cap_percent: f32,
+    /// Предполагаемая capacity интерфейса в bits/sec (для расчёта rate-cap).
+    /// Default 1 Mbps. Для LoRa/BLE снижать до реальной capacity.
+    pub capacity_bps: u64,
+    /// Скользящее окно для rolling-counter, секунды.
+    pub window_secs: u64,
 }
 
 impl Default for AnnounceConfig {
@@ -68,6 +77,8 @@ impl Default for AnnounceConfig {
         Self {
             self_interval_secs: DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS,
             rate_cap_percent: DEFAULT_ANNOUNCE_RATE_CAP_PERCENT,
+            capacity_bps: DEFAULT_ANNOUNCE_CAPACITY_BPS,
+            window_secs: DEFAULT_ANNOUNCE_WINDOW_SECS,
         }
     }
 }
@@ -137,6 +148,8 @@ mod tests {
         assert_eq!(cfg.transport.mode, TransportMode::Off);
         assert_eq!(cfg.announce.self_interval_secs, 10);
         assert!((cfg.announce.rate_cap_percent - 2.0).abs() < 1e-6);
+        assert_eq!(cfg.announce.capacity_bps, DEFAULT_ANNOUNCE_CAPACITY_BPS);
+        assert_eq!(cfg.announce.window_secs, DEFAULT_ANNOUNCE_WINDOW_SECS);
         assert_eq!(cfg.path.ttl_secs, DEFAULT_PATH_TTL_SECS);
         assert!(cfg.interface.is_empty());
     }
