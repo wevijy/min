@@ -1,0 +1,320 @@
+//! Announce-пакет Reticulum.
+//!
+//! Шаг 1b: только базовый announce без ratchet и без HEADER_2. Wire-формат
+//! полного пакета (HEADER_1, BROADCAST, SINGLE, ANNOUNCE, без ratchet):
+//!
+//! ```text
+//! flags (1)            = 0x01
+//! hops (1)             = 0
+//! destination_hash (16)
+//! context (1)          = 0x00 (NONE)
+//! public_key (64)      = X25519_pub || Ed25519_pub
+//! name_hash (10)
+//! random_hash (10)     = 5 random + 5 timestamp BE seconds
+//! signature (64)       = Ed25519(destination_hash || public_key || name_hash || random_hash || app_data)
+//! app_data (variable)
+//! ```
+//!
+//! Подпись считается **с** `destination_hash` в signed_data, но в payload его нет —
+//! он живёт только в header. Это привязывает подпись к конкретному адресу
+//! и защищает от replay в другой destination.
+
+use min_identity::{Destination, PrivateIdentity, PublicIdentity, NAME_HASH_LEN, TRUNCATED_HASH_LEN};
+use thiserror::Error;
+
+use crate::header::{
+    DestinationType, HeaderType, PacketFlags, PacketType, TransportType,
+};
+
+pub const PUBLIC_KEY_LEN: usize = 64;
+pub const RANDOM_HASH_LEN: usize = 10;
+pub const SIGNATURE_LEN: usize = 64;
+pub const CONTEXT_NONE: u8 = 0x00;
+/// Минимальный размер announce-пакета без app_data: header (19) + payload (148) = 167 байт.
+pub const MIN_ANNOUNCE_LEN: usize =
+    1 + 1 + TRUNCATED_HASH_LEN + 1 + PUBLIC_KEY_LEN + NAME_HASH_LEN + RANDOM_HASH_LEN + SIGNATURE_LEN;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnouncePacket {
+    pub destination_hash: [u8; TRUNCATED_HASH_LEN],
+    pub public_key: [u8; PUBLIC_KEY_LEN],
+    pub name_hash: [u8; NAME_HASH_LEN],
+    pub random_hash: [u8; RANDOM_HASH_LEN],
+    pub signature: [u8; SIGNATURE_LEN],
+    pub app_data: Vec<u8>,
+}
+
+#[derive(Debug, Error)]
+pub enum AnnounceParseError {
+    #[error("слишком короткий буфер: {got} байт, минимум {min}")]
+    TooShort { got: usize, min: usize },
+    #[error("неожиданный context = 0x{0:02x}, ожидался 0x00 (NONE) для базового announce")]
+    UnexpectedContext(u8),
+    #[error("неподдерживаемые flags 0x{0:02x}: Шаг 1b принимает только базовый announce без ratchet/HEADER_2")]
+    UnsupportedFlags(u8),
+}
+
+impl AnnouncePacket {
+    /// Собрать и подписать announce. `random_hash` задаётся снаружи (тестируемость и
+    /// возможность зафиксировать timestamp в `[5..10]` для golden test).
+    ///
+    /// Для эфирного использования `random_hash` строится как
+    /// `5 случайных байт || 5 байт UNIX-time-seconds big-endian` — это формат reference RNS.
+    pub fn build(
+        identity: &PrivateIdentity,
+        destination: &Destination,
+        random_hash: [u8; RANDOM_HASH_LEN],
+        app_data: &[u8],
+    ) -> Self {
+        let public_key = identity.public_bytes();
+        let destination_hash = destination.hash;
+        let name_hash = destination.name_hash;
+
+        let mut signed = Vec::with_capacity(
+            TRUNCATED_HASH_LEN + PUBLIC_KEY_LEN + NAME_HASH_LEN + RANDOM_HASH_LEN + app_data.len(),
+        );
+        signed.extend_from_slice(&destination_hash);
+        signed.extend_from_slice(&public_key);
+        signed.extend_from_slice(&name_hash);
+        signed.extend_from_slice(&random_hash);
+        signed.extend_from_slice(app_data);
+
+        let signature = identity.sign(&signed);
+
+        Self {
+            destination_hash,
+            public_key,
+            name_hash,
+            random_hash,
+            signature,
+            app_data: app_data.to_vec(),
+        }
+    }
+
+    /// Сериализовать в wire-байты (без HDLC framing). Длина = 167 + app_data.len().
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let flags = PacketFlags {
+            header_type: HeaderType::Header1,
+            context_flag: false,
+            transport_type: TransportType::Broadcast,
+            destination_type: DestinationType::Single,
+            packet_type: PacketType::Announce,
+        };
+
+        let mut out = Vec::with_capacity(MIN_ANNOUNCE_LEN + self.app_data.len());
+        out.push(flags.pack());
+        out.push(0); // hops
+        out.extend_from_slice(&self.destination_hash);
+        out.push(CONTEXT_NONE);
+        out.extend_from_slice(&self.public_key);
+        out.extend_from_slice(&self.name_hash);
+        out.extend_from_slice(&self.random_hash);
+        out.extend_from_slice(&self.signature);
+        out.extend_from_slice(&self.app_data);
+        out
+    }
+
+    /// Парсить wire-байты в `AnnouncePacket`. Поддерживается только базовый announce
+    /// (HEADER_1, BROADCAST, SINGLE, ANNOUNCE, без ratchet).
+    pub fn from_bytes(buf: &[u8]) -> Result<Self, AnnounceParseError> {
+        if buf.len() < MIN_ANNOUNCE_LEN {
+            return Err(AnnounceParseError::TooShort {
+                got: buf.len(),
+                min: MIN_ANNOUNCE_LEN,
+            });
+        }
+
+        let flags_byte = buf[0];
+        let flags = PacketFlags::unpack(flags_byte);
+        let supported = flags.header_type == HeaderType::Header1
+            && !flags.context_flag
+            && flags.transport_type == TransportType::Broadcast
+            && flags.destination_type == DestinationType::Single
+            && flags.packet_type == PacketType::Announce;
+        if !supported {
+            return Err(AnnounceParseError::UnsupportedFlags(flags_byte));
+        }
+
+        // hops в buf[1] — не используется в верификации, просто сохраняем семантику.
+        let _hops = buf[1];
+
+        let mut destination_hash = [0u8; TRUNCATED_HASH_LEN];
+        destination_hash.copy_from_slice(&buf[2..2 + TRUNCATED_HASH_LEN]);
+        let mut cursor = 2 + TRUNCATED_HASH_LEN;
+
+        let context_byte = buf[cursor];
+        if context_byte != CONTEXT_NONE {
+            return Err(AnnounceParseError::UnexpectedContext(context_byte));
+        }
+        cursor += 1;
+
+        let mut public_key = [0u8; PUBLIC_KEY_LEN];
+        public_key.copy_from_slice(&buf[cursor..cursor + PUBLIC_KEY_LEN]);
+        cursor += PUBLIC_KEY_LEN;
+
+        let mut name_hash = [0u8; NAME_HASH_LEN];
+        name_hash.copy_from_slice(&buf[cursor..cursor + NAME_HASH_LEN]);
+        cursor += NAME_HASH_LEN;
+
+        let mut random_hash = [0u8; RANDOM_HASH_LEN];
+        random_hash.copy_from_slice(&buf[cursor..cursor + RANDOM_HASH_LEN]);
+        cursor += RANDOM_HASH_LEN;
+
+        let mut signature = [0u8; SIGNATURE_LEN];
+        signature.copy_from_slice(&buf[cursor..cursor + SIGNATURE_LEN]);
+        cursor += SIGNATURE_LEN;
+
+        let app_data = buf[cursor..].to_vec();
+
+        Ok(Self {
+            destination_hash,
+            public_key,
+            name_hash,
+            random_hash,
+            signature,
+            app_data,
+        })
+    }
+
+    /// Проверить подпись и cross-check destination_hash == SHA-256(name_hash || identity_hash)[:16].
+    /// Возвращает `Ok(public_identity)` если announce валиден.
+    pub fn verify(&self) -> Result<PublicIdentity, AnnounceVerifyError> {
+        let pub_identity = PublicIdentity::from_bytes(&self.public_key)
+            .map_err(|_| AnnounceVerifyError::InvalidPublicKey)?;
+
+        // Подпись над signed_data = dest_hash + pub_key + name_hash + random_hash + app_data.
+        let mut signed = Vec::with_capacity(
+            TRUNCATED_HASH_LEN
+                + PUBLIC_KEY_LEN
+                + NAME_HASH_LEN
+                + RANDOM_HASH_LEN
+                + self.app_data.len(),
+        );
+        signed.extend_from_slice(&self.destination_hash);
+        signed.extend_from_slice(&self.public_key);
+        signed.extend_from_slice(&self.name_hash);
+        signed.extend_from_slice(&self.random_hash);
+        signed.extend_from_slice(&self.app_data);
+
+        if !pub_identity.verify(&signed, &self.signature) {
+            return Err(AnnounceVerifyError::BadSignature);
+        }
+
+        // Cross-check: destination_hash должен соответствовать name_hash + identity_hash.
+        let expected = compute_destination_hash_from_parts(&self.name_hash, &pub_identity.hash());
+        if expected != self.destination_hash {
+            return Err(AnnounceVerifyError::DestinationMismatch);
+        }
+
+        Ok(pub_identity)
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum AnnounceVerifyError {
+    #[error("публичный ключ невалиден (нельзя восстановить Ed25519/X25519)")]
+    InvalidPublicKey,
+    #[error("подпись announce невалидна")]
+    BadSignature,
+    #[error("destination_hash в заголовке не совпадает с SHA-256(name_hash || identity_hash)[:16]")]
+    DestinationMismatch,
+}
+
+fn compute_destination_hash_from_parts(
+    name_hash: &[u8; NAME_HASH_LEN],
+    identity_hash: &[u8; TRUNCATED_HASH_LEN],
+) -> [u8; TRUNCATED_HASH_LEN] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(name_hash);
+    hasher.update(identity_hash);
+    let digest = hasher.finalize();
+    let mut out = [0u8; TRUNCATED_HASH_LEN];
+    out.copy_from_slice(&digest[..TRUNCATED_HASH_LEN]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use min_identity::PrivateIdentity;
+
+    fn make_random_hash(seed: u8) -> [u8; RANDOM_HASH_LEN] {
+        let mut h = [0u8; RANDOM_HASH_LEN];
+        for (i, b) in h.iter_mut().enumerate() {
+            *b = seed.wrapping_add(i as u8);
+        }
+        h
+    }
+
+    #[test]
+    fn build_then_to_bytes_then_from_bytes_roundtrip() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let rh = make_random_hash(0x42);
+
+        let announce = AnnouncePacket::build(&id, &dest, rh, b"");
+        let bytes = announce.to_bytes();
+        assert_eq!(bytes.len(), MIN_ANNOUNCE_LEN);
+        let parsed = AnnouncePacket::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed, announce);
+    }
+
+    #[test]
+    fn roundtrip_with_app_data() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let rh = make_random_hash(0x07);
+        let app = b"hello, mesh";
+
+        let announce = AnnouncePacket::build(&id, &dest, rh, app);
+        let bytes = announce.to_bytes();
+        assert_eq!(bytes.len(), MIN_ANNOUNCE_LEN + app.len());
+        let parsed = AnnouncePacket::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed.app_data, app);
+    }
+
+    #[test]
+    fn verify_accepts_well_formed_announce() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let announce = AnnouncePacket::build(&id, &dest, make_random_hash(1), b"meta");
+        let verified = announce.verify().expect("должен валидироваться");
+        assert_eq!(verified.hash(), id.public().hash());
+    }
+
+    #[test]
+    fn verify_rejects_tampered_app_data() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(2), b"orig");
+        announce.app_data = b"tamp".to_vec();
+        assert!(matches!(announce.verify(), Err(AnnounceVerifyError::BadSignature)));
+    }
+
+    #[test]
+    fn verify_rejects_wrong_destination_hash() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(3), b"");
+        // Поменяем dest_hash на чужой, но оставим signature от исходного — обе проверки должны провалиться.
+        announce.destination_hash[0] ^= 0xFF;
+        let err = announce.verify().unwrap_err();
+        // Сначала упадёт подпись (т.к. подпись содержит dest_hash), это ожидаемо.
+        assert!(matches!(err, AnnounceVerifyError::BadSignature));
+    }
+
+    #[test]
+    fn from_bytes_rejects_short_buffer() {
+        let err = AnnouncePacket::from_bytes(&[0x01, 0x00]).unwrap_err();
+        assert!(matches!(err, AnnounceParseError::TooShort { .. }));
+    }
+
+    #[test]
+    fn from_bytes_rejects_non_announce_flags() {
+        let mut buf = vec![0u8; MIN_ANNOUNCE_LEN];
+        buf[0] = 0x00; // DATA
+        let err = AnnouncePacket::from_bytes(&buf).unwrap_err();
+        assert!(matches!(err, AnnounceParseError::UnsupportedFlags(0x00)));
+    }
+}

@@ -173,6 +173,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "min-packet"
+version = "0.0.1"
+dependencies = [
+ "hex",
+ "min-identity",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "pkcs8"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

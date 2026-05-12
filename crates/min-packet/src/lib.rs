@@ -1,0 +1,17 @@
+//! Wire-формат Reticulum-пакетов и HDLC-кадрирование для TCP-транспорта.
+//!
+//! Шаг 1b покрывает только тип пакета `ANNOUNCE` без ratchet и без поддержки
+//! `HEADER_2` (transport-relay). Этого достаточно для smoke-test'а wire-compat
+//! с reference Python `rnsd` через TCP.
+//!
+//! Reference (читается как описание формата, код не копируется):
+//! `python-rns/RNS/Packet.py`, `python-rns/RNS/Destination.py::announce`,
+//! `python-rns/RNS/Interfaces/TCPInterface.py::HDLC`.
+
+pub mod announce;
+pub mod hdlc;
+pub mod header;
+
+pub use announce::{AnnouncePacket, AnnounceParseError};
+pub use hdlc::{hdlc_decode_frame, hdlc_encode, split_hdlc_frames, HdlcError};
+pub use header::{PacketFlags, PacketType, DestinationType as PacketDestinationType, HeaderType, TransportType};

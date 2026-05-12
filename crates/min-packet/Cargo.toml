@@ -1,0 +1,17 @@
+[package]
+name = "min-packet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[dependencies]
+min-identity = { path = "../min-identity" }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+hex = { workspace = true }

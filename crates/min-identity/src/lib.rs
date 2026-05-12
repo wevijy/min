@@ -55,6 +55,18 @@ impl PrivateIdentity {
         }
     }
 
+    /// Создать identity из фиксированных seed-байт. Используется в interop-тестах
+    /// для детерминированной генерации; в продакшн-коде применять только если
+    /// seed получен из криптографически стойкого источника (HKDF, OS RNG и т.п.).
+    pub fn from_seeds(sign_seed: [u8; 32], enc_seed: [u8; 32]) -> Self {
+        let sign_key = SigningKey::from_bytes(&sign_seed);
+        let enc_secret = StaticSecret::from(enc_seed);
+        Self {
+            sign_key,
+            enc_secret,
+        }
+    }
+
     /// Публичная часть identity.
     pub fn public(&self) -> PublicIdentity {
         PublicIdentity {
@@ -158,6 +170,8 @@ pub struct Destination {
     pub identity_hash: [u8; TRUNCATED_HASH_LEN],
     /// Hash destination как такового (16 байт). Это адрес, на который шлются пакеты.
     pub hash: [u8; TRUNCATED_HASH_LEN],
+    /// Hash имени destination (10 байт, без identity hex) — попадает в announce-payload.
+    pub name_hash: [u8; NAME_HASH_LEN],
     /// Полное display name: `app_name.identity_hex.aspect1.aspect2`.
     pub display_name: String,
 }
@@ -189,12 +203,14 @@ impl Destination {
         let identity_hash = identity.hash();
         let hashing_name = build_hashing_name(app_name, aspects);
         let display_name = build_display_name(app_name, &identity.hex_hash(), aspects);
-        let hash = compute_destination_hash(&hashing_name, &identity_hash);
+        let name_hash = compute_name_hash(&hashing_name);
+        let hash = compute_destination_hash_from_name_hash(&name_hash, &identity_hash);
 
         Ok(Self {
             destination_type: DestinationType::Single,
             identity_hash,
             hash,
+            name_hash,
             display_name,
         })
     }
@@ -241,18 +257,23 @@ fn build_display_name(app_name: &str, identity_hex: &str, aspects: &[&str]) -> S
     s
 }
 
-/// Destination hash = SHA-256( SHA-256(name_utf8)[:10] || identity_hash )[:16].
-fn compute_destination_hash(
-    hashing_name: &str,
+/// name_hash = `SHA-256(hashing_name)[:10]`. Используется как в destination hash, так и в announce payload.
+fn compute_name_hash(hashing_name: &str) -> [u8; NAME_HASH_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(hashing_name.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; NAME_HASH_LEN];
+    out.copy_from_slice(&digest[..NAME_HASH_LEN]);
+    out
+}
+
+/// Destination hash = `SHA-256( name_hash || identity_hash )[:16]`.
+fn compute_destination_hash_from_name_hash(
+    name_hash: &[u8; NAME_HASH_LEN],
     identity_hash: &[u8; TRUNCATED_HASH_LEN],
 ) -> [u8; TRUNCATED_HASH_LEN] {
-    let mut name_hasher = Sha256::new();
-    name_hasher.update(hashing_name.as_bytes());
-    let name_full = name_hasher.finalize();
-    let name_prefix = &name_full[..NAME_HASH_LEN];
-
     let mut hasher = Sha256::new();
-    hasher.update(name_prefix);
+    hasher.update(name_hash);
     hasher.update(identity_hash);
     let digest = hasher.finalize();
 
