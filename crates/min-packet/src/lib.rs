@@ -12,8 +12,14 @@ pub mod announce;
 pub mod data;
 pub mod hdlc;
 pub mod header;
+pub mod link;
 
 pub use announce::{AnnouncePacket, AnnounceParseError};
 pub use data::{DataPacket, DataParseError};
 pub use hdlc::{hdlc_decode_frame, hdlc_encode, split_hdlc_frames, HdlcError};
 pub use header::{PacketFlags, PacketType, DestinationType as PacketDestinationType, HeaderType, TransportType};
+pub use link::{
+    compute_link_id, parse_signalling, signalling_bytes, signed_data_for_proof, LinkParseError,
+    LinkProof, LinkRequest, LRPROOF_CONTEXT, LR_CONTEXT_NONE, MODE_AES256_CBC, RNS_MTU,
+    SIGNALLING_LEN,
+};
