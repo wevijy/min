@@ -1,0 +1,102 @@
+//! Integration test: полная цепочка Шага 2d **без сетевого слоя**.
+//!
+//! Alice строит LXMF → Token-шифрует → DataPacket → wire bytes.
+//! Bob парсит wire bytes → DataPacket → decrypt → парсит LXMF → verify Ed25519.
+//!
+//! Это покрывает все криптографические и wire-format слои Шага 2 без зависимости
+//! от forwarding-поведения внешнего rnsd-relay (отдельная история для Шага 3).
+
+use min_crypto::{decrypt, encrypt};
+use min_identity::{Destination, PrivateIdentity};
+use min_lxmf::{build as lxmf_build, parse as lxmf_parse, verify as lxmf_verify};
+use min_packet::DataPacket;
+
+const LXMF_APP: &str = "lxmf";
+const LXMF_ASPECT: &str = "delivery";
+
+#[test]
+fn alice_to_bob_full_stack() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+
+    let bob_dest = Destination::single_input(&bob.public(), LXMF_APP, &[LXMF_ASPECT]).unwrap();
+
+    // -- Alice side --
+    let timestamp = 1_700_000_001.5;
+    let content = "Привет, Bob! From Alice через полный стек.".as_bytes();
+    let lxmf_bytes = lxmf_build(&alice, bob_dest.hash, timestamp, content);
+
+    let envelope = encrypt(&bob.public(), &lxmf_bytes);
+    let packet = DataPacket::new(bob_dest.hash, envelope, 0x00);
+    let wire = packet.to_bytes();
+
+    // -- Bob side --
+    let parsed_packet = DataPacket::from_bytes(&wire).expect("parse DataPacket");
+    assert_eq!(parsed_packet.destination_hash, bob_dest.hash);
+
+    let lxmf_bytes_decoded = decrypt(&bob, &parsed_packet.encrypted_token).expect("decrypt");
+    assert_eq!(lxmf_bytes_decoded, lxmf_bytes);
+
+    let msg = lxmf_parse(&lxmf_bytes_decoded).expect("lxmf parse");
+    assert_eq!(msg.destination_hash, bob_dest.hash);
+    assert_eq!(msg.source_hash, alice.public().hash());
+    assert_eq!(msg.content, content);
+    assert!((msg.timestamp - timestamp).abs() < 1e-6);
+
+    // Verify требует знать source public — в реальной жизни Bob получил бы её
+    // из ранее принятого announce и сохранил в PathTable. Здесь передаём напрямую.
+    lxmf_verify(&msg, &alice.public(), &lxmf_bytes_decoded).expect("verify Ed25519");
+}
+
+#[test]
+fn bob_replies_to_alice_full_stack() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+
+    let alice_dest = Destination::single_input(&alice.public(), LXMF_APP, &[LXMF_ASPECT]).unwrap();
+
+    // -- Bob side --
+    let timestamp = 1_700_000_002.0;
+    let content = "Reply from Bob".as_bytes();
+    let lxmf_bytes = lxmf_build(&bob, alice_dest.hash, timestamp, content);
+    let envelope = encrypt(&alice.public(), &lxmf_bytes);
+    let packet = DataPacket::new(alice_dest.hash, envelope, 0x00);
+    let wire = packet.to_bytes();
+
+    // -- Alice side --
+    let parsed_packet = DataPacket::from_bytes(&wire).unwrap();
+    let lxmf_bytes_decoded = decrypt(&alice, &parsed_packet.encrypted_token).unwrap();
+    let msg = lxmf_parse(&lxmf_bytes_decoded).unwrap();
+    assert_eq!(msg.content, content);
+    lxmf_verify(&msg, &bob.public(), &lxmf_bytes_decoded).unwrap();
+}
+
+#[test]
+fn tampered_ciphertext_is_caught() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = Destination::single_input(&bob.public(), LXMF_APP, &[LXMF_ASPECT]).unwrap();
+
+    let lxmf_bytes = lxmf_build(&alice, bob_dest.hash, 1.0, b"sensitive");
+    let mut envelope = encrypt(&bob.public(), &lxmf_bytes);
+    envelope[50] ^= 0x01;
+    let packet = DataPacket::new(bob_dest.hash, envelope, 0x00);
+    let wire = packet.to_bytes();
+    let parsed = DataPacket::from_bytes(&wire).unwrap();
+    assert!(decrypt(&bob, &parsed.encrypted_token).is_err());
+}
+
+#[test]
+fn wrong_recipient_cannot_decrypt() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let eve = PrivateIdentity::generate();
+    let bob_dest = Destination::single_input(&bob.public(), LXMF_APP, &[LXMF_ASPECT]).unwrap();
+
+    let lxmf_bytes = lxmf_build(&alice, bob_dest.hash, 1.0, b"only for bob");
+    let envelope = encrypt(&bob.public(), &lxmf_bytes);
+    let packet = DataPacket::new(bob_dest.hash, envelope, 0x00);
+    let wire = packet.to_bytes();
+    let parsed = DataPacket::from_bytes(&wire).unwrap();
+    assert!(decrypt(&eve, &parsed.encrypted_token).is_err());
+}

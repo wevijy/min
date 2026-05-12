@@ -79,6 +79,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
+name = "autocfg"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
+
+[[package]]
 name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -431,8 +437,11 @@ dependencies = [
  "clap",
  "dirs",
  "hex",
+ "min-crypto",
  "min-identity",
+ "min-lxmf",
  "min-packet",
+ "min-path",
  "min-transport",
  "rand",
  "tokio",
@@ -471,6 +480,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "min-lxmf"
+version = "0.0.1"
+dependencies = [
+ "hex",
+ "min-identity",
+ "rmp",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "min-packet"
 version = "0.0.1"
 dependencies = [
@@ -479,6 +499,14 @@ dependencies = [
  "min-identity",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "min-path"
+version = "0.0.1"
+dependencies = [
+ "min-identity",
+ "min-packet",
 ]
 
 [[package]]
@@ -511,6 +539,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "num-traits"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
+dependencies = [
+ "autocfg",
 ]
 
 [[package]]
@@ -631,6 +668,15 @@ name = "regex-syntax"
 version = "0.8.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
+
+[[package]]
+name = "rmp"
+version = "0.8.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ba8be72d372b2c9b35542551678538b562e7cf86c3315773cae48dfbfe7790c"
+dependencies = [
+ "num-traits",
+]
 
 [[package]]
 name = "rustc_version"

@@ -6,4 +6,4 @@
 
 pub mod tcp_client;
 
-pub use tcp_client::{send_announce, ClientError, TcpAnnounceClient};
+pub use tcp_client::{send_announce, ClientError, IncomingPacket, TcpAnnounceClient};

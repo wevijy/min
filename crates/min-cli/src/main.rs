@@ -5,6 +5,8 @@
 //! - `identity-show` — показать hash identity (по имени из файла или эфемерной).
 //! - `announce` — подключиться к серверу, отправить announce, закрыть.
 //! - `listen` — подключиться к серверу, печатать входящие announce.
+//! - `run` — длинноживущий процесс: announce + listen + decrypt incoming LXMF.
+//! - `send` — однократная отправка LXMF-сообщения к destination.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,11 +14,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use min_identity::storage::{load_identity, save_identity};
-use min_identity::{Destination, PrivateIdentity};
-use min_packet::AnnouncePacket;
-use min_transport::TcpAnnounceClient;
+use min_identity::{Destination, PrivateIdentity, PublicIdentity};
+use min_packet::{AnnouncePacket, DataPacket};
+use min_path::PathTable;
+use min_transport::{IncomingPacket, TcpAnnounceClient};
 use rand::RngCore;
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
@@ -71,6 +74,39 @@ enum Command {
         #[arg(long, default_value_t = 30)]
         seconds: u64,
     },
+    /// Длинноживущий процесс: announce себя, слушать входящие announce и LXMF-сообщения.
+    Run {
+        /// Имя persistent identity (`~/.config/min/<name>.identity`).
+        #[arg(long)]
+        identity: String,
+        #[arg(long)]
+        server: String,
+        /// Aspect destination для LXMF (по умолчанию "delivery", совместимо с Sideband/Columba).
+        #[arg(long, default_value = "delivery")]
+        aspect: String,
+        /// Сколько секунд работать. 0 = бесконечно (до Ctrl-C или закрытия peer).
+        #[arg(long, default_value_t = 0)]
+        seconds: u64,
+    },
+    /// Отправить одноразовое LXMF-сообщение к recipient destination.
+    Send {
+        /// Имя persistent identity отправителя.
+        #[arg(long)]
+        identity: String,
+        #[arg(long)]
+        server: String,
+        /// Hex destination_hash получателя (16 байт = 32 hex chars). Берётся из `min run`
+        /// вывода на стороне получателя.
+        #[arg(long)]
+        to: String,
+        /// Public key получателя (64 байта = 128 hex chars). Должен быть известен заранее
+        /// (на этом этапе нет path-discovery через path-request).
+        #[arg(long)]
+        to_pub: String,
+        /// Текст сообщения (UTF-8).
+        #[arg(long)]
+        text: String,
+    },
 }
 
 #[tokio::main]
@@ -88,6 +124,19 @@ async fn main() -> Result<()> {
             app_data,
         } => announce(server, app, aspect, app_data).await,
         Command::Listen { server, seconds } => listen(server, seconds).await,
+        Command::Run {
+            identity,
+            server,
+            aspect,
+            seconds,
+        } => run(identity, server, aspect, seconds).await,
+        Command::Send {
+            identity,
+            server,
+            to,
+            to_pub,
+            text,
+        } => send(identity, server, to, to_pub, text).await,
     }
 }
 
@@ -130,6 +179,7 @@ fn identity_show(name: Option<String>, app: String, aspect: Vec<String>) -> Resu
 
     println!("source           : {source}");
     println!("identity_hash    : {}", pub_id.hex_hash());
+    println!("public_bytes     : {}", hex::encode(pub_id.to_bytes()));
     println!("destination_hash : {}", dest.hex_hash());
     println!("display_name     : {}", dest.display_name);
     Ok(())
@@ -230,6 +280,209 @@ async fn listen(server: String, seconds: u64) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     }
+}
+
+/// Длинноживущий процесс: announce identity, слушать входящие announce и LXMF data.
+async fn run(identity_name: String, server: String, aspect: String, seconds: u64) -> Result<()> {
+    let path = identity_path(&identity_name)?;
+    let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
+    let my_pub = me.public();
+
+    let lxmf_aspects = [aspect.as_str()];
+    let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
+
+    let mut client = TcpAnnounceClient::connect(&server)
+        .await
+        .with_context(|| format!("connect {server}"))?;
+
+    // Сразу шлём announce о своём LXMF destination, чтобы другие могли нам писать.
+    let initial_announce = AnnouncePacket::build(
+        &me,
+        &my_lxmf_dest,
+        generate_random_hash(),
+        identity_name.as_bytes(),
+    );
+    client.send_announce(&initial_announce).await.context("send initial announce")?;
+
+    info!(
+        identity = %my_pub.hex_hash(),
+        lxmf_destination = %my_lxmf_dest.hex_hash(),
+        "started run loop"
+    );
+
+    let mut path_table = PathTable::new();
+    let deadline = if seconds == 0 {
+        None
+    } else {
+        Some(tokio::time::Instant::now() + Duration::from_secs(seconds))
+    };
+
+    loop {
+        let recv_timeout = match deadline {
+            Some(d) => {
+                let now = tokio::time::Instant::now();
+                if now >= d {
+                    info!("run window elapsed");
+                    return Ok(());
+                }
+                d - now
+            }
+            None => Duration::from_secs(60 * 60),
+        };
+
+        match client.recv_packet(recv_timeout).await {
+            Ok(Some(IncomingPacket::Announce(announce))) => {
+                handle_incoming_announce(&announce, &mut path_table);
+            }
+            Ok(Some(IncomingPacket::Data(data))) => {
+                handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
+            }
+            Ok(None) => {}
+            Err(min_transport::ClientError::PeerClosed) => {
+                warn!("peer closed connection, exiting run");
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+fn handle_incoming_announce(announce: &AnnouncePacket, table: &mut PathTable) {
+    match announce.verify() {
+        Ok(pub_id) => {
+            let display = if announce.app_data.is_empty() {
+                String::new()
+            } else {
+                format!(" name={}", String::from_utf8_lossy(&announce.app_data))
+            };
+            println!(
+                "[announce] destination={} identity={}{}",
+                hex::encode(announce.destination_hash),
+                pub_id.hex_hash(),
+                display
+            );
+            table.record(announce, pub_id);
+        }
+        Err(e) => warn!(error = %e, "rejected invalid announce"),
+    }
+}
+
+fn handle_incoming_data(
+    data: &DataPacket,
+    me: &PrivateIdentity,
+    my_lxmf_dest_hash: &[u8; 16],
+    table: &PathTable,
+) {
+    if data.destination_hash != *my_lxmf_dest_hash {
+        // Не для нас (через relay летит чужой трафик) — игнорируем.
+        return;
+    }
+    let plaintext = match min_crypto::decrypt(me, &data.encrypted_token) {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(error = %e, "не смогли расшифровать data к нашему destination");
+            return;
+        }
+    };
+
+    let lxmf = match min_lxmf::parse(&plaintext) {
+        Ok(m) => m,
+        Err(e) => {
+            warn!(error = %e, "не смогли распарсить LXMF");
+            return;
+        }
+    };
+
+    // Найти source identity в path table для verify.
+    let source_pub: Option<PublicIdentity> = table
+        .destinations()
+        .find_map(|(_, entry)| (entry.public_identity.hash() == lxmf.source_hash).then(|| entry.public_identity.clone()));
+
+    let verify_status = match &source_pub {
+        Some(pub_id) => match min_lxmf::verify(&lxmf, pub_id, &plaintext) {
+            Ok(()) => "verified".to_string(),
+            Err(e) => format!("VERIFY-FAIL: {e}"),
+        },
+        None => "UNKNOWN-SOURCE (announce не получен)".to_string(),
+    };
+
+    println!(
+        "[lxmf {}] from={} ts={} text={}",
+        verify_status,
+        hex::encode(lxmf.source_hash),
+        lxmf.timestamp,
+        String::from_utf8_lossy(&lxmf.content)
+    );
+}
+
+/// Однократно отправить LXMF-сообщение к destination.
+async fn send(
+    identity_name: String,
+    server: String,
+    to_hex: String,
+    to_pub_hex: String,
+    text: String,
+) -> Result<()> {
+    let path = identity_path(&identity_name)?;
+    let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
+
+    let to_bytes = hex::decode(&to_hex).context("--to не hex")?;
+    if to_bytes.len() != 16 {
+        anyhow::bail!("--to должен быть 16 байт (32 hex chars), получено {}", to_bytes.len());
+    }
+    let mut to_arr = [0u8; 16];
+    to_arr.copy_from_slice(&to_bytes);
+
+    let to_pub_bytes = hex::decode(&to_pub_hex).context("--to-pub не hex")?;
+    if to_pub_bytes.len() != 64 {
+        anyhow::bail!("--to-pub должен быть 64 байта (128 hex chars), получено {}", to_pub_bytes.len());
+    }
+    let mut to_pub_arr = [0u8; 64];
+    to_pub_arr.copy_from_slice(&to_pub_bytes);
+    let recipient_pub = PublicIdentity::from_bytes(&to_pub_arr)
+        .map_err(|e| anyhow::anyhow!("--to-pub не валидный PublicIdentity: {e}"))?;
+
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let lxmf_bytes = min_lxmf::build(&me, to_arr, timestamp, text.as_bytes());
+    let envelope = min_crypto::encrypt(&recipient_pub, &lxmf_bytes);
+    let packet = DataPacket::new(to_arr, envelope, 0x00);
+
+    info!(
+        from = %me.public().hex_hash(),
+        to = %hex::encode(to_arr),
+        bytes = lxmf_bytes.len(),
+        "sending LXMF"
+    );
+
+    // Persistent connection: announce + data в одном TCP. rnsd удаляет path
+    // при закрытии TCP, так что если разделить — data придёт от «unknown peer».
+    let mut client = TcpAnnounceClient::connect(&server).await?;
+
+    let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])?;
+    let initial_announce = AnnouncePacket::build(
+        &me,
+        &my_lxmf_dest,
+        generate_random_hash(),
+        identity_name.as_bytes(),
+    );
+    client.send_announce(&initial_announce).await.context("send sender announce")?;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+
+    let wire = packet.to_bytes();
+    info!(
+        wire_bytes = wire.len(),
+        flags = format!("0x{:02x}", wire[0]),
+        first_24_hex = %hex::encode(&wire[..24.min(wire.len())]),
+        "data packet wire preview"
+    );
+    client.send_data(&packet).await.context("send data")?;
+    tokio::time::sleep(Duration::from_millis(5000)).await;
+    client.close().await.ok();
+    info!("LXMF sent");
+    Ok(())
 }
 
 fn generate_random_hash() -> [u8; 10] {

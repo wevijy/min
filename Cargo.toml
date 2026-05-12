@@ -4,6 +4,8 @@ members = [
     "crates/min-identity",
     "crates/min-packet",
     "crates/min-crypto",
+    "crates/min-lxmf",
+    "crates/min-path",
     "crates/min-transport",
     "crates/min-cli",
 ]
@@ -28,6 +30,7 @@ cbc = { version = "0.1", features = ["std"] }
 hmac = "0.12"
 hkdf = "0.12"
 subtle = "2.5"
+rmp = "0.8"
 
 # Runtime
 tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "net", "io-util", "signal", "sync", "time"] }

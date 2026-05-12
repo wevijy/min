@@ -14,6 +14,9 @@ path = "src/main.rs"
 [dependencies]
 min-identity = { path = "../min-identity" }
 min-packet = { path = "../min-packet" }
+min-crypto = { path = "../min-crypto" }
+min-lxmf = { path = "../min-lxmf" }
+min-path = { path = "../min-path" }
 min-transport = { path = "../min-transport" }
 tokio = { workspace = true }
 clap = { workspace = true }

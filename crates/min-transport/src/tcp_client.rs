@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use min_packet::{
     hdlc_decode_frame, hdlc_encode, split_hdlc_frames, AnnouncePacket, AnnounceParseError,
-    HdlcError,
+    DataPacket, HdlcError,
 };
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -52,25 +52,34 @@ impl TcpAnnounceClient {
 
     /// Отправить announce-пакет. Сериализуется, оборачивается HDLC, пишется в сокет.
     pub async fn send_announce(&mut self, packet: &AnnouncePacket) -> Result<(), ClientError> {
-        let raw = packet.to_bytes();
-        let framed = hdlc_encode(&raw);
-        trace!(packet_bytes = raw.len(), framed_bytes = framed.len(), "sending announce");
+        self.send_raw(&packet.to_bytes()).await
+    }
+
+    /// Отправить data-пакет (зашифрованный envelope внутри).
+    pub async fn send_data(&mut self, packet: &DataPacket) -> Result<(), ClientError> {
+        self.send_raw(&packet.to_bytes()).await
+    }
+
+    async fn send_raw(&mut self, raw: &[u8]) -> Result<(), ClientError> {
+        let framed = hdlc_encode(raw);
+        trace!(packet_bytes = raw.len(), framed_bytes = framed.len(), "sending packet");
         self.stream.write_all(&framed).await?;
         self.stream.flush().await?;
         Ok(())
     }
 
-    /// Прочитать один входящий announce. Блокируется до получения целого frame
-    /// или `timeout`. Возвращает `Ok(None)` при таймауте без peer-closed.
+    /// Прочитать один входящий announce. Не-announce frame'ы пропускаются.
     pub async fn recv_announce(
         &mut self,
         timeout: Duration,
     ) -> Result<Option<AnnouncePacket>, ClientError> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            // Попробовать выделить frame из текущего буфера.
-            if let Some(packet) = self.try_extract_announce()? {
-                return Ok(Some(packet));
+            while let Some(pkt) = self.try_extract_packet()? {
+                if let IncomingPacket::Announce(a) = pkt {
+                    return Ok(Some(a));
+                }
+                // Data — пропускаем для этого метода.
             }
 
             if self.rx_buf.len() > MAX_PENDING_FRAME {
@@ -100,18 +109,46 @@ impl TcpAnnounceClient {
         }
     }
 
+    /// Прочитать **любой** входящий пакет (Announce или Data).
+    pub async fn recv_packet(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<IncomingPacket>, ClientError> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(pkt) = self.try_extract_packet()? {
+                return Ok(Some(pkt));
+            }
+
+            if self.rx_buf.len() > MAX_PENDING_FRAME {
+                return Err(ClientError::FrameTooLarge { limit: MAX_PENDING_FRAME });
+            }
+
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Ok(None);
+            }
+            let remaining = deadline - now;
+
+            let mut chunk = vec![0u8; READ_CHUNK];
+            let read_fut = self.stream.read(&mut chunk);
+            match tokio::time::timeout(remaining, read_fut).await {
+                Err(_) => return Ok(None),
+                Ok(Ok(0)) => return Err(ClientError::PeerClosed),
+                Ok(Ok(n)) => self.rx_buf.extend_from_slice(&chunk[..n]),
+                Ok(Err(e)) => return Err(ClientError::Io(e)),
+            }
+        }
+    }
+
     /// Корректно закрыть соединение (half-close write side).
     pub async fn close(&mut self) -> Result<(), ClientError> {
         self.stream.shutdown().await?;
         Ok(())
     }
 
-    /// Попытаться выделить и распарсить один announce из накопленного буфера.
-    ///
-    /// Если найден завершённый HDLC-frame, который декодируется в announce-пакет —
-    /// удаляет его из буфера и возвращает. Если frame не announce — пропускает
-    /// (например, входящие DATA-пакеты от rnsd, которых мы пока не понимаем).
-    fn try_extract_announce(&mut self) -> Result<Option<AnnouncePacket>, ClientError> {
+    /// Попытаться выделить и распарсить один пакет (Announce или Data) из буфера.
+    fn try_extract_packet(&mut self) -> Result<Option<IncomingPacket>, ClientError> {
         let frames: Vec<Vec<u8>> = split_hdlc_frames(&self.rx_buf)
             .into_iter()
             .map(|f| f.to_vec())
@@ -138,17 +175,27 @@ impl TcpAnnounceClient {
                 }
             };
             match AnnouncePacket::from_bytes(&raw) {
-                Ok(packet) => return Ok(Some(packet)),
-                Err(AnnounceParseError::UnsupportedFlags(flags)) => {
-                    trace!(flags = format!("0x{:02x}", flags), "не announce, пропускаем");
+                Ok(packet) => return Ok(Some(IncomingPacket::Announce(packet))),
+                Err(AnnounceParseError::UnsupportedFlags(_)) => {
+                    // Не announce — пробуем как data.
+                    if let Ok(d) = DataPacket::from_bytes(&raw) {
+                        return Ok(Some(IncomingPacket::Data(d)));
+                    }
+                    trace!("пакет не announce и не data, пропускаем");
                 }
                 Err(e) => {
-                    warn!(error = %e, "не парсится как announce, пропускаем");
+                    warn!(error = %e, "ошибка парсинга announce, пропускаем");
                 }
             }
         }
         Ok(None)
     }
+}
+
+#[derive(Debug)]
+pub enum IncomingPacket {
+    Announce(AnnouncePacket),
+    Data(DataPacket),
 }
 
 /// Удобный one-shot: подключиться, отправить один announce, корректно закрыть.
