@@ -438,6 +438,12 @@ async fn run_server(
     );
 
     let mut path_table = PathTable::new();
+    // Live Link sessions: `link_id` (16 байт) → `derived_key` (64 байта AES_256_CBC).
+    // Используется для decrypt'а входящих DataPacket-over-Link. Cleanup при
+    // peer-disconnect / link teardown — отложено на 3b расширения / 3e
+    // (полноценный Link state machine).
+    let mut live_links: std::collections::HashMap<[u8; 16], [u8; 64]> =
+        std::collections::HashMap::new();
     let deadline = if seconds == 0 {
         None
     } else {
@@ -483,11 +489,21 @@ async fn run_server(
                         }
                         IncomingPacket::Data(data) => {
                             tracing::debug!(%from, "data from peer");
-                            handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
+                            if data.destination_type == min_packet::PacketDestinationType::Link {
+                                handle_incoming_link_data(&data, &live_links);
+                            } else {
+                                handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
+                            }
                         }
                         IncomingPacket::LinkRequest(lr) => {
                             tracing::info!(%from, link_id = %hex::encode(min_packet::compute_link_id(&lr)), "LR received");
-                            handle_incoming_link_request(&lr, &me, &my_lxmf_dest, &server.outbound);
+                            handle_incoming_link_request(
+                                &lr,
+                                &me,
+                                &my_lxmf_dest,
+                                &server.outbound,
+                                &mut live_links,
+                            );
                         }
                         IncomingPacket::LinkProof(_) => {
                             // Server-mode не инициирует Link'ов, LP в эту сторону — ошибка.
@@ -634,6 +650,22 @@ async fn link_initiator(
         "Link established (initiator side)"
     );
 
+    // 6. Отправить тестовое сообщение через established Link: Token(derived_key)
+    //    encrypt поверх UTF-8 текста, обёртка в DataPacket с destination_type=LINK.
+    let token = min_crypto::Token::from_derived_key(&derived_key[..])
+        .map_err(|e| anyhow::anyhow!("Token::from_derived_key: {e}"))?;
+    let plaintext = format!(
+        "hello over Link from {} ({}!)",
+        identity_name,
+        me.public().hex_hash()
+    );
+    let cipher = token.encrypt(plaintext.as_bytes());
+    let link_data = DataPacket::new_for_link(expected_link_id, cipher, 0x00);
+    client.send_data(&link_data).await.context("send link data")?;
+    println!("link_msg    : {} bytes plaintext отправлено через Link", plaintext.len());
+
+    // Дать responder'у время decrypt'ить и напечатать до закрытия соединения.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     client.close().await.ok();
     Ok(())
 }
@@ -659,6 +691,7 @@ fn handle_incoming_link_request(
     me: &PrivateIdentity,
     my_lxmf_dest: &Destination,
     outbound: &tokio::sync::broadcast::Sender<std::sync::Arc<Vec<u8>>>,
+    live_links: &mut std::collections::HashMap<[u8; 16], [u8; 64]>,
 ) {
     if lr.destination_hash != my_lxmf_dest.hash {
         tracing::debug!(
@@ -696,9 +729,14 @@ fn handle_incoming_link_request(
         signalling: Some(signalling),
     };
 
+    // Сохраняем session key до того как broadcast'нём LP — initiator может ответить
+    // data-пакетом сразу, мы должны быть готовы decrypt'ить.
+    live_links.insert(link_id, derived_key);
+
     info!(
         link_id = %hex::encode(link_id),
         derived_key_preview = %hex::encode(&derived_key[..8]),
+        live_links = live_links.len(),
         "Link established (responder side) — broadcasting LRPROOF"
     );
 
@@ -706,6 +744,40 @@ fn handle_incoming_link_request(
     if outbound.send(std::sync::Arc::new(raw)).is_err() {
         warn!("LP broadcast: нет подписчиков (peer отвалился?)");
     }
+}
+
+/// Расшифровать входящий DataPacket-over-Link через ранее установленный session key.
+fn handle_incoming_link_data(
+    data: &DataPacket,
+    live_links: &std::collections::HashMap<[u8; 16], [u8; 64]>,
+) {
+    let link_id = data.destination_hash;
+    let Some(key) = live_links.get(&link_id) else {
+        tracing::debug!(
+            link_id = %hex::encode(link_id),
+            "DataPacket-over-Link: нет live link (чужой или истёкший), игнор"
+        );
+        return;
+    };
+    let token = match min_crypto::Token::from_derived_key(&key[..]) {
+        Ok(t) => t,
+        Err(e) => {
+            warn!(error = %e, "Token::from_derived_key для session key упал");
+            return;
+        }
+    };
+    let plain = match token.decrypt(&data.encrypted_token) {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(error = %e, "decrypt link data failed");
+            return;
+        }
+    };
+    println!(
+        "[link msg] link_id={} text={}",
+        hex::encode(link_id),
+        String::from_utf8_lossy(&plain)
+    );
 }
 
 /// Собрать AnnouncePacket с нашим LXMF-destination и random_hash.

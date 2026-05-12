@@ -26,6 +26,10 @@ const HEADER2_OVERHEAD: usize = HEADER1_OVERHEAD + TRUNCATED_HASH_LEN; // 35
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataPacket {
     pub destination_hash: [u8; TRUNCATED_HASH_LEN],
+    /// `Single` — обычный DataPacket с identity_crypto envelope (ephemeral X25519 + Token).
+    /// `Link` — DataPacket-over-Link: `destination_hash` = link_id, encrypted_token —
+    /// чистый `Token(derived_key).encrypt(plain)` без X25519-префикса.
+    pub destination_type: DestinationType,
     pub context: u8,
     pub hops: u8,
     pub transport_id: Option<[u8; TRUNCATED_HASH_LEN]>,
@@ -41,7 +45,7 @@ pub enum DataParseError {
 }
 
 impl DataPacket {
-    /// Собрать пакет с уже зашифрованным envelope (`min-crypto::encrypt` output).
+    /// Собрать SINGLE-data пакет (`min-crypto::identity_crypto::encrypt` envelope внутри).
     pub fn new(
         destination_hash: [u8; TRUNCATED_HASH_LEN],
         encrypted_token: Vec<u8>,
@@ -49,6 +53,23 @@ impl DataPacket {
     ) -> Self {
         Self {
             destination_hash,
+            destination_type: DestinationType::Single,
+            context,
+            hops: 0,
+            transport_id: None,
+            encrypted_token,
+        }
+    }
+
+    /// Собрать LINK-data пакет (Token-encrypted через session key, dest_hash=link_id).
+    pub fn new_for_link(
+        link_id: [u8; TRUNCATED_HASH_LEN],
+        encrypted_token: Vec<u8>,
+        context: u8,
+    ) -> Self {
+        Self {
+            destination_hash: link_id,
+            destination_type: DestinationType::Link,
             context,
             hops: 0,
             transport_id: None,
@@ -62,7 +83,7 @@ impl DataPacket {
             header_type: HeaderType::Header1,
             context_flag: false,
             transport_type: TransportType::Broadcast,
-            destination_type: DestinationType::Single,
+            destination_type: self.destination_type,
             packet_type: PacketType::Data,
         };
         let mut out = Vec::with_capacity(HEADER1_OVERHEAD + self.encrypted_token.len());
@@ -85,7 +106,8 @@ impl DataPacket {
         let flags_byte = buf[0];
         let flags = PacketFlags::unpack(flags_byte);
         let supported = !flags.context_flag
-            && flags.destination_type == DestinationType::Single
+            && (flags.destination_type == DestinationType::Single
+                || flags.destination_type == DestinationType::Link)
             && flags.packet_type == PacketType::Data;
         if !supported {
             return Err(DataParseError::UnsupportedFlags(flags_byte));
@@ -118,6 +140,7 @@ impl DataPacket {
 
         Ok(Self {
             destination_hash,
+            destination_type: flags.destination_type,
             context,
             hops,
             transport_id,
@@ -142,6 +165,18 @@ mod tests {
         let parsed = DataPacket::from_bytes(&bytes).unwrap();
         assert_eq!(parsed, pkt);
         assert_eq!(parsed.transport_id, None);
+        assert_eq!(parsed.destination_type, DestinationType::Single);
+    }
+
+    #[test]
+    fn link_data_packet_roundtrip_and_flag_byte() {
+        let pkt = DataPacket::new_for_link([0xCC; TRUNCATED_HASH_LEN], dummy_token(120), CONTEXT_NONE);
+        let bytes = pkt.to_bytes();
+        // HEADER_1, BROADCAST, LINK(3)<<2, DATA = 0b00001100 = 0x0C
+        assert_eq!(bytes[0], 0x0C);
+        let parsed = DataPacket::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed, pkt);
+        assert_eq!(parsed.destination_type, DestinationType::Link);
     }
 
     #[test]
