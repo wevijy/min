@@ -1,0 +1,24 @@
+[package]
+name = "min-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "min"
+path = "src/main.rs"
+
+[dependencies]
+min-identity = { path = "../min-identity" }
+min-packet = { path = "../min-packet" }
+min-transport = { path = "../min-transport" }
+tokio = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }

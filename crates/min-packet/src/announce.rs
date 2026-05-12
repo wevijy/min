@@ -30,9 +30,15 @@ pub const PUBLIC_KEY_LEN: usize = 64;
 pub const RANDOM_HASH_LEN: usize = 10;
 pub const SIGNATURE_LEN: usize = 64;
 pub const CONTEXT_NONE: u8 = 0x00;
-/// Минимальный размер announce-пакета без app_data: header (19) + payload (148) = 167 байт.
-pub const MIN_ANNOUNCE_LEN: usize =
+/// Минимальный размер announce-пакета HEADER_1 без app_data:
+/// header (19) + payload (148) = 167 байт.
+pub const MIN_ANNOUNCE_LEN_HEADER1: usize =
     1 + 1 + TRUNCATED_HASH_LEN + 1 + PUBLIC_KEY_LEN + NAME_HASH_LEN + RANDOM_HASH_LEN + SIGNATURE_LEN;
+/// Минимальный размер announce-пакета HEADER_2 (с transport_id) без app_data:
+/// HEADER_1 минимум + 16 байт transport_id = 183 байт.
+pub const MIN_ANNOUNCE_LEN_HEADER2: usize = MIN_ANNOUNCE_LEN_HEADER1 + TRUNCATED_HASH_LEN;
+/// Алиас для обратной совместимости — равен HEADER_1 минимуму.
+pub const MIN_ANNOUNCE_LEN: usize = MIN_ANNOUNCE_LEN_HEADER1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnnouncePacket {
@@ -42,6 +48,11 @@ pub struct AnnouncePacket {
     pub random_hash: [u8; RANDOM_HASH_LEN],
     pub signature: [u8; SIGNATURE_LEN],
     pub app_data: Vec<u8>,
+    /// Hop count при получении (увеличивается каждым релеем).
+    pub hops: u8,
+    /// Transport id релея — присутствует только если пакет пришёл с HEADER_2.
+    /// При сериализации через `to_bytes()` мы всегда выдаём HEADER_1 (исходящий announce без relay).
+    pub transport_id: Option<[u8; TRUNCATED_HASH_LEN]>,
 }
 
 #[derive(Debug, Error)]
@@ -88,10 +99,13 @@ impl AnnouncePacket {
             random_hash,
             signature,
             app_data: app_data.to_vec(),
+            hops: 0,
+            transport_id: None,
         }
     }
 
-    /// Сериализовать в wire-байты (без HDLC framing). Длина = 167 + app_data.len().
+    /// Сериализовать в wire-байты (без HDLC framing) в формате HEADER_1 BROADCAST.
+    /// Мы — originator, transport_id не пишем. Длина = 167 + app_data.len().
     pub fn to_bytes(&self) -> Vec<u8> {
         let flags = PacketFlags {
             header_type: HeaderType::Header1,
@@ -101,9 +115,9 @@ impl AnnouncePacket {
             packet_type: PacketType::Announce,
         };
 
-        let mut out = Vec::with_capacity(MIN_ANNOUNCE_LEN + self.app_data.len());
+        let mut out = Vec::with_capacity(MIN_ANNOUNCE_LEN_HEADER1 + self.app_data.len());
         out.push(flags.pack());
-        out.push(0); // hops
+        out.push(self.hops);
         out.extend_from_slice(&self.destination_hash);
         out.push(CONTEXT_NONE);
         out.extend_from_slice(&self.public_key);
@@ -114,33 +128,45 @@ impl AnnouncePacket {
         out
     }
 
-    /// Парсить wire-байты в `AnnouncePacket`. Поддерживается только базовый announce
-    /// (HEADER_1, BROADCAST, SINGLE, ANNOUNCE, без ratchet).
+    /// Парсить wire-байты в `AnnouncePacket`. Поддерживаются HEADER_1 (originator)
+    /// и HEADER_2 (через transport-relay), оба без ratchet.
     pub fn from_bytes(buf: &[u8]) -> Result<Self, AnnounceParseError> {
-        if buf.len() < MIN_ANNOUNCE_LEN {
+        if buf.len() < MIN_ANNOUNCE_LEN_HEADER1 {
             return Err(AnnounceParseError::TooShort {
                 got: buf.len(),
-                min: MIN_ANNOUNCE_LEN,
+                min: MIN_ANNOUNCE_LEN_HEADER1,
             });
         }
 
         let flags_byte = buf[0];
         let flags = PacketFlags::unpack(flags_byte);
-        let supported = flags.header_type == HeaderType::Header1
-            && !flags.context_flag
-            && flags.transport_type == TransportType::Broadcast
+        let supported_base = !flags.context_flag
             && flags.destination_type == DestinationType::Single
             && flags.packet_type == PacketType::Announce;
-        if !supported {
+        if !supported_base {
             return Err(AnnounceParseError::UnsupportedFlags(flags_byte));
         }
 
-        // hops в buf[1] — не используется в верификации, просто сохраняем семантику.
-        let _hops = buf[1];
+        let hops = buf[1];
+
+        let (transport_id, mut cursor) = match flags.header_type {
+            HeaderType::Header1 => (None, 2usize),
+            HeaderType::Header2 => {
+                if buf.len() < MIN_ANNOUNCE_LEN_HEADER2 {
+                    return Err(AnnounceParseError::TooShort {
+                        got: buf.len(),
+                        min: MIN_ANNOUNCE_LEN_HEADER2,
+                    });
+                }
+                let mut tid = [0u8; TRUNCATED_HASH_LEN];
+                tid.copy_from_slice(&buf[2..2 + TRUNCATED_HASH_LEN]);
+                (Some(tid), 2 + TRUNCATED_HASH_LEN)
+            }
+        };
 
         let mut destination_hash = [0u8; TRUNCATED_HASH_LEN];
-        destination_hash.copy_from_slice(&buf[2..2 + TRUNCATED_HASH_LEN]);
-        let mut cursor = 2 + TRUNCATED_HASH_LEN;
+        destination_hash.copy_from_slice(&buf[cursor..cursor + TRUNCATED_HASH_LEN]);
+        cursor += TRUNCATED_HASH_LEN;
 
         let context_byte = buf[cursor];
         if context_byte != CONTEXT_NONE {
@@ -173,6 +199,8 @@ impl AnnouncePacket {
             random_hash,
             signature,
             app_data,
+            hops,
+            transport_id,
         })
     }
 

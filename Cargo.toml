@@ -3,9 +3,8 @@ resolver = "2"
 members = [
     "crates/min-identity",
     "crates/min-packet",
-    # Добавляются по мере реализации:
-    # "crates/min-transport",  # Шаг 1c
-    # "crates/min-cli",        # Шаг 1c
+    "crates/min-transport",
+    "crates/min-cli",
 ]
 
 [workspace.package]
