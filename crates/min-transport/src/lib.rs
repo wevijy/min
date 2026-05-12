@@ -1,9 +1,11 @@
 //! TCP-транспорт с HDLC-кадрированием поверх tokio.
 //!
-//! Шаг 1c покрывает только TCPClientInterface — наш узел подключается к серверу
-//! (reference rnsd, в будущем — наш собственный transport-узел) и обменивается
-//! announce-пакетами. Сервер пока не реализуем (Шаг 3 / Слой 2 защиты).
+//! - `tcp_client` — наш узел подключается к удалённому серверу (rnsd или другой Min-инстанс).
+//! - `tcp_server` (Шаг 3a) — наш узел сам слушает входящие TCP-подключения,
+//!   позволяя peer-to-peer без rnsd.
 
 pub mod tcp_client;
+pub mod tcp_server;
 
 pub use tcp_client::{send_announce, ClientError, IncomingPacket, TcpAnnounceClient};
+pub use tcp_server::{serve, ServerEvent, ServerHandle};

@@ -17,7 +17,7 @@ use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_packet::{AnnouncePacket, DataPacket};
 use min_path::PathTable;
-use min_transport::{IncomingPacket, TcpAnnounceClient};
+use min_transport::{IncomingPacket, ServerEvent, ServerHandle, TcpAnnounceClient};
 use rand::RngCore;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -75,12 +75,19 @@ enum Command {
         seconds: u64,
     },
     /// Длинноживущий процесс: announce себя, слушать входящие announce и LXMF-сообщения.
+    ///
+    /// Один из `--server` (TCP-клиент к удалённому peer'у / rnsd) или `--listen`
+    /// (поднять собственный TCP-сервер для входящих peer'ов) обязателен.
     Run {
         /// Имя persistent identity (`~/.config/min/<name>.identity`).
         #[arg(long)]
         identity: String,
-        #[arg(long)]
-        server: String,
+        /// Подключиться как клиент к удалённому peer'у/rnsd. Mutually exclusive c `--listen`.
+        #[arg(long, conflicts_with = "listen")]
+        server: Option<String>,
+        /// Поднять TCP-сервер и слушать входящих peer'ов. Mutually exclusive c `--server`.
+        #[arg(long, conflicts_with = "server")]
+        listen: Option<String>,
         /// Aspect destination для LXMF (по умолчанию "delivery", совместимо с Sideband/Columba).
         #[arg(long, default_value = "delivery")]
         aspect: String,
@@ -127,9 +134,17 @@ async fn main() -> Result<()> {
         Command::Run {
             identity,
             server,
+            listen,
             aspect,
             seconds,
-        } => run(identity, server, aspect, seconds).await,
+        } => match (server, listen) {
+            (Some(s), None) => run_client(identity, s, aspect, seconds).await,
+            (None, Some(l)) => run_server(identity, l, aspect, seconds).await,
+            (None, None) => Err(anyhow::anyhow!(
+                "одно из --server или --listen обязательно"
+            )),
+            (Some(_), Some(_)) => unreachable!("clap conflicts_with предотвращает оба"),
+        },
         Command::Send {
             identity,
             server,
@@ -282,8 +297,13 @@ async fn listen(server: String, seconds: u64) -> Result<()> {
     }
 }
 
-/// Длинноживущий процесс: announce identity, слушать входящие announce и LXMF data.
-async fn run(identity_name: String, server: String, aspect: String, seconds: u64) -> Result<()> {
+/// Длинноживущий процесс в режиме TCP-клиента (наш узел connect'ится к серверу).
+async fn run_client(
+    identity_name: String,
+    server: String,
+    aspect: String,
+    seconds: u64,
+) -> Result<()> {
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
     let my_pub = me.public();
@@ -295,14 +315,11 @@ async fn run(identity_name: String, server: String, aspect: String, seconds: u64
         .await
         .with_context(|| format!("connect {server}"))?;
 
-    // Сразу шлём announce о своём LXMF destination, чтобы другие могли нам писать.
-    let initial_announce = AnnouncePacket::build(
-        &me,
-        &my_lxmf_dest,
-        generate_random_hash(),
-        identity_name.as_bytes(),
-    );
+    // Initial self-announce при подключении: handshake-like, чтобы peer мог
+    // нам сразу слать LXMF без ожидания periodic-цикла.
+    let initial_announce = build_self_announce(&me, &identity_name, &my_lxmf_dest);
     client.send_announce(&initial_announce).await.context("send initial announce")?;
+    let mut last_announce = tokio::time::Instant::now();
 
     info!(
         identity = %my_pub.hex_hash(),
@@ -318,33 +335,147 @@ async fn run(identity_name: String, server: String, aspect: String, seconds: u64
     };
 
     loop {
-        let recv_timeout = match deadline {
-            Some(d) => {
-                let now = tokio::time::Instant::now();
-                if now >= d {
-                    info!("run window elapsed");
-                    return Ok(());
-                }
-                d - now
+        let now = tokio::time::Instant::now();
+        if let Some(d) = deadline {
+            if now >= d {
+                info!("run window elapsed");
+                return Ok(());
             }
-            None => Duration::from_secs(60 * 60),
-        };
+        }
 
-        match client.recv_packet(recv_timeout).await {
+        // Маленький recv-таймаут позволяет периодически проверять, не пора ли
+        // ре-announce'иться. `TcpAnnounceClient` не split на read/write половины,
+        // поэтому используем polling вместо `select!`.
+        let recv_slice = Duration::from_secs(1);
+        match client.recv_packet(recv_slice).await {
             Ok(Some(IncomingPacket::Announce(announce))) => {
                 handle_incoming_announce(&announce, &mut path_table);
             }
             Ok(Some(IncomingPacket::Data(data))) => {
                 handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
             }
-            Ok(None) => {}
+            Ok(None) => {} // recv-таймаут, продолжаем — проверим пора ли ре-announce
             Err(min_transport::ClientError::PeerClosed) => {
                 warn!("peer closed connection, exiting run");
                 return Ok(());
             }
             Err(e) => return Err(e.into()),
         }
+
+        if last_announce.elapsed() >= SELF_ANNOUNCE_INTERVAL {
+            let announce = build_self_announce(&me, &identity_name, &my_lxmf_dest);
+            if let Err(e) = client.send_announce(&announce).await {
+                warn!(error = %e, "re-announce failed");
+            } else {
+                tracing::debug!("self-announce sent");
+            }
+            last_announce = tokio::time::Instant::now();
+        }
     }
+}
+
+/// Длинноживущий процесс в режиме TCP-сервера (наш узел listen'ит, peer'ы connect'ятся к нам).
+async fn run_server(
+    identity_name: String,
+    listen_addr: String,
+    aspect: String,
+    seconds: u64,
+) -> Result<()> {
+    let path = identity_path(&identity_name)?;
+    let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
+    let my_pub = me.public();
+
+    let lxmf_aspects = [aspect.as_str()];
+    let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
+
+    let mut server: ServerHandle = min_transport::serve(&listen_addr)
+        .await
+        .with_context(|| format!("bind {listen_addr}"))?;
+
+    info!(
+        identity = %my_pub.hex_hash(),
+        lxmf_destination = %my_lxmf_dest.hex_hash(),
+        listen = %server.local_addr,
+        "started run-server loop"
+    );
+
+    let mut path_table = PathTable::new();
+    let deadline = if seconds == 0 {
+        None
+    } else {
+        Some(tokio::time::Instant::now() + Duration::from_secs(seconds))
+    };
+
+    // Periodic self-announce — wire-compat поведение reference RNS.
+    // Reference приложения (Sideband, Nomadnet) вызывают `destination.announce()`
+    // периодически на application-уровне; RNS только rate-limit'ит. Здесь —
+    // упрощённо, фиксированный интервал. В 3e/4 — конфигурируемо.
+    let mut announce_tick = tokio::time::interval(SELF_ANNOUNCE_INTERVAL);
+
+    loop {
+        let deadline_fut = async {
+            match deadline {
+                Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            _ = announce_tick.tick() => {
+                let raw = build_self_announce(&me, &identity_name, &my_lxmf_dest).to_bytes();
+                match server.outbound.send(std::sync::Arc::new(raw)) {
+                    Ok(n) => tracing::debug!(receivers = n, "self-announce broadcast"),
+                    Err(_) => tracing::trace!("self-announce: no subscribers yet"),
+                }
+            }
+
+            ev = server.events.recv() => {
+                let Some(event) = ev else { return Ok(()) };
+                match event {
+                    ServerEvent::PeerConnected { from } => {
+                        info!(%from, "peer connected");
+                    }
+                    ServerEvent::PeerDisconnected { from } => {
+                        info!(%from, "peer disconnected");
+                    }
+                    ServerEvent::Packet { from, packet } => match *packet {
+                        IncomingPacket::Announce(announce) => {
+                            tracing::debug!(%from, "announce from peer");
+                            handle_incoming_announce(&announce, &mut path_table);
+                        }
+                        IncomingPacket::Data(data) => {
+                            tracing::debug!(%from, "data from peer");
+                            handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
+                        }
+                    },
+                }
+            }
+
+            _ = deadline_fut => {
+                info!("run-server window elapsed");
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Интервал periodic self-announce. Reference RNS rate-limit по default'у —
+/// `announce_rate_target = 240` сек, но в практике приложения часто шлют чаще.
+/// Для 3a тестов 10 сек — компромисс между шумом и UX (peer узнаёт нас быстро).
+const SELF_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Собрать AnnouncePacket с нашим LXMF-destination и random_hash.
+fn build_self_announce(
+    me: &PrivateIdentity,
+    identity_name: &str,
+    my_lxmf_dest: &Destination,
+) -> AnnouncePacket {
+    AnnouncePacket::build(
+        me,
+        my_lxmf_dest,
+        generate_random_hash(),
+        identity_name.as_bytes(),
+    )
 }
 
 fn handle_incoming_announce(announce: &AnnouncePacket, table: &mut PathTable) {
