@@ -514,8 +514,10 @@ name = "min-transport"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "hex",
  "min-identity",
  "min-packet",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",

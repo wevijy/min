@@ -1,0 +1,220 @@
+//! Pure-function ядро AutoInterface: вычисление multicast group address и peering hash.
+//!
+//! Все функции детерминированные — без сокетов, без I/O — поэтому unit-тестируются
+//! против reference RNS 1.2.5 значений.
+//!
+//! Reference: `python-rns/RNS/Interfaces/AutoInterface.py`:
+//! - `__init__` строки 202-212 — multicast group формула.
+//! - `peer_announce` строка 494 — peering hash формула.
+//! - `descope_linklocal` строки 80-85.
+
+use std::net::Ipv6Addr;
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+/// Default group_id (`AutoInterface.DEFAULT_GROUP_ID = "reticulum".encode("utf-8")`).
+pub const DEFAULT_GROUP_ID: &[u8] = b"reticulum";
+/// `AutoInterface.DEFAULT_DISCOVERY_PORT = 29716` — multicast UDP.
+pub const DEFAULT_DISCOVERY_PORT: u16 = 29716;
+/// `AutoInterface.DEFAULT_DATA_PORT = 42671` — unicast UDP для Reticulum packets.
+pub const DEFAULT_DATA_PORT: u16 = 42671;
+
+/// Длина peering hash = `Identity.HASHLENGTH // 8 = 32` байта (полный SHA-256).
+pub const PEERING_HASH_LEN: usize = 32;
+
+pub const ANNOUNCE_INTERVAL: Duration = Duration::from_millis(1600);
+pub const PEER_JOB_INTERVAL: Duration = Duration::from_secs(4);
+pub const PEERING_TIMEOUT: Duration = Duration::from_secs(22);
+/// `announce_interval × 3.25 ≈ 5200 ms`.
+pub const REVERSE_PEERING_INTERVAL: Duration = Duration::from_millis(5200);
+
+/// Multicast address type, первый nibble после `ff`.
+/// `MULTICAST_PERMANENT_ADDRESS_TYPE = "0"`, `TEMPORARY = "1"` (default).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MulticastAddressType {
+    Permanent = 0,
+    Temporary = 1,
+}
+
+impl MulticastAddressType {
+    pub fn as_nibble(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Multicast scope, второй nibble после `ff`. Default = `Link`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MulticastScope {
+    Link = 0x2,
+    Admin = 0x4,
+    Site = 0x5,
+    Organisation = 0x8,
+    Global = 0xe,
+}
+
+impl MulticastScope {
+    pub fn as_nibble(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Вычислить multicast group address.
+///
+/// Алгоритм (зеркало `AutoInterface.__init__` строки 202-212):
+/// 1. `g = SHA-256(group_id)` (32 байта).
+/// 2. Сформировать 6 u16-групп из bytes `g[2..14]` big-endian: `(g[2*i+2]<<8)|g[2*i+3]`.
+/// 3. Адрес = `ff{type}{scope}:0:G0:G1:G2:G3:G4:G5`.
+///
+/// Bytes `g[0..2]` и `g[14..32]` не используются — это by-design в reference RNS.
+pub fn compute_multicast_group(
+    group_id: &[u8],
+    addr_type: MulticastAddressType,
+    scope: MulticastScope,
+) -> Ipv6Addr {
+    let g = Sha256::digest(group_id);
+    let first_segment: u16 = 0xff00 | ((addr_type.as_nibble() as u16) << 4) | (scope.as_nibble() as u16);
+    let second_segment: u16 = 0; // соответствует `gt = "0"` в reference.
+    let group_segments: [u16; 6] = [
+        u16::from_be_bytes([g[2], g[3]]),
+        u16::from_be_bytes([g[4], g[5]]),
+        u16::from_be_bytes([g[6], g[7]]),
+        u16::from_be_bytes([g[8], g[9]]),
+        u16::from_be_bytes([g[10], g[11]]),
+        u16::from_be_bytes([g[12], g[13]]),
+    ];
+    Ipv6Addr::new(
+        first_segment,
+        second_segment,
+        group_segments[0],
+        group_segments[1],
+        group_segments[2],
+        group_segments[3],
+        group_segments[4],
+        group_segments[5],
+    )
+}
+
+/// "Descope" link-local address как делает reference RNS перед хешированием:
+/// 1. Strip `%ifname` suffix (Linux/macOS zone-id).
+/// 2. `fe80:N::` → `fe80::` (BSD embedded scope replacement).
+///
+/// Это критично: peering hash считается над STRING формой, и одинаковый адрес
+/// в разных формах даст разные hash'и.
+pub fn descope_link_local(addr: &str) -> String {
+    // (1) strip everything after '%'
+    let without_zone = match addr.find('%') {
+        Some(i) => &addr[..i],
+        None => addr,
+    };
+    // (2) replace "fe80:<hex>::" with "fe80::" — но ТОЛЬКО если есть префикс fe80:
+    //     и затем последовательность hex chars + `::`. Не трогаем `fe80::*` (нет hex до `::`).
+    if let Some(rest) = without_zone.strip_prefix("fe80:") {
+        // rest начинается с hex+'::' или сразу с ':' (т.е. `fe80::...`).
+        if rest.starts_with(':') {
+            return without_zone.to_string(); // уже `fe80::*`, не трогаем.
+        }
+        // Найти первый `::` в rest.
+        if let Some(idx) = rest.find("::") {
+            // Проверить что rest[..idx] — это hex chars (0-9a-f).
+            let prefix = &rest[..idx];
+            if !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_hexdigit()) {
+                let suffix = &rest[idx + 2..]; // часть после `::`
+                return format!("fe80::{suffix}");
+            }
+        }
+    }
+    without_zone.to_string()
+}
+
+/// Peering hash: `SHA-256(group_id || ipv6_addr_str.utf8)`. 32 байта.
+///
+/// `ipv6_addr_str` должен уже быть descoped (`descope_link_local`). Wire-compat —
+/// receiver вычисляет тот же hash из адреса отправителя.
+pub fn peering_hash(group_id: &[u8], ipv6_addr_str: &str) -> [u8; PEERING_HASH_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(group_id);
+    hasher.update(ipv6_addr_str.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; PEERING_HASH_LEN];
+    out.copy_from_slice(&digest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Golden — sha256("reticulum")[:32 hex] = первые 16 байт = eac4d70bfb1c16e45e39485e31e1f5cc.
+    /// Сверено с `python-rns` (см. CONTINUITY.md "3d wire-format").
+    #[test]
+    fn multicast_group_link_temporary_default() {
+        let g = compute_multicast_group(
+            DEFAULT_GROUP_ID,
+            MulticastAddressType::Temporary,
+            MulticastScope::Link,
+        );
+        let expected: Ipv6Addr = "ff12:0:d70b:fb1c:16e4:5e39:485e:31e1".parse().unwrap();
+        assert_eq!(g, expected, "expected {expected}, got {g}");
+    }
+
+    #[test]
+    fn multicast_group_link_permanent() {
+        let g = compute_multicast_group(
+            DEFAULT_GROUP_ID,
+            MulticastAddressType::Permanent,
+            MulticastScope::Link,
+        );
+        let expected: Ipv6Addr = "ff02:0:d70b:fb1c:16e4:5e39:485e:31e1".parse().unwrap();
+        assert_eq!(g, expected);
+    }
+
+    #[test]
+    fn multicast_group_admin_temporary() {
+        let g = compute_multicast_group(
+            DEFAULT_GROUP_ID,
+            MulticastAddressType::Temporary,
+            MulticastScope::Admin,
+        );
+        let expected: Ipv6Addr = "ff14:0:d70b:fb1c:16e4:5e39:485e:31e1".parse().unwrap();
+        assert_eq!(g, expected);
+    }
+
+    #[test]
+    fn descope_strips_zone_id() {
+        assert_eq!(descope_link_local("fe80::1%eth0"), "fe80::1");
+        assert_eq!(descope_link_local("fe80::a:b%wlan0"), "fe80::a:b");
+    }
+
+    #[test]
+    fn descope_replaces_embedded_scope() {
+        // BSD embedded scope: `fe80:N::` → `fe80::`.
+        assert_eq!(descope_link_local("fe80:0::1"), "fe80::1");
+        // Многосимвольный hex.
+        assert_eq!(descope_link_local("fe80:a1f::42"), "fe80::42");
+    }
+
+    #[test]
+    fn descope_leaves_clean_addresses_alone() {
+        assert_eq!(descope_link_local("fe80::1"), "fe80::1");
+        assert_eq!(descope_link_local("::1"), "::1");
+        // Без `fe80:` префикса — ничего не трогаем.
+        assert_eq!(descope_link_local("2001:db8::1"), "2001:db8::1");
+    }
+
+    #[test]
+    fn peering_hash_default_group_fe80_1() {
+        let h = peering_hash(DEFAULT_GROUP_ID, "fe80::1");
+        // Golden из reference RNS:
+        //   SHA-256(b"reticulum" + b"fe80::1") = 97b25576749ea936b0d8a8536ffaf442d157cf47d460dcf13c48b7bd18b6c163
+        let expected = "97b25576749ea936b0d8a8536ffaf442d157cf47d460dcf13c48b7bd18b6c163";
+        assert_eq!(hex::encode(h), expected);
+    }
+
+    #[test]
+    fn peering_hash_default_group_fe80_abcd() {
+        let h = peering_hash(DEFAULT_GROUP_ID, "fe80::abcd");
+        let expected = "6baf1d796fef3f836a2c27b79d57f745633d6b38ad50d0d5d3a2db92d7d3a823";
+        assert_eq!(hex::encode(h), expected);
+    }
+}

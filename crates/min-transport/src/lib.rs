@@ -4,6 +4,7 @@
 //! - `tcp_server` (Шаг 3a) — наш узел сам слушает входящие TCP-подключения,
 //!   позволяя peer-to-peer без rnsd.
 
+pub mod auto_iface;
 pub mod tcp_client;
 pub mod tcp_server;
 
