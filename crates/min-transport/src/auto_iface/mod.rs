@@ -15,8 +15,11 @@
 pub mod data;
 pub mod discovery;
 pub mod group;
+pub mod iface;
 pub mod peer_table;
 pub mod supervisor;
+
+pub use iface::find_link_local;
 
 use std::collections::HashMap;
 use std::io;

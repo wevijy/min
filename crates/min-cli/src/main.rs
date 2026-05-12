@@ -80,18 +80,27 @@ enum Command {
     },
     /// Длинноживущий процесс: announce себя, слушать входящие announce и LXMF-сообщения.
     ///
-    /// Один из `--server` (TCP-клиент к удалённому peer'у / rnsd) или `--listen`
-    /// (поднять собственный TCP-сервер для входящих peer'ов) обязателен.
+    /// Один из `--server` (TCP-клиент к удалённому peer'у / rnsd), `--listen`
+    /// (поднять собственный TCP-сервер) или `--auto --device <ifname>` (AutoInterface
+    /// multicast peer-discovery + UDP data-plane) обязателен.
     Run {
         /// Имя persistent identity (`~/.config/min/<name>.identity`).
         #[arg(long)]
         identity: String,
-        /// Подключиться как клиент к удалённому peer'у/rnsd. Mutually exclusive c `--listen`.
-        #[arg(long, conflicts_with = "listen")]
+        /// Подключиться как клиент к удалённому peer'у/rnsd. Mutually exclusive c `--listen`/`--auto`.
+        #[arg(long, conflicts_with_all = ["listen", "auto"])]
         server: Option<String>,
-        /// Поднять TCP-сервер и слушать входящих peer'ов. Mutually exclusive c `--server`.
-        #[arg(long, conflicts_with = "server")]
+        /// Поднять TCP-сервер и слушать входящих peer'ов. Mutually exclusive c `--server`/`--auto`.
+        #[arg(long, conflicts_with_all = ["server", "auto"])]
         listen: Option<String>,
+        /// Запустить AutoInterface (multicast peer discovery). Требует `--device`.
+        /// Mutually exclusive c `--server` и `--listen`.
+        #[arg(long, default_value_t = false, requires = "device",
+              conflicts_with_all = ["server", "listen"])]
+        auto: bool,
+        /// Имя сетевого интерфейса для AutoInterface (например, `wlan0`).
+        #[arg(long)]
+        device: Option<String>,
         /// Aspect destination для LXMF (по умолчанию "delivery", совместимо с Sideband/Columba).
         #[arg(long, default_value = "delivery")]
         aspect: String,
@@ -163,15 +172,21 @@ async fn main() -> Result<()> {
             identity,
             server,
             listen,
+            auto,
+            device,
             aspect,
             seconds,
-        } => match (server, listen) {
-            (Some(s), None) => run_client(identity, s, aspect, seconds).await,
-            (None, Some(l)) => run_server(identity, l, aspect, seconds).await,
-            (None, None) => Err(anyhow::anyhow!(
-                "одно из --server или --listen обязательно"
+        } => match (server, listen, auto) {
+            (Some(s), None, false) => run_client(identity, s, aspect, seconds).await,
+            (None, Some(l), false) => run_server(identity, l, aspect, seconds).await,
+            (None, None, true) => {
+                let dev = device.expect("clap requires=device garantees Some");
+                run_auto(identity, dev, aspect, seconds).await
+            }
+            (None, None, false) => Err(anyhow::anyhow!(
+                "одно из --server, --listen или --auto --device обязательно"
             )),
-            (Some(_), Some(_)) => unreachable!("clap conflicts_with предотвращает оба"),
+            _ => unreachable!("clap conflicts_with_all предотвращает комбинации"),
         },
         Command::Send {
             identity,
@@ -537,6 +552,153 @@ async fn run_server(
 
             _ = deadline_fut => {
                 info!("run-server window elapsed");
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// AutoInterface-режим: peer discovery через IPv6 link-local multicast + unicast UDP data plane.
+///
+/// Поведение зеркалит `run_server` (announce + listen + decrypt LXMF), но транспорт другой:
+/// нет TCP, есть mcast peer discovery + per-peer unicast UDP. Periodic self-announce шлётся
+/// `broadcast`'ом на всех известных пиров.
+///
+/// Известные ограничения 3d MVP: LR/LP/PathRequest приходящие из AutoInterface не обрабатываются
+/// (Link layer и path-request resolver проектировались под TCP-флоу; адаптация под UDP — 3e+).
+async fn run_auto(
+    identity_name: String,
+    device: String,
+    aspect: String,
+    seconds: u64,
+) -> Result<()> {
+    use min_transport::auto_iface::{
+        compute_multicast_group, find_link_local, start_auto_interface, DiscoveryConfig,
+        MulticastAddressType, MulticastScope, PeerEvent, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
+        DEFAULT_GROUP_ID,
+    };
+
+    let path = identity_path(&identity_name)?;
+    let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
+    let my_pub = me.public();
+
+    let lxmf_aspects = [aspect.as_str()];
+    let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
+
+    let (own_addr, ifindex) = find_link_local(&device)
+        .with_context(|| format!("find link-local IPv6 on {device}"))?;
+
+    let mcast_addr = compute_multicast_group(
+        DEFAULT_GROUP_ID,
+        MulticastAddressType::Temporary,
+        MulticastScope::Link,
+    );
+
+    let cfg = DiscoveryConfig {
+        group_id: DEFAULT_GROUP_ID.to_vec(),
+        mcast_addr,
+        ifname: device.clone(),
+        ifindex,
+        own_link_local: own_addr,
+        discovery_port: DEFAULT_DISCOVERY_PORT,
+        announce_interval: ANNOUNCE_INTERVAL,
+    };
+
+    let mut handle =
+        start_auto_interface(cfg).with_context(|| format!("start AutoInterface on {device}"))?;
+
+    info!(
+        identity = %my_pub.hex_hash(),
+        lxmf_destination = %my_lxmf_dest.hex_hash(),
+        device = %device,
+        own_addr = %own_addr,
+        ifindex,
+        mcast = %mcast_addr,
+        "started run-auto loop"
+    );
+
+    let mut path_table = PathTable::new();
+    let live_links: std::collections::HashMap<[u8; 16], [u8; 64]> = std::collections::HashMap::new();
+
+    let deadline = if seconds == 0 {
+        None
+    } else {
+        Some(tokio::time::Instant::now() + Duration::from_secs(seconds))
+    };
+
+    let mut announce_tick = tokio::time::interval(SELF_ANNOUNCE_INTERVAL);
+
+    loop {
+        let deadline_fut = async {
+            match deadline {
+                Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            _ = announce_tick.tick() => {
+                let raw = build_self_announce(&me, &identity_name, &my_lxmf_dest).to_bytes();
+                let peer_n = handle.live_peer_count().await;
+                if peer_n == 0 {
+                    tracing::trace!("self-announce skipped: no live peers yet");
+                } else {
+                    let errors = handle.broadcast(&raw).await;
+                    if errors.is_empty() {
+                        tracing::debug!(peers = peer_n, "self-announce broadcast");
+                    } else {
+                        for (addr, e) in errors {
+                            warn!(%addr, error=?e, "self-announce send failed");
+                        }
+                    }
+                }
+            }
+
+            ev = handle.peer_events.recv() => {
+                let Some(event) = ev else { return Ok(()) };
+                match event {
+                    PeerEvent::Connected(state) => {
+                        info!(addr=%state.addr, scope_id=state.scope_id, "peer connected (auto)");
+                    }
+                    PeerEvent::Disconnected(addr) => {
+                        info!(%addr, "peer disconnected (auto)");
+                    }
+                }
+            }
+
+            pkt = handle.incoming.recv() => {
+                let Some((from, packet)) = pkt else { return Ok(()) };
+                match packet {
+                    IncomingPacket::Announce(announce) => {
+                        tracing::debug!(%from, "announce from peer (auto)");
+                        handle_incoming_announce(&announce, &mut path_table);
+                    }
+                    IncomingPacket::Data(data) => {
+                        tracing::debug!(%from, "data from peer (auto)");
+                        if data.destination_type == min_packet::PacketDestinationType::Link {
+                            handle_incoming_link_data(&data, &live_links);
+                        } else {
+                            handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
+                        }
+                    }
+                    IncomingPacket::LinkRequest(_) => {
+                        tracing::debug!(%from, "LR in auto-mode ignored (3d MVP known limit)");
+                    }
+                    IncomingPacket::LinkProof(_) => {
+                        tracing::debug!(%from, "LP in auto-mode ignored (3d MVP known limit)");
+                    }
+                    IncomingPacket::PathRequest(pr) => {
+                        tracing::debug!(
+                            %from,
+                            target = %hex::encode(pr.target_hash),
+                            "PathRequest in auto-mode ignored (3d MVP, no transport relay)",
+                        );
+                    }
+                }
+            }
+
+            _ = deadline_fut => {
+                info!("run-auto window elapsed");
                 return Ok(());
             }
         }
