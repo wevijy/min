@@ -503,6 +503,13 @@ async fn run_server(
     // Зеркало `RNS Link.py::WATCHDOG_MAX_SLEEP = 5s`.
     let mut watchdog_tick = tokio::time::interval(link_state::WATCHDOG_MAX_SLEEP);
 
+    // Path-table GC tick: каждую минуту evict-им записи старше config.path.ttl_secs.
+    let path_ttl = Duration::from_secs(cfg.path.ttl_secs);
+    let mut path_gc_tick =
+        tokio::time::interval(Duration::from_secs(config::PATH_GC_INTERVAL_SECS));
+    // Skip первый мгновенный тик (он сразу после старта бесполезен).
+    path_gc_tick.tick().await;
+
     loop {
         let deadline_fut = async {
             match deadline {
@@ -547,6 +554,14 @@ async fn run_server(
                             }
                         }
                     }
+                }
+            }
+
+            _ = path_gc_tick.tick() => {
+                let evicted = path_table.gc(std::time::Instant::now(), path_ttl);
+                if evicted > 0 {
+                    tracing::info!(evicted, remaining = path_table.len(),
+                        "path-table GC: evicted stale entries");
                 }
             }
 
@@ -685,6 +700,12 @@ async fn run_auto(
 
     let mut announce_tick = tokio::time::interval(self_announce_interval);
 
+    // Path-table GC tick — зеркалит логику run_server.
+    let path_ttl = Duration::from_secs(app_cfg.path.ttl_secs);
+    let mut path_gc_tick =
+        tokio::time::interval(Duration::from_secs(config::PATH_GC_INTERVAL_SECS));
+    path_gc_tick.tick().await;
+
     loop {
         let deadline_fut = async {
             match deadline {
@@ -751,6 +772,14 @@ async fn run_auto(
                             "PathRequest in auto-mode ignored (3d MVP, no transport relay)",
                         );
                     }
+                }
+            }
+
+            _ = path_gc_tick.tick() => {
+                let evicted = path_table.gc(std::time::Instant::now(), path_ttl);
+                if evicted > 0 {
+                    tracing::info!(evicted, remaining = path_table.len(),
+                        "path-table GC: evicted stale entries (auto)");
                 }
             }
 

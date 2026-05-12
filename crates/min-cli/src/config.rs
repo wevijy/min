@@ -15,6 +15,11 @@ use serde::Deserialize;
 pub const DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS: u64 = 10;
 /// Default `rate_cap_percent` — 2% bandwidth. Зеркалит `Reticulum.py:ANNOUNCE_CAP = 2.0`.
 pub const DEFAULT_ANNOUNCE_RATE_CAP_PERCENT: f32 = 2.0;
+/// Default `[path] ttl_secs` — 7 дней. Зеркалит `Transport.py:DESTINATION_TIMEOUT = 7*24*60*60`.
+pub const DEFAULT_PATH_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+/// Интервал GC-тика для path-table'а. 60 секунд: достаточно часто, чтобы TTL рабочий,
+/// но не нагружает event loop.
+pub const PATH_GC_INTERVAL_SECS: u64 = 60;
 
 /// Top-level config. Все секции опциональные.
 #[derive(Debug, Deserialize, Clone, Default)]
@@ -24,6 +29,8 @@ pub struct Config {
     pub transport: TransportConfig,
     #[serde(default)]
     pub announce: AnnounceConfig,
+    #[serde(default)]
+    pub path: PathConfig,
     #[serde(default)]
     pub interface: HashMap<String, InterfaceConfig>,
 }
@@ -61,6 +68,21 @@ impl Default for AnnounceConfig {
         Self {
             self_interval_secs: DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS,
             rate_cap_percent: DEFAULT_ANNOUNCE_RATE_CAP_PERCENT,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields, default)]
+pub struct PathConfig {
+    /// TTL для записей path-table в секундах. Реcord старше TTL evict'ятся через GC.
+    pub ttl_secs: u64,
+}
+
+impl Default for PathConfig {
+    fn default() -> Self {
+        Self {
+            ttl_secs: DEFAULT_PATH_TTL_SECS,
         }
     }
 }
@@ -115,6 +137,7 @@ mod tests {
         assert_eq!(cfg.transport.mode, TransportMode::Off);
         assert_eq!(cfg.announce.self_interval_secs, 10);
         assert!((cfg.announce.rate_cap_percent - 2.0).abs() < 1e-6);
+        assert_eq!(cfg.path.ttl_secs, DEFAULT_PATH_TTL_SECS);
         assert!(cfg.interface.is_empty());
     }
 
@@ -128,6 +151,9 @@ mod tests {
             self_interval_secs = 60
             rate_cap_percent = 5.0
 
+            [path]
+            ttl_secs = 3600
+
             [interface.wlan0]
             mode = "full"
         "#;
@@ -135,6 +161,7 @@ mod tests {
         assert_eq!(cfg.transport.mode, TransportMode::On);
         assert_eq!(cfg.announce.self_interval_secs, 60);
         assert!((cfg.announce.rate_cap_percent - 5.0).abs() < 1e-6);
+        assert_eq!(cfg.path.ttl_secs, 3600);
         let wlan0 = cfg.interface.get("wlan0").expect("wlan0 section");
         assert_eq!(wlan0.mode, InterfaceMode::Full);
     }
