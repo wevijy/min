@@ -23,7 +23,7 @@ use min_packet::link::{
 };
 use min_packet::{AnnouncePacket, DataPacket};
 use min_path::PathTable;
-use min_transport::{IncomingPacket, ServerEvent, ServerHandle, TcpAnnounceClient};
+use min_transport::{IncomingPacket, ServerEvent, ServerHandle, ServerSender, TcpAnnounceClient};
 use rand::RngCore;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -472,6 +472,7 @@ async fn run_server(
     let mut server: ServerHandle = min_transport::serve(&listen_addr)
         .await
         .with_context(|| format!("bind {listen_addr}"))?;
+    let sender = server.sender();
 
     info!(
         identity = %my_pub.hex_hash(),
@@ -510,9 +511,11 @@ async fn run_server(
         tokio::select! {
             _ = announce_tick.tick() => {
                 let raw = build_self_announce(&me, &identity_name, &my_lxmf_dest).to_bytes();
-                match server.outbound.send(std::sync::Arc::new(raw)) {
-                    Ok(n) => tracing::debug!(receivers = n, "self-announce broadcast"),
-                    Err(_) => tracing::trace!("self-announce: no subscribers yet"),
+                let n = sender.broadcast(raw).await;
+                if n > 0 {
+                    tracing::debug!(receivers = n, "self-announce broadcast");
+                } else {
+                    tracing::trace!("self-announce: no peers connected");
                 }
             }
 
@@ -544,9 +547,10 @@ async fn run_server(
                                 &lr,
                                 &me,
                                 &my_lxmf_dest,
-                                &server.outbound,
+                                &sender,
+                                from,
                                 &mut live_links,
-                            );
+                            ).await;
                         }
                         IncomingPacket::PathRequest(pr) => {
                             tracing::debug!(
@@ -882,14 +886,15 @@ async fn link_initiator(
 /// 7. `signature = my_identity.sign(signed_data)`.
 /// 8. Сборка LP и broadcast.
 ///
-/// **3b limit:** derived_key никуда не сохраняется — после handshake responder
-/// его теряет (нет link-state hashmap). Это для verify-цели достаточно (логируем
-/// hex). Полноценный Link-state — Шаг 3 финализация.
-fn handle_incoming_link_request(
+/// Закрытие 3b limit (3e Task #30): LP теперь шлётся ТОЛЬКО автору LR через
+/// `sender.send_to_peer(from, lp)`, не broadcast'ом всем. `from` — это адрес
+/// peer'а из `ServerEvent::Packet`.
+async fn handle_incoming_link_request(
     lr: &LinkRequest,
     me: &PrivateIdentity,
     my_lxmf_dest: &Destination,
-    outbound: &tokio::sync::broadcast::Sender<std::sync::Arc<Vec<u8>>>,
+    sender: &ServerSender,
+    from: std::net::SocketAddr,
     live_links: &mut std::collections::HashMap<[u8; 16], [u8; 64]>,
 ) {
     if lr.destination_hash != my_lxmf_dest.hash {
@@ -928,20 +933,20 @@ fn handle_incoming_link_request(
         signalling: Some(signalling),
     };
 
-    // Сохраняем session key до того как broadcast'нём LP — initiator может ответить
-    // data-пакетом сразу, мы должны быть готовы decrypt'ить.
+    // Сохраняем session key ДО отправки LP — initiator может ответить data-пакетом
+    // сразу, мы должны быть готовы decrypt'ить.
     live_links.insert(link_id, derived_key);
 
     info!(
         link_id = %hex::encode(link_id),
         derived_key_preview = %hex::encode(&derived_key[..8]),
         live_links = live_links.len(),
-        "Link established (responder side) — broadcasting LRPROOF"
+        peer = %from,
+        "Link established (responder side) — sending LRPROOF to initiator"
     );
 
-    let raw = lp.to_bytes();
-    if outbound.send(std::sync::Arc::new(raw)).is_err() {
-        warn!("LP broadcast: нет подписчиков (peer отвалился?)");
+    if let Err(e) = sender.send_to_peer(from, lp.to_bytes()).await {
+        warn!(error = %e, peer = %from, "LP send failed");
     }
 }
 

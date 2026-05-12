@@ -3,18 +3,23 @@
 //! Reference RNS `TCPServerInterface`: один listener, каждый incoming TCP — это
 //! отдельный «interface». Мы реализуем минимум для Шага 3a:
 //! - accept loop на `tokio::net::TcpListener`,
-//! - per-connection task: HDLC-парсинг входящих + broadcast исходящих,
-//! - `mpsc` наверх для inbound пакетов, `broadcast` вниз для исходящих.
+//! - per-connection task: HDLC-парсинг входящих + per-peer mpsc для исходящих,
+//! - `mpsc` наверх для inbound пакетов.
+//!
+//! **Per-peer mpsc (3e Task #30):** ранее использовался `tokio::sync::broadcast`,
+//! который доставлял каждое исходящее сообщение ВСЕМ подключённым peer'ам.
+//! Закрывал 3b known limit "LP broadcast'ятся всем". Теперь `ServerSender`
+//! экспонирует `send_to_peer(addr, bytes)` (адресный unicast) + `broadcast(bytes)`
+//! (фан-аут когда это намеренно).
 //!
 //! Forwarding **между** подключёнными peer'ами (relay) НЕ делается на 3a.
-//! Сервер только принимает входящие для себя и рассылает свои исходящие
-//! (announce, data, link-пакеты, которые ему передаст CLI) на всех клиентов.
-//! Полноценный transport-relay — Шаг 3e (`transport-mode = on`).
+//! Полноценный transport-relay — Шаг 3e Task #35 (`transport-mode = on`).
 //!
 //! Wire-формат HDLC и парсинг пакетов идентичны `tcp_client.rs`.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use min_packet::{
     hdlc_decode_frame, hdlc_encode, split_hdlc_frames, AnnouncePacket, DataPacket, LinkProof,
@@ -22,7 +27,7 @@ use min_packet::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
 use crate::tcp_client::{try_parse_packet, ClientError, IncomingPacket};
@@ -31,10 +36,10 @@ use crate::tcp_client::{try_parse_packet, ClientError, IncomingPacket};
 const READ_CHUNK: usize = 8192;
 /// Защита от malicious peer — frame без FLAG.
 const MAX_PENDING_FRAME: usize = 64 * 1024;
-/// Глубина broadcast-канала исходящих. Если CLI шлёт быстрее, чем медленный peer
-/// успевает, медленный получит `RecvError::Lagged` и пропустит лаг (это OK для
-/// announce — повторится в следующем цикле).
-const OUTBOUND_BROADCAST_CAPACITY: usize = 64;
+/// Глубина mpsc-канала на одного peer'а. Если CLI шлёт быстрее, чем медленный peer
+/// успевает — `send().await` блокирует CLI (backpressure). Симметрично
+/// `auto_iface::start_discovery` (64).
+const OUTBOUND_PEER_CAPACITY: usize = 64;
 
 /// Сообщение, приходящее из server-loop'а наверх в CLI.
 ///
@@ -43,7 +48,7 @@ const OUTBOUND_BROADCAST_CAPACITY: usize = 64;
 #[derive(Debug)]
 pub enum ServerEvent {
     /// Новый peer подключился. CLI может (или нет) отправить ему greeting через
-    /// `ServerHandle::outbound`.
+    /// `ServerSender::send_to_peer`.
     PeerConnected { from: SocketAddr },
     /// Peer закрыл соединение или мы получили ошибку.
     PeerDisconnected { from: SocketAddr },
@@ -54,48 +59,111 @@ pub enum ServerEvent {
     },
 }
 
-/// Хендл сервера: отдаёт CLI канал событий и broadcast-передатчик исходящих.
-/// Server-задача (accept loop) уже запущена в `tokio::spawn`.
+/// Ошибка точечной отправки одному peer'у.
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    #[error("no such peer {0}")]
+    PeerNotFound(SocketAddr),
+    #[error("peer {0} disconnected during send")]
+    PeerClosed(SocketAddr),
+}
+
+type PeerOutbound = mpsc::Sender<Arc<Vec<u8>>>;
+type PeerMap = Arc<Mutex<HashMap<SocketAddr, PeerOutbound>>>;
+
+/// Клонируемая часть `ServerHandle`, экспонирующая только send-операции.
+///
+/// CLI клонирует это в обработчики (например, `handle_incoming_link_request`),
+/// чтобы они могли слать `send_to_peer(from, ...)` без займа `&mut` на events.
+#[derive(Clone)]
+pub struct ServerSender {
+    peers: PeerMap,
+}
+
+impl ServerSender {
+    /// Послать `bytes` ОДНОМУ peer'у. Используется для адресных ответов:
+    /// `LinkProof` к автору `LinkRequest`, data к конкретному назначению, и т.п.
+    pub async fn send_to_peer(&self, addr: SocketAddr, bytes: Vec<u8>) -> Result<(), SendError> {
+        let tx = {
+            let map = self.peers.lock().expect("peers mutex poisoned");
+            map.get(&addr).cloned()
+        };
+        let Some(tx) = tx else {
+            return Err(SendError::PeerNotFound(addr));
+        };
+        tx.send(Arc::new(bytes))
+            .await
+            .map_err(|_| SendError::PeerClosed(addr))
+    }
+
+    /// Послать `bytes` всем подключённым peer'ам (фан-аут). Семантика "broadcast":
+    /// используется для self-announce и path-request (мы НЕ знаем кто релей,
+    /// шлём всем кто связан). Возвращает количество peer'ов, которым удалось
+    /// положить в очередь (через `try_send` — медленные дропаются, не блокируют).
+    pub async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+        let arc = Arc::new(bytes);
+        let snapshot: Vec<PeerOutbound> = {
+            let map = self.peers.lock().expect("peers mutex poisoned");
+            map.values().cloned().collect()
+        };
+        let mut sent = 0;
+        for tx in snapshot {
+            if tx.try_send(Arc::clone(&arc)).is_ok() {
+                sent += 1;
+            }
+        }
+        sent
+    }
+
+    /// Сколько peer'ов сейчас подключено.
+    pub fn peer_count(&self) -> usize {
+        self.peers.lock().expect("peers mutex poisoned").len()
+    }
+}
+
+/// Хендл сервера: отдаёт CLI канал событий и [`ServerSender`].
 pub struct ServerHandle {
     /// События со всех подключённых peer'ов.
     pub events: mpsc::UnboundedReceiver<ServerEvent>,
-    /// Broadcast: всё, что отправишь сюда, поедет на всех текущих peer'ов
-    /// в виде HDLC-кадра.
-    pub outbound: broadcast::Sender<Arc<Vec<u8>>>,
     /// Адрес, на котором сервер слушает.
     pub local_addr: SocketAddr,
+    /// Клонируемый sender (через `.sender()`).
+    sender: ServerSender,
 }
 
 impl ServerHandle {
-    /// Отправить announce-пакет всем подключённым peer'ам.
-    pub fn broadcast_announce(&self, packet: &AnnouncePacket) -> usize {
-        self.broadcast_raw(packet.to_bytes())
+    /// Получить клонируемый [`ServerSender`] (cheap Arc clone).
+    pub fn sender(&self) -> ServerSender {
+        self.sender.clone()
     }
 
-    /// Отправить data-пакет всем подключённым peer'ам.
-    pub fn broadcast_data(&self, packet: &DataPacket) -> usize {
-        self.broadcast_raw(packet.to_bytes())
+    /// Удобный shortcut для self-announce — broadcast на всех.
+    pub async fn broadcast_announce(&self, packet: &AnnouncePacket) -> usize {
+        self.sender.broadcast(packet.to_bytes()).await
     }
 
-    /// Отправить LRPROOF всем подключённым peer'ам.
-    ///
-    /// ⚠️ 3b limit: рассылка идёт всем peer'ам, потому что `broadcast::Sender`
-    /// не таргетит конкретного. Initiator (по link_id == свой) принимает LP,
-    /// остальные peer'ы видят чужой link_id и игнорируют. Это утечка metadata
-    /// (Charlie узнаёт что Alice ответила Bob'у) — закрывается в 3e
-    /// (per-peer mpsc вместо broadcast).
-    pub fn broadcast_link_proof(&self, packet: &LinkProof) -> usize {
-        self.broadcast_raw(packet.to_bytes())
+    /// Удобный shortcut для path-request — broadcast (не знаем кто relay).
+    pub async fn broadcast_path_request(&self, packet: &PathRequest) -> usize {
+        self.sender.broadcast(packet.to_bytes()).await
     }
 
-    /// Отправить PATH_REQUEST всем подключённым peer'ам. Используется CLI-отправителем,
-    /// который не знает напрямую адрес relay — broadcast по уже открытым соединениям.
-    pub fn broadcast_path_request(&self, packet: &PathRequest) -> usize {
-        self.broadcast_raw(packet.to_bytes())
+    /// Послать data-пакет ОДНОМУ peer'у. Используется в transport=on relay-логике (Task #35).
+    pub async fn send_data_to(
+        &self,
+        addr: SocketAddr,
+        packet: &DataPacket,
+    ) -> Result<(), SendError> {
+        self.sender.send_to_peer(addr, packet.to_bytes()).await
     }
 
-    fn broadcast_raw(&self, raw: Vec<u8>) -> usize {
-        self.outbound.send(Arc::new(raw)).unwrap_or_default()
+    /// Послать LinkProof автору LinkRequest (точечная доставка).
+    /// Закрывает 3b known limit — раньше LP broadcast'ился всем.
+    pub async fn send_link_proof_to(
+        &self,
+        addr: SocketAddr,
+        packet: &LinkProof,
+    ) -> Result<(), SendError> {
+        self.sender.send_to_peer(addr, packet.to_bytes()).await
     }
 }
 
@@ -106,24 +174,24 @@ pub async fn serve(addr: &str) -> Result<ServerHandle, ClientError> {
     info!(%local_addr, "TCP server listening");
 
     let (events_tx, events_rx) = mpsc::unbounded_channel::<ServerEvent>();
-    let (outbound_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(OUTBOUND_BROADCAST_CAPACITY);
+    let peers: PeerMap = Arc::new(Mutex::new(HashMap::new()));
 
-    let outbound_for_loop = outbound_tx.clone();
+    let peers_for_accept = Arc::clone(&peers);
     tokio::spawn(async move {
-        accept_loop(listener, events_tx, outbound_for_loop).await;
+        accept_loop(listener, events_tx, peers_for_accept).await;
     });
 
     Ok(ServerHandle {
         events: events_rx,
-        outbound: outbound_tx,
         local_addr,
+        sender: ServerSender { peers },
     })
 }
 
 async fn accept_loop(
     listener: TcpListener,
     events_tx: mpsc::UnboundedSender<ServerEvent>,
-    outbound_tx: broadcast::Sender<Arc<Vec<u8>>>,
+    peers: PeerMap,
 ) {
     loop {
         let (stream, peer_addr) = match listener.accept().await {
@@ -138,19 +206,27 @@ async fn accept_loop(
         }
         info!(%peer_addr, "TCP peer accepted");
 
-        // Уведомляем CLI о новом peer'е до старта обмена — даёт shot at greeting.
+        let (out_tx, out_rx) = mpsc::channel::<Arc<Vec<u8>>>(OUTBOUND_PEER_CAPACITY);
+        peers
+            .lock()
+            .expect("peers mutex poisoned")
+            .insert(peer_addr, out_tx);
+
         if events_tx
             .send(ServerEvent::PeerConnected { from: peer_addr })
             .is_err()
         {
-            // CLI закрыл receiver — выходим.
             return;
         }
 
         let events = events_tx.clone();
-        let outbound_rx = outbound_tx.subscribe();
+        let peers_for_handle = Arc::clone(&peers);
         tokio::spawn(async move {
-            let exit = handle_peer(stream, peer_addr, events.clone(), outbound_rx).await;
+            let exit = handle_peer(stream, peer_addr, events.clone(), out_rx).await;
+            peers_for_handle
+                .lock()
+                .expect("peers mutex poisoned")
+                .remove(&peer_addr);
             match exit {
                 Err(e) => debug!(%peer_addr, error = %e, "peer connection ended"),
                 Ok(()) => debug!(%peer_addr, "peer connection ended"),
@@ -160,12 +236,12 @@ async fn accept_loop(
     }
 }
 
-/// Один TCP-peer: select! между чтением входящих и рассылкой исходящих.
+/// Один TCP-peer: select! между чтением входящих и per-peer mpsc исходящих.
 async fn handle_peer(
     mut stream: TcpStream,
     peer_addr: SocketAddr,
     events_tx: mpsc::UnboundedSender<ServerEvent>,
-    mut outbound_rx: broadcast::Receiver<Arc<Vec<u8>>>,
+    mut out_rx: mpsc::Receiver<Arc<Vec<u8>>>,
 ) -> Result<(), ClientError> {
     let mut rx_buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
     let mut read_chunk = vec![0u8; READ_CHUNK];
@@ -188,10 +264,10 @@ async fn handle_peer(
                 }
             }
 
-            // Исходящий broadcast от CLI: отправить раму этому peer'у.
-            out_res = outbound_rx.recv() => {
+            // Исходящий per-peer: отправить раму этому peer'у.
+            out_res = out_rx.recv() => {
                 match out_res {
-                    Ok(raw) => {
+                    Some(raw) => {
                         let framed = hdlc_encode(&raw);
                         if let Err(e) = stream.write_all(&framed).await {
                             return Err(ClientError::Io(e));
@@ -201,10 +277,7 @@ async fn handle_peer(
                         }
                         trace!(%peer_addr, bytes = framed.len(), "server forwarded outbound");
                     }
-                    Err(broadcast::error::RecvError::Lagged(n)) => {
-                        warn!(%peer_addr, skipped = n, "broadcast lagged, slow peer");
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    None => return Ok(()), // sender side dropped (peer removed from map)
                 }
             }
         }
@@ -247,7 +320,6 @@ fn drain_frames(
                 })
                 .is_err()
             {
-                // CLI закрыл receiver — сворачиваемся.
                 return Err(ClientError::PeerClosed);
             }
         } else {

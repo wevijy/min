@@ -9,4 +9,4 @@ pub mod tcp_client;
 pub mod tcp_server;
 
 pub use tcp_client::{send_announce, ClientError, IncomingPacket, TcpAnnounceClient};
-pub use tcp_server::{serve, ServerEvent, ServerHandle};
+pub use tcp_server::{serve, SendError, ServerEvent, ServerHandle, ServerSender};
