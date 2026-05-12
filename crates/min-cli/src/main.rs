@@ -9,6 +9,7 @@
 //! - `send` — однократная отправка LXMF-сообщения к destination.
 
 mod config;
+mod link_state;
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -482,12 +483,10 @@ async fn run_server(
     );
 
     let mut path_table = PathTable::new();
-    // Live Link sessions: `link_id` (16 байт) → `derived_key` (64 байта AES_256_CBC).
-    // Используется для decrypt'а входящих DataPacket-over-Link. Cleanup при
-    // peer-disconnect / link teardown — отложено на 3b расширения / 3e
-    // (полноценный Link state machine).
-    let mut live_links: std::collections::HashMap<[u8; 16], [u8; 64]> =
-        std::collections::HashMap::new();
+    // Live Link sessions с полным state machine (3e Task #31):
+    // ACTIVE → STALE (тишина 720s) → CLOSED (доп. 5s grace), wire-compat RNS Link.py.
+    // KEEPALIVE/LINKCLOSE wire-compat, watchdog GC.
+    let mut link_registry = link_state::LinkRegistry::new();
     let deadline = if seconds == 0 {
         None
     } else {
@@ -499,6 +498,10 @@ async fn run_server(
     // периодически на application-уровне; RNS только rate-limit'ит. Интервал —
     // из `config.toml` (`[announce] self_interval_secs`, default 10s).
     let mut announce_tick = tokio::time::interval(self_announce_interval);
+
+    // Watchdog tick: проверяем Link sessions (keepalive / STALE / teardown).
+    // Зеркало `RNS Link.py::WATCHDOG_MAX_SLEEP = 5s`.
+    let mut watchdog_tick = tokio::time::interval(link_state::WATCHDOG_MAX_SLEEP);
 
     loop {
         let deadline_fut = async {
@@ -519,6 +522,34 @@ async fn run_server(
                 }
             }
 
+            _ = watchdog_tick.tick() => {
+                let actions = link_registry.tick(std::time::Instant::now());
+                for action in actions {
+                    match action {
+                        link_state::TickAction::SendKeepalive { link_id } => {
+                            // Responder-only server: эта ветка не должна попадаться
+                            // (только initiator активен по KEEPALIVE). Логируем как
+                            // sanity-check.
+                            tracing::warn!(link_id = %hex::encode(link_id),
+                                "watchdog requested keepalive on responder side — ignoring");
+                        }
+                        link_state::TickAction::SendTeardown { link_id, derived_key } => {
+                            match link_state::build_linkclose_packet(link_id, &derived_key) {
+                                Ok(pkt) => {
+                                    tracing::info!(link_id = %hex::encode(link_id),
+                                        "Link STALE → teardown");
+                                    let _ = sender.broadcast(pkt.to_bytes()).await;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(error = %e,
+                                        "build_linkclose_packet failed");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             ev = server.events.recv() => {
                 let Some(event) = ev else { return Ok(()) };
                 match event {
@@ -536,7 +567,7 @@ async fn run_server(
                         IncomingPacket::Data(data) => {
                             tracing::debug!(%from, "data from peer");
                             if data.destination_type == min_packet::PacketDestinationType::Link {
-                                handle_incoming_link_data(&data, &live_links);
+                                handle_incoming_link_data(&data, &mut link_registry);
                             } else {
                                 handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
                             }
@@ -549,7 +580,7 @@ async fn run_server(
                                 &my_lxmf_dest,
                                 &sender,
                                 from,
-                                &mut live_links,
+                                &mut link_registry,
                             ).await;
                         }
                         IncomingPacket::PathRequest(pr) => {
@@ -642,7 +673,9 @@ async fn run_auto(
     );
 
     let mut path_table = PathTable::new();
-    let live_links: std::collections::HashMap<[u8; 16], [u8; 64]> = std::collections::HashMap::new();
+    // LinkRegistry — пустая в auto-mode, потому что LR/LP в auto-mode пока known limit 3d.
+    // Сохраняем переменную как stub чтобы handle_incoming_link_data API было однородно.
+    let mut link_registry = link_state::LinkRegistry::new();
 
     let deadline = if seconds == 0 {
         None
@@ -700,7 +733,7 @@ async fn run_auto(
                     IncomingPacket::Data(data) => {
                         tracing::debug!(%from, "data from peer (auto)");
                         if data.destination_type == min_packet::PacketDestinationType::Link {
-                            handle_incoming_link_data(&data, &live_links);
+                            handle_incoming_link_data(&data, &mut link_registry);
                         } else {
                             handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
                         }
@@ -887,15 +920,17 @@ async fn link_initiator(
 /// 8. Сборка LP и broadcast.
 ///
 /// Закрытие 3b limit (3e Task #30): LP теперь шлётся ТОЛЬКО автору LR через
-/// `sender.send_to_peer(from, lp)`, не broadcast'ом всем. `from` — это адрес
-/// peer'а из `ServerEvent::Packet`.
+/// `sender.send_to_peer(from, lp)`, не broadcast'ом всем.
+///
+/// 3e Task #31: session регистрируется в [`link_state::LinkRegistry`] как
+/// `Responder` для участия в keepalive/STALE/teardown watchdog'е.
 async fn handle_incoming_link_request(
     lr: &LinkRequest,
     me: &PrivateIdentity,
     my_lxmf_dest: &Destination,
     sender: &ServerSender,
     from: std::net::SocketAddr,
-    live_links: &mut std::collections::HashMap<[u8; 16], [u8; 64]>,
+    link_registry: &mut link_state::LinkRegistry,
 ) {
     if lr.destination_hash != my_lxmf_dest.hash {
         tracing::debug!(
@@ -933,14 +968,23 @@ async fn handle_incoming_link_request(
         signalling: Some(signalling),
     };
 
-    // Сохраняем session key ДО отправки LP — initiator может ответить data-пакетом
+    // Регистрируем session ДО отправки LP — initiator может ответить data-пакетом
     // сразу, мы должны быть готовы decrypt'ить.
-    live_links.insert(link_id, derived_key);
+    let now = std::time::Instant::now();
+    link_registry.insert(link_state::LinkSession {
+        link_id,
+        derived_key,
+        role: link_state::LinkRole::Responder,
+        state: link_state::LinkState::Active,
+        activated_at: now,
+        last_inbound: now,
+        last_keepalive_sent: None,
+    });
 
     info!(
         link_id = %hex::encode(link_id),
         derived_key_preview = %hex::encode(&derived_key[..8]),
-        live_links = live_links.len(),
+        live_links = link_registry.len(),
         peer = %from,
         "Link established (responder side) — sending LRPROOF to initiator"
     );
@@ -950,13 +994,21 @@ async fn handle_incoming_link_request(
     }
 }
 
-/// Расшифровать входящий DataPacket-over-Link через ранее установленный session key.
-fn handle_incoming_link_data(
-    data: &DataPacket,
-    live_links: &std::collections::HashMap<[u8; 16], [u8; 64]>,
-) {
+/// Расшифровать входящий DataPacket-over-Link, диспатч по context.
+///
+/// Context-семантика (3e Task #31):
+/// - `CONTEXT_NONE` (0x00): обычное приложение-data (например LXMF-over-Link).
+///   Decrypt → print.
+/// - `CONTEXT_KEEPALIVE` (0xFA): payload должен расшифроваться в `[0xFF]`. Тихий
+///   refresh `last_inbound`.
+/// - `CONTEXT_LINKCLOSE` (0xFC): payload должен расшифроваться в `link_id` (proof
+///   владения session key). Закрываем сессию.
+///
+/// При любом валидном context'е (decrypt прошёл, payload корректный) мы
+/// обновляем `last_inbound` — это что keepalive watchdog ОСТАЁТСЯ счастливым.
+fn handle_incoming_link_data(data: &DataPacket, registry: &mut link_state::LinkRegistry) {
     let link_id = data.destination_hash;
-    let Some(key) = live_links.get(&link_id) else {
+    let Some(key) = registry.derived_key(&link_id) else {
         tracing::debug!(
             link_id = %hex::encode(link_id),
             "DataPacket-over-Link: нет live link (чужой или истёкший), игнор"
@@ -977,11 +1029,49 @@ fn handle_incoming_link_data(
             return;
         }
     };
-    println!(
-        "[link msg] link_id={} text={}",
-        hex::encode(link_id),
-        String::from_utf8_lossy(&plain)
-    );
+
+    let now = std::time::Instant::now();
+
+    match data.context {
+        min_packet::CONTEXT_KEEPALIVE => {
+            if plain.as_slice() != [0xFFu8].as_slice() {
+                tracing::warn!(
+                    link_id = %hex::encode(link_id),
+                    "KEEPALIVE с неверным payload (ожидался 0xFF), игнор"
+                );
+                return;
+            }
+            registry.note_inbound(&link_id, now);
+            tracing::debug!(link_id = %hex::encode(link_id), "KEEPALIVE received");
+        }
+        min_packet::CONTEXT_LINKCLOSE => {
+            if plain.as_slice() != link_id.as_slice() {
+                tracing::warn!(
+                    link_id = %hex::encode(link_id),
+                    "LINKCLOSE с неверным payload (proof не совпал с link_id), игнор"
+                );
+                return;
+            }
+            registry.close(&link_id);
+            info!(link_id = %hex::encode(link_id), "Link torn down by peer (LINKCLOSE)");
+        }
+        min_packet::CONTEXT_NONE => {
+            registry.note_inbound(&link_id, now);
+            println!(
+                "[link msg] link_id={} text={}",
+                hex::encode(link_id),
+                String::from_utf8_lossy(&plain)
+            );
+        }
+        other => {
+            registry.note_inbound(&link_id, now);
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                context = format!("0x{:02x}", other),
+                "DataPacket-over-Link с неизвестным context, refresh keepalive и ignore"
+            );
+        }
+    }
 }
 
 /// Собрать AnnouncePacket с нашим LXMF-destination и random_hash.

@@ -18,6 +18,13 @@ use thiserror::Error;
 use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
 
 pub const CONTEXT_NONE: u8 = 0x00;
+/// Link keepalive: DataPacket-over-Link с этим context и payload = `encrypt([0xFF])`.
+/// Reference: `RNS/Packet.py: KEEPALIVE = 0xFA`.
+pub const CONTEXT_KEEPALIVE: u8 = 0xFA;
+/// Link teardown: DataPacket-over-Link с этим context и payload = `encrypt(link_id)`.
+/// Reference: `RNS/Packet.py: LINKCLOSE = 0xFC`. Получатель проверяет `plaintext == link_id`
+/// — proof владения session key.
+pub const CONTEXT_LINKCLOSE: u8 = 0xFC;
 /// Минимальный envelope (Token output) — 32 ephemeral + 16 iv + 16 ciphertext + 32 hmac = 96.
 const MIN_TOKEN_LEN: usize = 32 + 16 + 16 + 32;
 const HEADER1_OVERHEAD: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19

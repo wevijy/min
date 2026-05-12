@@ -1,0 +1,358 @@
+//! Link session state machine: keepalive + STALE + teardown + GC.
+//!
+//! Pure logic — без сокетов, без I/O, без tokio. Caller вызывает `apply_inbound`
+//! при получении пакета на link и `tick(now)` каждые `WATCHDOG_MAX_SLEEP`,
+//! применяет возвращённые [`TickAction`] (send keepalive/teardown packets,
+//! очистить ресурсы).
+//!
+//! **3e Task #31 integration scope:** responder-side (run_server) полностью.
+//! Initiator-side (`min link`) сейчас one-shot — после LP exits, registry на
+//! initiator'е не запускается. Поэтому `note_keepalive_sent`, `get` и
+//! `build_keepalive_packet` помечены `#[allow(dead_code)]` — будут wired когда
+//! `min link` станет long-running (отдельный шаг).
+#![allow(dead_code)]
+//!
+//! Reference: `RNS/Link.py::__watchdog_job` (строки ~750-810).
+//!
+//! Состояния (зеркало RNS):
+//! - `Active`: link работает, обмен идёт.
+//! - `Stale`: тишина больше `STALE_TIME`. Промежуточное состояние; следующий
+//!   tick после `STALE_GRACE` → teardown.
+//! - `Closed`: link окончательно закрыт. Будет удалён из registry в следующий tick.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use min_packet::{DataPacket, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE};
+
+/// Default keepalive interval. Reference: `Link.py::KEEPALIVE_MAX = 360`.
+pub const KEEPALIVE: Duration = Duration::from_secs(360);
+/// `Link.py::STALE_FACTOR = 2`.
+pub const STALE_FACTOR: u32 = 2;
+/// `STALE_TIME = STALE_FACTOR * KEEPALIVE` = 720 s.
+pub const STALE_TIME: Duration = Duration::from_secs(360 * 2);
+/// `Link.py::STALE_GRACE = 5`.
+pub const STALE_GRACE: Duration = Duration::from_secs(5);
+/// `Link.py::WATCHDOG_MAX_SLEEP = 5`.
+pub const WATCHDOG_MAX_SLEEP: Duration = Duration::from_secs(5);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    Active,
+    Stale,
+    Closed,
+}
+
+/// Роль нашего узла в данной Link-сессии. Зеркало RNS `initiator: bool`.
+/// **Initiator** активно шлёт `KEEPALIVE`; **Responder** только слушает.
+/// Watchdog STALE/teardown работает у обеих сторон одинаково.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LinkRole {
+    Initiator,
+    Responder,
+}
+
+#[derive(Clone, Debug)]
+pub struct LinkSession {
+    pub link_id: [u8; 16],
+    pub derived_key: [u8; 64],
+    pub role: LinkRole,
+    pub state: LinkState,
+    /// Когда состояние стало `Active`.
+    pub activated_at: Instant,
+    /// Последний входящий пакет (любого типа, в т.ч. keepalive).
+    pub last_inbound: Instant,
+    /// Последний keepalive отправленный нами (только initiator).
+    pub last_keepalive_sent: Option<Instant>,
+}
+
+/// Действия, которые должен выполнить caller после `tick`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TickAction {
+    /// Послать KEEPALIVE-пакет (DataPacket context=0xFA, payload=encrypt([0xFF])).
+    SendKeepalive { link_id: [u8; 16] },
+    /// Послать LINKCLOSE-пакет (DataPacket context=0xFC, payload=encrypt(link_id)).
+    /// Сессия удалена из registry — caller должен ОТПРАВИТЬ пакет до того как live_links
+    /// мапинг dropнет.
+    SendTeardown {
+        link_id: [u8; 16],
+        derived_key: [u8; 64],
+    },
+}
+
+#[derive(Default)]
+pub struct LinkRegistry {
+    sessions: HashMap<[u8; 16], LinkSession>,
+}
+
+impl LinkRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Зарегистрировать новую сессию (после успешного LR/LP handshake).
+    pub fn insert(&mut self, session: LinkSession) {
+        self.sessions.insert(session.link_id, session);
+    }
+
+    pub fn get(&self, link_id: &[u8; 16]) -> Option<&LinkSession> {
+        self.sessions.get(link_id)
+    }
+
+    /// Достать session key для decrypt'а incoming пакета.
+    pub fn derived_key(&self, link_id: &[u8; 16]) -> Option<[u8; 64]> {
+        self.sessions.get(link_id).map(|s| s.derived_key)
+    }
+
+    /// Отметить что мы получили валидный пакет на этот link (любой context: data, keepalive).
+    /// Обновляет `last_inbound`. Возвращает `true` если сессия найдена.
+    pub fn note_inbound(&mut self, link_id: &[u8; 16], at: Instant) -> bool {
+        if let Some(s) = self.sessions.get_mut(link_id) {
+            s.last_inbound = at;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Отметить что мы отправили keepalive (вызывать после реального send).
+    pub fn note_keepalive_sent(&mut self, link_id: &[u8; 16], at: Instant) {
+        if let Some(s) = self.sessions.get_mut(link_id) {
+            s.last_keepalive_sent = Some(at);
+        }
+    }
+
+    /// Принудительно закрыть link (явный teardown пользователем / получен LINKCLOSE
+    /// от peer'а). Удаляет из registry, возвращает сессию для финального send.
+    pub fn close(&mut self, link_id: &[u8; 16]) -> Option<LinkSession> {
+        self.sessions.remove(link_id)
+    }
+
+    /// Один тик watchdog'а. Вызывать каждые `WATCHDOG_MAX_SLEEP`.
+    ///
+    /// Логика:
+    /// 1. **Active**, тишина ≥ `STALE_TIME` → `Stale`.
+    /// 2. **Active**, initiator + тишина ≥ `KEEPALIVE` + давно не слали keepalive
+    ///    → `SendKeepalive`.
+    /// 3. **Stale**, тишина ≥ `STALE_TIME + STALE_GRACE` → `SendTeardown` + remove.
+    pub fn tick(&mut self, now: Instant) -> Vec<TickAction> {
+        let mut actions = Vec::new();
+        let mut to_remove: Vec<[u8; 16]> = Vec::new();
+
+        for (link_id, s) in self.sessions.iter_mut() {
+            let since_inbound = now.saturating_duration_since(s.last_inbound);
+
+            match s.state {
+                LinkState::Active => {
+                    // Initiator: actively send keepalive когда долго тихо
+                    // и мы давно не слали свой keepalive.
+                    if s.role == LinkRole::Initiator && since_inbound >= KEEPALIVE {
+                        let last_ka = s.last_keepalive_sent.unwrap_or(s.activated_at);
+                        if now.saturating_duration_since(last_ka) >= KEEPALIVE {
+                            actions.push(TickAction::SendKeepalive { link_id: *link_id });
+                        }
+                    }
+
+                    if since_inbound >= STALE_TIME {
+                        s.state = LinkState::Stale;
+                    }
+                }
+                LinkState::Stale => {
+                    if since_inbound >= STALE_TIME + STALE_GRACE {
+                        actions.push(TickAction::SendTeardown {
+                            link_id: *link_id,
+                            derived_key: s.derived_key,
+                        });
+                        to_remove.push(*link_id);
+                    }
+                }
+                LinkState::Closed => {
+                    to_remove.push(*link_id);
+                }
+            }
+        }
+
+        for link_id in to_remove {
+            self.sessions.remove(&link_id);
+        }
+
+        actions
+    }
+
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+}
+
+/// Построить KEEPALIVE-пакет: DataPacket(LINK, context=0xFA, payload=encrypt([0xFF])).
+pub fn build_keepalive_packet(
+    link_id: [u8; 16],
+    derived_key: &[u8; 64],
+) -> Result<DataPacket, min_crypto::TokenError> {
+    let token = min_crypto::Token::from_derived_key(&derived_key[..])?;
+    let cipher = token.encrypt(&[0xFFu8]);
+    Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_KEEPALIVE))
+}
+
+/// Построить LINKCLOSE-пакет: DataPacket(LINK, context=0xFC, payload=encrypt(link_id)).
+/// Receiver decrypt'ит и проверит `plaintext == link_id` (proof владения session key).
+pub fn build_linkclose_packet(
+    link_id: [u8; 16],
+    derived_key: &[u8; 64],
+) -> Result<DataPacket, min_crypto::TokenError> {
+    let token = min_crypto::Token::from_derived_key(&derived_key[..])?;
+    let cipher = token.encrypt(&link_id);
+    Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_LINKCLOSE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_session(role: LinkRole, at: Instant) -> LinkSession {
+        LinkSession {
+            link_id: [0xAB; 16],
+            derived_key: [0xCD; 64],
+            role,
+            state: LinkState::Active,
+            activated_at: at,
+            last_inbound: at,
+            last_keepalive_sent: None,
+        }
+    }
+
+    #[test]
+    fn fresh_active_session_no_actions_in_first_tick() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        reg.insert(make_session(LinkRole::Initiator, t0));
+
+        let actions = reg.tick(t0);
+        assert!(actions.is_empty());
+        assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Active);
+    }
+
+    #[test]
+    fn initiator_emits_keepalive_after_silence() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        reg.insert(make_session(LinkRole::Initiator, t0));
+
+        // Через KEEPALIVE (360s) тишины → keepalive должен быть отправлен.
+        let t1 = t0 + KEEPALIVE;
+        let actions = reg.tick(t1);
+        assert_eq!(actions, vec![TickAction::SendKeepalive { link_id: [0xAB; 16] }]);
+    }
+
+    #[test]
+    fn responder_never_emits_keepalive() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        reg.insert(make_session(LinkRole::Responder, t0));
+
+        // Через KEEPALIVE — responder НЕ шлёт keepalive (только initiator).
+        let actions = reg.tick(t0 + KEEPALIVE);
+        assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn note_inbound_resets_silence_window() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        reg.insert(make_session(LinkRole::Initiator, t0));
+
+        // t0 + 200s — пришёл пакет, reset.
+        let t_msg = t0 + Duration::from_secs(200);
+        assert!(reg.note_inbound(&[0xAB; 16], t_msg));
+
+        // t0 + 500s — не было бы keepalive (потому что last_inbound = t0+200,
+        // не t0; 500 - 200 = 300 < 360 = KEEPALIVE).
+        let actions = reg.tick(t0 + Duration::from_secs(500));
+        assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn after_stale_time_transitions_to_stale_no_action_yet() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        reg.insert(make_session(LinkRole::Initiator, t0));
+
+        // t0 + STALE_TIME (720s) — STALE состояние, но teardown ещё нет.
+        let t_stale = t0 + STALE_TIME;
+        let actions = reg.tick(t_stale);
+        // Initiator успеет ещё разок попытаться keepalive до stale (because both branches run).
+        // Главное: state стал Stale.
+        assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
+        // SendTeardown ещё нет (grace не прошёл).
+        assert!(
+            !actions.iter().any(|a| matches!(a, TickAction::SendTeardown { .. })),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn after_stale_grace_emits_teardown_and_removes() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        reg.insert(make_session(LinkRole::Responder, t0));
+
+        // Сначала пройдём через STALE.
+        reg.tick(t0 + STALE_TIME);
+        assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
+
+        // Затем через STALE_GRACE → teardown.
+        let actions = reg.tick(t0 + STALE_TIME + STALE_GRACE);
+        let teardowns: Vec<_> = actions
+            .iter()
+            .filter_map(|a| match a {
+                TickAction::SendTeardown { link_id, .. } => Some(*link_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(teardowns, vec![[0xAB; 16]]);
+        // Сессия удалена.
+        assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn explicit_close_removes_session() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        reg.insert(make_session(LinkRole::Initiator, t0));
+        assert_eq!(reg.len(), 1);
+
+        let removed = reg.close(&[0xAB; 16]);
+        assert!(removed.is_some());
+        assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn note_keepalive_sent_postpones_next_keepalive() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        reg.insert(make_session(LinkRole::Initiator, t0));
+
+        // t0 + KEEPALIVE → отправляем keepalive
+        let t1 = t0 + KEEPALIVE;
+        let actions = reg.tick(t1);
+        assert_eq!(actions.len(), 1);
+        reg.note_keepalive_sent(&[0xAB; 16], t1);
+
+        // t0 + KEEPALIVE + 100s — рано для следующего (last_keepalive_sent = t1,
+        // ещё 360s не прошло).
+        let actions = reg.tick(t1 + Duration::from_secs(100));
+        assert!(
+            !actions.iter().any(|a| matches!(a, TickAction::SendKeepalive { .. })),
+            "{actions:?}"
+        );
+
+        // t0 + 2 * KEEPALIVE — снова пора. Но! к этому времени уже since_inbound = 720s = STALE_TIME,
+        // так что мы попадём в STALE без emit'а keepalive. Проверяем что state стал Stale.
+        let _ = reg.tick(t0 + KEEPALIVE * 2);
+        assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
+    }
+}

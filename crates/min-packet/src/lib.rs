@@ -16,7 +16,9 @@ pub mod link;
 pub mod path;
 
 pub use announce::{AnnouncePacket, AnnounceParseError};
-pub use data::{DataPacket, DataParseError};
+pub use data::{
+    DataPacket, DataParseError, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
+};
 pub use hdlc::{hdlc_decode_frame, hdlc_encode, split_hdlc_frames, HdlcError};
 pub use header::{PacketFlags, PacketType, DestinationType as PacketDestinationType, HeaderType, TransportType};
 pub use link::{
