@@ -27,6 +27,7 @@ use min_identity::storage::{load_identity, save_identity, StorageError};
 use min_identity::{Destination, PrivateIdentity};
 use min_node::events::NodeEvent as CoreEvent;
 use min_node::{node_loop, NodeContext};
+use min_transport::TransportAddr;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
@@ -132,10 +133,10 @@ impl From<CoreEvent> for NodeEvent {
                 verified,
             },
             CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
-                addr: format!("{addr:?}"),
+                addr: fmt_transport_addr(&addr),
             },
             CoreEvent::PeerDisconnected { addr } => NodeEvent::PeerDisconnected {
-                addr: format!("{addr:?}"),
+                addr: fmt_transport_addr(&addr),
             },
         }
     }
@@ -291,6 +292,12 @@ impl NodeApi {
 
     /// Long-poll события из канала. `None` — узел остановлен и канал закрыт.
     /// Kotlin Flow дёргает в цикле.
+    ///
+    /// **Single-consumer контракт.** Внутри держит lock на receiver через
+    /// `Mutex` — два одновременных `recv_event()` приведут ко взаимной
+    /// блокировке (второй call ждёт первый). Caller обязан гарантировать
+    /// единственного слушателя (один Kotlin Flow). Для fan-out — multicast'ить
+    /// уже на Kotlin стороне (`SharedFlow`).
     pub async fn recv_event(&self) -> Option<NodeEvent> {
         let mut rx = self.events_rx.lock().await;
         rx.recv().await.map(NodeEvent::from)
@@ -334,6 +341,19 @@ impl Drop for NodeApi {
             if let Some(rt) = guard.take() {
                 rt.shutdown_background();
             }
+        }
+    }
+}
+
+/// Стабильный URL-формат адреса peer'а для FFI. Не полагаемся на `Debug`
+/// (он не стабилен между релизами std/min-transport):
+/// - TCP → `tcp://127.0.0.1:54321`
+/// - UDP → `udp://[fe80::1%eth0_index]:port` (link-local IPv6 со scope_id).
+fn fmt_transport_addr(addr: &TransportAddr) -> String {
+    match addr {
+        TransportAddr::Tcp(sock) => format!("tcp://{sock}"),
+        TransportAddr::Udp { addr, scope_id } => {
+            format!("udp://[{addr}%{scope_id}]")
         }
     }
 }
