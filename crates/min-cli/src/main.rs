@@ -434,7 +434,7 @@ async fn run_client(
         let recv_slice = Duration::from_secs(1);
         match client.recv_packet(recv_slice).await {
             Ok(Some(IncomingPacket::Announce(announce))) => {
-                handle_incoming_announce(&announce, &mut path_table, None);
+                let _ = handle_incoming_announce(&announce, &mut path_table, None);
             }
             Ok(Some(IncomingPacket::Data(data))) => {
                 // run_client не открывает Store — без inbox-write и без PROOF emit.
@@ -516,6 +516,8 @@ async fn run_server(
             store,
             seconds,
             config: cfg,
+            events_tx: None,
+            shutdown: None,
         },
     )
     .await
@@ -593,6 +595,8 @@ async fn run_auto(
             store,
             seconds,
             config: app_cfg,
+            events_tx: None,
+            shutdown: None,
         },
     )
     .await

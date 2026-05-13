@@ -1,6 +1,7 @@
 //! `min-ffi` — UniFFI bindings для `min-node`.
 //!
-//! Phase 1: identity API (sync). Phase 2+: node-loop через async-методы.
+//! Phase 1: identity API (sync).
+//! Phase 2: async lifecycle (`start_listen` + `stop` + `recv_event`).
 //!
 //! ## Контракт `config_dir`
 //!
@@ -10,23 +11,34 @@
 //!
 //! `min-ffi` НЕ добавляет суффикс `min/` сам. Раскладка файлов:
 //! `<config_dir>/<name>.identity` для приватного ключа,
-//! `<config_dir>/<name>/messages.db` для SQLite store (Phase 3).
+//! `<config_dir>/<name>/messages.db` для SQLite store.
 //!
-//! Для multi-tenant изоляции caller сам передаёт разные `config_dir`.
+//! ## Runtime
+//!
+//! Tokio Runtime создаётся в sync `new()` и хранится в `Option`. На `Drop`
+//! используется `shutdown_background()` — без этого drop NodeApi из tokio
+//! context (например, из Kotlin coroutine) приводит к панике
+//! `Cannot drop a runtime in a context where blocking is not allowed`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use min_identity::storage::{load_identity, save_identity, StorageError};
 use min_identity::{Destination, PrivateIdentity};
+use min_node::events::NodeEvent as CoreEvent;
+use min_node::{node_loop, NodeContext};
+use tokio::runtime::Runtime;
+use tokio::sync::{mpsc, Mutex};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 uniffi::setup_scaffolding!();
 
 const IDENTITY_EXT: &str = "identity";
-/// Default LXMF aspects для destination_hash в `IdentityInfo`. Совпадает с
-/// `min-cli`, Sideband и Nomad-Network (`lxmf/delivery`).
 const LXMF_APP: &str = "lxmf";
 const LXMF_ASPECTS: &[&str] = &["delivery"];
+/// Канал событий. При полном буфере `try_send` дропает event и пишет warn.
+const EVENTS_BUFFER: usize = 256;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -41,6 +53,14 @@ pub enum FfiError {
     Io(String),
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
+    #[error("transport error: {0}")]
+    Transport(String),
+    #[error("store error: {0}")]
+    Store(String),
+    #[error("node is not running")]
+    NotRunning,
+    #[error("node is already running")]
+    AlreadyRunning,
 }
 
 impl From<StorageError> for FfiError {
@@ -55,36 +75,110 @@ impl From<StorageError> for FfiError {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct IdentityInfo {
-    /// Имя identity (без расширения).
     pub name: String,
-    /// SHA-256(public_x25519 || public_ed25519)[..16] — identity hash.
     pub identity_hash_hex: String,
-    /// SHA-256 от полного RNS destination-name (lxmf/delivery). 16-байтовый префикс.
     pub destination_hash_hex: String,
-    /// 64 байта: `X25519_pub (32) || Ed25519_pub (32)`.
     pub public_key_hex: String,
 }
 
-/// Корневой FFI-объект. Хранит app-scoped `config_dir`. Все методы Phase 1 sync.
-///
-/// В Phase 2 сюда добавится `tokio::Runtime` + state node_loop'а, поэтому хранится
-/// как `Arc<Self>` (требование UniFFI для `Object`-методов).
+/// FFI-уровневое событие. Аналог `min_node::NodeEvent` с UTF-8 lossy
+/// decoded строками вместо `Vec<u8>` (Kotlin work с `String` приятнее).
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum NodeEvent {
+    AnnounceReceived {
+        destination_hash_hex: String,
+        identity_hash_hex: String,
+        /// `app_data` reference RNS, обычно — отображаемое имя узла.
+        app_data: String,
+    },
+    LxmfReceived {
+        source_hash_hex: String,
+        timestamp_unix: f64,
+        title: String,
+        content: String,
+        verified: bool,
+    },
+    PeerConnected {
+        addr: String,
+    },
+    PeerDisconnected {
+        addr: String,
+    },
+}
+
+impl From<CoreEvent> for NodeEvent {
+    fn from(core: CoreEvent) -> Self {
+        match core {
+            CoreEvent::AnnounceReceived {
+                destination_hash,
+                identity_hash,
+                app_data,
+            } => NodeEvent::AnnounceReceived {
+                destination_hash_hex: hex::encode(destination_hash),
+                identity_hash_hex: hex::encode(identity_hash),
+                app_data: String::from_utf8_lossy(&app_data).into_owned(),
+            },
+            CoreEvent::LxmfReceived {
+                source_hash,
+                timestamp,
+                title,
+                content,
+                verified,
+            } => NodeEvent::LxmfReceived {
+                source_hash_hex: hex::encode(source_hash),
+                timestamp_unix: timestamp,
+                title: String::from_utf8_lossy(&title).into_owned(),
+                content: String::from_utf8_lossy(&content).into_owned(),
+                verified,
+            },
+            CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
+                addr: format!("{addr:?}"),
+            },
+            CoreEvent::PeerDisconnected { addr } => NodeEvent::PeerDisconnected {
+                addr: format!("{addr:?}"),
+            },
+        }
+    }
+}
+
+/// Состояние одного активного запуска node_loop. Хранится в `Mutex<Option<...>>`
+/// внутри `NodeApi`: `None` = NotRunning, `Some(...)` = AlreadyRunning.
+struct RunState {
+    cancel: CancellationToken,
+    join: JoinHandle<anyhow::Result<()>>,
+}
+
 #[derive(uniffi::Object)]
 pub struct NodeApi {
     config_dir: PathBuf,
+    /// Tokio runtime для spawn'а node_loop'а. В `Option` — для
+    /// `shutdown_background()` в `Drop`.
+    runtime: std::sync::Mutex<Option<Runtime>>,
+    /// Состояние активного запуска. `None` = idle.
+    state: Mutex<Option<RunState>>,
+    /// Receiver единого канала событий (drain через `recv_event`). Sender
+    /// клонируется и кладётся в `NodeContext.events_tx` при каждом start_*.
+    events_rx: Mutex<mpsc::Receiver<CoreEvent>>,
+    events_tx: mpsc::Sender<CoreEvent>,
 }
 
-#[uniffi::export]
+#[uniffi::export(async_runtime = "tokio")]
 impl NodeApi {
     #[uniffi::constructor]
     pub fn new(config_dir: String) -> Arc<Self> {
+        let runtime = Runtime::new().expect("failed to create tokio runtime");
+        let (events_tx, events_rx) = mpsc::channel(EVENTS_BUFFER);
         Arc::new(Self {
             config_dir: PathBuf::from(config_dir),
+            runtime: std::sync::Mutex::new(Some(runtime)),
+            state: Mutex::new(None),
+            events_rx: Mutex::new(events_rx),
+            events_tx,
         })
     }
 
-    /// Сгенерировать новый identity и сохранить в `<config_dir>/<name>.identity`
-    /// с правами 0600. При существующем файле без `force` — `AlreadyExists`.
+    // ---- Identity (sync, Phase 1) ----
+
     pub fn identity_create(
         &self,
         name: String,
@@ -96,7 +190,6 @@ impl NodeApi {
         Ok(build_identity_info(&name, &id))
     }
 
-    /// Загрузить identity по имени. Возвращает `NotFound` если файла нет.
     pub fn identity_load(&self, name: String) -> Result<IdentityInfo, FfiError> {
         let path = self.identity_path(&name)?;
         if !path.exists() {
@@ -106,8 +199,6 @@ impl NodeApi {
         Ok(build_identity_info(&name, &id))
     }
 
-    /// Перечислить identity-имена в `config_dir` (файлы `*.identity`).
-    /// Corrupt / нечитаемые файлы пропускаются без ошибки — list безопасен.
     pub fn identity_list(&self) -> Result<Vec<String>, FfiError> {
         if !self.config_dir.exists() {
             return Ok(Vec::new());
@@ -127,6 +218,83 @@ impl NodeApi {
         names.sort();
         Ok(names)
     }
+
+    // ---- Lifecycle (async, Phase 2) ----
+
+    /// Запустить TCP-listener-узел. `addr` — `host:port`, `port=0` = ephemeral.
+    /// Возвращает фактический local address (важно при `:0` для тестов).
+    pub async fn start_listen(
+        &self,
+        identity: String,
+        addr: String,
+        aspect: String,
+    ) -> Result<String, FfiError> {
+        // pre-flight: занят ли узел?
+        {
+            let guard = self.state.lock().await;
+            if guard.is_some() {
+                return Err(FfiError::AlreadyRunning);
+            }
+        }
+
+        let id_path = self.identity_path(&identity)?;
+        if !id_path.exists() {
+            return Err(FfiError::NotFound(identity));
+        }
+        let me = load_identity(&id_path)?;
+        let aspect_refs: Vec<&str> = vec![aspect.as_str()];
+        let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
+            .map_err(|e| FfiError::Identity(e.to_string()))?;
+
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+
+        let server = min_transport::tcp_server::serve(&addr)
+            .await
+            .map_err(|e| FfiError::Transport(e.to_string()))?;
+        let local_addr = server.local_addr.to_string();
+
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        let events_tx = self.events_tx.clone();
+        let ctx = NodeContext {
+            identity_name: identity,
+            me,
+            my_lxmf_dest,
+            store,
+            seconds: 0,
+            config: min_node::config::Config::default(),
+            events_tx: Some(events_tx),
+            shutdown: Some(cancel_clone),
+        };
+
+        let runtime_handle = self.runtime_handle()?;
+        let join = runtime_handle.spawn(async move { node_loop(server, ctx).await });
+
+        let mut guard = self.state.lock().await;
+        *guard = Some(RunState { cancel, join });
+        Ok(local_addr)
+    }
+
+    /// Запросить остановку. Если узел не запущен — `NotRunning`. Дожидается
+    /// завершения task'а через `JoinHandle`.
+    pub async fn stop(&self) -> Result<(), FfiError> {
+        let state = self.state.lock().await.take().ok_or(FfiError::NotRunning)?;
+        state.cancel.cancel();
+        match state.join.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(FfiError::Transport(e.to_string())),
+            Err(e) => Err(FfiError::Transport(format!("node_loop panicked: {e}"))),
+        }
+    }
+
+    /// Long-poll события из канала. `None` — узел остановлен и канал закрыт.
+    /// Kotlin Flow дёргает в цикле.
+    pub async fn recv_event(&self) -> Option<NodeEvent> {
+        let mut rx = self.events_rx.lock().await;
+        rx.recv().await.map(NodeEvent::from)
+    }
 }
 
 impl NodeApi {
@@ -138,12 +306,40 @@ impl NodeApi {
         }
         Ok(self.config_dir.join(format!("{name}.{IDENTITY_EXT}")))
     }
+
+    fn store_path(&self, name: &str) -> Result<PathBuf, FfiError> {
+        let dir = self.config_dir.join(name);
+        std::fs::create_dir_all(&dir).map_err(|e| FfiError::Io(e.to_string()))?;
+        Ok(dir.join("messages.db"))
+    }
+
+    fn runtime_handle(&self) -> Result<tokio::runtime::Handle, FfiError> {
+        let guard = self
+            .runtime
+            .lock()
+            .map_err(|_| FfiError::Transport("runtime mutex poisoned".to_string()))?;
+        let rt = guard
+            .as_ref()
+            .ok_or_else(|| FfiError::Transport("runtime already shut down".to_string()))?;
+        Ok(rt.handle().clone())
+    }
+}
+
+impl Drop for NodeApi {
+    fn drop(&mut self) {
+        // shutdown_background: если NodeApi дроп'нут из tokio context (Kotlin
+        // coroutine), обычный Runtime::drop паникует. background-вариант
+        // не блокирует и не паникует. Worst case — фоновые tasks дотянутся.
+        if let Ok(mut guard) = self.runtime.lock() {
+            if let Some(rt) = guard.take() {
+                rt.shutdown_background();
+            }
+        }
+    }
 }
 
 fn build_identity_info(name: &str, id: &PrivateIdentity) -> IdentityInfo {
     let pub_id = id.public();
-    // unwrap: app + aspects заданы константами, single_input может ошибиться
-    // только на пустых aspects. Безопасно для константного входа.
     let dest = Destination::single_input(&pub_id, LXMF_APP, LXMF_ASPECTS)
         .expect("lxmf/delivery destination is constant-valid");
     IdentityInfo {

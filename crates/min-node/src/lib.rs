@@ -9,10 +9,12 @@
 
 pub mod announce_rate;
 pub mod config;
+pub mod events;
 pub mod handlers;
 pub mod link_state;
 pub mod node;
 pub mod pathfinder;
 pub mod relay;
 
+pub use events::{AnnounceOutcome, DataOutcome, LxmfOutcome, NodeEvent};
 pub use node::{node_loop, NodeContext};

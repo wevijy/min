@@ -14,16 +14,28 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 min-identity = { path = "../min-identity" }
+min-node = { path = "../min-node" }
+min-transport = { path = "../min-transport" }
+min-store = { path = "../min-store" }
 
-uniffi = { workspace = true }
+uniffi = { workspace = true, features = ["tokio"] }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
 thiserror = { workspace = true }
 hex = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
 
 [build-dependencies]
 uniffi_build = { workspace = true }
 
 [dev-dependencies]
 rand = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+min-packet = { path = "../min-packet" }
+min-transport = { path = "../min-transport" }
+min-node = { path = "../min-node" }
+min-identity = { path = "../min-identity" }
 
 [features]
 # Включает `uniffi::uniffi_bindgen_main()` (тянет askama / uniffi_bindgen /

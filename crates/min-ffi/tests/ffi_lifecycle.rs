@@ -1,0 +1,176 @@
+//! Lifecycle тест Phase 2: start_listen → внешний TCP-client шлёт announce →
+//! recv_event → stop → restart.
+//!
+//! Запускается как обычный `#[test]` (без `#[tokio::test]`), потому что
+//! `NodeApi::new` создаёт свой Tokio runtime, и вызов из tokio-context
+//! ломается ошибкой "Cannot start a runtime from within a runtime".
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use min_ffi::{FfiError, NodeApi, NodeEvent};
+use min_identity::{Destination, PrivateIdentity};
+use min_packet::AnnouncePacket;
+use min_transport::tcp_client::TcpAnnounceClient;
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let mut p = std::env::temp_dir();
+    p.push(format!(
+        "min-ffi-lifecycle-{}-{}-{}",
+        tag,
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+/// `recv_event` с таймаутом — тест не должен висеть навечно если что-то сломалось.
+async fn recv_with_timeout(api: &NodeApi, timeout: Duration) -> Option<NodeEvent> {
+    tokio::time::timeout(timeout, api.recv_event())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Сделать announce под именем `name` и отправить через свежий TCP-клиент.
+async fn send_announce_to(addr: &str, name: &str) {
+    let id = PrivateIdentity::generate();
+    let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+    let packet = AnnouncePacket::build(
+        &id,
+        &dest,
+        min_node::handlers::generate_random_hash(),
+        name.as_bytes(),
+    );
+    let mut client = TcpAnnounceClient::connect(addr).await.unwrap();
+    client.send_announce(&packet).await.unwrap();
+    // Дать серверу прочитать пакет перед close (TCPClient half-shutdown иначе).
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    client.close().await.ok();
+}
+
+#[test]
+fn lifecycle_start_announce_recv_stop_restart() {
+    let dir = temp_dir("happy");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    api.identity_create("alice".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        // --- start_listen on ephemeral port ---
+        let addr = api
+            .start_listen(
+                "alice".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("start_listen failed");
+        assert!(addr.starts_with("127.0.0.1:"), "addr should be loopback: {addr}");
+
+        // --- AlreadyRunning guard ---
+        let err = api
+            .start_listen(
+                "alice".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::AlreadyRunning), "got {err:?}");
+
+        // --- external client sends announce ---
+        send_announce_to(&addr, "bob-mobile").await;
+
+        // --- recv_event AnnounceReceived (filter peer-events if any) ---
+        let mut got_announce = false;
+        for _ in 0..6 {
+            let ev = recv_with_timeout(&api, Duration::from_secs(2))
+                .await
+                .expect("timeout waiting for event");
+            if let NodeEvent::AnnounceReceived {
+                ref app_data,
+                ref identity_hash_hex,
+                ref destination_hash_hex,
+            } = ev
+            {
+                assert_eq!(app_data, "bob-mobile");
+                assert_eq!(identity_hash_hex.len(), 32);
+                assert_eq!(destination_hash_hex.len(), 32);
+                got_announce = true;
+                break;
+            }
+        }
+        assert!(got_announce, "no AnnounceReceived in 6 events");
+
+        // --- stop ---
+        api.stop().await.expect("stop failed");
+
+        // --- NotRunning after stop ---
+        let err = api.stop().await.unwrap_err();
+        assert!(matches!(err, FfiError::NotRunning), "got {err:?}");
+
+        // --- restart on new ephemeral port ---
+        let addr2 = api
+            .start_listen(
+                "alice".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("restart failed");
+        assert_ne!(addr, addr2, "ephemeral ports must differ after restart");
+        api.stop().await.unwrap();
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn start_listen_unknown_identity_returns_not_found() {
+    let dir = temp_dir("missing-id");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+
+    let test_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        let err = api
+            .start_listen(
+                "ghost".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::NotFound(_)), "got {err:?}");
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn stop_without_running_returns_not_running() {
+    let dir = temp_dir("idle-stop");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+
+    let test_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        let err = api.stop().await.unwrap_err();
+        assert!(matches!(err, FfiError::NotRunning), "got {err:?}");
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}

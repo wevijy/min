@@ -37,6 +37,7 @@ rmp = "0.8"
 
 # Runtime
 tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "net", "io-util", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", default-features = false }
 bytes = "1.7"
 
 # CLI / observability

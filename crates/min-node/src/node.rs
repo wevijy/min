@@ -10,10 +10,13 @@ use min_identity::{Destination, PrivateIdentity};
 use min_packet::PacketDestinationType;
 use min_path::PathTable;
 use min_transport::{IncomingPacket, Transport, TransportEvent};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::announce_rate::AnnounceRateLimiter;
 use crate::config::{Config, TransportMode, PATH_GC_INTERVAL_SECS};
+use crate::events::NodeEvent;
 use crate::handlers::{
     build_self_announce, handle_incoming_announce, handle_incoming_data,
     handle_incoming_link_data, handle_incoming_link_request, handle_incoming_proof,
@@ -34,6 +37,28 @@ pub struct NodeContext {
     pub seconds: u64,
     /// Уже загруженный config (caller резолвит путь до конфига).
     pub config: Config,
+    /// Опциональный sink для `NodeEvent` (нужно FFI/UI). При переполнении —
+    /// `try_send` + warn, без блокировки loop'а.
+    pub events_tx: Option<mpsc::Sender<NodeEvent>>,
+    /// Опциональный shutdown-сигнал (для FFI `stop()`). CLI обычно полагается
+    /// на `seconds`-deadline или Ctrl+C на уровне main.
+    pub shutdown: Option<CancellationToken>,
+}
+
+/// Push event в `events_tx`, если он есть. Overflow логируется warn'ом,
+/// loop никогда не блокируется.
+fn emit(tx: &Option<mpsc::Sender<NodeEvent>>, ev: NodeEvent) {
+    let Some(tx) = tx.as_ref() else { return };
+    if let Err(e) = tx.try_send(ev) {
+        match e {
+            mpsc::error::TrySendError::Full(_) => {
+                warn!("events_tx overflow — dropping NodeEvent (consumer is slow)");
+            }
+            mpsc::error::TrySendError::Closed(_) => {
+                tracing::trace!("events_tx closed (consumer dropped receiver)");
+            }
+        }
+    }
 }
 
 /// Единый event-loop узла: announce-tick, watchdog, GC, relay, dispatch.
@@ -47,6 +72,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         mut store,
         seconds,
         config,
+        events_tx,
+        shutdown,
     } = ctx;
 
     let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
@@ -89,6 +116,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         let deadline_fut = async {
             match deadline {
                 Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        let cancel_fut = async {
+            match shutdown.as_ref() {
+                Some(token) => token.cancelled().await,
                 None => std::future::pending::<()>().await,
             }
         };
@@ -179,9 +213,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 match event {
                     TransportEvent::PeerConnected(addr) => {
                         info!(?addr, "peer connected");
+                        emit(&events_tx, NodeEvent::PeerConnected { addr });
                     }
                     TransportEvent::PeerDisconnected(addr) => {
                         info!(?addr, "peer disconnected");
+                        emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                     }
                     TransportEvent::Packet { from, packet } => {
                         if config.transport.mode != TransportMode::Off {
@@ -236,21 +272,38 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         match *packet {
                             IncomingPacket::Announce(announce) => {
                                 tracing::debug!(?from, "announce from peer");
-                                handle_incoming_announce(&announce, &mut path_table, Some(&store));
+                                if let Some(outcome) = handle_incoming_announce(
+                                    &announce, &mut path_table, Some(&store),
+                                ) {
+                                    emit(&events_tx, NodeEvent::AnnounceReceived {
+                                        destination_hash: outcome.destination_hash,
+                                        identity_hash: outcome.identity_hash,
+                                        app_data: outcome.app_data,
+                                    });
+                                }
                             }
                             IncomingPacket::Data(data) => {
                                 tracing::debug!(?from, "data from peer");
                                 if data.destination_type == PacketDestinationType::Link {
                                     handle_incoming_link_data(&data, &mut link_registry);
                                 } else {
-                                    let proofs = handle_incoming_data(
+                                    let outcome = handle_incoming_data(
                                         &data, &me, &my_lxmf_dest.hash, &path_table, Some(&store),
                                     );
-                                    for p in proofs {
+                                    for p in outcome.proofs {
                                         if let Err(e) = transport.send_to(from, p).await {
                                             tracing::debug!(error = %e, ?from,
                                                 "PROOF send_to failed");
                                         }
+                                    }
+                                    if let Some(lxmf) = outcome.lxmf {
+                                        emit(&events_tx, NodeEvent::LxmfReceived {
+                                            source_hash: lxmf.source_hash,
+                                            timestamp: lxmf.timestamp,
+                                            title: lxmf.title,
+                                            content: lxmf.content,
+                                            verified: lxmf.verified,
+                                        });
                                     }
                                 }
                             }
@@ -284,6 +337,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
             _ = deadline_fut => {
                 info!("node-loop window elapsed");
+                return Ok(());
+            }
+
+            _ = cancel_fut => {
+                info!("node-loop shutdown requested");
                 return Ok(());
             }
         }

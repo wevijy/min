@@ -16,6 +16,7 @@ use min_transport::{Transport, TransportAddr};
 use rand::RngCore;
 use tracing::{info, warn};
 
+use crate::events::{AnnounceOutcome, DataOutcome, LxmfOutcome};
 use crate::link_state::{self, LinkRegistry};
 
 /// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
@@ -88,12 +89,13 @@ pub fn warm_up_path_table(store: &min_store::Store, table: &mut PathTable) {
 }
 
 /// Обработать входящий announce: verify подписи, persist в known_destinations,
-/// record в PathTable.
+/// record в PathTable. Возвращает `Some(AnnounceOutcome)` если verify прошёл,
+/// `None` если announce отвергнут.
 pub fn handle_incoming_announce(
     announce: &AnnouncePacket,
     table: &mut PathTable,
     store: Option<&min_store::Store>,
-) {
+) -> Option<AnnounceOutcome> {
     match announce.verify() {
         Ok(pub_id) => {
             let display = if announce.app_data.is_empty() {
@@ -119,25 +121,35 @@ pub fn handle_incoming_announce(
                     warn!(error = %e, "known_dest_upsert failed");
                 }
             }
+            let identity_hash = pub_id.hash();
             table.record(announce, pub_id);
+            Some(AnnounceOutcome {
+                destination_hash: announce.destination_hash,
+                identity_hash,
+                app_data: announce.app_data.clone(),
+            })
         }
-        Err(e) => warn!(error = %e, "rejected invalid announce"),
+        Err(e) => {
+            warn!(error = %e, "rejected invalid announce");
+            None
+        }
     }
 }
 
 /// Обработать входящий DATA-пакет (single destination).
 ///
-/// Возвращает PROOF-байты для отправки обратно отправителю.
+/// Возвращает PROOF-байты + опциональный `LxmfOutcome` (если payload оказался
+/// корректным LXMF-сообщением, не обязательно verified).
 pub fn handle_incoming_data(
     data: &DataPacket,
     me: &PrivateIdentity,
     my_lxmf_dest_hash: &[u8; 16],
     table: &PathTable,
     store: Option<&min_store::Store>,
-) -> Vec<Vec<u8>> {
-    let mut proofs_out: Vec<Vec<u8>> = Vec::new();
+) -> DataOutcome {
+    let mut out = DataOutcome::default();
     if data.destination_hash != *my_lxmf_dest_hash {
-        return proofs_out;
+        return out;
     }
 
     let raw = data.to_bytes();
@@ -145,7 +157,7 @@ pub fn handle_incoming_data(
         Some(h) => h,
         None => {
             warn!("compute_packet_hash: buffer too short");
-            return proofs_out;
+            return out;
         }
     };
 
@@ -153,11 +165,11 @@ pub fn handle_incoming_data(
         Ok(p) => p,
         Err(e) => {
             warn!(error = %e, "не смогли расшифровать data к нашему destination");
-            return proofs_out;
+            return out;
         }
     };
 
-    proofs_out.push(
+    out.proofs.push(
         min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me).to_bytes(),
     );
 
@@ -165,7 +177,7 @@ pub fn handle_incoming_data(
         Ok(m) => m,
         Err(e) => {
             warn!(error = %e, "не смогли распарсить LXMF");
-            return proofs_out;
+            return out;
         }
     };
 
@@ -197,7 +209,7 @@ pub fn handle_incoming_data(
     );
 
     if verified {
-        proofs_out.push(
+        out.proofs.push(
             min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me).to_bytes(),
         );
         if let Some(s) = store {
@@ -214,7 +226,14 @@ pub fn handle_incoming_data(
         }
     }
 
-    proofs_out
+    out.lxmf = Some(LxmfOutcome {
+        source_hash: lxmf.source_hash,
+        timestamp: lxmf.timestamp,
+        title: lxmf.title,
+        content: lxmf.content,
+        verified,
+    });
+    out
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.

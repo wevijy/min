@@ -20,6 +20,7 @@ min-path = { path = "../min-path" }
 min-store = { path = "../min-store" }
 min-transport = { path = "../min-transport" }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 serde = { version = "1.0.228", features = ["derive"] }
