@@ -19,6 +19,7 @@ min-lxmf = { path = "../min-lxmf" }
 min-path = { path = "../min-path" }
 min-transport = { path = "../min-transport" }
 min-store = { path = "../min-store" }
+min-node = { path = "../min-node" }
 tokio = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }

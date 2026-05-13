@@ -1,0 +1,13 @@
+//! `min-node` — application-layer ядро Min.
+//!
+//! Содержит pure-logic модули (rate-limiter, relay, link state machine, config)
+//! и (в следующих этапах) `Transport` trait + единый `node_loop`.
+//!
+//! Граница crate-а проектируется как будущий FFI-surface для UniFFI:
+//! caller (CLI или Kotlin/JNI) передаёт построенный transport и identity,
+//! `node_loop` владеет event-loop'ом и shared state'ом.
+
+pub mod announce_rate;
+pub mod config;
+pub mod link_state;
+pub mod relay;

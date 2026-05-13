@@ -8,11 +8,6 @@
 //! - `run` — длинноживущий процесс: announce + listen + decrypt incoming LXMF.
 //! - `send` — однократная отправка LXMF-сообщения к destination.
 
-mod announce_rate;
-mod config;
-mod link_state;
-mod relay;
-
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,6 +15,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
+use min_node::config::{self, Config};
+use min_node::{announce_rate, link_state, relay};
 use min_packet::link::{
     compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
     MODE_AES256_CBC, RNS_MTU,
@@ -31,7 +28,12 @@ use rand::{Rng, RngCore};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-use config::Config;
+/// Канонический путь конфига на десктопе: `$XDG_CONFIG_HOME/min/config.toml`.
+fn xdg_config_path() -> Result<PathBuf> {
+    let base = dirs::config_dir()
+        .ok_or_else(|| anyhow::anyhow!("не удалось определить config dir"))?;
+    Ok(base.join("min").join("config.toml"))
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "min", version, about = "Min — privacy-first mesh-мессенджер (Шаг 1c CLI)")]
@@ -165,7 +167,8 @@ async fn main() -> Result<()> {
     init_tracing();
     let cli = Cli::parse();
 
-    let cfg = config::load_or_default().context("load config")?;
+    let cfg_path = xdg_config_path().context("resolve config path")?;
+    let cfg = Config::load_or_default(&cfg_path).context("load config")?;
     tracing::debug!(
         transport_mode = ?cfg.transport.mode,
         self_announce_interval = cfg.announce.self_interval_secs,

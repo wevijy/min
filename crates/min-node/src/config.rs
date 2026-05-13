@@ -1,11 +1,12 @@
-//! `~/.config/min/config.toml` schema + loader.
+//! Схема и парсер TOML-конфига Min.
 //!
+//! Путь до файла резолвит caller (CLI — XDG, Android — `Context.getFilesDir()`).
 //! Опциональный файл — если отсутствует, используются дефолты. Парсинг строгий:
 //! неизвестные значения enum-полей (например `mode = "roaming"`) валят запуск,
 //! чтобы пользователь явно увидел typo / non-supported feature.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -117,25 +118,21 @@ pub enum InterfaceMode {
     // PointToPoint / AccessPoint / Roaming / Boundary / Gateway — добавим в Шаге 6.
 }
 
-/// Канонический путь конфига: `$XDG_CONFIG_HOME/min/config.toml`
-/// (или `~/.config/min/config.toml`).
-pub fn config_path() -> Result<PathBuf> {
-    let base = dirs::config_dir()
-        .ok_or_else(|| anyhow::anyhow!("не удалось определить config dir"))?;
-    Ok(base.join("min").join("config.toml"))
-}
-
-/// Загрузить конфиг с диска. Если файла нет — вернуть дефолты.
-pub fn load_or_default() -> Result<Config> {
-    let path = config_path()?;
-    if !path.exists() {
-        return Ok(Config::default());
+impl Config {
+    /// Загрузить конфиг из произвольного пути. Если файла нет — вернуть дефолты.
+    ///
+    /// Путь приходит снаружи: CLI резолвит XDG (`$XDG_CONFIG_HOME/min/config.toml`),
+    /// Android FFI передаёт `Context.getFilesDir()/config.toml`.
+    pub fn load_or_default(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("read config {}", path.display()))?;
+        let cfg: Self = toml::from_str(&text)
+            .with_context(|| format!("parse config {}", path.display()))?;
+        Ok(cfg)
     }
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("read config {}", path.display()))?;
-    let cfg: Config = toml::from_str(&text)
-        .with_context(|| format!("parse config {}", path.display()))?;
-    Ok(cfg)
 }
 
 #[cfg(test)]

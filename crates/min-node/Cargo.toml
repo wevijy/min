@@ -1,0 +1,26 @@
+[package]
+name = "min-node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[lib]
+name = "min_node"
+path = "src/lib.rs"
+
+[dependencies]
+min-identity = { path = "../min-identity" }
+min-packet = { path = "../min-packet" }
+min-crypto = { path = "../min-crypto" }
+min-path = { path = "../min-path" }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { version = "1.0.228", features = ["derive"] }
+toml = "0.9.6"
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }

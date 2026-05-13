@@ -57,6 +57,11 @@ impl TagCache {
     pub fn len(&self) -> usize {
         self.seen.len()
     }
+
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.seen.is_empty()
+    }
 }
 
 /// Подготовить relayed-копию announce-пакета. Возвращает `None` если hops уже

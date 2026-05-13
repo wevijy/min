@@ -7,6 +7,8 @@
 pub mod auto_iface;
 pub mod tcp_client;
 pub mod tcp_server;
+pub mod transport;
 
 pub use tcp_client::{send_announce, ClientError, IncomingPacket, TcpAnnounceClient};
 pub use tcp_server::{serve, SendError, ServerEvent, ServerHandle, ServerSender};
+pub use transport::{Transport, TransportAddr, TransportEvent};
