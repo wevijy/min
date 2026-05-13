@@ -14,6 +14,7 @@ pub mod hdlc;
 pub mod header;
 pub mod link;
 pub mod path;
+pub mod proof;
 
 pub use announce::{AnnouncePacket, AnnounceParseError};
 pub use data::{
@@ -29,4 +30,8 @@ pub use link::{
 pub use path::{
     path_request_destination_hash, PathParseError, PathRequest, PATH_REQUEST_CONTEXT,
     PATH_REQUEST_FULL_NAME, TAG_LEN,
+};
+pub use proof::{
+    compute_packet_hash, ProofKind, ProofPacket, ProofParseError, PROOF_CONTEXT_LXMF,
+    PROOF_CONTEXT_PACKET, PROOF_PACKET_LEN, SIGNATURE_LEN,
 };

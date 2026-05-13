@@ -1,0 +1,334 @@
+//! PROOF-пакет (packet_type = 3) — receipt о доставке для ранее отправленного
+//! DATA-пакета. Шаг 3f, Task #41a.
+//!
+//! Wire-format (HEADER_1, SINGLE, PROOF, без context_flag):
+//!
+//! ```text
+//! flags (1)        = 0x03
+//! hops (1)
+//! packet_hash (16)        — слот destination_hash; идентифицирует оригинал
+//! context (1)             = 0x00 (Packet-PROOF) | 0xFE (LXMF-PROOF)
+//! payload:
+//!   signature (64)        — Ed25519 от identity получателя над `packet_hash`
+//! ```
+//!
+//! Итого: **83 байта**.
+//!
+//! `packet_hash` оригинала вычисляется по правилу RNS `Packet.get_hashable_part`:
+//!   `flags_low_nibble || (transport_id если HEADER_2) || dest_hash || ciphertext`
+//! где ciphertext — body после dest_hash (включая context-байт и payload).
+//! Маска младших 4 бит делает hash инвариантным к header_type, transport, cflag —
+//! relay не меняет hash, и подпись остаётся валидной.
+//!
+//! **Сопоставление со стороны отправителя:** при отправке DATA-пакета пишем
+//! `packet_hash → outbox_id` в `proof_index` (min-store). Входящий PROOF c
+//! `dest_hash == packet_hash` → lookup → mark_delivered.
+//!
+//! **Контекст-байт** различает два уровня доставки:
+//! - `0x00` (Packet) — Layer-3, отправляется автоматически после receive+verify.
+//! - `0xFE` (LXMF)  — Application-level, после успешного LXMF-parse+sig-check.
+//!
+//! Reference: `python-rns/RNS/Packet.py::prove` и `get_hashable_part`. Наша реализация —
+//! EXPLICIT-PROOF (dest_hash = packet_hash). IMPLICIT-mode (dest_hash = original
+//! dest_hash) отложен — Min↔Min для 3f покрывается EXPLICIT.
+
+use min_identity::{PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
+
+/// Context-byte для Layer-3 PROOF (packet получен и подпись валидна).
+pub const PROOF_CONTEXT_PACKET: u8 = 0x00;
+/// Context-byte для application-level PROOF (LXMF parsed и валидно).
+pub const PROOF_CONTEXT_LXMF: u8 = 0xFE;
+
+pub const SIGNATURE_LEN: usize = 64;
+pub const PROOF_PACKET_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1 + SIGNATURE_LEN; // 83
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofKind {
+    Packet,
+    Lxmf,
+}
+
+impl ProofKind {
+    pub fn context_byte(self) -> u8 {
+        match self {
+            Self::Packet => PROOF_CONTEXT_PACKET,
+            Self::Lxmf => PROOF_CONTEXT_LXMF,
+        }
+    }
+
+    pub fn from_context_byte(b: u8) -> Option<Self> {
+        match b {
+            PROOF_CONTEXT_PACKET => Some(Self::Packet),
+            PROOF_CONTEXT_LXMF => Some(Self::Lxmf),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ProofParseError {
+    #[error("неверная длина: {got} байт, ожидается {expected}")]
+    WrongLen { got: usize, expected: usize },
+    #[error("неподдерживаемые flags 0x{0:02x}: ожидался SINGLE+PROOF (HEADER_1)")]
+    UnsupportedFlags(u8),
+    #[error("неизвестный PROOF context 0x{0:02x}")]
+    UnknownContext(u8),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofPacket {
+    pub hops: u8,
+    pub packet_hash: [u8; TRUNCATED_HASH_LEN],
+    pub kind: ProofKind,
+    pub signature: [u8; SIGNATURE_LEN],
+}
+
+impl ProofPacket {
+    /// Построить PROOF, подписав `packet_hash` приватным ключом получателя.
+    pub fn build(
+        packet_hash: [u8; TRUNCATED_HASH_LEN],
+        kind: ProofKind,
+        signer: &PrivateIdentity,
+    ) -> Self {
+        let signature = signer.sign(&packet_hash);
+        Self {
+            hops: 0,
+            packet_hash,
+            kind,
+            signature,
+        }
+    }
+
+    /// Проверить подпись PROOF против известного публичного ключа предполагаемого подписанта.
+    /// Возвращает `true` если подпись валидна над `self.packet_hash`.
+    pub fn verify(&self, signer_pub: &PublicIdentity) -> bool {
+        signer_pub.verify(&self.packet_hash, &self.signature)
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let flags = PacketFlags {
+            header_type: HeaderType::Header1,
+            context_flag: false,
+            transport_type: TransportType::Broadcast,
+            destination_type: DestinationType::Single,
+            packet_type: PacketType::Proof,
+        };
+        let mut out = Vec::with_capacity(PROOF_PACKET_LEN);
+        out.push(flags.pack());
+        out.push(self.hops);
+        out.extend_from_slice(&self.packet_hash);
+        out.push(self.kind.context_byte());
+        out.extend_from_slice(&self.signature);
+        out
+    }
+
+    pub fn from_bytes(buf: &[u8]) -> Result<Self, ProofParseError> {
+        if buf.len() != PROOF_PACKET_LEN {
+            return Err(ProofParseError::WrongLen {
+                got: buf.len(),
+                expected: PROOF_PACKET_LEN,
+            });
+        }
+        let flags_byte = buf[0];
+        let flags = PacketFlags::unpack(flags_byte);
+        if flags.packet_type != PacketType::Proof
+            || flags.destination_type != DestinationType::Single
+            || flags.header_type != HeaderType::Header1
+            || flags.context_flag
+        {
+            return Err(ProofParseError::UnsupportedFlags(flags_byte));
+        }
+        let hops = buf[1];
+        let mut packet_hash = [0u8; TRUNCATED_HASH_LEN];
+        packet_hash.copy_from_slice(&buf[2..2 + TRUNCATED_HASH_LEN]);
+        let context = buf[2 + TRUNCATED_HASH_LEN];
+        let kind = ProofKind::from_context_byte(context)
+            .ok_or(ProofParseError::UnknownContext(context))?;
+        let mut signature = [0u8; SIGNATURE_LEN];
+        signature.copy_from_slice(&buf[3 + TRUNCATED_HASH_LEN..]);
+        Ok(Self {
+            hops,
+            packet_hash,
+            kind,
+            signature,
+        })
+    }
+}
+
+/// Вычислить `packet_hash` уже сериализованного DATA/ANNOUNCE-пакета по правилу
+/// RNS `Packet.get_hashable_part`:
+///   `flags_low_nibble || (transport_id если HEADER_2) || dest_hash || tail`
+/// где `tail` — байты после dest_hash (context + payload).
+///
+/// Возвращает `None` если буфер слишком короткий для своего header_type.
+pub fn compute_packet_hash(packet_bytes: &[u8]) -> Option<[u8; TRUNCATED_HASH_LEN]> {
+    if packet_bytes.len() < 2 + TRUNCATED_HASH_LEN + 1 {
+        return None;
+    }
+    let flags = packet_bytes[0];
+    let flags_low = flags & 0x0F;
+    let header_type = (flags >> 6) & 0b11;
+
+    let mut hasher = Sha256::new();
+    hasher.update([flags_low]);
+
+    let dest_start = if header_type == 1 {
+        // HEADER_2: после flags+hops лежит transport_id(16) перед dest_hash.
+        let h2_min = 2 + TRUNCATED_HASH_LEN + TRUNCATED_HASH_LEN + 1;
+        if packet_bytes.len() < h2_min {
+            return None;
+        }
+        let transport_id = &packet_bytes[2..2 + TRUNCATED_HASH_LEN];
+        hasher.update(transport_id);
+        2 + TRUNCATED_HASH_LEN
+    } else {
+        2
+    };
+
+    let dest_end = dest_start + TRUNCATED_HASH_LEN;
+    hasher.update(&packet_bytes[dest_start..dest_end]);
+    hasher.update(&packet_bytes[dest_end..]);
+
+    let digest = hasher.finalize();
+    let mut out = [0u8; TRUNCATED_HASH_LEN];
+    out.copy_from_slice(&digest[..TRUNCATED_HASH_LEN]);
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_byte_is_0x03_for_single_proof_h1() {
+        let id = PrivateIdentity::generate();
+        let p = ProofPacket::build([0xAB; 16], ProofKind::Packet, &id);
+        let bytes = p.to_bytes();
+        assert_eq!(bytes[0], 0x03);
+        assert_eq!(bytes.len(), PROOF_PACKET_LEN);
+    }
+
+    #[test]
+    fn packet_proof_roundtrip() {
+        let id = PrivateIdentity::generate();
+        let p = ProofPacket::build([0x42; 16], ProofKind::Packet, &id);
+        let bytes = p.to_bytes();
+        let parsed = ProofPacket::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed, p);
+        assert_eq!(parsed.kind, ProofKind::Packet);
+    }
+
+    #[test]
+    fn lxmf_proof_roundtrip() {
+        let id = PrivateIdentity::generate();
+        let p = ProofPacket::build([0x77; 16], ProofKind::Lxmf, &id);
+        let bytes = p.to_bytes();
+        assert_eq!(bytes[2 + TRUNCATED_HASH_LEN], PROOF_CONTEXT_LXMF);
+        let parsed = ProofPacket::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed.kind, ProofKind::Lxmf);
+    }
+
+    #[test]
+    fn signature_verifies_with_correct_pub_key() {
+        let id = PrivateIdentity::generate();
+        let p = ProofPacket::build([0x33; 16], ProofKind::Packet, &id);
+        assert!(p.verify(&id.public()));
+    }
+
+    #[test]
+    fn signature_fails_with_wrong_pub_key() {
+        let id = PrivateIdentity::generate();
+        let other = PrivateIdentity::generate();
+        let p = ProofPacket::build([0x33; 16], ProofKind::Packet, &id);
+        assert!(!p.verify(&other.public()));
+    }
+
+    #[test]
+    fn signature_fails_if_hash_tampered() {
+        let id = PrivateIdentity::generate();
+        let mut p = ProofPacket::build([0x33; 16], ProofKind::Packet, &id);
+        p.packet_hash[0] ^= 0x01;
+        assert!(!p.verify(&id.public()));
+    }
+
+    #[test]
+    fn rejects_non_proof_flags() {
+        // flags=0x01 → ANNOUNCE, не PROOF.
+        let mut bytes = vec![0u8; PROOF_PACKET_LEN];
+        bytes[0] = 0x01;
+        assert!(matches!(
+            ProofPacket::from_bytes(&bytes),
+            Err(ProofParseError::UnsupportedFlags(0x01))
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_context() {
+        let id = PrivateIdentity::generate();
+        let p = ProofPacket::build([0x42; 16], ProofKind::Packet, &id);
+        let mut bytes = p.to_bytes();
+        bytes[2 + TRUNCATED_HASH_LEN] = 0xAA;
+        assert!(matches!(
+            ProofPacket::from_bytes(&bytes),
+            Err(ProofParseError::UnknownContext(0xAA))
+        ));
+    }
+
+    #[test]
+    fn rejects_wrong_length() {
+        let r = ProofPacket::from_bytes(&[0u8; 50]);
+        assert!(matches!(
+            r,
+            Err(ProofParseError::WrongLen {
+                got: 50,
+                expected: PROOF_PACKET_LEN
+            })
+        ));
+    }
+
+    #[test]
+    fn compute_packet_hash_header1_invariant_to_hops_byte() {
+        // hops меняется на relay'е, но hash должен оставаться тем же.
+        // Сделаем минимальный синтетический "DATA-пакет" длиной 19+1 = 20 байт.
+        let mut packet = vec![0x00u8, 0u8]; // flags=DATA, hops=0
+        packet.extend_from_slice(&[0xAA; 16]); // dest_hash
+        packet.push(0x00); // context
+        let h0 = compute_packet_hash(&packet).unwrap();
+
+        packet[1] = 5; // только hops изменился
+        let h1 = compute_packet_hash(&packet).unwrap();
+        assert_eq!(h0, h1, "hops не должен влиять на packet_hash");
+    }
+
+    #[test]
+    fn compute_packet_hash_header1_invariant_to_header_type_bit() {
+        // bit 6 (header_type) маскируется в hashable_part — переход H1→H2
+        // НЕ должен менять hash, при условии что мы НЕ добавили transport_id.
+        // Но в реальности H2 добавляет 16 байт transport_id перед dest_hash,
+        // поэтому этот инвариант проверяем только когда мы не меняем layout:
+        // меняем только bit 5 (context_flag), который тоже маскируется.
+        let mut packet = vec![0x00u8, 0u8];
+        packet.extend_from_slice(&[0xAA; 16]);
+        packet.push(0x00);
+        let h0 = compute_packet_hash(&packet).unwrap();
+
+        packet[0] |= 0b0010_0000; // context_flag=1
+        let h1 = compute_packet_hash(&packet).unwrap();
+        assert_eq!(h0, h1, "context_flag не должен влиять на packet_hash");
+    }
+
+    #[test]
+    fn compute_packet_hash_changes_on_payload_change() {
+        let mut packet = vec![0x00u8, 0u8];
+        packet.extend_from_slice(&[0xAA; 16]);
+        packet.extend_from_slice(&[0x00, 0xDE, 0xAD]);
+        let h0 = compute_packet_hash(&packet).unwrap();
+        packet[20] ^= 0x01;
+        let h1 = compute_packet_hash(&packet).unwrap();
+        assert_ne!(h0, h1);
+    }
+}
