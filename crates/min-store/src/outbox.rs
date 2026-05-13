@@ -1,0 +1,313 @@
+//! Outbox — исходящие сообщения с tracking'ом доставки.
+//!
+//! Состояния:
+//! - `pending`           — ожидает первой/следующей попытки (`next_attempt_at_ms`).
+//! - `in_flight`         — отправлено, ждём PROOF.
+//! - `delivered_packet`  — пришёл Packet-PROOF (Layer-3).
+//! - `delivered_lxmf`    — пришёл LXMF-PROOF (app-level, финальное "доставлено").
+//! - `dead`              — exhausted MAX_ATTEMPTS, ручной resurrect нужен.
+//!
+//! Переходы:
+//!   pending → in_flight (claim_due)
+//!   in_flight → pending (mark_failed с Some(next_attempt_at))
+//!   in_flight → dead    (mark_failed с None)
+//!   in_flight → delivered_packet → delivered_lxmf
+
+use rusqlite::{params, OptionalExtension};
+
+use crate::{Result, Store};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Pending,
+    InFlight,
+    DeliveredPacket,
+    DeliveredLxmf,
+    Dead,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Pending => "pending",
+            Status::InFlight => "in_flight",
+            Status::DeliveredPacket => "delivered_packet",
+            Status::DeliveredLxmf => "delivered_lxmf",
+            Status::Dead => "dead",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "pending" => Self::Pending,
+            "in_flight" => Self::InFlight,
+            "delivered_packet" => Self::DeliveredPacket,
+            "delivered_lxmf" => Self::DeliveredLxmf,
+            "dead" => Self::Dead,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofKind {
+    Packet,
+    Lxmf,
+}
+
+#[derive(Debug, Clone)]
+pub struct OutboxEntry {
+    pub id: i64,
+    pub dest_hash: [u8; 16],
+    pub payload: Vec<u8>,
+    pub status: Status,
+    pub attempts: u32,
+    pub created_at_ms: i64,
+    pub next_attempt_at_ms: i64,
+    pub last_error: Option<String>,
+}
+
+impl Store {
+    /// Вставить новое исходящее сообщение. Возвращает row-id.
+    pub fn outbox_insert(
+        &self,
+        dest_hash: [u8; 16],
+        payload: &[u8],
+        now_ms: i64,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
+             VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
+            params![&dest_hash[..], payload, now_ms],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Атомарно забрать N сообщений готовых к отправке и пометить in_flight (inc attempts).
+    pub fn outbox_claim_due(&mut self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
+        let tx = self.conn.transaction()?;
+        let mut entries: Vec<OutboxEntry> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error \
+                 FROM outbox \
+                 WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
+                 ORDER BY next_attempt_at_ms ASC \
+                 LIMIT ?2",
+            )?;
+            let rows = stmt
+                .query_map(params![now_ms, limit as i64], row_to_entry)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for e in entries.iter_mut() {
+            tx.execute(
+                "UPDATE outbox SET status = 'in_flight', attempts = attempts + 1 WHERE id = ?1",
+                params![e.id],
+            )?;
+            e.status = Status::InFlight;
+            e.attempts += 1;
+        }
+        tx.commit()?;
+        Ok(entries)
+    }
+
+    /// PROOF получен — фиксируем уровень доставки.
+    pub fn outbox_mark_delivered(&self, id: i64, kind: ProofKind) -> Result<()> {
+        let new_status = match kind {
+            ProofKind::Packet => Status::DeliveredPacket,
+            ProofKind::Lxmf => Status::DeliveredLxmf,
+        };
+        // Apex: только повышаем уровень; не откатываемся (например LXMF после Packet — OK,
+        // Packet после LXMF — игнор через WHERE-clause).
+        let allowed_prev: &[&str] = match kind {
+            ProofKind::Packet => &["in_flight"],
+            ProofKind::Lxmf => &["in_flight", "delivered_packet"],
+        };
+        let placeholders = allowed_prev
+            .iter()
+            .enumerate()
+            .map(|(i, _)| format!("?{}", i + 3))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "UPDATE outbox SET status = ?1 WHERE id = ?2 AND status IN ({})",
+            placeholders
+        );
+        let mut p: Vec<rusqlite::types::Value> = vec![
+            rusqlite::types::Value::Text(new_status.as_str().into()),
+            rusqlite::types::Value::Integer(id),
+        ];
+        for s in allowed_prev {
+            p.push(rusqlite::types::Value::Text((*s).into()));
+        }
+        let p_refs: Vec<&dyn rusqlite::ToSql> =
+            p.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+        self.conn.execute(&sql, p_refs.as_slice())?;
+        Ok(())
+    }
+
+    /// Send failed: вернуть в pending для retry, или mark dead если `None`.
+    pub fn outbox_mark_failed(
+        &self,
+        id: i64,
+        next_attempt_at_ms: Option<i64>,
+        error: &str,
+    ) -> Result<()> {
+        match next_attempt_at_ms {
+            Some(t) => {
+                self.conn.execute(
+                    "UPDATE outbox SET status = 'pending', next_attempt_at_ms = ?1, last_error = ?2 \
+                     WHERE id = ?3 AND status = 'in_flight'",
+                    params![t, error, id],
+                )?;
+            }
+            None => {
+                self.conn.execute(
+                    "UPDATE outbox SET status = 'dead', last_error = ?1 \
+                     WHERE id = ?2 AND status = 'in_flight'",
+                    params![error, id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
+        let entry = self.conn
+            .query_row(
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error \
+                 FROM outbox WHERE id = ?1",
+                params![id],
+                row_to_entry,
+            )
+            .optional()?;
+        Ok(entry)
+    }
+}
+
+fn row_to_entry(row: &rusqlite::Row) -> rusqlite::Result<OutboxEntry> {
+    let dest_blob: Vec<u8> = row.get(1)?;
+    let dest_hash: [u8; 16] = dest_blob.try_into().map_err(|v: Vec<u8>| {
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            rusqlite::types::Type::Blob,
+            format!("dest_hash: expected 16 bytes, got {}", v.len()).into(),
+        )
+    })?;
+    let status_str: String = row.get(3)?;
+    let status = Status::parse(&status_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
+            rusqlite::types::Type::Text,
+            format!("unknown outbox status: {:?}", status_str).into(),
+        )
+    })?;
+    Ok(OutboxEntry {
+        id: row.get(0)?,
+        dest_hash,
+        payload: row.get(2)?,
+        status,
+        attempts: row.get::<_, i64>(4)? as u32,
+        created_at_ms: row.get(5)?,
+        next_attempt_at_ms: row.get(6)?,
+        last_error: row.get(7)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_and_get() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([0x11; 16], b"hello", 1000).unwrap();
+        assert_eq!(id, 1);
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.dest_hash, [0x11; 16]);
+        assert_eq!(e.payload, b"hello");
+        assert_eq!(e.status, Status::Pending);
+        assert_eq!(e.attempts, 0);
+        assert_eq!(e.next_attempt_at_ms, 1000);
+    }
+
+    #[test]
+    fn claim_due_promotes_to_in_flight() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.outbox_insert([1; 16], b"a", 1000).unwrap();
+        store.outbox_insert([2; 16], b"b", 1500).unwrap();
+        let due = store.outbox_claim_due(1200, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].dest_hash, [1; 16]);
+        assert_eq!(due[0].status, Status::InFlight);
+        assert_eq!(due[0].attempts, 1);
+        // Second call — no pending in due-window
+        let due2 = store.outbox_claim_due(1200, 10).unwrap();
+        assert!(due2.is_empty());
+    }
+
+    #[test]
+    fn mark_failed_returns_to_pending() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        store.outbox_claim_due(1000, 10).unwrap();
+        store
+            .outbox_mark_failed(id, Some(5000), "tcp closed")
+            .unwrap();
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.status, Status::Pending);
+        assert_eq!(e.next_attempt_at_ms, 5000);
+        assert_eq!(e.last_error.as_deref(), Some("tcp closed"));
+        // Re-claim at t=5000 increments attempts.
+        let due = store.outbox_claim_due(5000, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].attempts, 2);
+    }
+
+    #[test]
+    fn mark_failed_none_marks_dead() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        store.outbox_claim_due(1000, 10).unwrap();
+        store.outbox_mark_failed(id, None, "max attempts").unwrap();
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.status, Status::Dead);
+    }
+
+    #[test]
+    fn proof_packet_then_lxmf() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        store.outbox_claim_due(1000, 10).unwrap();
+
+        store
+            .outbox_mark_delivered(id, ProofKind::Packet)
+            .unwrap();
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().status,
+            Status::DeliveredPacket
+        );
+
+        store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().status,
+            Status::DeliveredLxmf
+        );
+    }
+
+    #[test]
+    fn packet_proof_does_not_downgrade_lxmf() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        store.outbox_claim_due(1000, 10).unwrap();
+        store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
+        // Out-of-order: Packet-PROOF приехал после LXMF-PROOF — игнорируем.
+        store
+            .outbox_mark_delivered(id, ProofKind::Packet)
+            .unwrap();
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().status,
+            Status::DeliveredLxmf
+        );
+    }
+}
