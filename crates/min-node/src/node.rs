@@ -1,0 +1,296 @@
+//! Единый event-loop `node_loop<T: Transport>` для всех транспортов.
+//!
+//! Заменяет дублированные `run_server` (TCP) и `run_auto` (AutoInterface multicast)
+//! в `min-cli`. Новые транспорты (BLE в Шаге 6) добавляют только impl `Transport`.
+
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use min_identity::{Destination, PrivateIdentity};
+use min_packet::PacketDestinationType;
+use min_path::PathTable;
+use min_transport::{IncomingPacket, Transport, TransportEvent};
+use tracing::{info, warn};
+
+use crate::announce_rate::AnnounceRateLimiter;
+use crate::config::{Config, TransportMode, PATH_GC_INTERVAL_SECS};
+use crate::handlers::{
+    build_self_announce, handle_incoming_announce, handle_incoming_data,
+    handle_incoming_link_data, handle_incoming_link_request, handle_incoming_proof,
+    warm_up_path_table,
+};
+use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};
+use crate::relay::{
+    prepare_relayed_announce, prepare_relayed_data, prepare_relayed_path_request, TagCache,
+};
+
+/// Параметры для одного запуска `node_loop`.
+pub struct NodeContext {
+    pub identity_name: String,
+    pub me: PrivateIdentity,
+    pub my_lxmf_dest: Destination,
+    pub store: min_store::Store,
+    /// Деадлайн в секундах (`0` = вечно).
+    pub seconds: u64,
+    /// Уже загруженный config (caller резолвит путь до конфига).
+    pub config: Config,
+}
+
+/// Единый event-loop узла: announce-tick, watchdog, GC, relay, dispatch.
+///
+/// Generic над любым [`Transport`] — TCP, AutoInterface, BLE (Шаг 6).
+pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
+    let NodeContext {
+        identity_name,
+        me,
+        my_lxmf_dest,
+        mut store,
+        seconds,
+        config,
+    } = ctx;
+
+    let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
+    let path_ttl = Duration::from_secs(config.path.ttl_secs);
+    let our_transport_id = me.public().hash();
+
+    let mut path_table = PathTable::new();
+    warm_up_path_table(&store, &mut path_table);
+
+    let mut link_registry = LinkRegistry::new();
+
+    let deadline = (seconds > 0)
+        .then(|| tokio::time::Instant::now() + Duration::from_secs(seconds));
+
+    let mut announce_tick = tokio::time::interval(self_announce_interval);
+
+    let mut watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
+
+    let mut path_gc_tick =
+        tokio::time::interval(Duration::from_secs(PATH_GC_INTERVAL_SECS));
+    path_gc_tick.tick().await; // skip immediate tick
+
+    let mut outbox_tick = tokio::time::interval(Duration::from_secs(10));
+    outbox_tick.tick().await;
+    let mut proof_gc_tick = tokio::time::interval(Duration::from_secs(60));
+    proof_gc_tick.tick().await;
+
+    let mut announce_limiter = AnnounceRateLimiter::new(
+        config.announce.capacity_bps,
+        config.announce.rate_cap_percent,
+        Duration::from_secs(config.announce.window_secs),
+    );
+
+    let mut tag_cache = TagCache::new();
+    if config.transport.mode != TransportMode::Off {
+        info!(mode = ?config.transport.mode, "transport relay enabled — forwarding packets");
+    }
+
+    loop {
+        let deadline_fut = async {
+            match deadline {
+                Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            _ = announce_tick.tick() => {
+                let raw = build_self_announce(&me, &identity_name, &my_lxmf_dest).to_bytes();
+                let bytes = raw.len() as u64;
+                let now = std::time::Instant::now();
+                if !announce_limiter.can_send(now, bytes) {
+                    tracing::warn!(
+                        bytes_in_window = announce_limiter.bytes_in_window(now),
+                        "announce rate-cap hit, skipping self-announce"
+                    );
+                } else {
+                    let n = transport.broadcast(raw).await;
+                    if n > 0 {
+                        announce_limiter.record_sent(now, bytes);
+                        tracing::debug!(receivers = n, "self-announce broadcast");
+                    } else {
+                        tracing::trace!("self-announce: no peers connected");
+                    }
+                }
+            }
+
+            _ = watchdog_tick.tick() => {
+                let actions = link_registry.tick(std::time::Instant::now());
+                for action in actions {
+                    match action {
+                        link_state::TickAction::SendKeepalive { link_id } => {
+                            tracing::warn!(link_id = %hex::encode(link_id),
+                                "watchdog requested keepalive on responder side — ignoring");
+                        }
+                        link_state::TickAction::SendTeardown { link_id, derived_key } => {
+                            match link_state::build_linkclose_packet(link_id, &derived_key) {
+                                Ok(pkt) => {
+                                    info!(link_id = %hex::encode(link_id),
+                                        "Link STALE → teardown");
+                                    let _ = transport.broadcast(pkt.to_bytes()).await;
+                                }
+                                Err(e) => {
+                                    warn!(error = %e, "build_linkclose_packet failed");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            _ = path_gc_tick.tick() => {
+                let evicted = path_table.gc(std::time::Instant::now(), path_ttl);
+                if evicted > 0 {
+                    info!(evicted, remaining = path_table.len(),
+                        "path-table GC: evicted stale entries");
+                }
+            }
+
+            _ = outbox_tick.tick() => {
+                let now = min_store::now_ms();
+                match store.outbox_claim_due(now, 100) {
+                    Ok(due) if !due.is_empty() => {
+                        info!(count = due.len(),
+                            "outbox claim_due: entries promoted to in_flight (resend TBD)");
+                        for e in due {
+                            tracing::debug!(
+                                id = e.id,
+                                attempts = e.attempts,
+                                dest = %hex::encode(e.dest_hash),
+                                "outbox entry due"
+                            );
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => warn!(error = %err, "outbox_claim_due failed"),
+                }
+            }
+
+            _ = proof_gc_tick.tick() => {
+                match store.proof_gc(min_store::now_ms()) {
+                    Ok(n) if n > 0 => tracing::debug!(removed = n, "proof_index GC"),
+                    Ok(_) => {}
+                    Err(e) => warn!(error = %e, "proof_gc failed"),
+                }
+            }
+
+            ev = transport.recv() => {
+                let Some(event) = ev else { return Ok(()) };
+                match event {
+                    TransportEvent::PeerConnected(addr) => {
+                        info!(?addr, "peer connected");
+                    }
+                    TransportEvent::PeerDisconnected(addr) => {
+                        info!(?addr, "peer disconnected");
+                    }
+                    TransportEvent::Packet { from, packet } => {
+                        if config.transport.mode != TransportMode::Off {
+                            let now = std::time::Instant::now();
+                            match &*packet {
+                                IncomingPacket::Announce(a) => {
+                                    if let Some(r) = prepare_relayed_announce(a, our_transport_id) {
+                                        let n = transport
+                                            .broadcast_except(from, r.to_bytes())
+                                            .await;
+                                        tracing::debug!(?from, hops = r.hops, recipients = n,
+                                            "relayed Announce");
+                                    }
+                                }
+                                IncomingPacket::Data(d) => {
+                                    if let Some(r) = prepare_relayed_data(d, our_transport_id) {
+                                        let n = transport
+                                            .broadcast_except(from, r.to_bytes())
+                                            .await;
+                                        tracing::debug!(?from, hops = r.hops, recipients = n,
+                                            "relayed Data");
+                                    }
+                                }
+                                IncomingPacket::PathRequest(pr) => {
+                                    if tag_cache.try_record(pr.target_hash, pr.tag, now) {
+                                        if let Some(r) =
+                                            prepare_relayed_path_request(pr, our_transport_id)
+                                        {
+                                            let n = transport
+                                                .broadcast_except(from, r.to_bytes())
+                                                .await;
+                                            tracing::debug!(
+                                                ?from, target = %hex::encode(pr.target_hash),
+                                                hops = r.hops, recipients = n,
+                                                "relayed PathRequest"
+                                            );
+                                        }
+                                    } else {
+                                        tracing::trace!(
+                                            ?from, target = %hex::encode(pr.target_hash),
+                                            tag = %hex::encode(pr.tag),
+                                            "PathRequest duplicate in tag-cache window, drop"
+                                        );
+                                    }
+                                }
+                                IncomingPacket::LinkRequest(_)
+                                | IncomingPacket::LinkProof(_)
+                                | IncomingPacket::Proof(_) => {}
+                            }
+                        }
+
+                        match *packet {
+                            IncomingPacket::Announce(announce) => {
+                                tracing::debug!(?from, "announce from peer");
+                                handle_incoming_announce(&announce, &mut path_table, Some(&store));
+                            }
+                            IncomingPacket::Data(data) => {
+                                tracing::debug!(?from, "data from peer");
+                                if data.destination_type == PacketDestinationType::Link {
+                                    handle_incoming_link_data(&data, &mut link_registry);
+                                } else {
+                                    let proofs = handle_incoming_data(
+                                        &data, &me, &my_lxmf_dest.hash, &path_table, Some(&store),
+                                    );
+                                    for p in proofs {
+                                        if let Err(e) = transport.send_to(from, p).await {
+                                            tracing::debug!(error = %e, ?from,
+                                                "PROOF send_to failed");
+                                        }
+                                    }
+                                }
+                            }
+                            IncomingPacket::LinkRequest(lr) => {
+                                info!(?from,
+                                    link_id = %hex::encode(min_packet::compute_link_id(&lr)),
+                                    "LR received");
+                                handle_incoming_link_request(
+                                    &lr, &me, &my_lxmf_dest, &transport, from,
+                                    &mut link_registry,
+                                ).await;
+                            }
+                            IncomingPacket::PathRequest(pr) => {
+                                tracing::debug!(
+                                    ?from,
+                                    target = %hex::encode(pr.target_hash),
+                                    tag = %hex::encode(pr.tag),
+                                    "PathRequest received (own-handling: relay-only, no response)",
+                                );
+                            }
+                            IncomingPacket::LinkProof(_) => {
+                                tracing::debug!(?from, "LP в server-mode не ожидается, игнор");
+                            }
+                            IncomingPacket::Proof(proof) => {
+                                handle_incoming_proof(&proof, &store, &path_table);
+                            }
+                        }
+                    }
+                }
+            }
+
+            _ = deadline_fut => {
+                info!("node-loop window elapsed");
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Открыть SQLite-store по пути и обернуть ошибку с контекстом.
+pub fn open_store(path: &std::path::Path) -> Result<min_store::Store> {
+    min_store::Store::open(path).with_context(|| format!("open min-store {}", path.display()))
+}

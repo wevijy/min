@@ -9,5 +9,9 @@
 
 pub mod announce_rate;
 pub mod config;
+pub mod handlers;
 pub mod link_state;
+pub mod node;
 pub mod relay;
+
+pub use node::{node_loop, NodeContext};

@@ -1,0 +1,429 @@
+//! Обработчики входящих пакетов и helpers для построения self-announce.
+//!
+//! Извлечено из `min-cli/src/main.rs` при выделении `min-node` (Stage 4).
+//! Эти функции вызываются из `node_loop` для каждого `TransportEvent::Packet`.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use min_identity::{Destination, PrivateIdentity, PublicIdentity};
+use min_packet::link::{
+    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
+    MODE_AES256_CBC, RNS_MTU,
+};
+use min_packet::{AnnouncePacket, DataPacket};
+use min_path::PathTable;
+use min_transport::{Transport, TransportAddr};
+use rand::RngCore;
+use tracing::{info, warn};
+
+use crate::link_state::{self, LinkRegistry};
+
+/// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
+pub fn generate_random_hash() -> [u8; 10] {
+    let mut out = [0u8; 10];
+    rand::thread_rng().fill_bytes(&mut out[..5]);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let bytes = now.to_be_bytes();
+    out[5..].copy_from_slice(&bytes[3..8]);
+    out
+}
+
+/// Собрать AnnouncePacket с нашим LXMF-destination и random_hash.
+pub fn build_self_announce(
+    me: &PrivateIdentity,
+    identity_name: &str,
+    my_lxmf_dest: &Destination,
+) -> AnnouncePacket {
+    AnnouncePacket::build(
+        me,
+        my_lxmf_dest,
+        generate_random_hash(),
+        identity_name.as_bytes(),
+    )
+}
+
+/// Загрузить snapshot known_destinations с диска и засеять in-RAM PathTable.
+/// Записи старше DEFAULT_PATH_TTL пропускаются (de facto startup-GC).
+pub fn warm_up_path_table(store: &min_store::Store, table: &mut PathTable) {
+    let now_ms = min_store::now_ms();
+    let ttl_ms = min_path::DEFAULT_PATH_TTL.as_millis() as i64;
+    let loaded = match store.known_dest_load_all() {
+        Ok(l) => l,
+        Err(e) => {
+            warn!(error = %e, "known_dest_load_all failed — warm-up skipped");
+            return;
+        }
+    };
+    let mut warmed = 0usize;
+    let mut stale = 0usize;
+    let now_instant = std::time::Instant::now();
+    for kd in loaded {
+        if now_ms.saturating_sub(kd.last_seen_ms) > ttl_ms {
+            stale += 1;
+            continue;
+        }
+        let pub_id = match PublicIdentity::from_bytes(&kd.identity_pub) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!(error = %e, "warm-up: bad identity_pub, skip");
+                continue;
+            }
+        };
+        let entry = min_path::PathEntry {
+            public_identity: pub_id,
+            hops: kd.hops,
+            transport_id: kd.next_hop,
+            app_data: Vec::new(),
+            last_seen: now_instant,
+        };
+        table.seed(kd.dest_hash, entry);
+        warmed += 1;
+    }
+    if warmed + stale > 0 {
+        info!(warmed, stale, "PathTable warm-up from disk");
+    }
+}
+
+/// Обработать входящий announce: verify подписи, persist в known_destinations,
+/// record в PathTable.
+pub fn handle_incoming_announce(
+    announce: &AnnouncePacket,
+    table: &mut PathTable,
+    store: Option<&min_store::Store>,
+) {
+    match announce.verify() {
+        Ok(pub_id) => {
+            let display = if announce.app_data.is_empty() {
+                String::new()
+            } else {
+                format!(" name={}", String::from_utf8_lossy(&announce.app_data))
+            };
+            println!(
+                "[announce] destination={} identity={}{}",
+                hex::encode(announce.destination_hash),
+                pub_id.hex_hash(),
+                display
+            );
+            if let Some(s) = store {
+                let entry = min_store::known_dest::KnownDest {
+                    dest_hash: announce.destination_hash,
+                    identity_pub: pub_id.to_bytes().to_vec(),
+                    next_hop: announce.transport_id,
+                    hops: announce.hops,
+                    last_seen_ms: min_store::now_ms(),
+                };
+                if let Err(e) = s.known_dest_upsert(&entry) {
+                    warn!(error = %e, "known_dest_upsert failed");
+                }
+            }
+            table.record(announce, pub_id);
+        }
+        Err(e) => warn!(error = %e, "rejected invalid announce"),
+    }
+}
+
+/// Обработать входящий DATA-пакет (single destination).
+///
+/// Возвращает PROOF-байты для отправки обратно отправителю.
+pub fn handle_incoming_data(
+    data: &DataPacket,
+    me: &PrivateIdentity,
+    my_lxmf_dest_hash: &[u8; 16],
+    table: &PathTable,
+    store: Option<&min_store::Store>,
+) -> Vec<Vec<u8>> {
+    let mut proofs_out: Vec<Vec<u8>> = Vec::new();
+    if data.destination_hash != *my_lxmf_dest_hash {
+        return proofs_out;
+    }
+
+    let raw = data.to_bytes();
+    let packet_hash = match min_packet::compute_packet_hash(&raw) {
+        Some(h) => h,
+        None => {
+            warn!("compute_packet_hash: buffer too short");
+            return proofs_out;
+        }
+    };
+
+    let plaintext = match min_crypto::decrypt(me, &data.encrypted_token) {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(error = %e, "не смогли расшифровать data к нашему destination");
+            return proofs_out;
+        }
+    };
+
+    proofs_out.push(
+        min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me).to_bytes(),
+    );
+
+    let lxmf = match min_lxmf::parse(&plaintext) {
+        Ok(m) => m,
+        Err(e) => {
+            warn!(error = %e, "не смогли распарсить LXMF");
+            return proofs_out;
+        }
+    };
+
+    let source_pub: Option<PublicIdentity> =
+        table.destinations().find_map(|(_, entry)| {
+            (entry.public_identity.hash() == lxmf.source_hash)
+                .then(|| entry.public_identity.clone())
+        });
+
+    let verified = match &source_pub {
+        Some(pub_id) => min_lxmf::verify(&lxmf, pub_id, &plaintext).is_ok(),
+        None => false,
+    };
+
+    let verify_status = if verified {
+        "verified"
+    } else if source_pub.is_none() {
+        "UNKNOWN-SOURCE"
+    } else {
+        "VERIFY-FAIL"
+    };
+
+    println!(
+        "[lxmf {}] from={} ts={} text={}",
+        verify_status,
+        hex::encode(lxmf.source_hash),
+        lxmf.timestamp,
+        String::from_utf8_lossy(&lxmf.content)
+    );
+
+    if verified {
+        proofs_out.push(
+            min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me).to_bytes(),
+        );
+        if let Some(s) = store {
+            let title: Option<&[u8]> = if lxmf.title.is_empty() {
+                None
+            } else {
+                Some(lxmf.title.as_slice())
+            };
+            if let Err(e) =
+                s.inbox_insert(lxmf.source_hash, title, &lxmf.content, min_store::now_ms())
+            {
+                warn!(error = %e, "inbox_insert failed");
+            }
+        }
+    }
+
+    proofs_out
+}
+
+/// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
+pub fn handle_incoming_link_data(data: &DataPacket, registry: &mut LinkRegistry) {
+    let link_id = data.destination_hash;
+    let Some(key) = registry.derived_key(&link_id) else {
+        tracing::debug!(
+            link_id = %hex::encode(link_id),
+            "DataPacket-over-Link: нет live link (чужой или истёкший), игнор"
+        );
+        return;
+    };
+    let token = match min_crypto::Token::from_derived_key(&key[..]) {
+        Ok(t) => t,
+        Err(e) => {
+            warn!(error = %e, "Token::from_derived_key для session key упал");
+            return;
+        }
+    };
+    let plain = match token.decrypt(&data.encrypted_token) {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(error = %e, "decrypt link data failed");
+            return;
+        }
+    };
+
+    let now = std::time::Instant::now();
+
+    match data.context {
+        min_packet::CONTEXT_KEEPALIVE => {
+            if plain.as_slice() != [0xFFu8].as_slice() {
+                tracing::warn!(
+                    link_id = %hex::encode(link_id),
+                    "KEEPALIVE с неверным payload (ожидался 0xFF), игнор"
+                );
+                return;
+            }
+            registry.note_inbound(&link_id, now);
+            tracing::debug!(link_id = %hex::encode(link_id), "KEEPALIVE received");
+        }
+        min_packet::CONTEXT_LINKCLOSE => {
+            if plain.as_slice() != link_id.as_slice() {
+                tracing::warn!(
+                    link_id = %hex::encode(link_id),
+                    "LINKCLOSE с неверным payload (proof не совпал с link_id), игнор"
+                );
+                return;
+            }
+            registry.close(&link_id);
+            info!(link_id = %hex::encode(link_id), "Link torn down by peer (LINKCLOSE)");
+        }
+        min_packet::CONTEXT_NONE => {
+            registry.note_inbound(&link_id, now);
+            println!(
+                "[link msg] link_id={} text={}",
+                hex::encode(link_id),
+                String::from_utf8_lossy(&plain)
+            );
+        }
+        other => {
+            registry.note_inbound(&link_id, now);
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                context = format!("0x{:02x}", other),
+                "DataPacket-over-Link с неизвестным context, refresh keepalive и ignore"
+            );
+        }
+    }
+}
+
+/// Responder-side LR handler: проверить адресацию, derive session key, подписать LP,
+/// зарегистрировать сессию, отослать LP инициатору точечно (`transport.send_to`).
+pub async fn handle_incoming_link_request<T: Transport>(
+    lr: &LinkRequest,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    from: TransportAddr,
+    link_registry: &mut LinkRegistry,
+) {
+    if lr.destination_hash != my_lxmf_dest.hash {
+        tracing::debug!(
+            target_hash = %hex::encode(lr.destination_hash),
+            my_hash = %hex::encode(my_lxmf_dest.hash),
+            "LR не к нашему destination, игнор"
+        );
+        return;
+    }
+
+    let link_id = compute_link_id(lr);
+    let my_ephemeral = PrivateIdentity::generate();
+    let my_x25519_pub = my_ephemeral.public().encryption_pub_bytes();
+    let my_long_term_pub = me.public().to_bytes();
+    let mut my_long_term_ed25519_pub = [0u8; 32];
+    my_long_term_ed25519_pub.copy_from_slice(&my_long_term_pub[32..]);
+
+    let shared = my_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
+    let derived_key = min_crypto::derive_session_key(&shared, &link_id);
+
+    let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+    let signed = signed_data_for_proof(
+        &link_id,
+        &my_x25519_pub,
+        &my_long_term_ed25519_pub,
+        Some(&signalling),
+    );
+    let signature = me.sign(&signed);
+
+    let lp = LinkProof {
+        link_id,
+        hops: 0,
+        signature,
+        responder_x25519_pub: my_x25519_pub,
+        signalling: Some(signalling),
+    };
+
+    let now = std::time::Instant::now();
+    link_registry.insert(link_state::LinkSession {
+        link_id,
+        derived_key,
+        role: link_state::LinkRole::Responder,
+        state: link_state::LinkState::Active,
+        activated_at: now,
+        last_inbound: now,
+        last_keepalive_sent: None,
+    });
+
+    info!(
+        link_id = %hex::encode(link_id),
+        derived_key_preview = %hex::encode(&derived_key[..8]),
+        live_links = link_registry.len(),
+        peer = ?from,
+        "Link established (responder side) — sending LRPROOF to initiator"
+    );
+
+    if let Err(e) = transport.send_to(from, lp.to_bytes()).await {
+        warn!(error = %e, peer = ?from, "LP send failed");
+    }
+}
+
+/// PROOF receipt: lookup в proof_index, verify, mark_delivered.
+pub fn handle_incoming_proof(
+    proof: &min_packet::ProofPacket,
+    store: &min_store::Store,
+    path_table: &PathTable,
+) {
+    let outbox_id = match store.proof_lookup(proof.packet_hash) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            tracing::trace!(
+                packet_hash = %hex::encode(proof.packet_hash),
+                "PROOF для неизвестного packet_hash — игнор"
+            );
+            return;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "proof_lookup failed");
+            return;
+        }
+    };
+
+    let outbox = match store.outbox_get(outbox_id) {
+        Ok(Some(o)) => o,
+        Ok(None) => {
+            tracing::warn!(outbox_id, "proof_index указывает на отсутствующий outbox row");
+            return;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "outbox_get failed");
+            return;
+        }
+    };
+
+    let entry = match path_table.get(&outbox.dest_hash) {
+        Some(e) => e,
+        None => {
+            tracing::debug!(
+                dest = %hex::encode(outbox.dest_hash),
+                outbox_id,
+                "нет identity в path-table для verify PROOF — игнор"
+            );
+            return;
+        }
+    };
+
+    if !proof.verify(&entry.public_identity) {
+        tracing::warn!(
+            dest = %hex::encode(outbox.dest_hash),
+            outbox_id,
+            kind = ?proof.kind,
+            "PROOF signature invalid"
+        );
+        return;
+    }
+
+    let store_kind = match proof.kind {
+        min_packet::ProofKind::Packet => min_store::outbox::ProofKind::Packet,
+        min_packet::ProofKind::Lxmf => min_store::outbox::ProofKind::Lxmf,
+    };
+    match store.outbox_mark_delivered(outbox_id, store_kind) {
+        Ok(()) => {
+            tracing::info!(
+                outbox_id,
+                kind = ?proof.kind,
+                dest = %hex::encode(outbox.dest_hash),
+                "PROOF verified → outbox marked delivered"
+            );
+        }
+        Err(e) => tracing::warn!(error = %e, outbox_id, "outbox_mark_delivered failed"),
+    }
+}

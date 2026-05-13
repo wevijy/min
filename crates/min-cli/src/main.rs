@@ -15,15 +15,18 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
-use min_node::config::{self, Config};
-use min_node::{announce_rate, link_state, relay};
+use min_node::config::Config;
+use min_node::handlers::{
+    build_self_announce, generate_random_hash, handle_incoming_announce, handle_incoming_data,
+};
+use min_node::{node_loop, NodeContext};
 use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
-    MODE_AES256_CBC, RNS_MTU,
+    compute_link_id, signalling_bytes, signed_data_for_proof, LinkRequest, MODE_AES256_CBC,
+    RNS_MTU,
 };
 use min_packet::{AnnouncePacket, DataPacket};
 use min_path::PathTable;
-use min_transport::{IncomingPacket, ServerEvent, ServerHandle, ServerSender, TcpAnnounceClient};
+use min_transport::{IncomingPacket, TcpAnnounceClient};
 use rand::{Rng, RngCore};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -197,10 +200,10 @@ async fn main() -> Result<()> {
             seconds,
         } => match (server, listen, auto) {
             (Some(s), None, false) => run_client(identity, s, aspect, seconds, &cfg).await,
-            (None, Some(l), false) => run_server(identity, l, aspect, seconds, &cfg).await,
+            (None, Some(l), false) => run_server(identity, l, aspect, seconds, cfg.clone()).await,
             (None, None, true) => {
                 let dev = device.expect("clap requires=device garantees Some");
-                run_auto(identity, dev, aspect, seconds, &cfg).await
+                run_auto(identity, dev, aspect, seconds, cfg.clone()).await
             }
             (None, None, false) => Err(anyhow::anyhow!(
                 "одно из --server, --listen или --auto --device обязательно"
@@ -480,9 +483,8 @@ async fn run_server(
     listen_addr: String,
     aspect: String,
     seconds: u64,
-    cfg: &Config,
+    cfg: Config,
 ) -> Result<()> {
-    let self_announce_interval = Duration::from_secs(cfg.announce.self_interval_secs);
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
     let my_pub = me.public();
@@ -491,13 +493,11 @@ async fn run_server(
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
 
     let store_p = store_path(&identity_name)?;
-    let mut store = min_store::Store::open(&store_p)
-        .with_context(|| format!("open min-store {}", store_p.display()))?;
+    let store = min_node::node::open_store(&store_p)?;
 
-    let mut server: ServerHandle = min_transport::serve(&listen_addr)
+    let server = min_transport::serve(&listen_addr)
         .await
         .with_context(|| format!("bind {listen_addr}"))?;
-    let sender = server.sender();
 
     info!(
         identity = %my_pub.hex_hash(),
@@ -507,281 +507,18 @@ async fn run_server(
         "started run-server loop"
     );
 
-    let mut path_table = PathTable::new();
-    // 3f Stage 4: warm-up PathTable из known_destinations snapshot.
-    warm_up_path_table(&store, &mut path_table);
-
-    // Live Link sessions с полным state machine (3e Task #31):
-    // ACTIVE → STALE (тишина 720s) → CLOSED (доп. 5s grace), wire-compat RNS Link.py.
-    // KEEPALIVE/LINKCLOSE wire-compat, watchdog GC.
-    let mut link_registry = link_state::LinkRegistry::new();
-    let deadline = if seconds == 0 {
-        None
-    } else {
-        Some(tokio::time::Instant::now() + Duration::from_secs(seconds))
-    };
-
-    // Periodic self-announce — wire-compat поведение reference RNS.
-    // Reference приложения (Sideband, Nomadnet) вызывают `destination.announce()`
-    // периодически на application-уровне; RNS только rate-limit'ит. Интервал —
-    // из `config.toml` (`[announce] self_interval_secs`, default 10s).
-    let mut announce_tick = tokio::time::interval(self_announce_interval);
-
-    // Watchdog tick: проверяем Link sessions (keepalive / STALE / teardown).
-    // Зеркало `RNS Link.py::WATCHDOG_MAX_SLEEP = 5s`.
-    let mut watchdog_tick = tokio::time::interval(link_state::WATCHDOG_MAX_SLEEP);
-
-    // Path-table GC tick: каждую минуту evict-им записи старше config.path.ttl_secs.
-    let path_ttl = Duration::from_secs(cfg.path.ttl_secs);
-    let mut path_gc_tick =
-        tokio::time::interval(Duration::from_secs(config::PATH_GC_INTERVAL_SECS));
-    // Skip первый мгновенный тик (он сразу после старта бесполезен).
-    path_gc_tick.tick().await;
-
-    let mut announce_limiter = announce_rate::AnnounceRateLimiter::new(
-        cfg.announce.capacity_bps,
-        cfg.announce.rate_cap_percent,
-        Duration::from_secs(cfg.announce.window_secs),
-    );
-
-    // 3f: outbox retry scheduler tick (10s). claim_due → попытка отправки.
-    // PROOF GC tick (60s) — чистим reverse-index от записей старше 5 мин.
-    let mut outbox_tick = tokio::time::interval(Duration::from_secs(10));
-    outbox_tick.tick().await; // skip первый
-    let mut proof_gc_tick = tokio::time::interval(Duration::from_secs(60));
-    proof_gc_tick.tick().await;
-
-    // 3e Task #35: transport-relay state. `our_transport_id` = наш long-term identity hash;
-    // используется как `transport_id` в HEADER_2 при форварде. `tag_cache` — anti-loop для
-    // path-request'ов (дубликат `(target, tag)` в окне игнорируется).
-    let our_transport_id = my_pub.hash();
-    let mut tag_cache = relay::TagCache::new();
-    if cfg.transport.mode != config::TransportMode::Off {
-        info!(?cfg.transport.mode, "transport relay enabled — forwarding packets");
-    }
-
-    loop {
-        let deadline_fut = async {
-            match deadline {
-                Some(d) => tokio::time::sleep_until(d).await,
-                None => std::future::pending::<()>().await,
-            }
-        };
-
-        tokio::select! {
-            _ = announce_tick.tick() => {
-                let raw = build_self_announce(&me, &identity_name, &my_lxmf_dest).to_bytes();
-                let bytes = raw.len() as u64;
-                let now = std::time::Instant::now();
-                if !announce_limiter.can_send(now, bytes) {
-                    tracing::warn!(
-                        bytes_in_window = announce_limiter.bytes_in_window(now),
-                        "announce rate-cap hit, skipping self-announce"
-                    );
-                } else {
-                    let n = sender.broadcast(raw).await;
-                    if n > 0 {
-                        announce_limiter.record_sent(now, bytes);
-                        tracing::debug!(receivers = n, "self-announce broadcast");
-                    } else {
-                        tracing::trace!("self-announce: no peers connected");
-                    }
-                }
-            }
-
-            _ = watchdog_tick.tick() => {
-                let actions = link_registry.tick(std::time::Instant::now());
-                for action in actions {
-                    match action {
-                        link_state::TickAction::SendKeepalive { link_id } => {
-                            // Responder-only server: эта ветка не должна попадаться
-                            // (только initiator активен по KEEPALIVE). Логируем как
-                            // sanity-check.
-                            tracing::warn!(link_id = %hex::encode(link_id),
-                                "watchdog requested keepalive on responder side — ignoring");
-                        }
-                        link_state::TickAction::SendTeardown { link_id, derived_key } => {
-                            match link_state::build_linkclose_packet(link_id, &derived_key) {
-                                Ok(pkt) => {
-                                    tracing::info!(link_id = %hex::encode(link_id),
-                                        "Link STALE → teardown");
-                                    let _ = sender.broadcast(pkt.to_bytes()).await;
-                                }
-                                Err(e) => {
-                                    tracing::warn!(error = %e,
-                                        "build_linkclose_packet failed");
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            _ = path_gc_tick.tick() => {
-                let evicted = path_table.gc(std::time::Instant::now(), path_ttl);
-                if evicted > 0 {
-                    tracing::info!(evicted, remaining = path_table.len(),
-                        "path-table GC: evicted stale entries");
-                }
-            }
-
-            _ = outbox_tick.tick() => {
-                // 3f: claim_due → log (resend logic = Stage 2).
-                let now = min_store::now_ms();
-                match store.outbox_claim_due(now, 100) {
-                    Ok(due) if !due.is_empty() => {
-                        tracing::info!(count = due.len(),
-                            "outbox claim_due: entries promoted to in_flight (resend TBD Stage 2)");
-                        for e in due {
-                            tracing::debug!(
-                                id = e.id,
-                                attempts = e.attempts,
-                                dest = %hex::encode(e.dest_hash),
-                                "outbox entry due"
-                            );
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(err) => tracing::warn!(error = %err, "outbox_claim_due failed"),
-                }
-            }
-
-            _ = proof_gc_tick.tick() => {
-                match store.proof_gc(min_store::now_ms()) {
-                    Ok(n) if n > 0 => tracing::debug!(removed = n, "proof_index GC"),
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!(error = %e, "proof_gc failed"),
-                }
-            }
-
-            ev = server.events.recv() => {
-                let Some(event) = ev else { return Ok(()) };
-                match event {
-                    ServerEvent::PeerConnected { from } => {
-                        info!(%from, "peer connected");
-                    }
-                    ServerEvent::PeerDisconnected { from } => {
-                        info!(%from, "peer disconnected");
-                    }
-                    ServerEvent::Packet { from, packet } => {
-                        // 1. Relay first (transport=on только) — нужно `&packet`.
-                        if cfg.transport.mode != config::TransportMode::Off {
-                            let now = std::time::Instant::now();
-                            match &*packet {
-                                IncomingPacket::Announce(a) => {
-                                    if let Some(r) =
-                                        relay::prepare_relayed_announce(a, our_transport_id)
-                                    {
-                                        let n = sender.broadcast_except(from, r.to_bytes()).await;
-                                        tracing::debug!(
-                                            %from, hops = r.hops, recipients = n,
-                                            "relayed Announce"
-                                        );
-                                    }
-                                }
-                                IncomingPacket::Data(d) => {
-                                    if let Some(r) =
-                                        relay::prepare_relayed_data(d, our_transport_id)
-                                    {
-                                        let n = sender.broadcast_except(from, r.to_bytes()).await;
-                                        tracing::debug!(
-                                            %from, hops = r.hops, recipients = n,
-                                            "relayed Data"
-                                        );
-                                    }
-                                }
-                                IncomingPacket::PathRequest(pr) => {
-                                    if tag_cache.try_record(pr.target_hash, pr.tag, now) {
-                                        if let Some(r) =
-                                            relay::prepare_relayed_path_request(pr, our_transport_id)
-                                        {
-                                            let n = sender
-                                                .broadcast_except(from, r.to_bytes())
-                                                .await;
-                                            tracing::debug!(
-                                                %from, target = %hex::encode(pr.target_hash),
-                                                hops = r.hops, recipients = n,
-                                                "relayed PathRequest"
-                                            );
-                                        }
-                                    } else {
-                                        tracing::trace!(
-                                            %from, target = %hex::encode(pr.target_hash),
-                                            tag = %hex::encode(pr.tag),
-                                            "PathRequest duplicate in tag-cache window, drop"
-                                        );
-                                    }
-                                }
-                                IncomingPacket::LinkRequest(_)
-                                | IncomingPacket::LinkProof(_)
-                                | IncomingPacket::Proof(_) => {
-                                    // Link-layer и PROOF пакеты не релеим — Link session-bound,
-                                    // PROOF идёт точечно (sender уже знает packet_hash).
-                                }
-                            }
-                        }
-
-                        // 2. Own-handling (consumes packet).
-                        match *packet {
-                            IncomingPacket::Announce(announce) => {
-                                tracing::debug!(%from, "announce from peer");
-                                handle_incoming_announce(&announce, &mut path_table, Some(&store));
-                            }
-                            IncomingPacket::Data(data) => {
-                                tracing::debug!(%from, "data from peer");
-                                if data.destination_type == min_packet::PacketDestinationType::Link {
-                                    handle_incoming_link_data(&data, &mut link_registry);
-                                } else {
-                                    let proofs = handle_incoming_data(
-                                        &data, &me, &my_lxmf_dest.hash, &path_table, Some(&store),
-                                    );
-                                    for p in proofs {
-                                        if let Err(e) = sender.send_to_peer(from, p).await {
-                                            tracing::debug!(error = %e, %from, "PROOF send_to_peer failed");
-                                        }
-                                    }
-                                }
-                            }
-                            IncomingPacket::LinkRequest(lr) => {
-                                tracing::info!(%from, link_id = %hex::encode(min_packet::compute_link_id(&lr)), "LR received");
-                                handle_incoming_link_request(
-                                    &lr,
-                                    &me,
-                                    &my_lxmf_dest,
-                                    &sender,
-                                    from,
-                                    &mut link_registry,
-                                ).await;
-                            }
-                            IncomingPacket::PathRequest(pr) => {
-                                tracing::debug!(
-                                    %from,
-                                    target = %hex::encode(pr.target_hash),
-                                    tag = %hex::encode(pr.tag),
-                                    "PathRequest received (own-handling: relay-only, no response)",
-                                );
-                                // Если transport=on — уже relay'нули выше. Если transport=off —
-                                // мы не отвечаем (no path-table responder logic в server-mode).
-                                // Полноценный path-responder (мы отвечаем за известные нам dest'ы)
-                                // — будущая задача (после 3f).
-                            }
-                            IncomingPacket::LinkProof(_) => {
-                                tracing::debug!(%from, "LP в server-mode не ожидается, игнор");
-                            }
-                            IncomingPacket::Proof(proof) => {
-                                handle_incoming_proof(&proof, &store, &path_table);
-                            }
-                        }
-                    }
-                }
-            }
-
-            _ = deadline_fut => {
-                info!("run-server window elapsed");
-                return Ok(());
-            }
-        }
-    }
+    node_loop(
+        server,
+        NodeContext {
+            identity_name,
+            me,
+            my_lxmf_dest,
+            store,
+            seconds,
+            config: cfg,
+        },
+    )
+    .await
 }
 
 /// AutoInterface-режим: peer discovery через IPv6 link-local multicast + unicast UDP data plane.
@@ -797,15 +534,13 @@ async fn run_auto(
     device: String,
     aspect: String,
     seconds: u64,
-    app_cfg: &Config,
+    app_cfg: Config,
 ) -> Result<()> {
     use min_transport::auto_iface::{
         compute_multicast_group, find_link_local, start_auto_interface, DiscoveryConfig,
-        MulticastAddressType, MulticastScope, PeerEvent, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
+        MulticastAddressType, MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
         DEFAULT_GROUP_ID,
     };
-
-    let self_announce_interval = Duration::from_secs(app_cfg.announce.self_interval_secs);
 
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
@@ -815,8 +550,7 @@ async fn run_auto(
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
 
     let store_p = store_path(&identity_name)?;
-    let store = min_store::Store::open(&store_p)
-        .with_context(|| format!("open min-store {}", store_p.display()))?;
+    let store = min_node::node::open_store(&store_p)?;
 
     let (own_addr, ifindex) = find_link_local(&device)
         .with_context(|| format!("find link-local IPv6 on {device}"))?;
@@ -837,7 +571,7 @@ async fn run_auto(
         announce_interval: ANNOUNCE_INTERVAL,
     };
 
-    let mut handle =
+    let handle =
         start_auto_interface(cfg).with_context(|| format!("start AutoInterface on {device}"))?;
 
     info!(
@@ -850,181 +584,18 @@ async fn run_auto(
         "started run-auto loop"
     );
 
-    let mut path_table = PathTable::new();
-    // 3f Stage 4: warm-up PathTable из known_destinations snapshot.
-    warm_up_path_table(&store, &mut path_table);
-
-    // LinkRegistry — пустая в auto-mode, потому что LR/LP в auto-mode пока known limit 3d.
-    // Сохраняем переменную как stub чтобы handle_incoming_link_data API было однородно.
-    let mut link_registry = link_state::LinkRegistry::new();
-
-    let deadline = if seconds == 0 {
-        None
-    } else {
-        Some(tokio::time::Instant::now() + Duration::from_secs(seconds))
-    };
-
-    let mut announce_tick = tokio::time::interval(self_announce_interval);
-
-    // Path-table GC tick — зеркалит логику run_server.
-    let path_ttl = Duration::from_secs(app_cfg.path.ttl_secs);
-    let mut path_gc_tick =
-        tokio::time::interval(Duration::from_secs(config::PATH_GC_INTERVAL_SECS));
-    path_gc_tick.tick().await;
-
-    let mut announce_limiter = announce_rate::AnnounceRateLimiter::new(
-        app_cfg.announce.capacity_bps,
-        app_cfg.announce.rate_cap_percent,
-        Duration::from_secs(app_cfg.announce.window_secs),
-    );
-
-    // 3e Task #35: transport-relay для AutoInterface — зеркало run_server.
-    let our_transport_id = my_pub.hash();
-    let mut tag_cache = relay::TagCache::new();
-    if app_cfg.transport.mode != config::TransportMode::Off {
-        info!(?app_cfg.transport.mode, "transport relay enabled (auto) — forwarding packets");
-    }
-
-    loop {
-        let deadline_fut = async {
-            match deadline {
-                Some(d) => tokio::time::sleep_until(d).await,
-                None => std::future::pending::<()>().await,
-            }
-        };
-
-        tokio::select! {
-            _ = announce_tick.tick() => {
-                let raw = build_self_announce(&me, &identity_name, &my_lxmf_dest).to_bytes();
-                let bytes = raw.len() as u64;
-                let now = std::time::Instant::now();
-                let peer_n = handle.live_peer_count().await;
-                if peer_n == 0 {
-                    tracing::trace!("self-announce skipped: no live peers yet");
-                } else if !announce_limiter.can_send(now, bytes) {
-                    tracing::warn!(
-                        bytes_in_window = announce_limiter.bytes_in_window(now),
-                        "announce rate-cap hit, skipping self-announce"
-                    );
-                } else {
-                    let errors = handle.broadcast(&raw).await;
-                    if errors.is_empty() {
-                        announce_limiter.record_sent(now, bytes);
-                        tracing::debug!(peers = peer_n, "self-announce broadcast");
-                    } else {
-                        for (addr, e) in errors {
-                            warn!(%addr, error=?e, "self-announce send failed");
-                        }
-                    }
-                }
-            }
-
-            ev = handle.peer_events.recv() => {
-                let Some(event) = ev else { return Ok(()) };
-                match event {
-                    PeerEvent::Connected(state) => {
-                        info!(addr=%state.addr, scope_id=state.scope_id, "peer connected (auto)");
-                    }
-                    PeerEvent::Disconnected(addr) => {
-                        info!(%addr, "peer disconnected (auto)");
-                    }
-                }
-            }
-
-            pkt = handle.incoming.recv() => {
-                let Some((from, packet)) = pkt else { return Ok(()) };
-
-                // 1. Relay first (transport=on только) — нужно `&packet`.
-                if app_cfg.transport.mode != config::TransportMode::Off {
-                    let now = std::time::Instant::now();
-                    match &packet {
-                        IncomingPacket::Announce(a) => {
-                            if let Some(r) = relay::prepare_relayed_announce(a, our_transport_id) {
-                                let errors = handle.broadcast_except(from, &r.to_bytes()).await;
-                                tracing::debug!(%from, hops = r.hops, errors = errors.len(),
-                                    "relayed Announce (auto)");
-                            }
-                        }
-                        IncomingPacket::Data(d) => {
-                            if let Some(r) = relay::prepare_relayed_data(d, our_transport_id) {
-                                let errors = handle.broadcast_except(from, &r.to_bytes()).await;
-                                tracing::debug!(%from, hops = r.hops, errors = errors.len(),
-                                    "relayed Data (auto)");
-                            }
-                        }
-                        IncomingPacket::PathRequest(pr) => {
-                            if tag_cache.try_record(pr.target_hash, pr.tag, now) {
-                                if let Some(r) =
-                                    relay::prepare_relayed_path_request(pr, our_transport_id)
-                                {
-                                    let errors =
-                                        handle.broadcast_except(from, &r.to_bytes()).await;
-                                    tracing::debug!(
-                                        %from, target = %hex::encode(pr.target_hash),
-                                        hops = r.hops, errors = errors.len(),
-                                        "relayed PathRequest (auto)"
-                                    );
-                                }
-                            }
-                        }
-                        IncomingPacket::LinkRequest(_)
-                        | IncomingPacket::LinkProof(_)
-                        | IncomingPacket::Proof(_) => {}
-                    }
-                }
-
-                // 2. Own-handling (consumes packet).
-                match packet {
-                    IncomingPacket::Announce(announce) => {
-                        tracing::debug!(%from, "announce from peer (auto)");
-                        handle_incoming_announce(&announce, &mut path_table, Some(&store));
-                    }
-                    IncomingPacket::Data(data) => {
-                        tracing::debug!(%from, "data from peer (auto)");
-                        if data.destination_type == min_packet::PacketDestinationType::Link {
-                            handle_incoming_link_data(&data, &mut link_registry);
-                        } else {
-                            // Inbox-write OK; PROOF emit отложен — `from` это Ipv6Addr без
-                            // scope_id, отдельный mapping нужен (AutoInterfaceHandle::send_to_peer
-                            // требует scope_id). TODO: enrich PeerEvent при wiring auto-mode PROOF.
-                            let _proofs = handle_incoming_data(
-                                &data, &me, &my_lxmf_dest.hash, &path_table, Some(&store),
-                            );
-                        }
-                    }
-                    IncomingPacket::LinkRequest(_) => {
-                        tracing::debug!(%from, "LR in auto-mode ignored (3d MVP known limit)");
-                    }
-                    IncomingPacket::LinkProof(_) => {
-                        tracing::debug!(%from, "LP in auto-mode ignored (3d MVP known limit)");
-                    }
-                    IncomingPacket::PathRequest(pr) => {
-                        tracing::debug!(
-                            %from,
-                            target = %hex::encode(pr.target_hash),
-                            "PathRequest received in auto-mode (relay-only handling)",
-                        );
-                    }
-                    IncomingPacket::Proof(proof) => {
-                        handle_incoming_proof(&proof, &store, &path_table);
-                    }
-                }
-            }
-
-            _ = path_gc_tick.tick() => {
-                let evicted = path_table.gc(std::time::Instant::now(), path_ttl);
-                if evicted > 0 {
-                    tracing::info!(evicted, remaining = path_table.len(),
-                        "path-table GC: evicted stale entries (auto)");
-                }
-            }
-
-            _ = deadline_fut => {
-                info!("run-auto window elapsed");
-                return Ok(());
-            }
-        }
-    }
+    node_loop(
+        handle,
+        NodeContext {
+            identity_name,
+            me,
+            my_lxmf_dest,
+            store,
+            seconds,
+            config: app_cfg,
+        },
+    )
+    .await
 }
 
 /// Initiator side: установить Link с responder'ом.
@@ -1171,375 +742,6 @@ async fn link_initiator(
     Ok(())
 }
 
-/// Responder side: получили LR от initiator'а, генерируем LP и broadcast'им.
-///
-/// Алгоритм по `RNS.Link.validate_request` + `Link.prove`:
-/// 1. Парсим Alice's ephemeral X25519 и Ed25519 pubs из LR.
-/// 2. Генерируем СВОИ ephemeral X25519 (через `PrivateIdentity::generate`; Ed25519
-///    из identity ниже мы не используем — для proof'а нужен long-term identity).
-/// 3. Считаем `link_id` из LR (одинаково с обеих сторон).
-/// 4. X25519 DH: shared = ECDH(my_eph_x25519_priv, initiator_x25519_pub).
-/// 5. `derived_key = HKDF(shared, salt=link_id, info=b"", 64)`.
-/// 6. `signed_data = link_id || my_x25519_pub || my_long_term_Ed25519_pub || signalling`.
-/// 7. `signature = my_identity.sign(signed_data)`.
-/// 8. Сборка LP и broadcast.
-///
-/// Закрытие 3b limit (3e Task #30): LP теперь шлётся ТОЛЬКО автору LR через
-/// `sender.send_to_peer(from, lp)`, не broadcast'ом всем.
-///
-/// 3e Task #31: session регистрируется в [`link_state::LinkRegistry`] как
-/// `Responder` для участия в keepalive/STALE/teardown watchdog'е.
-async fn handle_incoming_link_request(
-    lr: &LinkRequest,
-    me: &PrivateIdentity,
-    my_lxmf_dest: &Destination,
-    sender: &ServerSender,
-    from: std::net::SocketAddr,
-    link_registry: &mut link_state::LinkRegistry,
-) {
-    if lr.destination_hash != my_lxmf_dest.hash {
-        tracing::debug!(
-            target_hash = %hex::encode(lr.destination_hash),
-            my_hash = %hex::encode(my_lxmf_dest.hash),
-            "LR не к нашему destination, игнор"
-        );
-        return;
-    }
-
-    let link_id = compute_link_id(lr);
-    let my_ephemeral = PrivateIdentity::generate();
-    let my_x25519_pub = my_ephemeral.public().encryption_pub_bytes();
-    let my_long_term_pub = me.public().to_bytes();
-    let mut my_long_term_ed25519_pub = [0u8; 32];
-    my_long_term_ed25519_pub.copy_from_slice(&my_long_term_pub[32..]);
-
-    let shared = my_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
-    let derived_key = min_crypto::derive_session_key(&shared, &link_id);
-
-    let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
-    let signed = signed_data_for_proof(
-        &link_id,
-        &my_x25519_pub,
-        &my_long_term_ed25519_pub,
-        Some(&signalling),
-    );
-    let signature = me.sign(&signed);
-
-    let lp = LinkProof {
-        link_id,
-        hops: 0,
-        signature,
-        responder_x25519_pub: my_x25519_pub,
-        signalling: Some(signalling),
-    };
-
-    // Регистрируем session ДО отправки LP — initiator может ответить data-пакетом
-    // сразу, мы должны быть готовы decrypt'ить.
-    let now = std::time::Instant::now();
-    link_registry.insert(link_state::LinkSession {
-        link_id,
-        derived_key,
-        role: link_state::LinkRole::Responder,
-        state: link_state::LinkState::Active,
-        activated_at: now,
-        last_inbound: now,
-        last_keepalive_sent: None,
-    });
-
-    info!(
-        link_id = %hex::encode(link_id),
-        derived_key_preview = %hex::encode(&derived_key[..8]),
-        live_links = link_registry.len(),
-        peer = %from,
-        "Link established (responder side) — sending LRPROOF to initiator"
-    );
-
-    if let Err(e) = sender.send_to_peer(from, lp.to_bytes()).await {
-        warn!(error = %e, peer = %from, "LP send failed");
-    }
-}
-
-/// Расшифровать входящий DataPacket-over-Link, диспатч по context.
-///
-/// Context-семантика (3e Task #31):
-/// - `CONTEXT_NONE` (0x00): обычное приложение-data (например LXMF-over-Link).
-///   Decrypt → print.
-/// - `CONTEXT_KEEPALIVE` (0xFA): payload должен расшифроваться в `[0xFF]`. Тихий
-///   refresh `last_inbound`.
-/// - `CONTEXT_LINKCLOSE` (0xFC): payload должен расшифроваться в `link_id` (proof
-///   владения session key). Закрываем сессию.
-///
-/// При любом валидном context'е (decrypt прошёл, payload корректный) мы
-/// обновляем `last_inbound` — это что keepalive watchdog ОСТАЁТСЯ счастливым.
-fn handle_incoming_link_data(data: &DataPacket, registry: &mut link_state::LinkRegistry) {
-    let link_id = data.destination_hash;
-    let Some(key) = registry.derived_key(&link_id) else {
-        tracing::debug!(
-            link_id = %hex::encode(link_id),
-            "DataPacket-over-Link: нет live link (чужой или истёкший), игнор"
-        );
-        return;
-    };
-    let token = match min_crypto::Token::from_derived_key(&key[..]) {
-        Ok(t) => t,
-        Err(e) => {
-            warn!(error = %e, "Token::from_derived_key для session key упал");
-            return;
-        }
-    };
-    let plain = match token.decrypt(&data.encrypted_token) {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(error = %e, "decrypt link data failed");
-            return;
-        }
-    };
-
-    let now = std::time::Instant::now();
-
-    match data.context {
-        min_packet::CONTEXT_KEEPALIVE => {
-            if plain.as_slice() != [0xFFu8].as_slice() {
-                tracing::warn!(
-                    link_id = %hex::encode(link_id),
-                    "KEEPALIVE с неверным payload (ожидался 0xFF), игнор"
-                );
-                return;
-            }
-            registry.note_inbound(&link_id, now);
-            tracing::debug!(link_id = %hex::encode(link_id), "KEEPALIVE received");
-        }
-        min_packet::CONTEXT_LINKCLOSE => {
-            if plain.as_slice() != link_id.as_slice() {
-                tracing::warn!(
-                    link_id = %hex::encode(link_id),
-                    "LINKCLOSE с неверным payload (proof не совпал с link_id), игнор"
-                );
-                return;
-            }
-            registry.close(&link_id);
-            info!(link_id = %hex::encode(link_id), "Link torn down by peer (LINKCLOSE)");
-        }
-        min_packet::CONTEXT_NONE => {
-            registry.note_inbound(&link_id, now);
-            println!(
-                "[link msg] link_id={} text={}",
-                hex::encode(link_id),
-                String::from_utf8_lossy(&plain)
-            );
-        }
-        other => {
-            registry.note_inbound(&link_id, now);
-            tracing::debug!(
-                link_id = %hex::encode(link_id),
-                context = format!("0x{:02x}", other),
-                "DataPacket-over-Link с неизвестным context, refresh keepalive и ignore"
-            );
-        }
-    }
-}
-
-/// Собрать AnnouncePacket с нашим LXMF-destination и random_hash.
-fn build_self_announce(
-    me: &PrivateIdentity,
-    identity_name: &str,
-    my_lxmf_dest: &Destination,
-) -> AnnouncePacket {
-    AnnouncePacket::build(
-        me,
-        my_lxmf_dest,
-        generate_random_hash(),
-        identity_name.as_bytes(),
-    )
-}
-
-/// Загрузить snapshot known_destinations с диска и засеять in-RAM PathTable.
-/// Записи старше DEFAULT_PATH_TTL пропускаются (de facto startup-GC).
-fn warm_up_path_table(store: &min_store::Store, table: &mut PathTable) {
-    let now_ms = min_store::now_ms();
-    let ttl_ms = min_path::DEFAULT_PATH_TTL.as_millis() as i64;
-    let loaded = match store.known_dest_load_all() {
-        Ok(l) => l,
-        Err(e) => {
-            warn!(error = %e, "known_dest_load_all failed — warm-up skipped");
-            return;
-        }
-    };
-    let mut warmed = 0usize;
-    let mut stale = 0usize;
-    let now_instant = std::time::Instant::now();
-    for kd in loaded {
-        if now_ms.saturating_sub(kd.last_seen_ms) > ttl_ms {
-            stale += 1;
-            continue;
-        }
-        let pub_id = match PublicIdentity::from_bytes(&kd.identity_pub) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(error = %e, "warm-up: bad identity_pub, skip");
-                continue;
-            }
-        };
-        let entry = min_path::PathEntry {
-            public_identity: pub_id,
-            hops: kd.hops,
-            transport_id: kd.next_hop,
-            app_data: Vec::new(),
-            last_seen: now_instant,
-        };
-        table.seed(kd.dest_hash, entry);
-        warmed += 1;
-    }
-    if warmed + stale > 0 {
-        info!(warmed, stale, "PathTable warm-up from disk");
-    }
-}
-
-fn handle_incoming_announce(
-    announce: &AnnouncePacket,
-    table: &mut PathTable,
-    store: Option<&min_store::Store>,
-) {
-    match announce.verify() {
-        Ok(pub_id) => {
-            let display = if announce.app_data.is_empty() {
-                String::new()
-            } else {
-                format!(" name={}", String::from_utf8_lossy(&announce.app_data))
-            };
-            println!(
-                "[announce] destination={} identity={}{}",
-                hex::encode(announce.destination_hash),
-                pub_id.hex_hash(),
-                display
-            );
-            // 3f Stage 4: persist в known_destinations для warm-up при следующем старте.
-            if let Some(s) = store {
-                let entry = min_store::known_dest::KnownDest {
-                    dest_hash: announce.destination_hash,
-                    identity_pub: pub_id.to_bytes().to_vec(),
-                    next_hop: announce.transport_id,
-                    hops: announce.hops,
-                    last_seen_ms: min_store::now_ms(),
-                };
-                if let Err(e) = s.known_dest_upsert(&entry) {
-                    warn!(error = %e, "known_dest_upsert failed");
-                }
-            }
-            table.record(announce, pub_id);
-        }
-        Err(e) => warn!(error = %e, "rejected invalid announce"),
-    }
-}
-
-/// Обработка входящего DATA-пакета.
-///
-/// Возвращает PROOF-байты для отправки обратно отправителю (через `send_to_peer`).
-/// Может быть 0, 1 (только Packet-PROOF — decrypt OK, LXMF parse/verify FAIL),
-/// или 2 (Packet+LXMF — полная цепочка валидна).
-///
-/// При `Some(store)` и успешной LXMF-верификации — пишет inbox-row.
-fn handle_incoming_data(
-    data: &DataPacket,
-    me: &PrivateIdentity,
-    my_lxmf_dest_hash: &[u8; 16],
-    table: &PathTable,
-    store: Option<&min_store::Store>,
-) -> Vec<Vec<u8>> {
-    let mut proofs_out: Vec<Vec<u8>> = Vec::new();
-    if data.destination_hash != *my_lxmf_dest_hash {
-        // Не для нас (через relay летит чужой трафик) — игнорируем.
-        return proofs_out;
-    }
-
-    // Вычисляем packet_hash до decrypt, по wire-байтам.
-    let raw = data.to_bytes();
-    let packet_hash = match min_packet::compute_packet_hash(&raw) {
-        Some(h) => h,
-        None => {
-            warn!("compute_packet_hash: buffer too short");
-            return proofs_out;
-        }
-    };
-
-    let plaintext = match min_crypto::decrypt(me, &data.encrypted_token) {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(error = %e, "не смогли расшифровать data к нашему destination");
-            return proofs_out;
-        }
-    };
-
-    // Packet-PROOF: decrypt прошёл, базовая authenticity-к-получателю OK.
-    proofs_out.push(
-        min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
-            .to_bytes(),
-    );
-
-    let lxmf = match min_lxmf::parse(&plaintext) {
-        Ok(m) => m,
-        Err(e) => {
-            warn!(error = %e, "не смогли распарсить LXMF");
-            return proofs_out;
-        }
-    };
-
-    let source_pub: Option<PublicIdentity> = table
-        .destinations()
-        .find_map(|(_, entry)| {
-            (entry.public_identity.hash() == lxmf.source_hash)
-                .then(|| entry.public_identity.clone())
-        });
-
-    let verified = match &source_pub {
-        Some(pub_id) => min_lxmf::verify(&lxmf, pub_id, &plaintext).is_ok(),
-        None => false,
-    };
-
-    let verify_status = if verified {
-        "verified"
-    } else if source_pub.is_none() {
-        "UNKNOWN-SOURCE"
-    } else {
-        "VERIFY-FAIL"
-    };
-
-    println!(
-        "[lxmf {}] from={} ts={} text={}",
-        verify_status,
-        hex::encode(lxmf.source_hash),
-        lxmf.timestamp,
-        String::from_utf8_lossy(&lxmf.content)
-    );
-
-    if verified {
-        // LXMF-PROOF — content signature verify прошёл.
-        proofs_out.push(
-            min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me)
-                .to_bytes(),
-        );
-        if let Some(s) = store {
-            let title: Option<&[u8]> = if lxmf.title.is_empty() {
-                None
-            } else {
-                Some(lxmf.title.as_slice())
-            };
-            if let Err(e) =
-                s.inbox_insert(lxmf.source_hash, title, &lxmf.content, min_store::now_ms())
-            {
-                warn!(error = %e, "inbox_insert failed");
-            }
-        }
-    }
-
-    proofs_out
-}
-
-/// Однократно отправить LXMF-сообщение к destination.
-///
-/// Если `to_pub_hex.is_none()` — отправляет path-request и ждёт path-response
-/// (announce от relay) с матчем `destination_hash == to`. Reference RNS:
-/// `Transport.py::request_path`, `PATH_REQUEST_TIMEOUT=15s`.
 async fn send(
     identity_name: String,
     server: String,
@@ -1828,90 +1030,3 @@ async fn resolve_via_path_request(
     }
 }
 
-/// Обработка входящего PROOF-пакета: lookup в proof_index, verify подписи, mark_delivered.
-///
-/// Tolerant к шуму: незнакомые PROOFs (наш proof_index не содержит этот packet_hash)
-/// — тихо игнорируем (это нормально, PROOFs могут прилетать «соседям» через broadcast'ы).
-fn handle_incoming_proof(
-    proof: &min_packet::ProofPacket,
-    store: &min_store::Store,
-    path_table: &PathTable,
-) {
-    let outbox_id = match store.proof_lookup(proof.packet_hash) {
-        Ok(Some(id)) => id,
-        Ok(None) => {
-            tracing::trace!(
-                packet_hash = %hex::encode(proof.packet_hash),
-                "PROOF для неизвестного packet_hash — игнор"
-            );
-            return;
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "proof_lookup failed");
-            return;
-        }
-    };
-
-    let outbox = match store.outbox_get(outbox_id) {
-        Ok(Some(o)) => o,
-        Ok(None) => {
-            tracing::warn!(outbox_id, "proof_index указывает на отсутствующий outbox row");
-            return;
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "outbox_get failed");
-            return;
-        }
-    };
-
-    let entry = match path_table.get(&outbox.dest_hash) {
-        Some(e) => e,
-        None => {
-            tracing::debug!(
-                dest = %hex::encode(outbox.dest_hash),
-                outbox_id,
-                "нет identity в path-table для verify PROOF — игнор"
-            );
-            return;
-        }
-    };
-
-    if !proof.verify(&entry.public_identity) {
-        tracing::warn!(
-            dest = %hex::encode(outbox.dest_hash),
-            outbox_id,
-            kind = ?proof.kind,
-            "PROOF signature invalid"
-        );
-        return;
-    }
-
-    let store_kind = match proof.kind {
-        min_packet::ProofKind::Packet => min_store::outbox::ProofKind::Packet,
-        min_packet::ProofKind::Lxmf => min_store::outbox::ProofKind::Lxmf,
-    };
-    match store.outbox_mark_delivered(outbox_id, store_kind) {
-        Ok(()) => {
-            tracing::info!(
-                outbox_id,
-                kind = ?proof.kind,
-                dest = %hex::encode(outbox.dest_hash),
-                "PROOF verified → outbox marked delivered"
-            );
-        }
-        Err(e) => tracing::warn!(error = %e, outbox_id, "outbox_mark_delivered failed"),
-    }
-}
-
-fn generate_random_hash() -> [u8; 10] {
-    // 5 случайных байт + 5 байт UNIX time (big-endian) — формат reference RNS.
-    let mut out = [0u8; 10];
-    rand::thread_rng().fill_bytes(&mut out[..5]);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let bytes = now.to_be_bytes();
-    out[5..].copy_from_slice(&bytes[3..8]); // последние 5 байт big-endian секунд
-    out
-}

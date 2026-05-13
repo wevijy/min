@@ -606,10 +606,15 @@ name = "min-node"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "hex",
  "min-crypto",
  "min-identity",
+ "min-lxmf",
  "min-packet",
  "min-path",
+ "min-store",
+ "min-transport",
+ "rand",
  "serde",
  "thiserror",
  "tokio",

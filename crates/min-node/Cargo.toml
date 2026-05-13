@@ -15,12 +15,18 @@ path = "src/lib.rs"
 min-identity = { path = "../min-identity" }
 min-packet = { path = "../min-packet" }
 min-crypto = { path = "../min-crypto" }
+min-lxmf = { path = "../min-lxmf" }
 min-path = { path = "../min-path" }
+min-store = { path = "../min-store" }
+min-transport = { path = "../min-transport" }
+tokio = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "0.9.6"
 tracing = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
