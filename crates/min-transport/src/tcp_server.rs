@@ -115,6 +115,26 @@ impl ServerSender {
         sent
     }
 
+    /// Broadcast всем КРОМЕ `except` peer'а. Используется transport=on relay-логикой:
+    /// не отсылать пакет обратно тому, от кого его получили (anti-loop).
+    pub async fn broadcast_except(&self, except: SocketAddr, bytes: Vec<u8>) -> usize {
+        let arc = Arc::new(bytes);
+        let snapshot: Vec<(SocketAddr, PeerOutbound)> = {
+            let map = self.peers.lock().expect("peers mutex poisoned");
+            map.iter()
+                .filter(|(addr, _)| **addr != except)
+                .map(|(a, tx)| (*a, tx.clone()))
+                .collect()
+        };
+        let mut sent = 0;
+        for (_, tx) in snapshot {
+            if tx.try_send(Arc::clone(&arc)).is_ok() {
+                sent += 1;
+            }
+        }
+        sent
+    }
+
     /// Сколько peer'ов сейчас подключено.
     pub fn peer_count(&self) -> usize {
         self.peers.lock().expect("peers mutex poisoned").len()

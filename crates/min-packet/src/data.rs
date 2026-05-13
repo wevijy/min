@@ -84,18 +84,30 @@ impl DataPacket {
         }
     }
 
-    /// Сериализовать в HEADER_1 wire-байты (мы — originator).
+    /// Сериализовать в wire-байты.
+    ///
+    /// `transport_id = None` → HEADER_1 BROADCAST (originator).
+    /// `transport_id = Some(_)` → HEADER_2 TRANSPORT (relay): между `hops` и
+    /// `destination_hash` пишется 16-байтовый transport_id промежуточного узла.
     pub fn to_bytes(&self) -> Vec<u8> {
+        let (header_type, transport_type, extra) = match self.transport_id {
+            None => (HeaderType::Header1, TransportType::Broadcast, 0),
+            Some(_) => (HeaderType::Header2, TransportType::Transport, TRUNCATED_HASH_LEN),
+        };
         let flags = PacketFlags {
-            header_type: HeaderType::Header1,
+            header_type,
             context_flag: false,
-            transport_type: TransportType::Broadcast,
+            transport_type,
             destination_type: self.destination_type,
             packet_type: PacketType::Data,
         };
-        let mut out = Vec::with_capacity(HEADER1_OVERHEAD + self.encrypted_token.len());
+        let mut out =
+            Vec::with_capacity(HEADER1_OVERHEAD + extra + self.encrypted_token.len());
         out.push(flags.pack());
         out.push(self.hops);
+        if let Some(tid) = &self.transport_id {
+            out.extend_from_slice(tid);
+        }
         out.extend_from_slice(&self.destination_hash);
         out.push(self.context);
         out.extend_from_slice(&self.encrypted_token);

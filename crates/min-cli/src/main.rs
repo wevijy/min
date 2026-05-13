@@ -11,6 +11,7 @@
 mod announce_rate;
 mod config;
 mod link_state;
+mod relay;
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -517,6 +518,15 @@ async fn run_server(
         Duration::from_secs(cfg.announce.window_secs),
     );
 
+    // 3e Task #35: transport-relay state. `our_transport_id` = наш long-term identity hash;
+    // используется как `transport_id` в HEADER_2 при форварде. `tag_cache` — anti-loop для
+    // path-request'ов (дубликат `(target, tag)` в окне игнорируется).
+    let our_transport_id = my_pub.hash();
+    let mut tag_cache = relay::TagCache::new();
+    if cfg.transport.mode != config::TransportMode::Off {
+        info!(?cfg.transport.mode, "transport relay enabled — forwarding packets");
+    }
+
     loop {
         let deadline_fut = async {
             match deadline {
@@ -591,46 +601,104 @@ async fn run_server(
                     ServerEvent::PeerDisconnected { from } => {
                         info!(%from, "peer disconnected");
                     }
-                    ServerEvent::Packet { from, packet } => match *packet {
-                        IncomingPacket::Announce(announce) => {
-                            tracing::debug!(%from, "announce from peer");
-                            handle_incoming_announce(&announce, &mut path_table);
-                        }
-                        IncomingPacket::Data(data) => {
-                            tracing::debug!(%from, "data from peer");
-                            if data.destination_type == min_packet::PacketDestinationType::Link {
-                                handle_incoming_link_data(&data, &mut link_registry);
-                            } else {
-                                handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
+                    ServerEvent::Packet { from, packet } => {
+                        // 1. Relay first (transport=on только) — нужно `&packet`.
+                        if cfg.transport.mode != config::TransportMode::Off {
+                            let now = std::time::Instant::now();
+                            match &*packet {
+                                IncomingPacket::Announce(a) => {
+                                    if let Some(r) =
+                                        relay::prepare_relayed_announce(a, our_transport_id)
+                                    {
+                                        let n = sender.broadcast_except(from, r.to_bytes()).await;
+                                        tracing::debug!(
+                                            %from, hops = r.hops, recipients = n,
+                                            "relayed Announce"
+                                        );
+                                    }
+                                }
+                                IncomingPacket::Data(d) => {
+                                    if let Some(r) =
+                                        relay::prepare_relayed_data(d, our_transport_id)
+                                    {
+                                        let n = sender.broadcast_except(from, r.to_bytes()).await;
+                                        tracing::debug!(
+                                            %from, hops = r.hops, recipients = n,
+                                            "relayed Data"
+                                        );
+                                    }
+                                }
+                                IncomingPacket::PathRequest(pr) => {
+                                    if tag_cache.try_record(pr.target_hash, pr.tag, now) {
+                                        if let Some(r) =
+                                            relay::prepare_relayed_path_request(pr, our_transport_id)
+                                        {
+                                            let n = sender
+                                                .broadcast_except(from, r.to_bytes())
+                                                .await;
+                                            tracing::debug!(
+                                                %from, target = %hex::encode(pr.target_hash),
+                                                hops = r.hops, recipients = n,
+                                                "relayed PathRequest"
+                                            );
+                                        }
+                                    } else {
+                                        tracing::trace!(
+                                            %from, target = %hex::encode(pr.target_hash),
+                                            tag = %hex::encode(pr.tag),
+                                            "PathRequest duplicate in tag-cache window, drop"
+                                        );
+                                    }
+                                }
+                                IncomingPacket::LinkRequest(_) | IncomingPacket::LinkProof(_) => {
+                                    // Link-layer пакеты не релеим — они session-bound к
+                                    // конкретной паре initiator/responder.
+                                }
                             }
                         }
-                        IncomingPacket::LinkRequest(lr) => {
-                            tracing::info!(%from, link_id = %hex::encode(min_packet::compute_link_id(&lr)), "LR received");
-                            handle_incoming_link_request(
-                                &lr,
-                                &me,
-                                &my_lxmf_dest,
-                                &sender,
-                                from,
-                                &mut link_registry,
-                            ).await;
+
+                        // 2. Own-handling (consumes packet).
+                        match *packet {
+                            IncomingPacket::Announce(announce) => {
+                                tracing::debug!(%from, "announce from peer");
+                                handle_incoming_announce(&announce, &mut path_table);
+                            }
+                            IncomingPacket::Data(data) => {
+                                tracing::debug!(%from, "data from peer");
+                                if data.destination_type == min_packet::PacketDestinationType::Link {
+                                    handle_incoming_link_data(&data, &mut link_registry);
+                                } else {
+                                    handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
+                                }
+                            }
+                            IncomingPacket::LinkRequest(lr) => {
+                                tracing::info!(%from, link_id = %hex::encode(min_packet::compute_link_id(&lr)), "LR received");
+                                handle_incoming_link_request(
+                                    &lr,
+                                    &me,
+                                    &my_lxmf_dest,
+                                    &sender,
+                                    from,
+                                    &mut link_registry,
+                                ).await;
+                            }
+                            IncomingPacket::PathRequest(pr) => {
+                                tracing::debug!(
+                                    %from,
+                                    target = %hex::encode(pr.target_hash),
+                                    tag = %hex::encode(pr.tag),
+                                    "PathRequest received (own-handling: relay-only, no response)",
+                                );
+                                // Если transport=on — уже relay'нули выше. Если transport=off —
+                                // мы не отвечаем (no path-table responder logic в server-mode).
+                                // Полноценный path-responder (мы отвечаем за известные нам dest'ы)
+                                // — будущая задача (после 3f).
+                            }
+                            IncomingPacket::LinkProof(_) => {
+                                tracing::debug!(%from, "LP в server-mode не ожидается, игнор");
+                            }
                         }
-                        IncomingPacket::PathRequest(pr) => {
-                            tracing::debug!(
-                                %from,
-                                target = %hex::encode(pr.target_hash),
-                                tag = %hex::encode(pr.tag),
-                                "PathRequest from peer (server-mode не relay'ит, ignore)",
-                            );
-                            // 3c: server-mode не отвечает на path-request'ы напрямую.
-                            // Это закрывается в 3e (transport=on) — пока мы только инициируем
-                            // path-request'ы наружу (см. `min send` без --to-pub).
-                        }
-                        IncomingPacket::LinkProof(_) => {
-                            // Server-mode не инициирует Link'ов, LP в эту сторону — ошибка.
-                            tracing::debug!(%from, "LP в server-mode не ожидается, игнор");
-                        }
-                    },
+                    }
                 }
             }
 
@@ -729,6 +797,13 @@ async fn run_auto(
         Duration::from_secs(app_cfg.announce.window_secs),
     );
 
+    // 3e Task #35: transport-relay для AutoInterface — зеркало run_server.
+    let our_transport_id = my_pub.hash();
+    let mut tag_cache = relay::TagCache::new();
+    if app_cfg.transport.mode != config::TransportMode::Off {
+        info!(?app_cfg.transport.mode, "transport relay enabled (auto) — forwarding packets");
+    }
+
     loop {
         let deadline_fut = async {
             match deadline {
@@ -777,6 +852,45 @@ async fn run_auto(
 
             pkt = handle.incoming.recv() => {
                 let Some((from, packet)) = pkt else { return Ok(()) };
+
+                // 1. Relay first (transport=on только) — нужно `&packet`.
+                if app_cfg.transport.mode != config::TransportMode::Off {
+                    let now = std::time::Instant::now();
+                    match &packet {
+                        IncomingPacket::Announce(a) => {
+                            if let Some(r) = relay::prepare_relayed_announce(a, our_transport_id) {
+                                let errors = handle.broadcast_except(from, &r.to_bytes()).await;
+                                tracing::debug!(%from, hops = r.hops, errors = errors.len(),
+                                    "relayed Announce (auto)");
+                            }
+                        }
+                        IncomingPacket::Data(d) => {
+                            if let Some(r) = relay::prepare_relayed_data(d, our_transport_id) {
+                                let errors = handle.broadcast_except(from, &r.to_bytes()).await;
+                                tracing::debug!(%from, hops = r.hops, errors = errors.len(),
+                                    "relayed Data (auto)");
+                            }
+                        }
+                        IncomingPacket::PathRequest(pr) => {
+                            if tag_cache.try_record(pr.target_hash, pr.tag, now) {
+                                if let Some(r) =
+                                    relay::prepare_relayed_path_request(pr, our_transport_id)
+                                {
+                                    let errors =
+                                        handle.broadcast_except(from, &r.to_bytes()).await;
+                                    tracing::debug!(
+                                        %from, target = %hex::encode(pr.target_hash),
+                                        hops = r.hops, errors = errors.len(),
+                                        "relayed PathRequest (auto)"
+                                    );
+                                }
+                            }
+                        }
+                        IncomingPacket::LinkRequest(_) | IncomingPacket::LinkProof(_) => {}
+                    }
+                }
+
+                // 2. Own-handling (consumes packet).
                 match packet {
                     IncomingPacket::Announce(announce) => {
                         tracing::debug!(%from, "announce from peer (auto)");
@@ -800,7 +914,7 @@ async fn run_auto(
                         tracing::debug!(
                             %from,
                             target = %hex::encode(pr.target_hash),
-                            "PathRequest in auto-mode ignored (3d MVP, no transport relay)",
+                            "PathRequest received in auto-mode (relay-only handling)",
                         );
                     }
                 }

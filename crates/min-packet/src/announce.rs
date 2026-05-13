@@ -111,20 +111,31 @@ impl AnnouncePacket {
         }
     }
 
-    /// Сериализовать в wire-байты (без HDLC framing) в формате HEADER_1 BROADCAST.
-    /// Мы — originator, transport_id не пишем. Длина = 167 + app_data.len().
+    /// Сериализовать в wire-байты (без HDLC framing).
+    ///
+    /// Если `transport_id` = `None` → HEADER_1 BROADCAST (originator).
+    /// Если `transport_id` = `Some(_)` → HEADER_2 TRANSPORT (relay): между `hops` и
+    /// `destination_hash` пишется 16-байтовый transport_id (= hash промежуточного узла).
+    /// Это что reference RNS делает в `Transport.transport_outgoing`.
     pub fn to_bytes(&self) -> Vec<u8> {
+        let (header_type, transport_type, extra) = match self.transport_id {
+            None => (HeaderType::Header1, TransportType::Broadcast, 0),
+            Some(_) => (HeaderType::Header2, TransportType::Transport, TRUNCATED_HASH_LEN),
+        };
         let flags = PacketFlags {
-            header_type: HeaderType::Header1,
+            header_type,
             context_flag: false,
-            transport_type: TransportType::Broadcast,
+            transport_type,
             destination_type: DestinationType::Single,
             packet_type: PacketType::Announce,
         };
 
-        let mut out = Vec::with_capacity(MIN_ANNOUNCE_LEN_HEADER1 + self.app_data.len());
+        let mut out = Vec::with_capacity(MIN_ANNOUNCE_LEN_HEADER1 + extra + self.app_data.len());
         out.push(flags.pack());
         out.push(self.hops);
+        if let Some(tid) = &self.transport_id {
+            out.extend_from_slice(tid);
+        }
         out.extend_from_slice(&self.destination_hash);
         out.push(if self.is_path_response { CONTEXT_PATH_RESPONSE } else { CONTEXT_NONE });
         out.extend_from_slice(&self.public_key);

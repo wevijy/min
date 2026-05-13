@@ -100,6 +100,30 @@ impl AutoInterfaceHandle {
         errors
     }
 
+    /// Broadcast всем КРОМЕ `except` (anti-loop для transport-relay).
+    pub async fn broadcast_except(
+        &self,
+        except: Ipv6Addr,
+        bytes: &[u8],
+    ) -> Vec<(Ipv6Addr, io::Error)> {
+        let snapshot: Vec<(Ipv6Addr, u32)> = {
+            let map = self.live_peers.read().await;
+            map.iter()
+                .filter(|(a, _)| **a != except)
+                .map(|(a, s)| (*a, *s))
+                .collect()
+        };
+        let mut errors = Vec::new();
+        for (addr, scope_id) in snapshot {
+            if let Err(e) =
+                data::send_to(&self.data_sock, addr, scope_id, self.data_port, bytes).await
+            {
+                errors.push((addr, e));
+            }
+        }
+        errors
+    }
+
     /// Сколько пиров в live-cache.
     pub async fn live_peer_count(&self) -> usize {
         self.live_peers.read().await.len()
