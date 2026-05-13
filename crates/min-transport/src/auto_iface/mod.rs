@@ -59,7 +59,7 @@ pub struct AutoInterfaceHandle {
 
     data_sock: Arc<UdpSocket>,
     data_port: u16,
-    live_peers: LivePeers,
+    pub(crate) live_peers: LivePeers,
 
     // background tasks — храним handle'ы чтобы они не дропались.
     _announce_task: JoinHandle<()>,

@@ -136,6 +136,7 @@ impl Transport for AutoInterfaceHandle {
     }
 
     async fn recv(&mut self) -> Option<TransportEvent> {
+        let live_peers = self.live_peers.clone();
         tokio::select! {
             peer_ev = self.peer_events.recv() => {
                 let peer_ev = peer_ev?;
@@ -143,15 +144,24 @@ impl Transport for AutoInterfaceHandle {
                     PeerEvent::Connected(state) => TransportEvent::PeerConnected(
                         TransportAddr::Udp { addr: state.addr, scope_id: state.scope_id },
                     ),
-                    PeerEvent::Disconnected(addr) => TransportEvent::PeerDisconnected(
-                        TransportAddr::Udp { addr, scope_id: 0 },
-                    ),
+                    PeerEvent::Disconnected(addr) => {
+                        // peer уже удалён из live_peers — fallback 0 ok, scope не нужен
+                        // для post-disconnect: send_to не вызывается, anti-loop match
+                        // не запускается.
+                        TransportEvent::PeerDisconnected(
+                            TransportAddr::Udp { addr, scope_id: 0 },
+                        )
+                    }
                 })
             }
             packet = self.incoming.recv() => {
                 let (from, pkt) = packet?;
+                // Lookup scope_id из live_peers: пакет только что пришёл, peer ещё
+                // должен быть в кеше. Без этого PROOF-reply через `send_to` уходит
+                // c scope_id=0 и не маршрутизируется на fe80::*.
+                let scope_id = live_peers.read().await.get(&from).copied().unwrap_or(0);
                 Some(TransportEvent::Packet {
-                    from: TransportAddr::Udp { addr: from, scope_id: 0 },
+                    from: TransportAddr::Udp { addr: from, scope_id },
                     packet: Box::new(pkt),
                 })
             }
