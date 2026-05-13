@@ -158,6 +158,44 @@ fn start_listen_unknown_identity_returns_not_found() {
 }
 
 #[test]
+fn start_auto_blocked_when_listen_is_running() {
+    let dir = temp_dir("auto-overlap");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    api.identity_create("alice".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        api.start_listen(
+            "alice".to_string(),
+            "127.0.0.1:0".to_string(),
+            "delivery".to_string(),
+        )
+        .await
+        .unwrap();
+
+        // Любая комбинация start_listen/start_auto должна валиться AlreadyRunning.
+        let err = api
+            .start_auto(
+                "alice".to_string(),
+                "lo".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::AlreadyRunning), "got {err:?}");
+
+        api.stop().await.unwrap();
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn stop_without_running_returns_not_running() {
     let dir = temp_dir("idle-stop");
     let api = NodeApi::new(dir.to_string_lossy().into_owned());

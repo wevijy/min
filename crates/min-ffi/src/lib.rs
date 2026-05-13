@@ -278,6 +278,85 @@ impl NodeApi {
         Ok(local_addr)
     }
 
+    /// Запустить AutoInterface-узел (multicast peer discovery + UDP data plane).
+    /// Возвращает URL-формат собственного link-local адреса (`udp://[fe80::1%2]`).
+    ///
+    /// Live e2e требует валидный multicast-capable интерфейс с link-local IPv6
+    /// и (под Linux) обычно root для veth — в CI не покрывается, см.
+    /// `scripts/e2e_auto_iface.sh`.
+    pub async fn start_auto(
+        &self,
+        identity: String,
+        device: String,
+        aspect: String,
+    ) -> Result<String, FfiError> {
+        use min_transport::auto_iface::{
+            compute_multicast_group, find_link_local, start_auto_interface, DiscoveryConfig,
+            MulticastAddressType, MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
+            DEFAULT_GROUP_ID,
+        };
+
+        {
+            let guard = self.state.lock().await;
+            if guard.is_some() {
+                return Err(FfiError::AlreadyRunning);
+            }
+        }
+
+        let id_path = self.identity_path(&identity)?;
+        if !id_path.exists() {
+            return Err(FfiError::NotFound(identity));
+        }
+        let me = load_identity(&id_path)?;
+        let aspect_refs: Vec<&str> = vec![aspect.as_str()];
+        let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
+            .map_err(|e| FfiError::Identity(e.to_string()))?;
+
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+
+        let (own_addr, ifindex) = find_link_local(&device)
+            .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
+        let mcast_addr = compute_multicast_group(
+            DEFAULT_GROUP_ID,
+            MulticastAddressType::Temporary,
+            MulticastScope::Link,
+        );
+        let cfg = DiscoveryConfig {
+            group_id: DEFAULT_GROUP_ID.to_vec(),
+            mcast_addr,
+            ifname: device.clone(),
+            ifindex,
+            own_link_local: own_addr,
+            discovery_port: DEFAULT_DISCOVERY_PORT,
+            announce_interval: ANNOUNCE_INTERVAL,
+        };
+        let handle = start_auto_interface(cfg)
+            .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
+
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        let events_tx = self.events_tx.clone();
+        let ctx = NodeContext {
+            identity_name: identity,
+            me,
+            my_lxmf_dest,
+            store,
+            seconds: 0,
+            config: min_node::config::Config::default(),
+            events_tx: Some(events_tx),
+            shutdown: Some(cancel_clone),
+        };
+
+        let runtime_handle = self.runtime_handle()?;
+        let join = runtime_handle.spawn(async move { node_loop(handle, ctx).await });
+
+        let mut guard = self.state.lock().await;
+        *guard = Some(RunState { cancel, join });
+        Ok(format!("udp://[{own_addr}%{ifindex}]"))
+    }
+
     /// Запросить остановку. Если узел не запущен — `NotRunning`. Дожидается
     /// завершения task'а через `JoinHandle`.
     pub async fn stop(&self) -> Result<(), FfiError> {
