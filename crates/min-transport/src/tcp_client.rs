@@ -206,6 +206,7 @@ pub enum IncomingPacket {
     LinkRequest(LinkRequest),
     LinkProof(LinkProof),
     PathRequest(PathRequest),
+    Proof(min_packet::ProofPacket),
 }
 
 /// Попытаться распарсить wire-байты как один из известных пакет-типов.
@@ -256,6 +257,15 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
                 None
             }
         },
+        (PacketType::Proof, PacketDestinationType::Single) => {
+            match min_packet::ProofPacket::from_bytes(raw) {
+                Ok(p) => Some(IncomingPacket::Proof(p)),
+                Err(e) => {
+                    warn!(error = %e, "ProofPacket parse failed");
+                    None
+                }
+            }
+        }
         (pt, dt) => {
             trace!(?pt, ?dt, "пакет неизвестного типа, пропускаем");
             None

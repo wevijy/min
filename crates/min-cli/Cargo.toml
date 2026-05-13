@@ -18,6 +18,7 @@ min-crypto = { path = "../min-crypto" }
 min-lxmf = { path = "../min-lxmf" }
 min-path = { path = "../min-path" }
 min-transport = { path = "../min-transport" }
+min-store = { path = "../min-store" }
 tokio = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }

@@ -230,6 +230,16 @@ fn identity_path(name: &str) -> Result<PathBuf> {
     Ok(base.join("min").join(format!("{name}.identity")))
 }
 
+/// Путь к per-identity SQLite-БД (`~/.config/min/<name>/messages.db`).
+fn store_path(name: &str) -> Result<PathBuf> {
+    let base = dirs::config_dir()
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .context("не удалось определить config-директорию")?;
+    let dir = base.join("min").join(name);
+    std::fs::create_dir_all(&dir).with_context(|| format!("mkdir {}", dir.display()))?;
+    Ok(dir.join("messages.db"))
+}
+
 fn identity_create(name: String, force: bool) -> Result<()> {
     let path = identity_path(&name)?;
     let id = PrivateIdentity::generate();
@@ -436,6 +446,10 @@ async fn run_client(
                 // обрабатывает rnsd-relay, а не Min-клиент. См. план 3e (transport=on).
                 tracing::debug!("PathRequest в client-mode не поддерживается, игнор");
             }
+            Ok(Some(IncomingPacket::Proof(_))) => {
+                // PROOF в client-mode не отслеживаем (outbox-state живёт в server).
+                tracing::debug!("PROOF в client-mode не поддерживается, игнор");
+            }
             Ok(None) => {} // recv-таймаут, продолжаем — проверим пора ли ре-announce
             Err(min_transport::ClientError::PeerClosed) => {
                 warn!("peer closed connection, exiting run");
@@ -472,6 +486,10 @@ async fn run_server(
     let lxmf_aspects = [aspect.as_str()];
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
 
+    let store_p = store_path(&identity_name)?;
+    let mut store = min_store::Store::open(&store_p)
+        .with_context(|| format!("open min-store {}", store_p.display()))?;
+
     let mut server: ServerHandle = min_transport::serve(&listen_addr)
         .await
         .with_context(|| format!("bind {listen_addr}"))?;
@@ -481,6 +499,7 @@ async fn run_server(
         identity = %my_pub.hex_hash(),
         lxmf_destination = %my_lxmf_dest.hex_hash(),
         listen = %server.local_addr,
+        store = %store_p.display(),
         "started run-server loop"
     );
 
@@ -517,6 +536,13 @@ async fn run_server(
         cfg.announce.rate_cap_percent,
         Duration::from_secs(cfg.announce.window_secs),
     );
+
+    // 3f: outbox retry scheduler tick (10s). claim_due → попытка отправки.
+    // PROOF GC tick (60s) — чистим reverse-index от записей старше 5 мин.
+    let mut outbox_tick = tokio::time::interval(Duration::from_secs(10));
+    outbox_tick.tick().await; // skip первый
+    let mut proof_gc_tick = tokio::time::interval(Duration::from_secs(60));
+    proof_gc_tick.tick().await;
 
     // 3e Task #35: transport-relay state. `our_transport_id` = наш long-term identity hash;
     // используется как `transport_id` в HEADER_2 при форварде. `tag_cache` — anti-loop для
@@ -592,6 +618,35 @@ async fn run_server(
                 }
             }
 
+            _ = outbox_tick.tick() => {
+                // 3f: claim_due → log (resend logic = Stage 2).
+                let now = min_store::now_ms();
+                match store.outbox_claim_due(now, 100) {
+                    Ok(due) if !due.is_empty() => {
+                        tracing::info!(count = due.len(),
+                            "outbox claim_due: entries promoted to in_flight (resend TBD Stage 2)");
+                        for e in due {
+                            tracing::debug!(
+                                id = e.id,
+                                attempts = e.attempts,
+                                dest = %hex::encode(e.dest_hash),
+                                "outbox entry due"
+                            );
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => tracing::warn!(error = %err, "outbox_claim_due failed"),
+                }
+            }
+
+            _ = proof_gc_tick.tick() => {
+                match store.proof_gc(min_store::now_ms()) {
+                    Ok(n) if n > 0 => tracing::debug!(removed = n, "proof_index GC"),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "proof_gc failed"),
+                }
+            }
+
             ev = server.events.recv() => {
                 let Some(event) = ev else { return Ok(()) };
                 match event {
@@ -650,9 +705,11 @@ async fn run_server(
                                         );
                                     }
                                 }
-                                IncomingPacket::LinkRequest(_) | IncomingPacket::LinkProof(_) => {
-                                    // Link-layer пакеты не релеим — они session-bound к
-                                    // конкретной паре initiator/responder.
+                                IncomingPacket::LinkRequest(_)
+                                | IncomingPacket::LinkProof(_)
+                                | IncomingPacket::Proof(_) => {
+                                    // Link-layer и PROOF пакеты не релеим — Link session-bound,
+                                    // PROOF идёт точечно (sender уже знает packet_hash).
                                 }
                             }
                         }
@@ -697,6 +754,9 @@ async fn run_server(
                             IncomingPacket::LinkProof(_) => {
                                 tracing::debug!(%from, "LP в server-mode не ожидается, игнор");
                             }
+                            IncomingPacket::Proof(proof) => {
+                                handle_incoming_proof(&proof, &store, &path_table);
+                            }
                         }
                     }
                 }
@@ -739,6 +799,10 @@ async fn run_auto(
 
     let lxmf_aspects = [aspect.as_str()];
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
+
+    let store_p = store_path(&identity_name)?;
+    let store = min_store::Store::open(&store_p)
+        .with_context(|| format!("open min-store {}", store_p.display()))?;
 
     let (own_addr, ifindex) = find_link_local(&device)
         .with_context(|| format!("find link-local IPv6 on {device}"))?;
@@ -886,7 +950,9 @@ async fn run_auto(
                                 }
                             }
                         }
-                        IncomingPacket::LinkRequest(_) | IncomingPacket::LinkProof(_) => {}
+                        IncomingPacket::LinkRequest(_)
+                        | IncomingPacket::LinkProof(_)
+                        | IncomingPacket::Proof(_) => {}
                     }
                 }
 
@@ -916,6 +982,9 @@ async fn run_auto(
                             target = %hex::encode(pr.target_hash),
                             "PathRequest received in auto-mode (relay-only handling)",
                         );
+                    }
+                    IncomingPacket::Proof(proof) => {
+                        handle_incoming_proof(&proof, &store, &path_table);
                     }
                 }
             }
@@ -1535,6 +1604,81 @@ async fn resolve_via_path_request(
                 );
             }
         }
+    }
+}
+
+/// Обработка входящего PROOF-пакета: lookup в proof_index, verify подписи, mark_delivered.
+///
+/// Tolerant к шуму: незнакомые PROOFs (наш proof_index не содержит этот packet_hash)
+/// — тихо игнорируем (это нормально, PROOFs могут прилетать «соседям» через broadcast'ы).
+fn handle_incoming_proof(
+    proof: &min_packet::ProofPacket,
+    store: &min_store::Store,
+    path_table: &PathTable,
+) {
+    let outbox_id = match store.proof_lookup(proof.packet_hash) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            tracing::trace!(
+                packet_hash = %hex::encode(proof.packet_hash),
+                "PROOF для неизвестного packet_hash — игнор"
+            );
+            return;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "proof_lookup failed");
+            return;
+        }
+    };
+
+    let outbox = match store.outbox_get(outbox_id) {
+        Ok(Some(o)) => o,
+        Ok(None) => {
+            tracing::warn!(outbox_id, "proof_index указывает на отсутствующий outbox row");
+            return;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "outbox_get failed");
+            return;
+        }
+    };
+
+    let entry = match path_table.get(&outbox.dest_hash) {
+        Some(e) => e,
+        None => {
+            tracing::debug!(
+                dest = %hex::encode(outbox.dest_hash),
+                outbox_id,
+                "нет identity в path-table для verify PROOF — игнор"
+            );
+            return;
+        }
+    };
+
+    if !proof.verify(&entry.public_identity) {
+        tracing::warn!(
+            dest = %hex::encode(outbox.dest_hash),
+            outbox_id,
+            kind = ?proof.kind,
+            "PROOF signature invalid"
+        );
+        return;
+    }
+
+    let store_kind = match proof.kind {
+        min_packet::ProofKind::Packet => min_store::outbox::ProofKind::Packet,
+        min_packet::ProofKind::Lxmf => min_store::outbox::ProofKind::Lxmf,
+    };
+    match store.outbox_mark_delivered(outbox_id, store_kind) {
+        Ok(()) => {
+            tracing::info!(
+                outbox_id,
+                kind = ?proof.kind,
+                dest = %hex::encode(outbox.dest_hash),
+                "PROOF verified → outbox marked delivered"
+            );
+        }
+        Err(e) => tracing::warn!(error = %e, outbox_id, "outbox_mark_delivered failed"),
     }
 }
 
