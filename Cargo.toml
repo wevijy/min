@@ -10,6 +10,7 @@ members = [
     "crates/min-store",
     "crates/min-node",
     "crates/min-cli",
+    "crates/min-ffi",
 ]
 
 [workspace.package]
@@ -49,6 +50,10 @@ dirs = "5.0"
 
 # Persistence
 rusqlite = { version = "0.31", features = ["bundled"] }
+
+# FFI (UniFFI) — пин на конкретный stable, ломает API между минорами
+uniffi = { version = "=0.31.1" }
+uniffi_build = { version = "=0.31.1" }
 
 [profile.release]
 lto = "thin"

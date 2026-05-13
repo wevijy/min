@@ -1,0 +1,32 @@
+[package]
+name = "min-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+authors.workspace = true
+
+[lib]
+# cdylib — для генерации .so/.dylib под Android / desktop
+# rlib   — чтобы можно было импортировать crate из Rust integration-тестов
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+min-identity = { path = "../min-identity" }
+
+# `cli` feature нужна, чтобы экспортировать `uniffi::uniffi_bindgen_main()`
+# для bin-таргета `uniffi-bindgen` (proc-macro режим, `--library` mode).
+uniffi = { workspace = true, features = ["cli"] }
+thiserror = { workspace = true }
+hex = { workspace = true }
+
+[build-dependencies]
+uniffi_build = { workspace = true }
+
+[dev-dependencies]
+rand = { workspace = true }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
