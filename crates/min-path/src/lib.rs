@@ -69,6 +69,17 @@ impl PathTable {
         self.by_destination.get(destination_hash)
     }
 
+    /// Прямая вставка entry (для warm-up из persistent snapshot, где нет AnnouncePacket).
+    /// `record`/`record_at` использовать когда есть подписанный AnnouncePacket; `seed` —
+    /// когда строим entry вручную из disk-кэша. Перезаписывает существующую запись.
+    pub fn seed(
+        &mut self,
+        destination_hash: [u8; TRUNCATED_HASH_LEN],
+        entry: PathEntry,
+    ) {
+        self.by_destination.insert(destination_hash, entry);
+    }
+
     pub fn len(&self) -> usize {
         self.by_destination.len()
     }

@@ -428,7 +428,7 @@ async fn run_client(
         let recv_slice = Duration::from_secs(1);
         match client.recv_packet(recv_slice).await {
             Ok(Some(IncomingPacket::Announce(announce))) => {
-                handle_incoming_announce(&announce, &mut path_table);
+                handle_incoming_announce(&announce, &mut path_table, None);
             }
             Ok(Some(IncomingPacket::Data(data))) => {
                 // run_client не открывает Store — без inbox-write и без PROOF emit.
@@ -505,6 +505,9 @@ async fn run_server(
     );
 
     let mut path_table = PathTable::new();
+    // 3f Stage 4: warm-up PathTable из known_destinations snapshot.
+    warm_up_path_table(&store, &mut path_table);
+
     // Live Link sessions с полным state machine (3e Task #31):
     // ACTIVE → STALE (тишина 720s) → CLOSED (доп. 5s grace), wire-compat RNS Link.py.
     // KEEPALIVE/LINKCLOSE wire-compat, watchdog GC.
@@ -719,7 +722,7 @@ async fn run_server(
                         match *packet {
                             IncomingPacket::Announce(announce) => {
                                 tracing::debug!(%from, "announce from peer");
-                                handle_incoming_announce(&announce, &mut path_table);
+                                handle_incoming_announce(&announce, &mut path_table, Some(&store));
                             }
                             IncomingPacket::Data(data) => {
                                 tracing::debug!(%from, "data from peer");
@@ -845,6 +848,9 @@ async fn run_auto(
     );
 
     let mut path_table = PathTable::new();
+    // 3f Stage 4: warm-up PathTable из known_destinations snapshot.
+    warm_up_path_table(&store, &mut path_table);
+
     // LinkRegistry — пустая в auto-mode, потому что LR/LP в auto-mode пока known limit 3d.
     // Сохраняем переменную как stub чтобы handle_incoming_link_data API было однородно.
     let mut link_registry = link_state::LinkRegistry::new();
@@ -968,7 +974,7 @@ async fn run_auto(
                 match packet {
                     IncomingPacket::Announce(announce) => {
                         tracing::debug!(%from, "announce from peer (auto)");
-                        handle_incoming_announce(&announce, &mut path_table);
+                        handle_incoming_announce(&announce, &mut path_table, Some(&store));
                     }
                     IncomingPacket::Data(data) => {
                         tracing::debug!(%from, "data from peer (auto)");
@@ -1344,7 +1350,53 @@ fn build_self_announce(
     )
 }
 
-fn handle_incoming_announce(announce: &AnnouncePacket, table: &mut PathTable) {
+/// Загрузить snapshot known_destinations с диска и засеять in-RAM PathTable.
+/// Записи старше DEFAULT_PATH_TTL пропускаются (de facto startup-GC).
+fn warm_up_path_table(store: &min_store::Store, table: &mut PathTable) {
+    let now_ms = min_store::now_ms();
+    let ttl_ms = min_path::DEFAULT_PATH_TTL.as_millis() as i64;
+    let loaded = match store.known_dest_load_all() {
+        Ok(l) => l,
+        Err(e) => {
+            warn!(error = %e, "known_dest_load_all failed — warm-up skipped");
+            return;
+        }
+    };
+    let mut warmed = 0usize;
+    let mut stale = 0usize;
+    let now_instant = std::time::Instant::now();
+    for kd in loaded {
+        if now_ms.saturating_sub(kd.last_seen_ms) > ttl_ms {
+            stale += 1;
+            continue;
+        }
+        let pub_id = match PublicIdentity::from_bytes(&kd.identity_pub) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!(error = %e, "warm-up: bad identity_pub, skip");
+                continue;
+            }
+        };
+        let entry = min_path::PathEntry {
+            public_identity: pub_id,
+            hops: kd.hops,
+            transport_id: kd.next_hop,
+            app_data: Vec::new(),
+            last_seen: now_instant,
+        };
+        table.seed(kd.dest_hash, entry);
+        warmed += 1;
+    }
+    if warmed + stale > 0 {
+        info!(warmed, stale, "PathTable warm-up from disk");
+    }
+}
+
+fn handle_incoming_announce(
+    announce: &AnnouncePacket,
+    table: &mut PathTable,
+    store: Option<&min_store::Store>,
+) {
     match announce.verify() {
         Ok(pub_id) => {
             let display = if announce.app_data.is_empty() {
@@ -1358,6 +1410,19 @@ fn handle_incoming_announce(announce: &AnnouncePacket, table: &mut PathTable) {
                 pub_id.hex_hash(),
                 display
             );
+            // 3f Stage 4: persist в known_destinations для warm-up при следующем старте.
+            if let Some(s) = store {
+                let entry = min_store::known_dest::KnownDest {
+                    dest_hash: announce.destination_hash,
+                    identity_pub: pub_id.to_bytes().to_vec(),
+                    next_hop: announce.transport_id,
+                    hops: announce.hops,
+                    last_seen_ms: min_store::now_ms(),
+                };
+                if let Err(e) = s.known_dest_upsert(&entry) {
+                    warn!(error = %e, "known_dest_upsert failed");
+                }
+            }
             table.record(announce, pub_id);
         }
         Err(e) => warn!(error = %e, "rejected invalid announce"),
