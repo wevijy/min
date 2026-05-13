@@ -431,7 +431,8 @@ async fn run_client(
                 handle_incoming_announce(&announce, &mut path_table);
             }
             Ok(Some(IncomingPacket::Data(data))) => {
-                handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
+                // run_client не открывает Store — без inbox-write и без PROOF emit.
+                let _ = handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table, None);
             }
             Ok(Some(IncomingPacket::LinkRequest(_))) => {
                 // run_client получает LR только если он сервер ответа — мы клиент, игнорируем.
@@ -725,7 +726,14 @@ async fn run_server(
                                 if data.destination_type == min_packet::PacketDestinationType::Link {
                                     handle_incoming_link_data(&data, &mut link_registry);
                                 } else {
-                                    handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
+                                    let proofs = handle_incoming_data(
+                                        &data, &me, &my_lxmf_dest.hash, &path_table, Some(&store),
+                                    );
+                                    for p in proofs {
+                                        if let Err(e) = sender.send_to_peer(from, p).await {
+                                            tracing::debug!(error = %e, %from, "PROOF send_to_peer failed");
+                                        }
+                                    }
                                 }
                             }
                             IncomingPacket::LinkRequest(lr) => {
@@ -967,7 +975,12 @@ async fn run_auto(
                         if data.destination_type == min_packet::PacketDestinationType::Link {
                             handle_incoming_link_data(&data, &mut link_registry);
                         } else {
-                            handle_incoming_data(&data, &me, &my_lxmf_dest.hash, &path_table);
+                            // Inbox-write OK; PROOF emit отложен — `from` это Ipv6Addr без
+                            // scope_id, отдельный mapping нужен (AutoInterfaceHandle::send_to_peer
+                            // требует scope_id). TODO: enrich PeerEvent при wiring auto-mode PROOF.
+                            let _proofs = handle_incoming_data(
+                                &data, &me, &my_lxmf_dest.hash, &path_table, Some(&store),
+                            );
                         }
                     }
                     IncomingPacket::LinkRequest(_) => {
@@ -1351,43 +1364,76 @@ fn handle_incoming_announce(announce: &AnnouncePacket, table: &mut PathTable) {
     }
 }
 
+/// Обработка входящего DATA-пакета.
+///
+/// Возвращает PROOF-байты для отправки обратно отправителю (через `send_to_peer`).
+/// Может быть 0, 1 (только Packet-PROOF — decrypt OK, LXMF parse/verify FAIL),
+/// или 2 (Packet+LXMF — полная цепочка валидна).
+///
+/// При `Some(store)` и успешной LXMF-верификации — пишет inbox-row.
 fn handle_incoming_data(
     data: &DataPacket,
     me: &PrivateIdentity,
     my_lxmf_dest_hash: &[u8; 16],
     table: &PathTable,
-) {
+    store: Option<&min_store::Store>,
+) -> Vec<Vec<u8>> {
+    let mut proofs_out: Vec<Vec<u8>> = Vec::new();
     if data.destination_hash != *my_lxmf_dest_hash {
         // Не для нас (через relay летит чужой трафик) — игнорируем.
-        return;
+        return proofs_out;
     }
+
+    // Вычисляем packet_hash до decrypt, по wire-байтам.
+    let raw = data.to_bytes();
+    let packet_hash = match min_packet::compute_packet_hash(&raw) {
+        Some(h) => h,
+        None => {
+            warn!("compute_packet_hash: buffer too short");
+            return proofs_out;
+        }
+    };
+
     let plaintext = match min_crypto::decrypt(me, &data.encrypted_token) {
         Ok(p) => p,
         Err(e) => {
             warn!(error = %e, "не смогли расшифровать data к нашему destination");
-            return;
+            return proofs_out;
         }
     };
+
+    // Packet-PROOF: decrypt прошёл, базовая authenticity-к-получателю OK.
+    proofs_out.push(
+        min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
+            .to_bytes(),
+    );
 
     let lxmf = match min_lxmf::parse(&plaintext) {
         Ok(m) => m,
         Err(e) => {
             warn!(error = %e, "не смогли распарсить LXMF");
-            return;
+            return proofs_out;
         }
     };
 
-    // Найти source identity в path table для verify.
     let source_pub: Option<PublicIdentity> = table
         .destinations()
-        .find_map(|(_, entry)| (entry.public_identity.hash() == lxmf.source_hash).then(|| entry.public_identity.clone()));
+        .find_map(|(_, entry)| {
+            (entry.public_identity.hash() == lxmf.source_hash)
+                .then(|| entry.public_identity.clone())
+        });
 
-    let verify_status = match &source_pub {
-        Some(pub_id) => match min_lxmf::verify(&lxmf, pub_id, &plaintext) {
-            Ok(()) => "verified".to_string(),
-            Err(e) => format!("VERIFY-FAIL: {e}"),
-        },
-        None => "UNKNOWN-SOURCE (announce не получен)".to_string(),
+    let verified = match &source_pub {
+        Some(pub_id) => min_lxmf::verify(&lxmf, pub_id, &plaintext).is_ok(),
+        None => false,
+    };
+
+    let verify_status = if verified {
+        "verified"
+    } else if source_pub.is_none() {
+        "UNKNOWN-SOURCE"
+    } else {
+        "VERIFY-FAIL"
     };
 
     println!(
@@ -1397,6 +1443,28 @@ fn handle_incoming_data(
         lxmf.timestamp,
         String::from_utf8_lossy(&lxmf.content)
     );
+
+    if verified {
+        // LXMF-PROOF — content signature verify прошёл.
+        proofs_out.push(
+            min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me)
+                .to_bytes(),
+        );
+        if let Some(s) = store {
+            let title: Option<&[u8]> = if lxmf.title.is_empty() {
+                None
+            } else {
+                Some(lxmf.title.as_slice())
+            };
+            if let Err(e) =
+                s.inbox_insert(lxmf.source_hash, title, &lxmf.content, min_store::now_ms())
+            {
+                warn!(error = %e, "inbox_insert failed");
+            }
+        }
+    }
+
+    proofs_out
 }
 
 /// Однократно отправить LXMF-сообщение к destination.
@@ -1475,16 +1543,101 @@ async fn send(
     );
 
     let wire = packet.to_bytes();
+    let packet_hash = min_packet::compute_packet_hash(&wire)
+        .context("compute_packet_hash на собственном wire-буфере")?;
+
+    // 3f: outbox-first. Открываем per-identity store, фиксируем сообщение и mapping
+    // packet_hash → outbox_id для входящего PROOF. claim_due сразу промоут'ит запись
+    // в `in_flight` (attempts=1). Если send упадёт — mark_failed с adaptive backoff.
+    let store_p = store_path(&identity_name)?;
+    let mut store = min_store::Store::open(&store_p)
+        .with_context(|| format!("open min-store {}", store_p.display()))?;
+    let now_ms = min_store::now_ms();
+    let outbox_id = store.outbox_insert(to_arr, &wire, now_ms)?;
+    let _due = store.outbox_claim_due(now_ms, 16)?;
+    store.proof_record_outgoing(packet_hash, outbox_id, to_arr, now_ms)?;
+    info!(
+        outbox_id,
+        packet_hash = %hex::encode(packet_hash),
+        "outbox row inserted, proof_index recorded"
+    );
+
     info!(
         wire_bytes = wire.len(),
         flags = format!("0x{:02x}", wire[0]),
         first_24_hex = %hex::encode(&wire[..24.min(wire.len())]),
         "data packet wire preview"
     );
-    client.send_data(&packet).await.context("send data")?;
-    tokio::time::sleep(Duration::from_millis(5000)).await;
+    if let Err(e) = client.send_data(&packet).await {
+        let backoff = min_store::retry::next_backoff(1);
+        let retry_at = backoff.map(|d| now_ms + d.as_millis() as i64);
+        store
+            .outbox_mark_failed(outbox_id, retry_at, &format!("send_data: {e}"))
+            .ok();
+        return Err(e).context("send data");
+    }
+
+    // PROOF-wait: ждём 5 секунд packet/lxmf PROOF на том же TCP. Receive loop matches
+    // by packet_hash; mark_delivered обновляет статус. Если ничего не пришло — row
+    // остаётся in_flight; будущий scheduler-tick (run_server) подберёт через next_backoff.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut got_packet = false;
+    let mut got_lxmf = false;
+    loop {
+        if got_lxmf {
+            break;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining = deadline - now;
+        match client.recv_packet(remaining).await {
+            Ok(Some(IncomingPacket::Proof(proof))) if proof.packet_hash == packet_hash => {
+                if !proof.verify(&recipient_pub) {
+                    tracing::warn!("PROOF signature invalid against recipient_pub — ignore");
+                    continue;
+                }
+                match proof.kind {
+                    min_packet::ProofKind::Packet if !got_packet => {
+                        store
+                            .outbox_mark_delivered(
+                                outbox_id,
+                                min_store::outbox::ProofKind::Packet,
+                            )
+                            .ok();
+                        got_packet = true;
+                        info!("Packet-PROOF received → outbox in 'delivered_packet'");
+                    }
+                    min_packet::ProofKind::Lxmf => {
+                        store
+                            .outbox_mark_delivered(
+                                outbox_id,
+                                min_store::outbox::ProofKind::Lxmf,
+                            )
+                            .ok();
+                        got_lxmf = true;
+                        info!("LXMF-PROOF received → outbox in 'delivered_lxmf'");
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Some(other)) => {
+                tracing::trace!(?other, "non-PROOF in send-wait loop, ignore");
+            }
+            Ok(None) => {}
+            Err(min_transport::ClientError::PeerClosed) => break,
+            Err(e) => {
+                tracing::warn!(error = %e, "recv during PROOF wait");
+                break;
+            }
+        }
+    }
+
+    if !got_packet && !got_lxmf {
+        info!("LXMF sent (no PROOF within 5s — outbox stays in_flight)");
+    }
     client.close().await.ok();
-    info!("LXMF sent");
     Ok(())
 }
 
