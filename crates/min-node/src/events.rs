@@ -8,6 +8,14 @@ use min_transport::TransportAddr;
 /// Адресная информация peer'а, привязанная к транспорту (TCP socket, UDP fe80::*).
 pub type PeerAddr = TransportAddr;
 
+/// Сторона Link-сессии. Сейчас (Шаг 4 Phase 2d) узел эмитит только Responder —
+/// initiator-side keepalive не wired (см. CONTINUITY: Task #31 known limit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkRole {
+    Initiator,
+    Responder,
+}
+
 /// Высокоуровневое событие узла.
 #[derive(Debug, Clone)]
 pub enum NodeEvent {
@@ -31,6 +39,12 @@ pub enum NodeEvent {
     PeerConnected { addr: PeerAddr },
     /// Peer отвалился.
     PeerDisconnected { addr: PeerAddr },
+    /// Link-сессия установлена. Emit'ится после `link_registry.insert`,
+    /// даже если LP send_to упал — local state считает link активным.
+    LinkEstablished {
+        link_id: [u8; 16],
+        role: LinkRole,
+    },
 }
 
 /// Результат `handle_incoming_announce`. `Some` — announce прошёл verify и
@@ -57,4 +71,12 @@ pub struct LxmfOutcome {
     pub title: Vec<u8>,
     pub content: Vec<u8>,
     pub verified: bool,
+}
+
+/// Результат `handle_incoming_link_request`. `Some` — link зарегистрирован
+/// в LinkRegistry; `None` — LR не к нашему destination, пропущен.
+#[derive(Debug, Clone)]
+pub struct LinkOutcome {
+    pub link_id: [u8; 16],
+    pub role: LinkRole,
 }

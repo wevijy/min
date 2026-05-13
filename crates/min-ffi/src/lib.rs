@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use min_identity::storage::{load_identity, save_identity, StorageError};
 use min_identity::{Destination, PrivateIdentity};
-use min_node::events::NodeEvent as CoreEvent;
+use min_node::events::{LinkRole as CoreLinkRole, NodeEvent as CoreEvent};
 use min_node::{node_loop, NodeContext};
 use min_transport::TransportAddr;
 use tokio::runtime::Runtime;
@@ -82,6 +82,23 @@ pub struct IdentityInfo {
     pub public_key_hex: String,
 }
 
+/// Сторона Link-сессии. Сейчас узел эмитит только Responder
+/// (initiator-side keepalive не wired).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LinkRole {
+    Initiator,
+    Responder,
+}
+
+impl From<CoreLinkRole> for LinkRole {
+    fn from(r: CoreLinkRole) -> Self {
+        match r {
+            CoreLinkRole::Initiator => LinkRole::Initiator,
+            CoreLinkRole::Responder => LinkRole::Responder,
+        }
+    }
+}
+
 /// FFI-уровневое событие. Аналог `min_node::NodeEvent` с UTF-8 lossy
 /// decoded строками вместо `Vec<u8>` (Kotlin work с `String` приятнее).
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -104,6 +121,12 @@ pub enum NodeEvent {
     },
     PeerDisconnected {
         addr: String,
+    },
+    /// Link-сессия установлена. Сейчас всегда `role=Responder` (initiator
+    /// keepalive не wired, см. CONTINUITY: Task #31 known limit).
+    LinkEstablished {
+        link_id_hex: String,
+        role: LinkRole,
     },
 }
 
@@ -137,6 +160,10 @@ impl From<CoreEvent> for NodeEvent {
             },
             CoreEvent::PeerDisconnected { addr } => NodeEvent::PeerDisconnected {
                 addr: fmt_transport_addr(&addr),
+            },
+            CoreEvent::LinkEstablished { link_id, role } => NodeEvent::LinkEstablished {
+                link_id_hex: hex::encode(link_id),
+                role: role.into(),
             },
         }
     }

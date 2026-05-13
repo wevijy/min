@@ -311,10 +311,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 info!(?from,
                                     link_id = %hex::encode(min_packet::compute_link_id(&lr)),
                                     "LR received");
-                                handle_incoming_link_request(
+                                if let Some(outcome) = handle_incoming_link_request(
                                     &lr, &me, &my_lxmf_dest, &transport, from,
                                     &mut link_registry,
-                                ).await;
+                                ).await {
+                                    emit(&events_tx, NodeEvent::LinkEstablished {
+                                        link_id: outcome.link_id,
+                                        role: outcome.role,
+                                    });
+                                }
                             }
                             IncomingPacket::PathRequest(pr) => {
                                 tracing::debug!(

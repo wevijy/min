@@ -16,5 +16,7 @@ pub mod node;
 pub mod pathfinder;
 pub mod relay;
 
-pub use events::{AnnounceOutcome, DataOutcome, LxmfOutcome, NodeEvent};
+pub use events::{
+    AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome, NodeEvent,
+};
 pub use node::{node_loop, NodeContext};

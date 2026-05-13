@@ -16,7 +16,7 @@ use min_transport::{Transport, TransportAddr};
 use rand::RngCore;
 use tracing::{info, warn};
 
-use crate::events::{AnnounceOutcome, DataOutcome, LxmfOutcome};
+use crate::events::{AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome};
 use crate::link_state::{self, LinkRegistry};
 
 /// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
@@ -307,6 +307,10 @@ pub fn handle_incoming_link_data(data: &DataPacket, registry: &mut LinkRegistry)
 
 /// Responder-side LR handler: проверить адресацию, derive session key, подписать LP,
 /// зарегистрировать сессию, отослать LP инициатору точечно (`transport.send_to`).
+///
+/// `Some(LinkOutcome)` — link зарегистрирован (даже если LP send_to упал —
+/// local state считает link активным, watchdog поймает несовпадение).
+/// `None` — LR не к нашему destination, пропущен.
 pub async fn handle_incoming_link_request<T: Transport>(
     lr: &LinkRequest,
     me: &PrivateIdentity,
@@ -314,14 +318,14 @@ pub async fn handle_incoming_link_request<T: Transport>(
     transport: &T,
     from: TransportAddr,
     link_registry: &mut LinkRegistry,
-) {
+) -> Option<LinkOutcome> {
     if lr.destination_hash != my_lxmf_dest.hash {
         tracing::debug!(
             target_hash = %hex::encode(lr.destination_hash),
             my_hash = %hex::encode(my_lxmf_dest.hash),
             "LR не к нашему destination, игнор"
         );
-        return;
+        return None;
     }
 
     let link_id = compute_link_id(lr);
@@ -373,6 +377,11 @@ pub async fn handle_incoming_link_request<T: Transport>(
     if let Err(e) = transport.send_to(from, lp.to_bytes()).await {
         warn!(error = %e, peer = ?from, "LP send failed");
     }
+
+    Some(LinkOutcome {
+        link_id,
+        role: LinkRole::Responder,
+    })
 }
 
 /// PROOF receipt: lookup в proof_index, verify, mark_delivered.
