@@ -15,9 +15,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 min-identity = { path = "../min-identity" }
 
-# `cli` feature нужна, чтобы экспортировать `uniffi::uniffi_bindgen_main()`
-# для bin-таргета `uniffi-bindgen` (proc-macro режим, `--library` mode).
-uniffi = { workspace = true, features = ["cli"] }
+uniffi = { workspace = true }
 thiserror = { workspace = true }
 hex = { workspace = true }
 
@@ -27,6 +25,13 @@ uniffi_build = { workspace = true }
 [dev-dependencies]
 rand = { workspace = true }
 
+[features]
+# Включает `uniffi::uniffi_bindgen_main()` (тянет askama / uniffi_bindgen /
+# cargo_metadata в depgraph). Только для генерации Kotlin-bindings, не для
+# рантайма `.so`. Сборка cdylib без этого флага — минимальный depgraph.
+bindgen-cli = ["uniffi/cli"]
+
 [[bin]]
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
