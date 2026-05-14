@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 min-identity = { path = "../min-identity" }
 min-node = { path = "../min-node" }
+min-packet = { path = "../min-packet" }
 min-transport = { path = "../min-transport" }
 min-store = { path = "../min-store" }
 
@@ -24,6 +25,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "ti
 tokio-util = { workspace = true }
 thiserror = { workspace = true }
 hex = { workspace = true }
+rand = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 

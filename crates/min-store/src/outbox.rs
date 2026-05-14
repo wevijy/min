@@ -65,6 +65,9 @@ pub struct OutboxEntry {
     pub created_at_ms: i64,
     pub next_attempt_at_ms: i64,
     pub last_error: Option<String>,
+    /// Публичный идентификатор отправки (Stage-4 Phase 3a). `None` для
+    /// legacy строк, добавленных до schema v2.
+    pub send_id: Option<String>,
 }
 
 impl Store {
@@ -83,12 +86,54 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Вставить новое исходящее сообщение с явным `send_id`.
+    /// Используется Phase 3a `node_loop`, чтобы caller (FFI) мог coррелировать
+    /// `NodeCommand::SendLxmf { send_id }` с последующими `SendReceipt` событиями.
+    pub fn outbox_insert_with_send_id(
+        &self,
+        send_id: &str,
+        dest_hash: [u8; 16],
+        payload: &[u8],
+        now_ms: i64,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, send_id) \
+             VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4)",
+            params![&dest_hash[..], payload, now_ms, send_id],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Lookup outbox-строки по `send_id`. Для legacy строк (send_id NULL)
+    /// никогда не возвращает совпадение.
+    pub fn outbox_get_by_send_id(&self, send_id: &str) -> Result<Option<OutboxEntry>> {
+        let entry = self.conn
+            .query_row(
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id \
+                 FROM outbox WHERE send_id = ?1",
+                params![send_id],
+                row_to_entry,
+            )
+            .optional()?;
+        Ok(entry)
+    }
+
+    /// Прописать сгенерированный send_id в существующую строку. Идемпотентно
+    /// относительно состояния, не overwrite'ит уже выставленный send_id.
+    pub fn outbox_set_send_id(&self, id: i64, send_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET send_id = ?1 WHERE id = ?2 AND send_id IS NULL",
+            params![send_id, id],
+        )?;
+        Ok(())
+    }
+
     /// Атомарно забрать N сообщений готовых к отправке и пометить in_flight (inc attempts).
     pub fn outbox_claim_due(&mut self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
         let tx = self.conn.transaction()?;
         let mut entries: Vec<OutboxEntry> = {
             let mut stmt = tx.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC \
@@ -175,7 +220,7 @@ impl Store {
     pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
         let entry = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id \
                  FROM outbox WHERE id = ?1",
                 params![id],
                 row_to_entry,
@@ -211,6 +256,7 @@ fn row_to_entry(row: &rusqlite::Row) -> rusqlite::Result<OutboxEntry> {
         created_at_ms: row.get(5)?,
         next_attempt_at_ms: row.get(6)?,
         last_error: row.get(7)?,
+        send_id: row.get(8)?,
     })
 }
 
@@ -293,6 +339,51 @@ mod tests {
             store.outbox_get(id).unwrap().unwrap().status,
             Status::DeliveredLxmf
         );
+    }
+
+    #[test]
+    fn insert_with_send_id_roundtrip() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .outbox_insert_with_send_id("sid-1", [0x22; 16], b"payload", 1000)
+            .unwrap();
+        let by_id = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(by_id.send_id.as_deref(), Some("sid-1"));
+        let by_sid = store.outbox_get_by_send_id("sid-1").unwrap().unwrap();
+        assert_eq!(by_sid.id, id);
+        assert_eq!(by_sid.dest_hash, [0x22; 16]);
+        assert!(store.outbox_get_by_send_id("missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn insert_with_duplicate_send_id_fails() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .outbox_insert_with_send_id("sid-dup", [1; 16], b"a", 1000)
+            .unwrap();
+        let err = store
+            .outbox_insert_with_send_id("sid-dup", [2; 16], b"b", 1001)
+            .unwrap_err();
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("UNIQUE") || msg.contains("constraint"),
+            "expected UNIQUE constraint failure, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn legacy_insert_has_null_send_id_and_can_be_filled_in() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([3; 16], b"legacy", 500).unwrap();
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert!(e.send_id.is_none());
+        store.outbox_set_send_id(id, "sid-late").unwrap();
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.send_id.as_deref(), Some("sid-late"));
+        // Повторный set_send_id с другим значением — игнорируется (idempotency guard).
+        store.outbox_set_send_id(id, "sid-other").unwrap();
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.send_id.as_deref(), Some("sid-late"));
     }
 
     #[test]

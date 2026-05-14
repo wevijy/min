@@ -16,7 +16,9 @@ use min_transport::{Transport, TransportAddr};
 use rand::RngCore;
 use tracing::{info, warn};
 
-use crate::events::{AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome};
+use crate::events::{
+    AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome, ProofOutcome,
+};
 use crate::link_state::{self, LinkRegistry};
 
 /// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
@@ -379,12 +381,15 @@ pub async fn handle_incoming_link_request<T: Transport>(
     })
 }
 
-/// PROOF receipt: lookup в proof_index, verify, mark_delivered.
+/// PROOF receipt: lookup в proof_index, verify, mark_delivered. Возвращает
+/// `Some(ProofOutcome)` если PROOF был верифицирован и outbox-строка
+/// помечена delivered; `None` — PROOF проигнорирован (неизвестный
+/// packet_hash, verify-fail, нет identity в path-table и т.п.).
 pub fn handle_incoming_proof(
     proof: &min_packet::ProofPacket,
     store: &min_store::Store,
     path_table: &PathTable,
-) {
+) -> Option<ProofOutcome> {
     let outbox_id = match store.proof_lookup(proof.packet_hash) {
         Ok(Some(id)) => id,
         Ok(None) => {
@@ -392,11 +397,11 @@ pub fn handle_incoming_proof(
                 packet_hash = %hex::encode(proof.packet_hash),
                 "PROOF для неизвестного packet_hash — игнор"
             );
-            return;
+            return None;
         }
         Err(e) => {
             tracing::warn!(error = %e, "proof_lookup failed");
-            return;
+            return None;
         }
     };
 
@@ -404,11 +409,11 @@ pub fn handle_incoming_proof(
         Ok(Some(o)) => o,
         Ok(None) => {
             tracing::warn!(outbox_id, "proof_index указывает на отсутствующий outbox row");
-            return;
+            return None;
         }
         Err(e) => {
             tracing::warn!(error = %e, "outbox_get failed");
-            return;
+            return None;
         }
     };
 
@@ -420,7 +425,7 @@ pub fn handle_incoming_proof(
                 outbox_id,
                 "нет identity в path-table для verify PROOF — игнор"
             );
-            return;
+            return None;
         }
     };
 
@@ -431,7 +436,7 @@ pub fn handle_incoming_proof(
             kind = ?proof.kind,
             "PROOF signature invalid"
         );
-        return;
+        return None;
     }
 
     let store_kind = match proof.kind {
@@ -446,7 +451,14 @@ pub fn handle_incoming_proof(
                 dest = %hex::encode(outbox.dest_hash),
                 "PROOF verified → outbox marked delivered"
             );
+            Some(ProofOutcome {
+                send_id: outbox.send_id,
+                kind: proof.kind,
+            })
         }
-        Err(e) => tracing::warn!(error = %e, outbox_id, "outbox_mark_delivered failed"),
+        Err(e) => {
+            tracing::warn!(error = %e, outbox_id, "outbox_mark_delivered failed");
+            None
+        }
     }
 }

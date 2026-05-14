@@ -1,8 +1,10 @@
-//! События, эмитируемые `node_loop` наверх caller'у (CLI или FFI).
+//! События, эмитируемые `node_loop` наверх caller'у (CLI или FFI), плюс команды
+//! в обратную сторону (`NodeCommand`).
 //!
 //! `NodeEvent` несёт сырые байты (`Vec<u8>`) — UTF-8 lossy decode делает caller
 //! (FFI слой при сериализации в Kotlin `String`).
 
+use min_packet::ProofKind;
 use min_transport::TransportAddr;
 
 /// Адресная информация peer'а, привязанная к транспорту (TCP socket, UDP fe80::*).
@@ -45,6 +47,55 @@ pub enum NodeEvent {
         link_id: [u8; 16],
         role: LinkRole,
     },
+    /// Прогресс/итог отправки LXMF-сообщения (Stage-4 Phase 3a).
+    /// `send_id` совпадает с тем, что вернул `NodeApi::send_lxmf` caller'у.
+    /// `Delivered` эмитится **дважды** — отдельно для Packet и Lxmf PROOF,
+    /// caller может игнорировать промежуточный Packet-вариант.
+    SendReceipt {
+        send_id: String,
+        status: SendStatus,
+    },
+}
+
+/// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
+/// Delivered{Lxmf}` (счастливый путь). `Resolving` — pathfinder в работе,
+/// появится в Phase 3b. `Failed` — терминальная ветка.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SendStatus {
+    /// Команда поставлена в очередь (`outbox` инсёрт сделан).
+    Queued,
+    /// Pathfinder резолвит путь (Phase 3b). В 3a не эмитится.
+    Resolving,
+    /// Wire-байты отправлены в transport. Ждём PROOF.
+    Sending,
+    /// PROOF получен — Packet (Layer-3) или Lxmf (application).
+    Delivered { kind: ProofKind },
+    /// Терминальная ошибка (NoPath, exhausted retries, и т.п.).
+    Failed { reason: String },
+}
+
+/// Команды, поступающие в `node_loop` от FFI caller'а через `mpsc` канал.
+/// Зеркалит `NodeEvent` в обратную сторону. В CLI-режиме receiver = `None`.
+#[derive(Debug, Clone)]
+pub enum NodeCommand {
+    /// Отправить LXMF-сообщение. `send_id` уникален в рамках одного inst'а
+    /// `NodeApi` и используется для корреляции `SendReceipt`.
+    SendLxmf {
+        send_id: String,
+        recipient_hash: [u8; 16],
+        title: Vec<u8>,
+        content: Vec<u8>,
+    },
+}
+
+/// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был
+/// проигнорирован (неизвестный packet_hash, verify-fail, и т.п.).
+#[derive(Debug, Clone)]
+pub struct ProofOutcome {
+    /// `send_id` исходящей outbox-строки, к которой относится PROOF.
+    /// `None` для legacy-строк, добавленных до schema v2.
+    pub send_id: Option<String>,
+    pub kind: ProofKind,
 }
 
 /// Результат `handle_incoming_announce`. `Some` — announce прошёл verify и

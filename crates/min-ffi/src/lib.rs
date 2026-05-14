@@ -24,9 +24,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use min_identity::storage::{load_identity, save_identity, StorageError};
-use min_identity::{Destination, PrivateIdentity};
-use min_node::events::{LinkRole as CoreLinkRole, NodeEvent as CoreEvent};
+use min_identity::{Destination, PrivateIdentity, TRUNCATED_HASH_LEN};
+use min_node::events::{
+    LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
+    SendStatus as CoreSendStatus,
+};
 use min_node::{node_loop, NodeContext};
+use min_packet::ProofKind as CoreProofKind;
 use min_transport::TransportAddr;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, Mutex};
@@ -40,6 +44,9 @@ const LXMF_APP: &str = "lxmf";
 const LXMF_ASPECTS: &[&str] = &["delivery"];
 /// Канал событий. При полном буфере `try_send` дропает event и пишет warn.
 const EVENTS_BUFFER: usize = 256;
+/// Канал команд FFI → node_loop. `send_lxmf` использует `try_send` —
+/// при переполнении возвращает `FfiError::Transport`, caller дольжен retry.
+const COMMANDS_BUFFER: usize = 64;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -99,6 +106,47 @@ impl From<CoreLinkRole> for LinkRole {
     }
 }
 
+/// FFI-зеркало `min_packet::ProofKind`. `Packet` — Layer-3 receipt (узел получил
+/// и расшифровал), `Lxmf` — application-level (LXMF-парсер + verify прошли).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiProofKind {
+    Packet,
+    Lxmf,
+}
+
+impl From<CoreProofKind> for FfiProofKind {
+    fn from(k: CoreProofKind) -> Self {
+        match k {
+            CoreProofKind::Packet => FfiProofKind::Packet,
+            CoreProofKind::Lxmf => FfiProofKind::Lxmf,
+        }
+    }
+}
+
+/// FFI-зеркало `min_node::SendStatus`. `Delivered` приходит дважды —
+/// отдельно для Packet и Lxmf PROOF. Caller может игнорировать Packet-вариант,
+/// если интересует только финальный application-ack.
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum SendStatus {
+    Queued,
+    Resolving,
+    Sending,
+    Delivered { kind: FfiProofKind },
+    Failed { reason: String },
+}
+
+impl From<CoreSendStatus> for SendStatus {
+    fn from(s: CoreSendStatus) -> Self {
+        match s {
+            CoreSendStatus::Queued => SendStatus::Queued,
+            CoreSendStatus::Resolving => SendStatus::Resolving,
+            CoreSendStatus::Sending => SendStatus::Sending,
+            CoreSendStatus::Delivered { kind } => SendStatus::Delivered { kind: kind.into() },
+            CoreSendStatus::Failed { reason } => SendStatus::Failed { reason },
+        }
+    }
+}
+
 /// FFI-уровневое событие. Аналог `min_node::NodeEvent` с UTF-8 lossy
 /// decoded строками вместо `Vec<u8>` (Kotlin work с `String` приятнее).
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -127,6 +175,12 @@ pub enum NodeEvent {
     LinkEstablished {
         link_id_hex: String,
         role: LinkRole,
+    },
+    /// Прогресс/итог исходящего LXMF (Stage-4 Phase 3a). `send_id` ↔
+    /// строка, возвращённая из `send_lxmf()`.
+    SendReceipt {
+        send_id: String,
+        status: SendStatus,
     },
 }
 
@@ -165,6 +219,10 @@ impl From<CoreEvent> for NodeEvent {
                 link_id_hex: hex::encode(link_id),
                 role: role.into(),
             },
+            CoreEvent::SendReceipt { send_id, status } => NodeEvent::SendReceipt {
+                send_id,
+                status: status.into(),
+            },
         }
     }
 }
@@ -185,6 +243,9 @@ struct RunState {
     /// в `node_loop` закрывает канал.
     #[allow(dead_code)]
     events_tx: mpsc::Sender<CoreEvent>,
+    /// Канал команд → `node_loop`. `send_lxmf` пушит `NodeCommand::SendLxmf`
+    /// через `try_send`.
+    commands_tx: mpsc::Sender<CoreCommand>,
 }
 
 #[derive(uniffi::Object)]
@@ -292,6 +353,7 @@ impl NodeApi {
 
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
         let ctx = NodeContext {
             identity_name: identity,
             me,
@@ -301,13 +363,14 @@ impl NodeApi {
             config: min_node::config::Config::default(),
             events_tx: Some(events_tx.clone()),
             shutdown: Some(cancel.clone()),
+            commands: Some(commands_rx),
         };
 
         let runtime_handle = self.runtime_handle()?;
         let join = runtime_handle.spawn(async move { node_loop(server, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
-        *guard = Some(RunState { cancel, join, events_tx });
+        *guard = Some(RunState { cancel, join, events_tx, commands_tx });
         Ok(local_addr)
     }
 
@@ -345,6 +408,7 @@ impl NodeApi {
 
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
         let ctx = NodeContext {
             identity_name: identity,
             me,
@@ -354,13 +418,14 @@ impl NodeApi {
             config: min_node::config::Config::default(),
             events_tx: Some(events_tx.clone()),
             shutdown: Some(cancel.clone()),
+            commands: Some(commands_rx),
         };
 
         let runtime_handle = self.runtime_handle()?;
         let join = runtime_handle.spawn(async move { node_loop(client, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
-        *guard = Some(RunState { cancel, join, events_tx });
+        *guard = Some(RunState { cancel, join, events_tx, commands_tx });
         Ok(resolved_peer)
     }
 
@@ -421,6 +486,7 @@ impl NodeApi {
 
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
         let ctx = NodeContext {
             identity_name: identity,
             me,
@@ -430,13 +496,14 @@ impl NodeApi {
             config: min_node::config::Config::default(),
             events_tx: Some(events_tx.clone()),
             shutdown: Some(cancel.clone()),
+            commands: Some(commands_rx),
         };
 
         let runtime_handle = self.runtime_handle()?;
         let join = runtime_handle.spawn(async move { node_loop(handle, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
-        *guard = Some(RunState { cancel, join, events_tx });
+        *guard = Some(RunState { cancel, join, events_tx, commands_tx });
         Ok(format!("udp://[{own_addr}%{ifindex}]"))
     }
 
@@ -475,6 +542,43 @@ impl NodeApi {
         let mut guard = self.events_rx.lock().await;
         let rx = guard.as_mut()?;
         rx.recv().await.map(NodeEvent::from)
+    }
+
+    /// Постановить LXMF-сообщение в очередь отправки. Возвращает `send_id`
+    /// (либо `send_id_hint`, если он задан; иначе сгенерированный).
+    ///
+    /// Метод **не блокирует** — всю доставку (path-lookup, build, transport)
+    /// выполняет `node_loop`. Caller следит за прогрессом через `recv_event` —
+    /// `NodeEvent::SendReceipt { send_id, status }` придёт в порядке
+    /// `Queued → Sending → Delivered{Packet} → Delivered{Lxmf}` или `Failed`.
+    ///
+    /// Phase 3a known limit: если `recipient_hash` неизвестен PathTable —
+    /// сразу `Failed { reason: "NoPath" }` (pathfinder в Phase 3b).
+    pub async fn send_lxmf(
+        &self,
+        send_id_hint: Option<String>,
+        recipient_hash_hex: String,
+        title: String,
+        content: String,
+    ) -> Result<String, FfiError> {
+        let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
+        let send_id = send_id_hint.unwrap_or_else(generate_send_id);
+
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        let cmd = CoreCommand::SendLxmf {
+            send_id: send_id.clone(),
+            recipient_hash,
+            title: title.into_bytes(),
+            content: content.into_bytes(),
+        };
+        state.commands_tx.try_send(cmd).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => {
+                FfiError::Transport("command buffer full".to_string())
+            }
+            mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+        })?;
+        Ok(send_id)
     }
 }
 
@@ -530,6 +634,37 @@ fn fmt_transport_addr(addr: &TransportAddr) -> String {
             format!("udp://[{addr}%{scope_id}]")
         }
     }
+}
+
+/// Распарсить hex-строку destination_hash в `[u8; 16]`. Ошибка → `InvalidArgument`.
+fn parse_dest_hash(hex_str: &str) -> Result<[u8; TRUNCATED_HASH_LEN], FfiError> {
+    let bytes = hex::decode(hex_str.trim()).map_err(|e| {
+        FfiError::InvalidArgument(format!("recipient_hash not valid hex: {e}"))
+    })?;
+    if bytes.len() != TRUNCATED_HASH_LEN {
+        return Err(FfiError::InvalidArgument(format!(
+            "recipient_hash must be {TRUNCATED_HASH_LEN} bytes ({} hex chars), got {} bytes",
+            TRUNCATED_HASH_LEN * 2,
+            bytes.len()
+        )));
+    }
+    let mut out = [0u8; TRUNCATED_HASH_LEN];
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+/// Сгенерировать псевдо-уникальный `send_id`. Не криптостойкий — нужна лишь
+/// уникальность в рамках одного `NodeApi`-инстанса для корреляции
+/// `SendReceipt`. Формат: `snd-<unix_ms>-<rand>`.
+fn generate_send_id() -> String {
+    use rand::RngCore;
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut rnd = [0u8; 6];
+    rand::thread_rng().fill_bytes(&mut rnd);
+    format!("snd-{unix_ms}-{}", hex::encode(rnd))
 }
 
 fn build_identity_info(name: &str, id: &PrivateIdentity) -> IdentityInfo {

@@ -3,7 +3,7 @@
 //! Заменяет дублированные `run_server` (TCP) и `run_auto` (AutoInterface multicast)
 //! в `min-cli`. Новые транспорты (BLE в Шаге 6) добавляют только impl `Transport`.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use min_identity::{Destination, PrivateIdentity};
@@ -16,7 +16,7 @@ use tracing::{info, warn};
 
 use crate::announce_rate::AnnounceRateLimiter;
 use crate::config::{Config, TransportMode, PATH_GC_INTERVAL_SECS};
-use crate::events::NodeEvent;
+use crate::events::{NodeCommand, NodeEvent, SendStatus};
 use crate::handlers::{
     build_self_announce, handle_incoming_announce, handle_incoming_data,
     handle_incoming_link_data, handle_incoming_link_request, handle_incoming_proof,
@@ -26,6 +26,7 @@ use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};
 use crate::relay::{
     prepare_relayed_announce, prepare_relayed_data, prepare_relayed_path_request, TagCache,
 };
+use crate::sender::build_lxmf_datapacket;
 
 /// Параметры для одного запуска `node_loop`.
 pub struct NodeContext {
@@ -43,6 +44,10 @@ pub struct NodeContext {
     /// Опциональный shutdown-сигнал (для FFI `stop()`). CLI обычно полагается
     /// на `seconds`-deadline или Ctrl+C на уровне main.
     pub shutdown: Option<CancellationToken>,
+    /// Опциональный канал входящих команд от caller'а (FFI `send_lxmf` и т.п.).
+    /// CLI-режим оставляет `None` — арм-ветка в `select!` тогда parking'уется
+    /// `std::future::pending`.
+    pub commands: Option<mpsc::Receiver<NodeCommand>>,
 }
 
 /// Push event в `events_tx`, если он есть. Overflow логируется warn'ом,
@@ -74,6 +79,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         config,
         events_tx,
         shutdown,
+        mut commands,
     } = ctx;
 
     let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
@@ -127,6 +133,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             }
         };
 
+        let cmd_fut = async {
+            match commands.as_mut() {
+                Some(rx) => rx.recv().await,
+                None => std::future::pending::<Option<NodeCommand>>().await,
+            }
+        };
+
         tokio::select! {
             _ = announce_tick.tick() => {
                 let raw = build_self_announce(&me, &identity_name, &my_lxmf_dest).to_bytes();
@@ -145,6 +158,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     } else {
                         tracing::trace!("self-announce: no peers connected");
                     }
+                }
+            }
+
+            cmd = cmd_fut => {
+                if let Some(command) = cmd {
+                    handle_command(
+                        command,
+                        &me,
+                        &path_table,
+                        &mut store,
+                        &transport,
+                        &events_tx,
+                    ).await;
                 }
             }
 
@@ -333,7 +359,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 tracing::debug!(?from, "LP в server-mode не ожидается, игнор");
                             }
                             IncomingPacket::Proof(proof) => {
-                                handle_incoming_proof(&proof, &store, &path_table);
+                                if let Some(outcome) =
+                                    handle_incoming_proof(&proof, &store, &path_table)
+                                {
+                                    if let Some(send_id) = outcome.send_id {
+                                        emit(&events_tx, NodeEvent::SendReceipt {
+                                            send_id,
+                                            status: SendStatus::Delivered { kind: outcome.kind },
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
@@ -356,4 +391,109 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 /// Открыть SQLite-store по пути и обернуть ошибку с контекстом.
 pub fn open_store(path: &std::path::Path) -> Result<min_store::Store> {
     min_store::Store::open(path).with_context(|| format!("open min-store {}", path.display()))
+}
+
+/// Диспатч входящей команды от caller'а. Stage-4 Phase 3a реализует только
+/// `SendLxmf`: при наличии пути в `PathTable` — собираем DataPacket, пишем
+/// outbox+proof_index, кладём в transport. PathTable miss даёт `Failed{NoPath}`
+/// без pathfinder'а — pathfinder появится в Phase 3b.
+async fn handle_command<T: Transport>(
+    cmd: NodeCommand,
+    me: &PrivateIdentity,
+    path_table: &PathTable,
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+) {
+    match cmd {
+        NodeCommand::SendLxmf {
+            send_id,
+            recipient_hash,
+            title,
+            content,
+        } => {
+            let Some(path_entry) = path_table.get(&recipient_hash) else {
+                tracing::warn!(
+                    send_id = %send_id,
+                    dest = %hex::encode(recipient_hash),
+                    "send_lxmf: path-table miss — pathfinder отложен на Phase 3b"
+                );
+                emit(events_tx, NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Failed { reason: "NoPath".to_string() },
+                });
+                return;
+            };
+
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+
+            let (wire, packet_hash) = match build_lxmf_datapacket(
+                me,
+                &path_entry.public_identity,
+                recipient_hash,
+                &title,
+                &content,
+                timestamp,
+            ) {
+                Ok(t) => t,
+                Err(e) => {
+                    warn!(error = %e, "build_lxmf_datapacket failed");
+                    emit(events_tx, NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed { reason: format!("build: {e}") },
+                    });
+                    return;
+                }
+            };
+
+            let now_ms = min_store::now_ms();
+            let outbox_id = match store.outbox_insert_with_send_id(
+                &send_id, recipient_hash, &wire, now_ms,
+            ) {
+                Ok(id) => id,
+                Err(e) => {
+                    warn!(error = %e, send_id = %send_id, "outbox_insert_with_send_id failed");
+                    emit(events_tx, NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed { reason: format!("store: {e}") },
+                    });
+                    return;
+                }
+            };
+
+            // Промоутим в in_flight, чтобы при следующем outbox_tick он
+            // не был повторно подобран; attempts инкрементируется единожды.
+            if let Err(e) = store.outbox_claim_due(now_ms, 16) {
+                warn!(error = %e, outbox_id, "outbox_claim_due failed after insert");
+            }
+
+            if let Err(e) =
+                store.proof_record_outgoing(packet_hash, outbox_id, recipient_hash, now_ms)
+            {
+                warn!(error = %e, outbox_id, "proof_record_outgoing failed");
+            }
+
+            emit(events_tx, NodeEvent::SendReceipt {
+                send_id: send_id.clone(),
+                status: SendStatus::Queued,
+            });
+
+            let receivers = transport.broadcast(wire).await;
+            tracing::info!(
+                outbox_id,
+                send_id = %send_id,
+                receivers,
+                packet_hash = %hex::encode(packet_hash),
+                "LXMF send broadcast"
+            );
+
+            emit(events_tx, NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Sending,
+            });
+        }
+    }
 }

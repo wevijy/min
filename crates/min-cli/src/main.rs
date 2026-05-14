@@ -518,6 +518,7 @@ async fn run_server(
             config: cfg,
             events_tx: None,
             shutdown: None,
+            commands: None,
         },
     )
     .await
@@ -597,6 +598,7 @@ async fn run_auto(
             config: app_cfg,
             events_tx: None,
             shutdown: None,
+            commands: None,
         },
     )
     .await

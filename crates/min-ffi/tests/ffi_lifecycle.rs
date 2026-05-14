@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use min_ffi::{FfiError, NodeApi, NodeEvent};
+use min_ffi::{FfiError, FfiProofKind, NodeApi, NodeEvent, SendStatus};
 use min_identity::{Destination, PrivateIdentity};
 use min_packet::AnnouncePacket;
 use min_transport::tcp_client::TcpAnnounceClient;
@@ -429,6 +429,240 @@ fn start_client_connects_and_receives_announce_from_listener() {
 
     std::fs::remove_dir_all(&dir_a).ok();
     std::fs::remove_dir_all(&dir_b).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3a: send_lxmf к known peer'у — happy path E2E.
+// ---------------------------------------------------------------------------
+
+/// Полный цикл `send_lxmf` через known-path. alice listen, bob client →
+/// announce-exchange приводит alice в PathTable bob'а. Затем bob.send_lxmf
+/// эмитит `Queued + Sending`, alice получает `LxmfReceived { verified }`,
+/// bob получает `Delivered{Packet}` и `Delivered{Lxmf}` PROOF'ы.
+#[test]
+fn send_lxmf_to_known_peer_emits_receipts() {
+    let dir_a = temp_dir("sendlxmf-alice");
+    let dir_b = temp_dir("sendlxmf-bob");
+    let alice = NodeApi::new(dir_a.to_string_lossy().into_owned());
+    let bob = NodeApi::new(dir_b.to_string_lossy().into_owned());
+    let alice_info = alice.identity_create("alice".to_string(), false).unwrap();
+    bob.identity_create("bob".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(4)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        let alice_addr = alice
+            .start_listen(
+                "alice".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("alice start_listen");
+
+        let _resolved = bob
+            .start_client(
+                "bob".to_string(),
+                alice_addr.clone(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("bob start_client");
+
+        // 1) Bob ждёт announce от alice → PathTable заполнится.
+        let mut bob_saw_alice_announce = false;
+        for _ in 0..10 {
+            let ev = recv_with_timeout(&bob, Duration::from_secs(2))
+                .await
+                .expect("bob recv timeout (announce)");
+            if let NodeEvent::AnnounceReceived {
+                ref destination_hash_hex,
+                ..
+            } = ev
+            {
+                if *destination_hash_hex == alice_info.destination_hash_hex {
+                    bob_saw_alice_announce = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            bob_saw_alice_announce,
+            "bob did not receive alice's announce in 10 events"
+        );
+
+        // 2) Bob отправляет LXMF. send_lxmf не блокирует — вернёт send_id.
+        let send_id = bob
+            .send_lxmf(
+                None,
+                alice_info.destination_hash_hex.clone(),
+                "".to_string(),
+                "hello alice".to_string(),
+            )
+            .await
+            .expect("send_lxmf returned error");
+        assert!(!send_id.is_empty(), "send_id must be non-empty");
+
+        // 3) Bob получает Queued + Sending receipt'ы.
+        let mut bob_got_queued = false;
+        let mut bob_got_sending = false;
+        for _ in 0..6 {
+            let ev = recv_with_timeout(&bob, Duration::from_secs(2))
+                .await
+                .expect("bob recv timeout (queued/sending)");
+            if let NodeEvent::SendReceipt {
+                send_id: ref sid,
+                ref status,
+            } = ev
+            {
+                assert_eq!(sid, &send_id);
+                match status {
+                    SendStatus::Queued => bob_got_queued = true,
+                    SendStatus::Sending => bob_got_sending = true,
+                    other => panic!("unexpected pre-delivery status {other:?}"),
+                }
+            }
+            if bob_got_queued && bob_got_sending {
+                break;
+            }
+        }
+        assert!(
+            bob_got_queued && bob_got_sending,
+            "bob did not see Queued+Sending (queued={bob_got_queued}, sending={bob_got_sending})"
+        );
+
+        // 4) Alice должна получить LxmfReceived, verified=true.
+        let mut alice_got_lxmf = false;
+        for _ in 0..15 {
+            let ev = recv_with_timeout(&alice, Duration::from_secs(2))
+                .await
+                .expect("alice recv timeout (lxmf)");
+            if let NodeEvent::LxmfReceived {
+                ref content,
+                verified,
+                ..
+            } = ev
+            {
+                assert_eq!(content, "hello alice");
+                assert!(verified, "LXMF must be verified — bob's announce did seed alice");
+                alice_got_lxmf = true;
+                break;
+            }
+        }
+        assert!(alice_got_lxmf, "alice did not receive LXMF");
+
+        // 5) Bob получает Delivered{Packet} и Delivered{Lxmf}. PROOF'ы могут
+        //    прийти в любом порядке, но оба должны.
+        let mut got_packet = false;
+        let mut got_lxmf = false;
+        for _ in 0..10 {
+            let ev = recv_with_timeout(&bob, Duration::from_secs(3))
+                .await
+                .expect("bob recv timeout (delivered)");
+            if let NodeEvent::SendReceipt {
+                send_id: ref sid,
+                status: SendStatus::Delivered { kind },
+            } = ev
+            {
+                assert_eq!(sid, &send_id);
+                match kind {
+                    FfiProofKind::Packet => got_packet = true,
+                    FfiProofKind::Lxmf => got_lxmf = true,
+                }
+            }
+            if got_packet && got_lxmf {
+                break;
+            }
+        }
+        assert!(
+            got_packet && got_lxmf,
+            "bob did not see Delivered{{Packet+Lxmf}} (packet={got_packet}, lxmf={got_lxmf})"
+        );
+
+        bob.stop().await.expect("bob stop");
+        alice.stop().await.expect("alice stop");
+    });
+
+    std::fs::remove_dir_all(&dir_a).ok();
+    std::fs::remove_dir_all(&dir_b).ok();
+}
+
+/// `send_lxmf` без работающего узла → `NotRunning`.
+#[test]
+fn send_lxmf_when_idle_returns_not_running() {
+    let dir = temp_dir("sendlxmf-idle");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+
+    let test_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        let err = api
+            .send_lxmf(
+                None,
+                "00112233445566778899aabbccddeeff".to_string(),
+                "".to_string(),
+                "x".to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::NotRunning), "got {err:?}");
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Невалидный `recipient_hash_hex` отвергается до постановки в очередь.
+#[test]
+fn send_lxmf_rejects_bad_recipient_hash() {
+    let dir = temp_dir("sendlxmf-badhex");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    api.identity_create("alice".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        api.start_listen(
+            "alice".to_string(),
+            "127.0.0.1:0".to_string(),
+            "delivery".to_string(),
+        )
+        .await
+        .unwrap();
+
+        // Слишком короткий hex.
+        let err = api
+            .send_lxmf(None, "deadbeef".to_string(), "".to_string(), "x".to_string())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
+
+        // Нечётный hex.
+        let err = api
+            .send_lxmf(
+                None,
+                "00112233445566778899aabbccddeefz".to_string(),
+                "".to_string(),
+                "x".to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
+
+        api.stop().await.unwrap();
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// `start_client` на недоступный peer должен вернуть `Transport` ошибку,
