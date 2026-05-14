@@ -311,6 +311,59 @@ impl NodeApi {
         Ok(local_addr)
     }
 
+    /// Запустить TCP-client-узел: подключиться к удалённому listener'у persistent.
+    /// `peer_addr` — `host:port` известного сервера. Возвращает фактический
+    /// peer-адрес (после DNS-resolve, важно для тестов с loopback `:0`).
+    pub async fn start_client(
+        &self,
+        identity: String,
+        peer_addr: String,
+        aspect: String,
+    ) -> Result<String, FfiError> {
+        let mut guard = self.state.lock().await;
+        if guard.is_some() {
+            return Err(FfiError::AlreadyRunning);
+        }
+
+        let id_path = self.identity_path(&identity)?;
+        if !id_path.exists() {
+            return Err(FfiError::NotFound(identity));
+        }
+        let me = load_identity(&id_path)?;
+        let aspect_refs: Vec<&str> = vec![aspect.as_str()];
+        let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
+            .map_err(|e| FfiError::Identity(e.to_string()))?;
+
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+
+        let client = min_transport::tcp_client::connect_persistent(&peer_addr)
+            .await
+            .map_err(|e| FfiError::Transport(e.to_string()))?;
+        let resolved_peer = client.peer_addr().to_string();
+
+        let cancel = CancellationToken::new();
+        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let ctx = NodeContext {
+            identity_name: identity,
+            me,
+            my_lxmf_dest,
+            store,
+            seconds: 0,
+            config: min_node::config::Config::default(),
+            events_tx: Some(events_tx.clone()),
+            shutdown: Some(cancel.clone()),
+        };
+
+        let runtime_handle = self.runtime_handle()?;
+        let join = runtime_handle.spawn(async move { node_loop(client, ctx).await });
+
+        *self.events_rx.lock().await = Some(events_rx);
+        *guard = Some(RunState { cancel, join, events_tx });
+        Ok(resolved_peer)
+    }
+
     /// Запустить AutoInterface-узел (multicast peer discovery + UDP data plane).
     /// Возвращает URL-формат собственного link-local адреса (`udp://[fe80::1%2]`).
     ///

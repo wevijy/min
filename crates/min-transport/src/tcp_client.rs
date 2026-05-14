@@ -1,5 +1,6 @@
 //! Persistent TCP-клиент с HDLC framing'ом для обмена Reticulum announce-пакетами.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use min_packet::{
@@ -10,6 +11,7 @@ use min_packet::{
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
 /// Размер буфера приёма за один read. 8192 — компромисс между латентностью и аллокациями.
@@ -278,5 +280,208 @@ pub async fn send_announce(addr: &str, packet: &AnnouncePacket) -> Result<(), Cl
     let mut client = TcpAnnounceClient::connect(addr).await?;
     client.send_announce(packet).await?;
     client.close().await?;
+    Ok(())
+}
+
+// ----- Persistent handle для node_loop (Шаг 4 Phase 2c) -----
+
+/// Buffer outbound bytes между caller и writer task.
+const OUTBOUND_CAPACITY: usize = 64;
+/// Buffer events между reader task и caller.
+const CLIENT_EVENTS_CAPACITY: usize = 64;
+
+/// Событие persistent TCP-клиента (для интеграции с `node_loop`).
+#[derive(Debug)]
+pub enum ClientEvent {
+    /// Соединение установлено (эмитится до spawn'а handler'а).
+    Connected { peer_addr: SocketAddr },
+    /// Распарсенный входящий пакет.
+    Packet {
+        from: SocketAddr,
+        packet: Box<IncomingPacket>,
+    },
+    /// Соединение закрыто (peer dropped или мы закрылись).
+    Disconnected { peer_addr: SocketAddr },
+}
+
+/// Cheap-clone sender persistent клиента. Один peer — `broadcast` ≡ `send_to_peer`.
+#[derive(Clone)]
+pub struct TcpClientSender {
+    peer_addr: SocketAddr,
+    outbound: mpsc::Sender<Vec<u8>>,
+}
+
+impl TcpClientSender {
+    /// Адрес единственного peer'а.
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.peer_addr
+    }
+
+    /// Отправить raw-bytes (HDLC-обрамление делает writer task).
+    pub async fn send(&self, bytes: Vec<u8>) -> Result<(), TcpClientSendError> {
+        self.outbound
+            .send(bytes)
+            .await
+            .map_err(|_| TcpClientSendError::PeerGone)
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum TcpClientSendError {
+    #[error("peer gone (handler task ended)")]
+    PeerGone,
+}
+
+/// Persistent TCP-клиент с фоновым handler'ом. Аналог [`ServerHandle`] для
+/// исходящего соединения: один peer, `events` приходят с reader task,
+/// `sender()` уходят в writer task через select!-loop.
+///
+/// [`ServerHandle`]: crate::tcp_server::ServerHandle
+pub struct TcpClientHandle {
+    peer_addr: SocketAddr,
+    /// События от handler task'а. **Single-consumer** (mpsc receiver).
+    pub events: mpsc::Receiver<ClientEvent>,
+    sender: TcpClientSender,
+}
+
+impl TcpClientHandle {
+    /// Адрес peer'а, к которому подключены.
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.peer_addr
+    }
+
+    /// Получить cheap-clone sender'а для outbound.
+    pub fn sender(&self) -> TcpClientSender {
+        self.sender.clone()
+    }
+}
+
+/// Подключиться persistent'но: установить TCP, spawn'нуть handler-task и
+/// вернуть [`TcpClientHandle`]. Эмитит `ClientEvent::Connected` сразу же.
+pub async fn connect_persistent(addr: &str) -> Result<TcpClientHandle, ClientError> {
+    let stream = TcpStream::connect(addr).await?;
+    stream.set_nodelay(true)?;
+    let peer_addr = stream.peer_addr()?;
+    debug!(%peer_addr, "TCP client connected (persistent)");
+
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_CAPACITY);
+    let (events_tx, events_rx) = mpsc::channel::<ClientEvent>(CLIENT_EVENTS_CAPACITY);
+
+    // Capacity > 0 — отправка не заблокирует, очередь сразу с Connected.
+    events_tx
+        .send(ClientEvent::Connected { peer_addr })
+        .await
+        .map_err(|_| ClientError::PeerClosed)?;
+
+    let events_tx_for_handler = events_tx.clone();
+    tokio::spawn(async move {
+        let exit = handle_client(stream, peer_addr, events_tx_for_handler.clone(), out_rx).await;
+        match exit {
+            Err(e) => debug!(%peer_addr, error = %e, "client connection ended"),
+            Ok(()) => debug!(%peer_addr, "client connection ended"),
+        }
+        let _ = events_tx_for_handler
+            .send(ClientEvent::Disconnected { peer_addr })
+            .await;
+    });
+
+    Ok(TcpClientHandle {
+        peer_addr,
+        events: events_rx,
+        sender: TcpClientSender {
+            peer_addr,
+            outbound: out_tx,
+        },
+    })
+}
+
+/// Один длинный handler-task для persistent client'а. По аналогии с
+/// `tcp_server::handle_peer`: select! между чтением из stream и outbound mpsc.
+async fn handle_client(
+    mut stream: TcpStream,
+    peer_addr: SocketAddr,
+    events_tx: mpsc::Sender<ClientEvent>,
+    mut out_rx: mpsc::Receiver<Vec<u8>>,
+) -> Result<(), ClientError> {
+    let mut rx_buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
+    let mut read_chunk = vec![0u8; READ_CHUNK];
+
+    loop {
+        tokio::select! {
+            read_res = stream.read(&mut read_chunk) => {
+                match read_res {
+                    Ok(0) => return Err(ClientError::PeerClosed),
+                    Ok(n) => {
+                        rx_buf.extend_from_slice(&read_chunk[..n]);
+                        if rx_buf.len() > MAX_PENDING_FRAME {
+                            return Err(ClientError::FrameTooLarge {
+                                limit: MAX_PENDING_FRAME,
+                            });
+                        }
+                        drain_client_frames(&mut rx_buf, peer_addr, &events_tx).await?;
+                    }
+                    Err(e) => return Err(ClientError::Io(e)),
+                }
+            }
+            out_res = out_rx.recv() => {
+                match out_res {
+                    Some(raw) => {
+                        let framed = hdlc_encode(&raw);
+                        if let Err(e) = stream.write_all(&framed).await {
+                            return Err(ClientError::Io(e));
+                        }
+                        if let Err(e) = stream.flush().await {
+                            return Err(ClientError::Io(e));
+                        }
+                        trace!(%peer_addr, bytes = framed.len(), "client sent outbound");
+                    }
+                    None => return Ok(()), // sender side dropped (handle ушёл)
+                }
+            }
+        }
+    }
+}
+
+async fn drain_client_frames(
+    rx_buf: &mut Vec<u8>,
+    peer_addr: SocketAddr,
+    events_tx: &mpsc::Sender<ClientEvent>,
+) -> Result<(), ClientError> {
+    let frames: Vec<Vec<u8>> = split_hdlc_frames(rx_buf)
+        .into_iter()
+        .map(|f| f.to_vec())
+        .collect();
+    if frames.is_empty() {
+        return Ok(());
+    }
+    let last_flag = rx_buf
+        .iter()
+        .rposition(|&b| b == min_packet::hdlc::FLAG)
+        .expect("frames implies FLAG");
+    rx_buf.drain(..=last_flag);
+
+    for frame in frames {
+        let raw = match hdlc_decode_frame(&frame) {
+            Ok(b) => b,
+            Err(e) => {
+                warn!(%peer_addr, error = %e, "битый HDLC frame, пропускаем");
+                continue;
+            }
+        };
+        if let Some(packet) = try_parse_packet(&raw) {
+            if events_tx
+                .send(ClientEvent::Packet {
+                    from: peer_addr,
+                    packet: Box::new(packet),
+                })
+                .await
+                .is_err()
+            {
+                return Err(ClientError::PeerClosed);
+            }
+        } else {
+            trace!(%peer_addr, "неизвестный тип пакета, пропускаем");
+        }
+    }
     Ok(())
 }

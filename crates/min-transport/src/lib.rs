@@ -9,6 +9,9 @@ pub mod tcp_client;
 pub mod tcp_server;
 pub mod transport;
 
-pub use tcp_client::{send_announce, ClientError, IncomingPacket, TcpAnnounceClient};
+pub use tcp_client::{
+    connect_persistent, send_announce, ClientError, ClientEvent, IncomingPacket,
+    TcpAnnounceClient, TcpClientHandle, TcpClientSender, TcpClientSendError,
+};
 pub use tcp_server::{serve, SendError, ServerEvent, ServerHandle, ServerSender};
 pub use transport::{Transport, TransportAddr, TransportEvent};

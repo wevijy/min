@@ -59,6 +59,7 @@ pub trait Transport: Send {
 // ---- impls ----
 
 use crate::auto_iface::{AutoInterfaceHandle, PeerEvent};
+use crate::tcp_client::{ClientEvent, TcpClientHandle};
 use crate::tcp_server::{ServerEvent, ServerHandle};
 
 impl Transport for ServerHandle {
@@ -166,5 +167,52 @@ impl Transport for AutoInterfaceHandle {
                 })
             }
         }
+    }
+}
+
+impl Transport for TcpClientHandle {
+    async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+        // У client'а только один peer → broadcast ≡ send_to_peer.
+        if self.sender().send(bytes).await.is_ok() {
+            1
+        } else {
+            0
+        }
+    }
+
+    async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
+        match except {
+            TransportAddr::Tcp(addr) if addr == self.peer_addr() => 0,
+            _ => self.broadcast(bytes).await,
+        }
+    }
+
+    async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        match addr {
+            TransportAddr::Tcp(a) if a == self.peer_addr() => self
+                .sender()
+                .send(bytes)
+                .await
+                .map_err(io::Error::other),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TcpClientHandle: send_to address is not the connected peer",
+            )),
+        }
+    }
+
+    async fn recv(&mut self) -> Option<TransportEvent> {
+        Some(match self.events.recv().await? {
+            ClientEvent::Connected { peer_addr } => {
+                TransportEvent::PeerConnected(TransportAddr::Tcp(peer_addr))
+            }
+            ClientEvent::Packet { from, packet } => TransportEvent::Packet {
+                from: TransportAddr::Tcp(from),
+                packet,
+            },
+            ClientEvent::Disconnected { peer_addr } => {
+                TransportEvent::PeerDisconnected(TransportAddr::Tcp(peer_addr))
+            }
+        })
     }
 }
