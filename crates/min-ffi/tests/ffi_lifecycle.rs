@@ -6,6 +6,7 @@
 //! ломается ошибкой "Cannot start a runtime from within a runtime".
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use min_ffi::{FfiError, NodeApi, NodeEvent};
@@ -212,3 +213,152 @@ fn stop_without_running_returns_not_running() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Regression-тесты для известных лимитов Phase 2 (CONTINUITY.md known
+// limits 1-4) — должны падать на текущем коде, зеленеть после фикса.
+// ---------------------------------------------------------------------------
+
+/// known-limit (3): recv_event должен вернуть None после stop, но сейчас
+/// канал общий (events_tx живёт в NodeApi) — повисает до таймаута.
+#[test]
+fn recv_event_returns_none_after_stop() {
+    let dir = temp_dir("recv-after-stop");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    api.identity_create("alice".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        api.start_listen(
+            "alice".to_string(),
+            "127.0.0.1:0".to_string(),
+            "delivery".to_string(),
+        )
+        .await
+        .unwrap();
+        api.stop().await.expect("stop failed");
+
+        // После stop канал должен быть закрыт → None.
+        // На баге recv_event повиснет → timeout → Err.
+        let result =
+            tokio::time::timeout(Duration::from_secs(2), api.recv_event()).await;
+        assert!(
+            matches!(result, Ok(None)),
+            "expected Ok(None) after stop, got {result:?}"
+        );
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// known-limit (4): TOCTOU в start_listen. 4 concurrent старта должны дать
+/// ровно один успех; на баге часть может пройти второй check и leak'нуть
+/// orphan node_loop. Loop 50 итераций повышает шанс поймать гонку.
+#[test]
+fn concurrent_start_listen_returns_already_running() {
+    let dir = temp_dir("toctou");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    api.identity_create("alice".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(4)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        for iter in 0..50 {
+            let mut handles = Vec::with_capacity(4);
+            for _ in 0..4 {
+                let api = Arc::clone(&api);
+                handles.push(tokio::spawn(async move {
+                    api.start_listen(
+                        "alice".to_string(),
+                        "127.0.0.1:0".to_string(),
+                        "delivery".to_string(),
+                    )
+                    .await
+                }));
+            }
+            let mut successes = 0usize;
+            let mut already = 0usize;
+            for h in handles {
+                match h.await.expect("task panic") {
+                    Ok(_) => successes += 1,
+                    Err(FfiError::AlreadyRunning) => already += 1,
+                    Err(e) => panic!("iter {iter}: unexpected error {e:?}"),
+                }
+            }
+            assert_eq!(
+                successes, 1,
+                "iter {iter}: TOCTOU race — got {successes} successes \
+                 (+{already} AlreadyRunning); expected exactly 1 success"
+            );
+            api.stop().await.expect("stop after concurrent start");
+        }
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// known-limit (3) follow-on: после restart первый recv_event не должен
+/// возвращать события от предыдущего сеанса. На баге события из общего
+/// канала "переживают" stop, и Kotlin Flow увидит призрак.
+#[test]
+fn restart_does_not_replay_old_events() {
+    let dir = temp_dir("restart-replay");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    api.identity_create("alice".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        let addr = api
+            .start_listen(
+                "alice".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .unwrap();
+        // Засоряем канал (consumer не читает) — события сядут в буфер.
+        for _ in 0..10 {
+            send_announce_to(&addr, "stale-spam").await;
+        }
+        api.stop().await.expect("stop failed");
+
+        // Рестарт без новых announce'ов.
+        let _addr2 = api
+            .start_listen(
+                "alice".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("restart failed");
+
+        // Канал должен быть пуст. recv_event ждёт → timeout = успех.
+        let result =
+            tokio::time::timeout(Duration::from_millis(500), api.recv_event()).await;
+        api.stop().await.ok();
+        assert!(
+            result.is_err(),
+            "stale event from previous run leaked: {result:?}"
+        );
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// Тест fan-out для recv_event сознательно НЕ добавлен:
+// single-consumer контракт mpsc + Mutex<Receiver> — намеренный, fan-out
+// решается на Kotlin стороне через SharedFlow.

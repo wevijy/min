@@ -171,9 +171,20 @@ impl From<CoreEvent> for NodeEvent {
 
 /// Состояние одного активного запуска node_loop. Хранится в `Mutex<Option<...>>`
 /// внутри `NodeApi`: `None` = NotRunning, `Some(...)` = AlreadyRunning.
+///
+/// `events_tx` живёт здесь, чтобы при `stop()` (через `state.take()`) дропался
+/// **один из двух** sender'ов канала событий. Второй sender — клон в `ctx`
+/// внутри `node_loop` — дропается когда loop завершается через `cancel.cancel()`.
+/// Только после дропа обоих senders mpsc-канал закрывается → `recv_event`
+/// возвращает `None`. Phase 2 known limit (3) из CONTINUITY.md.
 struct RunState {
     cancel: CancellationToken,
     join: JoinHandle<anyhow::Result<()>>,
+    /// Sender нужен **только чтобы существовать** — на `stop()` через
+    /// `state.take()` он дропается, что вместе с дропом второго клона
+    /// в `node_loop` закрывает канал.
+    #[allow(dead_code)]
+    events_tx: mpsc::Sender<CoreEvent>,
 }
 
 #[derive(uniffi::Object)]
@@ -184,10 +195,10 @@ pub struct NodeApi {
     runtime: std::sync::Mutex<Option<Runtime>>,
     /// Состояние активного запуска. `None` = idle.
     state: Mutex<Option<RunState>>,
-    /// Receiver единого канала событий (drain через `recv_event`). Sender
-    /// клонируется и кладётся в `NodeContext.events_tx` при каждом start_*.
-    events_rx: Mutex<mpsc::Receiver<CoreEvent>>,
-    events_tx: mpsc::Sender<CoreEvent>,
+    /// Receiver канала событий. **Отдельный mutex** от `state` — чтобы
+    /// `stop()` не deadlock'ался с висящим `recv_event` (recv держит этот
+    /// lock через await, stop работает с `state`, lock'ы не пересекаются).
+    events_rx: Mutex<Option<mpsc::Receiver<CoreEvent>>>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -195,13 +206,11 @@ impl NodeApi {
     #[uniffi::constructor]
     pub fn new(config_dir: String) -> Arc<Self> {
         let runtime = Runtime::new().expect("failed to create tokio runtime");
-        let (events_tx, events_rx) = mpsc::channel(EVENTS_BUFFER);
         Arc::new(Self {
             config_dir: PathBuf::from(config_dir),
             runtime: std::sync::Mutex::new(Some(runtime)),
             state: Mutex::new(None),
-            events_rx: Mutex::new(events_rx),
-            events_tx,
+            events_rx: Mutex::new(None),
         })
     }
 
@@ -257,12 +266,10 @@ impl NodeApi {
         addr: String,
         aspect: String,
     ) -> Result<String, FfiError> {
-        // pre-flight: занят ли узел?
-        {
-            let guard = self.state.lock().await;
-            if guard.is_some() {
-                return Err(FfiError::AlreadyRunning);
-            }
+        // Держим guard через всё тело — без этого TOCTOU между check и spawn.
+        let mut guard = self.state.lock().await;
+        if guard.is_some() {
+            return Err(FfiError::AlreadyRunning);
         }
 
         let id_path = self.identity_path(&identity)?;
@@ -284,8 +291,7 @@ impl NodeApi {
         let local_addr = server.local_addr.to_string();
 
         let cancel = CancellationToken::new();
-        let cancel_clone = cancel.clone();
-        let events_tx = self.events_tx.clone();
+        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let ctx = NodeContext {
             identity_name: identity,
             me,
@@ -293,15 +299,15 @@ impl NodeApi {
             store,
             seconds: 0,
             config: min_node::config::Config::default(),
-            events_tx: Some(events_tx),
-            shutdown: Some(cancel_clone),
+            events_tx: Some(events_tx.clone()),
+            shutdown: Some(cancel.clone()),
         };
 
         let runtime_handle = self.runtime_handle()?;
         let join = runtime_handle.spawn(async move { node_loop(server, ctx).await });
 
-        let mut guard = self.state.lock().await;
-        *guard = Some(RunState { cancel, join });
+        *self.events_rx.lock().await = Some(events_rx);
+        *guard = Some(RunState { cancel, join, events_tx });
         Ok(local_addr)
     }
 
@@ -323,11 +329,9 @@ impl NodeApi {
             DEFAULT_GROUP_ID,
         };
 
-        {
-            let guard = self.state.lock().await;
-            if guard.is_some() {
-                return Err(FfiError::AlreadyRunning);
-            }
+        let mut guard = self.state.lock().await;
+        if guard.is_some() {
+            return Err(FfiError::AlreadyRunning);
         }
 
         let id_path = self.identity_path(&identity)?;
@@ -363,8 +367,7 @@ impl NodeApi {
             .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
 
         let cancel = CancellationToken::new();
-        let cancel_clone = cancel.clone();
-        let events_tx = self.events_tx.clone();
+        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let ctx = NodeContext {
             identity_name: identity,
             me,
@@ -372,26 +375,34 @@ impl NodeApi {
             store,
             seconds: 0,
             config: min_node::config::Config::default(),
-            events_tx: Some(events_tx),
-            shutdown: Some(cancel_clone),
+            events_tx: Some(events_tx.clone()),
+            shutdown: Some(cancel.clone()),
         };
 
         let runtime_handle = self.runtime_handle()?;
         let join = runtime_handle.spawn(async move { node_loop(handle, ctx).await });
 
-        let mut guard = self.state.lock().await;
-        *guard = Some(RunState { cancel, join });
+        *self.events_rx.lock().await = Some(events_rx);
+        *guard = Some(RunState { cancel, join, events_tx });
         Ok(format!("udp://[{own_addr}%{ifindex}]"))
     }
 
     /// Запросить остановку. Если узел не запущен — `NotRunning`. Дожидается
-    /// завершения task'а через `JoinHandle`.
+    /// завершения task'а через `JoinHandle`. Дроп `RunState` закрывает
+    /// broadcast-канал — все `recv_event` получат `None`.
+    ///
+    /// Если `node_loop` упал сам до `cancel.cancel()`, ошибку логируем как
+    /// warn и возвращаем `Ok(())` — узел не работает, "stop succeeded".
     pub async fn stop(&self) -> Result<(), FfiError> {
         let state = self.state.lock().await.take().ok_or(FfiError::NotRunning)?;
         state.cancel.cancel();
         match state.join.await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(FfiError::Transport(e.to_string())),
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e,
+                    "node_loop exited with error before stop — already not running");
+                Ok(())
+            }
             Err(e) => Err(FfiError::Transport(format!("node_loop panicked: {e}"))),
         }
     }
@@ -404,8 +415,12 @@ impl NodeApi {
     /// блокировке (второй call ждёт первый). Caller обязан гарантировать
     /// единственного слушателя (один Kotlin Flow). Для fan-out — multicast'ить
     /// уже на Kotlin стороне (`SharedFlow`).
+    ///
+    /// Lock берётся **только** на `events_rx`, не на `state` — иначе
+    /// висящий `recv_event` deadlock'нул бы `stop()`.
     pub async fn recv_event(&self) -> Option<NodeEvent> {
-        let mut rx = self.events_rx.lock().await;
+        let mut guard = self.events_rx.lock().await;
+        let rx = guard.as_mut()?;
         rx.recv().await.map(NodeEvent::from)
     }
 }
