@@ -10,8 +10,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use min_ffi::{FfiError, FfiProofKind, NodeApi, NodeEvent, SendStatus};
-use min_identity::{Destination, PrivateIdentity};
+use min_identity::{Destination, PrivateIdentity, PublicIdentity};
+use min_node::sender::build_lxmf_datapacket;
 use min_packet::AnnouncePacket;
+use min_store::known_dest::KnownDest;
+use min_store::Store;
 use min_transport::tcp_client::TcpAnnounceClient;
 
 /// Положить в `config_dir/config.toml` агрессивно короткий announce-интервал.
@@ -779,6 +782,277 @@ fn send_lxmf_rejects_bad_recipient_hash() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+// ---------------------------------------------------------------------------
+// Phase 3c: startup replay — synthetic in_flight row подкладывается в outbox
+// до старта node_loop, после `start_client` должен пройти полный цикл
+// Queued → Sending → Delivered{Packet+Lxmf}.
+// ---------------------------------------------------------------------------
+
+/// Сесть напрямую в `<config_dir>/<name>/messages.db` и вставить outbox-строку
+/// со статусом `in_flight`. Используется synthetic-row тестом
+/// startup-replay'а — устраняет race «bob1 sent + stopped до Delivered»,
+/// который проявлялся бы в e2e версии.
+fn inject_in_flight_outbox_row(
+    config_dir: &Path,
+    identity_name: &str,
+    dest_hash: [u8; 16],
+    payload: &[u8],
+    send_id: &str,
+) -> i64 {
+    let store_dir = config_dir.join(identity_name);
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let store_path = store_dir.join("messages.db");
+    let store = Store::open(&store_path).unwrap();
+    let now_ms = min_store::now_ms();
+    let outbox_id = store
+        .outbox_insert_with_send_id(send_id, dest_hash, payload, now_ms)
+        .unwrap();
+    assert!(
+        store.outbox_promote_to_in_flight(outbox_id).unwrap(),
+        "promote_to_in_flight must succeed on freshly inserted row"
+    );
+    outbox_id
+}
+
+/// Seed одну запись в `known_destinations` peer-store'а. `warm_up_path_table`
+/// при старте node_loop'а поднимет её в in-RAM PathTable — нужно для verify
+/// PROOF (incoming) и для LXMF verify (на стороне receiver'а).
+fn seed_known_dest(
+    config_dir: &Path,
+    identity_name: &str,
+    identity_pub: Vec<u8>,
+    dest_hash: [u8; 16],
+) {
+    let store_dir = config_dir.join(identity_name);
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let store_path = store_dir.join("messages.db");
+    let store = Store::open(&store_path).unwrap();
+    store
+        .known_dest_upsert(&KnownDest {
+            dest_hash,
+            identity_pub,
+            next_hop: None,
+            hops: 0,
+            last_seen_ms: min_store::now_ms(),
+        })
+        .unwrap();
+}
+
+/// Декодировать FFI hex-полей IdentityInfo в `[u8; 16]` (destination_hash)
+/// и `PublicIdentity` (по 64 byte public_key_hex).
+fn decode_identity_info(
+    info: &min_ffi::IdentityInfo,
+) -> ([u8; 16], PublicIdentity) {
+    let dest_bytes = hex::decode(&info.destination_hash_hex).unwrap();
+    let mut dest = [0u8; 16];
+    dest.copy_from_slice(&dest_bytes);
+    let pub_bytes = hex::decode(&info.public_key_hex).unwrap();
+    let mut arr = [0u8; 64];
+    arr.copy_from_slice(&pub_bytes);
+    let pub_id = PublicIdentity::from_bytes(&arr).unwrap();
+    (dest, pub_id)
+}
+
+#[test]
+fn outbox_replay_after_restart_resends_pending_row() {
+    let dir_a = temp_dir("replay-alice");
+    let dir_b = temp_dir("replay-bob");
+    write_fast_announce_config(&dir_a);
+    write_fast_announce_config(&dir_b);
+
+    let alice = NodeApi::new(dir_a.to_string_lossy().into_owned());
+    let bob = NodeApi::new(dir_b.to_string_lossy().into_owned());
+    let alice_info = alice.identity_create("alice".to_string(), false).unwrap();
+    let bob_info = bob.identity_create("bob".to_string(), false).unwrap();
+
+    let (alice_dest, alice_pub) = decode_identity_info(&alice_info);
+    let (bob_dest, bob_pub) = decode_identity_info(&bob_info);
+
+    // Bob: загружаем PrivateIdentity из <dir>/bob.identity, чтобы подписать LXMF.
+    let bob_id_path = dir_b.join("bob.identity");
+    let bob_priv = min_identity::storage::load_identity(&bob_id_path).unwrap();
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let (wire, _packet_hash) = build_lxmf_datapacket(
+        &bob_priv,
+        &alice_pub,
+        alice_dest,
+        b"",
+        b"replayed hello",
+        timestamp,
+    )
+    .unwrap();
+
+    // Bob's store: in_flight outbox row + alice's identity в known_destinations
+    // (чтобы bob.warm_up_path_table знал alice'у для PROOF verify).
+    let _outbox_id = inject_in_flight_outbox_row(
+        &dir_b,
+        "bob",
+        alice_dest,
+        &wire,
+        "replay-test-sid",
+    );
+    seed_known_dest(&dir_b, "bob", alice_pub.to_bytes().to_vec(), alice_dest);
+
+    // Alice's store: только seed bob's identity (без outbox-инжекта),
+    // чтобы alice могла verify подпись LXMF на основе bob's PublicIdentity.
+    seed_known_dest(&dir_a, "alice", bob_pub.to_bytes().to_vec(), bob_dest);
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        let alice_addr = alice
+            .start_listen(
+                "alice".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("alice start_listen");
+        bob.start_client(
+            "bob".to_string(),
+            alice_addr,
+            "delivery".to_string(),
+        )
+        .await
+        .expect("bob start_client");
+
+        // bob startup-replay сразу должен эмитнуть Queued + Sending + (затем
+        // PROOF от alice) Delivered{Packet} + Delivered{Lxmf}.
+        let mut got_queued = false;
+        let mut got_sending = false;
+        let mut got_delivered_packet = false;
+        let mut got_delivered_lxmf = false;
+        for _ in 0..20 {
+            let Some(ev) = recv_with_timeout(&bob, Duration::from_secs(2)).await else {
+                continue;
+            };
+            if let NodeEvent::SendReceipt {
+                ref send_id,
+                ref status,
+            } = ev
+            {
+                if send_id != "replay-test-sid" {
+                    continue;
+                }
+                match status {
+                    SendStatus::Queued => got_queued = true,
+                    SendStatus::Sending => got_sending = true,
+                    SendStatus::Delivered {
+                        kind: FfiProofKind::Packet,
+                    } => got_delivered_packet = true,
+                    SendStatus::Delivered {
+                        kind: FfiProofKind::Lxmf,
+                    } => got_delivered_lxmf = true,
+                    SendStatus::Failed { reason } => {
+                        panic!("unexpected Failed for replay row: {reason}");
+                    }
+                    other => panic!("unexpected status {other:?}"),
+                }
+            }
+            if got_queued && got_sending && got_delivered_packet && got_delivered_lxmf {
+                break;
+            }
+        }
+        assert!(got_queued, "no Queued from replay");
+        assert!(got_sending, "no Sending from replay");
+        assert!(got_delivered_packet, "no Delivered{{Packet}}");
+        assert!(got_delivered_lxmf, "no Delivered{{Lxmf}}");
+
+        bob.stop().await.unwrap();
+        alice.stop().await.unwrap();
+    });
+
+    std::fs::remove_dir_all(&dir_a).ok();
+    std::fs::remove_dir_all(&dir_b).ok();
+}
+
+/// Schema v1 row (legacy, без `send_id`) при replay'е получает auto-generated
+/// `snd-replay-...` id и emit'ится через `SendReceipt`. Test проверяет:
+/// (a) replay не падает при NULL send_id; (b) emitted send_id персистится в DB.
+#[test]
+fn outbox_replay_generates_send_id_for_legacy_rows() {
+    let dir = temp_dir("replay-legacy");
+    write_fast_announce_config(&dir);
+
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    api.identity_create("alice".to_string(), false).unwrap();
+
+    // Открываем store напрямую, вставляем legacy row (`outbox_insert` без send_id).
+    let store_dir = dir.join("alice");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let store_path = store_dir.join("messages.db");
+    let store = Store::open(&store_path).unwrap();
+    let now_ms = min_store::now_ms();
+    let outbox_id = store
+        .outbox_insert([0xAA; 16], b"legacy payload", now_ms)
+        .unwrap();
+    // Подделываем in_flight для симуляции pre-restart in_flight выхода.
+    assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
+    drop(store);
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        api.start_listen(
+            "alice".to_string(),
+            "127.0.0.1:0".to_string(),
+            "delivery".to_string(),
+        )
+        .await
+        .unwrap();
+
+        // Должен прийти Queued с auto-generated send_id (префикс `snd-replay-`).
+        // Дальнейшие события не валидируем — payload синтетический («legacy
+        // payload»), `process_outbox_row` отправит broadcast в peer-less
+        // listener; PROOF никогда не вернётся, статус останется in_flight в DB.
+        let mut got_queued = false;
+        let mut replay_send_id: Option<String> = None;
+        for _ in 0..6 {
+            let Some(ev) = recv_with_timeout(&api, Duration::from_secs(2)).await else {
+                continue;
+            };
+            if let NodeEvent::SendReceipt { send_id, status } = ev {
+                if !send_id.starts_with("snd-replay-") {
+                    continue;
+                }
+                if matches!(status, SendStatus::Queued) {
+                    got_queued = true;
+                    replay_send_id = Some(send_id);
+                    break;
+                }
+            }
+        }
+        assert!(got_queued, "no Queued SendReceipt with snd-replay- prefix");
+        let _ = replay_send_id; // suppress unused (sanity already checked)
+
+        api.stop().await.unwrap();
+    });
+
+    // Verify send_id персистится в DB (схема v2 — UPDATE через outbox_set_send_id).
+    let store = Store::open(&store_path).unwrap();
+    let entry = store.outbox_get(outbox_id).unwrap().unwrap();
+    assert!(
+        entry.send_id.as_deref()
+            .map(|s| s.starts_with("snd-replay-"))
+            .unwrap_or(false),
+        "send_id was not persisted for legacy row: {:?}",
+        entry.send_id
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// `start_client` на недоступный peer должен вернуть `Transport` ошибку,
 /// state остаётся idle (после неудачи можно повторно вызвать).
 #[test]
@@ -811,3 +1085,4 @@ fn start_client_refused_returns_transport_error() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+

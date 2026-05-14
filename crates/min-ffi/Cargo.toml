@@ -34,11 +34,13 @@ uniffi_build = { workspace = true }
 
 [dev-dependencies]
 rand = { workspace = true }
+hex = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 min-packet = { path = "../min-packet" }
 min-transport = { path = "../min-transport" }
 min-node = { path = "../min-node" }
 min-identity = { path = "../min-identity" }
+min-store = { path = "../min-store" }
 
 [features]
 # Включает `uniffi::uniffi_bindgen_main()` (тянет askama / uniffi_bindgen /

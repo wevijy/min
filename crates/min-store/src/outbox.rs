@@ -151,6 +151,54 @@ impl Store {
         Ok(())
     }
 
+    /// Resurrect: сбросить все `in_flight` строки обратно в `pending`,
+    /// выставив `next_attempt_at_ms = now_ms` (готовы к replay'у сразу).
+    /// Вызывается на старте `node_loop` — restart нашего процесса
+    /// прерывает doставки, но PROOF мог никогда не прийти.
+    /// Возвращает число resurrected строк.
+    pub fn outbox_resurrect_in_flight(&self, now_ms: i64) -> Result<usize> {
+        let affected = self.conn.execute(
+            "UPDATE outbox SET status = 'pending', next_attempt_at_ms = ?1 \
+             WHERE status = 'in_flight'",
+            params![now_ms],
+        )?;
+        Ok(affected)
+    }
+
+    /// Список `pending` строк с `next_attempt_at_ms <= now_ms`, без mutation
+    /// статуса. Caller сам решает, какие промоутить (`outbox_promote_to_in_flight`).
+    /// Используется для startup-replay и periodic re-send.
+    pub fn outbox_list_pending(
+        &self,
+        now_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<OutboxEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id \
+             FROM outbox \
+             WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
+             ORDER BY next_attempt_at_ms ASC, id ASC \
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![now_ms, limit as i64], row_to_entry)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Targeted promote: одна строка `pending` → `in_flight`, `attempts += 1`.
+    /// Замена `outbox_claim_due(now_ms, N)` в местах, где caller точно знает,
+    /// какую конкретно row он отправляет — нет случайных claim'ов соседних
+    /// pending'ов. Возвращает `true` если переход состоялся.
+    pub fn outbox_promote_to_in_flight(&self, id: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET status = 'in_flight', attempts = attempts + 1 \
+             WHERE id = ?1 AND status = 'pending'",
+            params![id],
+        )?;
+        Ok(n > 0)
+    }
+
     /// Атомарно забрать N сообщений готовых к отправке и пометить in_flight (inc attempts).
     pub fn outbox_claim_due(&mut self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
         let tx = self.conn.transaction()?;
@@ -420,6 +468,62 @@ mod tests {
         assert_eq!(e.payload, b"refilled wire");
         // status не трогаем — должен остаться pending.
         assert_eq!(e.status, Status::Pending);
+    }
+
+    #[test]
+    fn resurrect_in_flight_moves_rows_back_to_pending() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.outbox_insert([1; 16], b"a", 1000).unwrap();
+        store.outbox_insert([2; 16], b"b", 1000).unwrap();
+        store.outbox_insert([3; 16], b"c", 1000).unwrap();
+        // Промоут первых двух в in_flight через claim_due (старый путь).
+        let due = store.outbox_claim_due(1000, 2).unwrap();
+        assert_eq!(due.len(), 2);
+        // Resurrect должен вернуть их в pending; третья (уже pending) не трогается.
+        let n = store.outbox_resurrect_in_flight(5000).unwrap();
+        assert_eq!(n, 2);
+        for id in [1, 2, 3] {
+            let e = store.outbox_get(id).unwrap().unwrap();
+            assert_eq!(e.status, Status::Pending);
+            // Resurrected получают next_attempt = now (5000); третья — 1000 (исходный).
+            let expected = if id == 3 { 1000 } else { 5000 };
+            assert_eq!(e.next_attempt_at_ms, expected, "row {id}");
+        }
+    }
+
+    #[test]
+    fn list_pending_returns_due_rows_ordered() {
+        let store = Store::open_in_memory().unwrap();
+        // next_attempt_at_ms задаётся = created_at_ms.
+        store.outbox_insert([1; 16], b"early", 1000).unwrap();
+        store.outbox_insert([2; 16], b"later", 2000).unwrap();
+        store.outbox_insert([3; 16], b"toolate", 5000).unwrap();
+        // now=2500: должны вернуться id=1 и id=2, в порядке next_attempt_at_ms ASC.
+        let rows = store.outbox_list_pending(2500, 10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].dest_hash, [1; 16]);
+        assert_eq!(rows[1].dest_hash, [2; 16]);
+        // Limit cap.
+        let rows = store.outbox_list_pending(2500, 1).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].dest_hash, [1; 16]);
+    }
+
+    #[test]
+    fn promote_to_in_flight_targeted() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; 16], b"x", 1000).unwrap();
+        // Pending → in_flight, attempts++.
+        assert!(store.outbox_promote_to_in_flight(id).unwrap());
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.status, Status::InFlight);
+        assert_eq!(e.attempts, 1);
+        // Повторный promote не работает (status уже in_flight).
+        assert!(!store.outbox_promote_to_in_flight(id).unwrap());
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.attempts, 1, "attempts must not double-increment");
+        // Несуществующий id → false без ошибки.
+        assert!(!store.outbox_promote_to_in_flight(9999).unwrap());
     }
 
     #[test]
