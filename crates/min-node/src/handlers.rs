@@ -98,16 +98,11 @@ pub fn handle_incoming_announce(
 ) -> Option<AnnounceOutcome> {
     match announce.verify() {
         Ok(pub_id) => {
-            let display = if announce.app_data.is_empty() {
-                String::new()
-            } else {
-                format!(" name={}", String::from_utf8_lossy(&announce.app_data))
-            };
-            println!(
-                "[announce] destination={} identity={}{}",
-                hex::encode(announce.destination_hash),
-                pub_id.hex_hash(),
-                display
+            tracing::info!(
+                destination = %hex::encode(announce.destination_hash),
+                identity = %pub_id.hex_hash(),
+                app_data = %String::from_utf8_lossy(&announce.app_data),
+                "announce received"
             );
             if let Some(s) = store {
                 let entry = min_store::known_dest::KnownDest {
@@ -200,12 +195,12 @@ pub fn handle_incoming_data(
         "VERIFY-FAIL"
     };
 
-    println!(
-        "[lxmf {}] from={} ts={} text={}",
-        verify_status,
-        hex::encode(lxmf.source_hash),
-        lxmf.timestamp,
-        String::from_utf8_lossy(&lxmf.content)
+    tracing::info!(
+        status = verify_status,
+        from = %hex::encode(lxmf.source_hash),
+        timestamp = lxmf.timestamp,
+        content = %String::from_utf8_lossy(&lxmf.content),
+        "lxmf message"
     );
 
     if verified {
@@ -288,10 +283,10 @@ pub fn handle_incoming_link_data(data: &DataPacket, registry: &mut LinkRegistry)
         }
         min_packet::CONTEXT_NONE => {
             registry.note_inbound(&link_id, now);
-            println!(
-                "[link msg] link_id={} text={}",
-                hex::encode(link_id),
-                String::from_utf8_lossy(&plain)
+            tracing::info!(
+                link_id = %hex::encode(link_id),
+                text = %String::from_utf8_lossy(&plain),
+                "data over link"
             );
         }
         other => {
