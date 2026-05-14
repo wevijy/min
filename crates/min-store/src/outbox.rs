@@ -128,6 +128,29 @@ impl Store {
         Ok(())
     }
 
+    /// Перезаписать payload outbox-строки. Используется Phase 3b pathfinder'ом:
+    /// при path-miss строка инсёртится с пустым payload, после AnnounceReceived
+    /// payload восстанавливается через `build_lxmf_datapacket`.
+    pub fn outbox_update_payload(&self, id: i64, payload: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET payload = ?1 WHERE id = ?2",
+            params![payload, id],
+        )?;
+        Ok(())
+    }
+
+    /// Безусловно пометить строку `dead` (любое предыдущее состояние).
+    /// В отличие от `outbox_mark_failed(id, None, _)`, не требует
+    /// `status='in_flight'` — нужно для строк, оставшихся в `pending`
+    /// после исчерпания pathfinder retries.
+    pub fn outbox_mark_dead(&self, id: i64, reason: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET status = 'dead', last_error = ?1 WHERE id = ?2",
+            params![reason, id],
+        )?;
+        Ok(())
+    }
+
     /// Атомарно забрать N сообщений готовых к отправке и пометить in_flight (inc attempts).
     pub fn outbox_claim_due(&mut self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
         let tx = self.conn.transaction()?;
@@ -384,6 +407,31 @@ mod tests {
         store.outbox_set_send_id(id, "sid-other").unwrap();
         let e = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(e.send_id.as_deref(), Some("sid-late"));
+    }
+
+    #[test]
+    fn update_payload_replaces_bytes() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .outbox_insert_with_send_id("sid-x", [5; 16], b"", 1000)
+            .unwrap();
+        store.outbox_update_payload(id, b"refilled wire").unwrap();
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.payload, b"refilled wire");
+        // status не трогаем — должен остаться pending.
+        assert_eq!(e.status, Status::Pending);
+    }
+
+    #[test]
+    fn mark_dead_works_from_pending() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; 16], b"x", 1000).unwrap();
+        // Row остаётся pending — outbox_mark_failed(_, None, _) не сработает
+        // здесь (guard на in_flight), а outbox_mark_dead — должен сработать.
+        store.outbox_mark_dead(id, "NoPath exhausted").unwrap();
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.status, Status::Dead);
+        assert_eq!(e.last_error.as_deref(), Some("NoPath exhausted"));
     }
 
     #[test]

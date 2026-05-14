@@ -26,6 +26,17 @@ pub const DEFAULT_PATH_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 /// но не нагружает event loop.
 pub const PATH_GC_INTERVAL_SECS: u64 = 60;
 
+/// Default `[pathfinder] request_timeout_secs` — 15s. Зеркалит
+/// `Transport.py:PATH_REQUEST_TIMEOUT = 15.0`.
+pub const DEFAULT_PATHFINDER_REQUEST_TIMEOUT_SECS: u64 = 15;
+/// Default `[pathfinder] retry_grace_secs` — 5s. Зеркалит `pathfinder::PATHFINDER_G`.
+pub const DEFAULT_PATHFINDER_RETRY_GRACE_SECS: u64 = 5;
+/// Default `[pathfinder] retry_jitter_ms` — 500ms. Зеркалит `pathfinder::PATHFINDER_RW_MS`.
+pub const DEFAULT_PATHFINDER_RETRY_JITTER_MS: u64 = 500;
+/// Default `[pathfinder] retries` — 1 retry, всего 2 попытки. Зеркалит
+/// `pathfinder::PATHFINDER_R`.
+pub const DEFAULT_PATHFINDER_RETRIES: u32 = 1;
+
 /// Top-level config. Все секции опциональные.
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +47,8 @@ pub struct Config {
     pub announce: AnnounceConfig,
     #[serde(default)]
     pub path: PathConfig,
+    #[serde(default)]
+    pub pathfinder: PathfinderConfig,
     #[serde(default)]
     pub interface: HashMap<String, InterfaceConfig>,
 }
@@ -99,6 +112,33 @@ impl Default for PathConfig {
     }
 }
 
+/// Конфигурация resolver'а path-request'ов (in-loop state machine, Phase 3b).
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields, default)]
+pub struct PathfinderConfig {
+    /// Сколько ждать ответа на одиночный PathRequest. Reference RNS:
+    /// `Transport.py:PATH_REQUEST_TIMEOUT = 15s`.
+    pub request_timeout_secs: u64,
+    /// Базовый grace между retry-попытками. Reference: `pathfinder::PATHFINDER_G`.
+    pub retry_grace_secs: u64,
+    /// Дополнительный jitter (0..=value) к grace, ms. Reference: `PATHFINDER_RW_MS`.
+    pub retry_jitter_ms: u64,
+    /// Число retry-попыток после первой (всего PR-сендов = retries + 1).
+    /// Reference: `PATHFINDER_R = 1`.
+    pub retries: u32,
+}
+
+impl Default for PathfinderConfig {
+    fn default() -> Self {
+        Self {
+            request_timeout_secs: DEFAULT_PATHFINDER_REQUEST_TIMEOUT_SECS,
+            retry_grace_secs: DEFAULT_PATHFINDER_RETRY_GRACE_SECS,
+            retry_jitter_ms: DEFAULT_PATHFINDER_RETRY_JITTER_MS,
+            retries: DEFAULT_PATHFINDER_RETRIES,
+        }
+    }
+}
+
 /// Per-interface настройки. Сейчас только зарезервированное `mode = "full"`.
 /// Полный `MODE_*` (Access Point / Roaming / Boundary / Gateway / Point-to-Point)
 /// отложен до Шага 6 — см. memory `project_mode_star_deferred.md` и
@@ -148,7 +188,37 @@ mod tests {
         assert_eq!(cfg.announce.capacity_bps, DEFAULT_ANNOUNCE_CAPACITY_BPS);
         assert_eq!(cfg.announce.window_secs, DEFAULT_ANNOUNCE_WINDOW_SECS);
         assert_eq!(cfg.path.ttl_secs, DEFAULT_PATH_TTL_SECS);
+        assert_eq!(
+            cfg.pathfinder.request_timeout_secs,
+            DEFAULT_PATHFINDER_REQUEST_TIMEOUT_SECS
+        );
+        assert_eq!(cfg.pathfinder.retries, DEFAULT_PATHFINDER_RETRIES);
         assert!(cfg.interface.is_empty());
+    }
+
+    #[test]
+    fn pathfinder_section_parses() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [pathfinder]
+            request_timeout_secs = 2
+            retry_grace_secs = 0
+            retry_jitter_ms = 0
+            retries = 0
+        "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.pathfinder.request_timeout_secs, 2);
+        assert_eq!(cfg.pathfinder.retry_grace_secs, 0);
+        assert_eq!(cfg.pathfinder.retry_jitter_ms, 0);
+        assert_eq!(cfg.pathfinder.retries, 0);
+    }
+
+    #[test]
+    fn pathfinder_partial_keeps_other_defaults() {
+        let cfg: Config = toml::from_str(r#"pathfinder.request_timeout_secs = 30"#).unwrap();
+        assert_eq!(cfg.pathfinder.request_timeout_secs, 30);
+        assert_eq!(cfg.pathfinder.retries, DEFAULT_PATHFINDER_RETRIES);
     }
 
     #[test]

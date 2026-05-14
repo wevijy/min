@@ -5,7 +5,7 @@
 //! `NodeApi::new` создаёт свой Tokio runtime, и вызов из tokio-context
 //! ломается ошибкой "Cannot start a runtime from within a runtime".
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,17 @@ use min_ffi::{FfiError, FfiProofKind, NodeApi, NodeEvent, SendStatus};
 use min_identity::{Destination, PrivateIdentity};
 use min_packet::AnnouncePacket;
 use min_transport::tcp_client::TcpAnnounceClient;
+
+/// Положить в `config_dir/config.toml` агрессивно короткий announce-интервал.
+/// Используется в тестах с двумя NodeApi, где default 10s между announce'ами
+/// под нагрузкой cargo-параллелизма не успевает в 2s recv-таймаут.
+fn write_fast_announce_config(dir: &Path) {
+    std::fs::write(
+        dir.join("config.toml"),
+        "[announce]\nself_interval_secs = 1\n",
+    )
+    .unwrap();
+}
 
 fn temp_dir(tag: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
@@ -369,12 +380,16 @@ fn restart_does_not_replay_old_events() {
 
 /// Два NodeApi в одном процессе: alice listen, bob client → к alice.
 /// Bob должен получить AnnounceReceived от alice (self-announce каждые 10s
-/// или, в реальности, гораздо раньше — `start_listen` рассылает announce
-/// сразу при подключении первого peer'а через первый tick).
+/// по дефолту; тест сжимает интервал до 1s через config.toml — иначе
+/// под высоким параллелизмом cargo test'а 2s recv-таймаут может не дождаться
+/// первый announce, который приходит сразу на старте, но второй — только
+/// через 10s).
 #[test]
 fn start_client_connects_and_receives_announce_from_listener() {
     let dir_a = temp_dir("client-alice");
     let dir_b = temp_dir("client-bob");
+    write_fast_announce_config(&dir_a);
+    write_fast_announce_config(&dir_b);
     let alice = NodeApi::new(dir_a.to_string_lossy().into_owned());
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned());
     alice.identity_create("alice".to_string(), false).unwrap();
@@ -443,6 +458,8 @@ fn start_client_connects_and_receives_announce_from_listener() {
 fn send_lxmf_to_known_peer_emits_receipts() {
     let dir_a = temp_dir("sendlxmf-alice");
     let dir_b = temp_dir("sendlxmf-bob");
+    write_fast_announce_config(&dir_a);
+    write_fast_announce_config(&dir_b);
     let alice = NodeApi::new(dir_a.to_string_lossy().into_owned());
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned());
     let alice_info = alice.identity_create("alice".to_string(), false).unwrap();
@@ -589,6 +606,103 @@ fn send_lxmf_to_known_peer_emits_receipts() {
 
     std::fs::remove_dir_all(&dir_a).ok();
     std::fs::remove_dir_all(&dir_b).ok();
+}
+
+/// Phase 3b: при неизвестном destination pathfinder должен выпустить
+/// PathRequest, дождаться истечения retries и эмитнуть `Failed{NoPath}`.
+/// Тест override'ит pathfinder-таймеры через `<config_dir>/config.toml` —
+/// production'ные 15s timeout × 2 попытки слишком медленны для CI.
+#[test]
+fn send_lxmf_unknown_dest_triggers_pathfinder() {
+    let dir = temp_dir("pathfinder-nopath");
+    // Подсадим короткие таймеры через config.toml перед NodeApi::new'ом.
+    std::fs::write(
+        dir.join("config.toml"),
+        r#"
+[pathfinder]
+request_timeout_secs = 1
+retry_grace_secs = 0
+retry_jitter_ms = 0
+retries = 1
+"#,
+    )
+    .unwrap();
+
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    api.identity_create("bob".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        api.start_listen(
+            "bob".to_string(),
+            "127.0.0.1:0".to_string(),
+            "delivery".to_string(),
+        )
+        .await
+        .unwrap();
+
+        // Случайный destination_hash — никто его не объявлял, path-table пуст.
+        let random_dest = "0123456789abcdef0123456789abcdef".to_string();
+        let send_id = api
+            .send_lxmf(
+                None,
+                random_dest.clone(),
+                "".to_string(),
+                "lost in space".to_string(),
+            )
+            .await
+            .expect("send_lxmf returned error");
+
+        // Должны увидеть Queued → Resolving → Failed{NoPath}.
+        let mut got_queued = false;
+        let mut got_resolving = false;
+        let mut got_failed = false;
+        let mut failure_reason = String::new();
+        // Worst-case: timeout(1s) + grace(0s) + timeout(1s) + tick(0.5s) ≈ 2.5s.
+        // С запасом крутим 20 событий по 1s = до 20s.
+        for _ in 0..20 {
+            let Some(ev) = recv_with_timeout(&api, Duration::from_secs(1)).await else {
+                continue;
+            };
+            let NodeEvent::SendReceipt {
+                send_id: ref sid,
+                ref status,
+            } = ev
+            else {
+                continue;
+            };
+            assert_eq!(sid, &send_id, "send_id mismatch on {ev:?}");
+            match status {
+                SendStatus::Queued => got_queued = true,
+                SendStatus::Resolving => got_resolving = true,
+                SendStatus::Failed { reason } => {
+                    got_failed = true;
+                    failure_reason = reason.clone();
+                    break;
+                }
+                other => panic!("unexpected pre-failure status {other:?}"),
+            }
+        }
+        assert!(got_queued, "no Queued event");
+        assert!(got_resolving, "no Resolving event");
+        assert!(got_failed, "no Failed event after ~20s");
+        assert!(
+            failure_reason.contains("NoPath"),
+            "failure reason should mention NoPath, got {failure_reason:?}"
+        );
+
+        // stop() не должен висеть после pathfinder exhaustion.
+        let stop_result =
+            tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
+        assert!(matches!(stop_result, Ok(Ok(()))), "stop hung or errored: {stop_result:?}");
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// `send_lxmf` без работающего узла → `NotRunning`.

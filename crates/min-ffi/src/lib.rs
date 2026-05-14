@@ -69,6 +69,13 @@ pub enum FfiError {
     NotRunning,
     #[error("node is already running")]
     AlreadyRunning,
+    /// Pathfinder исчерпал попытки — путь к destination не разрешён.
+    /// Эта ошибка **не возвращается** из `send_lxmf` (он queued-возврат),
+    /// а используется как маркер reason'а в `SendStatus::Failed`.
+    /// Документирована для Kotlin-стороны: matching `reason == "NoPath"`
+    /// или `status_kind == Failed && reason.startsWith("NoPath")`.
+    #[error("no path to destination")]
+    NoPath,
 }
 
 impl From<StorageError> for FfiError {
@@ -266,7 +273,15 @@ pub struct NodeApi {
 impl NodeApi {
     #[uniffi::constructor]
     pub fn new(config_dir: String) -> Arc<Self> {
-        let runtime = Runtime::new().expect("failed to create tokio runtime");
+        // Кэп worker'ов на 2 — мобильному устройству избыточный параллелизм
+        // не нужен (узел в основном I/O-bound), а в parallel тестах
+        // `num_cpus`-default уровня раздул бы общее число worker'ов до
+        // сотен и приводил к флэйкам на ожиданиях через `recv_event`.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("failed to create tokio runtime");
         Arc::new(Self {
             config_dir: PathBuf::from(config_dir),
             runtime: std::sync::Mutex::new(Some(runtime)),
@@ -360,7 +375,7 @@ impl NodeApi {
             my_lxmf_dest,
             store,
             seconds: 0,
-            config: min_node::config::Config::default(),
+            config: self.load_config(),
             events_tx: Some(events_tx.clone()),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
@@ -415,7 +430,7 @@ impl NodeApi {
             my_lxmf_dest,
             store,
             seconds: 0,
-            config: min_node::config::Config::default(),
+            config: self.load_config(),
             events_tx: Some(events_tx.clone()),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
@@ -493,7 +508,7 @@ impl NodeApi {
             my_lxmf_dest,
             store,
             seconds: 0,
-            config: min_node::config::Config::default(),
+            config: self.load_config(),
             events_tx: Some(events_tx.clone()),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
@@ -596,6 +611,21 @@ impl NodeApi {
         let dir = self.config_dir.join(name);
         std::fs::create_dir_all(&dir).map_err(|e| FfiError::Io(e.to_string()))?;
         Ok(dir.join("messages.db"))
+    }
+
+    /// Загрузить `config.toml` из `<config_dir>/config.toml`. Отсутствие
+    /// файла → default (silent). Ошибка парсинга → warn + default, чтобы
+    /// бытовая опечатка не блокировала запуск узла.
+    fn load_config(&self) -> min_node::config::Config {
+        let path = self.config_dir.join("config.toml");
+        match min_node::config::Config::load_or_default(&path) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                tracing::warn!(error = %e, path = %path.display(),
+                    "failed to parse config.toml, falling back to defaults");
+                min_node::config::Config::default()
+            }
+        }
     }
 
     fn runtime_handle(&self) -> Result<tokio::runtime::Handle, FfiError> {
