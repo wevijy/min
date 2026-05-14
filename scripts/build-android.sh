@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Build min-ffi cdylib for Android targets via cargo-ndk.
+#
+# Usage:
+#   scripts/build-android.sh [debug|release] [arm64|x86_64|all]
+#
+# Output: android/min-core/src/main/jniLibs/<abi>/libmin_ffi.so
+#
+# Requires:
+#   - cargo-ndk (cargo install cargo-ndk)
+#   - rustup targets aarch64-linux-android, x86_64-linux-android
+#   - ANDROID_NDK_HOME or /opt/android-ndk
+#
+# Platform level: 26 (matches android minSdk in Phase 4 plan).
+set -euo pipefail
+
+MODE="${1:-debug}"
+TARGET="${2:-all}"
+PLATFORM=26
+
+case "$MODE" in
+  debug|release) ;;
+  *) echo "ERR: mode must be debug or release, got '$MODE'"; exit 1 ;;
+esac
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$WORKSPACE_ROOT"
+
+if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+  if [ -d /opt/android-ndk ]; then
+    export ANDROID_NDK_HOME=/opt/android-ndk
+  else
+    echo "ERR: ANDROID_NDK_HOME not set and /opt/android-ndk not found"
+    exit 1
+  fi
+fi
+echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+
+JNI_OUT="$WORKSPACE_ROOT/android/min-core/src/main/jniLibs"
+mkdir -p "$JNI_OUT"
+
+# abi-name : rust-triple
+ABI_ARM64="arm64-v8a:aarch64-linux-android"
+ABI_X86_64="x86_64:x86_64-linux-android"
+
+build_one() {
+  local pair="$1"
+  local abi="${pair%%:*}"
+  local triple="${pair##*:}"
+  echo ">>> cargo-ndk build $abi ($triple) $MODE platform=$PLATFORM"
+  local release_flag=()
+  [ "$MODE" = "release" ] && release_flag=("--release")
+  cargo ndk \
+    --target "$abi" \
+    --platform "$PLATFORM" \
+    --output-dir "$JNI_OUT" \
+    build "${release_flag[@]}" -p min-ffi
+}
+
+case "$TARGET" in
+  arm64)  build_one "$ABI_ARM64"  ;;
+  x86_64) build_one "$ABI_X86_64" ;;
+  all)
+    build_one "$ABI_ARM64"
+    build_one "$ABI_X86_64"
+    ;;
+  *) echo "ERR: target must be arm64, x86_64, or all, got '$TARGET'"; exit 1 ;;
+esac
+
+echo
+echo ">>> output:"
+find "$JNI_OUT" -name "libmin_ffi.so" -exec sh -c 'printf "%s  " "$1"; file "$1" | sed "s/^[^:]*: //"; printf "  size: "; du -h "$1" | cut -f1' _ {} \;

@@ -16,3 +16,10 @@ Cargo.lock.bak
 /.venv/
 __pycache__/
 *.pyc
+
+# Android — generated native libs + uniffi bindings (rebuilt by scripts/build-android.sh)
+/android/min-core/src/main/jniLibs/
+/android/min-core/src/main/kotlin/uniffi/
+/android/.gradle/
+/android/**/build/
+/android/local.properties
