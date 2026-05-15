@@ -87,4 +87,5 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.8.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
     implementation("com.google.zxing:core:3.5.3") // QR encode only (no camera)
+    implementation("com.jakewharton.timber:timber:5.0.1") // structured logging
 }

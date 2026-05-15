@@ -1,6 +1,7 @@
 package org.min.android
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -95,12 +96,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun maybeRequestNotifications() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return
+        // Повторный показ (юзер отклонял) → объясняем, ЗАЧЕМ нужно: FGS-узел
+        // не может работать в фоне без своей нотификации.
+        if (shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+            AlertDialog.Builder(this)
+                .setMessage(R.string.perm_notif_rationale)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        } else {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 }

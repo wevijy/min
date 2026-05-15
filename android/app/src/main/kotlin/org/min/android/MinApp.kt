@@ -4,8 +4,10 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import androidx.core.content.ContextCompat
 import org.min.android.service.MinService
+import timber.log.Timber
 import uniffi.min_ffi.NodeApi
 
 /**
@@ -20,6 +22,11 @@ class MinApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Timber только в debug-сборке: release (isDebuggable=false) НЕ сажает
+        // дерево → ноль логов в logcat (privacy: без секретов в проде).
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            Timber.plant(Timber.DebugTree())
+        }
         // FGS только когда есть что гонять: до онбординга / без identity узла
         // нет — не показываем idle-нотификацию и не создаём Service впустую.
         // После онбординга Service поднимает MainActivity.onOnboardingComplete().

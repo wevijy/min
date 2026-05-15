@@ -20,6 +20,7 @@ import org.min.android.di.AppContainer
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
+import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.SendStatus
@@ -77,7 +78,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val items = runCatching {
                 getApplication<MinApp>().nodeApi.history(identity, HISTORY_LIMIT)
-            }.getOrNull() ?: return@launch
+            }.onFailure { Timber.w(it, "history load failed") }
+                .getOrNull() ?: return@launch
             // items уже отсортированы по timestamp ASC (FFI).
             items.forEach { h ->
                 val list = msgMap.getOrPut(h.peerHashHex) { mutableListOf() }
@@ -333,6 +335,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val binder = AppContainer.binder.value ?: return
         viewModelScope.launch {
             runCatching { binder.nodeApi.stop() }
+                .onFailure { Timber.w(it, "disconnect stop failed") }
             releaseMulticast()
             nearbyMap.clear()
             // Сбрасываем только сетевое состояние. chatMap/msgMap — это
