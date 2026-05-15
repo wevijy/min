@@ -1,24 +1,52 @@
 package org.min.android
 
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
+import org.min.android.di.AppContainer
 import org.min.android.navigation.MinNavGraph
+import org.min.android.service.MinBinder
+import org.min.android.service.MinService
 import org.min.android.ui.theme.MinTheme
 
 /**
- * Единственная Activity. Читает флаг онбординга для стартового маршрута;
- * NodeApi не трогает напрямую — им владеет app-scoped singleton (MinApp),
- * ViewModel'и используют его. БЕЗ `.use{}` (lifetime = process, см. MinApp).
+ * Единственная Activity. Биндит MinService по lifecycle (onStart/onStop) и
+ * публикует binder в [AppContainer]; ViewModel'и читают его реактивно.
+ * NodeApi напрямую не трогает (владелец — MinApp singleton, decision A).
  */
 class MainActivity : ComponentActivity() {
+
+    private var bound = false
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            AppContainer.setBinder(service as? MinBinder)
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            AppContainer.setBinder(null)
+        }
+    }
+
+    private val notifPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* silent if denied */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        maybeRequestNotifications()
         val onboarded = MinApp.from(this).isOnboarded
         setContent {
             MinTheme {
@@ -26,10 +54,34 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    val started = remember { onboarded }
-                    MinNavGraph(isOnboarded = started)
+                    MinNavGraph(isOnboarded = onboarded)
                 }
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        bindService(Intent(this, MinService::class.java), connection, Context.BIND_AUTO_CREATE)
+        bound = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (bound) {
+            unbindService(connection)
+            bound = false
+            AppContainer.setBinder(null)
+        }
+    }
+
+    private fun maybeRequestNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 }

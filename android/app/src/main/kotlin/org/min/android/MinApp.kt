@@ -2,7 +2,10 @@ package org.min.android
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import androidx.core.content.ContextCompat
+import org.min.android.service.MinService
 import uniffi.min_ffi.NodeApi
 
 /**
@@ -14,6 +17,13 @@ import uniffi.min_ffi.NodeApi
  * хранит флаг онбординга и имя активной identity.
  */
 class MinApp : Application() {
+
+    override fun onCreate() {
+        super.onCreate()
+        // Persistent across Activity: mesh-доставка не должна прерываться при
+        // закрытии UI (blueprint decision 8). Service сам зовёт startForeground.
+        ContextCompat.startForegroundService(this, Intent(this, MinService::class.java))
+    }
 
     val nodeApi: NodeApi by lazy { NodeApi(filesDir.absolutePath) }
 

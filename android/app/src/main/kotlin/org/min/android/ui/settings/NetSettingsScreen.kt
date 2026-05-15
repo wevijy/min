@@ -1,0 +1,175 @@
+package org.min.android.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import org.min.android.R
+import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.PillButton
+import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.Toggle
+import org.min.android.ui.theme.minColors
+
+/** Сеть: транспорты (read-only в 4d) + ручной адрес узла → startClient. */
+@Composable
+fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
+    val ui by nodeVm.state.collectAsState()
+    var peer by rememberSaveable { mutableStateOf("") }
+    val running = ui.peers.isNotEmpty()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        ScreenHeader(title = stringResource(R.string.net_title), onBack = onBack)
+        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            SectionLabel(stringResource(R.string.net_transports))
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                TransportRow(MinIcons.Wifi, "Wi-Fi", on = true, enabled = false)
+                TransportRow(MinIcons.Bluetooth, "Bluetooth", on = false, enabled = false)
+            }
+
+            SectionLabel(stringResource(R.string.net_peer_label))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(16.dp),
+            ) {
+                OutlinedTextField(
+                    value = peer,
+                    onValueChange = { peer = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.net_peer_hint)) },
+                )
+                Spacer(Modifier.height(12.dp))
+                if (running) {
+                    PillButton(
+                        text = stringResource(R.string.net_disconnect),
+                        onClick = { nodeVm.disconnect() },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    PillButton(
+                        text = stringResource(R.string.net_connect),
+                        onClick = { nodeVm.connect(peer.trim()) },
+                        modifier = Modifier.fillMaxWidth(),
+                        primary = true,
+                        enabled = peer.isNotBlank(),
+                    )
+                }
+                ui.error?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                }
+                if (running) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.svc_peers, ui.peers.size),
+                        color = MaterialTheme.minColors.text2,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+
+            SectionLabel(stringResource(R.string.net_bridge))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.net_bridge),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Toggle(on = false, enabled = false)
+                }
+                Text(
+                    stringResource(R.string.net_bridge_body),
+                    color = MaterialTheme.minColors.text2,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text.uppercase(),
+        color = MaterialTheme.minColors.text2,
+        fontSize = 12.sp,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun TransportRow(icon: ImageVector, name: String, on: Boolean, enabled: Boolean) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.minColors.surface2),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                null,
+                tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text3,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Text(
+            name,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 15.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Toggle(on = on, enabled = enabled)
+    }
+}

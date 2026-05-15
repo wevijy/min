@@ -66,4 +66,103 @@ object MinIcons {
         moveTo(8f, 8f); lineTo(20f, 8f); lineTo(20f, 20f); lineTo(8f, 20f); close()
         moveTo(16f, 8f); lineTo(16f, 5f); lineTo(5f, 5f); lineTo(5f, 16f); lineTo(8f, 16f)
     }
+
+    val Chat: ImageVector = stroke("chat") {
+        moveTo(21f, 15f)
+        arcToRelative(2f, 2f, 0f, false, true, -2f, 2f)
+        horizontalLineTo(7f); lineToRelative(-4f, 4f)
+        verticalLineTo(5f)
+        arcToRelative(2f, 2f, 0f, false, true, 2f, -2f)
+        horizontalLineToRelative(14f)
+        arcToRelative(2f, 2f, 0f, false, true, 2f, 2f)
+        close()
+    }
+
+    val Nearby: ImageVector = stroke("nearby") {
+        moveTo(5f, 12f); arcToRelative(7f, 7f, 0f, false, true, 14f, 0f)
+        moveTo(8.5f, 12f); arcToRelative(3.5f, 3.5f, 0f, false, true, 7f, 0f)
+        moveTo(13.3f, 12f)
+        arcToRelative(1.3f, 1.3f, 0f, true, true, -2.6f, 0f)
+        arcToRelative(1.3f, 1.3f, 0f, true, true, 2.6f, 0f)
+    }
+
+    val Settings: ImageVector = stroke("settings") {
+        moveTo(15f, 12f)
+        arcToRelative(3f, 3f, 0f, true, true, -6f, 0f)
+        arcToRelative(3f, 3f, 0f, true, true, 6f, 0f)
+        moveTo(17f, 12f); lineTo(20f, 12f)
+        moveTo(7f, 12f); lineTo(4f, 12f)
+        moveTo(12f, 7f); lineTo(12f, 4f)
+        moveTo(12f, 17f); lineTo(12f, 20f)
+        moveTo(15.5f, 8.5f); lineTo(17.7f, 6.3f)
+        moveTo(8.5f, 8.5f); lineTo(6.3f, 6.3f)
+        moveTo(15.5f, 15.5f); lineTo(17.7f, 17.7f)
+        moveTo(8.5f, 15.5f); lineTo(6.3f, 17.7f)
+    }
+
+    val Search: ImageVector = stroke("search") {
+        moveTo(18f, 11f)
+        arcToRelative(7f, 7f, 0f, true, true, -14f, 0f)
+        arcToRelative(7f, 7f, 0f, true, true, 14f, 0f)
+        moveTo(21f, 21f); lineToRelative(-4.3f, -4.3f)
+    }
+
+    val User: ImageVector = stroke("user") {
+        moveTo(16f, 8f)
+        arcToRelative(4f, 4f, 0f, true, true, -8f, 0f)
+        arcToRelative(4f, 4f, 0f, true, true, 8f, 0f)
+        moveTo(4f, 21f); arcToRelative(8f, 8f, 0f, false, true, 16f, 0f)
+    }
+
+    val Sliders: ImageVector = stroke("sliders") {
+        moveTo(4f, 6f); horizontalLineToRelative(11f); moveTo(19f, 6f); horizontalLineToRelative(1f)
+        moveTo(4f, 12f); horizontalLineToRelative(5f); moveTo(13f, 12f); horizontalLineToRelative(7f)
+        moveTo(4f, 18f); horizontalLineToRelative(11f); moveTo(19f, 18f); horizontalLineToRelative(1f)
+        moveTo(19f, 6f); arcToRelative(2f, 2f, 0f, true, true, -4f, 0f); arcToRelative(2f, 2f, 0f, true, true, 4f, 0f)
+        moveTo(13f, 12f); arcToRelative(2f, 2f, 0f, true, true, -4f, 0f); arcToRelative(2f, 2f, 0f, true, true, 4f, 0f)
+        moveTo(19f, 18f); arcToRelative(2f, 2f, 0f, true, true, -4f, 0f); arcToRelative(2f, 2f, 0f, true, true, 4f, 0f)
+    }
+
+    val Shield: ImageVector = stroke("shield") {
+        moveTo(12f, 3f); lineToRelative(8f, 3f); verticalLineToRelative(6f)
+        curveToRelative(0f, 5f, -3.5f, 8f, -8f, 9f)
+        curveToRelative(-4.5f, -1f, -8f, -4f, -8f, -9f)
+        verticalLineTo(6f); close()
+    }
+
+    val Info: ImageVector = stroke("info") {
+        moveTo(21f, 12f)
+        arcToRelative(9f, 9f, 0f, true, true, -18f, 0f)
+        arcToRelative(9f, 9f, 0f, true, true, 18f, 0f)
+        moveTo(12f, 8f); horizontalLineToRelative(0.01f)
+        moveTo(11f, 12f); horizontalLineToRelative(1f); verticalLineToRelative(5f); horizontalLineToRelative(1f)
+    }
+
+    val Chevron: ImageVector = stroke("chevron") {
+        moveTo(9f, 6f); lineTo(15f, 12f); lineTo(9f, 18f)
+    }
+
+    val Wifi: ImageVector = stroke("wifi") {
+        moveTo(5f, 12.5f); arcToRelative(10f, 10f, 0f, false, true, 14f, 0f)
+        moveTo(8.5f, 16f); arcToRelative(5f, 5f, 0f, false, true, 7f, 0f)
+        moveTo(12.8f, 19.5f)
+        arcToRelative(0.8f, 0.8f, 0f, true, true, -1.6f, 0f)
+        arcToRelative(0.8f, 0.8f, 0f, true, true, 1.6f, 0f)
+    }
+
+    val Bluetooth: ImageVector = stroke("bluetooth") {
+        moveTo(7f, 7f); lineTo(17f, 17f); lineTo(12f, 22f)
+        verticalLineTo(2f); lineTo(17f, 7f); lineTo(7f, 17f)
+    }
+
+    val Globe: ImageVector = stroke("globe") {
+        moveTo(21f, 12f)
+        arcToRelative(9f, 9f, 0f, true, true, -18f, 0f)
+        arcToRelative(9f, 9f, 0f, true, true, 18f, 0f)
+        moveTo(3f, 12f); horizontalLineToRelative(18f)
+        moveTo(12f, 3f)
+        arcToRelative(14f, 14f, 0f, false, true, 0f, 18f)
+        arcToRelative(14f, 14f, 0f, false, true, 0f, -18f)
+        close()
+    }
 }

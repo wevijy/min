@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Min wire-protocol сам шифрован (AES-256-CBC + HMAC-SHA-256), TLS поверх
+     не нужен. Cleartext разрешён для всех (adb-reverse 127.0.0.1 + LAN-литералы
+     192.168.x / 10.x для device↔device в 4e). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -30,4 +30,50 @@
     <!-- chats placeholder + temp nav -->
     <string name="chats_title">Chats</string>
     <string name="nav_profile">Profile</string>
+
+    <!-- tabs -->
+    <string name="tab_chats">Chats</string>
+    <string name="tab_nearby">Nearby</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- network banner -->
+    <string name="ban_none">Network unavailable · turn on Wi-Fi or connect to a node</string>
+    <string name="ban_local">Nearby: %1$d · messages going local</string>
+
+    <!-- nearby -->
+    <string name="nearby_title">Nearby</string>
+    <string name="nearby_hint">Device names are how they introduce themselves. Identity hash is in details.</string>
+    <string name="nearby_wifi">Over Wi-Fi</string>
+    <string name="nearby_ble">Over Bluetooth</string>
+    <string name="nearby_bignet">Wider network</string>
+    <string name="nearby_empty">No one yet. Connect to a node in “Network”.</string>
+    <string name="big_net_off">Connect to public Reticulum</string>
+    <string name="btn_write">Message</string>
+    <string name="btn_add">Add</string>
+
+    <!-- settings index -->
+    <string name="settings_title">Settings</string>
+    <string name="s_account">Account &amp; identity</string>
+    <string name="s_account_sub">Your ID, QR, backup phrase</string>
+    <string name="s_net">Network</string>
+    <string name="s_net_sub">Transports, nodes, wider network</string>
+    <string name="s_about">About</string>
+    <string name="s_about_sub">Version, license, our commitments</string>
+
+    <!-- net settings -->
+    <string name="net_title">Network</string>
+    <string name="net_transports">Transports</string>
+    <string name="net_peer_label">Node address</string>
+    <string name="net_peer_hint">127.0.0.1:4242 or 192.168.1.5:4242</string>
+    <string name="net_connect">Connect</string>
+    <string name="net_disconnect">Disconnect</string>
+    <string name="net_bridge">Wider Reticulum network</string>
+    <string name="net_bridge_body">Talk to Sideband/Columba. Separate phase — off for now.</string>
+
+    <!-- foreground service -->
+    <string name="svc_notif_title">Min is running</string>
+    <string name="svc_notif_idle">Waiting for connection</string>
+    <string name="svc_peers">Nearby: %1$d</string>
+    <string name="svc_stop">Stop</string>
+    <string name="svc_channel">Min background activity</string>
 </resources>

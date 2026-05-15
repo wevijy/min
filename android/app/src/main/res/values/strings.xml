@@ -30,4 +30,50 @@
     <!-- chats placeholder + temp nav -->
     <string name="chats_title">Чаты</string>
     <string name="nav_profile">Профиль</string>
+
+    <!-- tabs -->
+    <string name="tab_chats">Чаты</string>
+    <string name="tab_nearby">Поблизости</string>
+    <string name="tab_settings">Настройки</string>
+
+    <!-- network banner -->
+    <string name="ban_none">Сеть недоступна · включите Wi-Fi или подключитесь к узлу</string>
+    <string name="ban_local">Рядом: %1$d · сообщения идут локально</string>
+
+    <!-- nearby -->
+    <string name="nearby_title">Поблизости</string>
+    <string name="nearby_hint">Имена устройств — то, как они себя называют. Идентификатор виден в подробностях.</string>
+    <string name="nearby_wifi">Через Wi-Fi</string>
+    <string name="nearby_ble">Через Bluetooth</string>
+    <string name="nearby_bignet">Большая сеть</string>
+    <string name="nearby_empty">Пока никого. Подключитесь к узлу в «Сеть».</string>
+    <string name="big_net_off">Подключиться к публичной Reticulum-сети</string>
+    <string name="btn_write">Написать</string>
+    <string name="btn_add">Добавить</string>
+
+    <!-- settings index -->
+    <string name="settings_title">Настройки</string>
+    <string name="s_account">Аккаунт и идентификатор</string>
+    <string name="s_account_sub">Ваш ID, QR-код, backup-фраза</string>
+    <string name="s_net">Сеть</string>
+    <string name="s_net_sub">Транспорты, узлы, большая сеть</string>
+    <string name="s_about">О приложении</string>
+    <string name="s_about_sub">Версия, лицензия, наши обязательства</string>
+
+    <!-- net settings -->
+    <string name="net_title">Сеть</string>
+    <string name="net_transports">Транспорты</string>
+    <string name="net_peer_label">Адрес узла</string>
+    <string name="net_peer_hint">127.0.0.1:4242 или 192.168.1.5:4242</string>
+    <string name="net_connect">Подключиться</string>
+    <string name="net_disconnect">Отключить</string>
+    <string name="net_bridge">Большая Reticulum-сеть</string>
+    <string name="net_bridge_body">Связь с Sideband/Columba. Отдельная фаза — пока выключено.</string>
+
+    <!-- foreground service -->
+    <string name="svc_notif_title">Min работает</string>
+    <string name="svc_notif_idle">Ожидание подключения</string>
+    <string name="svc_peers">Рядом: %1$d</string>
+    <string name="svc_stop">Остановить</string>
+    <string name="svc_channel">Фоновая работа Min</string>
 </resources>
