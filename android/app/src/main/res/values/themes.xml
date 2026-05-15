@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose рисует весь UI; XML-тема нужна только как контейнер без ActionBar.
+         Брендовая палитра A придёт в Phase 4c (MinTheme/MinColors). -->
+    <style name="Theme.Min" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
