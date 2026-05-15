@@ -56,6 +56,18 @@ build_one() {
     --platform "$PLATFORM" \
     --output-dir "$JNI_OUT" \
     build "${release_flag[@]}" -p min-ffi
+
+  # Release: strip debug-символы (debug-unstripped .so ~48M/abi → release ≪).
+  # llvm-strip из NDK; debuginfo не нужен в дистрибутиве.
+  if [ "$MODE" = "release" ]; then
+    local strip_bin
+    # llvm-strip = симлинк на llvm-objcopy в NDK → без -type f.
+    strip_bin="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" \
+      -name 'llvm-strip' 2>/dev/null | head -n1)"
+    [ -n "$strip_bin" ] || { echo "ERR: llvm-strip not found in NDK"; exit 1; }
+    "$strip_bin" --strip-unneeded "$JNI_OUT/$abi/libmin_ffi.so"
+    echo "    stripped $abi via $strip_bin"
+  fi
 }
 
 case "$TARGET" in
