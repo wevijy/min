@@ -1,9 +1,16 @@
 package org.min.android.ui.chat
 
+import androidx.compose.runtime.Immutable
+
 /** Статус исходящего сообщения (сводится из SendReceipt). */
 enum class MsgStatus { SENDING, DELIVERED, FAILED }
 
-/** Одно сообщение чата (in-memory, Phase 4e — не персистится между запусками). */
+/**
+ * Одно сообщение чата (in-memory, Phase 4e — не персистится между запусками).
+ * `@Immutable` — гарантирует Compose стабильность элемента списка (skip
+ * recomposition при неизменном instance), контрактно: все поля val/stable.
+ */
+@Immutable
 data class ChatMsg(
     val id: String,
     val mine: Boolean,
@@ -15,6 +22,7 @@ data class ChatMsg(
 )
 
 /** Превью чата для списка. */
+@Immutable
 data class ChatPreview(
     val peerHashHex: String,
     val name: String,

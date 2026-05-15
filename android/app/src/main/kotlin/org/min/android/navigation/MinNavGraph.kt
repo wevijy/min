@@ -38,6 +38,7 @@ object Routes {
 @Composable
 fun MinNavGraph(
     isOnboarded: Boolean,
+    onOnboarded: () -> Unit = {},
     navController: NavHostController = rememberNavController(),
 ) {
     NavHost(
@@ -47,6 +48,7 @@ fun MinNavGraph(
         composable(Routes.ONBOARDING) {
             OnboardingScreen(
                 onComplete = {
+                    onOnboarded()
                     navController.navigate(Routes.MAIN) {
                         popUpTo(Routes.ONBOARDING) { inclusive = true }
                     }

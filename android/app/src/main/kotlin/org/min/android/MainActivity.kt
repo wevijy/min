@@ -57,7 +57,10 @@ class MainActivity : ComponentActivity() {
                         .safeDrawingPadding(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    MinNavGraph(isOnboarded = onboarded)
+                    MinNavGraph(
+                        isOnboarded = onboarded,
+                        onOnboarded = ::onOnboardingComplete,
+                    )
                 }
             }
         }
@@ -65,8 +68,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // До онбординга / без identity узла нет — не биндим (Service не
+        // создаётся, нет idle-FGS). Тот же предикат, что и FGS-старт в MinApp.
+        if (MinApp.from(this).canRunNode()) bindNode()
+    }
+
+    private fun bindNode() {
+        if (bound) return
         bindService(Intent(this, MinService::class.java), connection, Context.BIND_AUTO_CREATE)
         bound = true
+    }
+
+    /** Вызывается nav-графом при завершении онбординга: поднять + забиндить узел. */
+    fun onOnboardingComplete() {
+        MinApp.from(this).startNodeService()
+        bindNode()
     }
 
     override fun onStop() {

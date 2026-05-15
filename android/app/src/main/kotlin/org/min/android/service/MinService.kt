@@ -8,11 +8,13 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -20,6 +22,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.min.android.MinApp
 import org.min.android.R
 import uniffi.min_ffi.NodeApi
@@ -39,6 +43,21 @@ class MinService : Service() {
     private val events = _events.asSharedFlow()
     private val peers = mutableSetOf<String>()
 
+    @Volatile
+    private var shuttingDown = false
+
+    /**
+     * Идемпотентная graceful-остановка node-loop. nodeApi app-scoped (decision A)
+     * — НЕ destroy(), только stop(). Защищён [shuttingDown] от double-stop из
+     * ACTION_STOP + onDestroy.
+     */
+    private suspend fun shutdown() {
+        if (shuttingDown) return
+        shuttingDown = true
+        runCatching { nodeApi.stop() }
+            .onFailure { Log.w(TAG, "node stop failed", it) }
+    }
+
     override fun onCreate() {
         super.onCreate()
         nodeApi = MinApp.from(this).nodeApi
@@ -54,8 +73,21 @@ class MinService : Service() {
 
     private suspend fun eventLoop() {
         while (scope.isActive) {
-            val ev = runCatching { nodeApi.recvEvent() }.getOrNull()
+            // null = узел не запущен / событий пока нет (idle-poll). Бросок =
+            // терминальный FFI-сбой (канал закрыт / panic) — логируем и выходим,
+            // а не крутим tight-loop вслепую (watchdog/reconnect — M3).
+            val ev = try {
+                nodeApi.recvEvent()
+            } catch (e: CancellationException) {
+                // Чистая отмена scope (onDestroy/stop) — не терминальный сбой,
+                // не логируем как ошибку; пробрасываем для корректного teardown.
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "recvEvent terminated, ending event loop", e)
+                return
+            }
             if (ev == null) {
+                if (shuttingDown) return
                 delay(250)
                 continue
             }
@@ -85,10 +117,19 @@ class MinService : Service() {
                 }
             }
             ACTION_STOP -> {
-                scope.launch { runCatching { nodeApi.stop() } }
                 peers.clear()
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                // Единый teardown: ждём shutdown(), затем снимаем foreground и
+                // stopSelf — без гонки async-stop vs onDestroy scope.cancel().
+                scope.launch {
+                    shutdown()
+                    withContext(Dispatchers.Main) {
+                        ServiceCompat.stopForeground(
+                            this@MinService,
+                            ServiceCompat.STOP_FOREGROUND_REMOVE,
+                        )
+                        stopSelf()
+                    }
+                }
             }
             else -> {} // null intent = restart after kill → idle
         }
@@ -98,8 +139,11 @@ class MinService : Service() {
     override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, this)
 
     override fun onDestroy() {
-        // Останавливаем node-loop, но НЕ destroy() — nodeApi app-scoped (decision A).
-        runBlocking { runCatching { nodeApi.stop() } }
+        // onDestroy на main-thread с ANR-бюджетом ~5s. Best-effort graceful stop
+        // с жёстким timeout << бюджета (не unbounded runBlocking). При ACTION_STOP
+        // shutdown() уже прошёл — shuttingDown делает это no-op. nodeApi app-scoped
+        // (decision A) — НЕ destroy().
+        runBlocking { withTimeoutOrNull(2_500) { shutdown() } }
         scope.cancel()
         super.onDestroy()
     }
@@ -139,6 +183,7 @@ class MinService : Service() {
     }
 
     companion object {
+        private const val TAG = "MinService"
         private const val NOTIF_ID = 1
         private const val CHANNEL_ID = "min_fg"
         private const val ASPECT = "delivery"
