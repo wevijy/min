@@ -30,6 +30,9 @@ data class NodeUiState(
     val chats: List<ChatPreview> = emptyList(),
     val messages: Map<String, List<ChatMsg>> = emptyMap(),
     val autoOn: Boolean = false,
+    // FFI node-loop запущен (≠ «есть подключённый пир»). Драйвит
+    // Connect/Disconnect: пир может отвалиться при живом loop'е (B4).
+    val nodeRunning: Boolean = false,
     val error: String? = null,
 )
 
@@ -190,7 +193,19 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             runCatching { binder.nodeApi.startClient(identity, peerAddr, ASPECT) }
-                .onFailure { e -> _state.update { it.copy(error = e.message) } }
+                .onSuccess { _state.update { it.copy(nodeRunning = true, error = null) } }
+                .onFailure { e ->
+                    val msg = e.message.orEmpty()
+                    if ("already running" in msg) {
+                        // FFI-loop (process-scoped singleton в MinApp) пережил
+                        // пересоздание Activity или отвал пира, а activity-scoped
+                        // _state сбросил nodeRunning=false. Поднимаем флаг, чтобы
+                        // стал доступен Disconnect — иначе дедлок (B4).
+                        _state.update { it.copy(nodeRunning = true, error = null) }
+                    } else {
+                        _state.update { it.copy(error = msg.ifBlank { "connect failed" }) }
+                    }
+                }
         }
     }
 
@@ -215,7 +230,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         acquireMulticast()
         viewModelScope.launch {
             runCatching { binder.nodeApi.startAuto(identity, ifname, ASPECT) }
-                .onSuccess { _state.update { it.copy(autoOn = true, error = null) } }
+                .onSuccess { _state.update { it.copy(autoOn = true, nodeRunning = true, error = null) } }
                 .onFailure { e ->
                     releaseMulticast()
                     _state.update { it.copy(error = e.message) }
@@ -267,6 +282,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     peers = emptySet(),
                     nearby = emptyList(),
                     autoOn = false,
+                    nodeRunning = false,
                     error = null,
                 )
             }

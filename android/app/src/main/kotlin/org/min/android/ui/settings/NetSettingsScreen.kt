@@ -44,7 +44,7 @@ import org.min.android.ui.theme.minColors
 fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     val ui by nodeVm.state.collectAsState()
     var peer by rememberSaveable { mutableStateOf("") }
-    val running = ui.peers.isNotEmpty() || ui.autoOn
+    val running = ui.nodeRunning
     Column(
         modifier = Modifier
             .fillMaxSize()
