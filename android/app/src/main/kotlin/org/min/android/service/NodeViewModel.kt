@@ -1,6 +1,10 @@
 package org.min.android.service
 
 import android.app.Application
+import android.content.Context
+import android.net.wifi.WifiManager
+import java.net.Inet6Address
+import java.net.NetworkInterface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +29,7 @@ data class NodeUiState(
     val nearby: List<NearbyPeer> = emptyList(),
     val chats: List<ChatPreview> = emptyList(),
     val messages: Map<String, List<ChatMsg>> = emptyMap(),
+    val autoOn: Boolean = false,
     val error: String? = null,
 )
 
@@ -42,6 +47,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val nearbyMap = linkedMapOf<String, NearbyPeer>()
     private val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
     private val chatMap = linkedMapOf<String, ChatPreview>()
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     init {
         viewModelScope.launch {
@@ -120,34 +126,50 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun send(peerHashHex: String, content: String) {
         if (content.isBlank()) return
+        val now = System.currentTimeMillis()
+        // Локальный send_id отдаём в FFI как sendIdHint: Rust берёт его
+        // канонически (lib.rs: send_id = send_id_hint.unwrap_or_else(...)),
+        // поэтому SendReceipt(Queued/Sending) коррелирует даже если придёт
+        // раньше возврата suspend sendLxmf. id == sendId → стабильный Compose
+        // key (без re-mount пузыря при reconcile).
+        val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
+        val list = msgMap.getOrPut(peerHashHex) { mutableListOf() }
+        list.add(
+            ChatMsg(
+                id = sendId,
+                mine = true,
+                text = content,
+                timeMs = now,
+                sendId = sendId,
+                status = MsgStatus.SENDING,
+            ),
+        )
+        chatMap[peerHashHex] = ChatPreview(
+            peerHashHex, nameFor(peerHashHex), content, now,
+            chatMap[peerHashHex]?.unread ?: 0,
+        )
+        publish()
+
         val binder = AppContainer.binder.value
         if (binder == null) {
+            markFailed(peerHashHex, sendId)
             _state.update { it.copy(error = "Сервис подключается, повторите") }
             return
         }
         viewModelScope.launch {
-            runCatching { binder.nodeApi.sendLxmf(null, peerHashHex, "", content) }
-                .onSuccess { sendId ->
-                    val now = System.currentTimeMillis()
-                    val list = msgMap.getOrPut(peerHashHex) { mutableListOf() }
-                    list.add(
-                        ChatMsg(
-                            id = sendId,
-                            mine = true,
-                            text = content,
-                            timeMs = now,
-                            sendId = sendId,
-                            status = MsgStatus.SENDING,
-                        ),
-                    )
-                    chatMap[peerHashHex] = ChatPreview(
-                        peerHashHex, nameFor(peerHashHex), content, now,
-                        chatMap[peerHashHex]?.unread ?: 0,
-                    )
-                    publish()
+            runCatching { binder.nodeApi.sendLxmf(sendId, peerHashHex, "", content) }
+                .onFailure { e ->
+                    markFailed(peerHashHex, sendId)
+                    _state.update { it.copy(error = e.message) }
                 }
-                .onFailure { e -> _state.update { it.copy(error = e.message) } }
         }
+    }
+
+    private fun markFailed(peerHashHex: String, sendId: String) {
+        val list = msgMap[peerHashHex] ?: return
+        val i = list.indexOfFirst { it.sendId == sendId }
+        if (i >= 0) list[i] = list[i].copy(status = MsgStatus.FAILED)
+        publish()
     }
 
     fun markRead(peerHashHex: String) {
@@ -172,12 +194,82 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Связь по Wi-Fi без ручного IP (AutoInterface, FFI `startAuto`).
+     * На Android приём IPv6 link-local multicast аппаратно фильтруется Wi-Fi
+     * чипом без удержанного [WifiManager.MulticastLock] — без него узел
+     * «запустится», но никого не обнаружит. Берём lock до startAuto.
+     */
+    fun startNearby() {
+        val binder = AppContainer.binder.value
+        val identity = getApplication<MinApp>().activeIdentity
+        if (binder == null || identity == null) {
+            _state.update { it.copy(error = "service/identity not ready") }
+            return
+        }
+        val ifname = pickWifiInterface()
+        if (ifname == null) {
+            _state.update { it.copy(error = "Wi-Fi-интерфейс не найден — включите Wi-Fi") }
+            return
+        }
+        acquireMulticast()
+        viewModelScope.launch {
+            runCatching { binder.nodeApi.startAuto(identity, ifname, ASPECT) }
+                .onSuccess { _state.update { it.copy(autoOn = true, error = null) } }
+                .onFailure { e ->
+                    releaseMulticast()
+                    _state.update { it.copy(error = e.message) }
+                }
+        }
+    }
+
+    /** Первый up/non-loopback интерфейс с fe80::* (Wi-Fi `wlan*` приоритетно). */
+    private fun pickWifiInterface(): String? = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .filter { nif ->
+                nif.inetAddresses.toList()
+                    .any { it is Inet6Address && it.isLinkLocalAddress }
+            }
+            .sortedByDescending { it.name.startsWith("wlan") }
+            .firstOrNull()
+            ?.name
+    }.getOrNull()
+
+    private fun acquireMulticast() {
+        if (multicastLock?.isHeld == true) return
+        val wifi = getApplication<MinApp>()
+            .getSystemService(Context.WIFI_SERVICE) as WifiManager
+        multicastLock = wifi.createMulticastLock("min-auto").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseMulticast() {
+        multicastLock?.let { if (it.isHeld) it.release() }
+        multicastLock = null
+    }
+
     fun disconnect() {
         val binder = AppContainer.binder.value ?: return
         viewModelScope.launch {
             runCatching { binder.nodeApi.stop() }
+            releaseMulticast()
             nearbyMap.clear()
-            _state.value = NodeUiState()
+            // Сбрасываем только сетевое состояние. chatMap/msgMap — это
+            // персистентный UX (peers перестают анонсить при отключении,
+            // но переписка должна оставаться на экране). Прежний
+            // `_state.value = NodeUiState()` визуально стирал чаты (B1).
+            _state.update {
+                it.copy(
+                    running = false,
+                    peers = emptySet(),
+                    nearby = emptyList(),
+                    autoOn = false,
+                    error = null,
+                )
+            }
         }
     }
 

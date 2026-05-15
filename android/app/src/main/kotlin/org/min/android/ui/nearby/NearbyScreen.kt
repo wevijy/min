@@ -86,7 +86,7 @@ fun NearbyScreen(
                                     ),
                                 ) {
                                     Text(
-                                        stringResource(R.string.btn_add),
+                                        stringResource(R.string.btn_write),
                                         color = MaterialTheme.colorScheme.primary,
                                         fontSize = 13.sp,
                                     )

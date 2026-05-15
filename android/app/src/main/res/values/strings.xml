@@ -67,6 +67,9 @@
     <string name="net_peer_hint">127.0.0.1:4242 или 192.168.1.5:4242</string>
     <string name="net_connect">Подключиться</string>
     <string name="net_disconnect">Отключить</string>
+    <string name="net_nearby_label">Рядом по Wi-Fi</string>
+    <string name="net_nearby_start">Найти устройства рядом</string>
+    <string name="net_nearby_on">Поиск по Wi-Fi включён</string>
     <string name="net_bridge">Большая Reticulum-сеть</string>
     <string name="net_bridge_body">Связь с Sideband/Columba. Отдельная фаза — пока выключено.</string>
 

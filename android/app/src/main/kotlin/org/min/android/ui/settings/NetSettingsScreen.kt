@@ -44,7 +44,7 @@ import org.min.android.ui.theme.minColors
 fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     val ui by nodeVm.state.collectAsState()
     var peer by rememberSaveable { mutableStateOf("") }
-    val running = ui.peers.isNotEmpty()
+    val running = ui.peers.isNotEmpty() || ui.autoOn
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -56,6 +56,30 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 TransportRow(MinIcons.Wifi, "Wi-Fi", on = true, enabled = false)
                 TransportRow(MinIcons.Bluetooth, "Bluetooth", on = false, enabled = false)
+            }
+
+            SectionLabel(stringResource(R.string.net_nearby_label))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(16.dp),
+            ) {
+                if (ui.autoOn) {
+                    Text(
+                        stringResource(R.string.net_nearby_on),
+                        color = MaterialTheme.minColors.text2,
+                        fontSize = 13.sp,
+                    )
+                } else {
+                    PillButton(
+                        text = stringResource(R.string.net_nearby_start),
+                        onClick = { nodeVm.startNearby() },
+                        modifier = Modifier.fillMaxWidth(),
+                        primary = true,
+                        enabled = !running,
+                    )
+                }
             }
 
             SectionLabel(stringResource(R.string.net_peer_label))

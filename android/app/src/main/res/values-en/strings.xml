@@ -67,6 +67,9 @@
     <string name="net_peer_hint">127.0.0.1:4242 or 192.168.1.5:4242</string>
     <string name="net_connect">Connect</string>
     <string name="net_disconnect">Disconnect</string>
+    <string name="net_nearby_label">Nearby over Wi-Fi</string>
+    <string name="net_nearby_start">Find devices nearby</string>
+    <string name="net_nearby_on">Wi-Fi discovery on</string>
     <string name="net_bridge">Wider Reticulum network</string>
     <string name="net_bridge_body">Talk to Sideband/Columba. Separate phase — off for now.</string>
 
