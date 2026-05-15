@@ -1,0 +1,208 @@
+package org.min.android.ui.identity
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.viewmodel.compose.viewModel
+import org.min.android.R
+import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.theme.minColors
+
+/**
+ * Экран идентификатора (Min.html Identity, Variant A): аватар + имя, карточка
+ * с hex destination-hash, backup-фраза. QR/backup/change-name — заглушки
+ * (реализация — Phase 4e/5).
+ */
+@Composable
+fun IdentityScreen(
+    onBack: () -> Unit,
+    vm: IdentityViewModel = viewModel(),
+) {
+    val ui by vm.state.collectAsState()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        ScreenHeader(title = stringResource(R.string.id_title), onBack = onBack)
+        when (val s = ui) {
+            is IdentityUi.Loading ->
+                Text(
+                    "…",
+                    modifier = Modifier.padding(16.dp),
+                    color = MaterialTheme.minColors.text2,
+                )
+            is IdentityUi.Error ->
+                Text(
+                    s.message,
+                    modifier = Modifier.padding(16.dp),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            is IdentityUi.Ready -> IdentityBody(name = s.name, hash = s.hashGrouped)
+        }
+    }
+}
+
+@Composable
+private fun IdentityBody(name: String, hash: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 20.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Avatar(name = name, size = 92.dp)
+            Spacer(Modifier.height(14.dp))
+            Text(
+                name,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            TextButton(onClick = { /* placeholder — Phase 5 */ }) {
+                Text(
+                    stringResource(R.string.id_change_name),
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 14.sp,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // карточка: идентификатор
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(16.dp),
+        ) {
+            Text(
+                stringResource(R.string.id_your_id).uppercase(),
+                color = MaterialTheme.minColors.text2,
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                hash,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 17.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            TextButton(
+                onClick = { /* placeholder — Phase 4e QR */ },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+            ) {
+                Icon(
+                    MinIcons.Qr,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.height(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    stringResource(R.string.id_show_qr),
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 14.sp,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // карточка: backup-фраза
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(16.dp),
+        ) {
+            Text(
+                stringResource(R.string.id_backup_phrase).uppercase(),
+                color = MaterialTheme.minColors.text2,
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PlaceholderButton(
+                    icon = MinIcons.Eye,
+                    label = stringResource(R.string.id_show),
+                    modifier = Modifier.weight(1f),
+                )
+                PlaceholderButton(
+                    icon = MinIcons.Copy,
+                    label = stringResource(R.string.id_copy),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("⚠️", fontSize = 13.sp)
+            Text(
+                stringResource(R.string.id_backup_warn),
+                color = MaterialTheme.minColors.text2,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun PlaceholderButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Button(
+        onClick = { /* placeholder — Phase 5 */ },
+        modifier = modifier,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.minColors.surface2,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.height(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}

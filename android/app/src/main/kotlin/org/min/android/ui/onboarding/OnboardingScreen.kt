@@ -1,0 +1,222 @@
+package org.min.android.ui.onboarding
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.viewmodel.compose.viewModel
+import org.min.android.R
+import org.min.android.ui.components.MinLogo
+import org.min.android.ui.components.PillButton
+import org.min.android.ui.theme.minColors
+
+/**
+ * Онбординг 3 шага (Min.html Onboard, Variant A):
+ *  0 — лого/тег/питч + поле имени → создание identity (genKeys);
+ *  1 — NodesArt + «Готово»;
+ *  2 — FakeQr + Сканировать/Пропустить → onComplete.
+ *
+ * Отклонение от Min.html-мока: добавлено поле имени на шаге 0 — `identityCreate`
+ * требует имя (мок его не собирал; «Алексей» в Identity-моке подразумевал
+ * источник). Альтернатива (auto-generate) отклонена: имя — seed аватара/UX.
+ */
+@Composable
+fun OnboardingScreen(
+    onComplete: () -> Unit,
+    vm: OnboardingViewModel = viewModel(),
+) {
+    val ui by vm.state.collectAsState()
+    var step by rememberSaveable { mutableIntStateOf(0) }
+    var name by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(ui.done) { if (ui.done) step = 1 }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (step) {
+                0 -> Step0(name = name, onName = { name = it })
+                1 -> Step1()
+                else -> Step2()
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            when (step) {
+                0 -> {
+                    if (ui.creating) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = stringResource(R.string.onb_gen_keys),
+                                color = MaterialTheme.minColors.text2,
+                                fontSize = 14.sp,
+                            )
+                        }
+                    } else {
+                        PillButton(
+                            text = stringResource(R.string.onb_start),
+                            onClick = { vm.complete(name.trim()) },
+                            modifier = Modifier.fillMaxWidth(),
+                            primary = true,
+                            enabled = name.isNotBlank(),
+                        )
+                    }
+                    ui.error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    }
+                }
+                1 -> PillButton(
+                    text = stringResource(R.string.onb_next),
+                    onClick = { step = 2 },
+                    modifier = Modifier.fillMaxWidth(),
+                    primary = true,
+                )
+                else -> {
+                    PillButton(
+                        text = stringResource(R.string.onb_scan_qr),
+                        onClick = onComplete,
+                        modifier = Modifier.fillMaxWidth(),
+                        primary = true,
+                    )
+                    TextButton(
+                        onClick = onComplete,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            stringResource(R.string.onb_skip),
+                            color = MaterialTheme.minColors.text2,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Step0(name: String, onName: (String) -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        MinLogo(size = 80.dp)
+        Spacer(Modifier.height(28.dp))
+        Text(
+            text = stringResource(R.string.onb_tag),
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            lineHeight = 34.sp,
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = stringResource(R.string.onb_pitch),
+            color = MaterialTheme.minColors.text2,
+            fontSize = 15.sp,
+            textAlign = TextAlign.Center,
+            lineHeight = 22.sp,
+        )
+        Spacer(Modifier.height(24.dp))
+        OutlinedTextField(
+            value = name,
+            onValueChange = onName,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text(stringResource(R.string.onb_name_label)) },
+            placeholder = { Text(stringResource(R.string.onb_name_hint)) },
+        )
+    }
+}
+
+@Composable
+private fun Step1() {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        NodesArt()
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.onb_identity_ready),
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = stringResource(R.string.onb_identity_body),
+            color = MaterialTheme.minColors.text2,
+            fontSize = 14.5.sp,
+            textAlign = TextAlign.Center,
+            lineHeight = 22.sp,
+        )
+    }
+}
+
+@Composable
+private fun Step2() {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = stringResource(R.string.onb_add_contact),
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 15.sp,
+            textAlign = TextAlign.Center,
+            lineHeight = 22.sp,
+        )
+        Spacer(Modifier.height(24.dp))
+        FakeQr()
+    }
+}

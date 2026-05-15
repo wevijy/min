@@ -4,30 +4,30 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import uniffi.min_ffi.NodeApi
+import org.min.android.navigation.MinNavGraph
+import org.min.android.ui.theme.MinTheme
 
 /**
- * Phase 4b smoke-экран: создаёт NodeApi на filesDir, читает число identity
- * через FFI и выводит «Min · N identities». Tokio Runtime внутри NodeApi на
- * main-thread допустим только для one-shot sync-вызова — в Phase 4d владение
- * NodeApi уедет в MinService.
+ * Единственная Activity. Читает флаг онбординга для стартового маршрута;
+ * NodeApi не трогает напрямую — им владеет app-scoped singleton (MinApp),
+ * ViewModel'и используют его. БЕЗ `.use{}` (lifetime = process, см. MinApp).
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val count = NodeApi(filesDir.absolutePath).use { it.identityList().size }
+        val onboarded = MinApp.from(this).isOnboarded
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    Text(
-                        text = "Min · $count identities",
-                        modifier = Modifier.wrapContentSize(),
-                    )
+            MinTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    val started = remember { onboarded }
+                    MinNavGraph(isOnboarded = started)
                 }
             }
         }

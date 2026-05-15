@@ -1,4 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- RU (default). Копи из Min.html MIN_COPY.ru.A. -->
 <resources>
     <string name="app_name">Min</string>
+
+    <!-- onboarding -->
+    <string name="onb_tag">Связь, когда сеть не работает</string>
+    <string name="onb_pitch">Сообщения через Wi-Fi и Bluetooth — даже без интернета.\nБез номера телефона, без аккаунта, без серверов.</string>
+    <string name="onb_start">Начать</string>
+    <string name="onb_next">Дальше</string>
+    <string name="onb_skip">Пропустить</string>
+    <string name="onb_name_label">Ваше имя</string>
+    <string name="onb_name_hint">Как вас увидят рядом</string>
+    <string name="onb_identity_ready">Готово</string>
+    <string name="onb_identity_body">Ваш идентификатор создан\nна этом устройстве.\nНикто, включая нас,\nне имеет к нему доступа.</string>
+    <string name="onb_gen_keys">Создаём ваши ключи…</string>
+    <string name="onb_add_contact">Покажите этот QR другу рядом —\nили отсканируйте его QR.</string>
+    <string name="onb_scan_qr">Сканировать чужой QR</string>
+
+    <!-- identity -->
+    <string name="id_title">Аккаунт и идентификатор</string>
+    <string name="id_your_id">Ваш идентификатор</string>
+    <string name="id_show_qr">Показать QR-код</string>
+    <string name="id_backup_phrase">Backup-фраза (12 слов)</string>
+    <string name="id_show">Показать</string>
+    <string name="id_copy">Скопировать</string>
+    <string name="id_backup_warn">Не делитесь backup-фразой ни с кем. Кто-то с этой фразой = это вы в сети.</string>
+    <string name="id_change_name">Изменить имя</string>
+
+    <!-- chats placeholder + temp nav -->
+    <string name="chats_title">Чаты</string>
+    <string name="nav_profile">Профиль</string>
 </resources>

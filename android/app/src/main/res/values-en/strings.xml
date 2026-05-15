@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- EN. Copy from Min.html MIN_COPY.en.A. -->
+<resources>
+    <string name="app_name">Min</string>
+
+    <!-- onboarding -->
+    <string name="onb_tag">Stay in touch when networks go down</string>
+    <string name="onb_pitch">Messages over Wi-Fi and Bluetooth — even with no internet.\nNo phone number, no account, no servers.</string>
+    <string name="onb_start">Get started</string>
+    <string name="onb_next">Continue</string>
+    <string name="onb_skip">Skip</string>
+    <string name="onb_name_label">Your name</string>
+    <string name="onb_name_hint">How others nearby will see you</string>
+    <string name="onb_identity_ready">Done</string>
+    <string name="onb_identity_body">Your identity has been\ncreated on this device.\nNo one, including us,\nhas access to it.</string>
+    <string name="onb_gen_keys">Creating your keys…</string>
+    <string name="onb_add_contact">Show this QR to a friend nearby —\nor scan theirs.</string>
+    <string name="onb_scan_qr">Scan a QR</string>
+
+    <!-- identity -->
+    <string name="id_title">Account &amp; identity</string>
+    <string name="id_your_id">Your identifier</string>
+    <string name="id_show_qr">Show QR</string>
+    <string name="id_backup_phrase">Backup phrase (12 words)</string>
+    <string name="id_show">Show</string>
+    <string name="id_copy">Copy</string>
+    <string name="id_backup_warn">Never share the backup phrase. Whoever has it is you, on the network.</string>
+    <string name="id_change_name">Change name</string>
+
+    <!-- chats placeholder + temp nav -->
+    <string name="chats_title">Chats</string>
+    <string name="nav_profile">Profile</string>
+</resources>
