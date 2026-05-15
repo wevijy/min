@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Min Android dev-loop helper (Phase 4e).
+#
+#   ./scripts/min-android-devloop.sh build            — debug APK
+#   ./scripts/min-android-devloop.sh install           — APK → подключённое устройство + adb reverse
+#   ./scripts/min-android-devloop.sh host <identity>   — поднять локальный узел (TCP :4242) как peer
+#   ./scripts/min-android-devloop.sh ip                — показать LAN-IP (для device↔device / phone↔laptop)
+#
+# КАНОНИЧЕСКИЙ dev-loop для 4e — вариант B (телефон + ноут-узел).
+# Чистый device↔device same-Wi-Fi (blueprint §4e) пока НЕ поддержан UI:
+# NetSettings умеет только client-connect, кнопки start_listen нет (отложено
+# в P5/4f). Для device↔device можно вручную поднять listen на одном устройстве:
+#   adb shell am startservice -n org.min.android/.service.MinService \
+#       -a org.min.android.START_LISTEN
+# но штатный путь тестирования 4e — вариант B ниже.
+#
+#   B. Телефон + ноут (канонический dev-loop 4e):
+#      1) ноут:  ./scripts/min-android-devloop.sh host alice
+#      2) телефон по USB:  ./scripts/min-android-devloop.sh install
+#         (выставит adb reverse tcp:4242 → ноут:4242)
+#      3) в приложении: Настройки → Сеть → 127.0.0.1:4242 → Подключиться
+#      4) Поблизости → появится «alice» → Add → чат → отправить сообщение
+#      5) в логе ноута увидите входящее `[lxmf ...]`
+#      6) ответ с ноута:  ./target/debug/min send --identity alice \
+#             --to <phone_destination_hex> "привет обратно"
+#         (phone hex виден в приложении: Настройки→Аккаунт)
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APK="$ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
+ADB="${ANDROID_HOME:-$HOME/Android/Sdk}/platform-tools/adb"
+[ -x "$ADB" ] || ADB=adb
+
+case "${1:-}" in
+  build)
+    cd "$ROOT/android"
+    JAVA_HOME="${JAVA_HOME:-/opt/android-studio/jbr}" ./gradlew --no-daemon :app:assembleDebug
+    echo "APK: $APK"
+    ;;
+  install)
+    [ -f "$APK" ] || { echo "нет APK — сначала: $0 build"; exit 1; }
+    "$ADB" install -r -t "$APK"
+    "$ADB" reverse tcp:4242 tcp:4242 && echo "adb reverse tcp:4242 → host:4242 OK"
+    ;;
+  host)
+    ID="${2:-alice}"
+    [ -f "$HOME/.config/min/$ID.identity" ] || \
+      "$ROOT/target/debug/min" identity-create --name "$ID"
+    echo ">>> узел '$ID' слушает 0.0.0.0:4242 (Ctrl-C для остановки)"
+    RUST_LOG=info "$ROOT/target/debug/min" run --identity "$ID" --listen 0.0.0.0:4242 --seconds 0
+    ;;
+  ip)
+    ip -4 addr show scope global 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1
+    ;;
+  *)
+    sed -n '2,30p' "$0"
+    ;;
+esac

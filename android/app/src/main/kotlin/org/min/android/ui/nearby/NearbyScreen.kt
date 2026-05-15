@@ -35,7 +35,12 @@ import org.min.android.ui.components.MinRow
 import org.min.android.ui.theme.minColors
 
 @Composable
-fun NearbyScreen(nodeVm: NodeViewModel, current: String, onTab: (String) -> Unit) {
+fun NearbyScreen(
+    nodeVm: NodeViewModel,
+    current: String,
+    onTab: (String) -> Unit,
+    onOpenChat: (String, String) -> Unit,
+) {
     val ui by nodeVm.state.collectAsState()
     Column(
         modifier = Modifier
@@ -74,7 +79,7 @@ fun NearbyScreen(nodeVm: NodeViewModel, current: String, onTab: (String) -> Unit
                             left = { Avatar(name = p.name, size = 36.dp) },
                             right = {
                                 TextButton(
-                                    onClick = { /* 4e: navigate chat/$hash */ },
+                                    onClick = { onOpenChat(p.hashHex, p.name) },
                                     modifier = Modifier.border(
                                         BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
                                         RoundedCornerShape(12.dp),

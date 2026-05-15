@@ -21,5 +21,6 @@ __pycache__/
 /android/min-core/src/main/jniLibs/
 /android/min-core/src/main/kotlin/uniffi/
 /android/.gradle/
+/android/.kotlin/
 /android/**/build/
 /android/local.properties

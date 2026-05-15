@@ -76,4 +76,14 @@
     <string name="svc_peers">Nearby: %1$d</string>
     <string name="svc_stop">Stop</string>
     <string name="svc_channel">Min background activity</string>
+
+    <!-- chat -->
+    <string name="chat_input">Message</string>
+    <string name="chat_via_wifi">via Wi-Fi</string>
+    <string name="chat_send_hint">Will be sent over local mesh</string>
+    <string name="chat_unverified">unverified</string>
+    <string name="chat_empty">No messages yet</string>
+    <string name="qr_title">Your QR code</string>
+    <string name="qr_hint">Show it to a friend nearby so they can add you.</string>
+    <string name="close">Close</string>
 </resources>

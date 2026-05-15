@@ -165,4 +165,35 @@ object MinIcons {
         arcToRelative(14f, 14f, 0f, false, true, 0f, -18f)
         close()
     }
+
+    val Send: ImageVector = stroke("send") {
+        moveTo(22f, 2f); lineTo(11f, 13f)
+        moveTo(22f, 2f); lineTo(15f, 22f); lineTo(11f, 13f); lineTo(2f, 9f); close()
+    }
+
+    val Paperclip: ImageVector = stroke("paperclip") {
+        moveTo(21f, 12.5f)
+        lineToRelative(-9f, 9f)
+        arcToRelative(5f, 5f, 0f, false, true, -7f, -7f)
+        lineToRelative(9f, -9f)
+        arcToRelative(3.5f, 3.5f, 0f, false, true, 5f, 5f)
+        lineToRelative(-9f, 9f)
+        arcToRelative(2f, 2f, 0f, false, true, -3f, -3f)
+        lineToRelative(8.5f, -8.5f)
+    }
+
+    val Mic: ImageVector = stroke("mic") {
+        moveTo(9f, 5f)
+        arcToRelative(3f, 3f, 0f, false, true, 6f, 0f)
+        verticalLineTo(11f)
+        arcToRelative(3f, 3f, 0f, false, true, -6f, 0f)
+        close()
+        moveTo(5f, 11f); arcToRelative(7f, 7f, 0f, false, false, 14f, 0f)
+        moveTo(12f, 18f); verticalLineTo(22f)
+    }
+
+    val Check2: ImageVector = stroke("check2") {
+        moveTo(2f, 12f); lineTo(6f, 16f); lineTo(13f, 9f)
+        moveTo(11f, 16f); lineTo(22f, 5f)
+    }
 }

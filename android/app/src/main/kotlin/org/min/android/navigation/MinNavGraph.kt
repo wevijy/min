@@ -1,5 +1,6 @@
 package org.min.android.navigation
 
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -13,6 +14,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
 import org.min.android.ui.identity.IdentityScreen
 import org.min.android.ui.nearby.NearbyScreen
@@ -25,12 +27,13 @@ object Routes {
     const val MAIN = "main"
     const val IDENTITY = "identity"
     const val NET = "net"
+    const val CHAT = "chat" // chat/{hash}/{name}
 }
 
 /**
- * Single-activity nav. 4d: onboarding → main (bottom-tabs chats/nearby/settings)
- * → identity / net. NodeViewModel — activity-scoped (один инстанс на main+net,
- * общий peers/nearby).
+ * Single-activity nav. 4e: onboarding → main (tabs) → identity / net /
+ * chat/{hash}/{name}. NodeViewModel — activity-scoped (общий event-hub:
+ * peers/nearby/chats/messages). name в маршруте — Uri.encode/decode.
  */
 @Composable
 fun MinNavGraph(
@@ -54,9 +57,22 @@ fun MinNavGraph(
             val activity = LocalContext.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             var tab by rememberSaveable { mutableStateOf("chats") }
+            val openChat: (String, String) -> Unit = { hash, name ->
+                navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}")
+            }
             when (tab) {
-                "chats" -> ChatListScreen(nodeVm, tab) { tab = it }
-                "nearby" -> NearbyScreen(nodeVm, tab) { tab = it }
+                "chats" -> ChatListScreen(
+                    nodeVm = nodeVm,
+                    current = tab,
+                    onTab = { tab = it },
+                    onOpenChat = openChat,
+                )
+                "nearby" -> NearbyScreen(
+                    nodeVm = nodeVm,
+                    current = tab,
+                    onTab = { tab = it },
+                    onOpenChat = openChat,
+                )
                 else -> SettingsScreen(
                     current = tab,
                     onTab = { tab = it },
@@ -72,6 +88,18 @@ fun MinNavGraph(
             val activity = LocalContext.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             NetSettingsScreen(nodeVm = nodeVm, onBack = { navController.popBackStack() })
+        }
+        composable("${Routes.CHAT}/{hash}/{name}") { entry ->
+            val activity = LocalContext.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            val hash = entry.arguments?.getString("hash").orEmpty()
+            val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
+            ChatScreen(
+                peerHashHex = hash,
+                peerName = name,
+                onBack = { navController.popBackStack() },
+                nodeVm = nodeVm,
+            )
         }
     }
 }

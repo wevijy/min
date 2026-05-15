@@ -1,0 +1,89 @@
+package org.min.android.ui.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.minColors
+
+/** Пузырь сообщения (Min.html Bubble, Variant A): асимметричные углы, статус. */
+@Composable
+fun Bubble(msg: ChatMsg) {
+    val mine = msg.mine
+    val shape = RoundedCornerShape(
+        topStart = 16.dp,
+        topEnd = 16.dp,
+        bottomEnd = if (mine) 6.dp else 16.dp,
+        bottomStart = if (mine) 16.dp else 6.dp,
+    )
+    val bg = if (mine) MaterialTheme.minColors.bubbleMe else MaterialTheme.minColors.bubbleThem
+    val time = remember(msg.timeMs) { hhmm(msg.timeMs) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.78f)
+                .background(bg, shape)
+                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+        ) {
+            Text(
+                text = msg.text,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 14.5.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(end = if (mine) 44.dp else 30.dp, bottom = 10.dp),
+            )
+            Row(
+                modifier = Modifier.align(Alignment.BottomEnd),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (!mine && !msg.verified) {
+                    Text(
+                        "⚠",
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 10.sp,
+                    )
+                }
+                Text(time, color = MaterialTheme.minColors.text2, fontSize = 11.sp)
+                if (mine) {
+                    val c = when (msg.status) {
+                        MsgStatus.DELIVERED -> MaterialTheme.minColors.ok
+                        MsgStatus.FAILED -> MaterialTheme.colorScheme.error
+                        MsgStatus.SENDING -> MaterialTheme.minColors.text2
+                    }
+                    Icon(
+                        MinIcons.Check2,
+                        contentDescription = msg.status.name,
+                        tint = c,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun hhmm(ms: Long): String {
+    val d = java.util.Date(ms)
+    return java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(d)
+}
