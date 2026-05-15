@@ -39,10 +39,15 @@ class MinApp : Application() {
         get() = prefs.getString(KEY_ACTIVE_ID, null)
         set(value) = prefs.edit().putString(KEY_ACTIVE_ID, value).apply()
 
+    var lastNodeAddress: String?
+        get() = prefs.getString(KEY_LAST_ADDR, null)
+        set(value) = prefs.edit().putString(KEY_LAST_ADDR, value).apply()
+
     companion object {
         private const val PREFS = "min_prefs"
         const val KEY_ONBOARDED = "onboarded"
         const val KEY_ACTIVE_ID = "active_identity"
+        const val KEY_LAST_ADDR = "last_node_address"
 
         fun from(context: Context): MinApp = context.applicationContext as MinApp
     }

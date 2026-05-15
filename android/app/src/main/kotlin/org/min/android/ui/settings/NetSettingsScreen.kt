@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,10 +28,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
+import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
@@ -43,8 +46,14 @@ import org.min.android.ui.theme.minColors
 @Composable
 fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     val ui by nodeVm.state.collectAsState()
-    var peer by rememberSaveable { mutableStateOf("") }
+    val ctx = LocalContext.current
+    var peer by rememberSaveable {
+        mutableStateOf(MinApp.from(ctx).lastNodeAddress ?: "")
+    }
     val running = ui.nodeRunning
+    // P2: устаревший текст ошибки от прошлой операции не должен висеть при
+    // повторном входе на экран.
+    LaunchedEffect(Unit) { nodeVm.clearError() }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -91,7 +100,10 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             ) {
                 OutlinedTextField(
                     value = peer,
-                    onValueChange = { peer = it },
+                    onValueChange = {
+                        peer = it
+                        if (ui.error != null) nodeVm.clearError()
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     placeholder = { Text(stringResource(R.string.net_peer_hint)) },
@@ -106,7 +118,11 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 } else {
                     PillButton(
                         text = stringResource(R.string.net_connect),
-                        onClick = { nodeVm.connect(peer.trim()) },
+                        onClick = {
+                            val addr = peer.trim()
+                            MinApp.from(ctx).lastNodeAddress = addr
+                            nodeVm.connect(addr)
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         primary = true,
                         enabled = peer.isNotBlank(),

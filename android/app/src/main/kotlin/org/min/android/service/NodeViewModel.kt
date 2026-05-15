@@ -175,6 +175,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    /** Повторная отправка FAILED-сообщения: удаляем старый пузырь, шлём заново. */
+    fun retry(peerHashHex: String, msg: ChatMsg) {
+        val list = msgMap[peerHashHex] ?: return
+        list.removeAll { it.id == msg.id }
+        publish()
+        send(peerHashHex, msg.text)
+    }
+
     fun markRead(peerHashHex: String) {
         val c = chatMap[peerHashHex] ?: return
         if (c.unread == 0) return

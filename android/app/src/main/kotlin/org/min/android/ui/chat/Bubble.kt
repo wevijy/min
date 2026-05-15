@@ -1,6 +1,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -23,8 +24,9 @@ import org.min.android.ui.theme.minColors
 
 /** Пузырь сообщения (Min.html Bubble, Variant A): асимметричные углы, статус. */
 @Composable
-fun Bubble(msg: ChatMsg) {
+fun Bubble(msg: ChatMsg, onRetry: (() -> Unit)? = null) {
     val mine = msg.mine
+    val canRetry = mine && msg.status == MsgStatus.FAILED
     val shape = RoundedCornerShape(
         topStart = 16.dp,
         topEnd = 16.dp,
@@ -43,6 +45,7 @@ fun Bubble(msg: ChatMsg) {
             modifier = Modifier
                 .fillMaxWidth(0.78f)
                 .background(bg, shape)
+                .clickable(enabled = canRetry) { onRetry?.invoke() }
                 .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
         ) {
             Text(
