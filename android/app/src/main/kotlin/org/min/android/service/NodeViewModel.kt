@@ -7,6 +7,7 @@ import java.net.Inet6Address
 import java.net.NetworkInterface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,12 +54,61 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private var multicastLock: WifiManager.MulticastLock? = null
 
     init {
+        loadHistory()
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
                 binder.events.collect { ev -> reduce(ev) }
             }
         }
+    }
+
+    /**
+     * Backfill чатов/сообщений из on-device `messages.db` (FFI `history`,
+     * source-of-truth). Грузится один раз при создании VM; live `recvEvent`
+     * не реплеит старый inbox → дублей нет. Outbox-item.id = sendId, чтобы
+     * поздний SendReceipt коррелировал с восстановленным пузырём.
+     */
+    private fun loadHistory() {
+        val identity = getApplication<MinApp>().activeIdentity ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = runCatching {
+                getApplication<MinApp>().nodeApi.history(identity, HISTORY_LIMIT)
+            }.getOrNull() ?: return@launch
+            // items уже отсортированы по timestamp ASC (FFI).
+            items.forEach { h ->
+                val list = msgMap.getOrPut(h.peerHashHex) { mutableListOf() }
+                val id =
+                    if (h.mine) h.sendId ?: "snd-hist-${h.timestampMs}-${list.size}"
+                    else "rx-${h.timestampMs}-${h.peerHashHex.take(8)}-${list.size}"
+                list.add(
+                    ChatMsg(
+                        id = id,
+                        mine = h.mine,
+                        text = h.text,
+                        timeMs = h.timestampMs,
+                        sendId = if (h.mine) h.sendId else null,
+                        status = mapStatus(h.status),
+                        verified = h.verified,
+                    ),
+                )
+                val prev = chatMap[h.peerHashHex]
+                chatMap[h.peerHashHex] = ChatPreview(
+                    peerHashHex = h.peerHashHex,
+                    name = nameFor(h.peerHashHex),
+                    lastText = h.text,
+                    lastMs = h.timestampMs,
+                    unread = (prev?.unread ?: 0) + if (!h.mine && !h.read) 1 else 0,
+                )
+            }
+            publish()
+        }
+    }
+
+    private fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
+        uniffi.min_ffi.MsgStatus.SENDING -> MsgStatus.SENDING
+        uniffi.min_ffi.MsgStatus.DELIVERED -> MsgStatus.DELIVERED
+        uniffi.min_ffi.MsgStatus.FAILED -> MsgStatus.FAILED
     }
 
     private fun nameFor(hash: String): String =
@@ -299,5 +349,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val ASPECT = "delivery"
+        const val HISTORY_LIMIT = 500u
     }
 }
