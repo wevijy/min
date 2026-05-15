@@ -110,12 +110,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
-        uniffi.min_ffi.MsgStatus.SENDING -> MsgStatus.SENDING
-        uniffi.min_ffi.MsgStatus.DELIVERED -> MsgStatus.DELIVERED
-        uniffi.min_ffi.MsgStatus.FAILED -> MsgStatus.FAILED
-    }
-
     private fun nameFor(hash: String): String =
         nearbyMap[hash]?.name ?: chatMap[hash]?.name ?: hash.take(8)
 
@@ -367,4 +361,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         const val ASPECT = "delivery"
         const val HISTORY_LIMIT = 500u
     }
+}
+
+/**
+ * FFI [uniffi.min_ffi.MsgStatus] → UI [MsgStatus]. Top-level `internal` (не
+ * метод) — чистая, тестируется без конструирования VM (M5 seam, zero-behavior).
+ */
+internal fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
+    uniffi.min_ffi.MsgStatus.SENDING -> MsgStatus.SENDING
+    uniffi.min_ffi.MsgStatus.DELIVERED -> MsgStatus.DELIVERED
+    uniffi.min_ffi.MsgStatus.FAILED -> MsgStatus.FAILED
 }

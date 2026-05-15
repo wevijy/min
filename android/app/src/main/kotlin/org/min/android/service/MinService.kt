@@ -146,7 +146,7 @@ class MinService : Service() {
         updateNotification()
         for (attempt in 1..MAX_RECONNECT) {
             if (shuttingDown || !scope.isActive) return false
-            val backoffMs = minOf(1000L shl (attempt - 1), MAX_BACKOFF_MS)
+            val backoffMs = backoffDelayMs(attempt)
             Timber.i("node lost; reconnect %d/%d in %dms", attempt, MAX_RECONNECT, backoffMs)
             delay(backoffMs)
             // delay не прерывается флагом shuttingDown — закрываем окно «STOP
@@ -267,6 +267,10 @@ class MinService : Service() {
     companion object {
         private const val MAX_RECONNECT = 5
         private const val MAX_BACKOFF_MS = 60_000L
+
+        /** Экспоненциальный backoff с потолком: attempt 1→1s, 2→2s … cap 60s. */
+        internal fun backoffDelayMs(attempt: Int): Long =
+            minOf(1000L shl (attempt - 1), MAX_BACKOFF_MS)
         private const val NOTIF_ID = 1
         private const val CHANNEL_ID = "min_fg"
         private const val ASPECT = "delivery"
