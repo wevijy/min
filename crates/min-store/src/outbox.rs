@@ -68,6 +68,10 @@ pub struct OutboxEntry {
     /// Публичный идентификатор отправки (Stage-4 Phase 3a). `None` для
     /// legacy строк, добавленных до schema v2.
     pub send_id: Option<String>,
+    /// Plaintext content/title (schema v3). `None` для legacy строк (< v3) —
+    /// payload зашифрован, восстановить текст из них нельзя.
+    pub content: Option<Vec<u8>>,
+    pub title: Option<Vec<u8>>,
 }
 
 impl Store {
@@ -94,12 +98,14 @@ impl Store {
         send_id: &str,
         dest_hash: [u8; 16],
         payload: &[u8],
+        title: Option<&[u8]>,
+        content: &[u8],
         now_ms: i64,
     ) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, send_id) \
-             VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4)",
-            params![&dest_hash[..], payload, now_ms, send_id],
+            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, send_id, content, title) \
+             VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4, ?5, ?6)",
+            params![&dest_hash[..], payload, now_ms, send_id, content, title],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -109,7 +115,7 @@ impl Store {
     pub fn outbox_get_by_send_id(&self, send_id: &str) -> Result<Option<OutboxEntry>> {
         let entry = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
                  FROM outbox WHERE send_id = ?1",
                 params![send_id],
                 row_to_entry,
@@ -174,7 +180,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<OutboxEntry>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id \
+            "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
              FROM outbox \
              WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
              ORDER BY next_attempt_at_ms ASC, id ASC \
@@ -204,7 +210,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let mut entries: Vec<OutboxEntry> = {
             let mut stmt = tx.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC \
@@ -291,13 +297,30 @@ impl Store {
     pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
         let entry = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
                  FROM outbox WHERE id = ?1",
                 params![id],
                 row_to_entry,
             )
             .optional()?;
         Ok(entry)
+    }
+
+    /// Все исходящие строки (любой статус), старые → новые. Для history-readback
+    /// на старте Android. Legacy строки без plaintext (`content IS NULL`,
+    /// schema < v3) исключены — их текст невосстановим.
+    pub fn outbox_list(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
+             FROM outbox \
+             WHERE content IS NOT NULL \
+             ORDER BY created_at_ms ASC, id ASC \
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], row_to_entry)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 }
 
@@ -328,6 +351,8 @@ fn row_to_entry(row: &rusqlite::Row) -> rusqlite::Result<OutboxEntry> {
         next_attempt_at_ms: row.get(6)?,
         last_error: row.get(7)?,
         send_id: row.get(8)?,
+        content: row.get(9)?,
+        title: row.get(10)?,
     })
 }
 
@@ -416,13 +441,18 @@ mod tests {
     fn insert_with_send_id_roundtrip() {
         let store = Store::open_in_memory().unwrap();
         let id = store
-            .outbox_insert_with_send_id("sid-1", [0x22; 16], b"payload", 1000)
+            .outbox_insert_with_send_id(
+                "sid-1", [0x22; 16], b"payload", Some(b"subj"), b"hello", 1000,
+            )
             .unwrap();
         let by_id = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(by_id.send_id.as_deref(), Some("sid-1"));
+        assert_eq!(by_id.content.as_deref(), Some(b"hello".as_ref()));
+        assert_eq!(by_id.title.as_deref(), Some(b"subj".as_ref()));
         let by_sid = store.outbox_get_by_send_id("sid-1").unwrap().unwrap();
         assert_eq!(by_sid.id, id);
         assert_eq!(by_sid.dest_hash, [0x22; 16]);
+        assert_eq!(by_sid.content.as_deref(), Some(b"hello".as_ref()));
         assert!(store.outbox_get_by_send_id("missing").unwrap().is_none());
     }
 
@@ -430,10 +460,10 @@ mod tests {
     fn insert_with_duplicate_send_id_fails() {
         let store = Store::open_in_memory().unwrap();
         store
-            .outbox_insert_with_send_id("sid-dup", [1; 16], b"a", 1000)
+            .outbox_insert_with_send_id("sid-dup", [1; 16], b"a", None, b"a", 1000)
             .unwrap();
         let err = store
-            .outbox_insert_with_send_id("sid-dup", [2; 16], b"b", 1001)
+            .outbox_insert_with_send_id("sid-dup", [2; 16], b"b", None, b"b", 1001)
             .unwrap_err();
         let msg = format!("{err}");
         assert!(
@@ -461,7 +491,7 @@ mod tests {
     fn update_payload_replaces_bytes() {
         let store = Store::open_in_memory().unwrap();
         let id = store
-            .outbox_insert_with_send_id("sid-x", [5; 16], b"", 1000)
+            .outbox_insert_with_send_id("sid-x", [5; 16], b"", None, b"draft", 1000)
             .unwrap();
         store.outbox_update_payload(id, b"refilled wire").unwrap();
         let e = store.outbox_get(id).unwrap().unwrap();
@@ -507,6 +537,30 @@ mod tests {
         let rows = store.outbox_list_pending(2500, 1).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].dest_hash, [1; 16]);
+    }
+
+    #[test]
+    fn outbox_list_returns_all_ordered_skips_null_content() {
+        let store = Store::open_in_memory().unwrap();
+        // Две v3-строки с plaintext (разный created_at_ms) + одна legacy без content.
+        store
+            .outbox_insert_with_send_id("s2", [2; 16], b"w2", None, b"second", 2000)
+            .unwrap();
+        store
+            .outbox_insert_with_send_id("s1", [1; 16], b"w1", Some(b"t"), b"first", 1000)
+            .unwrap();
+        store.outbox_insert([9; 16], b"legacy-wire", 1500).unwrap();
+        let rows = store.outbox_list(10).unwrap();
+        // legacy (content NULL) исключена; порядок created_at_ms ASC.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].content.as_deref(), Some(b"first".as_ref()));
+        assert_eq!(rows[0].title.as_deref(), Some(b"t".as_ref()));
+        assert_eq!(rows[1].content.as_deref(), Some(b"second".as_ref()));
+        assert_eq!(rows[1].title, None);
+        // Limit cap.
+        let one = store.outbox_list(1).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].content.as_deref(), Some(b"first".as_ref()));
     }
 
     #[test]

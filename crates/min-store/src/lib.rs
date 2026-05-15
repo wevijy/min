@@ -8,7 +8,7 @@
 //! - **WAL journal mode** — конкурентный чтение во время записи.
 //! - **foreign_keys = ON** — `proof_index.outbox_id` каскад при удалении outbox row.
 //! - **Версионирование схемы** — таблица `schema_version`, миграция через
-//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v2.
+//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v3.
 
 use std::path::Path;
 
@@ -87,6 +87,10 @@ impl Store {
             tx.execute_batch(include_str!("migrations/0002_send_id.sql"))?;
             tx.execute("INSERT INTO schema_version (version) VALUES (2)", [])?;
         }
+        if current < 3 {
+            tx.execute_batch(include_str!("migrations/0003_outbox_plaintext.sql"))?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (3)", [])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -112,7 +116,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
     }
 
     #[test]
@@ -130,7 +134,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -164,13 +168,61 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
             .query_row("SELECT send_id FROM outbox WHERE id = 1", [], |r| r.get(0))
             .unwrap();
         assert!(send_id.is_none());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn migrate_upgrades_v2_to_v3() {
+        // БД, оставленная v2-бинарником (есть send_id, нет plaintext колонок).
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+            conn.execute_batch(include_str!("migrations/0001_init.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("migrations/0002_send_id.sql"))
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO schema_version (version) VALUES (1), (2);",
+            )
+            .unwrap();
+            // Legacy v2 строка без plaintext — должна выжить под NULL.
+            conn.execute(
+                "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
+                 VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
+                rusqlite::params![&[0x22u8; 16][..], b"legacy".as_ref(), 2000i64],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&tmp).expect("re-open after v2");
+        let v: i64 = s
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 3);
+        // Колонки content/title существуют и NULL для legacy строки.
+        let content: Option<Vec<u8>> = s
+            .conn
+            .query_row("SELECT content FROM outbox WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(content.is_none());
+        let title: Option<Vec<u8>> = s
+            .conn
+            .query_row("SELECT title FROM outbox WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(title.is_none());
         let _ = std::fs::remove_file(&tmp);
     }
 

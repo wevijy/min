@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use min_ffi::{FfiError, FfiProofKind, NodeApi, NodeEvent, SendStatus};
+use min_ffi::{
+    FfiError, FfiProofKind, HistoryItem, MsgStatus, NodeApi, NodeEvent, SendStatus,
+};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::sender::build_lxmf_datapacket;
 use min_packet::AnnouncePacket;
@@ -805,7 +807,7 @@ fn inject_in_flight_outbox_row(
     let store = Store::open(&store_path).unwrap();
     let now_ms = min_store::now_ms();
     let outbox_id = store
-        .outbox_insert_with_send_id(send_id, dest_hash, payload, now_ms)
+        .outbox_insert_with_send_id(send_id, dest_hash, payload, None, b"", now_ms)
         .unwrap();
     assert!(
         store.outbox_promote_to_in_flight(outbox_id).unwrap(),
@@ -1086,3 +1088,85 @@ fn start_client_refused_returns_transport_error() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+
+// ---- Phase iter2: history readback (chat persistence) ----
+
+#[test]
+fn history_returns_merged_inbox_outbox_sorted() {
+    let dir = temp_dir("hist-merge");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    let store_dir = dir.join("alice");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    {
+        let store = Store::open(store_dir.join("messages.db")).unwrap();
+        store
+            .inbox_insert([1u8; 16], Some(b"t-in"), b"hello-in", 1000)
+            .unwrap();
+        store
+            .outbox_insert_with_send_id(
+                "sid-a", [2u8; 16], b"wire", Some(b"t-out"), b"hello-out", 2000,
+            )
+            .unwrap();
+    }
+
+    let items: Vec<HistoryItem> = api.history("alice".to_string(), 100).unwrap();
+    assert_eq!(items.len(), 2);
+
+    // Отсортировано по timestamp ASC: inbox(1000) затем outbox(2000).
+    let inb = &items[0];
+    assert!(!inb.mine);
+    assert_eq!(inb.peer_hash_hex, "01".repeat(16));
+    assert_eq!(inb.text, "hello-in");
+    assert_eq!(inb.title.as_deref(), Some("t-in"));
+    assert_eq!(inb.timestamp_ms, 1000);
+    assert!(inb.verified);
+    assert!(!inb.read);
+    assert!(inb.send_id.is_none());
+
+    let out = &items[1];
+    assert!(out.mine);
+    assert_eq!(out.peer_hash_hex, "02".repeat(16));
+    assert_eq!(out.text, "hello-out");
+    assert_eq!(out.title.as_deref(), Some("t-out"));
+    assert_eq!(out.timestamp_ms, 2000);
+    assert_eq!(out.status, MsgStatus::Sending); // pending
+    assert_eq!(out.send_id.as_deref(), Some("sid-a"));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn history_skips_legacy_null_content_outbox_row() {
+    let dir = temp_dir("hist-legacy");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    let store_dir = dir.join("bob");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    {
+        let store = Store::open(store_dir.join("messages.db")).unwrap();
+        // Legacy: outbox без plaintext (content NULL) — должна быть исключена.
+        store.outbox_insert([9u8; 16], b"legacy-wire", 500).unwrap();
+        // v3: с plaintext — должна попасть.
+        store
+            .outbox_insert_with_send_id(
+                "sid-v3", [7u8; 16], b"wire", None, b"kept", 1500,
+            )
+            .unwrap();
+    }
+
+    let items = api.history("bob".to_string(), 100).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].peer_hash_hex, "07".repeat(16));
+    assert_eq!(items[0].text, "kept");
+    assert!(items[0].title.is_none());
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn history_empty_when_no_store() {
+    let dir = temp_dir("hist-empty");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    let items = api.history("ghost".to_string(), 10).unwrap();
+    assert!(items.is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -96,6 +96,45 @@ pub struct IdentityInfo {
     pub public_key_hex: String,
 }
 
+/// Статус исходящего сообщения для history-readback. Зеркалит Android
+/// `MsgStatus` (Kotlin маппит как уже делает для `SendStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MsgStatus {
+    Sending,
+    Delivered,
+    Failed,
+}
+
+/// Одна строка истории чата (inbox или outbox) из on-device `messages.db`.
+/// Android группирует по `peer_hash_hex` и восстанавливает чаты при старте.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HistoryItem {
+    /// outbox.dest_hash / inbox.from_hash, hex (16-байтный LXMF dest).
+    pub peer_hash_hex: String,
+    /// true = отправленное (outbox), false = принятое (inbox).
+    pub mine: bool,
+    pub text: String,
+    pub title: Option<String>,
+    pub timestamp_ms: i64,
+    /// Осмыслен только при `mine=true`; для inbox = `Delivered` (заглушка).
+    pub status: MsgStatus,
+    pub send_id: Option<String>,
+    /// Inbox всегда verified (вставляются только verified, handlers.rs).
+    pub verified: bool,
+    pub read: bool,
+}
+
+/// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet и
+/// delivered_lxmf схлопываются в Delivered (как live-receipt в NodeViewModel).
+fn map_status(s: min_store::outbox::Status) -> MsgStatus {
+    use min_store::outbox::Status;
+    match s {
+        Status::Pending | Status::InFlight => MsgStatus::Sending,
+        Status::DeliveredPacket | Status::DeliveredLxmf => MsgStatus::Delivered,
+        Status::Dead => MsgStatus::Failed,
+    }
+}
+
 /// Сторона Link-сессии. Сейчас узел эмитит только Responder
 /// (initiator-side keepalive не wired).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -330,6 +369,64 @@ impl NodeApi {
         }
         names.sort();
         Ok(names)
+    }
+
+    /// Перестроить историю чатов из on-device `messages.db`. Node loop НЕ
+    /// обязан работать — read-only путь, открывает Store напрямую. `limit` —
+    /// кап на каждую таблицу (inbox/outbox) отдельно. Возвращает плоский
+    /// список, отсортированный по `timestamp_ms` ASC; Android группирует по
+    /// `peer_hash_hex`. Пустой/несуществующий store → `Ok(vec![])`.
+    pub fn history(
+        &self,
+        identity: String,
+        limit: u32,
+    ) -> Result<Vec<HistoryItem>, FfiError> {
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let n = limit as usize;
+        let mut items: Vec<HistoryItem> = Vec::new();
+
+        for e in store
+            .inbox_list(n)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+        {
+            items.push(HistoryItem {
+                peer_hash_hex: hex::encode(e.from_hash),
+                mine: false,
+                text: String::from_utf8_lossy(&e.content).into_owned(),
+                title: e
+                    .title
+                    .map(|t| String::from_utf8_lossy(&t).into_owned()),
+                timestamp_ms: e.received_at_ms,
+                status: MsgStatus::Delivered,
+                send_id: None,
+                verified: true,
+                read: e.read,
+            });
+        }
+        for e in store
+            .outbox_list(n)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+        {
+            // outbox_list уже фильтрует content IS NOT NULL.
+            let content = e.content.unwrap_or_default();
+            items.push(HistoryItem {
+                peer_hash_hex: hex::encode(e.dest_hash),
+                mine: true,
+                text: String::from_utf8_lossy(&content).into_owned(),
+                title: e
+                    .title
+                    .map(|t| String::from_utf8_lossy(&t).into_owned()),
+                timestamp_ms: e.created_at_ms,
+                status: map_status(e.status),
+                send_id: e.send_id,
+                verified: true,
+                read: true,
+            });
+        }
+        items.sort_by_key(|i| i.timestamp_ms);
+        Ok(items)
     }
 
     // ---- Lifecycle (async, Phase 2) ----

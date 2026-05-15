@@ -518,7 +518,12 @@ async fn handle_command<T: Transport>(
                 };
 
                 let outbox_id = match store.outbox_insert_with_send_id(
-                    &send_id, recipient_hash, &wire, now_ms,
+                    &send_id,
+                    recipient_hash,
+                    &wire,
+                    if title.is_empty() { None } else { Some(&title[..]) },
+                    &content,
+                    now_ms,
                 ) {
                     Ok(id) => id,
                     Err(e) => {
@@ -552,7 +557,12 @@ async fn handle_command<T: Transport>(
 
             // --- MISS: path неизвестен — поднимаем pathfinder state machine. ---
             let outbox_id = match store.outbox_insert_with_send_id(
-                &send_id, recipient_hash, &[], now_ms,
+                &send_id,
+                recipient_hash,
+                &[],
+                if title.is_empty() { None } else { Some(&title[..]) },
+                &content,
+                now_ms,
             ) {
                 Ok(id) => id,
                 Err(e) => {
