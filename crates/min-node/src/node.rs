@@ -478,12 +478,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     handle_incoming_link_data(
                                         &data, &mut link_registry,
                                         Some(&store), min_store::now_ms(),
+                                        config.propagation.enforce_stamps,
                                     );
                                 } else {
                                     let outcome = handle_incoming_data(
                                         &data, &me, &my_lxmf_dest.hash,
                                         my_propagation_dest.as_ref().map(|d| &d.hash),
                                         &path_table, Some(&store),
+                                        config.propagation.enforce_stamps,
                                     );
                                     for p in outcome.proofs {
                                         if let Err(e) = transport.send_to(from, p).await {

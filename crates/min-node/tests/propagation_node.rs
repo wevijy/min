@@ -77,6 +77,7 @@ fn propagation_link_data_ingests_batch() {
         &mut reg,
         Some(&store),
         1000,
+        false,
     );
 
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
@@ -89,7 +90,7 @@ fn propagation_link_data_ingests_batch() {
     assert!(q[0].stamp_value.is_none(), "SEC-2 accept-all → stamp None");
 
     // Идемпотентность: повторная доставка той же пачки — дедуп по transient_id.
-    handle_incoming_link_data(&batch_datapacket(&msgs), &mut reg, Some(&store), 2000);
+    handle_incoming_link_data(&batch_datapacket(&msgs), &mut reg, Some(&store), 2000, false);
     assert_eq!(
         store.propagation_list_for_dest(&bob_dest).unwrap().len(),
         2,
@@ -113,6 +114,7 @@ fn delivery_link_data_does_not_ingest() {
         &mut reg,
         Some(&store),
         1000,
+        false,
     );
 
     assert!(
@@ -161,6 +163,7 @@ fn plain_datapacket_to_propagation_dest_ingests_batch() {
         Some(&node_prop.hash),
         &PathTable::new(),
         Some(&store),
+        false,
     );
 
     assert_eq!(out.proofs.len(), 1, "Packet-PROOF = ack клиенту");
@@ -176,6 +179,7 @@ fn plain_datapacket_to_propagation_dest_ingests_batch() {
         Some(&node_prop.hash),
         &PathTable::new(),
         Some(&store),
+        false,
     );
     assert_eq!(store.propagation_list_for_dest(&bob_dest).unwrap().len(), 2);
 }
@@ -201,6 +205,7 @@ fn plain_datapacket_propagation_disabled_is_not_ours() {
         None, // propagation отключена
         &PathTable::new(),
         Some(&store),
+        false,
     );
 
     assert!(out.proofs.is_empty(), "не наш dest → ноль PROOF");
@@ -231,6 +236,7 @@ fn plain_datapacket_wrong_prefix_dropped_but_proof_emitted() {
         Some(&node_prop.hash),
         &PathTable::new(),
         Some(&store),
+        false,
     );
 
     assert_eq!(out.proofs.len(), 1, "decrypt удался → Packet-PROOF есть");

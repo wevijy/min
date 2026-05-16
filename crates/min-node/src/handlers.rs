@@ -144,6 +144,7 @@ pub fn handle_incoming_data(
     my_propagation_dest_hash: Option<&[u8; 16]>,
     table: &PathTable,
     store: Option<&min_store::Store>,
+    enforce_stamps: bool,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
     let dest_is_delivery = data.destination_hash == *my_lxmf_dest_hash;
@@ -178,7 +179,7 @@ pub fn handle_incoming_data(
     // не одиночный LXMF. Ингестим в очередь, Packet-PROOF уже отправлен
     // (= ack клиенту «принято нодой»), Lxmf-PROOF/LxmfReceived НЕ эмитим.
     if dest_is_propagation {
-        handle_propagation_data(&plaintext, store, min_store::now_ms());
+        handle_propagation_data(&plaintext, store, min_store::now_ms(), enforce_stamps);
         return out;
     }
 
@@ -251,6 +252,7 @@ pub fn handle_incoming_link_data(
     registry: &mut LinkRegistry,
     store: Option<&min_store::Store>,
     now_ms: i64,
+    enforce_stamps: bool,
 ) {
     let link_id = data.destination_hash;
     let Some(key) = registry.derived_key(&link_id) else {
@@ -305,7 +307,7 @@ pub fn handle_incoming_link_data(
             let kind = registry.get(&link_id).map(|s| s.target_kind);
             match kind {
                 Some(link_state::LinkTargetKind::Propagation) => {
-                    handle_propagation_data(&plain, store, now_ms);
+                    handle_propagation_data(&plain, store, now_ms, enforce_stamps);
                 }
                 _ => {
                     tracing::info!(
@@ -336,6 +338,7 @@ fn handle_propagation_data(
     plain: &[u8],
     store: Option<&min_store::Store>,
     now_ms: i64,
+    enforce_stamps: bool,
 ) {
     let Some(store) = store else {
         warn!("propagation link-data без store — drop");
@@ -344,8 +347,12 @@ fn handle_propagation_data(
     match plain.split_first() {
         Some((&0xC0, body)) => match min_lxmf::parse_propagation_batch(body) {
             Ok((_timebase, messages)) => {
-                let stored =
-                    crate::propagation::ingest_propagation_batch(store, &messages, now_ms);
+                let stored = crate::propagation::ingest_propagation_batch(
+                    store,
+                    &messages,
+                    now_ms,
+                    enforce_stamps,
+                );
                 info!(
                     stored,
                     total = messages.len(),

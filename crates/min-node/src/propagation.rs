@@ -5,22 +5,34 @@
 //! Phase 2b. Reusable harness `node_loop_stress.rs` (DEBT-4) покроет
 //! propagation-cmd-during-resolve в Phase 2b.
 //!
-//! MVP-scope (Explore-выверен, SEC-2 решено): accept-all — stamp НЕ валидируется
-//! (`stamp_value = None`), enforcement = follow-up по `enforce_stamps`-флагу.
+//! SEC-2 (закрытие spam-дыры): при `enforce_stamps=true` каждое сообщение
+//! проходит byte-exact LXMF stamp-PoW (`crate::stamp::validate_pn_stamp` @
+//! `MIN_ACCEPTED_COST`, cross-tested vs real python-LXMF). `false` (дефолт)
+//! = accept-all (старое поведение, реверсивно через config-флаг).
 //! Дедуп по `transient_id` (`min_lxmf::transient_id` = full SHA-256).
 
 use min_store::Store;
 
 /// Сохранить пачку сырых LXMF wire-сообщений в propagation-очередь.
-/// Неразбираемые сообщения пропускаются (warn). Дубликаты (по `transient_id`)
-/// игнорируются. Возвращает число НОВЫХ сохранённых строк.
+/// Неразбираемые сообщения пропускаются (warn). При `enforce_stamps`
+/// сообщения с невалидным stamp-PoW отбрасываются (SEC-2). Дубликаты
+/// (по `transient_id`) игнорируются. Возвращает число НОВЫХ сохранённых.
 pub fn ingest_propagation_batch(
     store: &Store,
     messages: &[Vec<u8>],
     now_ms: i64,
+    enforce_stamps: bool,
 ) -> usize {
     let mut stored = 0usize;
     for raw in messages {
+        if enforce_stamps
+            && !crate::stamp::validate_pn_stamp(raw, crate::stamp::MIN_ACCEPTED_COST)
+        {
+            tracing::warn!(
+                "propagation ingest: invalid LXMF stamp-PoW — drop (SEC-2 enforce)"
+            );
+            continue;
+        }
         let parsed = match min_lxmf::parse(raw) {
             Ok(m) => m,
             Err(e) => {
@@ -69,16 +81,16 @@ mod tests {
         // сортировка по transient_id срабатывала бы только при равном
         // received_at_ms — hash-порядок, не insertion).
         assert_eq!(
-            ingest_propagation_batch(&store, std::slice::from_ref(&m1), 1000),
+            ingest_propagation_batch(&store, std::slice::from_ref(&m1), 1000, false),
             1
         );
         assert_eq!(
-            ingest_propagation_batch(&store, std::slice::from_ref(&m2), 1001),
+            ingest_propagation_batch(&store, std::slice::from_ref(&m2), 1001, false),
             1
         );
-        assert_eq!(ingest_propagation_batch(&store, &[m3], 1002), 1);
+        assert_eq!(ingest_propagation_batch(&store, &[m3], 1002, false), 1);
         // Повторный ingest — дедуп по transient_id, ноль новых.
-        let dup = ingest_propagation_batch(&store, &[m1.clone(), m2.clone()], 2000);
+        let dup = ingest_propagation_batch(&store, &[m1.clone(), m2.clone()], 2000, false);
         assert_eq!(dup, 0);
 
         // Группировка по получателю + FIFO по времени приёма.
@@ -98,11 +110,37 @@ mod tests {
         let good = min_lxmf::build(&alice, dest_hash(&bob), 1.0, b"ok");
         let garbage = vec![0u8; 8]; // короче LXMF-заголовка → parse Err
 
-        let n = ingest_propagation_batch(&store, &[garbage, good.clone()], 500);
+        let n = ingest_propagation_batch(&store, &[garbage, good.clone()], 500, false);
         assert_eq!(n, 1);
         assert_eq!(
             store.propagation_list_for_dest(&dest_hash(&bob)).unwrap().len(),
             1
         );
+    }
+
+    #[test]
+    fn enforce_stamps_drops_unstamped_messages() {
+        // SEC-2: при enforce_stamps обычное LXMF-сообщение БЕЗ валидного
+        // PoW-stamp'а отбрасывается (последние 32B трактуются как stamp,
+        // PoW почти наверняка не сошёлся). accept-all (false) — хранит.
+        let store = Store::open_in_memory().unwrap();
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_d = dest_hash(&bob);
+        let unstamped = min_lxmf::build(&alice, bob_d, 1.0, b"no-stamp-here");
+
+        assert_eq!(
+            ingest_propagation_batch(&store, std::slice::from_ref(&unstamped), 100, true),
+            0,
+            "enforce=true должен отбросить сообщение без валидного stamp"
+        );
+        assert!(store.propagation_list_for_dest(&bob_d).unwrap().is_empty());
+
+        assert_eq!(
+            ingest_propagation_batch(&store, &[unstamped], 101, false),
+            1,
+            "enforce=false (accept-all) хранит как раньше"
+        );
+        assert_eq!(store.propagation_list_for_dest(&bob_d).unwrap().len(), 1);
     }
 }
