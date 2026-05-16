@@ -458,7 +458,7 @@ impl NodeApi {
         let store = min_store::Store::open(&store_path)
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
-        let server = min_transport::tcp_server::serve(&addr)
+        let server = min_transport::tcp_server::serve(&addr, None)
             .await
             .map_err(|e| FfiError::Transport(e.to_string()))?;
         let local_addr = server.local_addr.to_string();

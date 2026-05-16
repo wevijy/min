@@ -496,7 +496,7 @@ async fn run_server(
     let store_p = store_path(&identity_name)?;
     let store = min_node::node::open_store(&store_p)?;
 
-    let server = min_transport::serve(&listen_addr)
+    let server = min_transport::serve(&listen_addr, None)
         .await
         .with_context(|| format!("bind {listen_addr}"))?;
 
