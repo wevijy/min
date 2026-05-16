@@ -14,6 +14,7 @@ pub mod data;
 pub mod hdlc;
 pub mod header;
 pub mod link;
+pub mod lrrtt;
 pub mod path;
 pub mod proof;
 
@@ -32,6 +33,7 @@ pub use link::{
     LinkProof, LinkRequest, LRPROOF_CONTEXT, LR_CONTEXT_NONE, MODE_AES256_CBC, RNS_MTU,
     SIGNALLING_LEN,
 };
+pub use lrrtt::{decode_rtt, encode_rtt, LrrttError, LRRTT_CONTEXT};
 pub use path::{
     path_request_destination_hash, PathParseError, PathRequest, PATH_REQUEST_CONTEXT,
     PATH_REQUEST_FULL_NAME, TAG_LEN,

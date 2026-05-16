@@ -1,0 +1,43 @@
+{
+  "_source": "python-rns 1.2.5 real installed source",
+  "_note": "LRRTT payload = RNS.vendor.umsgpack.packb(float rtt) (Link.py:440). Always 0xcb + 8B BE IEEE754 double. Rust min-packet::lrrtt must match byte-exact via explicit rmp::encode::write_f64 (project wire red-line).",
+  "lrrtt_context": 254,
+  "vectors": [
+    {
+      "rtt": 0.0,
+      "packb_hex": "cb0000000000000000"
+    },
+    {
+      "rtt": 1e-06,
+      "packb_hex": "cb3eb0c6f7a0b5ed8d"
+    },
+    {
+      "rtt": 0.001,
+      "packb_hex": "cb3f50624dd2f1a9fc"
+    },
+    {
+      "rtt": 0.0428,
+      "packb_hex": "cb3fa5e9e1b089a027"
+    },
+    {
+      "rtt": 0.123,
+      "packb_hex": "cb3fbf7ced916872b0"
+    },
+    {
+      "rtt": 0.5,
+      "packb_hex": "cb3fe0000000000000"
+    },
+    {
+      "rtt": 1.5,
+      "packb_hex": "cb3ff8000000000000"
+    },
+    {
+      "rtt": 2.5,
+      "packb_hex": "cb4004000000000000"
+    },
+    {
+      "rtt": 4.2,
+      "packb_hex": "cb4010cccccccccccd"
+    }
+  ]
+}
