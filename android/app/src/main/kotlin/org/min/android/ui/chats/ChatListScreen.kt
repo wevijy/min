@@ -19,6 +19,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +44,16 @@ fun ChatListScreen(
     onOpenChat: (String, String) -> Unit,
 ) {
     val ui by nodeVm.state.collectAsState()
+    var showNewChat by remember { mutableStateOf(false) }
+    if (showNewChat) {
+        NewChatDialog(
+            onDismiss = { showNewChat = false },
+            onConfirm = { hash, name ->
+                showNewChat = false
+                onOpenChat(hash, name.ifBlank { hash.take(8) })
+            },
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -60,9 +73,11 @@ fun ChatListScreen(
             )
             Icon(
                 MinIcons.Search,
-                contentDescription = null,
+                contentDescription = stringResource(R.string.newchat_title),
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier
+                    .size(22.dp)
+                    .clickable { showNewChat = true },
             )
         }
         NetworkBanner(peerCount = ui.peers.size)

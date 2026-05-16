@@ -30,6 +30,12 @@
     <!-- chats placeholder + temp nav -->
     <string name="chats_title">Chats</string>
     <string name="nav_profile">Profile</string>
+    <!-- new chat -->
+    <string name="newchat_title">New chat</string>
+    <string name="newchat_hash_hint">Contact address (hex)</string>
+    <string name="newchat_name_hint">Name (optional)</string>
+    <string name="newchat_invalid">Need a 32-char hex address</string>
+    <string name="newchat_start">Start chat</string>
 
     <!-- tabs -->
     <string name="tab_chats">Chats</string>
