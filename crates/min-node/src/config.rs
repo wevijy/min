@@ -57,6 +57,8 @@ pub struct Config {
     #[serde(default)]
     pub outbox: OutboxConfig,
     #[serde(default)]
+    pub propagation: PropagationConfig,
+    #[serde(default)]
     pub interface: HashMap<String, InterfaceConfig>,
 }
 
@@ -163,6 +165,20 @@ impl Default for OutboxConfig {
     }
 }
 
+/// LXMF Propagation Node (Шаг 4.5). Оба поля default `false` —
+/// узел НЕ propagation-нода и не enforce'ит stamps пока явно не включено.
+#[derive(Debug, Deserialize, Clone, Copy, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct PropagationConfig {
+    /// Узел работает как propagation-нода (принимает чужой LXMF в очередь
+    /// store-and-forward и доставляет получателю при его Announce).
+    pub enabled: bool,
+    /// Валидировать LXMF stamp-PoW при ingestion (SEC-2). MVP default
+    /// `false` = accept-all (задокументированная spam-дыра, см.
+    /// `IMPROVEMENTS.md` SEC-2). Enforcement-валидатор — follow-up.
+    pub enforce_stamps: bool,
+}
+
 /// Per-interface настройки. Сейчас только зарезервированное `mode = "full"`.
 /// Полный `MODE_*` (Access Point / Roaming / Boundary / Gateway / Point-to-Point)
 /// отложен до Шага 6 — см. memory `project_mode_star_deferred.md` и
@@ -221,6 +237,8 @@ mod tests {
             cfg.outbox.tick_interval_secs,
             DEFAULT_OUTBOX_TICK_INTERVAL_SECS
         );
+        assert!(!cfg.propagation.enabled);
+        assert!(!cfg.propagation.enforce_stamps);
         assert!(cfg.interface.is_empty());
     }
 
@@ -230,6 +248,20 @@ mod tests {
         assert_eq!(cfg.outbox.tick_interval_secs, 1);
         // прочие секции — дефолты
         assert_eq!(cfg.pathfinder.retries, DEFAULT_PATHFINDER_RETRIES);
+    }
+
+    #[test]
+    fn propagation_section_parses() {
+        let cfg: Config = toml::from_str(
+            "[propagation]\nenabled = true\nenforce_stamps = true",
+        )
+        .unwrap();
+        assert!(cfg.propagation.enabled);
+        assert!(cfg.propagation.enforce_stamps);
+        // partial: только enabled → enforce_stamps дефолт false
+        let p: Config = toml::from_str(r#"propagation.enabled = true"#).unwrap();
+        assert!(p.propagation.enabled);
+        assert!(!p.propagation.enforce_stamps);
     }
 
     #[test]
