@@ -9,6 +9,7 @@
 //! `python-rns/RNS/Interfaces/TCPInterface.py::HDLC`.
 
 pub mod announce;
+pub mod channel;
 pub mod data;
 pub mod hdlc;
 pub mod header;
@@ -17,6 +18,10 @@ pub mod path;
 pub mod proof;
 
 pub use announce::{AnnouncePacket, AnnounceParseError};
+pub use channel::{
+    ChannelCodecError, Envelope, StreamDataMessage, CHANNEL_CONTEXT, MSGTYPE_RESERVED,
+    SMT_STREAM_DATA, STREAM_ID_MAX,
+};
 pub use data::{
     DataPacket, DataParseError, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
 };

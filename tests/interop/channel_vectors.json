@@ -1,0 +1,120 @@
+{
+  "_source": "python-rns 1.2.5 real installed source",
+  "_note": "Envelope.pack=struct.pack('>HHH',msgtype,seq,len(data))+data (Channel.py); StreamDataMessage.pack=struct.pack('>H',stream_id&0x3fff|eof?0x8000|comp?0x4000)+data (Buffer.py:84-85). SMT_STREAM_DATA=0xff00. Rust min-packet::channel must match byte-exact (project wire red-line). bz2 \u041d\u0415 \u0432 S1.",
+  "smt_stream_data": 65280,
+  "envelope": [
+    {
+      "msgtype": 4660,
+      "sequence": 0,
+      "data_hex": "",
+      "raw_hex": "123400000000"
+    },
+    {
+      "msgtype": 4660,
+      "sequence": 1,
+      "data_hex": "68656c6c6f",
+      "raw_hex": "12340001000568656c6c6f"
+    },
+    {
+      "msgtype": 4660,
+      "sequence": 65535,
+      "data_hex": "00ff10",
+      "raw_hex": "1234ffff000300ff10"
+    },
+    {
+      "msgtype": 65280,
+      "sequence": 7,
+      "data_hex": "41",
+      "raw_hex": "ff000007000141"
+    },
+    {
+      "msgtype": 61439,
+      "sequence": 2,
+      "data_hex": "",
+      "raw_hex": "efff00020000"
+    },
+    {
+      "msgtype": 1,
+      "sequence": 256,
+      "data_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "raw_hex": "000101000040000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+    }
+  ],
+  "stream_data": [
+    {
+      "stream_id": 0,
+      "eof": false,
+      "compressed": false,
+      "data_hex": "",
+      "raw_hex": "0000"
+    },
+    {
+      "stream_id": 7,
+      "eof": false,
+      "compressed": false,
+      "data_hex": "6869",
+      "raw_hex": "00076869"
+    },
+    {
+      "stream_id": 7,
+      "eof": true,
+      "compressed": false,
+      "data_hex": "6869",
+      "raw_hex": "80076869"
+    },
+    {
+      "stream_id": 7,
+      "eof": false,
+      "compressed": true,
+      "data_hex": "0102",
+      "raw_hex": "40070102"
+    },
+    {
+      "stream_id": 16383,
+      "eof": true,
+      "compressed": true,
+      "data_hex": "7a",
+      "raw_hex": "ffff7a"
+    },
+    {
+      "stream_id": 16383,
+      "eof": false,
+      "compressed": false,
+      "data_hex": "",
+      "raw_hex": "3fff"
+    },
+    {
+      "stream_id": 42,
+      "eof": false,
+      "compressed": false,
+      "data_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "raw_hex": "002a000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+    }
+  ],
+  "integration": [
+    {
+      "sequence": 42,
+      "stream_id": 9,
+      "eof": true,
+      "compressed": false,
+      "inner_data_hex": "7061796c6f6164",
+      "raw_hex": "ff00002a000980097061796c6f6164"
+    },
+    {
+      "sequence": 0,
+      "stream_id": 0,
+      "eof": false,
+      "compressed": false,
+      "inner_data_hex": "",
+      "raw_hex": "ff00000000020000"
+    },
+    {
+      "sequence": 65535,
+      "stream_id": 16383,
+      "eof": false,
+      "compressed": true,
+      "inner_data_hex": "deadbeef",
+      "raw_hex": "ff00ffff00067fffdeadbeef"
+    }
+  ]
+}
