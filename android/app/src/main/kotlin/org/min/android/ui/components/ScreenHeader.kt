@@ -12,9 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.min.android.ui.theme.minColors
 
 /**
@@ -49,14 +47,13 @@ fun ScreenHeader(
             Text(
                 text = title,
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleLarge,
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
                     color = MaterialTheme.minColors.text2,
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.labelMedium,
                 )
             }
         }

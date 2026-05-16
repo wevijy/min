@@ -10,9 +10,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.min.android.ui.theme.minColors
 
 /**
@@ -41,7 +39,7 @@ fun PillButton(
                 contentColor = MaterialTheme.colorScheme.onPrimary,
             ),
         ) {
-            Text(text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(text, style = MaterialTheme.typography.labelLarge)
         }
     } else {
         OutlinedButton(
@@ -55,7 +53,7 @@ fun PillButton(
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ),
         ) {
-            Text(text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(text, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
