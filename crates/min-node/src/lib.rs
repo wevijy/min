@@ -14,6 +14,7 @@ pub mod handlers;
 pub mod link_state;
 pub mod node;
 pub mod pathfinder;
+pub mod propagation;
 pub mod relay;
 pub mod sender;
 
