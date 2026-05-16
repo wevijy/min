@@ -198,10 +198,21 @@ impl PropagationConfig {
 /// Полный `MODE_*` (Access Point / Roaming / Boundary / Gateway / Point-to-Point)
 /// отложен до Шага 6 — см. memory `project_mode_star_deferred.md` и
 /// `plans/reticulum-gap-analysis.md` §6.4.
-#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceConfig {
     pub mode: InterfaceMode,
+    /// Имя IFAC-сегмента сети (RNS `networkname`). IFAC активен при заданном
+    /// name И/ИЛИ passphrase.
+    #[serde(default)]
+    pub network_name: Option<String>,
+    /// Passphrase IFAC-сегмента (RNS `passphrase`).
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    /// Размер IFAC-токена в БИТАХ (как в RNS-конфиге). `None` → дефолт
+    /// интерфейса. Резолвится в байты через [`InterfaceConfig::ifac_size_bytes`].
+    #[serde(default)]
+    pub ifac_size: Option<u32>,
 }
 
 /// L0 deferral: только `Full`. Любое другое значение валит парсинг.
@@ -211,6 +222,31 @@ pub enum InterfaceMode {
     #[default]
     Full,
     // PointToPoint / AccessPoint / Roaming / Boundary / Gateway — добавим в Шаге 6.
+}
+
+impl InterfaceConfig {
+    /// RNS `TCPInterface.DEFAULT_IFAC_SIZE` — 16 байт (Min = TCP-транспорт;
+    /// `RNS/Interfaces/TCPInterface.py:77`).
+    const DEFAULT_IFAC_SIZE_BYTES: usize = 16;
+    /// RNS `IFAC_MIN_SIZE`(1 байт) × 8 — минимально принимаемый размер в битах
+    /// (`Reticulum.py:148,721`).
+    const IFAC_MIN_BITS: u32 = 8;
+
+    /// IFAC включён, если задан `network_name` и/или `passphrase` (RNS:
+    /// интерфейс получает IFAC при `ifac_netname` ИЛИ `ifac_netkey`).
+    pub fn ifac_enabled(&self) -> bool {
+        self.network_name.is_some() || self.passphrase.is_some()
+    }
+
+    /// Размер IFAC-токена в БАЙТАХ. RNS-семантика (`Reticulum.py:719-722`):
+    /// конфиг в битах принимается лишь при `>= IFAC_MIN_SIZE*8`, хранится как
+    /// `bits // 8`; иначе — дефолт интерфейса (TCP = 16 байт).
+    pub fn ifac_size_bytes(&self) -> usize {
+        match self.ifac_size {
+            Some(bits) if bits >= Self::IFAC_MIN_BITS => (bits / 8) as usize,
+            _ => Self::DEFAULT_IFAC_SIZE_BYTES,
+        }
+    }
 }
 
 impl Config {
@@ -407,6 +443,68 @@ mode = "roaming""#)
         "#;
         let cfg: Config = toml::from_str(toml_text).unwrap();
         assert_eq!(cfg.interface.len(), 2);
+    }
+
+    #[test]
+    fn ifac_fields_parse() {
+        let cfg: Config = toml::from_str(
+            r#"[interface.seg]
+mode = "full"
+network_name = "testnet"
+passphrase = "secret"
+ifac_size = 64"#,
+        )
+        .unwrap();
+        let seg = cfg.interface.get("seg").expect("seg section");
+        assert_eq!(seg.network_name.as_deref(), Some("testnet"));
+        assert_eq!(seg.passphrase.as_deref(), Some("secret"));
+        assert!(seg.ifac_enabled());
+        assert_eq!(seg.ifac_size_bytes(), 8); // 64 бит / 8
+    }
+
+    #[test]
+    fn ifac_absent_defaults_tcp16() {
+        // Только mode → IFAC выключен, размер = TCP DEFAULT_IFAC_SIZE (16 байт).
+        let cfg: Config = toml::from_str(r#"[interface.x]
+mode = "full""#)
+            .unwrap();
+        let x = cfg.interface.get("x").unwrap();
+        assert_eq!(x.network_name, None);
+        assert_eq!(x.passphrase, None);
+        assert!(!x.ifac_enabled());
+        assert_eq!(x.ifac_size_bytes(), 16);
+    }
+
+    #[test]
+    fn ifac_size_bits_to_bytes() {
+        for (bits, bytes) in [(128u32, 16usize), (64, 8)] {
+            let cfg: Config = toml::from_str(&format!(
+                "[interface.s]\nmode = \"full\"\npassphrase = \"p\"\nifac_size = {bits}"
+            ))
+            .unwrap();
+            assert_eq!(cfg.interface.get("s").unwrap().ifac_size_bytes(), bytes);
+        }
+    }
+
+    #[test]
+    fn ifac_size_below_min_falls_back() {
+        // RNS-гейт: принимается лишь >= IFAC_MIN_SIZE*8 (=8 бит); иначе default.
+        let cfg: Config = toml::from_str(r#"[interface.s]
+mode = "full"
+passphrase = "p"
+ifac_size = 4"#)
+            .unwrap();
+        assert_eq!(cfg.interface.get("s").unwrap().ifac_size_bytes(), 16);
+    }
+
+    #[test]
+    fn ifac_enabled_with_only_passphrase() {
+        // RNS: IFAC активен при netname ИЛИ netkey — passphrase в одиночку годится.
+        let cfg: Config = toml::from_str(
+            "[interface.s]\nmode = \"full\"\npassphrase = \"only\"",
+        )
+        .unwrap();
+        assert!(cfg.interface.get("s").unwrap().ifac_enabled());
     }
 
     #[test]
