@@ -816,6 +816,111 @@ retries = 1
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// BUG-1 (precondition Шага 4.5): пока `pending_path` активно резолвит dest,
+/// empty-payload MISS-строка НЕ должна добиваться `outbox_tick`'ом как
+/// `Failed{lost-during-resolution}`. Детерминированный seam: `[outbox]
+/// tick_interval_secs=1` (tick @1s,2s) при pathfinder exhaust ≈3s
+/// (`request_timeout_secs=3, retries=0`). Pre-fix: outbox_tick@~1s убивает
+/// строку → эмит `lost-during-resolution` (затем drive_pending_path ещё и
+/// `NoPath`@~3s — поэтому ассертим ОТСУТСТВИЕ `lost-during-resolution`, а не
+/// «первый Failed»). Post-fix (guard `dest ∈ pending_path` → skip): только
+/// `NoPath` от штатного исчерпания pathfinder'а.
+#[test]
+fn send_lxmf_unknown_dest_not_killed_by_outbox_tick_during_resolution() {
+    let dir = temp_dir("bug1-outbox-tick-race");
+    std::fs::write(
+        dir.join("config.toml"),
+        r#"
+[pathfinder]
+request_timeout_secs = 3
+retry_grace_secs = 0
+retry_jitter_ms = 0
+retries = 0
+
+[outbox]
+tick_interval_secs = 1
+"#,
+    )
+    .unwrap();
+
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    api.identity_create("bob".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        api.start_listen(
+            "bob".to_string(),
+            "127.0.0.1:0".to_string(),
+            "delivery".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let random_dest = "0123456789abcdef0123456789abcdef".to_string();
+        let send_id = api
+            .send_lxmf(
+                None,
+                random_dest.clone(),
+                "".to_string(),
+                "no premature kill".to_string(),
+            )
+            .await
+            .expect("send_lxmf returned error");
+
+        // Крутим ~8s (покрывает outbox_tick@1s,2s + pathfinder exhaust ≈3s
+        // с запасом). Собираем ВСЕ Failed-reason'ы для send_id.
+        let mut saw_lost = false;
+        let mut saw_nopath = false;
+        for _ in 0..10 {
+            let Some(ev) = recv_with_timeout(&api, Duration::from_secs(1)).await else {
+                continue;
+            };
+            let NodeEvent::SendReceipt {
+                send_id: ref sid,
+                ref status,
+            } = ev
+            else {
+                continue;
+            };
+            if sid != &send_id {
+                continue;
+            }
+            if let SendStatus::Failed { reason } = status {
+                if reason.contains("lost-during-resolution") {
+                    saw_lost = true;
+                }
+                if reason.contains("NoPath") {
+                    saw_nopath = true;
+                }
+            }
+        }
+
+        assert!(
+            !saw_lost,
+            "BUG-1: empty-payload row убита outbox_tick'ом во время активной \
+             path-резолюции (Failed{{lost-during-resolution}})"
+        );
+        assert!(
+            saw_nopath,
+            "ожидался штатный Failed{{NoPath}} от исчерпания pathfinder'а"
+        );
+
+        let stop_result =
+            tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
+        assert!(
+            matches!(stop_result, Ok(Ok(()))),
+            "stop hung or errored: {stop_result:?}"
+        );
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// `send_lxmf` без работающего узла → `NotRunning`.
 #[test]
 fn send_lxmf_when_idle_returns_not_running() {

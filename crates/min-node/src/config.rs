@@ -29,6 +29,11 @@ pub const PATH_GC_INTERVAL_SECS: u64 = 60;
 /// Default `[pathfinder] request_timeout_secs` — 15s. Зеркалит
 /// `Transport.py:PATH_REQUEST_TIMEOUT = 15.0`.
 pub const DEFAULT_PATHFINDER_REQUEST_TIMEOUT_SECS: u64 = 15;
+
+/// Default `[outbox] tick_interval_secs` — 10s. Период тика обработки pending
+/// outbox-строк (transport-failure retry / manual resurrect). Production = 10s;
+/// тесты понижают для детерминированной проверки BUG-1 (empty-payload race).
+pub const DEFAULT_OUTBOX_TICK_INTERVAL_SECS: u64 = 10;
 /// Default `[pathfinder] retry_grace_secs` — 5s. Зеркалит `pathfinder::PATHFINDER_G`.
 pub const DEFAULT_PATHFINDER_RETRY_GRACE_SECS: u64 = 5;
 /// Default `[pathfinder] retry_jitter_ms` — 500ms. Зеркалит `pathfinder::PATHFINDER_RW_MS`.
@@ -49,6 +54,8 @@ pub struct Config {
     pub path: PathConfig,
     #[serde(default)]
     pub pathfinder: PathfinderConfig,
+    #[serde(default)]
+    pub outbox: OutboxConfig,
     #[serde(default)]
     pub interface: HashMap<String, InterfaceConfig>,
 }
@@ -139,6 +146,23 @@ impl Default for PathfinderConfig {
     }
 }
 
+/// Конфигурация outbox-тика. Период обработки pending-строк (retry/resurrect).
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields, default)]
+pub struct OutboxConfig {
+    /// Период тика обработки pending outbox-строк, секунды. Production 10s;
+    /// минимум 1s (0 → tokio `interval` panic, clamp'ится в `node_loop`).
+    pub tick_interval_secs: u64,
+}
+
+impl Default for OutboxConfig {
+    fn default() -> Self {
+        Self {
+            tick_interval_secs: DEFAULT_OUTBOX_TICK_INTERVAL_SECS,
+        }
+    }
+}
+
 /// Per-interface настройки. Сейчас только зарезервированное `mode = "full"`.
 /// Полный `MODE_*` (Access Point / Roaming / Boundary / Gateway / Point-to-Point)
 /// отложен до Шага 6 — см. memory `project_mode_star_deferred.md` и
@@ -193,7 +217,19 @@ mod tests {
             DEFAULT_PATHFINDER_REQUEST_TIMEOUT_SECS
         );
         assert_eq!(cfg.pathfinder.retries, DEFAULT_PATHFINDER_RETRIES);
+        assert_eq!(
+            cfg.outbox.tick_interval_secs,
+            DEFAULT_OUTBOX_TICK_INTERVAL_SECS
+        );
         assert!(cfg.interface.is_empty());
+    }
+
+    #[test]
+    fn outbox_section_parses() {
+        let cfg: Config = toml::from_str(r#"outbox.tick_interval_secs = 1"#).unwrap();
+        assert_eq!(cfg.outbox.tick_interval_secs, 1);
+        // прочие секции — дефолты
+        assert_eq!(cfg.pathfinder.retries, DEFAULT_PATHFINDER_RETRIES);
     }
 
     #[test]

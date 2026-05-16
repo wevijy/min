@@ -142,7 +142,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         tokio::time::interval(Duration::from_secs(PATH_GC_INTERVAL_SECS));
     path_gc_tick.tick().await; // skip immediate tick
 
-    let mut outbox_tick = tokio::time::interval(Duration::from_secs(10));
+    let mut outbox_tick = tokio::time::interval(Duration::from_secs(
+        config.outbox.tick_interval_secs.max(1),
+    ));
     outbox_tick.tick().await;
     let mut proof_gc_tick = tokio::time::interval(Duration::from_secs(60));
     proof_gc_tick.tick().await;
@@ -281,6 +283,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 match store.outbox_list_pending(now_ms, 64) {
                     Ok(entries) => {
                         for entry in entries {
+                            if pending_path.contains_key(&entry.dest_hash) {
+                                // BUG-1: строка в активной path-резолюции —
+                                // её жизненным циклом владеет drive_pending_path
+                                // (resume на Announce / NoPath на исчерпании).
+                                // Убийство empty-payload здесь = ложный
+                                // Failed{lost-during-resolution}. Skip — startup
+                                // replay (pending_path пуст) не затронут.
+                                continue;
+                            }
                             let send_id = entry.send_id.clone()
                                 .unwrap_or_else(generate_replay_send_id);
                             process_outbox_row(
