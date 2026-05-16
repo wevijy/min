@@ -7,16 +7,21 @@
 //! известным `derived_key`, payload Token-шифруется этим ключом — точный
 //! wire-путь `node_loop` для Link-data.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use min_crypto::Token;
 use min_identity::{Destination, PrivateIdentity};
-use min_node::handlers::handle_incoming_link_data;
+use min_node::config::Config;
+use min_node::handlers::{build_self_announce, handle_incoming_link_data};
 use min_node::link_state::{
     LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind,
 };
+use min_node::{node_loop, NodeContext};
 use min_packet::{DataPacket, CONTEXT_NONE};
 use min_store::Store;
+use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 const LINK_ID: [u8; 16] = [0x77; 16];
 const KEY: [u8; 64] = [0xCD; 64];
@@ -111,4 +116,102 @@ fn delivery_link_data_does_not_ingest() {
         store.propagation_list_for_dest(&bob_dest).unwrap().is_empty(),
         "delivery-link не должен ингестить в propagation-очередь"
     );
+}
+
+/// Одно-направленный мок-транспорт для node_loop-драйва: `recv` паркуется
+/// на канале (loop жив до cancel), send/broadcast — no-op.
+struct MemTransport {
+    rx: mpsc::Receiver<TransportEvent>,
+}
+impl Transport for MemTransport {
+    async fn broadcast(&self, _b: Vec<u8>) -> usize {
+        0
+    }
+    async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+        0
+    }
+    async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+        Ok(())
+    }
+    async fn recv(&mut self) -> Option<TransportEvent> {
+        self.rx.recv().await
+    }
+}
+
+/// Delivery-on-Announce (Phase 2b-3): propagation-нода при Announce
+/// получателя сбрасывает его очередь (build → broadcast → optimistic
+/// delete). Проверяем через temp-file store: после Announce очередь пуста.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn announce_flushes_propagation_queue() {
+    let dir = std::env::temp_dir().join(format!(
+        "min-prop-deliv-{}-{}",
+        std::process::id(),
+        min_store::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("messages.db");
+
+    let node_id = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let bob_lxmf =
+        Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+    // Pre-seed: оффлайн-сообщение alice→bob в очереди.
+    let raw = min_lxmf::build(&alice, bob_lxmf.hash, 1.0, b"offline-msg");
+    {
+        let s = Store::open(&db).unwrap();
+        let tid = min_lxmf::transient_id(&raw);
+        assert!(s
+            .propagation_store(&tid, &bob_lxmf.hash, &raw, 1000, None)
+            .unwrap());
+    }
+
+    let node_lxmf =
+        Destination::single_input(&node_id.public(), "lxmf", &["delivery"]).unwrap();
+    let node_prop =
+        Destination::single_input(&node_id.public(), "lxmf", &["propagation"]).unwrap();
+    let mut config = Config::default();
+    config.propagation.enabled = true;
+
+    let store = Store::open(&db).unwrap();
+    let cancel = CancellationToken::new();
+    let (ev_tx, _ev_rx) = mpsc::channel(64);
+    let (tr_tx, tr_rx) = mpsc::channel(16);
+    let ctx = NodeContext {
+        identity_name: "node".to_string(),
+        me: node_id,
+        my_lxmf_dest: node_lxmf,
+        my_propagation_dest: Some(node_prop),
+        store,
+        seconds: 0,
+        config,
+        events_tx: Some(ev_tx),
+        shutdown: Some(cancel.clone()),
+        commands: None,
+    };
+    let join = tokio::spawn(async move { node_loop(MemTransport { rx: tr_rx }, ctx).await });
+
+    // Bob анонсится (self-signed → handle_incoming_announce verify + path_table).
+    let ann = build_self_announce(&bob, "bob", &bob_lxmf);
+    tr_tx
+        .send(TransportEvent::Packet {
+            from: TransportAddr::Tcp("127.0.0.1:9".parse().unwrap()),
+            packet: Box::new(IncomingPacket::Announce(ann)),
+        })
+        .await
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
+
+    let s2 = Store::open(&db).unwrap();
+    assert!(
+        s2.propagation_list_for_dest(&bob_lxmf.hash)
+            .unwrap()
+            .is_empty(),
+        "очередь должна быть сброшена после Announce получателя"
+    );
+    std::fs::remove_dir_all(&dir).ok();
 }

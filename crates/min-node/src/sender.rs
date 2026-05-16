@@ -39,6 +39,23 @@ pub fn build_lxmf_datapacket(
     Ok((wire, packet_hash))
 }
 
+/// Обернуть УЖЕ готовые LXMF wire-байты (оригинальная подпись отправителя
+/// сохранена) в зашифрованный DataPacket для propagation-доставки получателю
+/// (Шаг 4.5 Phase 2b-3). В отличие от [`build_lxmf_datapacket`] НЕ строит и
+/// НЕ переподписывает LXMF — propagation-нода не владеет ключом отправителя;
+/// шифрует Layer-3 к ключу получателя поверх неизменных байт.
+pub fn build_datapacket_from_raw_lxmf(
+    recipient_pub: &PublicIdentity,
+    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    lxmf_wire: &[u8],
+) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
+    let envelope = identity_encrypt(recipient_pub, lxmf_wire);
+    let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
+    let wire = packet.to_bytes();
+    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
+    Ok((wire, packet_hash))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,6 +86,30 @@ mod tests {
         let plaintext = min_crypto::decrypt(&bob, &parsed.encrypted_token).unwrap();
         let lxmf = min_lxmf::parse(&plaintext).unwrap();
         assert_eq!(lxmf.content, b"hello bob");
+        assert_eq!(lxmf.source_hash, alice.public().hash());
+        min_lxmf::verify(&lxmf, &alice.public(), &plaintext).unwrap();
+    }
+
+    #[test]
+    fn raw_lxmf_wrap_preserves_original_sender_signature() {
+        // Alice подписала; propagation-нода (НЕ владеет ключом Alice) лишь
+        // оборачивает готовые байты для Bob. Bob расшифровывает и verify
+        // обязан пройти против ALICE (подпись не сломана пересылкой).
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let raw = min_lxmf::build(&alice, bob_dest.hash, 1.0, b"via propagation");
+
+        let (wire, packet_hash) =
+            build_datapacket_from_raw_lxmf(&bob.public(), bob_dest.hash, &raw).unwrap();
+        assert_eq!(compute_packet_hash(&wire).unwrap(), packet_hash);
+
+        let parsed = DataPacket::from_bytes(&wire).expect("from_bytes");
+        let plaintext = min_crypto::decrypt(&bob, &parsed.encrypted_token).unwrap();
+        assert_eq!(plaintext, raw, "байты LXMF неизменны при пересылке");
+        let lxmf = min_lxmf::parse(&plaintext).unwrap();
+        assert_eq!(lxmf.content, b"via propagation");
         assert_eq!(lxmf.source_hash, alice.public().hash());
         min_lxmf::verify(&lxmf, &alice.public(), &plaintext).unwrap();
     }

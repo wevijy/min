@@ -29,7 +29,7 @@ use crate::pathfinder::random_tag;
 use crate::relay::{
     prepare_relayed_announce, prepare_relayed_data, prepare_relayed_path_request, TagCache,
 };
-use crate::sender::build_lxmf_datapacket;
+use crate::sender::{build_datapacket_from_raw_lxmf, build_lxmf_datapacket};
 
 /// Один waiter за path-разрешением: исходящий LXMF ждёт, пока разрешится
 /// общий destination. Plaintext title/content держим in-memory, payload
@@ -309,10 +309,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             }
 
             _ = proof_gc_tick.tick() => {
-                match store.proof_gc(min_store::now_ms()) {
+                let now = min_store::now_ms();
+                match store.proof_gc(now) {
                     Ok(n) if n > 0 => tracing::debug!(removed = n, "proof_index GC"),
                     Ok(_) => {}
                     Err(e) => warn!(error = %e, "proof_gc failed"),
+                }
+                if config.propagation.enabled {
+                    // LXMF MESSAGE_EXPIRY = 30 дней.
+                    const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+                    match store.propagation_gc(now, PROP_TTL_MS) {
+                        Ok(n) if n > 0 => {
+                            tracing::debug!(removed = n, "propagation_queue GC")
+                        }
+                        Ok(_) => {}
+                        Err(e) => warn!(error = %e, "propagation_gc failed"),
+                    }
                 }
             }
 
@@ -406,6 +418,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     &events_tx,
                                                 ).await;
                                             }
+                                        }
+                                    }
+                                    // Propagation delivery (Шаг 4.5 Phase 2b-3):
+                                    // узел-нода при Announce получателя с очередью
+                                    // доставляет отложенное. ack = optimistic
+                                    // delete (PROP-ACK-MVP).
+                                    if config.propagation.enabled {
+                                        if let Some(entry) =
+                                            path_table.get(&outcome.destination_hash)
+                                        {
+                                            let recipient_pub =
+                                                entry.public_identity.clone();
+                                            deliver_propagation_queue(
+                                                outcome.destination_hash,
+                                                &recipient_pub,
+                                                &mut store,
+                                                &transport,
+                                            )
+                                            .await;
                                         }
                                     }
                                     emit(&events_tx, NodeEvent::AnnounceReceived {
@@ -790,6 +821,50 @@ async fn resume_pending_send<T: Transport>(
         waiter.send_id, waiter.outbox_id, dest_hash, wire, packet_hash,
         store, transport, events_tx, now_ms,
     ).await;
+}
+
+/// Доставить очередённые propagation-сообщения получателю `dest_hash`
+/// (вызывается при его Announce, если узел — propagation-нода). MVP:
+/// Layer-3 re-encrypt оригинальных байт к ключу получателя + broadcast +
+/// оптимистичное удаление (`PROP-ACK-MVP` — без PROOF-ack; дубль при
+/// рестарте до ack терпим). Оригинальная подпись отправителя не трогается.
+async fn deliver_propagation_queue<T: Transport>(
+    dest_hash: [u8; 16],
+    recipient_pub: &min_identity::PublicIdentity,
+    store: &mut min_store::Store,
+    transport: &T,
+) {
+    let queued = match store.propagation_list_for_dest(&dest_hash) {
+        Ok(q) if !q.is_empty() => q,
+        Ok(_) => return,
+        Err(e) => {
+            warn!(error = %e, "propagation_list_for_dest failed");
+            return;
+        }
+    };
+    info!(
+        dest = %hex::encode(dest_hash),
+        n = queued.len(),
+        "propagation delivery: recipient online, flushing queue"
+    );
+    for entry in queued {
+        match build_datapacket_from_raw_lxmf(recipient_pub, dest_hash, &entry.payload) {
+            Ok((wire, _packet_hash)) => {
+                let sent = transport.broadcast(wire).await;
+                tracing::debug!(
+                    tid = %hex::encode(&entry.transient_id),
+                    sent,
+                    "propagation delivery broadcast"
+                );
+                if let Err(e) = store.propagation_delete(&entry.transient_id) {
+                    warn!(error = %e, "propagation_delete after delivery failed");
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, "propagation delivery build failed — skip");
+            }
+        }
+    }
 }
 
 /// Финальный шаг отправки: записать в proof_index, broadcast'нуть, эмитить
