@@ -9,12 +9,14 @@
 //! Reference: `RNS/Identity.py:909-936`, `RNS/Cryptography/Token.py:40-115`,
 //! `RNS/Cryptography/HKDF.py`. Код не копируется — реализация по описанию.
 
+pub mod at_rest;
 pub mod hkdf_kdf;
 pub mod identity_crypto;
 pub mod link;
 pub mod pkcs7;
 pub mod token;
 
+pub use at_rest::{is_sealed, seal, unseal, AtRestError};
 pub use identity_crypto::{decrypt, encrypt, IdentityCryptoError};
 pub use link::{derive_session_key, SESSION_KEY_LEN_AES256};
 pub use token::{Token, TokenError};
