@@ -20,7 +20,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 #[test]
 fn identity_create_then_load_roundtrips_hash() {
     let dir = temp_dir("roundtrip");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
     let created = api.identity_create("alice".to_string(), false).unwrap();
     assert_eq!(created.name, "alice");
@@ -39,7 +39,7 @@ fn identity_create_then_load_roundtrips_hash() {
 #[test]
 fn identity_create_refuses_overwrite_without_force() {
     let dir = temp_dir("overwrite");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
     api.identity_create("alice".to_string(), false).unwrap();
     let err = api.identity_create("alice".to_string(), false).unwrap_err();
@@ -54,7 +54,7 @@ fn identity_create_refuses_overwrite_without_force() {
 #[test]
 fn identity_create_with_force_overwrites() {
     let dir = temp_dir("force");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
     let first = api.identity_create("alice".to_string(), false).unwrap();
     let second = api.identity_create("alice".to_string(), true).unwrap();
@@ -69,7 +69,7 @@ fn identity_create_with_force_overwrites() {
 #[test]
 fn identity_load_missing_returns_not_found() {
     let dir = temp_dir("missing");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
     let err = api.identity_load("ghost".to_string()).unwrap_err();
     assert!(
@@ -83,7 +83,7 @@ fn identity_load_missing_returns_not_found() {
 #[test]
 fn identity_list_returns_sorted_names() {
     let dir = temp_dir("list");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
     api.identity_create("charlie".to_string(), false).unwrap();
     api.identity_create("alice".to_string(), false).unwrap();
@@ -100,7 +100,7 @@ fn identity_list_returns_sorted_names() {
 fn identity_list_on_missing_dir_is_empty() {
     let dir = temp_dir("nodir");
     std::fs::remove_dir_all(&dir).ok();
-    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
     let names = api.identity_list().unwrap();
     assert!(names.is_empty());
@@ -109,7 +109,7 @@ fn identity_list_on_missing_dir_is_empty() {
 #[test]
 fn identity_create_rejects_path_separator_in_name() {
     let dir = temp_dir("badname");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
     let err = api
         .identity_create("../escape".to_string(), false)

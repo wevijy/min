@@ -23,7 +23,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use min_identity::storage::{load_identity, save_identity, StorageError};
+use min_crypto::at_rest;
+use min_identity::storage::{save_identity, StorageError};
 use min_identity::{Destination, PrivateIdentity, TRUNCATED_HASH_LEN};
 use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
@@ -40,6 +41,9 @@ use tokio_util::sync::CancellationToken;
 uniffi::setup_scaffolding!();
 
 const IDENTITY_EXT: &str = "identity";
+/// SEC-1 HKDF domain-separation для identity-key envelope. Tier-2
+/// messages.db возьмёт другую строку → тот же device-DEK изолированно.
+const ID_AT_REST_DOMAIN: &[u8] = b"min-identity-at-rest-v1";
 const LXMF_APP: &str = "lxmf";
 const LXMF_ASPECTS: &[&str] = &["delivery"];
 /// Канал событий. При полном буфере `try_send` дропает event и пишет warn.
@@ -85,6 +89,13 @@ impl From<StorageError> for FfiError {
             StorageError::InvalidSize { .. } => FfiError::Identity(err.to_string()),
             StorageError::Io(e) => FfiError::Io(e.to_string()),
         }
+    }
+}
+
+impl From<at_rest::AtRestError> for FfiError {
+    fn from(err: at_rest::AtRestError) -> Self {
+        // Неверный DEK/домен/порча/версия — целостность ключа нарушена.
+        FfiError::Identity(err.to_string())
     }
 }
 
@@ -297,6 +308,11 @@ struct RunState {
 #[derive(uniffi::Object)]
 pub struct NodeApi {
     config_dir: PathBuf,
+    /// SEC-1 device-DEK (32B, AES-256). `Some` → identity-файл sealed
+    /// at-rest (`min_crypto::at_rest`); `None` → legacy plaintext
+    /// (backward-compat). Передаётся caller'ом 1× в [`NodeApi::new`]
+    /// (Android: распакованный из Keystore — Slice 3).
+    dek: Option<[u8; 32]>,
     /// Tokio runtime для spawn'а node_loop'а. В `Option` — для
     /// `shutdown_background()` в `Drop`.
     runtime: std::sync::Mutex<Option<Runtime>>,
@@ -311,7 +327,15 @@ pub struct NodeApi {
 #[uniffi::export(async_runtime = "tokio")]
 impl NodeApi {
     #[uniffi::constructor]
-    pub fn new(config_dir: String) -> Arc<Self> {
+    pub fn new(config_dir: String, dek: Option<Vec<u8>>) -> Arc<Self> {
+        // DEK приходит из НАШЕГО Android Keystore (Slice 3) — всегда ровно
+        // 32B (AES-256). Неверная длина = баг вызывающего → loud panic
+        // (консистентно со стилем `.expect` ниже; не silent-downgrade
+        // шифрования, не Result-blast-radius на 9 call-site + UniFFI).
+        let dek = dek.map(|d| {
+            <[u8; 32]>::try_from(d.as_slice())
+                .expect("SEC-1 DEK must be exactly 32 bytes (AES-256)")
+        });
         // Кэп worker'ов на 2 — мобильному устройству избыточный параллелизм
         // не нужен (узел в основном I/O-bound), а в parallel тестах
         // `num_cpus`-default уровня раздул бы общее число worker'ов до
@@ -323,6 +347,7 @@ impl NodeApi {
             .expect("failed to create tokio runtime");
         Arc::new(Self {
             config_dir: PathBuf::from(config_dir),
+            dek,
             runtime: std::sync::Mutex::new(Some(runtime)),
             state: Mutex::new(None),
             events_rx: Mutex::new(None),
@@ -338,7 +363,7 @@ impl NodeApi {
     ) -> Result<IdentityInfo, FfiError> {
         let path = self.identity_path(&name)?;
         let id = PrivateIdentity::generate();
-        save_identity(&path, &id, force)?;
+        self.write_identity(&path, &id, force)?;
         Ok(build_identity_info(&name, &id))
     }
 
@@ -347,7 +372,7 @@ impl NodeApi {
         if !path.exists() {
             return Err(FfiError::NotFound(name));
         }
-        let id = load_identity(&path)?;
+        let id = self.read_identity(&path)?;
         Ok(build_identity_info(&name, &id))
     }
 
@@ -449,7 +474,7 @@ impl NodeApi {
         if !id_path.exists() {
             return Err(FfiError::NotFound(identity));
         }
-        let me = load_identity(&id_path)?;
+        let me = self.read_identity(&id_path)?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
@@ -511,7 +536,7 @@ impl NodeApi {
         if !id_path.exists() {
             return Err(FfiError::NotFound(identity));
         }
-        let me = load_identity(&id_path)?;
+        let me = self.read_identity(&id_path)?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
@@ -582,7 +607,7 @@ impl NodeApi {
         if !id_path.exists() {
             return Err(FfiError::NotFound(identity));
         }
-        let me = load_identity(&id_path)?;
+        let me = self.read_identity(&id_path)?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
@@ -723,6 +748,92 @@ impl NodeApi {
             )));
         }
         Ok(self.config_dir.join(format!("{name}.{IDENTITY_EXT}")))
+    }
+
+    /// SEC-1: атомарная запись `bytes` с правами 0600 — пишем в `<path>.tmp`
+    /// (0600 + fsync) затем `rename` (атомарно на одной ФС). Краш при
+    /// миграции legacy→sealed НЕ оставит обрезанный/битый key-файл (read-
+    /// legacy-then-overwrite — опасный шаг; tmp+rename делает его безопасным).
+    /// Parent dir создаётся с 0700.
+    fn atomic_write_0600(path: &std::path::Path, bytes: &[u8]) -> Result<(), FfiError> {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let io = |e: std::io::Error| FfiError::Io(e.to_string());
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                std::fs::create_dir_all(parent).map_err(io)?;
+                let mut perms = std::fs::metadata(parent).map_err(io)?.permissions();
+                perms.set_mode(0o700);
+                std::fs::set_permissions(parent, perms).map_err(io)?;
+            }
+        }
+        let mut tmp = path.to_path_buf().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(io)?;
+            f.write_all(bytes).map_err(io)?;
+            f.sync_all().map_err(io)?;
+        }
+        std::fs::rename(&tmp, path).map_err(io)
+    }
+
+    /// Сохранить identity: sealed под device-DEK (если задан) либо legacy
+    /// plaintext. `force=false` + существующий файл → `AlreadyExists`
+    /// (семантика как у `save_identity` — тихая перезапись = потерянный ключ).
+    fn write_identity(
+        &self,
+        path: &std::path::Path,
+        id: &PrivateIdentity,
+        force: bool,
+    ) -> Result<(), FfiError> {
+        match &self.dek {
+            Some(dek) => {
+                if path.exists() && !force {
+                    return Err(FfiError::AlreadyExists(path.display().to_string()));
+                }
+                let blob = at_rest::seal(&id.private_bytes(), dek, ID_AT_REST_DOMAIN);
+                Self::atomic_write_0600(path, &blob)
+            }
+            None => Ok(save_identity(path, id, force)?),
+        }
+    }
+
+    /// Загрузить identity, автоопределяя формат (маркер `MNK1` → sealed,
+    /// иначе 64B legacy plaintext). Если файл legacy, а DEK задан — молча
+    /// мигрировать (re-seal атомарно, `tracing::info!`): один раз при
+    /// первом запуске после апгрейда.
+    fn read_identity(&self, path: &std::path::Path) -> Result<PrivateIdentity, FfiError> {
+        let buf = std::fs::read(path).map_err(|e| FfiError::Io(e.to_string()))?;
+        if at_rest::is_sealed(&buf) {
+            let dek = self
+                .dek
+                .as_ref()
+                .ok_or_else(|| FfiError::Identity("identity sealed, но DEK не предоставлен".into()))?;
+            let bytes = at_rest::unseal(&buf, dek, ID_AT_REST_DOMAIN)?;
+            let arr = <[u8; 64]>::try_from(bytes.as_slice())
+                .map_err(|_| FfiError::Identity(format!("sealed identity bad len {}", bytes.len())))?;
+            return Ok(PrivateIdentity::from_private_bytes(&arr));
+        }
+        // legacy plaintext: ровно 64B (X25519||Ed25519).
+        let arr = <[u8; 64]>::try_from(buf.as_slice())
+            .map_err(|_| FfiError::Identity(format!("identity bad size {}", buf.len())))?;
+        let id = PrivateIdentity::from_private_bytes(&arr);
+        if let Some(dek) = &self.dek {
+            let blob = at_rest::seal(&id.private_bytes(), dek, ID_AT_REST_DOMAIN);
+            Self::atomic_write_0600(path, &blob)?;
+            tracing::info!(
+                path = %path.display(),
+                "SEC-1: migrated legacy plaintext identity → sealed at-rest"
+            );
+        }
+        Ok(id)
     }
 
     fn store_path(&self, name: &str) -> Result<PathBuf, FfiError> {

@@ -783,6 +783,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "hex",
+ "min-crypto",
  "min-identity",
  "min-node",
  "min-packet",

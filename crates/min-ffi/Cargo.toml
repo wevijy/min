@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 min-identity = { path = "../min-identity" }
+min-crypto = { path = "../min-crypto" } # SEC-1: at-rest envelope orchestration
 min-node = { path = "../min-node" }
 min-packet = { path = "../min-packet" }
 min-transport = { path = "../min-transport" }
