@@ -1,0 +1,56 @@
+{
+  "_source": "python-rns 1.2.5 real installed source",
+  "_note": "TX/RX loops verbatim Transport.py:1038-1075/1384-1420; kdf Reticulum.py:898-915. Rust min-transport::ifac must match byte-exact (project wire red-line).",
+  "vectors": [
+    {
+      "network_name": "testnet",
+      "passphrase": "secret",
+      "ifac_size": 16,
+      "ifac_salt": "adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8",
+      "ifac_key": "28cc3b7d6b000f1f94327a75b3d1928e7869a85ffe87dff38e65e3cb882d8541f4786ba9c68b73c77f13f6c715c8132ccd9055aa033c1c9800c8c11ff0142fb5",
+      "ifac_token": "7c865f1651d9961f20f628382a682601",
+      "input_packet": "21000123456789abcdef0123456789abcdef0048656c6c6f2c20496641432074657374",
+      "wrapped": "f9017c865f1651d9961f20f628382a6826019852e335986571604bb32e1254d1a9eb38edfc74cac4a90e406a7217df8624e5bd"
+    },
+    {
+      "network_name": "min.mesh",
+      "passphrase": "p@ss phrase 2",
+      "ifac_size": 16,
+      "ifac_salt": "adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8",
+      "ifac_key": "a3bb47c393b2c9120447564d001c58f2fb127c481dee74aab800a32823f60f1ecfecca4ea5aa23e3629e06703e6849ef1c2230a4168d90103e54878028f8df52",
+      "ifac_token": "355bbdb0948515e1060831ee7d5af903",
+      "input_packet": "1102ffeeddccbbaa998877665544332211000b70617468",
+      "wrapped": "df47355bbdb0948515e1060831ee7d5af9034e3c9bfc4854a428c3a5fcfa5fc08a8b20a262966a"
+    },
+    {
+      "network_name": null,
+      "passphrase": "only-passphrase",
+      "ifac_size": 16,
+      "ifac_salt": "adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8",
+      "ifac_key": "97b5b90b67e47e435132e9acd496e6a80f716465a82441c496c8d256bd3dc4c9c9eaa79894079c9dc5c13011b108efa18cde38446bfadcf74d9831d4a20edbf9",
+      "ifac_token": "176ccd8ecf323f1164091982a8016905",
+      "input_packet": "21000123456789abcdef0123456789abcdef0048656c6c6f2c20496641432074657374",
+      "wrapped": "e788176ccd8ecf323f1164091982a8016905f7a0e8a964b83c1fbb2f34f51831e501673479cee4a2e65e7c7c17f6d4bfd81fe1"
+    },
+    {
+      "network_name": "only-netname",
+      "passphrase": null,
+      "ifac_size": 16,
+      "ifac_salt": "adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8",
+      "ifac_key": "7c70652fb2b53c96879af7ba70be4630b2b10fd3ae7c07e37d6be686b4e8a84ee634eb571f7770b1ee8af9b75ddcc411f4451a52fcbbb40869f8c4ebb9c61fc7",
+      "ifac_token": "3a9392775c06dca286c707743b73240e",
+      "input_packet": "1102ffeeddccbbaa998877665544332211000b70617468",
+      "wrapped": "8d803a9392775c06dca286c707743b73240e3c15693b4e7663c7585eb62988bf56203a34f3d2d7"
+    },
+    {
+      "network_name": "testnet",
+      "passphrase": "secret",
+      "ifac_size": 8,
+      "ifac_salt": "adf54d882c9a9b80771eb4995d702d4a3e733391b2a0f53f416d9f907e55cff8",
+      "ifac_key": "28cc3b7d6b000f1f94327a75b3d1928e7869a85ffe87dff38e65e3cb882d8541f4786ba9c68b73c77f13f6c715c8132ccd9055aa033c1c9800c8c11ff0142fb5",
+      "ifac_token": "20f628382a682601",
+      "input_packet": "21000123456789abcdef0123456789abcdef0048656c6c6f2c20496641432074657374",
+      "wrapped": "c7a720f628382a68260167f3eb1cdbf6f194bdaaa243b30d4505348ac7081cae5edf15f93266ab73e49aad"
+    }
+  ]
+}
