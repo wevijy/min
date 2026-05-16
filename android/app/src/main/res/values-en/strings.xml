@@ -97,7 +97,9 @@
 
     <!-- chat -->
     <string name="chat_input">Message</string>
-    <string name="chat_via_wifi">via Wi-Fi</string>
+    <string name="chat_conn_online">Online</string>
+    <string name="chat_conn_connecting">Connecting…</string>
+    <string name="chat_conn_offline">Offline · connect a node</string>
     <string name="chat_send_hint">Will be sent over local mesh</string>
     <string name="chat_unverified">unverified</string>
     <string name="chat_empty">No messages yet</string>

@@ -32,7 +32,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
+import org.min.android.ConnStatus
 import org.min.android.R
+import org.min.android.connStatusOf
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MinIcons
@@ -80,9 +82,20 @@ fun ChatScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleLarge,
                 )
+                val conn = connStatusOf(ui.peers.size, ui.nodeRunning)
                 Text(
-                    stringResource(R.string.chat_via_wifi),
-                    color = MaterialTheme.minColors.text2,
+                    stringResource(
+                        when (conn) {
+                            ConnStatus.CONNECTED -> R.string.chat_conn_online
+                            ConnStatus.CONNECTING -> R.string.chat_conn_connecting
+                            ConnStatus.OFFLINE -> R.string.chat_conn_offline
+                        },
+                    ),
+                    color = when (conn) {
+                        ConnStatus.CONNECTED -> MaterialTheme.minColors.ok
+                        ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
+                        ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
+                    },
                     style = MaterialTheme.typography.labelMedium,
                 )
             }

@@ -97,7 +97,9 @@
 
     <!-- chat -->
     <string name="chat_input">Сообщение</string>
-    <string name="chat_via_wifi">через Wi-Fi</string>
+    <string name="chat_conn_online">На связи</string>
+    <string name="chat_conn_connecting">Подключение…</string>
+    <string name="chat_conn_offline">Нет сети · подключите узел</string>
     <string name="chat_send_hint">Будет отправлено через локальную сеть</string>
     <string name="chat_unverified">не проверено</string>
     <string name="chat_empty">Сообщений пока нет</string>
