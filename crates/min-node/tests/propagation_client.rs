@@ -64,7 +64,7 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
     config.pathfinder.retries = 0;
     config.propagation.node_dest_hex = Some(hex::encode(node_prop.hash));
 
-    let store = Store::open(&db).unwrap();
+    let store = Store::open(&db, None).unwrap();
     let cancel = CancellationToken::new();
     let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
@@ -141,7 +141,7 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
 
     // Outbox-payload должен быть DataPacket на node_prop.hash, расшифровываемый
     // ключом ноды, с inner 0xC0-batch содержащим LXMF client→bob.
-    let s2 = Store::open(&db).unwrap();
+    let s2 = Store::open(&db, None).unwrap();
     let rows = s2.outbox_list(100).unwrap();
     let row = rows
         .iter()
@@ -196,7 +196,7 @@ async fn nopath_without_configured_node_still_fails() {
     config.pathfinder.retries = 0;
     // node_dest_hex НЕ задан.
 
-    let store = Store::open(&db).unwrap();
+    let store = Store::open(&db, None).unwrap();
     let cancel = CancellationToken::new();
     let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);

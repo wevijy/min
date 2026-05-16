@@ -869,6 +869,7 @@ dependencies = [
 name = "min-store"
 version = "0.0.1"
 dependencies = [
+ "min-crypto",
  "rand",
  "rusqlite",
  "thiserror 1.0.69",

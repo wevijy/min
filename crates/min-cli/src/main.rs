@@ -841,7 +841,7 @@ async fn send(
     // packet_hash → outbox_id для входящего PROOF. claim_due сразу промоут'ит запись
     // в `in_flight` (attempts=1). Если send упадёт — mark_failed с adaptive backoff.
     let store_p = store_path(&identity_name)?;
-    let mut store = min_store::Store::open(&store_p)
+    let mut store = min_store::Store::open(&store_p, None)
         .with_context(|| format!("open min-store {}", store_p.display()))?;
     let now_ms = min_store::now_ms();
     let outbox_id = store.outbox_insert(to_arr, &wire, now_ms)?;

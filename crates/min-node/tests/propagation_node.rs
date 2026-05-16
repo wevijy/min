@@ -286,7 +286,7 @@ async fn announce_flushes_propagation_queue() {
     // Pre-seed: оффлайн-сообщение alice→bob в очереди.
     let raw = min_lxmf::build(&alice, bob_lxmf.hash, 1.0, b"offline-msg");
     {
-        let s = Store::open(&db).unwrap();
+        let s = Store::open(&db, None).unwrap();
         let tid = min_lxmf::transient_id(&raw);
         assert!(s
             .propagation_store(&tid, &bob_lxmf.hash, &raw, 1000, None)
@@ -300,7 +300,7 @@ async fn announce_flushes_propagation_queue() {
     let mut config = Config::default();
     config.propagation.enabled = true;
 
-    let store = Store::open(&db).unwrap();
+    let store = Store::open(&db, None).unwrap();
     let cancel = CancellationToken::new();
     let (ev_tx, _ev_rx) = mpsc::channel(64);
     let (tr_tx, tr_rx) = mpsc::channel(16);
@@ -332,7 +332,7 @@ async fn announce_flushes_propagation_queue() {
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
 
-    let s2 = Store::open(&db).unwrap();
+    let s2 = Store::open(&db, None).unwrap();
     assert!(
         s2.propagation_list_for_dest(&bob_lxmf.hash)
             .unwrap()

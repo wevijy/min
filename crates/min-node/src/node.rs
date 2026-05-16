@@ -563,7 +563,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
 /// Открыть SQLite-store по пути и обернуть ошибку с контекстом.
 pub fn open_store(path: &std::path::Path) -> Result<min_store::Store> {
-    min_store::Store::open(path).with_context(|| format!("open min-store {}", path.display()))
+    min_store::Store::open(path, None).with_context(|| format!("open min-store {}", path.display()))
 }
 
 /// Диспатч входящей команды от caller'а. Stage-4 Phase 3b: PathTable hit →

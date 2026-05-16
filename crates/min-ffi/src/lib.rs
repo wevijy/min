@@ -407,7 +407,7 @@ impl NodeApi {
         limit: u32,
     ) -> Result<Vec<HistoryItem>, FfiError> {
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path)
+        let store = min_store::Store::open(&store_path, self.dek)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let n = limit as usize;
         let mut items: Vec<HistoryItem> = Vec::new();
@@ -480,7 +480,7 @@ impl NodeApi {
             .map_err(|e| FfiError::Identity(e.to_string()))?;
 
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path)
+        let store = min_store::Store::open(&store_path, self.dek)
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
         let config = self.load_config();
@@ -542,7 +542,7 @@ impl NodeApi {
             .map_err(|e| FfiError::Identity(e.to_string()))?;
 
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path)
+        let store = min_store::Store::open(&store_path, self.dek)
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
         let config = self.load_config();
@@ -613,7 +613,7 @@ impl NodeApi {
             .map_err(|e| FfiError::Identity(e.to_string()))?;
 
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path)
+        let store = min_store::Store::open(&store_path, self.dek)
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
         let (own_addr, ifindex) = find_link_local(&device)

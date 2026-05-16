@@ -28,32 +28,75 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("migration: {0}")]
     Migration(String),
+    #[error("at-rest decrypt failed (wrong DEK or corruption)")]
+    Decrypt,
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// SEC-1 Tier-2 HKDF domain-separation для messages.db BLOB-колонок.
+/// Отличается от identity-домена (`min-ffi` `min-identity-at-rest-v1`) →
+/// тот же device-DEK криптографически изолированно ключует оба контекста
+/// (unit-proven `min_crypto::at_rest` `domain_separation_same_dek_isolated`).
+const STORE_BLOB_DOMAIN: &[u8] = b"min-store-blob-v1";
+
 /// Connection wrapper. Каждый Store обслуживает один файл/in-memory БД.
 pub struct Store {
     pub(crate) conn: Connection,
+    /// SEC-1 Tier-2 device-DEK (32B). `Some` → чувствительные BLOB-колонки
+    /// (`inbox.title/content`, `outbox.title/content/payload`) sealed
+    /// at-rest; `None` → legacy plaintext (backward-compat / in-memory).
+    pub(crate) dek: Option<[u8; 32]>,
 }
 
 impl Store {
-    /// Открыть/создать БД по пути, прогнать миграции.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+    /// Открыть/создать БД по пути, прогнать миграции. `dek=Some` →
+    /// чувствительные BLOB-колонки sealed at-rest (тот же device-DEK, что
+    /// identity, разный HKDF-домен); `None` → legacy plaintext.
+    pub fn open(path: impl AsRef<Path>, dek: Option<[u8; 32]>) -> Result<Self> {
         let conn = Connection::open(path)?;
         Self::configure(&conn)?;
-        let mut store = Self { conn };
+        let mut store = Self { conn, dek };
         store.migrate()?;
         Ok(store)
     }
 
-    /// In-memory БД (для unit-тестов).
+    /// In-memory БД (для unit-тестов). Эфемерна → нет at-rest-угрозы →
+    /// DEK не нужен (сигнатура неизменна: не раздувает blast radius тестов).
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         Self::configure_in_memory(&conn)?;
-        let mut store = Self { conn };
+        let mut store = Self { conn, dek: None };
         store.migrate()?;
         Ok(store)
+    }
+
+    /// Запечатать чувствительную колонку под device-DEK (если задан).
+    /// `None` → passthrough (legacy plaintext, backward-compat).
+    pub(crate) fn seal_col(&self, plain: &[u8]) -> Vec<u8> {
+        match &self.dek {
+            Some(dek) => min_crypto::at_rest::seal(plain, dek, STORE_BLOB_DOMAIN),
+            None => plain.to_vec(),
+        }
+    }
+
+    /// Распечатать колонку. Возвращает `(plaintext, was_legacy)`:
+    /// `was_legacy=true` — строка хранилась plaintext, а DEK задан → caller
+    /// мигрирует (re-seal UPDATE). Sealed-blob с битым DEK/порчей →
+    /// `StoreError::Decrypt` (loud, как S2/S3 — не молчать о потере данных).
+    pub(crate) fn open_col(&self, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
+        match &self.dek {
+            Some(dek) => {
+                if min_crypto::at_rest::is_sealed(stored) {
+                    let pt = min_crypto::at_rest::unseal(stored, dek, STORE_BLOB_DOMAIN)
+                        .map_err(|_| StoreError::Decrypt)?;
+                    Ok((pt, false))
+                } else {
+                    Ok((stored.to_vec(), true)) // legacy plaintext → migrate
+                }
+            }
+            None => Ok((stored.to_vec(), false)), // legacy mode, no DEK
+        }
     }
 
     fn configure(conn: &Connection) -> Result<()> {
@@ -132,9 +175,9 @@ mod tests {
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         {
-            let _s = Store::open(&tmp).expect("first open");
+            let _s = Store::open(&tmp, None).expect("first open");
         }
-        let s2 = Store::open(&tmp).expect("re-open");
+        let s2 = Store::open(&tmp, None).expect("re-open");
         let v: i64 = s2
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
@@ -168,7 +211,7 @@ mod tests {
             .unwrap();
         }
         // Открываем — миграция доводит до v2.
-        let s = Store::open(&tmp).expect("re-open after v1");
+        let s = Store::open(&tmp, None).expect("re-open after v1");
         let v: i64 = s
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
@@ -211,7 +254,7 @@ mod tests {
             )
             .unwrap();
         }
-        let s = Store::open(&tmp).expect("re-open after v2");
+        let s = Store::open(&tmp, None).expect("re-open after v2");
         let v: i64 = s
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
@@ -268,7 +311,7 @@ mod tests {
             )
             .unwrap();
         }
-        let s = Store::open(&tmp).expect("re-open after v3");
+        let s = Store::open(&tmp, None).expect("re-open after v3");
         let v: i64 = s
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))

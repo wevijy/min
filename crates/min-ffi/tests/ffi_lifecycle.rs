@@ -1015,7 +1015,7 @@ fn inject_in_flight_outbox_row(
     let store_dir = config_dir.join(identity_name);
     std::fs::create_dir_all(&store_dir).unwrap();
     let store_path = store_dir.join("messages.db");
-    let store = Store::open(&store_path).unwrap();
+    let store = Store::open(&store_path, None).unwrap();
     let now_ms = min_store::now_ms();
     let outbox_id = store
         .outbox_insert_with_send_id(send_id, dest_hash, payload, None, b"", now_ms)
@@ -1039,7 +1039,7 @@ fn seed_known_dest(
     let store_dir = config_dir.join(identity_name);
     std::fs::create_dir_all(&store_dir).unwrap();
     let store_path = store_dir.join("messages.db");
-    let store = Store::open(&store_path).unwrap();
+    let store = Store::open(&store_path, None).unwrap();
     store
         .known_dest_upsert(&KnownDest {
             dest_hash,
@@ -1201,7 +1201,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     let store_dir = dir.join("alice");
     std::fs::create_dir_all(&store_dir).unwrap();
     let store_path = store_dir.join("messages.db");
-    let store = Store::open(&store_path).unwrap();
+    let store = Store::open(&store_path, None).unwrap();
     let now_ms = min_store::now_ms();
     let outbox_id = store
         .outbox_insert([0xAA; 16], b"legacy payload", now_ms)
@@ -1253,7 +1253,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     });
 
     // Verify send_id персистится в DB (схема v2 — UPDATE через outbox_set_send_id).
-    let store = Store::open(&store_path).unwrap();
+    let store = Store::open(&store_path, None).unwrap();
     let entry = store.outbox_get(outbox_id).unwrap().unwrap();
     assert!(
         entry.send_id.as_deref()
@@ -1309,7 +1309,7 @@ fn history_returns_merged_inbox_outbox_sorted() {
     let store_dir = dir.join("alice");
     std::fs::create_dir_all(&store_dir).unwrap();
     {
-        let store = Store::open(store_dir.join("messages.db")).unwrap();
+        let store = Store::open(store_dir.join("messages.db"), None).unwrap();
         store
             .inbox_insert([1u8; 16], Some(b"t-in"), b"hello-in", 1000)
             .unwrap();
@@ -1353,7 +1353,7 @@ fn history_skips_legacy_null_content_outbox_row() {
     let store_dir = dir.join("bob");
     std::fs::create_dir_all(&store_dir).unwrap();
     {
-        let store = Store::open(store_dir.join("messages.db")).unwrap();
+        let store = Store::open(store_dir.join("messages.db"), None).unwrap();
         // Legacy: outbox без plaintext (content NULL) — должна быть исключена.
         store.outbox_insert([9u8; 16], b"legacy-wire", 500).unwrap();
         // v3: с plaintext — должна попасть.
