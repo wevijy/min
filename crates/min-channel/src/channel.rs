@@ -8,11 +8,12 @@
 //! callback-инверсия убраны как Python-артефакт.
 
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
 use crate::message::{ChannelMessage, RegisterableMessage};
-use crate::outlet::ChannelOutlet;
+use crate::outlet::{ChannelOutlet, MessageState, PacketId};
 
 /// `Channel.SEQ_MAX` (:278).
 pub const SEQ_MAX: u16 = 0xFFFF;
@@ -21,6 +22,23 @@ pub const SEQ_MODULUS: u32 = 0x1_0000;
 /// `Channel.WINDOW_MAX` (:261) — глобальный максимум окна; в receive
 /// используется для guard-сегмента window-overflow (:428).
 pub const WINDOW_MAX: u16 = 48;
+/// `Channel.WINDOW` (:242) — стартовое окно (не-slow Link).
+pub const WINDOW: u16 = 2;
+/// `Channel.WINDOW_MIN` (:245).
+pub const WINDOW_MIN: u16 = 2;
+/// `Channel.WINDOW_MAX_SLOW` (:251) — потолок окна на slow-Link
+/// (S2b non-adaptive: окно так и не повышается до medium/fast — S2c).
+pub const WINDOW_MAX_SLOW: u16 = 5;
+/// `Channel.WINDOW_FLEXIBILITY` (:276).
+pub const WINDOW_FLEXIBILITY: u16 = 4;
+/// `Channel.RTT_SLOW` (:271) сек — выше → стартовое окно схлопывается в 1.
+pub const RTT_SLOW: f64 = 1.45;
+/// `Channel._max_tries` (:294) — после стольких попыток срабатывает
+/// retry-exhausted политика.
+pub const MAX_TRIES: u32 = 5;
+/// `Channel.mdu` (:622): `outlet.mdu - 6` (msgtype+seq+len заголовок
+/// Envelope), но не больше `0xFFFF`.
+const ENVELOPE_OVERHEAD: usize = 6;
 
 #[derive(Debug, Error)]
 pub enum ChannelError {
@@ -40,6 +58,14 @@ pub enum ChannelError {
     /// (`Channel._register_message_type` :335-337).
     #[error("msgtype {0:#06x} is system-reserved (>= 0xF000)")]
     SystemReserved(u16),
+    /// `send()` при не-готовом окне. `Channel.py` ME_LINK_NOT_READY
+    /// (:591): окно заполнено outstanding-пакетами либо outlet не usable.
+    #[error("channel not ready to send (window full or outlet unusable)")]
+    NotReady,
+    /// Упакованное сообщение больше `Channel.mdu`. `Channel.py`
+    /// ME_TOO_BIG (:602).
+    #[error("packed message {size} > channel mdu {mdu}")]
+    TooBig { size: usize, mdu: usize },
 }
 
 type DecodeFn = fn(&[u8]) -> Result<Box<dyn ChannelMessage>, ChannelError>;
@@ -49,10 +75,55 @@ struct RxEntry {
     message: Box<dyn ChannelMessage>,
 }
 
-/// RNS `Channel` поверх [`ChannelOutlet`]. S2a — receive-сторона.
+/// Запись tx_ring: отправленный, ещё не подтверждённый Envelope.
+struct TxEnvelope {
+    packet_id: PacketId,
+    tries: u32,
+    /// Дедлайн повтора (sans-io: вычислен от `now`, проверяется в `tick`,
+    /// НЕ sleep). `Channel.py` это `packet.receipt.timeout`.
+    deadline: Instant,
+}
+
+/// Событие, которое `send`/`tick` отдают драйверу (sans-io: вместо
+/// python callback-нитей `_run_callbacks`/`receipt`-колбэков). Драйвер
+/// (S3 `node_loop`) реагирует: UI-статус, teardown Link и т.п.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChannelEvent {
+    /// Envelope повторно отправлен (`outlet.resend`), окно сжато.
+    Retried(PacketId),
+    /// retry-бюджет исчерпан, политика = `FailMessageKeepLink`: это
+    /// сообщение признано недоставленным, Link жив.
+    DeliveryFailed(PacketId),
+    /// retry-бюджет исчерпан, политика = `TeardownLink` (python-паритет):
+    /// весь Link рвётся (`outlet.timed_out`), tx_ring очищен.
+    LinkTimedOut,
+}
+
+/// Политика при исчерпании retry-бюджета (`tries >= MAX_TRIES`) для
+/// одного envelope. Reference `Channel.py:551-555`: upstream
+/// БЕЗУСЛОВНО рвёт весь Link (`_shutdown` + `outlet.timed_out` →
+/// `link.teardown`).
 ///
-/// `outlet` хранится (faithful к `Channel.__init__(self, outlet)`;
-/// Buffer-слой S4 читает `_outlet`), но receive-путь его не вызывает.
+/// **Развилка с реальным влиянием на UX мессенджера** (выбор — за
+/// пользователем, не молча):
+/// - [`TeardownLink`](RetryExhaustedAction::TeardownLink) = python-
+///   паритет. Одно недоставленное сообщение убивает ВЕСЬ Link → все
+///   in-flight сообщения падают, нужен новый handshake. Просто,
+///   RNS-совместимо, но «одно плохое сообщение рвёт сессию».
+/// - [`FailMessageKeepLink`](RetryExhaustedAction::FailMessageKeepLink):
+///   `DeliveryFailed(id)`, дропнуть только этот envelope, Link жив,
+///   остальные сообщения продолжают. Лучше UX (Telegram-референс:
+///   красный «!» у сообщения, чат жив), но осознанная девиация от
+///   RNS-семантики (документируется в IMPROVEMENTS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryExhaustedAction {
+    TeardownLink,
+    FailMessageKeepLink,
+}
+
+/// RNS `Channel` поверх [`ChannelOutlet`]. S2a receive + S2b send/window/
+/// retry (sans-io: `tick(now)` вместо watchdog-нити; non-adaptive окно —
+/// adaptive RTT-тиры = S2c).
 pub struct Channel<O: ChannelOutlet> {
     outlet: O,
     /// `_rx_ring` (:289) — отсортирован по sequence правилом
@@ -62,18 +133,60 @@ pub struct Channel<O: ChannelOutlet> {
     next_rx_sequence: u16,
     /// `_message_factories` (:293): msgtype → конструктор.
     factories: HashMap<u16, DecodeFn>,
+    /// `_tx_ring` (:288) — отправленные, не подтверждённые. tx-sequence
+    /// монотонна (++mod) → `_emplace_envelope` всегда append'ит
+    /// (`push_back`; ordered-insert вырождается).
+    tx_ring: VecDeque<TxEnvelope>,
+    /// `_next_sequence` (:291).
+    next_sequence: u16,
+    /// `window`/`window_min`/`window_max`/`window_flexibility`
+    /// (:298-307). S2b non-adaptive: `window_max` не растёт до
+    /// medium/fast (S2c), но сжимается в retry (:568-571).
+    window: u16,
+    window_min: u16,
+    window_max: u16,
+    window_flexibility: u16,
+    /// Политика retry-exhausted (см. [`RetryExhaustedAction`]) — выбор
+    /// пользователя (UX-развилка), не молчаливый дефолт.
+    retry_policy: RetryExhaustedAction,
 }
 
 impl<O: ChannelOutlet> Channel<O> {
-    /// `Channel.__init__` (:281). Окно/ring/seq в стартовом состоянии;
-    /// window-поля — S2b (send-сторона), здесь не нужны.
+    /// `Channel.__init__` (:281, :298-307). Окно зависит от RTT outlet'а:
+    /// slow-Link (`rtt > RTT_SLOW`) → всё в 1; иначе стартовые
+    /// WINDOW/WINDOW_MIN/WINDOW_MAX_SLOW/WINDOW_FLEXIBILITY.
+    /// retry-policy по умолчанию = `FailMessageKeepLink` (решение
+    /// пользователя 2026-05-17: messenger-UX, goal-референс Telegram —
+    /// **осознанная девиация от RNS** `TeardownLink`, см. IMPROVEMENTS
+    /// [RNS-C2-S2b-DEV]); python-паритет доступен через
+    /// [`with_retry_policy`](Channel::with_retry_policy).
     pub fn new(outlet: O) -> Self {
+        let slow = outlet.rtt() > RTT_SLOW;
+        let (window, window_min, window_max, window_flexibility) = if slow {
+            (1, 1, 1, 1)
+        } else {
+            (WINDOW, WINDOW_MIN, WINDOW_MAX_SLOW, WINDOW_FLEXIBILITY)
+        };
         Self {
             outlet,
             rx_ring: VecDeque::new(),
             next_rx_sequence: 0,
             factories: HashMap::new(),
+            tx_ring: VecDeque::new(),
+            next_sequence: 0,
+            window,
+            window_min,
+            window_max,
+            window_flexibility,
+            retry_policy: RetryExhaustedAction::FailMessageKeepLink,
         }
+    }
+
+    /// Выбрать [`RetryExhaustedAction`] (UX-развилка — решение
+    /// пользователя). Builder-стиль.
+    pub fn with_retry_policy(mut self, policy: RetryExhaustedAction) -> Self {
+        self.retry_policy = policy;
+        self
     }
 
     /// `self._outlet` (Buffer S4: `channel._outlet.link.rtt`). Также
@@ -200,6 +313,166 @@ impl<O: ChannelOutlet> Channel<O> {
         }
         self.rx_ring.push_back(RxEntry { sequence, message }); // :407
         true
+    }
+
+    /// `Channel.mdu` (:612-625): сколько байт доступно сообщению в одном
+    /// send (`outlet.mdu - ENVELOPE_OVERHEAD`, cap `0xFFFF`).
+    pub fn mdu(&self) -> usize {
+        let mdu = self.outlet.mdu().saturating_sub(ENVELOPE_OVERHEAD);
+        mdu.min(0xFFFF)
+    }
+
+    /// `is_ready_to_send` (:467-486): outlet usable И outstanding
+    /// (= размер tx_ring; доставленные оттуда удалены `on_delivered`)
+    /// меньше окна.
+    pub fn is_ready_to_send(&self) -> bool {
+        self.outlet.is_usable() && (self.tx_ring.len() as u16) < self.window
+    }
+
+    /// `_get_packet_timeout_time(tries)` (:545-547):
+    /// `1.5^(tries-1) * max(rtt*2.5, 0.025) * (len(tx_ring)+1.5)` сек.
+    fn packet_timeout(&self, tries: u32) -> Duration {
+        let base = (self.outlet.rtt() * 2.5).max(0.025);
+        let secs = 1.5_f64.powi(tries as i32 - 1)
+            * base
+            * (self.tx_ring.len() as f64 + 1.5);
+        Duration::from_secs_f64(secs)
+    }
+
+    /// `send(message)` (:581-610). **Осознанная девиация (не wire):**
+    /// python emplace'ит в tx_ring ДО size-check (:595→:601-602) →
+    /// при ME_TOO_BIG остаётся orphan-envelope. Мы проверяем размер
+    /// ДО мутации состояния — байты на проводе те же, без orphan.
+    pub fn send(
+        &mut self,
+        message: &dyn ChannelMessage,
+        now: Instant,
+    ) -> Result<PacketId, ChannelError> {
+        if !self.is_ready_to_send() {
+            return Err(ChannelError::NotReady); // :591 ME_LINK_NOT_READY.
+        }
+        let data = message.pack();
+        let size = ENVELOPE_OVERHEAD + data.len();
+        let outlet_mdu = self.outlet.mdu();
+        if size > outlet_mdu {
+            // :601-602 ME_TOO_BIG (проверка против outlet.mdu, не
+            // Channel.mdu — faithful).
+            return Err(ChannelError::TooBig {
+                size,
+                mdu: outlet_mdu,
+            });
+        }
+        let sequence = self.next_sequence;
+        self.next_sequence = self.next_sequence.wrapping_add(1); // (+1)%MOD.
+        let raw = min_packet::channel::Envelope {
+            msgtype: message.msgtype(),
+            sequence,
+            data,
+        }
+        .to_bytes();
+        let packet_id = self.outlet.send(&raw);
+        // tx-sequence монотонна → append (:407, ordered-insert вырожд.).
+        self.tx_ring.push_back(TxEnvelope {
+            packet_id,
+            tries: 1, // :605 tries += 1 (с 0).
+            deadline: now, // перезапишем ниже (timeout от len с этим env).
+        });
+        let timeout = self.packet_timeout(1);
+        self.tx_ring
+            .back_mut()
+            .expect("just pushed")
+            .deadline = now + timeout;
+        Ok(packet_id)
+    }
+
+    /// `_packet_delivered`/`_packet_tx_op(op=true)` (:535-536, :488-528):
+    /// убрать envelope из tx_ring, окно растёт (`window < window_max`).
+    /// adaptive RTT-rate-tracking = S2c (здесь нет).
+    pub fn on_delivered(&mut self, packet_id: PacketId) {
+        if let Some(idx) = self
+            .tx_ring
+            .iter()
+            .position(|e| e.packet_id == packet_id)
+        {
+            self.tx_ring.remove(idx);
+            if self.window < self.window_max {
+                self.window += 1; // :498-499.
+            }
+        }
+        // не найдено → spurious (:533), игнор.
+    }
+
+    /// Sans-io watchdog: проверить дедлайны (вместо python receipt-
+    /// callback-нити, :549-579). Возвращает события драйверу.
+    pub fn tick(&mut self, now: Instant) -> Vec<ChannelEvent> {
+        let mut events = Vec::new();
+        // Снимок просроченных id (immutable read до мутаций).
+        let expired: Vec<PacketId> = self
+            .tx_ring
+            .iter()
+            .filter(|e| e.deadline <= now)
+            .map(|e| e.packet_id)
+            .collect();
+
+        for pid in expired {
+            let Some(idx) = self.tx_ring.iter().position(|e| e.packet_id == pid)
+            else {
+                continue; // уже убран (teardown/доставка) в этом тике.
+            };
+            // :578 guard — outlet говорит «доставлен» → как доставка.
+            if self.outlet.packet_state(pid) == MessageState::Delivered {
+                self.tx_ring.remove(idx);
+                if self.window < self.window_max {
+                    self.window += 1;
+                }
+                continue;
+            }
+            let tries = self.tx_ring[idx].tries;
+            if tries >= MAX_TRIES {
+                // :551-555 retry-бюджет исчерпан → политика-развилка.
+                match self.retry_policy {
+                    RetryExhaustedAction::TeardownLink => {
+                        self.tx_ring.clear(); // _shutdown (:553).
+                        self.outlet.timed_out(); // → link.teardown (:554).
+                        events.push(ChannelEvent::LinkTimedOut);
+                        break; // Link мёртв — дальше не обрабатываем.
+                    }
+                    RetryExhaustedAction::FailMessageKeepLink => {
+                        self.tx_ring.remove(idx);
+                        events.push(ChannelEvent::DeliveryFailed(pid));
+                        continue;
+                    }
+                }
+            }
+            // :557-576 retry: ++tries, resend, новый дедлайн, окно ↓.
+            self.tx_ring[idx].tries += 1;
+            self.outlet.resend(pid);
+            let new_tries = self.tx_ring[idx].tries;
+            let timeout = self.packet_timeout(new_tries);
+            self.tx_ring[idx].deadline = now + timeout;
+            if self.window > self.window_min {
+                self.window -= 1; // :563-564.
+                if self.window_max > self.window_min + self.window_flexibility {
+                    self.window_max -= 1; // :568-569.
+                }
+            }
+            events.push(ChannelEvent::Retried(pid));
+        }
+        events
+    }
+}
+
+/// Test-only интроспекция (как S2a-сеттер: тест-каркас, не prod-API).
+#[cfg(test)]
+impl<O: ChannelOutlet> Channel<O> {
+    fn window(&self) -> u16 {
+        self.window
+    }
+    fn window_max(&self) -> u16 {
+        self.window_max
+    }
+    fn tx_len(&self) -> usize {
+        self.tx_ring.len()
     }
 }
 
@@ -405,5 +678,230 @@ mod tests {
         // seq=0 теперь «следующий» (wrap), не stale → доставляется.
         assert_eq!(payloads(c.receive(&frame(0, b"wrap0")).unwrap()), vec![b"wrap0".to_vec()]);
         assert_eq!(payloads(c.receive(&frame(1, b"wrap1")).unwrap()), vec![b"wrap1".to_vec()]);
+    }
+
+    // ───────────────────────── S2b: send / window / retry ─────────────
+
+    use std::time::{Duration, Instant};
+
+    /// Outlet с уникальными PacketId, записью resend/timed_out/raw и
+    /// форсируемым packet_state (для :578-guard теста).
+    struct SeqOutlet {
+        next: u64,
+        rtt: f64,
+        mdu: usize,
+        usable: bool,
+        resent: Vec<PacketId>,
+        timed_out: bool,
+        sent_raw: Vec<Vec<u8>>,
+        forced: Option<(PacketId, MessageState)>,
+    }
+    impl SeqOutlet {
+        fn new() -> Self {
+            Self {
+                next: 1,
+                rtt: 0.1,
+                mdu: 465,
+                usable: true,
+                resent: Vec::new(),
+                timed_out: false,
+                sent_raw: Vec::new(),
+                forced: None,
+            }
+        }
+    }
+    impl ChannelOutlet for SeqOutlet {
+        fn send(&mut self, raw: &[u8]) -> PacketId {
+            let id = PacketId(self.next);
+            self.next += 1;
+            self.sent_raw.push(raw.to_vec());
+            id
+        }
+        fn resend(&mut self, p: PacketId) {
+            self.resent.push(p);
+        }
+        fn mdu(&self) -> usize {
+            self.mdu
+        }
+        fn rtt(&self) -> f64 {
+            self.rtt
+        }
+        fn is_usable(&self) -> bool {
+            self.usable
+        }
+        fn packet_state(&self, p: PacketId) -> MessageState {
+            match self.forced {
+                Some((fp, st)) if fp == p => st,
+                _ => MessageState::New,
+            }
+        }
+        fn timed_out(&mut self) {
+            self.timed_out = true;
+        }
+    }
+
+    fn msg(payload: &[u8]) -> TestMsg {
+        TestMsg {
+            payload: payload.to_vec(),
+        }
+    }
+
+    /// Принудительно «просрочить» всё: now далеко в будущем.
+    fn far(t0: Instant, n: u64) -> Instant {
+        t0 + Duration::from_secs(1_000_000 * (n + 1))
+    }
+
+    #[test]
+    fn s2b_send_returns_unique_ids_and_advances_sequence() {
+        let mut c = Channel::new(SeqOutlet::new());
+        let t0 = Instant::now();
+        let a = c.send(&msg(b"a"), t0).unwrap();
+        let b = c.send(&msg(b"b"), t0).unwrap();
+        assert_ne!(a, b);
+        // sequence закодирован в Envelope: raw[2..4] BE.
+        let s0 = u16::from_be_bytes([c.outlet().sent_raw[0][2], c.outlet().sent_raw[0][3]]);
+        let s1 = u16::from_be_bytes([c.outlet().sent_raw[1][2], c.outlet().sent_raw[1][3]]);
+        assert_eq!((s0, s1), (0, 1));
+    }
+
+    #[test]
+    fn s2b_window_blocks_when_full() {
+        let mut c = Channel::new(SeqOutlet::new()); // non-slow → window=2.
+        let t0 = Instant::now();
+        c.send(&msg(b"1"), t0).unwrap();
+        c.send(&msg(b"2"), t0).unwrap();
+        assert!(matches!(
+            c.send(&msg(b"3"), t0).unwrap_err(),
+            ChannelError::NotReady
+        ));
+    }
+
+    #[test]
+    fn s2b_delivered_grows_window_and_frees_slot() {
+        let mut c = Channel::new(SeqOutlet::new());
+        let t0 = Instant::now();
+        let a = c.send(&msg(b"1"), t0).unwrap();
+        c.send(&msg(b"2"), t0).unwrap(); // ring full (window=2).
+        assert!(c.send(&msg(b"3"), t0).is_err());
+        c.on_delivered(a); // -1 из ring, window 2→3.
+        assert_eq!(c.window(), 3);
+        assert_eq!(c.tx_len(), 1);
+        c.send(&msg(b"3"), t0).unwrap(); // снова есть место.
+    }
+
+    #[test]
+    fn s2b_too_big_rejected_without_sequence_burn() {
+        let mut o = SeqOutlet::new();
+        o.mdu = 20;
+        let mut c = Channel::new(o);
+        let t0 = Instant::now();
+        let err = c.send(&msg(&[0u8; 100]), t0).unwrap_err();
+        assert!(matches!(err, ChannelError::TooBig { size: 106, mdu: 20 }));
+        // Осознанная девиация: НЕ сожжён sequence и нет orphan —
+        // следующий валидный send имеет sequence 0.
+        c.send(&msg(b"ok"), t0).unwrap();
+        let s = u16::from_be_bytes([c.outlet().sent_raw[0][2], c.outlet().sent_raw[0][3]]);
+        assert_eq!(s, 0);
+        assert_eq!(c.tx_len(), 1);
+    }
+
+    #[test]
+    fn s2b_slow_link_window_is_one() {
+        let mut o = SeqOutlet::new();
+        o.rtt = 2.0; // > RTT_SLOW (1.45) → окно схлопывается в 1.
+        let mut c = Channel::new(o);
+        let t0 = Instant::now();
+        c.send(&msg(b"1"), t0).unwrap();
+        assert_eq!(c.window(), 1);
+        assert!(matches!(
+            c.send(&msg(b"2"), t0).unwrap_err(),
+            ChannelError::NotReady
+        ));
+    }
+
+    #[test]
+    fn s2b_tick_before_deadline_is_noop() {
+        let mut c = Channel::new(SeqOutlet::new());
+        let t0 = Instant::now();
+        c.send(&msg(b"x"), t0).unwrap();
+        assert!(c.tick(t0).is_empty()); // дедлайн в будущем.
+        assert!(c.outlet().resent.is_empty());
+    }
+
+    #[test]
+    fn s2b_tick_retries_resends_and_shrinks_window() {
+        let mut c = Channel::new(SeqOutlet::new());
+        let t0 = Instant::now();
+        let a = c.send(&msg(b"a"), t0).unwrap();
+        let b = c.send(&msg(b"b"), t0).unwrap();
+        c.on_delivered(a); // window 2→3, ring=[b].
+        assert_eq!(c.window(), 3);
+        let ev = c.tick(far(t0, 0)); // b просрочен → retry.
+        assert_eq!(ev, vec![ChannelEvent::Retried(b)]);
+        assert_eq!(c.outlet().resent, vec![b]);
+        assert_eq!(c.window(), 2); // 3>window_min(2) → ↓.
+        assert_eq!(c.window_max(), 5); // 5 > 2+4 не выполнено → без ↓.
+        assert_eq!(c.tx_len(), 1); // b остался (retried, не удалён).
+    }
+
+    #[test]
+    fn s2b_tick_treats_outlet_delivered_as_delivery() {
+        // :578 guard — outlet рапортует Delivered к тику дедлайна.
+        let mut c = Channel::new(SeqOutlet::new());
+        let t0 = Instant::now();
+        let a = c.send(&msg(b"a"), t0).unwrap();
+        c.outlet_mut().forced = Some((a, MessageState::Delivered));
+        let ev = c.tick(far(t0, 0));
+        assert!(ev.is_empty()); // как доставка — без события (python silent).
+        assert_eq!(c.tx_len(), 0);
+        assert_eq!(c.window(), 3); // выросло как on_delivered.
+        assert!(c.outlet().resent.is_empty()); // НЕ переотправлен.
+    }
+
+    /// Прогнать envelope до исчерпания retry-бюджета (tries → MAX_TRIES).
+    fn drive_to_exhaustion(c: &mut Channel<SeqOutlet>, t0: Instant) -> Vec<ChannelEvent> {
+        // send: tries=1. Нужно MAX_TRIES-1 retry'ев, затем тик-исчерпание.
+        for i in 0..(MAX_TRIES - 1) {
+            let ev = c.tick(far(t0, i as u64));
+            assert!(matches!(ev.as_slice(), [ChannelEvent::Retried(_)]));
+        }
+        c.tick(far(t0, MAX_TRIES as u64)) // tries >= MAX_TRIES → политика.
+    }
+
+    #[test]
+    fn s2b_teardown_policy_on_exhaustion() {
+        let mut c =
+            Channel::new(SeqOutlet::new()).with_retry_policy(RetryExhaustedAction::TeardownLink);
+        let t0 = Instant::now();
+        c.send(&msg(b"a"), t0).unwrap();
+        let ev = drive_to_exhaustion(&mut c, t0);
+        assert_eq!(ev, vec![ChannelEvent::LinkTimedOut]);
+        assert_eq!(c.tx_len(), 0); // _shutdown очистил ring.
+        assert!(c.outlet().timed_out); // → link.teardown.
+    }
+
+    #[test]
+    fn s2b_fail_message_keep_link_policy_on_exhaustion() {
+        let mut c = Channel::new(SeqOutlet::new())
+            .with_retry_policy(RetryExhaustedAction::FailMessageKeepLink);
+        let t0 = Instant::now();
+        let a = c.send(&msg(b"a"), t0).unwrap();
+        let ev = drive_to_exhaustion(&mut c, t0);
+        assert_eq!(ev, vec![ChannelEvent::DeliveryFailed(a)]);
+        assert_eq!(c.tx_len(), 0); // только этот envelope убран.
+        assert!(!c.outlet().timed_out); // Link ЖИВ.
+        assert!(c.is_ready_to_send()); // можно слать дальше.
+    }
+
+    #[test]
+    fn s2b_default_policy_is_fail_message_keep_link() {
+        // Решение пользователя 2026-05-17: дефолт new() = keep-link
+        // (девиация от RNS TeardownLink). Лочим, чтобы не «съехало».
+        let mut c = Channel::new(SeqOutlet::new()); // БЕЗ with_retry_policy.
+        let t0 = Instant::now();
+        let a = c.send(&msg(b"a"), t0).unwrap();
+        let ev = drive_to_exhaustion(&mut c, t0);
+        assert_eq!(ev, vec![ChannelEvent::DeliveryFailed(a)]);
+        assert!(!c.outlet().timed_out, "дефолт НЕ должен рвать Link");
     }
 }

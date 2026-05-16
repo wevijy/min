@@ -21,6 +21,9 @@ mod channel;
 mod message;
 mod outlet;
 
-pub use channel::{Channel, ChannelError, SEQ_MAX, SEQ_MODULUS, WINDOW_MAX};
+pub use channel::{
+    Channel, ChannelError, ChannelEvent, RetryExhaustedAction, MAX_TRIES, SEQ_MAX, SEQ_MODULUS,
+    WINDOW, WINDOW_MAX, WINDOW_MAX_SLOW, WINDOW_MIN,
+};
 pub use message::ChannelMessage;
 pub use outlet::{ChannelOutlet, MessageState, PacketId};
