@@ -218,6 +218,29 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         tracing::trace!("self-announce: no peers connected");
                     }
                 }
+                // 2b-3d: propagation-нода также анонсит свой `lxmf.propagation`
+                // dest — иначе клиенты не узнают её destination-hash для
+                // `node_dest_hex`. Тот же rate-cap (announce_limiter общий).
+                if let Some(prop_dest) = &my_propagation_dest {
+                    let praw =
+                        build_self_announce(&me, &identity_name, prop_dest).to_bytes();
+                    let pbytes = praw.len() as u64;
+                    let pnow = std::time::Instant::now();
+                    if !announce_limiter.can_send(pnow, pbytes) {
+                        tracing::warn!(
+                            "announce rate-cap hit, skipping propagation self-announce"
+                        );
+                    } else {
+                        let pn = transport.broadcast(praw).await;
+                        if pn > 0 {
+                            announce_limiter.record_sent(pnow, pbytes);
+                            tracing::debug!(
+                                receivers = pn,
+                                "propagation self-announce broadcast"
+                            );
+                        }
+                    }
+                }
             }
 
             cmd = cmd_fut => {

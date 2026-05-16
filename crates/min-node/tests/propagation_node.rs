@@ -20,7 +20,7 @@ use min_node::link_state::{
     LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind,
 };
 use min_node::{node_loop, NodeContext};
-use min_packet::{DataPacket, CONTEXT_NONE};
+use min_packet::{AnnouncePacket, DataPacket, CONTEXT_NONE};
 use min_store::Store;
 use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
@@ -334,4 +334,88 @@ async fn announce_flushes_propagation_queue() {
         "очередь должна быть сброшена после Announce получателя"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// ─── 2b-3d: propagation-нода анонсит свой lxmf.propagation dest (discovery) ───
+
+/// Захватывающий транспорт: `broadcast` копит wire-байты в unbounded-канал
+/// (тест дренирует и парсит). `recv` паркуется до cancel.
+struct CapturingTransport {
+    rx: mpsc::Receiver<TransportEvent>,
+    sent: mpsc::UnboundedSender<Vec<u8>>,
+}
+impl Transport for CapturingTransport {
+    async fn broadcast(&self, b: Vec<u8>) -> usize {
+        let _ = self.sent.send(b);
+        1
+    }
+    async fn broadcast_except(&self, _e: TransportAddr, b: Vec<u8>) -> usize {
+        let _ = self.sent.send(b);
+        1
+    }
+    async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+        Ok(())
+    }
+    async fn recv(&mut self) -> Option<TransportEvent> {
+        self.rx.recv().await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn propagation_node_announces_both_delivery_and_propagation_dests() {
+    let node = PrivateIdentity::generate();
+    let node_lxmf =
+        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let node_prop =
+        Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
+    let lxmf_hash = node_lxmf.hash;
+    let prop_hash = node_prop.hash;
+
+    let mut config = Config::default();
+    config.propagation.enabled = true;
+    config.announce.self_interval_secs = 1; // быстрый tick для теста
+
+    let store = Store::open_in_memory().unwrap();
+    let cancel = CancellationToken::new();
+    let (ev_tx, _ev_rx) = mpsc::channel(64);
+    let (_tr_tx, tr_rx) = mpsc::channel(8);
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let ctx = NodeContext {
+        identity_name: "node".to_string(),
+        me: node,
+        my_lxmf_dest: node_lxmf,
+        my_propagation_dest: Some(node_prop),
+        store,
+        seconds: 0,
+        config,
+        events_tx: Some(ev_tx),
+        shutdown: Some(cancel.clone()),
+        commands: None,
+    };
+    let join = tokio::spawn(async move {
+        node_loop(CapturingTransport { rx: tr_rx, sent: sent_tx }, ctx).await
+    });
+
+    // Первый announce_tick срабатывает сразу; ждём ещё цикл для надёжности.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
+
+    let mut saw_delivery = false;
+    let mut saw_propagation = false;
+    while let Ok(raw) = sent_rx.try_recv() {
+        if let Ok(ann) = AnnouncePacket::from_bytes(&raw) {
+            if ann.destination_hash == lxmf_hash {
+                saw_delivery = true;
+            }
+            if ann.destination_hash == prop_hash {
+                saw_propagation = true;
+            }
+        }
+    }
+    assert!(saw_delivery, "нода должна анонсить lxmf.delivery");
+    assert!(
+        saw_propagation,
+        "2b-3d: propagation-нода должна анонсить lxmf.propagation (discovery)"
+    );
 }
