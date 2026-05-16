@@ -242,6 +242,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     &mut store,
                     &transport,
                     &events_tx,
+                    &me,
+                    &path_table,
+                    &config.propagation,
                 ).await;
             }
 
@@ -696,12 +699,16 @@ async fn broadcast_path_request<T: Transport>(dest_hash: [u8; 16], transport: &T
 /// Прокрутить state-machine pending_path по тиковому пробуждению.
 /// AwaitingResponse истёк → Grace (если remained retries) или удаление с Failed.
 /// Grace истёк → следующая попытка PR, AwaitingResponse.
+#[allow(clippy::too_many_arguments)]
 async fn drive_pending_path<T: Transport>(
     pending_path: &mut HashMap<[u8; 16], PendingResolve>,
     pathfinder_cfg: &PathfinderConfig,
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    me: &PrivateIdentity,
+    path_table: &PathTable,
+    propagation_cfg: &crate::config::PropagationConfig,
 ) {
     if pending_path.is_empty() {
         return;
@@ -744,7 +751,32 @@ async fn drive_pending_path<T: Transport>(
     for dest in to_fail {
         if let Some(resolve) = pending_path.remove(&dest) {
             let attempt = resolve.attempt;
+            // [ARCH-2] Phase 3: путь к получателю не разрешён, но если
+            // настроена propagation-нода с известным path — пушим туда
+            // (нода доставит при Announce получателя) вместо Failed{NoPath}.
+            // Анти-цикл: не пушим, если сам недостижимый dest = нода.
+            let node_dest = propagation_cfg.node_dest();
+            let node_pub = node_dest
+                .filter(|h| *h != dest)
+                .and_then(|h| path_table.get(&h).map(|e| (h, e.public_identity.clone())));
+
             for waiter in resolve.waiters {
+                if let Some((node_hash, ref node_pk)) = node_pub {
+                    let pushed = try_propagation_fallback(
+                        &waiter, dest, node_hash, node_pk,
+                        me, &mut *store, transport, events_tx,
+                    )
+                    .await;
+                    if pushed {
+                        info!(
+                            send_id = %waiter.send_id,
+                            dest = %hex::encode(dest),
+                            node = %hex::encode(node_hash),
+                            "pathfinder exhausted — propagation fallback к ноде"
+                        );
+                        continue;
+                    }
+                }
                 if let Err(e) =
                     store.outbox_mark_dead(waiter.outbox_id, "NoPath exhausted")
                 {
@@ -764,6 +796,57 @@ async fn drive_pending_path<T: Transport>(
             }
         }
     }
+}
+
+/// [ARCH-2] Propagation fallback: получатель `recipient` недостижим, но есть
+/// configured propagation-нода с известным path. Пересобираем оригинальный
+/// LXMF (подписан `me`, адресован `recipient`), пакуем в `0xC0`-batch,
+/// identity-шифруем к ключу ноды, шлём как обычный DataPacket на её
+/// `lxmf.propagation`-dest. `send_lxmf_now` эмитит `Sending` + пишет
+/// proof_index (Packet-PROOF от ноды = ack). Возвращает `true` если попытка
+/// сделана. Title теряется (как и в `resume_pending_send` — known limit).
+#[allow(clippy::too_many_arguments)]
+async fn try_propagation_fallback<T: Transport>(
+    waiter: &PathWaiter,
+    recipient: [u8; 16],
+    node_dest: [u8; 16],
+    node_pub: &PublicIdentity,
+    me: &PrivateIdentity,
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+) -> bool {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let lxmf_raw = min_lxmf::build(me, recipient, ts, &waiter.content);
+    let mut batch = vec![0xC0u8];
+    batch.extend_from_slice(&min_lxmf::encode_propagation_batch(ts, &[lxmf_raw]));
+
+    let (wire, packet_hash) =
+        match build_datapacket_from_raw_lxmf(node_pub, node_dest, &batch) {
+            Ok(t) => t,
+            Err(e) => {
+                warn!(error = %e, outbox_id = waiter.outbox_id,
+                    "propagation fallback: build failed");
+                return false;
+            }
+        };
+
+    if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &wire) {
+        warn!(error = %e, outbox_id = waiter.outbox_id,
+            "propagation fallback: outbox_update_payload failed");
+    }
+    let _ = store.outbox_promote_to_in_flight(waiter.outbox_id);
+
+    let now_ms = min_store::now_ms();
+    send_lxmf_now(
+        waiter.send_id.clone(), waiter.outbox_id, node_dest, wire, packet_hash,
+        store, transport, events_tx, now_ms,
+    )
+    .await;
+    true
 }
 
 /// Pathfinder resume: путь разрешён (получен Announce для нужного destination),
