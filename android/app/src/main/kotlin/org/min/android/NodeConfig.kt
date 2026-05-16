@@ -36,4 +36,16 @@ object NodeConfig {
     fun write(filesDir: File, propagationNodeHex: String?) {
         File(filesDir, FILE_NAME).writeText(toml(propagationNodeHex))
     }
+
+    /**
+     * Валиден ли hex destination-hash ноды: ровно 32 hex-символа (16 байт,
+     * RNS TRUNCATED_HASHLENGTH). Для UX-валидации поля (Rust `node_dest()`
+     * defensive, но молчаливый None при опечатке = плохой UX). Пустую строку
+     * валидатор НЕ принимает — «очистка» проверяется отдельно вызывающим
+     * (`blank || isValidNodeHex`).
+     */
+    fun isValidNodeHex(s: String): Boolean {
+        val t = s.trim()
+        return t.length == 32 && t.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+    }
 }

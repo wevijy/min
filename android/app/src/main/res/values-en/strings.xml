@@ -73,6 +73,13 @@
     <string name="net_bridge">Wider Reticulum network</string>
     <string name="net_bridge_body">Talk to Sideband/Columba. Separate phase — off for now.</string>
 
+    <string name="net_prop_label">Relay node</string>
+    <string name="net_prop_body">Holds messages while the recipient is offline and delivers them later. Paste the node hex address (32 chars) or leave empty.</string>
+    <string name="net_prop_hint">32 hex chars of the propagation node address</string>
+    <string name="net_prop_save">Save</string>
+    <string name="net_prop_invalid">Need 32 hex chars (0–9, a–f)</string>
+    <string name="net_prop_saved">Saved</string>
+
     <!-- foreground service -->
     <string name="svc_notif_title">Min is running</string>
     <string name="svc_notif_idle">Waiting for connection</string>

@@ -36,6 +36,21 @@ class NodeConfigTest {
     }
 
     @Test
+    fun is_valid_node_hex() {
+        assertTrue(NodeConfig.isValidNodeHex("0123456789abcdef0123456789abcdef"))
+        assertTrue(NodeConfig.isValidNodeHex("AABBCCDDEEFF00112233445566778899"))
+        assertTrue(NodeConfig.isValidNodeHex("  0123456789abcdef0123456789abcdef  "))
+        assertFalse(NodeConfig.isValidNodeHex(""))
+        assertFalse(NodeConfig.isValidNodeHex("0123")) // короткий
+        assertFalse(
+            NodeConfig.isValidNodeHex("0123456789abcdef0123456789abcdefAA") // длинный
+        )
+        assertFalse(
+            NodeConfig.isValidNodeHex("zz23456789abcdef0123456789abcdef") // не-hex
+        )
+    }
+
+    @Test
     fun write_then_read_roundtrip_and_clear() {
         val dir = File.createTempFile("min-cfg", "").let {
             it.delete()

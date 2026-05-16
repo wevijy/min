@@ -73,6 +73,13 @@
     <string name="net_bridge">Большая Reticulum-сеть</string>
     <string name="net_bridge_body">Связь с Sideband/Columba. Отдельная фаза — пока выключено.</string>
 
+    <string name="net_prop_label">Узел-ретранслятор</string>
+    <string name="net_prop_body">Хранит сообщения, пока получатель офлайн, и доставляет позже. Вставьте hex-адрес ноды (32 символа) или оставьте пустым.</string>
+    <string name="net_prop_hint">32 hex-символа адреса propagation-ноды</string>
+    <string name="net_prop_save">Сохранить</string>
+    <string name="net_prop_invalid">Нужно 32 hex-символа (0–9, a–f)</string>
+    <string name="net_prop_saved">Сохранено</string>
+
     <!-- foreground service -->
     <string name="svc_notif_title">Min работает</string>
     <string name="svc_notif_idle">Ожидание подключения</string>

@@ -67,11 +67,26 @@ class MinApp : Application() {
         get() = prefs.getString(KEY_LAST_ADDR, null)
         set(value) = prefs.edit().putString(KEY_LAST_ADDR, value).apply()
 
+    /**
+     * Hex destination-hash propagation-ноды (Шаг 4.5 Phase 5). Публичный
+     * адрес (не секрет) → plain prefs как [lastNodeAddress]. Сеттер сразу
+     * перезаписывает `<filesDir>/config.toml` (`[propagation] node_dest_hex`)
+     * — FFI читает его свежим на каждом `start_*`; пусто → файл пустой →
+     * Rust defaults (propagation off).
+     */
+    var propagationNodeHex: String?
+        get() = prefs.getString(KEY_PROP_NODE, null)
+        set(value) {
+            prefs.edit().putString(KEY_PROP_NODE, value).apply()
+            NodeConfig.write(filesDir, value)
+        }
+
     companion object {
         private const val PREFS = "min_prefs"
         const val KEY_ONBOARDED = "onboarded"
         const val KEY_ACTIVE_ID = "active_identity"
         const val KEY_LAST_ADDR = "last_node_address"
+        const val KEY_PROP_NODE = "propagation_node_hex"
 
         fun from(context: Context): MinApp = context.applicationContext as MinApp
     }

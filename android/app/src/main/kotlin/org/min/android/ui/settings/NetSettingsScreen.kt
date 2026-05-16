@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import org.min.android.MinApp
+import org.min.android.NodeConfig
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
@@ -50,6 +51,10 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     var peer by rememberSaveable {
         mutableStateOf(MinApp.from(ctx).lastNodeAddress ?: "")
     }
+    var propNode by rememberSaveable {
+        mutableStateOf(MinApp.from(ctx).propagationNodeHex ?: "")
+    }
+    var propSaved by rememberSaveable { mutableStateOf(false) }
     val running = ui.nodeRunning
     // P2: устаревший текст ошибки от прошлой операции не должен висеть при
     // повторном входе на экран.
@@ -165,6 +170,61 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 6.dp),
                 )
+            }
+
+            SectionLabel(stringResource(R.string.net_prop_label))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(16.dp),
+            ) {
+                Text(
+                    stringResource(R.string.net_prop_body),
+                    color = MaterialTheme.minColors.text2,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                OutlinedTextField(
+                    value = propNode,
+                    onValueChange = {
+                        propNode = it
+                        propSaved = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.net_prop_hint)) },
+                )
+                val propTrim = propNode.trim()
+                val propValid =
+                    propTrim.isEmpty() || NodeConfig.isValidNodeHex(propTrim)
+                Spacer(Modifier.height(12.dp))
+                PillButton(
+                    text = stringResource(R.string.net_prop_save),
+                    onClick = {
+                        MinApp.from(ctx).propagationNodeHex =
+                            propTrim.ifEmpty { null }
+                        propSaved = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    primary = true,
+                    enabled = propValid,
+                )
+                if (!propValid) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.net_prop_invalid),
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp,
+                    )
+                } else if (propSaved) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.net_prop_saved),
+                        color = MaterialTheme.minColors.text2,
+                        fontSize = 13.sp,
+                    )
+                }
             }
             Spacer(Modifier.height(20.dp))
         }
