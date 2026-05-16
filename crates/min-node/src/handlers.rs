@@ -141,11 +141,15 @@ pub fn handle_incoming_data(
     data: &DataPacket,
     me: &PrivateIdentity,
     my_lxmf_dest_hash: &[u8; 16],
+    my_propagation_dest_hash: Option<&[u8; 16]>,
     table: &PathTable,
     store: Option<&min_store::Store>,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
-    if data.destination_hash != *my_lxmf_dest_hash {
+    let dest_is_delivery = data.destination_hash == *my_lxmf_dest_hash;
+    let dest_is_propagation =
+        my_propagation_dest_hash.is_some_and(|h| data.destination_hash == *h);
+    if !dest_is_delivery && !dest_is_propagation {
         return out;
     }
 
@@ -169,6 +173,14 @@ pub fn handle_incoming_data(
     out.proofs.push(
         min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me).to_bytes(),
     );
+
+    // [ARCH-2] Phase 3: DataPacket на propagation-dest — inner = 0xC0-batch,
+    // не одиночный LXMF. Ингестим в очередь, Packet-PROOF уже отправлен
+    // (= ack клиенту «принято нодой»), Lxmf-PROOF/LxmfReceived НЕ эмитим.
+    if dest_is_propagation {
+        handle_propagation_data(&plaintext, store, min_store::now_ms());
+        return out;
+    }
 
     let lxmf = match min_lxmf::parse(&plaintext) {
         Ok(m) => m,
@@ -293,7 +305,7 @@ pub fn handle_incoming_link_data(
             let kind = registry.get(&link_id).map(|s| s.target_kind);
             match kind {
                 Some(link_state::LinkTargetKind::Propagation) => {
-                    handle_propagation_link_data(&plain, store, now_ms);
+                    handle_propagation_data(&plain, store, now_ms);
                 }
                 _ => {
                     tracing::info!(
@@ -315,10 +327,12 @@ pub fn handle_incoming_link_data(
     }
 }
 
-/// Propagation push-batch поверх Link: `0xC0 || msgpack([timebase,[lxmf,…]])`
-/// (Min-internal-v1 dispatch-префикс — НЕ RNS REQUEST/RESPONSE; см.
-/// `IMPROVEMENTS.md` `[PROP-WIRE-COMPAT]`). Парсит и ингестит в очередь.
-fn handle_propagation_link_data(
+/// Propagation push-batch: `0xC0 || msgpack([timebase,[lxmf,…]])` (Min-internal-v1
+/// dispatch-префикс — НЕ RNS REQUEST/RESPONSE; см. `IMPROVEMENTS.md`
+/// `[PROP-WIRE-COMPAT]`). Парсит и ингестит в очередь. Вызывается из обоих
+/// путей: Link-data (`target_kind=Propagation`) и plain-DataPacket на
+/// `lxmf.propagation`-dest (`[ARCH-2]`, Phase 3).
+fn handle_propagation_data(
     plain: &[u8],
     store: Option<&min_store::Store>,
     now_ms: i64,

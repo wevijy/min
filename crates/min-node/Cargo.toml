@@ -38,3 +38,4 @@ min-store = { path = "../min-store" }
 min-packet = { path = "../min-packet" }
 min-crypto = { path = "../min-crypto" }
 min-lxmf = { path = "../min-lxmf" }
+min-path = { path = "../min-path" }

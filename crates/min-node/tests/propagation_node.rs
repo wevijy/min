@@ -9,10 +9,13 @@
 
 use std::time::{Duration, Instant};
 
-use min_crypto::Token;
+use min_crypto::{encrypt as identity_encrypt, Token};
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::handlers::{build_self_announce, handle_incoming_link_data};
+use min_node::handlers::{
+    build_self_announce, handle_incoming_data, handle_incoming_link_data,
+};
+use min_path::PathTable;
 use min_node::link_state::{
     LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind,
 };
@@ -116,6 +119,123 @@ fn delivery_link_data_does_not_ingest() {
         store.propagation_list_for_dest(&bob_dest).unwrap().is_empty(),
         "delivery-link не должен ингестить в propagation-очередь"
     );
+}
+
+// ─── [ARCH-2] Phase 3 Slice 1: plain-DataPacket propagation ingest ───
+
+/// Identity-encrypted DataPacket к `node_prop_hash` с произвольным plaintext
+/// (как клиент шлёт propagation-push: тот же конверт что обычный LXMF send).
+fn prop_datapacket(
+    node: &PrivateIdentity,
+    node_prop_hash: [u8; 16],
+    plaintext: &[u8],
+) -> DataPacket {
+    let envelope = identity_encrypt(&node.public(), plaintext);
+    DataPacket::new(node_prop_hash, envelope, CONTEXT_NONE)
+}
+
+fn batch_plain(messages: &[Vec<u8>]) -> Vec<u8> {
+    let mut p = vec![0xC0u8];
+    p.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages));
+    p
+}
+
+/// Plain-DataPacket на propagation-dest ноды → ингест в очередь; Packet-PROOF
+/// эмитится (ack клиенту), Lxmf-PROOF/LxmfReceived НЕ эмитятся.
+#[test]
+fn plain_datapacket_to_propagation_dest_ingests_batch() {
+    let store = Store::open_in_memory().unwrap();
+    let node = PrivateIdentity::generate();
+    let node_lxmf =
+        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let node_prop =
+        Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
+    let bob = PrivateIdentity::generate();
+    let (bob_dest, msgs) = two_msgs_for(&bob);
+
+    let pkt = prop_datapacket(&node, node_prop.hash, &batch_plain(&msgs));
+    let out = handle_incoming_data(
+        &pkt,
+        &node,
+        &node_lxmf.hash,
+        Some(&node_prop.hash),
+        &PathTable::new(),
+        Some(&store),
+    );
+
+    assert_eq!(out.proofs.len(), 1, "Packet-PROOF = ack клиенту");
+    assert!(out.lxmf.is_none(), "propagation-путь не эмитит LxmfReceived");
+    let q = store.propagation_list_for_dest(&bob_dest).unwrap();
+    assert_eq!(q.len(), 2);
+
+    // Идемпотентность: повтор → дедуп по transient_id.
+    let _ = handle_incoming_data(
+        &prop_datapacket(&node, node_prop.hash, &batch_plain(&msgs)),
+        &node,
+        &node_lxmf.hash,
+        Some(&node_prop.hash),
+        &PathTable::new(),
+        Some(&store),
+    );
+    assert_eq!(store.propagation_list_for_dest(&bob_dest).unwrap().len(), 2);
+}
+
+/// Без `my_propagation_dest_hash` (нода не в propagation-режиме) пакет на
+/// propagation-dest = «не наш» → ничего не ингестится, PROOF не эмитится.
+#[test]
+fn plain_datapacket_propagation_disabled_is_not_ours() {
+    let store = Store::open_in_memory().unwrap();
+    let node = PrivateIdentity::generate();
+    let node_lxmf =
+        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let node_prop =
+        Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
+    let bob = PrivateIdentity::generate();
+    let (bob_dest, msgs) = two_msgs_for(&bob);
+
+    let pkt = prop_datapacket(&node, node_prop.hash, &batch_plain(&msgs));
+    let out = handle_incoming_data(
+        &pkt,
+        &node,
+        &node_lxmf.hash,
+        None, // propagation отключена
+        &PathTable::new(),
+        Some(&store),
+    );
+
+    assert!(out.proofs.is_empty(), "не наш dest → ноль PROOF");
+    assert!(out.lxmf.is_none());
+    assert!(store.propagation_list_for_dest(&bob_dest).unwrap().is_empty());
+}
+
+/// Неверный dispatch-префикс (`0xC1` вместо `0xC0`) → batch отбрасывается,
+/// очередь пуста, но Packet-PROOF всё равно эмитится (decrypt удался).
+#[test]
+fn plain_datapacket_wrong_prefix_dropped_but_proof_emitted() {
+    let store = Store::open_in_memory().unwrap();
+    let node = PrivateIdentity::generate();
+    let node_lxmf =
+        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let node_prop =
+        Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
+    let bob = PrivateIdentity::generate();
+    let (bob_dest, msgs) = two_msgs_for(&bob);
+
+    let mut bad = vec![0xC1u8]; // неверный префикс
+    bad.extend_from_slice(&min_lxmf::encode_propagation_batch(1.0, &msgs));
+    let pkt = prop_datapacket(&node, node_prop.hash, &bad);
+    let out = handle_incoming_data(
+        &pkt,
+        &node,
+        &node_lxmf.hash,
+        Some(&node_prop.hash),
+        &PathTable::new(),
+        Some(&store),
+    );
+
+    assert_eq!(out.proofs.len(), 1, "decrypt удался → Packet-PROOF есть");
+    assert!(out.lxmf.is_none());
+    assert!(store.propagation_list_for_dest(&bob_dest).unwrap().is_empty());
 }
 
 /// Одно-направленный мок-транспорт для node_loop-драйва: `recv` паркуется
