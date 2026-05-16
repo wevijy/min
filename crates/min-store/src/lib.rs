@@ -8,7 +8,7 @@
 //! - **WAL journal mode** — конкурентный чтение во время записи.
 //! - **foreign_keys = ON** — `proof_index.outbox_id` каскад при удалении outbox row.
 //! - **Версионирование схемы** — таблица `schema_version`, миграция через
-//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v3.
+//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v4.
 
 use std::path::Path;
 
@@ -19,6 +19,7 @@ pub mod inbox;
 pub mod known_dest;
 pub mod outbox;
 pub mod proof;
+pub mod propagation;
 pub mod retry;
 
 #[derive(Debug, Error)]
@@ -91,6 +92,10 @@ impl Store {
             tx.execute_batch(include_str!("migrations/0003_outbox_plaintext.sql"))?;
             tx.execute("INSERT INTO schema_version (version) VALUES (3)", [])?;
         }
+        if current < 4 {
+            tx.execute_batch(include_str!("migrations/0004_propagation_queue.sql"))?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (4)", [])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -116,7 +121,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
     }
 
     #[test]
@@ -134,7 +139,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -168,7 +173,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
@@ -211,7 +216,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         // Колонки content/title существуют и NULL для legacy строки.
         let content: Option<Vec<u8>> = s
             .conn
@@ -223,6 +228,69 @@ mod tests {
             .query_row("SELECT title FROM outbox WHERE id = 1", [], |r| r.get(0))
             .unwrap();
         assert!(title.is_none());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn migrate_upgrades_v3_to_v4() {
+        // DEBT-5: БД, оставленная v3-бинарником (outbox+inbox с данными).
+        // После миграции до v4 старые строки обязаны выжить, появляется
+        // пустая propagation_queue.
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+            conn.execute_batch(include_str!("migrations/0001_init.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("migrations/0002_send_id.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("migrations/0003_outbox_plaintext.sql"))
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO schema_version (version) VALUES (1), (2), (3);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
+                 VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
+                rusqlite::params![&[0x33u8; 16][..], b"v3-payload".as_ref(), 3000i64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO inbox (from_hash, content, received_at_ms) \
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params![&[0x44u8; 16][..], b"v3-inbox".as_ref(), 3001i64],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&tmp).expect("re-open after v3");
+        let v: i64 = s
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 4);
+        // Старые данные v3 выжили.
+        let payload: Vec<u8> = s
+            .conn
+            .query_row("SELECT payload FROM outbox WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(payload, b"v3-payload");
+        let inbox_content: Vec<u8> = s
+            .conn
+            .query_row("SELECT content FROM inbox WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(inbox_content, b"v3-inbox");
+        // Новая таблица существует и пуста.
+        let n: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM propagation_queue", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
         let _ = std::fs::remove_file(&tmp);
     }
 
