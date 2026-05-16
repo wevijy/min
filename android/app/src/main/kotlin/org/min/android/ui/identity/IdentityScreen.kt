@@ -31,7 +31,6 @@ import org.min.android.ui.components.QrImage
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,14 +104,13 @@ private fun IdentityBody(name: String, hash: String) {
             Text(
                 name,
                 color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.headlineSmall,
             )
             TextButton(onClick = { /* placeholder — Phase 5 */ }) {
                 Text(
                     stringResource(R.string.id_change_name),
                     color = MaterialTheme.colorScheme.primary,
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
         }
@@ -128,7 +126,7 @@ private fun IdentityBody(name: String, hash: String) {
             Text(
                 stringResource(R.string.id_your_id).uppercase(),
                 color = MaterialTheme.minColors.text2,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.labelMedium,
             )
             Spacer(Modifier.height(6.dp))
             Text(
@@ -151,7 +149,7 @@ private fun IdentityBody(name: String, hash: String) {
                 Text(
                     stringResource(R.string.id_show_qr),
                     color = MaterialTheme.colorScheme.primary,
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
         }
@@ -167,7 +165,7 @@ private fun IdentityBody(name: String, hash: String) {
             Text(
                 stringResource(R.string.id_backup_phrase).uppercase(),
                 color = MaterialTheme.minColors.text2,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.labelMedium,
             )
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -189,12 +187,11 @@ private fun IdentityBody(name: String, hash: String) {
             modifier = Modifier.padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("⚠️", fontSize = 13.sp)
+            Text("⚠️", style = MaterialTheme.typography.bodySmall)
             Text(
                 stringResource(R.string.id_backup_warn),
                 color = MaterialTheme.minColors.text2,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
         Spacer(Modifier.height(20.dp))
@@ -218,7 +215,7 @@ private fun PlaceholderButton(
     ) {
         Icon(icon, contentDescription = null, modifier = Modifier.height(16.dp))
         Spacer(Modifier.width(6.dp))
-        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(label, style = MaterialTheme.typography.labelLarge)
     }
 }
 
@@ -237,8 +234,7 @@ private fun QrContactDialog(name: String, rawHash: String, onDismiss: () -> Unit
                 Text(
                     stringResource(R.string.qr_title),
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleLarge,
                 )
                 Spacer(Modifier.height(14.dp))
                 QrImage(content = content, modifier = Modifier.size(240.dp))
@@ -253,7 +249,7 @@ private fun QrContactDialog(name: String, rawHash: String, onDismiss: () -> Unit
                 Text(
                     stringResource(R.string.qr_hint),
                     color = MaterialTheme.minColors.text2,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
                 Spacer(Modifier.height(12.dp))

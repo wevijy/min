@@ -29,9 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import org.min.android.MinApp
 import org.min.android.NodeConfig
@@ -83,7 +81,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     Text(
                         stringResource(R.string.net_nearby_on),
                         color = MaterialTheme.minColors.text2,
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 } else {
                     PillButton(
@@ -135,14 +133,18 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 }
                 ui.error?.let {
                     Spacer(Modifier.height(8.dp))
-                    Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 if (running) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         stringResource(R.string.svc_peers, ui.peers.size),
                         color = MaterialTheme.minColors.text2,
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
@@ -158,8 +160,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     Text(
                         stringResource(R.string.net_bridge),
                         color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f),
                     )
                     Toggle(on = false, enabled = false)
@@ -167,7 +168,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 Text(
                     stringResource(R.string.net_bridge_body),
                     color = MaterialTheme.minColors.text2,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 6.dp),
                 )
             }
@@ -182,7 +183,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 Text(
                     stringResource(R.string.net_prop_body),
                     color = MaterialTheme.minColors.text2,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
                 OutlinedTextField(
@@ -215,14 +216,14 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     Text(
                         stringResource(R.string.net_prop_invalid),
                         color = MaterialTheme.colorScheme.error,
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 } else if (propSaved) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         stringResource(R.string.net_prop_saved),
                         color = MaterialTheme.minColors.text2,
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
@@ -236,7 +237,7 @@ private fun SectionLabel(text: String) {
     Text(
         text.uppercase(),
         color = MaterialTheme.minColors.text2,
-        fontSize = 12.sp,
+        style = MaterialTheme.typography.labelMedium,
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
     )
 }
@@ -267,7 +268,7 @@ private fun TransportRow(icon: ImageVector, name: String, on: Boolean, enabled: 
         Text(
             name,
             color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 15.sp,
+            style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.weight(1f),
         )
         Toggle(on = on, enabled = enabled)

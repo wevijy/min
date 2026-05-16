@@ -23,9 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import org.min.android.R
 import org.min.android.service.NodeViewModel
@@ -51,13 +49,12 @@ fun NearbyScreen(
             Text(
                 stringResource(R.string.nearby_title),
                 color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.displaySmall,
             )
             Text(
                 stringResource(R.string.nearby_hint),
                 color = MaterialTheme.minColors.text2,
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp),
             )
         }
@@ -70,7 +67,7 @@ fun NearbyScreen(
                     Text(
                         stringResource(R.string.nearby_empty),
                         color = MaterialTheme.minColors.text2,
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(16.dp),
                     )
                 }
@@ -92,7 +89,7 @@ fun NearbyScreen(
                                 Text(
                                     stringResource(R.string.btn_write),
                                     color = MaterialTheme.colorScheme.primary,
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                 )
                             }
                         },
@@ -109,7 +106,7 @@ fun NearbyScreen(
                 Text(
                     stringResource(R.string.big_net_off),
                     color = MaterialTheme.minColors.text2,
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surface)
@@ -134,11 +131,14 @@ private fun GroupHeader(dot: androidx.compose.ui.graphics.Color, label: String, 
         Text(
             label.uppercase(),
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.labelMedium,
         )
         if (count >= 0) {
-            Text("· $count", color = MaterialTheme.minColors.text2, fontSize = 13.sp)
+            Text(
+                "· $count",
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }
