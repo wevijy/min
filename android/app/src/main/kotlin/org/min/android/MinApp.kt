@@ -49,9 +49,12 @@ class MinApp : Application() {
         ContextCompat.startForegroundService(this, Intent(this, MinService::class.java))
     }
 
-    // SEC-1: dek=null → legacy plaintext (backward-compat). Slice 3 заменит
-    // на распакованный из Android Keystore device-DEK (sealed at-rest).
-    val nodeApi: NodeApi by lazy { NodeApi(filesDir.absolutePath, null) }
+    // SEC-1 (Slice 3): device-DEK из AndroidKeyStore-обёрнутого ключа →
+    // Rust запечатывает <name>.identity at-rest. Legacy plaintext-файл
+    // мигрируется в sealed при первой загрузке (Rust read_identity).
+    val nodeApi: NodeApi by lazy {
+        NodeApi(filesDir.absolutePath, IdentityDek.getOrCreate(this))
+    }
 
     val prefs: SharedPreferences by lazy {
         getSharedPreferences(PREFS, Context.MODE_PRIVATE)
