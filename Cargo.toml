@@ -8,6 +8,7 @@ members = [
     "crates/min-path",
     "crates/min-transport",
     "crates/min-store",
+    "crates/min-channel",
     "crates/min-node",
     "crates/min-cli",
     "crates/min-ffi",
