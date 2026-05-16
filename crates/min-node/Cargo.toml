@@ -30,4 +30,8 @@ hex = { workspace = true }
 rand = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
+tokio-util = { workspace = true }
+min-transport = { path = "../min-transport" }
+min-identity = { path = "../min-identity" }
+min-store = { path = "../min-store" }
