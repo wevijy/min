@@ -710,6 +710,112 @@ retries = 1
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Phase 3d: два конкурентных `send_lxmf` на ОДИН неизвестный destination.
+/// До фикса `pending_path: HashMap<dest, PathWait>` keyed by dest_hash —
+/// второй `pending_path.insert` затирал первый `PathWait`, осиротевшая
+/// первая строка добивалась `outbox_tick`'ом как `lost-during-resolution`,
+/// и только один из двух send_id получал `Failed{NoPath}`. После фикса
+/// (multi-waiter `PendingResolve`) оба waiter'а разрешаются одной
+/// path-резолюцией и оба получают `Failed{NoPath}` при исчерпании retries.
+/// Детерминированный NoPath-вариант: нет пира, fast pathfinder-config
+/// (exhaustion ≈2s, до 10s `outbox_tick`), не зависит от гонки с killer'ом.
+#[test]
+fn send_lxmf_concurrent_unknown_dest_both_fail_with_nopath() {
+    let dir = temp_dir("pathfinder-concurrent");
+    std::fs::write(
+        dir.join("config.toml"),
+        r#"
+[pathfinder]
+request_timeout_secs = 1
+retry_grace_secs = 0
+retry_jitter_ms = 0
+retries = 1
+"#,
+    )
+    .unwrap();
+
+    let api = NodeApi::new(dir.to_string_lossy().into_owned());
+    api.identity_create("bob".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        api.start_listen(
+            "bob".to_string(),
+            "127.0.0.1:0".to_string(),
+            "delivery".to_string(),
+        )
+        .await
+        .unwrap();
+
+        // Один и тот же неизвестный destination для обоих сообщений.
+        let dest = "0123456789abcdef0123456789abcdef".to_string();
+        let send_id_a = api
+            .send_lxmf(None, dest.clone(), "".to_string(), "msg-A".to_string())
+            .await
+            .expect("send_lxmf A returned error");
+        let send_id_b = api
+            .send_lxmf(None, dest.clone(), "".to_string(), "msg-B".to_string())
+            .await
+            .expect("send_lxmf B returned error");
+        assert_ne!(send_id_a, send_id_b, "send_id'ы должны быть различны");
+
+        // Копим финальный Failed-reason на каждый send_id. Крутим достаточно
+        // долго, чтобы пре-фикс детерминированно проиграл: осиротевший
+        // send_id добивается `outbox_tick`'ом (~10s) с reason != NoPath.
+        let mut reason_a: Option<String> = None;
+        let mut reason_b: Option<String> = None;
+        for _ in 0..18 {
+            if reason_a.is_some() && reason_b.is_some() {
+                break;
+            }
+            let Some(ev) = recv_with_timeout(&api, Duration::from_secs(1)).await else {
+                continue;
+            };
+            let NodeEvent::SendReceipt {
+                send_id: ref sid,
+                ref status,
+            } = ev
+            else {
+                continue;
+            };
+            if let SendStatus::Failed { reason } = status {
+                if *sid == send_id_a {
+                    reason_a = Some(reason.clone());
+                } else if *sid == send_id_b {
+                    reason_b = Some(reason.clone());
+                } else {
+                    panic!("unexpected send_id in receipt: {sid}");
+                }
+            }
+        }
+
+        let reason_a = reason_a.expect("send_id_a не получил ни одного Failed");
+        let reason_b = reason_b.expect("send_id_b не получил ни одного Failed");
+        assert!(
+            reason_a.contains("NoPath"),
+            "send_id_a (msg-A) должен Failed{{NoPath}}, got {reason_a:?}"
+        );
+        assert!(
+            reason_b.contains("NoPath"),
+            "send_id_b (msg-B) должен Failed{{NoPath}}, got {reason_b:?}"
+        );
+
+        let stop_result =
+            tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
+        assert!(
+            matches!(stop_result, Ok(Ok(()))),
+            "stop hung or errored: {stop_result:?}"
+        );
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// `send_lxmf` без работающего узла → `NotRunning`.
 #[test]
 fn send_lxmf_when_idle_returns_not_running() {

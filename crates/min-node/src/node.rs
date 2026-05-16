@@ -31,20 +31,29 @@ use crate::relay::{
 };
 use crate::sender::build_lxmf_datapacket;
 
-/// Pending pathfinder-запись: исходящий LXMF ждёт path-разрешения.
-/// Plaintext title/content держим in-memory, payload в outbox пустой
-/// до момента resume через `AnnounceReceived` (см. Phase 3b plan, Risk #2).
-struct PathWait {
+/// Один waiter за path-разрешением: исходящий LXMF ждёт, пока разрешится
+/// общий destination. Plaintext title/content держим in-memory, payload
+/// в outbox пустой до resume через `AnnounceReceived` (Phase 3b plan, Risk #2).
+struct PathWaiter {
     send_id: String,
     outbox_id: i64,
     title: Vec<u8>,
     content: Vec<u8>,
+}
+
+/// Pending path-разрешение для одного destination. Phase 3d: несколько
+/// конкурентных `send_lxmf` на ОДИН неизвестный dest разделяют одну
+/// path-резолюцию — единый in-flight PathRequest и общий retry-clock.
+/// Присоединение нового waiter'а НЕ ре-broadcast'ит PR и НЕ сбрасывает
+/// `attempt`/`phase` (иначе второй send затирал бы первого — баг до 3d).
+struct PendingResolve {
+    waiters: Vec<PathWaiter>,
     /// Номер текущей попытки (0-индекс). На retry инкрементируется до отправки.
     attempt: u32,
     phase: PathPhase,
 }
 
-/// Фаза `PathWait`. Каждая фаза несёт момент следующего действия таймера —
+/// Фаза `PendingResolve`. Каждая фаза несёт момент следующего действия таймера —
 /// state-machine не нуждается в отдельных полях `last_sent_at`.
 enum PathPhase {
     /// PathRequest отправлен, ждём AnnounceReceived до `deadline`.
@@ -150,7 +159,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     }
 
     let pathfinder_cfg = config.pathfinder;
-    let mut pending_path: HashMap<[u8; 16], PathWait> = HashMap::new();
+    let mut pending_path: HashMap<[u8; 16], PendingResolve> = HashMap::new();
     let mut path_retry_tick =
         tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
@@ -361,22 +370,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // Pathfinder resume: если pending_path ждёт
                                     // этот destination — поднимаем pub_id из verify()
                                     // и отправляем отложенный LXMF.
-                                    if let Some(wait) =
+                                    if let Some(resolve) =
                                         pending_path.remove(&outcome.destination_hash)
                                     {
                                         if let Some(entry) =
                                             path_table.get(&outcome.destination_hash)
                                         {
                                             let recipient_pub = entry.public_identity.clone();
-                                            resume_pending_send(
-                                                wait,
-                                                outcome.destination_hash,
-                                                &recipient_pub,
-                                                &me,
-                                                &mut store,
-                                                &transport,
-                                                &events_tx,
-                                            ).await;
+                                            let attempt = resolve.attempt;
+                                            for waiter in resolve.waiters {
+                                                resume_pending_send(
+                                                    waiter,
+                                                    attempt,
+                                                    outcome.destination_hash,
+                                                    &recipient_pub,
+                                                    &me,
+                                                    &mut store,
+                                                    &transport,
+                                                    &events_tx,
+                                                ).await;
+                                            }
                                         }
                                     }
                                     emit(&events_tx, NodeEvent::AnnounceReceived {
@@ -473,8 +486,9 @@ pub fn open_store(path: &std::path::Path) -> Result<min_store::Store> {
 
 /// Диспатч входящей команды от caller'а. Stage-4 Phase 3b: PathTable hit →
 /// собираем DataPacket и отправляем; PathTable miss → broadcast PathRequest,
-/// заводим `PathWait` в `pending_path`, ждём AnnounceReceived (resume) или
-/// исчерпание retry'ев (Failed{NoPath}).
+/// заводим/дополняем `PendingResolve` в `pending_path` (Phase 3d: несколько
+/// waiter'ов на один dest), ждём AnnounceReceived (resume) или исчерпание
+/// retry'ев (Failed{NoPath}).
 #[allow(clippy::too_many_arguments)]
 async fn handle_command<T: Transport>(
     cmd: NodeCommand,
@@ -483,7 +497,7 @@ async fn handle_command<T: Transport>(
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<mpsc::Sender<NodeEvent>>,
-    pending_path: &mut HashMap<[u8; 16], PathWait>,
+    pending_path: &mut HashMap<[u8; 16], PendingResolve>,
     pathfinder_cfg: &PathfinderConfig,
 ) {
     match cmd {
@@ -580,21 +594,30 @@ async fn handle_command<T: Transport>(
                 status: SendStatus::Queued,
             });
 
-            broadcast_path_request(recipient_hash, transport).await;
-
-            let deadline = tokio::time::Instant::now()
-                + Duration::from_secs(pathfinder_cfg.request_timeout_secs);
-            pending_path.insert(
-                recipient_hash,
-                PathWait {
-                    send_id: send_id.clone(),
-                    outbox_id,
-                    title,
-                    content,
-                    attempt: 0,
-                    phase: PathPhase::AwaitingResponse { deadline },
-                },
-            );
+            let waiter = PathWaiter {
+                send_id: send_id.clone(),
+                outbox_id,
+                title,
+                content,
+            };
+            match pending_path.entry(recipient_hash) {
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    // Уже есть in-flight path-резолюция на этот dest —
+                    // присоединяемся waiter'ом. НЕ ре-broadcast'им PR и НЕ
+                    // трогаем attempt/phase: общий retry-clock дорешает путь.
+                    e.get_mut().waiters.push(waiter);
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    broadcast_path_request(recipient_hash, transport).await;
+                    let deadline = tokio::time::Instant::now()
+                        + Duration::from_secs(pathfinder_cfg.request_timeout_secs);
+                    e.insert(PendingResolve {
+                        waiters: vec![waiter],
+                        attempt: 0,
+                        phase: PathPhase::AwaitingResponse { deadline },
+                    });
+                }
+            }
             emit(events_tx, NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Resolving,
@@ -620,7 +643,7 @@ async fn broadcast_path_request<T: Transport>(dest_hash: [u8; 16], transport: &T
 /// AwaitingResponse истёк → Grace (если remained retries) или удаление с Failed.
 /// Grace истёк → следующая попытка PR, AwaitingResponse.
 async fn drive_pending_path<T: Transport>(
-    pending_path: &mut HashMap<[u8; 16], PathWait>,
+    pending_path: &mut HashMap<[u8; 16], PendingResolve>,
     pathfinder_cfg: &PathfinderConfig,
     store: &mut min_store::Store,
     transport: &T,
@@ -665,29 +688,36 @@ async fn drive_pending_path<T: Transport>(
     }
 
     for dest in to_fail {
-        if let Some(wait) = pending_path.remove(&dest) {
-            if let Err(e) = store.outbox_mark_dead(wait.outbox_id, "NoPath exhausted") {
-                warn!(error = %e, outbox_id = wait.outbox_id,
-                    "outbox_mark_dead failed on pathfinder exhaustion");
+        if let Some(resolve) = pending_path.remove(&dest) {
+            let attempt = resolve.attempt;
+            for waiter in resolve.waiters {
+                if let Err(e) =
+                    store.outbox_mark_dead(waiter.outbox_id, "NoPath exhausted")
+                {
+                    warn!(error = %e, outbox_id = waiter.outbox_id,
+                        "outbox_mark_dead failed on pathfinder exhaustion");
+                }
+                info!(
+                    send_id = %waiter.send_id,
+                    dest = %hex::encode(dest),
+                    attempts = attempt + 1,
+                    "pathfinder exhausted — emitting Failed{{NoPath}}"
+                );
+                emit(events_tx, NodeEvent::SendReceipt {
+                    send_id: waiter.send_id,
+                    status: SendStatus::Failed { reason: "NoPath".to_string() },
+                });
             }
-            info!(
-                send_id = %wait.send_id,
-                dest = %hex::encode(dest),
-                attempts = wait.attempt + 1,
-                "pathfinder exhausted — emitting Failed{{NoPath}}"
-            );
-            emit(events_tx, NodeEvent::SendReceipt {
-                send_id: wait.send_id,
-                status: SendStatus::Failed { reason: "NoPath".to_string() },
-            });
         }
     }
 }
 
 /// Pathfinder resume: путь разрешён (получен Announce для нужного destination),
 /// собираем wire, обновляем payload в outbox, отправляем, эмитим Sending.
+#[allow(clippy::too_many_arguments)]
 async fn resume_pending_send<T: Transport>(
-    wait: PathWait,
+    waiter: PathWaiter,
+    attempt: u32,
     dest_hash: [u8; 16],
     recipient_pub: &PublicIdentity,
     me: &PrivateIdentity,
@@ -701,15 +731,15 @@ async fn resume_pending_send<T: Transport>(
         .unwrap_or(0.0);
 
     let (wire, packet_hash) = match build_lxmf_datapacket(
-        me, recipient_pub, dest_hash, &wait.title, &wait.content, timestamp,
+        me, recipient_pub, dest_hash, &waiter.title, &waiter.content, timestamp,
     ) {
         Ok(t) => t,
         Err(e) => {
-            warn!(error = %e, outbox_id = wait.outbox_id,
+            warn!(error = %e, outbox_id = waiter.outbox_id,
                 "build_lxmf_datapacket failed on resume");
-            let _ = store.outbox_mark_dead(wait.outbox_id, "resume build failed");
+            let _ = store.outbox_mark_dead(waiter.outbox_id, "resume build failed");
             emit(events_tx, NodeEvent::SendReceipt {
-                send_id: wait.send_id,
+                send_id: waiter.send_id,
                 status: SendStatus::Failed { reason: format!("build: {e}") },
             });
             return;
@@ -717,26 +747,26 @@ async fn resume_pending_send<T: Transport>(
     };
 
     let now_ms = min_store::now_ms();
-    if let Err(e) = store.outbox_update_payload(wait.outbox_id, &wire) {
-        warn!(error = %e, outbox_id = wait.outbox_id, "outbox_update_payload failed");
+    if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &wire) {
+        warn!(error = %e, outbox_id = waiter.outbox_id, "outbox_update_payload failed");
     }
-    match store.outbox_promote_to_in_flight(wait.outbox_id) {
+    match store.outbox_promote_to_in_flight(waiter.outbox_id) {
         Ok(true) => {}
-        Ok(false) => warn!(outbox_id = wait.outbox_id,
+        Ok(false) => warn!(outbox_id = waiter.outbox_id,
             "promote_to_in_flight on resume: row not in pending"),
-        Err(e) => warn!(error = %e, outbox_id = wait.outbox_id,
+        Err(e) => warn!(error = %e, outbox_id = waiter.outbox_id,
             "promote_to_in_flight failed on resume"),
     }
 
     info!(
-        send_id = %wait.send_id,
+        send_id = %waiter.send_id,
         dest = %hex::encode(dest_hash),
-        attempts = wait.attempt + 1,
+        attempts = attempt + 1,
         "pathfinder resolved — resuming send"
     );
 
     send_lxmf_now(
-        wait.send_id, wait.outbox_id, dest_hash, wire, packet_hash,
+        waiter.send_id, waiter.outbox_id, dest_hash, wire, packet_hash,
         store, transport, events_tx, now_ms,
     ).await;
 }
