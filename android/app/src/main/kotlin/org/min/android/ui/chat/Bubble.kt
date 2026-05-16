@@ -18,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors
 
@@ -55,8 +54,7 @@ fun Bubble(msg: ChatMsg, onRetry: (() -> Unit)? = null) {
             Text(
                 text = msg.text,
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 14.5.sp,
-                lineHeight = 19.sp,
+                style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.padding(end = if (mine) 44.dp else 30.dp, bottom = 10.dp),
             )
             Row(
@@ -68,10 +66,14 @@ fun Bubble(msg: ChatMsg, onRetry: (() -> Unit)? = null) {
                     Text(
                         "⚠",
                         color = MaterialTheme.colorScheme.error,
-                        fontSize = 10.sp,
+                        style = MaterialTheme.typography.labelSmall,
                     )
                 }
-                Text(time, color = MaterialTheme.minColors.text2, fontSize = 11.sp)
+                Text(
+                    time,
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.labelSmall,
+                )
                 if (mine) {
                     val c = when (msg.status) {
                         MsgStatus.DELIVERED -> MaterialTheme.minColors.ok

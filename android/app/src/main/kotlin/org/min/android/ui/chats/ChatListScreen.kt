@@ -22,10 +22,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import org.min.android.R
 import org.min.android.service.NodeViewModel
@@ -58,8 +56,7 @@ fun ChatListScreen(
             Text(
                 stringResource(R.string.chats_title),
                 color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.displaySmall,
             )
             Icon(
                 MinIcons.Search,
@@ -74,7 +71,7 @@ fun ChatListScreen(
                 Text(
                     stringResource(R.string.nearby_empty),
                     color = MaterialTheme.minColors.text2,
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(32.dp),
                 )
             }
@@ -94,15 +91,14 @@ fun ChatListScreen(
                             Text(
                                 c.name,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 c.lastText.ifBlank { "—" },
                                 color = MaterialTheme.minColors.text2,
-                                fontSize = 13.5.sp,
+                                style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -117,8 +113,7 @@ fun ChatListScreen(
                                 Text(
                                     c.unread.toString(),
                                     color = MaterialTheme.colorScheme.onPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelSmall,
                                 )
                             }
                         }

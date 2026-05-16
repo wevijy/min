@@ -30,9 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import org.min.android.R
 import org.min.android.service.NodeViewModel
@@ -80,13 +78,12 @@ fun ChatScreen(
                 Text(
                     peerName,
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleLarge,
                 )
                 Text(
                     stringResource(R.string.chat_via_wifi),
                     color = MaterialTheme.minColors.text2,
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.labelMedium,
                 )
             }
             Avatar(name = peerName, size = 32.dp)
@@ -97,7 +94,7 @@ fun ChatScreen(
                 Text(
                     stringResource(R.string.chat_empty),
                     color = MaterialTheme.minColors.text2,
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
         } else {
