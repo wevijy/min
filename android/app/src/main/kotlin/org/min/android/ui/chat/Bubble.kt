@@ -41,7 +41,7 @@ fun Bubble(msg: ChatMsg, onRetry: (() -> Unit)? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 2.dp),
+            .padding(horizontal = 16.dp, vertical = 1.dp),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
         Box(
@@ -49,7 +49,7 @@ fun Bubble(msg: ChatMsg, onRetry: (() -> Unit)? = null) {
                 .fillMaxWidth(0.78f)
                 .background(bg, shape)
                 .clickable(enabled = canRetry) { onRetry?.invoke() }
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
         ) {
             Text(
                 text = msg.text,
