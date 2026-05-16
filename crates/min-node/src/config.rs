@@ -167,7 +167,7 @@ impl Default for OutboxConfig {
 
 /// LXMF Propagation Node (Шаг 4.5). Оба поля default `false` —
 /// узел НЕ propagation-нода и не enforce'ит stamps пока явно не включено.
-#[derive(Debug, Deserialize, Clone, Copy, Default)]
+#[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct PropagationConfig {
     /// Узел работает как propagation-нода (принимает чужой LXMF в очередь
@@ -177,6 +177,21 @@ pub struct PropagationConfig {
     /// `false` = accept-all (задокументированная spam-дыра, см.
     /// `IMPROVEMENTS.md` SEC-2). Enforcement-валидатор — follow-up.
     pub enforce_stamps: bool,
+    /// Hex (32 симв = 16 байт) destination-hash propagation-ноды, КУДА
+    /// клиент пушит LXMF для оффлайн-получателя (Шаг 4.5 Phase 3 client-side).
+    /// `None` = клиент не использует propagation (fail как раньше).
+    pub node_dest_hex: Option<String>,
+}
+
+impl PropagationConfig {
+    /// Распарсить `node_dest_hex` в 16-байтный destination-hash.
+    /// `None` если поле не задано / некорректный hex / не 16 байт.
+    pub fn node_dest(&self) -> Option<[u8; 16]> {
+        let h = self.node_dest_hex.as_ref()?;
+        let bytes = hex::decode(h).ok()?;
+        let arr: [u8; 16] = bytes.try_into().ok()?;
+        Some(arr)
+    }
 }
 
 /// Per-interface настройки. Сейчас только зарезервированное `mode = "full"`.
@@ -239,6 +254,8 @@ mod tests {
         );
         assert!(!cfg.propagation.enabled);
         assert!(!cfg.propagation.enforce_stamps);
+        assert!(cfg.propagation.node_dest_hex.is_none());
+        assert!(cfg.propagation.node_dest().is_none());
         assert!(cfg.interface.is_empty());
     }
 
@@ -262,6 +279,26 @@ mod tests {
         let p: Config = toml::from_str(r#"propagation.enabled = true"#).unwrap();
         assert!(p.propagation.enabled);
         assert!(!p.propagation.enforce_stamps);
+
+        // node_dest_hex: валидный hex → Some([u8;16]).
+        let nd: Config = toml::from_str(
+            r#"propagation.node_dest_hex = "0123456789abcdef0123456789abcdef""#,
+        )
+        .unwrap();
+        assert_eq!(
+            nd.propagation.node_dest(),
+            Some([
+                0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45,
+                0x67, 0x89, 0xab, 0xcd, 0xef
+            ])
+        );
+        // невалидный hex / неверная длина → None (клиент просто не пушит).
+        let bad: Config =
+            toml::from_str(r#"propagation.node_dest_hex = "zz""#).unwrap();
+        assert!(bad.propagation.node_dest().is_none());
+        let short: Config =
+            toml::from_str(r#"propagation.node_dest_hex = "0123""#).unwrap();
+        assert!(short.propagation.node_dest().is_none());
     }
 
     #[test]
