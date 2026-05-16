@@ -14,6 +14,8 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
+use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
+
 /// Размер буфера приёма за один read. 8192 — компромисс между латентностью и аллокациями.
 const READ_CHUNK: usize = 8192;
 /// Максимальный размер незавершённого frame в буфере. Защита от malicious peer,
@@ -39,17 +41,19 @@ pub enum ClientError {
 pub struct TcpAnnounceClient {
     stream: TcpStream,
     rx_buf: Vec<u8>,
+    ifac: Option<IfacContext>,
 }
 
 impl TcpAnnounceClient {
     /// Подключиться к `addr` (например `127.0.0.1:4242`).
-    pub async fn connect(addr: &str) -> Result<Self, ClientError> {
+    pub async fn connect(addr: &str, ifac: Option<IfacContext>) -> Result<Self, ClientError> {
         let stream = TcpStream::connect(addr).await?;
         stream.set_nodelay(true)?;
-        debug!(addr, "TCP connected");
+        debug!(addr, ifac = ifac.is_some(), "TCP connected");
         Ok(Self {
             stream,
             rx_buf: Vec::with_capacity(READ_CHUNK),
+            ifac,
         })
     }
 
@@ -79,7 +83,7 @@ impl TcpAnnounceClient {
     }
 
     async fn send_raw(&mut self, raw: &[u8]) -> Result<(), ClientError> {
-        let framed = hdlc_encode(raw);
+        let framed = hdlc_encode(&apply_outbound(self.ifac.as_ref(), raw));
         trace!(packet_bytes = raw.len(), framed_bytes = framed.len(), "sending packet");
         self.stream.write_all(&framed).await?;
         self.stream.flush().await?;
@@ -185,10 +189,18 @@ impl TcpAnnounceClient {
         self.rx_buf.drain(..consumed);
 
         for frame in frames {
-            let raw = match hdlc_decode_frame(&frame) {
+            let decoded = match hdlc_decode_frame(&frame) {
                 Ok(b) => b,
                 Err(e) => {
                     warn!(error = %e, "битый HDLC frame, пропускаем");
+                    continue;
+                }
+            };
+            // IFAC: снять обёртку (None ⇒ чужой сегмент/forged/non-IFAC → drop).
+            let raw = match apply_inbound(self.ifac.as_ref(), decoded) {
+                Some(r) => r,
+                None => {
+                    trace!("IFAC reject (не наш сегмент), пропускаем");
                     continue;
                 }
             };
@@ -277,7 +289,7 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
 
 /// Удобный one-shot: подключиться, отправить один announce, корректно закрыть.
 pub async fn send_announce(addr: &str, packet: &AnnouncePacket) -> Result<(), ClientError> {
-    let mut client = TcpAnnounceClient::connect(addr).await?;
+    let mut client = TcpAnnounceClient::connect(addr, None).await?;
     client.send_announce(packet).await?;
     client.close().await?;
     Ok(())
@@ -358,11 +370,14 @@ impl TcpClientHandle {
 
 /// Подключиться persistent'но: установить TCP, spawn'нуть handler-task и
 /// вернуть [`TcpClientHandle`]. Эмитит `ClientEvent::Connected` сразу же.
-pub async fn connect_persistent(addr: &str) -> Result<TcpClientHandle, ClientError> {
+pub async fn connect_persistent(
+    addr: &str,
+    ifac: Option<IfacContext>,
+) -> Result<TcpClientHandle, ClientError> {
     let stream = TcpStream::connect(addr).await?;
     stream.set_nodelay(true)?;
     let peer_addr = stream.peer_addr()?;
-    debug!(%peer_addr, "TCP client connected (persistent)");
+    debug!(%peer_addr, ifac = ifac.is_some(), "TCP client connected (persistent)");
 
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_CAPACITY);
     let (events_tx, events_rx) = mpsc::channel::<ClientEvent>(CLIENT_EVENTS_CAPACITY);
@@ -375,7 +390,8 @@ pub async fn connect_persistent(addr: &str) -> Result<TcpClientHandle, ClientErr
 
     let events_tx_for_handler = events_tx.clone();
     tokio::spawn(async move {
-        let exit = handle_client(stream, peer_addr, events_tx_for_handler.clone(), out_rx).await;
+        let exit =
+            handle_client(stream, peer_addr, events_tx_for_handler.clone(), out_rx, ifac).await;
         match exit {
             Err(e) => debug!(%peer_addr, error = %e, "client connection ended"),
             Ok(()) => debug!(%peer_addr, "client connection ended"),
@@ -402,6 +418,7 @@ async fn handle_client(
     peer_addr: SocketAddr,
     events_tx: mpsc::Sender<ClientEvent>,
     mut out_rx: mpsc::Receiver<Vec<u8>>,
+    ifac: Option<IfacContext>,
 ) -> Result<(), ClientError> {
     let mut rx_buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
     let mut read_chunk = vec![0u8; READ_CHUNK];
@@ -418,7 +435,8 @@ async fn handle_client(
                                 limit: MAX_PENDING_FRAME,
                             });
                         }
-                        drain_client_frames(&mut rx_buf, peer_addr, &events_tx).await?;
+                        drain_client_frames(&mut rx_buf, peer_addr, &events_tx, ifac.as_ref())
+                            .await?;
                     }
                     Err(e) => return Err(ClientError::Io(e)),
                 }
@@ -426,7 +444,7 @@ async fn handle_client(
             out_res = out_rx.recv() => {
                 match out_res {
                     Some(raw) => {
-                        let framed = hdlc_encode(&raw);
+                        let framed = hdlc_encode(&apply_outbound(ifac.as_ref(), &raw));
                         if let Err(e) = stream.write_all(&framed).await {
                             return Err(ClientError::Io(e));
                         }
@@ -446,6 +464,7 @@ async fn drain_client_frames(
     rx_buf: &mut Vec<u8>,
     peer_addr: SocketAddr,
     events_tx: &mpsc::Sender<ClientEvent>,
+    ifac: Option<&IfacContext>,
 ) -> Result<(), ClientError> {
     let frames: Vec<Vec<u8>> = split_hdlc_frames(rx_buf)
         .into_iter()
@@ -461,10 +480,18 @@ async fn drain_client_frames(
     rx_buf.drain(..=last_flag);
 
     for frame in frames {
-        let raw = match hdlc_decode_frame(&frame) {
+        let decoded = match hdlc_decode_frame(&frame) {
             Ok(b) => b,
             Err(e) => {
                 warn!(%peer_addr, error = %e, "битый HDLC frame, пропускаем");
+                continue;
+            }
+        };
+        // IFAC: снять обёртку (None ⇒ чужой сегмент/forged/non-IFAC → drop).
+        let raw = match apply_inbound(ifac, decoded) {
+            Some(r) => r,
+            None => {
+                trace!(%peer_addr, "IFAC reject (не наш сегмент), пропускаем");
                 continue;
             }
         };

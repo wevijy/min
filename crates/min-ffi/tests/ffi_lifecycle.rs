@@ -60,7 +60,7 @@ async fn send_announce_to(addr: &str, name: &str) {
         min_node::handlers::generate_random_hash(),
         name.as_bytes(),
     );
-    let mut client = TcpAnnounceClient::connect(addr).await.unwrap();
+    let mut client = TcpAnnounceClient::connect(addr, None).await.unwrap();
     client.send_announce(&packet).await.unwrap();
     // Дать серверу прочитать пакет перед close (TCPClient half-shutdown иначе).
     tokio::time::sleep(Duration::from_millis(200)).await;

@@ -303,7 +303,7 @@ async fn announce(
         "sending announce"
     );
 
-    let mut client = TcpAnnounceClient::connect(&server)
+    let mut client = TcpAnnounceClient::connect(&server, None)
         .await
         .with_context(|| format!("connect {server}"))?;
     client.send_announce(&packet).await.context("send announce")?;
@@ -317,7 +317,7 @@ async fn announce(
 }
 
 async fn listen(server: String, seconds: u64) -> Result<()> {
-    let mut client = TcpAnnounceClient::connect(&server)
+    let mut client = TcpAnnounceClient::connect(&server, None)
         .await
         .with_context(|| format!("connect {server}"))?;
     info!(server, "listening for announces");
@@ -396,7 +396,7 @@ async fn run_client(
     let lxmf_aspects = [aspect.as_str()];
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
 
-    let mut client = TcpAnnounceClient::connect(&server)
+    let mut client = TcpAnnounceClient::connect(&server, None)
         .await
         .with_context(|| format!("connect {server}"))?;
 
@@ -678,7 +678,7 @@ async fn link_initiator(
         "sending LINK_REQUEST"
     );
 
-    let mut client = TcpAnnounceClient::connect(&server)
+    let mut client = TcpAnnounceClient::connect(&server, None)
         .await
         .with_context(|| format!("connect {server}"))?;
 
@@ -781,7 +781,7 @@ async fn send(
 
     // Persistent connection: announce + (path-request) + data в одном TCP. rnsd удаляет path
     // при закрытии TCP, так что если разделить — data придёт от «unknown peer».
-    let mut client = TcpAnnounceClient::connect(&server).await?;
+    let mut client = TcpAnnounceClient::connect(&server, None).await?;
 
     // 1. Свой announce — обеспечивает рreverse-path для recipient (rnsd должен знать обратный путь).
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])?;

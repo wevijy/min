@@ -520,7 +520,7 @@ impl NodeApi {
         let store = min_store::Store::open(&store_path)
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
-        let client = min_transport::tcp_client::connect_persistent(&peer_addr)
+        let client = min_transport::tcp_client::connect_persistent(&peer_addr, None)
             .await
             .map_err(|e| FfiError::Transport(e.to_string()))?;
         let resolved_peer = client.peer_addr().to_string();
