@@ -52,11 +52,24 @@ pub enum LinkRole {
     Responder,
 }
 
+/// Назначение Link-сессии (Шаг 4.5). Responder тегирует при LR-приёме по
+/// тому, к какому из наших destination'ов адресован LinkRequest; dispatch
+/// link-data маршрутизирует `CONTEXT_NONE` payload: `Delivery` → расшифровать
+/// + emit LxmfReceived; `Propagation` → parse `0xC0`-batch + ingest в очередь.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum LinkTargetKind {
+    #[default]
+    Delivery,
+    Propagation,
+}
+
 #[derive(Clone, Debug)]
 pub struct LinkSession {
     pub link_id: [u8; 16],
     pub derived_key: [u8; 64],
     pub role: LinkRole,
+    /// Назначение сессии (delivery vs propagation). Default `Delivery`.
+    pub target_kind: LinkTargetKind,
     pub state: LinkState,
     /// Когда состояние стало `Active`.
     pub activated_at: Instant,
@@ -218,6 +231,7 @@ mod tests {
             link_id: [0xAB; 16],
             derived_key: [0xCD; 64],
             role,
+            target_kind: LinkTargetKind::Delivery,
             state: LinkState::Active,
             activated_at: at,
             last_inbound: at,

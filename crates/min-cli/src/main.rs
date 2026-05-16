@@ -507,12 +507,18 @@ async fn run_server(
         "started run-server loop"
     );
 
+    let my_propagation_dest = if cfg.propagation.enabled {
+        Destination::single_input(&me.public(), "lxmf", &["propagation"]).ok()
+    } else {
+        None
+    };
     node_loop(
         server,
         NodeContext {
             identity_name,
             me,
             my_lxmf_dest,
+            my_propagation_dest,
             store,
             seconds,
             config: cfg,
@@ -587,12 +593,18 @@ async fn run_auto(
         "started run-auto loop"
     );
 
+    let my_propagation_dest = if app_cfg.propagation.enabled {
+        Destination::single_input(&me.public(), "lxmf", &["propagation"]).ok()
+    } else {
+        None
+    };
     node_loop(
         handle,
         NodeContext {
             identity_name,
             me,
             my_lxmf_dest,
+            my_propagation_dest,
             store,
             seconds,
             config: app_cfg,

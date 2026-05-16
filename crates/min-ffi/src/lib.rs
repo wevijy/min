@@ -466,13 +466,20 @@ impl NodeApi {
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
+        let config = self.load_config();
+        let my_propagation_dest = if config.propagation.enabled {
+            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
+        } else {
+            None
+        };
         let ctx = NodeContext {
             identity_name: identity,
             me,
             my_lxmf_dest,
+            my_propagation_dest,
             store,
             seconds: 0,
-            config: self.load_config(),
+            config,
             events_tx: Some(events_tx.clone()),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
@@ -521,13 +528,20 @@ impl NodeApi {
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
+        let config = self.load_config();
+        let my_propagation_dest = if config.propagation.enabled {
+            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
+        } else {
+            None
+        };
         let ctx = NodeContext {
             identity_name: identity,
             me,
             my_lxmf_dest,
+            my_propagation_dest,
             store,
             seconds: 0,
-            config: self.load_config(),
+            config,
             events_tx: Some(events_tx.clone()),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
@@ -599,13 +613,20 @@ impl NodeApi {
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
+        let config = self.load_config();
+        let my_propagation_dest = if config.propagation.enabled {
+            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
+        } else {
+            None
+        };
         let ctx = NodeContext {
             identity_name: identity,
             me,
             my_lxmf_dest,
+            my_propagation_dest,
             store,
             seconds: 0,
-            config: self.load_config(),
+            config,
             events_tx: Some(events_tx.clone()),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),

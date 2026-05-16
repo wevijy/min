@@ -35,3 +35,6 @@ tokio-util = { workspace = true }
 min-transport = { path = "../min-transport" }
 min-identity = { path = "../min-identity" }
 min-store = { path = "../min-store" }
+min-packet = { path = "../min-packet" }
+min-crypto = { path = "../min-crypto" }
+min-lxmf = { path = "../min-lxmf" }

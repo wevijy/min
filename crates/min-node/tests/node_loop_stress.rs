@@ -90,6 +90,7 @@ fn spawn_node() -> Harness {
         identity_name: "stress".to_string(),
         me,
         my_lxmf_dest,
+        my_propagation_dest: None,
         store,
         seconds: 0, // infinite — завершение только по cancel
         config,

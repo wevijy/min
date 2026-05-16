@@ -73,6 +73,10 @@ pub struct NodeContext {
     pub identity_name: String,
     pub me: PrivateIdentity,
     pub my_lxmf_dest: Destination,
+    /// Propagation-node destination (`lxmf.propagation`), если узел работает
+    /// как propagation-нода (`config.propagation.enabled`). `None` = обычный
+    /// узел. Шаг 4.5 Phase 2b.
+    pub my_propagation_dest: Option<Destination>,
     pub store: min_store::Store,
     /// Деадлайн в секундах (`0` = вечно).
     pub seconds: u64,
@@ -114,6 +118,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         identity_name,
         me,
         my_lxmf_dest,
+        my_propagation_dest,
         mut store,
         seconds,
         config,
@@ -413,7 +418,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             IncomingPacket::Data(data) => {
                                 tracing::debug!(?from, "data from peer");
                                 if data.destination_type == PacketDestinationType::Link {
-                                    handle_incoming_link_data(&data, &mut link_registry);
+                                    handle_incoming_link_data(
+                                        &data, &mut link_registry,
+                                        Some(&store), min_store::now_ms(),
+                                    );
                                 } else {
                                     let outcome = handle_incoming_data(
                                         &data, &me, &my_lxmf_dest.hash, &path_table, Some(&store),
@@ -440,7 +448,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     link_id = %hex::encode(min_packet::compute_link_id(&lr)),
                                     "LR received");
                                 if let Some(outcome) = handle_incoming_link_request(
-                                    &lr, &me, &my_lxmf_dest, &transport, from,
+                                    &lr, &me, &my_lxmf_dest,
+                                    my_propagation_dest.as_ref(),
+                                    &transport, from,
                                     &mut link_registry,
                                 ).await {
                                     emit(&events_tx, NodeEvent::LinkEstablished {

@@ -234,7 +234,12 @@ pub fn handle_incoming_data(
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
-pub fn handle_incoming_link_data(data: &DataPacket, registry: &mut LinkRegistry) {
+pub fn handle_incoming_link_data(
+    data: &DataPacket,
+    registry: &mut LinkRegistry,
+    store: Option<&min_store::Store>,
+    now_ms: i64,
+) {
     let link_id = data.destination_hash;
     let Some(key) = registry.derived_key(&link_id) else {
         tracing::debug!(
@@ -285,11 +290,19 @@ pub fn handle_incoming_link_data(data: &DataPacket, registry: &mut LinkRegistry)
         }
         min_packet::CONTEXT_NONE => {
             registry.note_inbound(&link_id, now);
-            tracing::info!(
-                link_id = %hex::encode(link_id),
-                text = %String::from_utf8_lossy(&plain),
-                "data over link"
-            );
+            let kind = registry.get(&link_id).map(|s| s.target_kind);
+            match kind {
+                Some(link_state::LinkTargetKind::Propagation) => {
+                    handle_propagation_link_data(&plain, store, now_ms);
+                }
+                _ => {
+                    tracing::info!(
+                        link_id = %hex::encode(link_id),
+                        text = %String::from_utf8_lossy(&plain),
+                        "data over link"
+                    );
+                }
+            }
         }
         other => {
             registry.note_inbound(&link_id, now);
@@ -299,6 +312,35 @@ pub fn handle_incoming_link_data(data: &DataPacket, registry: &mut LinkRegistry)
                 "DataPacket-over-Link с неизвестным context, refresh keepalive и ignore"
             );
         }
+    }
+}
+
+/// Propagation push-batch поверх Link: `0xC0 || msgpack([timebase,[lxmf,…]])`
+/// (Min-internal-v1 dispatch-префикс — НЕ RNS REQUEST/RESPONSE; см.
+/// `IMPROVEMENTS.md` `[PROP-WIRE-COMPAT]`). Парсит и ингестит в очередь.
+fn handle_propagation_link_data(
+    plain: &[u8],
+    store: Option<&min_store::Store>,
+    now_ms: i64,
+) {
+    let Some(store) = store else {
+        warn!("propagation link-data без store — drop");
+        return;
+    };
+    match plain.split_first() {
+        Some((&0xC0, body)) => match min_lxmf::parse_propagation_batch(body) {
+            Ok((_timebase, messages)) => {
+                let stored =
+                    crate::propagation::ingest_propagation_batch(store, &messages, now_ms);
+                info!(
+                    stored,
+                    total = messages.len(),
+                    "propagation batch ingested"
+                );
+            }
+            Err(e) => warn!(error = %e, "propagation batch parse failed"),
+        },
+        _ => warn!("propagation link-data: неизвестный dispatch-префикс, drop"),
     }
 }
 
@@ -312,18 +354,27 @@ pub async fn handle_incoming_link_request<T: Transport>(
     lr: &LinkRequest,
     me: &PrivateIdentity,
     my_lxmf_dest: &Destination,
+    my_propagation_dest: Option<&Destination>,
     transport: &T,
     from: TransportAddr,
     link_registry: &mut LinkRegistry,
 ) -> Option<LinkOutcome> {
-    if lr.destination_hash != my_lxmf_dest.hash {
+    // Шаг 4.5 Phase 2b: LR может быть к delivery- или propagation-destination
+    // (один identity-keypair, разные name_hash). Тегируем сессию для dispatch
+    // link-data. Тот же `me` для DH/подписи LP — RNS допускает несколько
+    // destination'ов на одну identity.
+    let target_kind = if lr.destination_hash == my_lxmf_dest.hash {
+        link_state::LinkTargetKind::Delivery
+    } else if my_propagation_dest.is_some_and(|d| d.hash == lr.destination_hash) {
+        link_state::LinkTargetKind::Propagation
+    } else {
         tracing::debug!(
             target_hash = %hex::encode(lr.destination_hash),
             my_hash = %hex::encode(my_lxmf_dest.hash),
             "LR не к нашему destination, игнор"
         );
         return None;
-    }
+    };
 
     let link_id = compute_link_id(lr);
     let my_ephemeral = PrivateIdentity::generate();
@@ -357,6 +408,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
         link_id,
         derived_key,
         role: link_state::LinkRole::Responder,
+        target_kind,
         state: link_state::LinkState::Active,
         activated_at: now,
         last_inbound: now,
