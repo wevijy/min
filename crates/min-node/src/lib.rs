@@ -17,6 +17,7 @@ pub mod pathfinder;
 pub mod propagation;
 pub mod relay;
 pub mod sender;
+pub mod stamp;
 
 pub use events::{
     AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome, NodeCommand, NodeEvent,
