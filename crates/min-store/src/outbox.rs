@@ -85,7 +85,7 @@ impl Store {
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
              VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
-            params![&dest_hash[..], payload, now_ms],
+            params![&dest_hash[..], self.seal_col(payload), now_ms],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -105,7 +105,14 @@ impl Store {
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, send_id, content, title) \
              VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4, ?5, ?6)",
-            params![&dest_hash[..], payload, now_ms, send_id, content, title],
+            params![
+                &dest_hash[..],
+                self.seal_col(payload),
+                now_ms,
+                send_id,
+                self.seal_col(content),
+                title.map(|t| self.seal_col(t))
+            ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -113,15 +120,15 @@ impl Store {
     /// Lookup outbox-строки по `send_id`. Для legacy строк (send_id NULL)
     /// никогда не возвращает совпадение.
     pub fn outbox_get_by_send_id(&self, send_id: &str) -> Result<Option<OutboxEntry>> {
-        let entry = self.conn
+        let raw = self.conn
             .query_row(
                 "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
                  FROM outbox WHERE send_id = ?1",
                 params![send_id],
-                row_to_entry,
+                row_to_raw,
             )
             .optional()?;
-        Ok(entry)
+        Ok(self.finalize_outbox_rows(raw.into_iter().collect())?.into_iter().next())
     }
 
     /// Прописать сгенерированный send_id в существующую строку. Идемпотентно
@@ -140,7 +147,7 @@ impl Store {
     pub fn outbox_update_payload(&self, id: i64, payload: &[u8]) -> Result<()> {
         self.conn.execute(
             "UPDATE outbox SET payload = ?1 WHERE id = ?2",
-            params![payload, id],
+            params![self.seal_col(payload), id],
         )?;
         Ok(())
     }
@@ -179,17 +186,20 @@ impl Store {
         now_ms: i64,
         limit: usize,
     ) -> Result<Vec<OutboxEntry>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
-             FROM outbox \
-             WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
-             ORDER BY next_attempt_at_ms ASC, id ASC \
-             LIMIT ?2",
-        )?;
-        let rows = stmt
-            .query_map(params![now_ms, limit as i64], row_to_entry)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        let raws: Vec<RawOutbox> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
+                 FROM outbox \
+                 WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
+                 ORDER BY next_attempt_at_ms ASC, id ASC \
+                 LIMIT ?2",
+            )?;
+            let rows = stmt
+                .query_map(params![now_ms, limit as i64], row_to_raw)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        self.finalize_outbox_rows(raws)
     }
 
     /// Targeted promote: одна строка `pending` → `in_flight`, `attempts += 1`.
@@ -207,8 +217,12 @@ impl Store {
 
     /// Атомарно забрать N сообщений готовых к отправке и пометить in_flight (inc attempts).
     pub fn outbox_claim_due(&mut self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
+        // `dek` извлекаем ДО tx: `tx` берёт `&mut self.conn`, поэтому
+        // `&self`-методы (`open_col`/`seal_col`) внутри недоступны →
+        // используем free-fns `crate::{open,seal}_with` с copy `dek`.
+        let dek = self.dek;
         let tx = self.conn.transaction()?;
-        let mut entries: Vec<OutboxEntry> = {
+        let raws: Vec<RawOutbox> = {
             let mut stmt = tx.prepare(
                 "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
                  FROM outbox \
@@ -217,17 +231,58 @@ impl Store {
                  LIMIT ?2",
             )?;
             let rows = stmt
-                .query_map(params![now_ms, limit as i64], row_to_entry)?
+                .query_map(params![now_ms, limit as i64], row_to_raw)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
-        for e in entries.iter_mut() {
+        let mut entries = Vec::with_capacity(raws.len());
+        for raw in raws {
+            let (payload, pl) = crate::open_with(&dek, &raw.payload)?;
+            let (content, cl) = match &raw.content {
+                Some(c) => {
+                    let (p, l) = crate::open_with(&dek, c)?;
+                    (Some(p), l)
+                }
+                None => (None, false),
+            };
+            let (title, tl) = match &raw.title {
+                Some(t) => {
+                    let (p, l) = crate::open_with(&dek, t)?;
+                    (Some(p), l)
+                }
+                None => (None, false),
+            };
+            let id = raw.id;
+            // Миграция legacy-строки — в ЭТОЙ ЖЕ транзакции (атомарно
+            // вместе со status-переходом; tmp+rename S2 не нужен — БД-движок).
+            if (pl || cl || tl) && dek.is_some() {
+                tx.execute(
+                    "UPDATE outbox SET payload = ?1, content = ?2, title = ?3 WHERE id = ?4",
+                    params![
+                        crate::seal_with(&dek, &payload),
+                        content.as_deref().map(|c| crate::seal_with(&dek, c)),
+                        title.as_deref().map(|t| crate::seal_with(&dek, t)),
+                        id
+                    ],
+                )?;
+            }
             tx.execute(
                 "UPDATE outbox SET status = 'in_flight', attempts = attempts + 1 WHERE id = ?1",
-                params![e.id],
+                params![id],
             )?;
-            e.status = Status::InFlight;
-            e.attempts += 1;
+            entries.push(OutboxEntry {
+                id,
+                dest_hash: raw.dest_hash,
+                payload,
+                status: Status::InFlight,
+                attempts: raw.attempts + 1,
+                created_at_ms: raw.created_at_ms,
+                next_attempt_at_ms: raw.next_attempt_at_ms,
+                last_error: raw.last_error,
+                send_id: raw.send_id,
+                content,
+                title,
+            });
         }
         tx.commit()?;
         Ok(entries)
@@ -295,36 +350,127 @@ impl Store {
     }
 
     pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
-        let entry = self.conn
+        let raw = self.conn
             .query_row(
                 "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
                  FROM outbox WHERE id = ?1",
                 params![id],
-                row_to_entry,
+                row_to_raw,
             )
             .optional()?;
-        Ok(entry)
+        Ok(self.finalize_outbox_rows(raw.into_iter().collect())?.into_iter().next())
     }
 
     /// Все исходящие строки (любой статус), старые → новые. Для history-readback
     /// на старте Android. Legacy строки без plaintext (`content IS NULL`,
     /// schema < v3) исключены — их текст невосстановим.
     pub fn outbox_list(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
-             FROM outbox \
-             WHERE content IS NOT NULL \
-             ORDER BY created_at_ms ASC, id ASC \
-             LIMIT ?1",
+        // content sealed = НЕ NULL blob → `content IS NOT NULL` всё ещё
+        // корректно исключает legacy <v3 (там content реально NULL).
+        let raws: Vec<RawOutbox> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
+                 FROM outbox \
+                 WHERE content IS NOT NULL \
+                 ORDER BY created_at_ms ASC, id ASC \
+                 LIMIT ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![limit as i64], row_to_raw)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        self.finalize_outbox_rows(raws)
+    }
+
+    // ── SEC-1 Tier-2 S4b: outbox at-rest decrypt/migrate helpers ──────────
+
+    /// Расшифровать `payload`/`content`/`title`. `was_legacy=true` если
+    /// хоть одна была plaintext при заданном DEK (→ caller мигрирует).
+    /// Битый sealed-blob → `StoreError::Decrypt` (loud, как S2/S3).
+    fn decrypt_outbox(&self, raw: RawOutbox) -> Result<(OutboxEntry, bool)> {
+        let (payload, pl) = self.open_col(&raw.payload)?;
+        let (content, cl) = match &raw.content {
+            Some(c) => {
+                let (p, l) = self.open_col(c)?;
+                (Some(p), l)
+            }
+            None => (None, false),
+        };
+        let (title, tl) = match &raw.title {
+            Some(t) => {
+                let (p, l) = self.open_col(t)?;
+                (Some(p), l)
+            }
+            None => (None, false),
+        };
+        Ok((
+            OutboxEntry {
+                id: raw.id,
+                dest_hash: raw.dest_hash,
+                payload,
+                status: raw.status,
+                attempts: raw.attempts,
+                created_at_ms: raw.created_at_ms,
+                next_attempt_at_ms: raw.next_attempt_at_ms,
+                last_error: raw.last_error,
+                send_id: raw.send_id,
+                content,
+                title,
+            },
+            pl || cl || tl,
+        ))
+    }
+
+    /// Re-seal legacy outbox-строки in-place через `self.conn` (миграция).
+    /// НЕ для `outbox_claim_due` — там свой активный `tx` (re-seal инлайн).
+    fn migrate_outbox(&self, e: &OutboxEntry) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET payload = ?1, content = ?2, title = ?3 WHERE id = ?4",
+            params![
+                self.seal_col(&e.payload),
+                e.content.as_deref().map(|c| self.seal_col(c)),
+                e.title.as_deref().map(|t| self.seal_col(t)),
+                e.id
+            ],
         )?;
-        let rows = stmt
-            .query_map(params![limit as i64], row_to_entry)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        Ok(())
+    }
+
+    /// Decrypt + (DEK && legacy) → мигрировать набор сырых строк через
+    /// `self.conn`. DRY для get/get_by_send_id/list/list_pending.
+    fn finalize_outbox_rows(&self, raws: Vec<RawOutbox>) -> Result<Vec<OutboxEntry>> {
+        let mut out = Vec::with_capacity(raws.len());
+        for raw in raws {
+            let (e, was_legacy) = self.decrypt_outbox(raw)?;
+            if was_legacy && self.dek.is_some() {
+                self.migrate_outbox(&e)?;
+            }
+            out.push(e);
+        }
+        Ok(out)
     }
 }
 
-fn row_to_entry(row: &rusqlite::Row) -> rusqlite::Result<OutboxEntry> {
+/// Сырая outbox-строка как лежит в БД (`payload`/`content`/`title` ещё
+/// sealed/legacy, не распечатаны). SEC-1 Tier-2 S4b: расшифровка вынесена
+/// в [`Store::decrypt_outbox`] (нужен `&self` для DEK), `row_to_raw` —
+/// чистый column-extract без крипто (используется во всех 5 read-методах).
+struct RawOutbox {
+    id: i64,
+    dest_hash: [u8; 16],
+    payload: Vec<u8>,
+    status: Status,
+    attempts: u32,
+    created_at_ms: i64,
+    next_attempt_at_ms: i64,
+    last_error: Option<String>,
+    send_id: Option<String>,
+    content: Option<Vec<u8>>,
+    title: Option<Vec<u8>>,
+}
+
+fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
     let dest_blob: Vec<u8> = row.get(1)?;
     let dest_hash: [u8; 16] = dest_blob.try_into().map_err(|v: Vec<u8>| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -341,7 +487,7 @@ fn row_to_entry(row: &rusqlite::Row) -> rusqlite::Result<OutboxEntry> {
             format!("unknown outbox status: {:?}", status_str).into(),
         )
     })?;
-    Ok(OutboxEntry {
+    Ok(RawOutbox {
         id: row.get(0)?,
         dest_hash,
         payload: row.get(2)?,
@@ -606,5 +752,112 @@ mod tests {
             store.outbox_get(id).unwrap().unwrap().status,
             Status::DeliveredLxmf
         );
+    }
+
+    // ── SEC-1 Tier-2 S4b (outbox at-rest) ─────────────────────────────────
+
+    fn tmpdb() -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "min-store-ob-{}-{}.db",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        p
+    }
+    fn dek() -> [u8; 32] {
+        [0x3E; 32]
+    }
+    fn raw_payload(s: &Store, id: i64) -> Vec<u8> {
+        s.conn
+            .query_row("SELECT payload FROM outbox WHERE id=?1", params![id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn sealed_roundtrip_disk_is_ciphertext() {
+        let path = tmpdb();
+        {
+            let s = Store::open(&path, Some(dek())).unwrap();
+            let id = s
+                .outbox_insert_with_send_id(
+                    "sid", [7; 16], b"wire-bytes", Some(b"subj"), b"body-text", 1000,
+                )
+                .unwrap();
+            let raw = raw_payload(&s, id);
+            assert!(min_crypto::at_rest::is_sealed(&raw), "payload sealed на диске");
+            assert!(!raw.windows(10).any(|w| w == b"wire-bytes"));
+            // get / get_by_send_id / list расшифровывают byte-exact.
+            let e = s.outbox_get(id).unwrap().unwrap();
+            assert_eq!(e.payload, b"wire-bytes");
+            assert_eq!(e.content.as_deref(), Some(b"body-text".as_ref()));
+            assert_eq!(e.title.as_deref(), Some(b"subj".as_ref()));
+            assert_eq!(
+                s.outbox_get_by_send_id("sid").unwrap().unwrap().payload,
+                b"wire-bytes"
+            );
+            assert_eq!(s.outbox_list(10).unwrap()[0].content.as_deref(), Some(b"body-text".as_ref()));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn claim_due_hot_path_decrypts_and_keeps_sealed() {
+        let path = tmpdb();
+        {
+            let mut s = Store::open(&path, Some(dek())).unwrap();
+            s.outbox_insert([1; 16], b"due-wire", 1000).unwrap();
+            let due = s.outbox_claim_due(1500, 10).unwrap();
+            assert_eq!(due.len(), 1);
+            assert_eq!(due[0].payload, b"due-wire", "claim_due расшифровал payload");
+            assert_eq!(due[0].status, Status::InFlight);
+            assert_eq!(due[0].attempts, 1);
+            // На диске payload остался sealed (claim не разгерметизировал).
+            assert!(min_crypto::at_rest::is_sealed(&raw_payload(&s, due[0].id)));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn legacy_outbox_row_migrates_on_read() {
+        let path = tmpdb();
+        {
+            let s = Store::open(&path, None).unwrap(); // legacy plaintext
+            s.outbox_insert_with_send_id("s", [2; 16], b"legacy-w", Some(b"t"), b"legacy-c", 500)
+                .unwrap();
+        }
+        {
+            let s = Store::open(&path, Some(dek())).unwrap();
+            let e = s.outbox_get_by_send_id("s").unwrap().unwrap();
+            assert_eq!(e.payload, b"legacy-w");
+            assert_eq!(e.content.as_deref(), Some(b"legacy-c".as_ref()));
+            // прочитали legacy → мигрировано в sealed на диске.
+            assert!(min_crypto::at_rest::is_sealed(&raw_payload(&s, e.id)));
+            // повторный read (уже sealed) корректен.
+            assert_eq!(s.outbox_get(e.id).unwrap().unwrap().payload, b"legacy-w");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn wrong_dek_errs_loud() {
+        let path = tmpdb();
+        let id = {
+            let s = Store::open(&path, Some(dek())).unwrap();
+            // С content (иначе outbox_list фильтрует content IS NOT NULL);
+            // проверяем через outbox_get — без content-фильтра.
+            s.outbox_insert_with_send_id("s", [1; 16], b"x", None, b"c", 1)
+                .unwrap()
+        };
+        {
+            let s = Store::open(&path, Some([0x99; 32])).unwrap();
+            assert!(matches!(
+                s.outbox_get(id).unwrap_err(),
+                crate::StoreError::Decrypt
+            ));
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }

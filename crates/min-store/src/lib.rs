@@ -40,6 +40,33 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// (unit-proven `min_crypto::at_rest` `domain_separation_same_dek_isolated`).
 const STORE_BLOB_DOMAIN: &[u8] = b"min-store-blob-v1";
 
+/// Запечатать колонку под `dek` (free fn — `outbox_claim_due` зовёт её с
+/// извлечённым `dek` внутри активного `tx`, где `&self`-метод недоступен:
+/// `tx` держит `&mut self.conn`). `None` → passthrough (legacy).
+pub(crate) fn seal_with(dek: &Option<[u8; 32]>, plain: &[u8]) -> Vec<u8> {
+    match dek {
+        Some(d) => min_crypto::at_rest::seal(plain, d, STORE_BLOB_DOMAIN),
+        None => plain.to_vec(),
+    }
+}
+
+/// Распечатать колонку → `(plaintext, was_legacy)`. Битый sealed-blob →
+/// `StoreError::Decrypt` (loud). См. [`seal_with`] про free-fn.
+pub(crate) fn open_with(dek: &Option<[u8; 32]>, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
+    match dek {
+        Some(d) => {
+            if min_crypto::at_rest::is_sealed(stored) {
+                let pt = min_crypto::at_rest::unseal(stored, d, STORE_BLOB_DOMAIN)
+                    .map_err(|_| StoreError::Decrypt)?;
+                Ok((pt, false))
+            } else {
+                Ok((stored.to_vec(), true)) // legacy plaintext → migrate
+            }
+        }
+        None => Ok((stored.to_vec(), false)), // legacy mode, no DEK
+    }
+}
+
 /// Connection wrapper. Каждый Store обслуживает один файл/in-memory БД.
 pub struct Store {
     pub(crate) conn: Connection,
@@ -74,10 +101,7 @@ impl Store {
     /// Запечатать чувствительную колонку под device-DEK (если задан).
     /// `None` → passthrough (legacy plaintext, backward-compat).
     pub(crate) fn seal_col(&self, plain: &[u8]) -> Vec<u8> {
-        match &self.dek {
-            Some(dek) => min_crypto::at_rest::seal(plain, dek, STORE_BLOB_DOMAIN),
-            None => plain.to_vec(),
-        }
+        seal_with(&self.dek, plain)
     }
 
     /// Распечатать колонку. Возвращает `(plaintext, was_legacy)`:
@@ -85,18 +109,7 @@ impl Store {
     /// мигрирует (re-seal UPDATE). Sealed-blob с битым DEK/порчей →
     /// `StoreError::Decrypt` (loud, как S2/S3 — не молчать о потере данных).
     pub(crate) fn open_col(&self, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
-        match &self.dek {
-            Some(dek) => {
-                if min_crypto::at_rest::is_sealed(stored) {
-                    let pt = min_crypto::at_rest::unseal(stored, dek, STORE_BLOB_DOMAIN)
-                        .map_err(|_| StoreError::Decrypt)?;
-                    Ok((pt, false))
-                } else {
-                    Ok((stored.to_vec(), true)) // legacy plaintext → migrate
-                }
-            }
-            None => Ok((stored.to_vec(), false)), // legacy mode, no DEK
-        }
+        open_with(&self.dek, stored)
     }
 
     fn configure(conn: &Connection) -> Result<()> {
