@@ -5,10 +5,12 @@
 //!   позволяя peer-to-peer без rnsd.
 
 pub mod auto_iface;
+pub mod ifac;
 pub mod tcp_client;
 pub mod tcp_server;
 pub mod transport;
 
+pub use ifac::{derive_ifac_key, unwrap_inbound, wrap_outbound, IFAC_SALT};
 pub use tcp_client::{
     connect_persistent, send_announce, ClientError, ClientEvent, IncomingPacket,
     TcpAnnounceClient, TcpClientHandle, TcpClientSender, TcpClientSendError,

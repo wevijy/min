@@ -10,6 +10,8 @@ authors.workspace = true
 [dependencies]
 min-identity = { path = "../min-identity" }
 min-packet = { path = "../min-packet" }
+min-crypto = { path = "../min-crypto" }
+subtle = { workspace = true }
 tokio = { workspace = true }
 bytes = { workspace = true }
 thiserror = { workspace = true }
@@ -21,3 +23,4 @@ if-addrs = { version = "0.15.0", features = ["link-local"] }
 
 [dev-dependencies]
 hex = { workspace = true }
+serde_json = "1"
