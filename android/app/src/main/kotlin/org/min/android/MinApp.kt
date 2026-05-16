@@ -82,7 +82,7 @@ class MinApp : Application() {
         }
 
     companion object {
-        private const val PREFS = "min_prefs"
+        const val PREFS = "min_prefs"
         const val KEY_ONBOARDED = "onboarded"
         const val KEY_ACTIVE_ID = "active_identity"
         const val KEY_LAST_ADDR = "last_node_address"

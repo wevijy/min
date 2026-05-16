@@ -50,7 +50,10 @@ fun ChatListScreen(
             onDismiss = { showNewChat = false },
             onConfirm = { hash, name ->
                 showNewChat = false
-                onOpenChat(hash, name.ifBlank { hash.take(8) })
+                // Непустое имя — сохранить alias (пустое НЕ затирает уже
+                // сохранённое). Открыть с резолвом: имя > alias > hex.
+                if (name.isNotBlank()) nodeVm.setContactName(hash, name)
+                onOpenChat(hash, name.ifBlank { nodeVm.contactName(hash) ?: hash.take(8) })
             },
         )
     }

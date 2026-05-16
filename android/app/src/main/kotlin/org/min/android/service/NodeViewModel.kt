@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.min.android.ContactPrefs
+import org.min.android.ContactStore
 import org.min.android.MinApp
 import org.min.android.di.AppContainer
 import org.min.android.ui.chat.ChatMsg
@@ -56,6 +58,22 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
     private val chatMap = linkedMapOf<String, ChatPreview>()
     private var multicastLock: WifiManager.MulticastLock? = null
+
+    // UX-B: персистентная адресная книга (alias по dest-hash). Тот же
+    // prefs-файл, что MinApp (ключи namespaced "contact." — без коллизий).
+    private val contactStore = ContactStore(
+        object : ContactPrefs {
+            private val p = getApplication<Application>()
+                .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
+            override fun getString(key: String): String? = p.getString(key, null)
+            override fun putString(key: String, value: String) {
+                p.edit().putString(key, value).apply()
+            }
+            override fun remove(key: String) {
+                p.edit().remove(key).apply()
+            }
+        },
+    )
 
     init {
         loadHistory()
@@ -110,8 +128,26 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // Приоритет (advisor): live nearby-announce > сохранённый alias >
+    // имя из сессионного чата > hex-заглушка.
     private fun nameFor(hash: String): String =
-        nearbyMap[hash]?.name ?: chatMap[hash]?.name ?: hash.take(8)
+        nearbyMap[hash]?.name
+            ?: contactStore.nameFor(hash)
+            ?: chatMap[hash]?.name
+            ?: hash.take(8)
+
+    /** UX-B: сохранённый alias контакта (для NewChatDialog confirm). */
+    fun contactName(hash: String): String? = contactStore.nameFor(hash)
+
+    /**
+     * UX-B: задать/очистить alias (blank/null — удалить). Обновляет имя в
+     * уже видимом чате немедленно + republish, чтобы UI не ждал рестарта.
+     */
+    fun setContactName(hash: String, name: String?) {
+        contactStore.setName(hash, name)
+        chatMap[hash]?.let { chatMap[hash] = it.copy(name = nameFor(hash)) }
+        publish()
+    }
 
     private fun publish() {
         _state.update {
