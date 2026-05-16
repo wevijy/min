@@ -124,3 +124,44 @@ pub fn unwrap_inbound(wrapped: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> 
         None
     }
 }
+
+/// IFAC-контекст интерфейса: производный 64-байтовый ключ + размер токена
+/// в БАЙТАХ. Деривится ОДИН раз при setup'е интерфейса (не на пакет).
+///
+/// Без `Debug` намеренно — ключ секретный (паттерн `PrivateIdentity`),
+/// чтобы не утёк в логи (goal п.7).
+#[derive(Clone)]
+pub struct IfacContext {
+    key: [u8; 64],
+    size: usize,
+}
+
+impl IfacContext {
+    /// Собрать из имени сети и/или passphrase IFAC-сегмента. `size_bytes`
+    /// резолвит вызывающий из `InterfaceConfig::ifac_size_bytes()`.
+    pub fn new(network_name: Option<&str>, passphrase: Option<&str>, size_bytes: usize) -> Self {
+        Self {
+            key: derive_ifac_key(network_name, passphrase),
+            size: size_bytes,
+        }
+    }
+}
+
+/// TX-водопровод (DRY client+server): `Some` — обернуть IFAC; `None` — байты
+/// как есть (backward-compat, wire-идентично текущему поведению).
+pub fn apply_outbound(ctx: Option<&IfacContext>, raw: &[u8]) -> Vec<u8> {
+    match ctx {
+        Some(c) => wrap_outbound(raw, &c.key, c.size),
+        None => raw.to_vec(),
+    }
+}
+
+/// RX-водопровод (DRY client+server): `Some` — снять обёртку (`None` ⇒
+/// отбросить пакет: чужой сегмент / forged / non-IFAC); `None` ctx — кадр
+/// как есть (отсев мусора — дальше, в panic-safe `try_parse_packet`).
+pub fn apply_inbound(ctx: Option<&IfacContext>, frame: Vec<u8>) -> Option<Vec<u8>> {
+    match ctx {
+        Some(c) => unwrap_inbound(&frame, &c.key, c.size),
+        None => Some(frame),
+    }
+}

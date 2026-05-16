@@ -8,7 +8,9 @@
 //! = что эмитит реальный python-rns. Урок SEC-2 применён на уровень выше.
 
 use min_identity::PrivateIdentity;
-use min_transport::ifac::{derive_ifac_key, unwrap_inbound, wrap_outbound};
+use min_transport::ifac::{
+    apply_inbound, apply_outbound, derive_ifac_key, unwrap_inbound, wrap_outbound, IfacContext,
+};
 use serde_json::Value;
 
 const VECTORS: &str = include_str!("../../../tests/interop/ifac_vectors.json");
@@ -89,4 +91,45 @@ fn ifac_golden_vectors_byte_exact() {
             "vec[{idx}] non-IFAC frame must be rejected"
         );
     }
+}
+
+/// Slice 3 pure-seam: `IfacContext` + `apply_outbound`/`apply_inbound`.
+/// Тестируем ВОДОПРОВОД (None-passthrough/round-trip/mismatch), НЕ крипто
+/// (она покрыта golden-тестом выше — advisor: тест держать узким).
+#[test]
+fn ifac_context_apply_wiring() {
+    let plain = b"\x21\x00hello-min-packet-payload".to_vec(); // bit7 byte0 = 0
+
+    // None ⇒ passthrough, wire-идентично (backward-compat red-line).
+    assert_eq!(apply_outbound(None, &plain), plain);
+    assert_eq!(apply_inbound(None, plain.clone()), Some(plain.clone()));
+
+    // Same-segment контекст: round-trip восстанавливает оригинал.
+    let alpha = IfacContext::new(Some("alpha-net"), Some("pw"), 16);
+    let wrapped = apply_outbound(Some(&alpha), &plain);
+    assert_ne!(wrapped, plain, "IFAC должен изменить байты");
+    assert_eq!(
+        apply_inbound(Some(&alpha), wrapped.clone()),
+        Some(plain.clone()),
+        "same-segment round-trip"
+    );
+
+    // Mismatch-сегмент (другой ключ) ⇒ membership-gate отбрасывает.
+    let beta = IfacContext::new(Some("beta-net"), Some("pw"), 16);
+    assert_eq!(
+        apply_inbound(Some(&beta), wrapped.clone()),
+        None,
+        "чужой IFAC-сегмент должен быть отброшен"
+    );
+
+    // IFAC-нода получает non-IFAC кадр (нет 0x80) ⇒ отброс.
+    assert_eq!(
+        apply_inbound(Some(&alpha), plain.clone()),
+        None,
+        "non-IFAC кадр на IFAC-ноде отбрасывается"
+    );
+
+    // Honest passthrough: non-IFAC нода (None) на IFAC-кадр — отдаёт как есть
+    // (drop garbled происходит дальше в panic-safe try_parse_packet, не тут).
+    assert_eq!(apply_inbound(None, wrapped.clone()), Some(wrapped));
 }
