@@ -34,9 +34,14 @@ dependencies {
 val repoRoot = rootProject.projectDir.parentFile
 
 // Пересобрать libmin_ffi.so под arm64-v8a + x86_64 (cargo-ndk).
+// buildType-aware: release-сборка тянула debug-unstripped .so (~48M/abi).
+// taskNames не всегда содержит весь граф — эвристика «есть Release-таск»;
+// проверять по `file`/timestamp .so (см. M2.6 verify).
+val buildMode =
+    if (gradle.startParameter.taskNames.any { it.contains("Release") }) "release" else "debug"
 val syncNativeLibs by tasks.registering(Exec::class) {
     workingDir = repoRoot
-    commandLine("bash", "scripts/build-android.sh", "debug", "all")
+    commandLine("bash", "scripts/build-android.sh", buildMode, "all")
 }
 
 // Сгенерировать Kotlin-bindings из .so (namespace = min_ffi по crate-имени).

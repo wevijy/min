@@ -8,10 +8,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.material3.MaterialTheme
@@ -61,52 +61,61 @@ fun NearbyScreen(
                 modifier = Modifier.padding(top = 6.dp),
             )
         }
-        Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            GroupHeader(MaterialTheme.minColors.accent, stringResource(R.string.nearby_wifi), ui.nearby.size)
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            item {
+                GroupHeader(MaterialTheme.minColors.accent, stringResource(R.string.nearby_wifi), ui.nearby.size)
+            }
             if (ui.nearby.isEmpty()) {
-                Text(
-                    stringResource(R.string.nearby_empty),
-                    color = MaterialTheme.minColors.text2,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(16.dp),
-                )
+                item {
+                    Text(
+                        stringResource(R.string.nearby_empty),
+                        color = MaterialTheme.minColors.text2,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
             } else {
-                Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                    ui.nearby.forEach { p ->
-                        MinRow(
-                            title = p.name,
-                            subtitle = p.hashHex.take(16),
-                            left = { Avatar(name = p.name, size = 36.dp) },
-                            right = {
-                                TextButton(
-                                    onClick = { onOpenChat(p.hashHex, p.name) },
-                                    modifier = Modifier.border(
-                                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                                        RoundedCornerShape(12.dp),
-                                    ),
-                                ) {
-                                    Text(
-                                        stringResource(R.string.btn_write),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontSize = 13.sp,
-                                    )
-                                }
-                            },
-                        )
-                    }
+                items(ui.nearby, key = { it.hashHex }) { p ->
+                    MinRow(
+                        title = p.name,
+                        modifier = Modifier.background(MaterialTheme.colorScheme.surface),
+                        subtitle = p.hashHex.take(16),
+                        left = { Avatar(name = p.name, size = 36.dp) },
+                        right = {
+                            TextButton(
+                                onClick = { onOpenChat(p.hashHex, p.name) },
+                                modifier = Modifier.border(
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                                    RoundedCornerShape(12.dp),
+                                ),
+                            ) {
+                                Text(
+                                    stringResource(R.string.btn_write),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        },
+                    )
                 }
             }
-            GroupHeader(MaterialTheme.colorScheme.primary, stringResource(R.string.nearby_ble), 0)
-            GroupHeader(MaterialTheme.minColors.text3, stringResource(R.string.nearby_bignet), -1)
-            Text(
-                stringResource(R.string.big_net_off),
-                color = MaterialTheme.minColors.text2,
-                fontSize = 14.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(16.dp),
-            )
+            item {
+                GroupHeader(MaterialTheme.colorScheme.primary, stringResource(R.string.nearby_ble), 0)
+            }
+            item {
+                GroupHeader(MaterialTheme.minColors.text3, stringResource(R.string.nearby_bignet), -1)
+            }
+            item {
+                Text(
+                    stringResource(R.string.big_net_off),
+                    color = MaterialTheme.minColors.text2,
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(16.dp),
+                )
+            }
         }
         BottomTabBar(current = current, onTab = onTab)
     }

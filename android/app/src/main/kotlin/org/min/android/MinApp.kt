@@ -4,8 +4,10 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import androidx.core.content.ContextCompat
 import org.min.android.service.MinService
+import timber.log.Timber
 import uniffi.min_ffi.NodeApi
 
 /**
@@ -20,8 +22,30 @@ class MinApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // Persistent across Activity: mesh-доставка не должна прерываться при
-        // закрытии UI (blueprint decision 8). Service сам зовёт startForeground.
+        // Timber только в debug-сборке: release (isDebuggable=false) НЕ сажает
+        // дерево → ноль логов в logcat (privacy: без секретов в проде).
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            Timber.plant(Timber.DebugTree())
+        }
+        // FGS только когда есть что гонять: до онбординга / без identity узла
+        // нет — не показываем idle-нотификацию и не создаём Service впустую.
+        // После онбординга Service поднимает MainActivity.onOnboardingComplete().
+        if (canRunNode()) startNodeService()
+    }
+
+    /**
+     * Единый предикат «узел может работать»: онбординг пройден И есть активная
+     * identity. Используется И в [onCreate] (FGS-старт), И в
+     * MainActivity.onStart (bind) — рассинхрон гейтов мог дать bind без
+     * upstream startForegroundService → FGS-exception на API 31+.
+     */
+    fun canRunNode(): Boolean = isOnboarded && activeIdentity != null
+
+    /**
+     * Persistent foreground Service — mesh-доставка не прерывается при закрытии
+     * UI (blueprint decision 8). Идемпотентно. Service сам зовёт startForeground.
+     */
+    fun startNodeService() {
         ContextCompat.startForegroundService(this, Intent(this, MinService::class.java))
     }
 

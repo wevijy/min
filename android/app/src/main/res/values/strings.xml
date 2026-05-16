@@ -77,8 +77,10 @@
     <string name="svc_notif_title">Min работает</string>
     <string name="svc_notif_idle">Ожидание подключения</string>
     <string name="svc_peers">Рядом: %1$d</string>
+    <string name="svc_reconnecting">Переподключение…</string>
     <string name="svc_stop">Остановить</string>
     <string name="svc_channel">Фоновая работа Min</string>
+    <string name="perm_notif_rationale">Min работает как фоновый узел mesh-сети. Уведомление обязательно, чтобы доставка сообщений не прерывалась в фоне.</string>
 
     <!-- chat -->
     <string name="chat_input">Сообщение</string>

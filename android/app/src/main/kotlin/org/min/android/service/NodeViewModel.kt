@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import java.net.Inet6Address
 import java.net.NetworkInterface
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -19,9 +20,12 @@ import org.min.android.di.AppContainer
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
+import timber.log.Timber
+import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.SendStatus
 
+@Immutable
 data class NearbyPeer(val hashHex: String, val name: String)
 
 data class NodeUiState(
@@ -74,7 +78,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val items = runCatching {
                 getApplication<MinApp>().nodeApi.history(identity, HISTORY_LIMIT)
-            }.getOrNull() ?: return@launch
+            }.onFailure { Timber.w(it, "history load failed") }
+                .getOrNull() ?: return@launch
             // items уже отсортированы по timestamp ASC (FFI).
             items.forEach { h ->
                 val list = msgMap.getOrPut(h.peerHashHex) { mutableListOf() }
@@ -103,12 +108,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             }
             publish()
         }
-    }
-
-    private fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
-        uniffi.min_ffi.MsgStatus.SENDING -> MsgStatus.SENDING
-        uniffi.min_ffi.MsgStatus.DELIVERED -> MsgStatus.DELIVERED
-        uniffi.min_ffi.MsgStatus.FAILED -> MsgStatus.FAILED
     }
 
     private fun nameFor(hash: String): String =
@@ -253,15 +252,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { binder.nodeApi.startClient(identity, peerAddr, ASPECT) }
                 .onSuccess { _state.update { it.copy(nodeRunning = true, error = null) } }
                 .onFailure { e ->
-                    val msg = e.message.orEmpty()
-                    if ("already running" in msg) {
+                    if (e is FfiException.AlreadyRunning) {
                         // FFI-loop (process-scoped singleton в MinApp) пережил
                         // пересоздание Activity или отвал пира, а activity-scoped
                         // _state сбросил nodeRunning=false. Поднимаем флаг, чтобы
-                        // стал доступен Disconnect — иначе дедлок (B4).
+                        // стал доступен Disconnect — иначе дедлок (B4). Типизир.
+                        // проверка вместо substring — устойчиво к locale/тексту.
                         _state.update { it.copy(nodeRunning = true, error = null) }
                     } else {
-                        _state.update { it.copy(error = msg.ifBlank { "connect failed" }) }
+                        _state.update {
+                            it.copy(error = e.message?.ifBlank { "connect failed" } ?: "connect failed")
+                        }
                     }
                 }
         }
@@ -328,6 +329,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val binder = AppContainer.binder.value ?: return
         viewModelScope.launch {
             runCatching { binder.nodeApi.stop() }
+                .onFailure { Timber.w(it, "disconnect stop failed") }
             releaseMulticast()
             nearbyMap.clear()
             // Сбрасываем только сетевое состояние. chatMap/msgMap — это
@@ -347,8 +349,26 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    override fun onCleared() {
+        // VM уничтожается (Activity finish) — отпускаем device-level
+        // MulticastLock, иначе он течёт до смерти процесса (Wi-Fi-помеха
+        // другим приложениям) при cancel корутины startNearby до on*.
+        releaseMulticast()
+        super.onCleared()
+    }
+
     private companion object {
         const val ASPECT = "delivery"
         const val HISTORY_LIMIT = 500u
     }
+}
+
+/**
+ * FFI [uniffi.min_ffi.MsgStatus] → UI [MsgStatus]. Top-level `internal` (не
+ * метод) — чистая, тестируется без конструирования VM (M5 seam, zero-behavior).
+ */
+internal fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
+    uniffi.min_ffi.MsgStatus.SENDING -> MsgStatus.SENDING
+    uniffi.min_ffi.MsgStatus.DELIVERED -> MsgStatus.DELIVERED
+    uniffi.min_ffi.MsgStatus.FAILED -> MsgStatus.FAILED
 }

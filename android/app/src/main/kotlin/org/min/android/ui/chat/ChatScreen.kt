@@ -24,7 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,11 +49,14 @@ fun ChatScreen(
 ) {
     val ui by nodeVm.state.collectAsState()
     val messages = ui.messages[peerHashHex].orEmpty()
-    var draft by remember { mutableStateOf("") }
+    var draft by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
     LaunchedEffect(peerHashHex) { nodeVm.markRead(peerHashHex) }
-    LaunchedEffect(messages.size) {
+    // Ключ — id последнего сообщения (стабильно): новый/изменившийся last →
+    // скролл вниз. `messages.size` нестабилен (новый List-instance с тем же
+    // размером ре-триггерил эффект и дёргал скролл).
+    LaunchedEffect(messages.lastOrNull()?.id) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
 

@@ -1,6 +1,7 @@
 package org.min.android
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -57,7 +58,10 @@ class MainActivity : ComponentActivity() {
                         .safeDrawingPadding(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    MinNavGraph(isOnboarded = onboarded)
+                    MinNavGraph(
+                        isOnboarded = onboarded,
+                        onOnboarded = ::onOnboardingComplete,
+                    )
                 }
             }
         }
@@ -65,8 +69,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // До онбординга / без identity узла нет — не биндим (Service не
+        // создаётся, нет idle-FGS). Тот же предикат, что и FGS-старт в MinApp.
+        if (MinApp.from(this).canRunNode()) bindNode()
+    }
+
+    private fun bindNode() {
+        if (bound) return
         bindService(Intent(this, MinService::class.java), connection, Context.BIND_AUTO_CREATE)
         bound = true
+    }
+
+    /** Вызывается nav-графом при завершении онбординга: поднять + забиндить узел. */
+    fun onOnboardingComplete() {
+        MinApp.from(this).startNodeService()
+        bindNode()
     }
 
     override fun onStop() {
@@ -79,12 +96,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun maybeRequestNotifications() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return
+        // Повторный показ (юзер отклонял) → объясняем, ЗАЧЕМ нужно: FGS-узел
+        // не может работать в фоне без своей нотификации.
+        if (shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+            AlertDialog.Builder(this)
+                .setMessage(R.string.perm_notif_rationale)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        } else {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 }

@@ -13,6 +13,7 @@ import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -20,8 +21,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.min.android.MinApp
 import org.min.android.R
+import timber.log.Timber
+import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
 import uniffi.min_ffi.NodeEvent
 
@@ -39,6 +44,24 @@ class MinService : Service() {
     private val events = _events.asSharedFlow()
     private val peers = mutableSetOf<String>()
 
+    @Volatile
+    private var shuttingDown = false
+
+    @Volatile
+    private var reconnecting = false
+
+    /**
+     * Идемпотентная graceful-остановка node-loop. nodeApi app-scoped (decision A)
+     * — НЕ destroy(), только stop(). Защищён [shuttingDown] от double-stop из
+     * ACTION_STOP + onDestroy.
+     */
+    private suspend fun shutdown() {
+        if (shuttingDown) return
+        shuttingDown = true
+        runCatching { nodeApi.stop() }
+            .onFailure { Timber.w(it, "node stop failed") }
+    }
+
     override fun onCreate() {
         super.onCreate()
         nodeApi = MinApp.from(this).nodeApi
@@ -49,13 +72,41 @@ class MinService : Service() {
             buildNotification(getString(R.string.svc_notif_idle)),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
-        scope.launch { eventLoop() }
+        scope.launch { superviseEvents() }
     }
 
-    private suspend fun eventLoop() {
+    /**
+     * Супервизор event-loop'а: при терминальном сбое recvEvent (узел/линк упал)
+     * пытается авто-reconnect с экспоненциальным backoff, иначе завершает.
+     */
+    private suspend fun superviseEvents() {
+        while (scope.isActive && !shuttingDown) {
+            val terminal = runEventLoop()
+            if (shuttingDown || !scope.isActive || !terminal) return
+            if (!reconnectWithBackoff()) return
+            // reconnect успешен → пере-входим в runEventLoop.
+        }
+    }
+
+    /**
+     * @return true — выход из-за терминального сбоя recvEvent (нужен reconnect);
+     *   false — чистый выход (shutdown / scope cancelled).
+     */
+    private suspend fun runEventLoop(): Boolean {
         while (scope.isActive) {
-            val ev = runCatching { nodeApi.recvEvent() }.getOrNull()
+            // null = узел не запущен / событий пока нет (idle-poll). Бросок =
+            // терминальный FFI-сбой (канал закрыт / panic).
+            val ev = try {
+                nodeApi.recvEvent()
+            } catch (e: CancellationException) {
+                // Чистая отмена scope (onDestroy/stop) — не сбой; пробрасываем.
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "recvEvent terminated")
+                return true
+            }
             if (ev == null) {
+                if (shuttingDown) return false
                 delay(250)
                 continue
             }
@@ -67,6 +118,61 @@ class MinService : Service() {
             updateNotification()
             _events.emit(ev)
         }
+        return false
+    }
+
+    /**
+     * Backoff-reconnect для client-сценария: `startClient(lastNodeAddress)`.
+     * Гейт = есть identity + last-addr + canRunNode (NodeViewModel.connect идёт
+     * мимо onStartCommand, поэтому не трекаем «режим» флагом — addr-эвристика).
+     * `AlreadyRunning` = узел жив → resume без повторного старта (no-op).
+     * Known limits: (a) фичится ТОЛЬКО на терминальный бросок recvEvent
+     * (FFI-катастрофа: канал закрыт/panic), НЕ на обычный `PeerDisconnected`
+     * при живом узле — reconnect по «отвалился единственный пир» = backlog (B);
+     * (b) в listen/auto-режиме при stale last-addr попытка client-reconnect
+     * зафейлится и сдастся (без вреда/потери данных).
+     * @return true — узел переподнят (можно re-enter loop); false — сдались.
+     */
+    private suspend fun reconnectWithBackoff(): Boolean {
+        val app = MinApp.from(this)
+        val identity = app.activeIdentity
+        val addr = app.lastNodeAddress
+        if (identity == null || addr == null || !app.canRunNode()) return false
+        reconnecting = true
+        // Сбрасываем peers: link умер, старые записи stale; после reconnect
+        // PeerConnected наполнит набор заново (иначе notif-счётчик врёт, если
+        // новое соединение придёт с другого addr — NAT/смена хоста).
+        peers.clear()
+        updateNotification()
+        for (attempt in 1..MAX_RECONNECT) {
+            if (shuttingDown || !scope.isActive) return false
+            val backoffMs = backoffDelayMs(attempt)
+            Timber.i("node lost; reconnect %d/%d in %dms", attempt, MAX_RECONNECT, backoffMs)
+            delay(backoffMs)
+            // delay не прерывается флагом shuttingDown — закрываем окно «STOP
+            // пришёл во время backoff → startClient уже после stop()/stopSelf».
+            if (shuttingDown || !scope.isActive) return false
+            val ok = try {
+                nodeApi.startClient(identity, addr, ASPECT)
+                true
+            } catch (e: FfiException.AlreadyRunning) {
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "reconnect attempt %d failed", attempt)
+                false
+            }
+            if (ok) {
+                reconnecting = false
+                updateNotification()
+                return true
+            }
+        }
+        Timber.w("auto-reconnect gave up after %d attempts", MAX_RECONNECT)
+        reconnecting = false
+        updateNotification()
+        return false
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -75,20 +181,35 @@ class MinService : Service() {
             ACTION_START_LISTEN -> {
                 val addr = intent.getStringExtra(EXTRA_ADDR) ?: DEFAULT_LISTEN
                 if (identity != null) {
-                    scope.launch { runCatching { nodeApi.startListen(identity, addr, ASPECT) } }
+                    scope.launch {
+                        runCatching { nodeApi.startListen(identity, addr, ASPECT) }
+                            .onFailure { Timber.w(it, "startListen failed") }
+                    }
                 }
             }
             ACTION_START_CLIENT -> {
                 val addr = intent.getStringExtra(EXTRA_ADDR)
                 if (identity != null && addr != null) {
-                    scope.launch { runCatching { nodeApi.startClient(identity, addr, ASPECT) } }
+                    scope.launch {
+                        runCatching { nodeApi.startClient(identity, addr, ASPECT) }
+                            .onFailure { Timber.w(it, "startClient failed") }
+                    }
                 }
             }
             ACTION_STOP -> {
-                scope.launch { runCatching { nodeApi.stop() } }
                 peers.clear()
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                // Единый teardown: ждём shutdown(), затем снимаем foreground и
+                // stopSelf — без гонки async-stop vs onDestroy scope.cancel().
+                scope.launch {
+                    shutdown()
+                    withContext(Dispatchers.Main) {
+                        ServiceCompat.stopForeground(
+                            this@MinService,
+                            ServiceCompat.STOP_FOREGROUND_REMOVE,
+                        )
+                        stopSelf()
+                    }
+                }
             }
             else -> {} // null intent = restart after kill → idle
         }
@@ -98,8 +219,11 @@ class MinService : Service() {
     override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, this)
 
     override fun onDestroy() {
-        // Останавливаем node-loop, но НЕ destroy() — nodeApi app-scoped (decision A).
-        runBlocking { runCatching { nodeApi.stop() } }
+        // onDestroy на main-thread с ANR-бюджетом ~5s. Best-effort graceful stop
+        // с жёстким timeout << бюджета (не unbounded runBlocking). При ACTION_STOP
+        // shutdown() уже прошёл — shuttingDown делает это no-op. nodeApi app-scoped
+        // (decision A) — НЕ destroy().
+        runBlocking { withTimeoutOrNull(2_500) { shutdown() } }
         scope.cancel()
         super.onDestroy()
     }
@@ -114,9 +238,11 @@ class MinService : Service() {
     }
 
     private fun updateNotification() {
-        val text =
-            if (peers.isEmpty()) getString(R.string.svc_notif_idle)
-            else getString(R.string.svc_peers, peers.size)
+        val text = when {
+            reconnecting -> getString(R.string.svc_reconnecting)
+            peers.isEmpty() -> getString(R.string.svc_notif_idle)
+            else -> getString(R.string.svc_peers, peers.size)
+        }
         getSystemService(NotificationManager::class.java)
             .notify(NOTIF_ID, buildNotification(text))
     }
@@ -139,6 +265,12 @@ class MinService : Service() {
     }
 
     companion object {
+        private const val MAX_RECONNECT = 5
+        private const val MAX_BACKOFF_MS = 60_000L
+
+        /** Экспоненциальный backoff с потолком: attempt 1→1s, 2→2s … cap 60s. */
+        internal fun backoffDelayMs(attempt: Int): Long =
+            minOf(1000L shl (attempt - 1), MAX_BACKOFF_MS)
         private const val NOTIF_ID = 1
         private const val CHANNEL_ID = "min_fg"
         private const val ASPECT = "delivery"

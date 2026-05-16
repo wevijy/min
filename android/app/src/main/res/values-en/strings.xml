@@ -77,8 +77,10 @@
     <string name="svc_notif_title">Min is running</string>
     <string name="svc_notif_idle">Waiting for connection</string>
     <string name="svc_peers">Nearby: %1$d</string>
+    <string name="svc_reconnecting">Reconnecting…</string>
     <string name="svc_stop">Stop</string>
     <string name="svc_channel">Min background activity</string>
+    <string name="perm_notif_rationale">Min runs as a background mesh node. The notification is required so message delivery isn\'t interrupted in the background.</string>
 
     <!-- chat -->
     <string name="chat_input">Message</string>

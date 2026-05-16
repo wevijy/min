@@ -27,12 +27,16 @@ import org.min.android.ui.theme.minColors
 fun Bubble(msg: ChatMsg, onRetry: (() -> Unit)? = null) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED
-    val shape = RoundedCornerShape(
-        topStart = 16.dp,
-        topEnd = 16.dp,
-        bottomEnd = if (mine) 6.dp else 16.dp,
-        bottomStart = if (mine) 16.dp else 6.dp,
-    )
+    // Зависит только от `mine` — мемоизируем (Bubble recompose'ится на каждое
+    // изменение status/time в списке; без remember — лишняя аллокация на пузырь).
+    val shape = remember(mine) {
+        RoundedCornerShape(
+            topStart = 16.dp,
+            topEnd = 16.dp,
+            bottomEnd = if (mine) 6.dp else 16.dp,
+            bottomStart = if (mine) 16.dp else 6.dp,
+        )
+    }
     val bg = if (mine) MaterialTheme.minColors.bubbleMe else MaterialTheme.minColors.bubbleThem
     val time = remember(msg.timeMs) { hhmm(msg.timeMs) }
     Row(

@@ -24,3 +24,8 @@ __pycache__/
 /android/.kotlin/
 /android/**/build/
 /android/local.properties
+
+# Release signing — secrets, NEVER commit (provision per build host)
+/android/keystore.properties
+/android/**/*.jks
+/android/**/*.keystore
