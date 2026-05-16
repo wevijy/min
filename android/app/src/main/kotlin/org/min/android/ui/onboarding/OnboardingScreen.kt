@@ -26,10 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
@@ -97,7 +95,7 @@ fun OnboardingScreen(
                             Text(
                                 text = stringResource(R.string.onb_gen_keys),
                                 color = MaterialTheme.minColors.text2,
-                                fontSize = 14.sp,
+                                style = MaterialTheme.typography.bodyMedium,
                             )
                         }
                     } else {
@@ -110,7 +108,11 @@ fun OnboardingScreen(
                         )
                     }
                     ui.error?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
                 1 -> PillButton(
@@ -133,7 +135,7 @@ fun OnboardingScreen(
                         Text(
                             stringResource(R.string.onb_skip),
                             color = MaterialTheme.minColors.text2,
-                            fontSize = 14.sp,
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                 }
@@ -153,18 +155,15 @@ private fun Step0(name: String, onName: (String) -> Unit) {
         Text(
             text = stringResource(R.string.onb_tag),
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.displaySmall,
             textAlign = TextAlign.Center,
-            lineHeight = 34.sp,
         )
         Spacer(Modifier.height(16.dp))
         Text(
             text = stringResource(R.string.onb_pitch),
             color = MaterialTheme.minColors.text2,
-            fontSize = 15.sp,
+            style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
-            lineHeight = 22.sp,
         )
         Spacer(Modifier.height(24.dp))
         OutlinedTextField(
@@ -189,16 +188,14 @@ private fun Step1() {
         Text(
             text = stringResource(R.string.onb_identity_ready),
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.headlineSmall,
         )
         Spacer(Modifier.height(12.dp))
         Text(
             text = stringResource(R.string.onb_identity_body),
             color = MaterialTheme.minColors.text2,
-            fontSize = 14.5.sp,
+            style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
-            lineHeight = 22.sp,
         )
     }
 }
@@ -212,9 +209,8 @@ private fun Step2() {
         Text(
             text = stringResource(R.string.onb_add_contact),
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 15.sp,
+            style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
-            lineHeight = 22.sp,
         )
         Spacer(Modifier.height(24.dp))
         FakeQr()
