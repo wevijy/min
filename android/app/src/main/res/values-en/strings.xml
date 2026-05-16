@@ -36,6 +36,8 @@
     <string name="newchat_name_hint">Name (optional)</string>
     <string name="newchat_invalid">Need a 32-char hex address</string>
     <string name="newchat_start">Start chat</string>
+    <string name="newchat_scan">Scan QR</string>
+    <string name="newchat_scan_prompt">Point at a contact QR code</string>
 
     <!-- tabs -->
     <string name="tab_chats">Chats</string>

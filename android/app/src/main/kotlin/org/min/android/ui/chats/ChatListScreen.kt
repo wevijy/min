@@ -20,7 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +44,11 @@ fun ChatListScreen(
     onOpenChat: (String, String) -> Unit,
 ) {
     val ui by nodeVm.state.collectAsState()
-    var showNewChat by remember { mutableStateOf(false) }
+    // rememberSaveable: scan-QR уводит в внешнюю CaptureActivity → под
+    // «Don't keep activities»/memory-pressure MainActivity пересоздаётся;
+    // диалог обязан переоткрыться, чтобы re-registered launcher принял
+    // re-delivered scan-результат (ActivityResultRegistry переживает recreate).
+    var showNewChat by rememberSaveable { mutableStateOf(false) }
     if (showNewChat) {
         NewChatDialog(
             onDismiss = { showNewChat = false },

@@ -8,6 +8,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- UX-C: камера нужна ТОЛЬКО для скана контакт-QR; вставка hex руками
+         работает без неё → required=false (Play не фильтрует устройства). -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:name=".MinApp"

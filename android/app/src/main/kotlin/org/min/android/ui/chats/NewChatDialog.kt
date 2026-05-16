@@ -1,11 +1,14 @@
 package org.min.android.ui.chats
 
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -22,8 +25,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.res.stringResource
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import org.min.android.ContactHash
+import org.min.android.ContactUri
 import org.min.android.R
+import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.theme.minColors
 
@@ -43,6 +50,21 @@ fun NewChatDialog(
     var nameInput by remember { mutableStateOf("") }
     val normalized = ContactHash.normalize(hashInput)
     val showInvalid = hashInput.isNotBlank() && normalized == null
+    val scanPrompt = stringResource(R.string.newchat_scan_prompt)
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val scanned = result.contents ?: return@rememberLauncherForActivityResult
+        val parsed = ContactUri.parse(scanned)
+        if (parsed != null) {
+            hashInput = parsed.hash
+            // Пустое/отсутствующее name в QR НЕ затирает уже введённое
+            // пользователем имя (ContactUri.parse → "" при name=/без name).
+            if (parsed.name.isNotEmpty()) nameInput = parsed.name
+        } else {
+            // Не контакт-QR → сырой текст в поле: сработает existing
+            // showInvalid-путь (newchat_invalid), без нового toast/строки.
+            hashInput = scanned
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -65,6 +87,23 @@ fun NewChatDialog(
                     placeholder = { Text(stringResource(R.string.newchat_hash_hint)) },
                     textStyle = MaterialTheme.typography.bodyMedium
                         .copy(fontFamily = FontFamily.Monospace),
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            scanLauncher.launch(
+                                ScanOptions()
+                                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                    .setBeepEnabled(false)
+                                    .setOrientationLocked(false)
+                                    .setPrompt(scanPrompt),
+                            )
+                        }) {
+                            Icon(
+                                MinIcons.Qr,
+                                contentDescription = stringResource(R.string.newchat_scan),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    },
                 )
                 if (showInvalid) {
                     Spacer(Modifier.height(6.dp))
