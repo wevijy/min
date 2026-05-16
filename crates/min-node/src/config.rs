@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use min_transport::IfacContext;
 use serde::Deserialize;
 
 /// Default `self_interval_secs` для `[announce]` — 10s. Dev-friendly: peer узнаёт нас быстро.
@@ -264,6 +265,21 @@ impl Config {
             .with_context(|| format!("parse config {}", path.display()))?;
         Ok(cfg)
     }
+
+    /// Резолвит node-global IFAC-контекст из первого интерфейса с заданным
+    /// `network_name`/`passphrase`. `cfg.interface` пока инертен (per-iface
+    /// routing отложен с MODE_*/multi-iface), поэтому ожидается ≤1 IFAC-
+    /// интерфейс. `None` ⇒ IFAC выключен (байты на проводе как раньше —
+    /// backward-compat). Деривация ключа = тот же `derive_ifac_key`, что
+    /// golden-cross-тестится byte-exact против python-rns (Slice 1).
+    pub fn resolve_ifac(&self) -> Option<IfacContext> {
+        let iface = self.interface.values().find(|i| i.ifac_enabled())?;
+        Some(IfacContext::new(
+            iface.network_name.as_deref(),
+            iface.passphrase.as_deref(),
+            iface.ifac_size_bytes(),
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -505,6 +521,24 @@ ifac_size = 4"#)
         )
         .unwrap();
         assert!(cfg.interface.get("s").unwrap().ifac_enabled());
+    }
+
+    #[test]
+    fn resolve_ifac_none_without_segment() {
+        // Нет ifac-интерфейса → None (IFAC выкл, wire backward-compat).
+        let cfg: Config = toml::from_str("[interface.x]\nmode = \"full\"").unwrap();
+        assert!(cfg.resolve_ifac().is_none());
+        assert!(Config::default().resolve_ifac().is_none());
+    }
+
+    #[test]
+    fn resolve_ifac_some_when_enabled() {
+        // Интерфейс с network_name/passphrase → Some(IfacContext).
+        let cfg: Config = toml::from_str(
+            "[interface.seg]\nmode = \"full\"\nnetwork_name = \"n\"\npassphrase = \"p\"\nifac_size = 128",
+        )
+        .unwrap();
+        assert!(cfg.resolve_ifac().is_some());
     }
 
     #[test]

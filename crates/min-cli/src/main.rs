@@ -396,7 +396,7 @@ async fn run_client(
     let lxmf_aspects = [aspect.as_str()];
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
 
-    let mut client = TcpAnnounceClient::connect(&server, None)
+    let mut client = TcpAnnounceClient::connect(&server, cfg.resolve_ifac())
         .await
         .with_context(|| format!("connect {server}"))?;
 
@@ -496,7 +496,7 @@ async fn run_server(
     let store_p = store_path(&identity_name)?;
     let store = min_node::node::open_store(&store_p)?;
 
-    let server = min_transport::serve(&listen_addr, None)
+    let server = min_transport::serve(&listen_addr, cfg.resolve_ifac())
         .await
         .with_context(|| format!("bind {listen_addr}"))?;
 

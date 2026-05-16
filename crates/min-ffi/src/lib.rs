@@ -458,7 +458,8 @@ impl NodeApi {
         let store = min_store::Store::open(&store_path)
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
-        let server = min_transport::tcp_server::serve(&addr, None)
+        let config = self.load_config();
+        let server = min_transport::tcp_server::serve(&addr, config.resolve_ifac())
             .await
             .map_err(|e| FfiError::Transport(e.to_string()))?;
         let local_addr = server.local_addr.to_string();
@@ -466,7 +467,6 @@ impl NodeApi {
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let config = self.load_config();
         let my_propagation_dest = if config.propagation.enabled {
             Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
         } else {
@@ -520,7 +520,8 @@ impl NodeApi {
         let store = min_store::Store::open(&store_path)
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
-        let client = min_transport::tcp_client::connect_persistent(&peer_addr, None)
+        let config = self.load_config();
+        let client = min_transport::tcp_client::connect_persistent(&peer_addr, config.resolve_ifac())
             .await
             .map_err(|e| FfiError::Transport(e.to_string()))?;
         let resolved_peer = client.peer_addr().to_string();
@@ -528,7 +529,6 @@ impl NodeApi {
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let config = self.load_config();
         let my_propagation_dest = if config.propagation.enabled {
             Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
         } else {
