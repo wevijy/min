@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# IFAC Slice 4 — операционная interop-верификация против ЖИВОГО python-rnsd.
+#
+# НЕ повтор wire-red-line (он закрыт Slice 1: 5 golden byte-exact vs python-rns).
+# Это differential-smoke: «реально ли наша IFAC-обвязка говорит с настоящим
+# rnsd». Контроль — один варьируемый бит: IFAC-конфиг Min-стороны.
+#
+#   Positive: Min[IFAC seg] → rnsd[IFAC seg matching]  ⇒ rnsd принимает announce
+#   Negative: Min[no IFAC]  → rnsd[IFAC seg]           ⇒ rnsd МОЛЧА дропает
+#
+# rnsd дропает IFAC-mismatch БЕЗ лога (Transport.py: `else: return`, RNS-source-
+# verified — нет RNS.log нигде). Поэтому ассерт — на ПРИНЯТЫЙ announce:
+# Identity.py:591/593 `RNS.log("Valid announce for <hex>...", LOG_EXTREME)`,
+# loglevel=7 в конфиге ⇒ строка эмитится.差 = presence vs absence в одном окне
+# (positive уже доказал что harness рабочий → контролирует «Min не стартанул»).
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+MIN_BIN="${MIN_BIN:-$REPO_ROOT/target/debug/min}"   # debug = свежий (IFAC-activated)
+RNS_BIN="${RNS_BIN:-/home/user/.local/bin/rnsd}"
+
+WORK="$(mktemp -d /tmp/min-ifac-interop.XXXXXX)"
+RNSD_CFG="$WORK/reticulum"
+MIN_CFG="$WORK/min-cfg"
+RNSD_LOG="$WORK/rnsd.log"
+MIN_LOG="$WORK/min.log"
+PORT="${PORT:-4252}"
+
+NET_NAME="ifac-interop-net"
+PASSPHRASE="slice4-shared-secret"
+IFAC_BITS=128            # 16 байт — RNS TCP DEFAULT_IFAC_SIZE; bits в обоих конфигах
+
+mkdir -p "$RNSD_CFG" "$MIN_CFG/min"
+export XDG_CONFIG_HOME="$MIN_CFG"   # min резолвит config.toml + <id>.identity отсюда
+
+RNSD_PID=""
+cleanup() {
+    set +e
+    [[ -n "$RNSD_PID" ]] && kill "$RNSD_PID" 2>/dev/null
+    wait 2>/dev/null
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+write_rnsd_cfg() {  # rnsd с IFAC на TCPServerInterface (ключи RNS-source-verified)
+    cat > "$RNSD_CFG/config" <<EOF
+[reticulum]
+  enable_transport = yes
+  share_instance = no
+  shared_instance_port = 37448
+  instance_control_port = 37449
+
+[logging]
+  loglevel = 7
+
+[interfaces]
+  [[Min IFAC Test TCP]]
+    type = TCPServerInterface
+    enabled = yes
+    listen_ip = 127.0.0.1
+    listen_port = $PORT
+    mode = full
+    dynamic_mtu = no
+    networkname = $NET_NAME
+    passphrase = $PASSPHRASE
+    ifac_size = $IFAC_BITS
+EOF
+}
+
+write_min_cfg() {   # $1 = ifac|noifac
+    if [[ "$1" == "ifac" ]]; then
+        cat > "$MIN_CFG/min/config.toml" <<EOF
+[transport]
+mode = "on"
+
+[interface.seg]
+mode = "full"
+network_name = "$NET_NAME"
+passphrase = "$PASSPHRASE"
+ifac_size = $IFAC_BITS
+EOF
+    else
+        cat > "$MIN_CFG/min/config.toml" <<EOF
+[transport]
+mode = "on"
+EOF
+    fi
+}
+
+run_scenario() {  # $1 = label, $2 = ifac|noifac, $3 = expect found|absent
+    local label="$1" mode="$2" expect="$3"
+    echo "==> [$label] Min IFAC=$mode, rnsd IFAC=on  (ожидаем announce: $expect)"
+    : > "$RNSD_LOG"; : > "$MIN_LOG"
+    write_rnsd_cfg
+    PYTHONUNBUFFERED=1 "$RNS_BIN" --config "$RNSD_CFG" >"$RNSD_LOG" 2>&1 &
+    RNSD_PID=$!
+    sleep 3
+    if ! kill -0 "$RNSD_PID" 2>/dev/null; then
+        echo "FAIL: rnsd не стартанул"; tail -20 "$RNSD_LOG"; exit 1
+    fi
+
+    write_min_cfg "$mode"
+    "$MIN_BIN" identity-create --name s4 --force >/dev/null 2>&1 || true
+    timeout 18 "$MIN_BIN" run --identity s4 --server "127.0.0.1:$PORT" \
+        --aspect delivery --seconds 15 >"$MIN_LOG" 2>&1 || true
+    sleep 1
+    kill "$RNSD_PID" 2>/dev/null; wait 2>/dev/null; RNSD_PID=""
+
+    if grep -qE "Valid announce for" "$RNSD_LOG"; then
+        local got="found"
+    else
+        local got="absent"
+    fi
+    echo "    rnsd 'Valid announce for' → $got (ожидалось $expect)"
+    if [[ "$got" == "$expect" ]]; then
+        echo "    ✓ $label PASS"
+        return 0
+    else
+        echo "    ✗ $label FAIL"
+        echo "    --- rnsd.log (IFAC/announce/interface строки) ---"
+        grep -E "IFAC|nnounce|Interface|nitialised|started" "$RNSD_LOG" | tail -15 || true
+        echo "    --- min.log tail ---"; tail -10 "$MIN_LOG" || true
+        return 1
+    fi
+}
+
+[[ -x "$MIN_BIN" ]] || { echo "нет $MIN_BIN — cargo build -p min-cli"; exit 1; }
+[[ -x "$RNS_BIN" ]] || { echo "нет rnsd: $RNS_BIN"; exit 1; }
+
+echo "IFAC interop differential — net='$NET_NAME' size=${IFAC_BITS}b port=$PORT"
+echo "min=$MIN_BIN  rnsd=$RNS_BIN"
+echo
+rc=0
+run_scenario "POSITIVE matching-IFAC" ifac   found  || rc=1
+echo
+run_scenario "NEGATIVE no-IFAC-vs-IFAC" noifac absent || rc=1
+echo
+if [[ $rc -eq 0 ]]; then
+    echo "✓✓ IFAC interop verified: matching ⇒ accepted, mismatch ⇒ silently dropped"
+else
+    echo "✗ IFAC interop FAILED — см. вывод выше"
+fi
+exit $rc
