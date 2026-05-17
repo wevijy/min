@@ -25,6 +25,7 @@
 //! golden-корпуса) документирован как carry [RNS-C2-S4a]. User-
 //! решение 2026-05-17: оставить pure-Rust (ноль C/NDK для Android).
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 
 use min_packet::channel::StreamDataMessage;
@@ -190,6 +191,120 @@ impl RawChannelWriter {
     }
 }
 
+/// `RawChannelReader` — пере-сборка байт-потока из `StreamDataMessage`'ей
+/// (RNS-Шаг S4c). Sans-io: caller (драйвер) роутит декодированные S1-codec
+/// `StreamDataMessage` в [`on_message`](Self::on_message), затем тянет
+/// [`read`](Self::read). **НЕ wire-фича** (наружу байты не эмитятся;
+/// codec-байты залочены S1, bz2 — S4a, writer — S4b) → верификация =
+/// транскрибированные инварианты `Buffer.py:150-170` (поведенческий
+/// interop-паритет, честная граница как S2a/S2b).
+///
+/// **Min-слойка (не девиация):** python `StreamDataMessage.unpack`
+/// (`:94-97`) декомпрессит ИНЛАЙН при декоде, поэтому `_handle_message`
+/// видит уже plaintext. В Min S1-codec намеренно НЕ жмёт → reader
+/// декомпрессит сам при `compressed` ([`decompress_chunk`]) перед
+/// extend. Наблюдаемо идентично (буфер копит распакованные байты).
+/// python listener-нити → RORO (`on_message`→`Option<доступно>`),
+/// как `Channel::receive`→`Vec` в S2a. Регистрация system-msgtype в
+/// Channel-registry (`_register_message_type`, MSGTYPE≥0xF000) =
+/// концерн драйвера/S2 (S4c этого не делает).
+#[derive(Debug)]
+pub struct RawChannelReader {
+    stream_id: u16,
+    buffer: VecDeque<u8>,
+    eof: bool,
+}
+
+impl RawChannelReader {
+    pub fn new(stream_id: u16) -> Self {
+        Self {
+            stream_id,
+            buffer: VecDeque::new(),
+            eof: false,
+        }
+    }
+
+    /// Зеркало `_handle_message` (`Buffer.py:150-164`). Если сообщение
+    /// НАШЕ (`stream_id` совпал): декомпрессить при `compressed`,
+    /// `_buffer.extend(data)`, `eof |= message.eof`, вернуть
+    /// `Ok(Some(доступно_байт))`. Чужой stream → `Ok(None)` (python
+    /// `return False`; caller роутит дальше/игнор). Битый bz2 →
+    /// `Err` (python `unpack` кинул бы — мы не молча принимаем).
+    pub fn on_message(
+        &mut self,
+        message: &StreamDataMessage,
+    ) -> Result<Option<usize>, BufferError> {
+        if message.stream_id != self.stream_id {
+            return Ok(None);
+        }
+        let chunk = if message.compressed {
+            decompress_chunk(&message.data)?
+        } else {
+            message.data.clone()
+        };
+        self.buffer.extend(chunk);
+        if message.eof {
+            self.eof = true;
+        }
+        Ok(Some(self.buffer.len()))
+    }
+
+    /// Зеркало `_read` (`Buffer.py:166-170`): отдать до `size` байт FIFO.
+    /// `None` = буфер пуст И не EOF (python заблокировался бы);
+    /// `Some(непустой)` = данные; `Some(пустой)` = EOF достигнут и всё
+    /// дренировано (python `return b"" if ... or self._eof`).
+    pub fn read(&mut self, size: usize) -> Option<Vec<u8>> {
+        let take = size.min(self.buffer.len());
+        let result: Vec<u8> = self.buffer.drain(..take).collect();
+        if !result.is_empty() || self.eof {
+            Some(result)
+        } else {
+            None
+        }
+    }
+
+    /// python `self._eof` — EOF-сентинел получен.
+    pub fn is_eof(&self) -> bool {
+        self.eof
+    }
+
+    /// Сколько байт сейчас доступно без блокировки.
+    pub fn available(&self) -> usize {
+        self.buffer.len()
+    }
+}
+
+/// `RNS.Buffer` static factory (`Buffer.py:297-371`) — парити-
+/// конструкторы. python оборачивает в stdlib `BufferedReader/Writer`
+/// (io-буферизация) + регистрирует channel-handler; в sans-io Min
+/// буферизация уже внутри [`RawChannelReader`], handler-роутинг =
+/// драйвер → факторка тонкая (без спекулятивного io-слоя, YAGNI).
+pub struct Buffer;
+
+impl Buffer {
+    /// `Buffer.create_reader` (`:307`).
+    pub fn create_reader(stream_id: u16) -> RawChannelReader {
+        RawChannelReader::new(stream_id)
+    }
+
+    /// `Buffer.create_writer` (`:331`).
+    pub fn create_writer(stream_id: u16) -> RawChannelWriter {
+        RawChannelWriter::new(stream_id)
+    }
+
+    /// `Buffer.create_bidirectional_buffer` (`:348`): reader@`rx_stream_id`
+    /// + writer@`tx_stream_id`.
+    pub fn create_bidirectional(
+        rx_stream_id: u16,
+        tx_stream_id: u16,
+    ) -> (RawChannelReader, RawChannelWriter) {
+        (
+            RawChannelReader::new(rx_stream_id),
+            RawChannelWriter::new(tx_stream_id),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +446,99 @@ mod tests {
             cursor += processed;
         }
         assert_eq!(reassembled, original);
+    }
+
+    // ── S4c RawChannelReader / Buffer factory ──────────────────────
+
+    #[test]
+    fn s4c_foreign_stream_id_ignored() {
+        // python `_handle_message`: stream_id != self._stream_id → False.
+        let mut r = RawChannelReader::new(7);
+        let other = StreamDataMessage { stream_id: 9, eof: false, compressed: false, data: b"x".to_vec() };
+        assert_eq!(r.on_message(&other).unwrap(), None);
+        assert_eq!(r.available(), 0);
+        assert!(!r.is_eof());
+    }
+
+    #[test]
+    fn s4c_uncompressed_extends_buffer() {
+        let mut r = RawChannelReader::new(7);
+        let m = StreamDataMessage { stream_id: 7, eof: false, compressed: false, data: b"hello".to_vec() };
+        assert_eq!(r.on_message(&m).unwrap(), Some(5));
+        assert_eq!(r.read(5), Some(b"hello".to_vec()));
+    }
+
+    #[test]
+    fn s4c_compressed_message_is_decompressed_into_buffer() {
+        // Min-слойка: reader сам декомпрессит при compressed.
+        let plain = vec![0xCDu8; 4096];
+        let m = StreamDataMessage {
+            stream_id: 1,
+            eof: false,
+            compressed: true,
+            data: compress_chunk(&plain).unwrap(),
+        };
+        let mut r = RawChannelReader::new(1);
+        assert_eq!(r.on_message(&m).unwrap(), Some(4096));
+        assert_eq!(r.read(usize::MAX), Some(plain));
+    }
+
+    #[test]
+    fn s4c_read_blocks_then_eof_drains_empty() {
+        // python `_read`: пусто И не eof → None; eof → b"" (не None).
+        let mut r = RawChannelReader::new(2);
+        assert_eq!(r.read(16), None, "нет данных, не eof → would-block (None)");
+        let eof = StreamDataMessage { stream_id: 2, eof: true, compressed: false, data: Vec::new() };
+        assert_eq!(r.on_message(&eof).unwrap(), Some(0));
+        assert!(r.is_eof());
+        assert_eq!(r.read(16), Some(Vec::new()), "eof, дренировано → Some(empty)");
+    }
+
+    #[test]
+    fn s4c_partial_reads_preserve_fifo_order() {
+        let mut r = RawChannelReader::new(0);
+        let m = StreamDataMessage { stream_id: 0, eof: false, compressed: false, data: b"abcdefgh".to_vec() };
+        r.on_message(&m).unwrap();
+        assert_eq!(r.read(3), Some(b"abc".to_vec()));
+        assert_eq!(r.read(2), Some(b"de".to_vec()));
+        assert_eq!(r.read(100), Some(b"fgh".to_vec()));
+        assert_eq!(r.read(1), None, "осушено, не eof → None");
+    }
+
+    #[test]
+    fn s4c_corrupt_compressed_payload_is_error() {
+        let mut r = RawChannelReader::new(4);
+        let bad = StreamDataMessage { stream_id: 4, eof: false, compressed: true, data: vec![0xDE, 0xAD, 0xBE, 0xEF] };
+        assert!(matches!(r.on_message(&bad), Err(BufferError::Decompress(_))));
+    }
+
+    #[test]
+    fn s4c_writer_reader_full_roundtrip() {
+        // Сквозной поведенческий контракт Buffer: writer (S4b) →
+        // per-message → reader (S4c, decompress внутри) → исходник
+        // байт-в-байт. Это и есть user-facing инвариант file-transfer.
+        let original: Vec<u8> = (0..60_000u32).map(|i| ((i * 7 + i / 13) % 256) as u8).collect();
+        let (mut reader, writer) = Buffer::create_bidirectional(11, 11);
+        let mut cursor = 0usize;
+        while cursor < original.len() {
+            let (msg, processed) = writer.write_chunk(&original[cursor..]).unwrap();
+            assert!(reader.on_message(&msg).unwrap().is_some());
+            cursor += processed;
+        }
+        reader.on_message(&writer.finish()).unwrap();
+        assert!(reader.is_eof());
+        let got = reader.read(usize::MAX).unwrap();
+        assert_eq!(got, original, "writer↔reader round-trip байт-в-байт");
+    }
+
+    #[test]
+    fn s4c_factory_constructs_expected_stream_ids() {
+        let _rd = Buffer::create_reader(3);
+        let _wr = Buffer::create_writer(8);
+        let (rd, _wr2) = Buffer::create_bidirectional(1, 2);
+        // reader@1 игнорит сообщение для stream 2 (writer-сторона).
+        let mut rd = rd;
+        let m = StreamDataMessage { stream_id: 2, eof: false, compressed: false, data: b"z".to_vec() };
+        assert_eq!(rd.on_message(&m).unwrap(), None);
     }
 }
