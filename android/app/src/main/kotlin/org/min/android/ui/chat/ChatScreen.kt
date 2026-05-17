@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,6 +50,8 @@ fun ChatScreen(
     nodeVm: NodeViewModel,
 ) {
     val ui by nodeVm.state.collectAsState()
+    val verifyRev by nodeVm.verifyRev.collectAsState()
+    val verified = remember(peerHashHex, verifyRev) { nodeVm.isContactVerified(peerHashHex) }
     val messages = ui.messages[peerHashHex].orEmpty()
     var draft by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -78,11 +81,21 @@ fun ChatScreen(
                 Icon(MinIcons.Back, "Назад", tint = MaterialTheme.colorScheme.onSurface)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    peerName,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleLarge,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        peerName,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    if (verified) {
+                        Icon(
+                            MinIcons.Check2,
+                            "Идентичность подтверждена",
+                            tint = MaterialTheme.minColors.ok,
+                            modifier = Modifier.padding(start = 6.dp).size(18.dp),
+                        )
+                    }
+                }
                 val conn = connStatusOf(ui.peers.size, ui.nodeRunning)
                 Text(
                     stringResource(

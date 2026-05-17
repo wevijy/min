@@ -56,6 +56,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(NodeUiState())
     val state: StateFlow<NodeUiState> = _state.asStateFlow()
 
+    // MSGR-VERIFY: реактивный tick — verified-флаг живёт в sealed-prefs
+    // (не в NodeUiState); экраны re-читают `isContactVerified` при смене.
+    private val _verifyRev = MutableStateFlow(0)
+    val verifyRev: StateFlow<Int> = _verifyRev.asStateFlow()
+
     private val nearbyMap = linkedMapOf<String, NearbyPeer>()
     private val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
     private val chatMap = linkedMapOf<String, ChatPreview>()
@@ -161,8 +166,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun isContactVerified(hash: String): Boolean = contactStore.isVerified(hash)
 
     /** MSGR-VERIFY: пометить/снять verified (sealed at-rest, SEC-1c). */
-    fun setContactVerified(hash: String, verified: Boolean) =
+    fun setContactVerified(hash: String, verified: Boolean) {
         contactStore.setVerified(hash, verified)
+        _verifyRev.value++ // разбудить наблюдателей (chat-header бейдж)
+    }
 
     private fun publish() {
         _state.update {

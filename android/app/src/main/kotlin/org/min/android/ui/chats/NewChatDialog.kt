@@ -44,10 +44,14 @@ import org.min.android.ui.theme.minColors
 @Composable
 fun NewChatDialog(
     onDismiss: () -> Unit,
-    onConfirm: (hash: String, name: String) -> Unit,
+    onConfirm: (hash: String, name: String, verified: Boolean) -> Unit,
 ) {
     var hashInput by remember { mutableStateOf("") }
     var nameInput by remember { mutableStateOf("") }
+    // MSGR-VERIFY: hash, пришедший из QR-скана (личная встреча = trusted
+    // out-of-band). Ручной ввод НЕ trusted. Правка поля после скана рвёт
+    // равенство → авто-verify не сработает.
+    var scannedHash by remember { mutableStateOf<String?>(null) }
     val normalized = ContactHash.normalize(hashInput)
     val showInvalid = hashInput.isNotBlank() && normalized == null
     val scanPrompt = stringResource(R.string.newchat_scan_prompt)
@@ -56,6 +60,7 @@ fun NewChatDialog(
         val parsed = ContactUri.parse(scanned)
         if (parsed != null) {
             hashInput = parsed.hash
+            scannedHash = parsed.hash // QR-скан = trusted источник
             // Пустое/отсутствующее name в QR НЕ затирает уже введённое
             // пользователем имя (ContactUri.parse → "" при name=/без name).
             if (parsed.name.isNotEmpty()) nameInput = parsed.name
@@ -124,7 +129,13 @@ fun NewChatDialog(
                 Spacer(Modifier.height(20.dp))
                 PillButton(
                     text = stringResource(R.string.newchat_start),
-                    onClick = { normalized?.let { onConfirm(it, nameInput.trim()) } },
+                    onClick = {
+                        normalized?.let {
+                            // verified только если подтверждаемый hash в
+                            // точности равен сканированному (не правлен).
+                            onConfirm(it, nameInput.trim(), scannedHash == it)
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     primary = true,
                     enabled = normalized != null,

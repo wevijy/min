@@ -52,11 +52,14 @@ fun ChatListScreen(
     if (showNewChat) {
         NewChatDialog(
             onDismiss = { showNewChat = false },
-            onConfirm = { hash, name ->
+            onConfirm = { hash, name, verified ->
                 showNewChat = false
                 // Непустое имя — сохранить alias (пустое НЕ затирает уже
                 // сохранённое). Открыть с резолвом: имя > alias > hex.
                 if (name.isNotBlank()) nodeVm.setContactName(hash, name)
+                // MSGR-VERIFY: QR-скан при личной встрече = trusted →
+                // авто-подтверждение идентичности (advisor).
+                if (verified) nodeVm.setContactVerified(hash, true)
                 onOpenChat(hash, name.ifBlank { nodeVm.contactName(hash) ?: hash.take(8) })
             },
         )
