@@ -3,6 +3,8 @@
   "_note": "Min-extension fields[0xFD]={'min:ttl_s':u32}. msgpack = RNS.vendor.umsgpack (LXMessage.py:2). Rust min-lxmf encode_payload must match byte-exact (project wire red-line); decode must extract ttl tolerantly (forward-compat).",
   "field_custom_meta": 253,
   "ttl_key": "min:ttl_s",
+  "reply_key": "min:reply",
+  "umsgpack_str_min_reply": "a96d696e3a7265706c79",
   "fixed": {
     "timestamp": 1747440000.0,
     "title": "",
@@ -27,6 +29,7 @@
       "label": "empty_fields",
       "fields_desc": "{}",
       "expected_ttl": null,
+      "expected_reply": null,
       "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c80",
       "note": "regression: current min-lxmf {} = fixmap0; must stay byte-identical (signed_part==wire invariant)"
     },
@@ -34,6 +37,7 @@
       "label": "ttl_1",
       "fields_desc": "{253: {'min:ttl_s': 1}}",
       "expected_ttl": 1,
+      "expected_reply": null,
       "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a74746c5f7301",
       "note": "value = positive fixint"
     },
@@ -41,6 +45,7 @@
       "label": "ttl_3600",
       "fields_desc": "{253: {'min:ttl_s': 3600}}",
       "expected_ttl": 3600,
+      "expected_reply": null,
       "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a74746c5f73cd0e10",
       "note": "value = uint16 (1h, E1b-UI option)"
     },
@@ -48,6 +53,7 @@
       "label": "ttl_86400",
       "fields_desc": "{253: {'min:ttl_s': 86400}}",
       "expected_ttl": 86400,
+      "expected_reply": null,
       "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a74746c5f73ce00015180",
       "note": "value = uint32 (1d, E1b-UI option)"
     },
@@ -55,6 +61,7 @@
       "label": "ttl_255_u8",
       "fields_desc": "{253: {'min:ttl_s': 255}}",
       "expected_ttl": 255,
+      "expected_reply": null,
       "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a74746c5f73ccff",
       "note": "value = uint8 boundary"
     },
@@ -62,6 +69,7 @@
       "label": "ttl_max_u32",
       "fields_desc": "{253: {'min:ttl_s': 4294967295}}",
       "expected_ttl": 4294967295,
+      "expected_reply": null,
       "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a74746c5f73ceffffffff",
       "note": "value = uint32 max"
     },
@@ -69,8 +77,33 @@
       "label": "unknown_field_alongside",
       "fields_desc": "{2: b'\\x00\\x01\\x02foreign-telemetry-blob', 253: {'min:ttl_s': 3600}}",
       "expected_ttl": 3600,
+      "expected_reply": null,
       "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c8202c419000102666f726569676e2d74656c656d657472792d626c6f62ccfd81a96d696e3a74746c5f73cd0e10",
       "note": "forward-compat: foreign standard field next to 0xFD; Min must extract ttl AND not fail parse"
+    },
+    {
+      "label": "reply_only",
+      "fields_desc": "{253: {'min:reply': 'Original message quoted'}}",
+      "expected_ttl": null,
+      "expected_reply": "Original message quoted",
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a7265706c79b74f726967696e616c206d6573736167652071756f746564",
+      "note": "reply snippet, no ttl; inner map count=1"
+    },
+    {
+      "label": "ttl_and_reply",
+      "fields_desc": "{253: {'min:ttl_s': 3600, 'min:reply': 'quoted text'}}",
+      "expected_ttl": 3600,
+      "expected_reply": "quoted text",
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd82a96d696e3a74746c5f73cd0e10a96d696e3a7265706c79ab71756f7465642074657874",
+      "note": "both ttl + reply; fixed key order ttl then reply"
+    },
+    {
+      "label": "reply_unicode",
+      "fields_desc": "{253: {'min:reply': '\u041f\u0440\u0438\u0432\u0435\u0442 \ud83d\udc4b \u043e\u0442\u0432\u0435\u0442'}}",
+      "expected_ttl": null,
+      "expected_reply": "\u041f\u0440\u0438\u0432\u0435\u0442 \ud83d\udc4b \u043e\u0442\u0432\u0435\u0442",
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a7265706c79bcd09fd180d0b8d0b2d0b5d18220f09f918b20d0bed182d0b2d0b5d182",
+      "note": "UTF-8 multibyte snippet (char-safe encode/decode)"
     }
   ]
 }

@@ -47,11 +47,14 @@ def payload_hex(fields: dict) -> str:
     return packed.hex()
 
 
-def vec(label, fields, expected_ttl, note=""):
+def vec(label, fields, expected_ttl, note="", expected_reply=None):
+    # expected_reply — kwarg, чтобы НЕ ломать существующие позиционные
+    # вызовы vec(label, fields, ttl, note). MSGR-REPLY R1.
     return {
         "label": label,
         "fields_desc": repr(fields),
         "expected_ttl": expected_ttl,  # что Rust decode обязан извлечь (или null)
+        "expected_reply": expected_reply,  # min:reply snippet (или null)
         "payload_hex": payload_hex(fields),
         "note": note,
     }
@@ -68,6 +71,8 @@ if __name__ == "__main__":
         ),
         "field_custom_meta": FIELD_CUSTOM_META,  # 0xFD
         "ttl_key": "min:ttl_s",
+        "reply_key": "min:reply",
+        "umsgpack_str_min_reply": umsgpack.packb("min:reply").hex(),
         "fixed": {"timestamp": TS, "title": TITLE.hex(), "content": CONTENT.hex()},
         # umsgpack-tripwire: Rust packer обязан совпасть до payload-теста.
         "umsgpack_uint": {
@@ -97,6 +102,26 @@ if __name__ == "__main__":
                 3600,
                 "forward-compat: foreign standard field next to 0xFD; "
                 "Min must extract ttl AND not fail parse"),
+            # --- MSGR-REPLY R1: min:reply snippet (reuse 0xFD meta map) ---
+            vec("reply_only",
+                {FIELD_CUSTOM_META: {"min:reply": "Original message quoted"}},
+                None,
+                "reply snippet, no ttl; inner map count=1",
+                expected_reply="Original message quoted"),
+            vec("ttl_and_reply",
+                # ВАЖНО: insertion order ttl→reply = фикс-порядок Rust
+                # encode (umsgpack сохраняет порядок dict; golden обязан
+                # совпасть byte-exact). inner map count=2.
+                {FIELD_CUSTOM_META: {"min:ttl_s": 3600,
+                                     "min:reply": "quoted text"}},
+                3600,
+                "both ttl + reply; fixed key order ttl then reply",
+                expected_reply="quoted text"),
+            vec("reply_unicode",
+                {FIELD_CUSTOM_META: {"min:reply": "Привет 👋 ответ"}},
+                None,
+                "UTF-8 multibyte snippet (char-safe encode/decode)",
+                expected_reply="Привет 👋 ответ"),
         ],
     }
     json.dump(out, sys.stdout, indent=2)

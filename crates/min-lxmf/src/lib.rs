@@ -33,6 +33,18 @@ const FIELD_CUSTOM_META: u8 = 0xFD;
 /// Ключ TTL внутри `fields[0xFD]`. `min:`-namespace = project-wide
 /// конвенция для будущих Min-расширений (новая фича = новый ключ).
 const MIN_TTL_KEY: &str = "min:ttl_s";
+/// MSGR-REPLY R1: ключ цитаты-сниппета внутри `fields[0xFD]` (тот же
+/// 0xFD meta-map, что `min:ttl_s`). Self-contained snippet (НЕ
+/// reply-to-id — хрупко на mesh без гарант. истории).
+const MIN_REPLY_KEY: &str = "min:reply";
+/// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
+/// UX: достаточно для превью; защита от раздувания wire.
+const MAX_REPLY_CHARS: usize = 120;
+/// Cap при DECODE (байты declared-len): str длиннее ⇒ значение
+/// пропускается (`skip_value`), reply=None — НЕ аллоцируем мегабайты
+/// по злонамеренному отправителю (DoS-резист, цель п.8). 120 char ×
+/// ≤4 байта UTF-8 = 480 → округлили вверх.
+const MAX_REPLY_BYTES: u64 = 512;
 /// Защита от adversarial глубоко-вложенного msgpack в `skip_value`
 /// (forward-compat decode): превышение ⇒ малформенно ⇒ ttl=None, но
 /// `parse()` НЕ падает (DoS-резист, цель п.8).
@@ -51,6 +63,10 @@ pub struct LxmfMessage {
     /// не-Min, или структура малформенна — forward-compat: `parse()`
     /// НЕ падает на чужих/битых полях (interop-выживание).
     pub ttl_secs: Option<u32>,
+    /// MSGR-REPLY R1: цитата-сниппет из `fields[0xFD]["min:reply"]`
+    /// (Min-extension, тот же толерантный forward-compat-контракт).
+    /// `None` если нет/не-Min/малформ/слишком длинно (capped).
+    pub reply_quote: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -81,12 +97,9 @@ pub fn build(
     build_with_ttl(source, destination_hash, timestamp, content, None)
 }
 
-/// Как [`build`], но с per-message TTL (MSGR-EPHEMERAL E2). При
-/// `Some(t)` с `t > 0` payload получает `fields[0xFD] =
-/// {"min:ttl_s": t}` (Min-extension); `None`/`0` ⇒ пустой `{}`
-/// **байт-идентично** [`build`] (regression-safe — golden
-/// `empty_fields`). TTL едет в signed_part И wire через единый seam
-/// `encode_payload` (advisor guard #6: подпись покрывает поля).
+/// Как [`build`], но с per-message TTL (MSGR-EPHEMERAL E2). Тонкий
+/// делегат к [`build_with_fields`] без цитаты (reply=None) — E2-
+/// call-сайты не меняются (ripple-free).
 pub fn build_with_ttl(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
@@ -94,9 +107,26 @@ pub fn build_with_ttl(
     content: &[u8],
     ttl_secs: Option<u32>,
 ) -> Vec<u8> {
+    build_with_fields(source, destination_hash, timestamp, content, ttl_secs, None)
+}
+
+/// Как [`build`], но с Min-extensions `fields[0xFD]` (E2 ttl +
+/// MSGR-REPLY цитата). `ttl_secs=None/0` И `reply_quote=None/пусто`
+/// ⇒ пустой `{}` **байт-идентично** [`build`] (regression-safe —
+/// golden `empty_fields`). Поля едут в signed_part И wire через
+/// ЕДИНЫЙ seam `encode_payload` (advisor guard #6: подпись покрывает
+/// поля). Фикс-порядок ключей ttl→reply (golden byte-exact).
+pub fn build_with_fields(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    content: &[u8],
+    ttl_secs: Option<u32>,
+    reply_quote: Option<&str>,
+) -> Vec<u8> {
     let source_hash = source.hash();
     let title: &[u8] = b"";
-    let payload = encode_payload(timestamp, title, content, ttl_secs);
+    let payload = encode_payload(timestamp, title, content, ttl_secs, reply_quote);
 
     let mut hashed_part = Vec::with_capacity(DESTINATION_LEN * 2 + payload.len());
     hashed_part.extend_from_slice(&destination_hash);
@@ -147,7 +177,8 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         timestamp: p.timestamp,
         title: p.title,
         content: p.content,
-        ttl_secs: p.ttl_secs,
+        ttl_secs: p.fields.ttl_secs,
+        reply_quote: p.fields.reply_quote,
     })
 }
 
@@ -231,32 +262,60 @@ pub fn parse_propagation_batch(buf: &[u8]) -> Result<(f64, Vec<Vec<u8>>), LxmfEr
 
 /// msgpack-кодирование `[timestamp_f64, title_bin, content_bin, fields_map]`.
 /// Используется как для signed_part, так и для wire payload — идентичные байты.
-/// `fields` = `{}` (нет ttl) либо `{0xFD: {"min:ttl_s": ttl}}` (Min-ext).
-/// Byte-exact vs `RNS.vendor.umsgpack` (golden `lxmf_fields_compat`).
-fn encode_payload(timestamp: f64, title: &[u8], content: &[u8], ttl_secs: Option<u32>) -> Vec<u8> {
+/// `fields` = `{}` (нет Min-полей) либо `{0xFD: <meta>}` где `meta` —
+/// **фиксированный порядок ключей `min:ttl_s` → `min:reply`** (umsgpack
+/// сохраняет порядок dict; golden обязан совпасть byte-exact, поэтому
+/// порядок детерминирован, НЕ зависит от наличия ttl). ttl-only ⇒
+/// байт-идентично E2 (regression). Byte-exact vs `RNS.vendor.umsgpack`
+/// (golden `lxmf_fields_compat`).
+fn encode_payload(
+    timestamp: f64,
+    title: &[u8],
+    content: &[u8],
+    ttl_secs: Option<u32>,
+    reply_quote: Option<&str>,
+) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
     rmp::encode::write_f64(&mut buf, timestamp).expect("write_f64");
     rmp::encode::write_bin(&mut buf, title).expect("write_bin title");
     rmp::encode::write_bin(&mut buf, content).expect("write_bin content");
-    match ttl_secs {
-        Some(t) if t > 0 => {
-            // fields = { 0xFD: { "min:ttl_s": t } }. Ключ 0xFD и
-            // значение — minimal-uint (`write_uint`), строка — `write_str`
-            // (fixstr; НЕ `write_bin` как title/content — advisor guard #1).
-            rmp::encode::write_map_len(&mut buf, 1).expect("write_map_len fields");
-            rmp::encode::write_uint(&mut buf, u64::from(FIELD_CUSTOM_META))
-                .expect("write 0xFD key");
-            rmp::encode::write_map_len(&mut buf, 1).expect("write_map_len meta");
-            rmp::encode::write_str(&mut buf, MIN_TTL_KEY).expect("write min:ttl_s key");
-            rmp::encode::write_uint(&mut buf, u64::from(t)).expect("write ttl value");
-        }
-        // None или 0 ⇒ пустой fields (байт-идентично прежнему build).
-        _ => {
-            rmp::encode::write_map_len(&mut buf, 0).expect("write_map_len");
-        }
+
+    let ttl = ttl_secs.filter(|&t| t > 0);
+    // char-safe cap (НЕ рвём UTF-8); пустая после trim/cap ⇒ нет ключа.
+    let reply: Option<String> = reply_quote.and_then(|s| {
+        let capped: String = s.chars().take(MAX_REPLY_CHARS).collect();
+        (!capped.is_empty()).then_some(capped)
+    });
+
+    let meta_count = u32::from(ttl.is_some()) + u32::from(reply.is_some());
+    if meta_count == 0 {
+        // Нет Min-полей ⇒ пустой fields (байт-идентично прежнему build).
+        rmp::encode::write_map_len(&mut buf, 0).expect("write_map_len");
+        return buf;
+    }
+    // fields = { 0xFD: { … } }. Ключ 0xFD — minimal-uint (`write_uint`,
+    // umsgpack `cc fd`); строковые ключи/значения — `write_str` (fixstr;
+    // НЕ `write_bin` как title/content — advisor guard #1).
+    rmp::encode::write_map_len(&mut buf, 1).expect("write_map_len fields");
+    rmp::encode::write_uint(&mut buf, u64::from(FIELD_CUSTOM_META)).expect("write 0xFD key");
+    rmp::encode::write_map_len(&mut buf, meta_count).expect("write_map_len meta");
+    if let Some(t) = ttl {
+        rmp::encode::write_str(&mut buf, MIN_TTL_KEY).expect("write min:ttl_s key");
+        rmp::encode::write_uint(&mut buf, u64::from(t)).expect("write ttl value");
+    }
+    if let Some(r) = reply.as_deref() {
+        rmp::encode::write_str(&mut buf, MIN_REPLY_KEY).expect("write min:reply key");
+        rmp::encode::write_str(&mut buf, r).expect("write reply value");
     }
     buf
+}
+
+/// Min-расширения из `fields[0xFD]` (RORO, толерантный forward-compat).
+#[derive(Default)]
+struct MinFields {
+    ttl_secs: Option<u32>,
+    reply_quote: Option<String>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -264,15 +323,15 @@ struct DecodedPayload {
     timestamp: f64,
     title: Vec<u8>,
     content: Vec<u8>,
-    ttl_secs: Option<u32>,
+    fields: MinFields,
 }
 
 /// Декодирование msgpack-payload `[timestamp, title, content, fields, …]`.
-/// `fields` парсится **толерантно** (MSGR-EPHEMERAL E2): извлекаем
-/// только `0xFD → {"min:ttl_s": uint}`; чужие поля/типы/битьё ⇒
-/// `ttl=None`, но НЕ ошибка (forward-compat: чужой LXMF-клиент с
-/// FIELD_TELEMETRY и т.п. рядом не должен ронять приём). Опциональный
-/// stamp (`[4]`) игнор.
+/// `fields` парсится **толерантно** (E2/MSGR-REPLY): извлекаем только
+/// `0xFD → {"min:ttl_s":uint, "min:reply":str}`; чужие поля/типы/битьё
+/// ⇒ соответствующее поле `None`, но НЕ ошибка (forward-compat: чужой
+/// LXMF-клиент с FIELD_TELEMETRY и т.п. рядом не должен ронять приём).
+/// Опциональный stamp (`[4]`) игнор.
 fn decode_payload(payload: &[u8]) -> Result<DecodedPayload, LxmfError> {
     let mut cursor = Cursor::new(payload);
 
@@ -285,64 +344,108 @@ fn decode_payload(payload: &[u8]) -> Result<DecodedPayload, LxmfError> {
     let timestamp = read_f64_flexible(&mut cursor)?;
     let title = read_bin_or_str(&mut cursor)?;
     let content = read_bin_or_str(&mut cursor)?;
-    // fields[0xFD]["min:ttl_s"] — Min-extension; всё прочее толерантно
-    // пропускаем. stamp ([4]) не читаем (нам нужен только [3]).
-    let ttl_secs = decode_fields_ttl(&mut cursor);
+    // fields[0xFD] — Min-extensions; всё прочее толерантно пропускаем.
+    // stamp ([4]) не читаем (нам нужен только [3]).
+    let fields = decode_min_fields(&mut cursor);
     Ok(DecodedPayload {
         timestamp,
         title,
         content,
-        ttl_secs,
+        fields,
     })
 }
 
-/// Толерантно извлечь `fields[0xFD]["min:ttl_s"]` из текущей позиции
-/// курсора (элемент `[3]` payload). НИКОГДА не возвращает ошибку —
-/// любое отклонение (не map, чужие ключи, не-uint, битьё, переполнение
-/// глубины) ⇒ `None`. Внешний цикл не десинкается: значение каждого
-/// entry проматывается `skip_value` по байтовому span'у, разбор `0xFD`
-/// изолирован (малформенный `0xFD` ⇒ `None`, а не сбой parse).
-fn decode_fields_ttl(cursor: &mut Cursor<&[u8]>) -> Option<u32> {
-    let n = peek_map_len(cursor)?; // не map ⇒ None (fields всегда map в LXMF)
-    let mut found: Option<u32> = None;
+/// Толерантно извлечь Min-поля из `fields[0xFD]` (элемент `[3]`). НИКОГДА
+/// не ошибка — любое отклонение ⇒ соответствующее поле `None`. Внешний
+/// цикл не десинкается: значение каждого entry проматывается
+/// `skip_value` по байтовому span'у; разбор `0xFD` изолирован
+/// (малформенный `0xFD` ⇒ пустые поля, а не сбой parse).
+fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
+    let mut out = MinFields::default();
+    let Some(n) = peek_map_len(cursor) else {
+        return out; // не map ⇒ fields отсутствуют (LXMF всегда map)
+    };
     for _ in 0..n {
-        let key = rmp::decode::read_int::<u64, _>(cursor).ok()?; // FIELD-ключи = int
+        // FIELD-ключи = int; десинк недопустим → возвращаем что есть.
+        let Ok(key) = rmp::decode::read_int::<u64, _>(cursor) else {
+            return out;
+        };
         let start = cursor.position() as usize;
-        skip_value(cursor, 0).ok()?; // десинк недопустим → bail весь fields
+        if skip_value(cursor, 0).is_err() {
+            return out;
+        }
         let end = cursor.position() as usize;
         if key == u64::from(FIELD_CUSTOM_META) {
-            let slice = cursor.get_ref().get(start..end)?;
-            if let Some(t) = extract_min_ttl(slice) {
-                found = Some(t);
+            if let Some(slice) = cursor.get_ref().get(start..end) {
+                out = extract_min_fields(slice);
             }
         }
     }
-    found
+    out
 }
 
 /// Прочитать длину map-маркера (`fixmap`/`map16`/`map32`), продвинув
-/// курсор. Если следующий тип НЕ map — `None` (без продвижения семантики
-/// дальше: fields-малформ ⇒ ttl отсутствует).
+/// курсор. Если следующий тип НЕ map — `None`.
 fn peek_map_len(cursor: &mut Cursor<&[u8]>) -> Option<u32> {
     rmp::decode::read_map_len(cursor).ok()
 }
 
-/// Изолированный толерантный разбор `{ "min:ttl_s": uint, … }`. Любой
-/// структурный сбой ⇒ `None` (не пропагандируется во внешний parse).
-/// `ttl == 0` ⇒ `None` (выкл, согласовано с E1b-UI; `received_at + 0`
-/// = мгновенное истечение — недопустимо).
-fn extract_min_ttl(bytes: &[u8]) -> Option<u32> {
+/// Изолированный толерантный разбор `{ "min:ttl_s":uint,
+/// "min:reply":str, … }` (порядок-независим). Любой структурный сбой
+/// конкретного значения ⇒ это поле `None` (остальные сохраняются;
+/// каждое значение изолировано по span'у — десинк-безопасно).
+/// `ttl == 0` ⇒ `None` (выкл, E1b-UI: `received_at+0`=мгнов. истечение).
+fn extract_min_fields(bytes: &[u8]) -> MinFields {
+    let mut out = MinFields::default();
     let mut c = Cursor::new(bytes);
-    let n = rmp::decode::read_map_len(&mut c).ok()?;
+    let Ok(n) = rmp::decode::read_map_len(&mut c) else {
+        return out;
+    };
     for _ in 0..n {
-        let key = read_bin_or_str(&mut c).ok()?;
-        if key == MIN_TTL_KEY.as_bytes() {
-            let v = rmp::decode::read_int::<u64, _>(&mut c).ok()?;
-            return u32::try_from(v).ok().filter(|&t| t > 0);
+        let Ok(key) = read_bin_or_str(&mut c) else {
+            return out;
+        };
+        let start = c.position() as usize;
+        if skip_value(&mut c, 0).is_err() {
+            return out;
         }
-        skip_value(&mut c, 0).ok()?; // значение не-целевого ключа
+        let end = c.position() as usize;
+        let Some(val) = bytes.get(start..end) else {
+            return out;
+        };
+        if key == MIN_TTL_KEY.as_bytes() {
+            out.ttl_secs = parse_uint_slice(val)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&t| t > 0);
+        } else if key == MIN_REPLY_KEY.as_bytes() {
+            out.reply_quote = parse_capped_reply(val);
+        }
     }
-    None
+    out
+}
+
+/// msgpack-int слайс → `u64` (изолированно; не-int ⇒ `None`).
+fn parse_uint_slice(bytes: &[u8]) -> Option<u64> {
+    rmp::decode::read_int::<u64, _>(&mut Cursor::new(bytes)).ok()
+}
+
+/// msgpack-str/bin слайс → capped UTF-8 String. Слишком длинный
+/// (> [`MAX_REPLY_BYTES`]) ⇒ `None` (значение игнорируется, parse НЕ
+/// падает). Невалидный UTF-8 ⇒ `None`. Пустой ⇒ `None`. char-safe cap.
+fn parse_capped_reply(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 > MAX_REPLY_BYTES + 8 {
+        return None; // declared span сам велик → не аллоцируем
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() as u64 > MAX_REPLY_BYTES {
+        return None;
+    }
+    let capped: String = String::from_utf8(raw)
+        .ok()?
+        .chars()
+        .take(MAX_REPLY_CHARS)
+        .collect();
+    (!capped.is_empty()).then_some(capped)
 }
 
 /// Промотать ровно одно msgpack-значение (forward-compat). `Err(())` —
@@ -668,5 +771,71 @@ mod tests {
         rmp::encode::write_str(&mut h, "min:other").unwrap();
         rmp::encode::write_uint(&mut h, 42).unwrap();
         assert_eq!(parse(&wire_with_fields(b"z", &h)).unwrap().ttl_secs, None);
+    }
+
+    // --- MSGR-REPLY R1: reply snippet codec (roundtrip, cap, forward-compat) ---
+
+    #[test]
+    fn reply_roundtrip_cap_and_combo() {
+        let a = PrivateIdentity::generate();
+        let d = make_dest(&PrivateIdentity::generate().public());
+
+        // reply-only roundtrip + signature покрывает поле.
+        let w = build_with_fields(&a, d, 1.0, b"body", None, Some("quoted bit"));
+        let m = parse(&w).unwrap();
+        assert_eq!(m.reply_quote.as_deref(), Some("quoted bit"));
+        assert_eq!(m.ttl_secs, None);
+        verify(&m, &a.public(), &w).unwrap();
+
+        // ttl + reply вместе.
+        let w2 = build_with_fields(&a, d, 1.0, b"b", Some(3600), Some("q"));
+        let m2 = parse(&w2).unwrap();
+        assert_eq!((m2.ttl_secs, m2.reply_quote.as_deref()), (Some(3600), Some("q")));
+
+        // char-safe cap: >120 символов → ровно 120 (не байт-срез UTF-8).
+        let long: String = "д".repeat(300); // 2-байтные кодпоинты
+        let wl = build_with_fields(&a, d, 1.0, b"b", None, Some(&long));
+        let got = parse(&wl).unwrap().reply_quote.unwrap();
+        assert_eq!(got.chars().count(), MAX_REPLY_CHARS);
+        assert!(got.chars().all(|c| c == 'д')); // не порвали кодпоинт
+
+        // None/пусто ⇒ байт-идентично build() (regression-safe).
+        let plain = build(&a, d, 1.0, b"b");
+        assert_eq!(build_with_fields(&a, d, 1.0, b"b", None, None), plain);
+        assert_eq!(build_with_fields(&a, d, 1.0, b"b", None, Some("")), plain);
+        assert_eq!(parse(&plain).unwrap().reply_quote, None);
+    }
+
+    #[test]
+    fn decode_reply_oversized_ignored_keeps_ttl() {
+        // 0xFD = { "min:ttl_s": 7, "min:reply": <600-байтная строка> }.
+        // Порядок-независимый decode: ttl извлекается, reply отвергается
+        // (> MAX_REPLY_BYTES) — parse НЕ падает (forward-compat/DoS).
+        let huge = "a".repeat(600);
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 2).unwrap();
+        rmp::encode::write_str(&mut f, "min:ttl_s").unwrap();
+        rmp::encode::write_uint(&mut f, 7).unwrap();
+        rmp::encode::write_str(&mut f, "min:reply").unwrap();
+        rmp::encode::write_str(&mut f, &huge).unwrap();
+        let m = parse(&wire_with_fields(b"x", &f)).unwrap();
+        assert_eq!(m.ttl_secs, Some(7), "ttl извлечён несмотря на битый reply");
+        assert_eq!(m.reply_quote, None, "oversized reply отвергнут");
+
+        // reply рядом с чужим inner-ключом → reply всё равно извлекается.
+        let mut g = Vec::new();
+        rmp::encode::write_map_len(&mut g, 1).unwrap();
+        rmp::encode::write_uint(&mut g, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut g, 2).unwrap();
+        rmp::encode::write_str(&mut g, "x:foreign").unwrap();
+        rmp::encode::write_array_len(&mut g, 0).unwrap();
+        rmp::encode::write_str(&mut g, "min:reply").unwrap();
+        rmp::encode::write_str(&mut g, "ok").unwrap();
+        assert_eq!(
+            parse(&wire_with_fields(b"y", &g)).unwrap().reply_quote.as_deref(),
+            Some("ok"),
+        );
     }
 }
