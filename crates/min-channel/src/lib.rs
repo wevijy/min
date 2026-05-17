@@ -16,11 +16,19 @@
 //! byte-exact в S1). Верификация = unit-тесты, транскрибирующие решающие
 //! правила `Channel.py` дословно (cited) — поведенческий interop-паритет,
 //! честная граница как SEC-1 at-rest «logic-locked, не wire».
+//!
+//! Модуль [`buffer`] (S4) — bz2 chunk-примитивы поверх Channel (RNS
+//! `Buffer.py`). S4a: compress/decompress — **wire-фича** (bz2-байты
+//! едут на проводе) → byte-exact golden vs РЕАЛЬНОГО python-rns
+//! (backend `libbz2-rs-sys` = pure-Rust порт libbz2, НЕ C; bit-parity
+//! доказана golden 6/6). Chunk-алгоритм/reader = S4b/S4c (carry).
 
+pub mod buffer;
 mod channel;
 mod message;
 mod outlet;
 
+pub use buffer::{compress_chunk, decompress_chunk, BufferError, COMPRESSION_TRIES, MAX_CHUNK_LEN};
 pub use channel::{
     Channel, ChannelError, ChannelEvent, RetryExhaustedAction, MAX_TRIES, SEQ_MAX, SEQ_MODULUS,
     WINDOW, WINDOW_MAX, WINDOW_MAX_SLOW, WINDOW_MIN,
