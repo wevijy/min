@@ -525,6 +525,7 @@ fn send_lxmf_to_known_peer_emits_receipts() {
                 "".to_string(),
                 "hello alice".to_string(),
                 None,
+                None,
             )
             .await
             .expect("send_lxmf returned error");
@@ -661,6 +662,7 @@ retries = 1
                 "".to_string(),
                 "lost in space".to_string(),
                 None,
+                None,
             )
             .await
             .expect("send_lxmf returned error");
@@ -757,11 +759,11 @@ retries = 1
         // Один и тот же неизвестный destination для обоих сообщений.
         let dest = "0123456789abcdef0123456789abcdef".to_string();
         let send_id_a = api
-            .send_lxmf(None, dest.clone(), "".to_string(), "msg-A".to_string(), None)
+            .send_lxmf(None, dest.clone(), "".to_string(), "msg-A".to_string(), None, None)
             .await
             .expect("send_lxmf A returned error");
         let send_id_b = api
-            .send_lxmf(None, dest.clone(), "".to_string(), "msg-B".to_string(), None)
+            .send_lxmf(None, dest.clone(), "".to_string(), "msg-B".to_string(), None, None)
             .await
             .expect("send_lxmf B returned error");
         assert_ne!(send_id_a, send_id_b, "send_id'ы должны быть различны");
@@ -871,6 +873,7 @@ tick_interval_secs = 1
                 "".to_string(),
                 "no premature kill".to_string(),
                 None,
+                None,
             )
             .await
             .expect("send_lxmf returned error");
@@ -943,6 +946,7 @@ fn send_lxmf_when_idle_returns_not_running() {
                 "".to_string(),
                 "x".to_string(),
                 None,
+                None,
             )
             .await
             .unwrap_err();
@@ -976,7 +980,7 @@ fn send_lxmf_rejects_bad_recipient_hash() {
 
         // Слишком короткий hex.
         let err = api
-            .send_lxmf(None, "deadbeef".to_string(), "".to_string(), "x".to_string(), None)
+            .send_lxmf(None, "deadbeef".to_string(), "".to_string(), "x".to_string(), None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
@@ -988,6 +992,7 @@ fn send_lxmf_rejects_bad_recipient_hash() {
                 "00112233445566778899aabbccddeefz".to_string(),
                 "".to_string(),
                 "x".to_string(),
+                None,
                 None,
             )
             .await
@@ -1100,6 +1105,7 @@ fn outbox_replay_after_restart_resends_pending_row() {
         b"",
         b"replayed hello",
         timestamp,
+        None,
         None,
     )
     .unwrap();

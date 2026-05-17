@@ -42,6 +42,9 @@ struct PathWaiter {
     /// MSGR-EPHEMERAL E2: per-message TTL — едет в LXMF wire при resume
     /// (MISS-путь) так же, как в HIT. `None` = не исчезающее.
     ttl_secs: Option<u32>,
+    /// MSGR-REPLY R2: цитата-сниппет — едет в wire при resume (MISS)
+    /// идентично HIT. `None` = обычное сообщение.
+    reply_quote: Option<String>,
 }
 
 /// Pending path-разрешение для одного destination. Phase 3d: несколько
@@ -540,6 +543,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             title: lxmf.title,
                                             content: lxmf.content,
                                             verified: lxmf.verified,
+                                            reply_quote: lxmf.reply_quote,
                                         });
                                     }
                                 }
@@ -629,6 +633,7 @@ async fn handle_command<T: Transport>(
             title,
             content,
             ttl_secs,
+            reply_quote,
         } => {
             let now_ms = min_store::now_ms();
 
@@ -642,7 +647,7 @@ async fn handle_command<T: Transport>(
 
                 let (wire, packet_hash) = match build_lxmf_datapacket(
                     me, &recipient_pub, recipient_hash, &title, &content, timestamp,
-                    ttl_secs,
+                    ttl_secs, reply_quote.as_deref(),
                 ) {
                     Ok(t) => t,
                     Err(e) => {
@@ -735,6 +740,7 @@ async fn handle_command<T: Transport>(
                 title,
                 content,
                 ttl_secs,
+                reply_quote,
             };
             match pending_path.entry(recipient_hash) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -899,7 +905,14 @@ async fn try_propagation_fallback<T: Transport>(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
-    let lxmf_raw = min_lxmf::build_with_ttl(me, recipient, ts, &waiter.content, waiter.ttl_secs);
+    let lxmf_raw = min_lxmf::build_with_fields(
+        me,
+        recipient,
+        ts,
+        &waiter.content,
+        waiter.ttl_secs,
+        waiter.reply_quote.as_deref(),
+    );
     let mut batch = vec![0xC0u8];
     batch.extend_from_slice(&min_lxmf::encode_propagation_batch(ts, &[lxmf_raw]));
 
@@ -948,7 +961,7 @@ async fn resume_pending_send<T: Transport>(
 
     let (wire, packet_hash) = match build_lxmf_datapacket(
         me, recipient_pub, dest_hash, &waiter.title, &waiter.content, timestamp,
-        waiter.ttl_secs,
+        waiter.ttl_secs, waiter.reply_quote.as_deref(),
     ) {
         Ok(t) => t,
         Err(e) => {

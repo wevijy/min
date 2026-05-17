@@ -253,6 +253,7 @@ pub fn handle_incoming_data(
         title: lxmf.title,
         content: lxmf.content,
         verified,
+        reply_quote: lxmf.reply_quote,
     });
     out
 }

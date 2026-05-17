@@ -298,6 +298,69 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
     assert_eq!(rest[0].content, b"keep-hi", "выжило именно keep-сообщение");
 }
 
+/// MSGR-REPLY R2 recipient: входящий LXMF с `fields[0xFD]["min:reply"]`
+/// → `handle_incoming_data` декодит цитату (R1 codec) → `LxmfOutcome
+/// .reply_quote` (→ `NodeEvent::LxmfReceived` в node_loop). Pure-Rust
+/// e2e (proportionate; зеркало E2-wire recipient-теста). Сообщение без
+/// reply ⇒ `None` (regression-safe).
+#[test]
+fn recipient_lxmf_reply_quote_propagates_to_outcome() {
+    let store = Store::open_in_memory().unwrap();
+    let node = PrivateIdentity::generate();
+    let node_lxmf =
+        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let alice = PrivateIdentity::generate();
+    let alice_lxmf =
+        Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let mut table = PathTable::new();
+    table.record(
+        &build_self_announce(&alice, "alice", &alice_lxmf),
+        alice.public(),
+    );
+
+    // Сообщение с цитатой + контрольное без.
+    let with_reply = min_lxmf::build_with_fields(
+        &alice,
+        node_lxmf.hash,
+        1.0,
+        b"my answer",
+        None,
+        Some("the quoted original"),
+    );
+    let plain = min_lxmf::build_with_fields(&alice, node_lxmf.hash, 2.0, b"hi", None, None);
+
+    let out1 = handle_incoming_data(
+        &prop_datapacket(&node, node_lxmf.hash, &with_reply),
+        &node,
+        &node_lxmf.hash,
+        None,
+        &table,
+        Some(&store),
+        false,
+    );
+    let lxmf1 = out1.lxmf.expect("delivery → LxmfReceived");
+    assert_eq!(
+        lxmf1.reply_quote.as_deref(),
+        Some("the quoted original"),
+        "recipient декодит min:reply в LxmfOutcome (R2)"
+    );
+    assert_eq!(lxmf1.content, b"my answer");
+
+    let out2 = handle_incoming_data(
+        &prop_datapacket(&node, node_lxmf.hash, &plain),
+        &node,
+        &node_lxmf.hash,
+        None,
+        &table,
+        Some(&store),
+        false,
+    );
+    assert_eq!(
+        out2.lxmf.expect("delivery").reply_quote, None,
+        "сообщение без цитаты ⇒ None (regression-safe)"
+    );
+}
+
 /// Одно-направленный мок-транспорт для node_loop-драйва: `recv` паркуется
 /// на канале (loop жив до cancel), send/broadcast — no-op.
 struct MemTransport {

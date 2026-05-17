@@ -104,6 +104,7 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
             title: Vec::new(),
             content: b"offline hi".to_vec(),
             ttl_secs: None,
+            reply_quote: None,
         })
         .await
         .unwrap();
@@ -224,6 +225,7 @@ async fn nopath_without_configured_node_still_fails() {
             title: Vec::new(),
             content: b"x".to_vec(),
             ttl_secs: None,
+            reply_quote: None,
         })
         .await
         .unwrap();

@@ -281,7 +281,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // (from-send); копия получателя — E2 (LXMF-wire fields[0xFD]).
         val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
         viewModelScope.launch {
-            runCatching { binder.nodeApi.sendLxmf(sendId, peerHashHex, "", content, ttlSecs) }
+            // reply=null: R2 — wire-проводка цитаты готова, но Android
+            // reply-UI (long-press→Reply) приедет в R3; пока обычная отправка.
+            runCatching { binder.nodeApi.sendLxmf(sendId, peerHashHex, "", content, ttlSecs, null) }
                 .onFailure { e ->
                     markFailed(peerHashHex, sendId)
                     _state.update { it.copy(error = e.message) }

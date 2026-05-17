@@ -23,6 +23,9 @@ pub enum SenderError {
 ///
 /// Title пока игнорируется (`min_lxmf::build` не принимает title) — параметр
 /// зарезервирован для совместимости с FFI API.
+// 8 арг (ttl_secs E2 + reply_quote R2): wire-builder, конвенция как
+// node.rs handler/resume-fns. RORO-struct = лишний churn 6 call-сайтов.
+#[allow(clippy::too_many_arguments)]
 pub fn build_lxmf_datapacket(
     me: &PrivateIdentity,
     recipient_pub: &PublicIdentity,
@@ -31,11 +34,14 @@ pub fn build_lxmf_datapacket(
     content: &[u8],
     timestamp: f64,
     ttl_secs: Option<u32>,
+    reply_quote: Option<&str>,
 ) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
-    // MSGR-EPHEMERAL E2: ttl_secs едет в LXMF wire `fields[0xFD]`
-    // (получатель прочитает → inbox.expires_at_ms). None ⇒ байт-
-    // идентично прежнему (regression-safe, golden empty_fields).
-    let lxmf_bytes = min_lxmf::build_with_ttl(me, dest_hash, timestamp, content, ttl_secs);
+    // MSGR-EPHEMERAL E2 + MSGR-REPLY R2: ttl_secs и reply-цитата едут
+    // в LXMF wire `fields[0xFD]` (получатель → inbox.expires_at_ms /
+    // reply_quote). Оба None ⇒ байт-идентично прежнему build()
+    // (regression-safe, golden empty_fields).
+    let lxmf_bytes =
+        min_lxmf::build_with_fields(me, dest_hash, timestamp, content, ttl_secs, reply_quote);
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
     let wire = packet.to_bytes();
@@ -78,6 +84,7 @@ mod tests {
             b"",
             b"hello bob",
             1.0,
+            None,
             None,
         )
         .unwrap();
@@ -129,7 +136,7 @@ mod tests {
             Destination::single_input(&charlie.public(), "lxmf", &["delivery"]).unwrap();
 
         let (_, h_bob) =
-            build_lxmf_datapacket(&alice, &bob.public(), bob_dest.hash, b"", b"x", 1.0, None)
+            build_lxmf_datapacket(&alice, &bob.public(), bob_dest.hash, b"", b"x", 1.0, None, None)
                 .unwrap();
         let (_, h_charlie) = build_lxmf_datapacket(
             &alice,
@@ -138,6 +145,7 @@ mod tests {
             b"",
             b"x",
             1.0,
+            None,
             None,
         )
         .unwrap();

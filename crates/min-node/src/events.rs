@@ -36,6 +36,10 @@ pub enum NodeEvent {
         title: Vec<u8>,
         content: Vec<u8>,
         verified: bool,
+        /// MSGR-REPLY R2: цитата-сниппет из `fields[0xFD]["min:reply"]`
+        /// (`None` если нет/не-Min/малформ). Не персистится в inbox
+        /// (R2-scope; кросс-рестарт = carry [MSGR-REPLY-persist]).
+        reply_quote: Option<String>,
     },
     /// Peer подключился к транспорту.
     PeerConnected { addr: PeerAddr },
@@ -89,6 +93,9 @@ pub enum NodeCommand {
         /// `Some(s)` → `outbox.expires_at_ms = created_at_ms + s*1000`
         /// (from-send, своя копия). Задаётся per-chat UI (E1b-UI).
         ttl_secs: Option<u32>,
+        /// MSGR-REPLY R2: цитата-сниппет → LXMF wire `fields[0xFD]
+        /// ["min:reply"]` (capped в codec). `None` = обычное сообщение.
+        reply_quote: Option<String>,
     },
 }
 
@@ -126,6 +133,8 @@ pub struct LxmfOutcome {
     pub title: Vec<u8>,
     pub content: Vec<u8>,
     pub verified: bool,
+    /// MSGR-REPLY R2: декодированная цитата (`lxmf.reply_quote`).
+    pub reply_quote: Option<String>,
 }
 
 /// Результат `handle_incoming_link_request`. `Some` — link зарегистрирован

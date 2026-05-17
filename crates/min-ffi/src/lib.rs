@@ -220,6 +220,8 @@ pub enum NodeEvent {
         title: String,
         content: String,
         verified: bool,
+        /// MSGR-REPLY R2: цитата-сниппет (`None` = обычное сообщение).
+        reply_quote: Option<String>,
     },
     PeerConnected {
         addr: String,
@@ -259,12 +261,14 @@ impl From<CoreEvent> for NodeEvent {
                 title,
                 content,
                 verified,
+                reply_quote,
             } => NodeEvent::LxmfReceived {
                 source_hash_hex: hex::encode(source_hash),
                 timestamp_unix: timestamp,
                 title: String::from_utf8_lossy(&title).into_owned(),
                 content: String::from_utf8_lossy(&content).into_owned(),
                 verified,
+                reply_quote,
             },
             CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
                 addr: fmt_transport_addr(&addr),
@@ -719,6 +723,7 @@ impl NodeApi {
         title: String,
         content: String,
         ttl_secs: Option<u32>,
+        reply_quote: Option<String>,
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
         let send_id = send_id_hint.unwrap_or_else(generate_send_id);
@@ -731,6 +736,7 @@ impl NodeApi {
             title: title.into_bytes(),
             content: content.into_bytes(),
             ttl_secs,
+            reply_quote,
         };
         state.commands_tx.try_send(cmd).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {

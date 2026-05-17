@@ -117,6 +117,7 @@ fn send_lxmf_cmd(tag: u8) -> NodeCommand {
         title: Vec::new(),
         content: format!("stress msg {tag}").into_bytes(),
         ttl_secs: None,
+        reply_quote: None,
     }
 }
 
