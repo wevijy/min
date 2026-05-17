@@ -31,6 +31,7 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -91,4 +92,9 @@ dependencies {
     implementation("com.jakewharton.timber:timber:5.0.1") // structured logging
 
     testImplementation("junit:junit:4.13.2")
+
+    // SEC-1c: on-device proof (реальный Keystore-cipher + ciphertext-на-диске
+    // + legacy-миграция). Только test-scope, в APK не попадает.
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

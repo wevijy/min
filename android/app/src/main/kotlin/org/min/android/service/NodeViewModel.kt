@@ -18,6 +18,8 @@ import kotlinx.coroutines.launch
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
 import org.min.android.MinApp
+import org.min.android.PrefSealer
+import org.min.android.SealingContactPrefs
 import org.min.android.di.AppContainer
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
@@ -61,18 +63,24 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     // UX-B: персистентная адресная книга (alias по dest-hash). Тот же
     // prefs-файл, что MinApp (ключи namespaced "contact." — без коллизий).
+    // SEC-1c: значения запечатаны at-rest через [SealingContactPrefs]
+    // (Keystore AES-256-GCM, [PrefSealer]); legacy plaintext мигрирует
+    // прозрачно при первом чтении.
     private val contactStore = ContactStore(
-        object : ContactPrefs {
-            private val p = getApplication<Application>()
-                .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-            override fun getString(key: String): String? = p.getString(key, null)
-            override fun putString(key: String, value: String) {
-                p.edit().putString(key, value).apply()
-            }
-            override fun remove(key: String) {
-                p.edit().remove(key).apply()
-            }
-        },
+        SealingContactPrefs(
+            object : ContactPrefs {
+                private val p = getApplication<Application>()
+                    .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
+                override fun getString(key: String): String? = p.getString(key, null)
+                override fun putString(key: String, value: String) {
+                    p.edit().putString(key, value).apply()
+                }
+                override fun remove(key: String) {
+                    p.edit().remove(key).apply()
+                }
+            },
+            PrefSealer,
+        ),
     )
 
     init {
