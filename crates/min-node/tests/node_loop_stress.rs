@@ -116,6 +116,7 @@ fn send_lxmf_cmd(tag: u8) -> NodeCommand {
         recipient_hash: [tag; 16], // никем не анонсированный dest → pathfinder MISS
         title: Vec::new(),
         content: format!("stress msg {tag}").into_bytes(),
+        ttl_secs: None,
     }
 }
 

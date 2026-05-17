@@ -85,6 +85,10 @@ pub enum NodeCommand {
         recipient_hash: [u8; 16],
         title: Vec<u8>,
         content: Vec<u8>,
+        /// MSGR-EPHEMERAL (E1b): TTL в секундах. `None` = не истекает;
+        /// `Some(s)` → `outbox.expires_at_ms = created_at_ms + s*1000`
+        /// (from-send, своя копия). Задаётся per-chat UI (E1b-UI).
+        ttl_secs: Option<u32>,
     },
 }
 

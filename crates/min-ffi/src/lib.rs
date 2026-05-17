@@ -718,6 +718,7 @@ impl NodeApi {
         recipient_hash_hex: String,
         title: String,
         content: String,
+        ttl_secs: Option<u32>,
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
         let send_id = send_id_hint.unwrap_or_else(generate_send_id);
@@ -729,6 +730,7 @@ impl NodeApi {
             recipient_hash,
             title: title.into_bytes(),
             content: content.into_bytes(),
+            ttl_secs,
         };
         state.commands_tx.try_send(cmd).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {

@@ -267,7 +267,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
-            runCatching { binder.nodeApi.sendLxmf(sendId, peerHashHex, "", content) }
+            // ttl=null: per-chat TTL-пикер придёт в E1b-UI (sealed-prefs
+            // contact.<hash>.ttl_s); сейчас прокладка параметра, no-op.
+            runCatching { binder.nodeApi.sendLxmf(sendId, peerHashHex, "", content, null) }
                 .onFailure { e ->
                     markFailed(peerHashHex, sendId)
                     _state.update { it.copy(error = e.message) }

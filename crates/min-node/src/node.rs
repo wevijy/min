@@ -74,6 +74,14 @@ const PATH_RETRY_TICK_MS: u64 = 500;
 /// дедлайна). Config-вынос = carry (YAGNI).
 const EPHEMERAL_SWEEP_SECS: u64 = 60;
 
+/// MSGR-EPHEMERAL (E1b-node-2): абсолютный дедлайн из относительного
+/// TTL (from-send — своя копия). `None` = не истекает; `Some(s)` =
+/// `now_ms + s*1000`. Pure для unit-теста — остальное E1b-node-2 =
+/// механическая прокладка параметра (проверяется compile + регрессией).
+fn ttl_deadline(now_ms: i64, ttl_secs: Option<u32>) -> Option<i64> {
+    ttl_secs.map(|s| now_ms + (s as i64) * 1000)
+}
+
 /// Параметры для одного запуска `node_loop`.
 pub struct NodeContext {
     pub identity_name: String,
@@ -616,6 +624,7 @@ async fn handle_command<T: Transport>(
             recipient_hash,
             title,
             content,
+            ttl_secs,
         } => {
             let now_ms = min_store::now_ms();
 
@@ -660,6 +669,12 @@ async fn handle_command<T: Transport>(
                     }
                 };
 
+                if let Some(exp) = ttl_deadline(now_ms, ttl_secs) {
+                    if let Err(e) = store.outbox_set_expires(outbox_id, Some(exp)) {
+                        warn!(error = %e, outbox_id, "ephemeral set_expires failed");
+                    }
+                }
+
                 match store.outbox_promote_to_in_flight(outbox_id) {
                     Ok(true) => {}
                     Ok(false) => warn!(outbox_id,
@@ -699,6 +714,11 @@ async fn handle_command<T: Transport>(
                     return;
                 }
             };
+            if let Some(exp) = ttl_deadline(now_ms, ttl_secs) {
+                if let Err(e) = store.outbox_set_expires(outbox_id, Some(exp)) {
+                    warn!(error = %e, outbox_id, "ephemeral set_expires failed");
+                }
+            }
             emit(events_tx, NodeEvent::SendReceipt {
                 send_id: send_id.clone(),
                 status: SendStatus::Queued,
@@ -1165,5 +1185,28 @@ async fn replay_outbox_at_startup<T: Transport>(
             status: SendStatus::Queued,
         });
         process_outbox_row(entry, send_id, store, transport, events_tx).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ttl_deadline;
+
+    #[test]
+    fn ttl_deadline_none_never_expires() {
+        assert_eq!(ttl_deadline(1_000, None), None);
+    }
+
+    #[test]
+    fn ttl_deadline_some_is_now_plus_secs_in_ms() {
+        // 3600s → +3_600_000ms (from-send, своя копия).
+        assert_eq!(ttl_deadline(1_000, Some(3600)), Some(3_601_000));
+    }
+
+    #[test]
+    fn ttl_deadline_zero_is_immediate() {
+        // Some(0) = «сжечь сразу»: дедлайн == now → sweep (строгий `<`)
+        // удалит на следующем тике после now. Граничный, но валидный.
+        assert_eq!(ttl_deadline(5_000, Some(0)), Some(5_000));
     }
 }
