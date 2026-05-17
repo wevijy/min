@@ -45,6 +45,7 @@ fun ChatScreen(
     peerHashHex: String,
     peerName: String,
     onBack: () -> Unit,
+    onVerify: () -> Unit,
     nodeVm: NodeViewModel,
 ) {
     val ui by nodeVm.state.collectAsState()
@@ -97,6 +98,13 @@ fun ChatScreen(
                         ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
                     },
                     style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            IconButton(onClick = onVerify) {
+                Icon(
+                    MinIcons.Shield,
+                    "Сверка безопасности",
+                    tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
             Avatar(name = peerName, size = 32.dp)

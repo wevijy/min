@@ -21,6 +21,7 @@ import org.min.android.ui.nearby.NearbyScreen
 import org.min.android.ui.onboarding.OnboardingScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
+import org.min.android.ui.verify.VerifyScreen
 
 object Routes {
     const val ONBOARDING = "onboarding"
@@ -28,6 +29,7 @@ object Routes {
     const val IDENTITY = "identity"
     const val NET = "net"
     const val CHAT = "chat" // chat/{hash}/{name}
+    const val VERIFY = "verify" // verify/{hash}/{name}
 }
 
 /**
@@ -97,6 +99,21 @@ fun MinNavGraph(
             val hash = entry.arguments?.getString("hash").orEmpty()
             val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
             ChatScreen(
+                peerHashHex = hash,
+                peerName = name,
+                onBack = { navController.popBackStack() },
+                onVerify = {
+                    navController.navigate("${Routes.VERIFY}/$hash/${Uri.encode(name)}")
+                },
+                nodeVm = nodeVm,
+            )
+        }
+        composable("${Routes.VERIFY}/{hash}/{name}") { entry ->
+            val activity = LocalContext.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            val hash = entry.arguments?.getString("hash").orEmpty()
+            val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
+            VerifyScreen(
                 peerHashHex = hash,
                 peerName = name,
                 onBack = { navController.popBackStack() },

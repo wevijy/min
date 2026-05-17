@@ -157,6 +157,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    /** MSGR-VERIFY: out-of-band verified-флаг контакта (per-dest-hash). */
+    fun isContactVerified(hash: String): Boolean = contactStore.isVerified(hash)
+
+    /** MSGR-VERIFY: пометить/снять verified (sealed at-rest, SEC-1c). */
+    fun setContactVerified(hash: String, verified: Boolean) =
+        contactStore.setVerified(hash, verified)
+
     private fun publish() {
         _state.update {
             it.copy(

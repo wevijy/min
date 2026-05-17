@@ -1,0 +1,47 @@
+package org.min.android.ui.verify
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.min.android.MinApp
+
+sealed interface VerifyUi {
+    data object Loading : VerifyUi
+    data class Ready(val ownName: String, val ownDestHashHex: String) : VerifyUi
+    data class Error(val message: String) : VerifyUi
+}
+
+/**
+ * MSGR-VERIFY: грузит активную identity (имя + own destination-hash через
+ * `identityLoad` на IO) — нужен для деривации safety-number с пиром.
+ * Зеркалит паттерн `IdentityViewModel` (config-change-survival).
+ */
+class VerifyViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val _state = MutableStateFlow<VerifyUi>(VerifyUi.Loading)
+    val state: StateFlow<VerifyUi> = _state.asStateFlow()
+
+    init {
+        val a = getApplication<MinApp>()
+        val name = a.activeIdentity
+        if (name == null) {
+            _state.value = VerifyUi.Error("no active identity")
+        } else {
+            viewModelScope.launch {
+                val info = withContext(Dispatchers.IO) {
+                    runCatching { a.nodeApi.identityLoad(name) }
+                }
+                info.fold(
+                    onSuccess = { _state.value = VerifyUi.Ready(it.name, it.destinationHashHex) },
+                    onFailure = { e -> _state.value = VerifyUi.Error(e.message ?: "load error") },
+                )
+            }
+        }
+    }
+}
