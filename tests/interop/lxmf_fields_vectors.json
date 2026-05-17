@@ -1,0 +1,76 @@
+{
+  "_source": "python-LXMF 0.9.8 + rns 1.2.6 (real installed)",
+  "_note": "Min-extension fields[0xFD]={'min:ttl_s':u32}. msgpack = RNS.vendor.umsgpack (LXMessage.py:2). Rust min-lxmf encode_payload must match byte-exact (project wire red-line); decode must extract ttl tolerantly (forward-compat).",
+  "field_custom_meta": 253,
+  "ttl_key": "min:ttl_s",
+  "fixed": {
+    "timestamp": 1747440000.0,
+    "title": "",
+    "content": "68656c6c6f20657068656d6572616c"
+  },
+  "umsgpack_uint": {
+    "0": "00",
+    "1": "01",
+    "127": "7f",
+    "128": "cc80",
+    "255": "ccff",
+    "256": "cd0100",
+    "3600": "cd0e10",
+    "65535": "cdffff",
+    "65536": "ce00010000",
+    "86400": "ce00015180",
+    "4294967295": "ceffffffff"
+  },
+  "umsgpack_str_min_ttl_s": "a96d696e3a74746c5f73",
+  "vectors": [
+    {
+      "label": "empty_fields",
+      "fields_desc": "{}",
+      "expected_ttl": null,
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c80",
+      "note": "regression: current min-lxmf {} = fixmap0; must stay byte-identical (signed_part==wire invariant)"
+    },
+    {
+      "label": "ttl_1",
+      "fields_desc": "{253: {'min:ttl_s': 1}}",
+      "expected_ttl": 1,
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a74746c5f7301",
+      "note": "value = positive fixint"
+    },
+    {
+      "label": "ttl_3600",
+      "fields_desc": "{253: {'min:ttl_s': 3600}}",
+      "expected_ttl": 3600,
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a74746c5f73cd0e10",
+      "note": "value = uint16 (1h, E1b-UI option)"
+    },
+    {
+      "label": "ttl_86400",
+      "fields_desc": "{253: {'min:ttl_s': 86400}}",
+      "expected_ttl": 86400,
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a74746c5f73ce00015180",
+      "note": "value = uint32 (1d, E1b-UI option)"
+    },
+    {
+      "label": "ttl_255_u8",
+      "fields_desc": "{253: {'min:ttl_s': 255}}",
+      "expected_ttl": 255,
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a74746c5f73ccff",
+      "note": "value = uint8 boundary"
+    },
+    {
+      "label": "ttl_max_u32",
+      "fields_desc": "{253: {'min:ttl_s': 4294967295}}",
+      "expected_ttl": 4294967295,
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a74746c5f73ceffffffff",
+      "note": "value = uint32 max"
+    },
+    {
+      "label": "unknown_field_alongside",
+      "fields_desc": "{2: b'\\x00\\x01\\x02foreign-telemetry-blob', 253: {'min:ttl_s': 3600}}",
+      "expected_ttl": 3600,
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c8202c419000102666f726569676e2d74656c656d657472792d626c6f62ccfd81a96d696e3a74746c5f73cd0e10",
+      "note": "forward-compat: foreign standard field next to 0xFD; Min must extract ttl AND not fail parse"
+    }
+  ]
+}
