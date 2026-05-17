@@ -200,7 +200,11 @@ fun ChatScreen(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    Bubble(msg, onRetry = { nodeVm.retry(peerHashHex, msg) })
+                    Bubble(
+                        msg,
+                        ephemeral = ttlSel != null,
+                        onRetry = { nodeVm.retry(peerHashHex, msg) },
+                    )
                 }
             }
         }

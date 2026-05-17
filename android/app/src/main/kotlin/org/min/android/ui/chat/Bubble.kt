@@ -16,14 +16,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors
 
-/** Пузырь сообщения (Min.html Bubble, Variant A): асимметричные углы, статус. */
+/**
+ * Пузырь сообщения (Min.html Bubble, Variant A): асимметричные углы, статус.
+ * MSGR-EPHEMERAL E3: при `ephemeral` (per-chat TTL включён, E1b-UI) —
+ * субтильная честная метка-часы (НЕ live-countdown: тикающий таймер
+ * подразумевал бы enforced-точность, которой фича лишена — получатель
+ * может не удалить; honest-scope мандат). Метка = «в этом чате
+ * сообщения исчезают», не per-message гарантия.
+ */
 @Composable
-fun Bubble(msg: ChatMsg, onRetry: (() -> Unit)? = null) {
+fun Bubble(msg: ChatMsg, ephemeral: Boolean = false, onRetry: (() -> Unit)? = null) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED
     // Зависит только от `mine` — мемоизируем (Bubble recompose'ится на каждое
@@ -67,6 +76,14 @@ fun Bubble(msg: ChatMsg, onRetry: (() -> Unit)? = null) {
                         "⚠",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                if (ephemeral) {
+                    Icon(
+                        MinIcons.Clock,
+                        contentDescription = stringResource(R.string.chat_ephemeral_badge),
+                        tint = MaterialTheme.minColors.text2,
+                        modifier = Modifier.size(11.dp),
                     )
                 }
                 Text(

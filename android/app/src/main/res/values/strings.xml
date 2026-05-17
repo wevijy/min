@@ -120,4 +120,5 @@
     <string name="chat_ephemeral_off">Выкл</string>
     <string name="chat_ephemeral_1h">Через 1 час</string>
     <string name="chat_ephemeral_1d">Через 1 день</string>
+    <string name="chat_ephemeral_badge">Исчезающее сообщение</string>
 </resources>

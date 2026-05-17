@@ -116,4 +116,5 @@
     <string name="chat_ephemeral_off">Off</string>
     <string name="chat_ephemeral_1h">After 1 hour</string>
     <string name="chat_ephemeral_1d">After 1 day</string>
+    <string name="chat_ephemeral_badge">Disappearing message</string>
 </resources>
