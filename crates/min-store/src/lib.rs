@@ -8,13 +8,14 @@
 //! - **WAL journal mode** — конкурентный чтение во время записи.
 //! - **foreign_keys = ON** — `proof_index.outbox_id` каскад при удалении outbox row.
 //! - **Версионирование схемы** — таблица `schema_version`, миграция через
-//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v4.
+//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v5.
 
 use std::path::Path;
 
 use rusqlite::Connection;
 use thiserror::Error;
 
+pub mod ephemeral;
 pub mod inbox;
 pub mod known_dest;
 pub mod outbox;
@@ -152,6 +153,10 @@ impl Store {
             tx.execute_batch(include_str!("migrations/0004_propagation_queue.sql"))?;
             tx.execute("INSERT INTO schema_version (version) VALUES (4)", [])?;
         }
+        if current < 5 {
+            tx.execute_batch(include_str!("migrations/0005_ephemeral_ttl.sql"))?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (5)", [])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -177,7 +182,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
     }
 
     #[test]
@@ -195,7 +200,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -229,7 +234,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
@@ -272,7 +277,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         // Колонки content/title существуют и NULL для legacy строки.
         let content: Option<Vec<u8>> = s
             .conn
@@ -329,7 +334,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         // Старые данные v3 выжили.
         let payload: Vec<u8> = s
             .conn
@@ -347,6 +352,77 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM propagation_queue", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn migrate_upgrades_v4_to_v5() {
+        // MSGR-EPHEMERAL: БД от v4-бинарника. После миграции до v5 старые
+        // строки выживают, появляется nullable expires_at_ms (= NULL для
+        // legacy = «не истекает»).
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+            conn.execute_batch(include_str!("migrations/0001_init.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("migrations/0002_send_id.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("migrations/0003_outbox_plaintext.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("migrations/0004_propagation_queue.sql"))
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO schema_version (version) VALUES (1), (2), (3), (4);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
+                 VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
+                rusqlite::params![&[0x33u8; 16][..], b"v4-payload".as_ref(), 4000i64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO inbox (from_hash, content, received_at_ms) \
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params![&[0x44u8; 16][..], b"v4-inbox".as_ref(), 4001i64],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&tmp, None).expect("re-open after v4");
+        let v: i64 = s
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 5);
+        // Старые v4-строки выжили.
+        let payload: Vec<u8> = s
+            .conn
+            .query_row("SELECT payload FROM outbox WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(payload, b"v4-payload");
+        // Новая колонка есть и NULL для legacy (= не истекает).
+        let oexp: Option<i64> = s
+            .conn
+            .query_row("SELECT expires_at_ms FROM outbox WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(oexp, None);
+        let iexp: Option<i64> = s
+            .conn
+            .query_row("SELECT expires_at_ms FROM inbox WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(iexp, None);
+        // sweep не трогает NULL-TTL legacy-строки.
+        assert_eq!(s.purge_expired(now_ms()).unwrap(), 0);
         let _ = std::fs::remove_file(&tmp);
     }
 
