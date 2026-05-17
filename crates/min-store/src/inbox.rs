@@ -113,6 +113,19 @@ impl Store {
             .execute("UPDATE inbox SET read = 1 WHERE id = ?1", params![id])?;
         Ok(())
     }
+
+    /// MSGR-EPHEMERAL (E2): задать/снять TTL-дедлайн входящей строки.
+    /// Recipient вызывает с `received_at_ms + ttl` (from-received —
+    /// mesh-задержка не должна истечь до доставки), декодировав
+    /// `fields[0xFD]={"min:ttl_s":…}` из LXMF. `None` = снять. No-ripple
+    /// (insert-сигнатуру не трогаем); несуществующий id = no-op.
+    pub fn inbox_set_expires(&self, id: i64, expires_at_ms: Option<i64>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE inbox SET expires_at_ms = ?1 WHERE id = ?2",
+            params![expires_at_ms, id],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -236,5 +249,29 @@ mod tests {
             ));
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    // ── MSGR-EPHEMERAL E2-примитив: inbox_set_expires ─────────────────────
+
+    #[test]
+    fn set_expires_then_purge_removes_inbox_row() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.inbox_insert([1; 16], None, b"a", 1000).unwrap();
+        store.inbox_insert([2; 16], None, b"b", 1000).unwrap(); // NULL ttl
+        store.inbox_set_expires(a, Some(500)).unwrap();
+        assert_eq!(store.purge_expired(1000).unwrap(), 1);
+        let list = store.inbox_list(10).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].content, b"b", "NULL-TTL строка выжила");
+    }
+
+    #[test]
+    fn inbox_set_expires_none_clears() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.inbox_insert([1; 16], None, b"x", 1000).unwrap();
+        store.inbox_set_expires(id, Some(100)).unwrap();
+        store.inbox_set_expires(id, None).unwrap(); // снять
+        assert_eq!(store.purge_expired(9_999).unwrap(), 0);
+        assert_eq!(store.inbox_list(10).unwrap().len(), 1);
     }
 }

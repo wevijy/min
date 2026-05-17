@@ -141,6 +141,20 @@ impl Store {
         Ok(())
     }
 
+    /// MSGR-EPHEMERAL (E1b): задать/снять TTL-дедлайн исходящей строки.
+    /// Send-path вызывает post-insert с `created_at_ms + ttl` (from-send,
+    /// своя копия). `None` = снять (не истекает). No-ripple-сеттер:
+    /// insert-сигнатуры не трогаем (много call-сайтов в min-node/FFI),
+    /// один UPDATE дешевле, чем менять контракт. Несуществующий id =
+    /// no-op (0 строк, `Ok`).
+    pub fn outbox_set_expires(&self, id: i64, expires_at_ms: Option<i64>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET expires_at_ms = ?1 WHERE id = ?2",
+            params![expires_at_ms, id],
+        )?;
+        Ok(())
+    }
+
     /// Перезаписать payload outbox-строки. Используется Phase 3b pathfinder'ом:
     /// при path-miss строка инсёртится с пустым payload, после AnnounceReceived
     /// payload восстанавливается через `build_lxmf_datapacket`.
@@ -859,5 +873,35 @@ mod tests {
             ));
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    // ── MSGR-EPHEMERAL E1b: outbox_set_expires ───────────────────────────
+
+    #[test]
+    fn set_expires_then_purge_removes_only_expired() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.outbox_insert([1; 16], b"a", 1000).unwrap();
+        let b = store.outbox_insert([2; 16], b"b", 1000).unwrap();
+        store.outbox_set_expires(a, Some(500)).unwrap(); // истёк к now=1000
+        // b — без TTL (NULL) → вечный.
+        assert_eq!(store.purge_expired(1000).unwrap(), 1);
+        assert!(store.outbox_get(a).unwrap().is_none(), "истёкший удалён");
+        assert!(store.outbox_get(b).unwrap().is_some(), "NULL-TTL выжил");
+    }
+
+    #[test]
+    fn set_expires_none_clears_ttl() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; 16], b"x", 1000).unwrap();
+        store.outbox_set_expires(id, Some(100)).unwrap();
+        store.outbox_set_expires(id, None).unwrap(); // снять TTL
+        assert_eq!(store.purge_expired(9_999).unwrap(), 0);
+        assert!(store.outbox_get(id).unwrap().is_some());
+    }
+
+    #[test]
+    fn set_expires_nonexistent_is_noop() {
+        let store = Store::open_in_memory().unwrap();
+        store.outbox_set_expires(999, Some(1)).unwrap(); // нет строки → Ok
     }
 }
