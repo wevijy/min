@@ -27,16 +27,27 @@
 
 use std::io::{Read, Write};
 
+use min_packet::channel::StreamDataMessage;
 use thiserror::Error;
 
 /// `RawChannelWriter.MAX_CHUNK_LEN = 1024*16` (`Buffer.py:216`). Лимит
 /// разжатого чанка (decompression-bomb guard).
 pub const MAX_CHUNK_LEN: usize = 1024 * 16;
 
-/// `RawChannelWriter.COMPRESSION_TRIES = 4` (`Buffer.py:217`). Использует
-/// chunk-алгоритм writer'а — S4b (здесь экспортируется как зафиксированная
-/// константа протокола).
+/// `RawChannelWriter.COMPRESSION_TRIES = 4` (`Buffer.py:217`).
 pub const COMPRESSION_TRIES: u32 = 4;
+
+/// `StreamDataMessage.MAX_DATA_LEN` (`Buffer.py:57`) = `Link.MDU - OVERHEAD`.
+/// **Запинено из РЕАЛЬНОГО python-rns runtime** (`Link.MDU=431`,
+/// `OVERHEAD=2+6=8`, дефолтный `Reticulum.MTU=500` — совпадает с
+/// `min_packet::RNS_MTU`). КЛЮЧЕВОЕ: `RawChannelWriter.write`
+/// (`Buffer.py:245,255`) гейтит сжатие/обрезку по ЭТОЙ фикс.
+/// class-константе, НЕ по per-link `channel.mdu` (python НЕ
+/// пересчитывает `MAX_DATA_LEN` под линк) → chunking-решение
+/// детерминировано двумя константами (этой + [`MAX_CHUNK_LEN`]) ⇒
+/// byte-exact достижим. Не-выводимо из кода Min — anchor S4b
+/// (advisor #1: запинить до транскрипции).
+pub const MAX_DATA_LEN: usize = 423;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum BufferError {
@@ -89,6 +100,93 @@ pub fn decompress_chunk(data: &[u8]) -> Result<Vec<u8>, BufferError> {
         Ok(0) => Ok(out),
         Ok(_) => Err(BufferError::ChunkTooLarge),
         Err(e) => Err(BufferError::Decompress(e.to_string())),
+    }
+}
+
+/// `RawChannelWriter` — нарезка байт-потока в `StreamDataMessage`'ы
+/// (RNS-Шаг S4b). Sans-io: один [`write_chunk`](Self::write_chunk) =
+/// один `RawChannelWriter.write()` (`Buffer.py:231-266`) = ОДНО
+/// сообщение + сколько ВХОДНЫХ байт обработано (caller сдвигает вход
+/// и шлёт msg через `Channel::send`). `ChannelException(LINK_NOT_
+/// READY)` в python (`:263-266`, вернуть 0/повтор) = решение драйвера
+/// (`Channel::send`→`NotReady`) — здесь не моделируется.
+///
+/// EOF в RNS — ВСЕГДА отдельное пустое сообщение (`close()` `:268-279`
+/// ставит `_eof=True` и зовёт `write(b"")`); во время data-записей
+/// `_eof=False`. → data-чанки всегда `eof=false`, [`finish`](Self::
+/// finish) эмитит пустой `eof=true`. `close()`-sleep по RTT = I/O
+/// драйвера (sans-io), чистая wire-часть = этот эмит.
+#[derive(Debug, Clone)]
+pub struct RawChannelWriter {
+    stream_id: u16,
+}
+
+impl RawChannelWriter {
+    pub fn new(stream_id: u16) -> Self {
+        Self { stream_id }
+    }
+
+    /// Один шаг записи. Дословный транскрипт `RawChannelWriter.write`
+    /// (`Buffer.py:231-261`): клемп до [`MAX_CHUNK_LEN`], петля
+    /// `COMPRESSION_TRIES` (comp_try ∈ {1,2,3}; сегмент = `chunk_len/
+    /// comp_try`, floor как python `int()`), приём сжатия iff
+    /// `len(compressed) < MAX_DATA_LEN && < segment_len`. Возврат:
+    /// `(сообщение, processed)` — `processed` = СКОЛЬКО ВХОДНЫХ байт
+    /// поглощено (на успехе сжатия = `segment_len`, НЕ `len(compressed)`).
+    pub fn write_chunk(&self, input: &[u8]) -> Result<(StreamDataMessage, usize), BufferError> {
+        let mut chunk_len = input.len();
+        let clamped: &[u8] = if chunk_len > MAX_CHUNK_LEN {
+            chunk_len = MAX_CHUNK_LEN;
+            &input[..MAX_CHUNK_LEN]
+        } else {
+            input
+        };
+
+        let mut comp_try: u32 = 1;
+        let mut comp_success = false;
+        let mut compressed_chunk: Vec<u8> = Vec::new();
+        let mut segment_len = 0usize;
+        // python: `while chunk_len > 32 and comp_try < COMPRESSION_TRIES`
+        while chunk_len > 32 && comp_try < COMPRESSION_TRIES {
+            segment_len = chunk_len / comp_try as usize; // int(): floor (≥0)
+            let candidate = compress_chunk(&clamped[..segment_len])?;
+            if candidate.len() < MAX_DATA_LEN && candidate.len() < segment_len {
+                compressed_chunk = candidate;
+                comp_success = true;
+                break;
+            }
+            comp_try += 1;
+        }
+
+        let (data, processed) = if comp_success {
+            (compressed_chunk, segment_len)
+        } else {
+            // python: `bytes(__b[:MAX_DATA_LEN])`, processed = len(chunk)
+            let take = clamped.len().min(MAX_DATA_LEN);
+            (clamped[..take].to_vec(), take)
+        };
+
+        Ok((
+            StreamDataMessage {
+                stream_id: self.stream_id,
+                eof: false,
+                compressed: comp_success,
+                data,
+            },
+            processed,
+        ))
+    }
+
+    /// EOF-сентинел: пустое сообщение `eof=true, compressed=false`
+    /// (`close()`→`_eof=True; write(b"")` → `Buffer.py:278-279`;
+    /// `chunk_len=0` ⇒ петля пропущена, raw-ветка с пустым срезом).
+    pub fn finish(&self) -> StreamDataMessage {
+        StreamDataMessage {
+            stream_id: self.stream_id,
+            eof: true,
+            compressed: false,
+            data: Vec::new(),
+        }
     }
 }
 
@@ -146,5 +244,92 @@ mod tests {
         let plain = vec![7u8; MAX_CHUNK_LEN];
         let c = compress_chunk(&plain).expect("compress");
         assert_eq!(decompress_chunk(&c).expect("decompress"), plain);
+    }
+
+    // ── S4b RawChannelWriter ───────────────────────────────────────
+
+    #[test]
+    fn s4b_short_input_raw_no_compress() {
+        // chunk_len ≤ 32 ⇒ петля пропущена ⇒ raw, eof=false.
+        let w = RawChannelWriter::new(7);
+        let (msg, processed) = w.write_chunk(b"hello").unwrap();
+        assert_eq!(msg.stream_id, 7);
+        assert!(!msg.compressed);
+        assert!(!msg.eof);
+        assert_eq!(msg.data, b"hello");
+        assert_eq!(processed, 5);
+    }
+
+    #[test]
+    fn s4b_incompressible_over_max_data_len_is_truncated_raw() {
+        // Несжимаемый (псевдо-случайный) > MAX_DATA_LEN ⇒ raw,
+        // обрезан до MAX_DATA_LEN, processed = MAX_DATA_LEN.
+        let blob: Vec<u8> = (0..2000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        let w = RawChannelWriter::new(1);
+        let (msg, processed) = w.write_chunk(&blob).unwrap();
+        assert!(!msg.compressed, "псевдо-случай не должен ужаться < segment");
+        assert_eq!(processed, MAX_DATA_LEN);
+        assert_eq!(msg.data.len(), MAX_DATA_LEN);
+        assert_eq!(msg.data, &blob[..MAX_DATA_LEN]);
+    }
+
+    #[test]
+    fn s4b_highly_compressible_takes_compress_path() {
+        // Большой высоко-сжимаемый ⇒ comp_success, processed=segment_len,
+        // данные разжимаются обратно в поглощённый префикс.
+        let plain = vec![0xABu8; 4096];
+        let w = RawChannelWriter::new(42);
+        let (msg, processed) = w.write_chunk(&plain).unwrap();
+        assert!(msg.compressed, "однородный 4 КиБ обязан сжаться");
+        assert!(!msg.eof);
+        assert!(msg.data.len() < MAX_DATA_LEN && msg.data.len() < processed);
+        // comp_try=1 ⇒ segment = весь вход (4096 ≤ MAX_CHUNK_LEN).
+        assert_eq!(processed, 4096);
+        assert_eq!(decompress_chunk(&msg.data).unwrap(), plain);
+    }
+
+    #[test]
+    fn s4b_over_max_chunk_len_clamped() {
+        // Вход > MAX_CHUNK_LEN ⇒ рассматривается только первый MAX_CHUNK_LEN
+        // (processed ≤ MAX_CHUNK_LEN).
+        let plain = vec![0u8; MAX_CHUNK_LEN + 5000];
+        let w = RawChannelWriter::new(3);
+        let (msg, processed) = w.write_chunk(&plain).unwrap();
+        assert!(msg.compressed);
+        assert!(processed <= MAX_CHUNK_LEN, "клемп: processed={processed}");
+        assert_eq!(decompress_chunk(&msg.data).unwrap(), vec![0u8; processed]);
+    }
+
+    #[test]
+    fn s4b_finish_emits_empty_eof_sentinel() {
+        let w = RawChannelWriter::new(9);
+        let eof = w.finish();
+        assert_eq!(eof.stream_id, 9);
+        assert!(eof.eof);
+        assert!(!eof.compressed);
+        assert!(eof.data.is_empty());
+    }
+
+    #[test]
+    fn s4b_stream_loop_reconstructs_original() {
+        // Драйв write_chunk в петле (как BufferedWriter) + per-message
+        // де-компрессия ⇒ исходный поток восстановлен байт-в-байт.
+        let original: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+        let w = RawChannelWriter::new(5);
+        let mut cursor = 0usize;
+        let mut reassembled: Vec<u8> = Vec::new();
+        while cursor < original.len() {
+            let (msg, processed) = w.write_chunk(&original[cursor..]).unwrap();
+            assert!(processed > 0, "прогресс обязателен");
+            let piece = if msg.compressed {
+                decompress_chunk(&msg.data).unwrap()
+            } else {
+                msg.data.clone()
+            };
+            assert_eq!(piece.len(), processed, "разжатое = поглощённый префикс");
+            reassembled.extend_from_slice(&piece);
+            cursor += processed;
+        }
+        assert_eq!(reassembled, original);
     }
 }

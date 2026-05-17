@@ -28,7 +28,10 @@ mod channel;
 mod message;
 mod outlet;
 
-pub use buffer::{compress_chunk, decompress_chunk, BufferError, COMPRESSION_TRIES, MAX_CHUNK_LEN};
+pub use buffer::{
+    compress_chunk, decompress_chunk, BufferError, RawChannelWriter, COMPRESSION_TRIES,
+    MAX_CHUNK_LEN, MAX_DATA_LEN,
+};
 pub use channel::{
     Channel, ChannelError, ChannelEvent, RetryExhaustedAction, MAX_TRIES, SEQ_MAX, SEQ_MODULUS,
     WINDOW, WINDOW_MAX, WINDOW_MAX_SLOW, WINDOW_MIN,
