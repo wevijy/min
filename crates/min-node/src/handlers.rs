@@ -20,6 +20,7 @@ use crate::events::{
     AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome, ProofOutcome,
 };
 use crate::link_state::{self, LinkRegistry};
+use crate::node::ttl_deadline;
 
 /// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
 pub fn generate_random_hash() -> [u8; 10] {
@@ -228,10 +229,20 @@ pub fn handle_incoming_data(
             } else {
                 Some(lxmf.title.as_slice())
             };
-            if let Err(e) =
-                s.inbox_insert(lxmf.source_hash, title, &lxmf.content, min_store::now_ms())
-            {
-                warn!(error = %e, "inbox_insert failed");
+            // MSGR-EPHEMERAL E2: один received_at для insert И expiry
+            // (from-received — копия получателя; mesh-задержка не должна
+            // истечь до доставки, research advisor #4). sweep удалит
+            // (E1b-node-1). ttl=None ⇒ не исчезает (как раньше).
+            let received_at = min_store::now_ms();
+            match s.inbox_insert(lxmf.source_hash, title, &lxmf.content, received_at) {
+                Ok(inbox_id) => {
+                    if let Some(exp) = ttl_deadline(received_at, lxmf.ttl_secs) {
+                        if let Err(e) = s.inbox_set_expires(inbox_id, Some(exp)) {
+                            warn!(error = %e, inbox_id, "ephemeral inbox set_expires failed");
+                        }
+                    }
+                }
+                Err(e) => warn!(error = %e, "inbox_insert failed"),
             }
         }
     }

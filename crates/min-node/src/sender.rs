@@ -30,8 +30,12 @@ pub fn build_lxmf_datapacket(
     _title: &[u8],
     content: &[u8],
     timestamp: f64,
+    ttl_secs: Option<u32>,
 ) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
-    let lxmf_bytes = min_lxmf::build(me, dest_hash, timestamp, content);
+    // MSGR-EPHEMERAL E2: ttl_secs едет в LXMF wire `fields[0xFD]`
+    // (получатель прочитает → inbox.expires_at_ms). None ⇒ байт-
+    // идентично прежнему (regression-safe, golden empty_fields).
+    let lxmf_bytes = min_lxmf::build_with_ttl(me, dest_hash, timestamp, content, ttl_secs);
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
     let wire = packet.to_bytes();
@@ -74,6 +78,7 @@ mod tests {
             b"",
             b"hello bob",
             1.0,
+            None,
         )
         .unwrap();
 
@@ -124,7 +129,8 @@ mod tests {
             Destination::single_input(&charlie.public(), "lxmf", &["delivery"]).unwrap();
 
         let (_, h_bob) =
-            build_lxmf_datapacket(&alice, &bob.public(), bob_dest.hash, b"", b"x", 1.0).unwrap();
+            build_lxmf_datapacket(&alice, &bob.public(), bob_dest.hash, b"", b"x", 1.0, None)
+                .unwrap();
         let (_, h_charlie) = build_lxmf_datapacket(
             &alice,
             &charlie.public(),
@@ -132,6 +138,7 @@ mod tests {
             b"",
             b"x",
             1.0,
+            None,
         )
         .unwrap();
         assert_ne!(h_bob, h_charlie);
