@@ -244,6 +244,60 @@ fn plain_datapacket_wrong_prefix_dropped_but_proof_emitted() {
     assert!(store.propagation_list_for_dest(&bob_dest).unwrap().is_empty());
 }
 
+/// MSGR-EPHEMERAL E2-wire recipient: входящий LXMF с `fields[0xFD]
+/// ["min:ttl_s"]` → `handle_incoming_data` декодит ttl (E2-codec) →
+/// `inbox_set_expires(received_at + ttl)` (from-received) → sweep
+/// (`purge_expired`, как в node_loop E1b-node-1) удаляет именно
+/// ephemeral-строку; не-ephemeral (ttl=None) — выживает. Pure-Rust
+/// e2e (advisor: proportionate vs ненадёжный two-node Compose).
+#[test]
+fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
+    let store = Store::open_in_memory().unwrap();
+    let node = PrivateIdentity::generate();
+    let node_lxmf =
+        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+
+    // Отправитель Alice должен быть в PathTable, иначе source_pub не
+    // найден → verify пропускается → inbox_insert не вызывается.
+    let alice = PrivateIdentity::generate();
+    let alice_lxmf =
+        Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let mut table = PathTable::new();
+    table.record(
+        &build_self_announce(&alice, "alice", &alice_lxmf),
+        alice.public(),
+    );
+
+    // Сообщение 1: ttl=1s (исчезающее). Сообщение 2: ttl=None (обычное).
+    let eph = min_lxmf::build_with_ttl(&alice, node_lxmf.hash, 1.0, b"eph-hi", Some(1));
+    let keep = min_lxmf::build_with_ttl(&alice, node_lxmf.hash, 2.0, b"keep-hi", None);
+
+    let t0 = min_store::now_ms();
+    for raw in [&eph, &keep] {
+        let pkt = prop_datapacket(&node, node_lxmf.hash, raw);
+        let out = handle_incoming_data(
+            &pkt,
+            &node,
+            &node_lxmf.hash,
+            None, // delivery-dest (не propagation)
+            &table,
+            Some(&store),
+            false,
+        );
+        assert_eq!(out.proofs.len(), 2, "verified → Packet-PROOF + Lxmf-PROOF");
+        assert!(out.lxmf.is_some(), "delivery → LxmfReceived");
+    }
+    assert_eq!(store.inbox_list(10).unwrap().len(), 2, "обе строки в inbox");
+
+    // Sweep в «будущем» (t0 + 5s > received_at + ttl(1s); strict `<`,
+    // E1a): ephemeral-строка удалена, keep-строка (NULL expires) цела.
+    let removed = store.purge_expired(t0 + 5_000).unwrap();
+    assert_eq!(removed, 1, "ровно ephemeral-строка истекла");
+    let rest = store.inbox_list(10).unwrap();
+    assert_eq!(rest.len(), 1, "не-ephemeral выжила");
+    assert_eq!(rest[0].content, b"keep-hi", "выжило именно keep-сообщение");
+}
+
 /// Одно-направленный мок-транспорт для node_loop-драйва: `recv` паркуется
 /// на канале (loop жив до cancel), send/broadcast — no-op.
 struct MemTransport {
