@@ -171,6 +171,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         _verifyRev.value++ // разбудить наблюдателей (chat-header бейдж)
     }
 
+    /** MSGR-EPHEMERAL E1b: per-chat TTL «исчезающих» в секундах (null=выкл). */
+    fun contactTtlSeconds(hash: String): Int? = contactStore.ttlSeconds(hash)
+
+    /** Задать/снять per-chat TTL (sealed at-rest, SEC-1c; null/≤0 — выкл). */
+    fun setContactTtlSeconds(hash: String, secs: Int?) {
+        contactStore.setTtlSeconds(hash, secs)
+    }
+
     private fun publish() {
         _state.update {
             it.copy(
@@ -266,10 +274,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(error = "Сервис подключается, повторите") }
             return
         }
+        // E1b-UI: per-chat TTL из sealed-prefs (contact.<hash>.ttl_s).
+        // null = выкл → сообщение не истекает (как было). >0 → min-node
+        // ставит outbox.expires_at_ms = created_at + ttl (E1b-node-2),
+        // node_loop sweep удалит (E1b-node-1). Scope E1: своя копия
+        // (from-send); копия получателя — E2 (LXMF-wire fields[0xFD]).
+        val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
         viewModelScope.launch {
-            // ttl=null: per-chat TTL-пикер придёт в E1b-UI (sealed-prefs
-            // contact.<hash>.ttl_s); сейчас прокладка параметра, no-op.
-            runCatching { binder.nodeApi.sendLxmf(sendId, peerHashHex, "", content, null) }
+            runCatching { binder.nodeApi.sendLxmf(sendId, peerHashHex, "", content, ttlSecs) }
                 .onFailure { e ->
                     markFailed(peerHashHex, sendId)
                     _state.update { it.copy(error = e.message) }

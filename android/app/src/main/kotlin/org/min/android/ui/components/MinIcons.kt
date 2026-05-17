@@ -196,4 +196,14 @@ object MinIcons {
         moveTo(2f, 12f); lineTo(6f, 16f); lineTo(13f, 9f)
         moveTo(11f, 16f); lineTo(22f, 5f)
     }
+
+    val Clock: ImageVector = stroke("clock") {
+        // циферблат r≈9 (два полу-arc, как Eye-зрачок)
+        moveTo(3f, 12f)
+        arcToRelative(9f, 9f, 0f, true, false, 18f, 0f)
+        arcToRelative(9f, 9f, 0f, true, false, -18f, 0f)
+        close()
+        // стрелки: центр → 12ч и центр → 4ч
+        moveTo(12f, 7f); lineTo(12f, 12f); lineTo(15.5f, 14f)
+    }
 }

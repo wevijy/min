@@ -21,6 +21,7 @@ class ContactStore(private val prefs: ContactPrefs) {
 
     private fun key(hash: String) = "contact.$hash"
     private fun verifiedKey(hash: String) = "contact.$hash.verified"
+    private fun ttlKey(hash: String) = "contact.$hash.ttl_s"
 
     /** Сохранённый alias, либо `null` если не задан. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
@@ -51,6 +52,25 @@ class ContactStore(private val prefs: ContactPrefs) {
             prefs.putString(verifiedKey(hash), "1")
         } else {
             prefs.remove(verifiedKey(hash))
+        }
+    }
+
+    /**
+     * MSGR-EPHEMERAL E1b: per-chat TTL «исчезающих» сообщений в секундах,
+     * либо `null` если выключено. Привязан к **dest-hash** (как verified):
+     * ротация identity = другой dest-hash = заново выкл. Битое/непол.
+     * значение → `null` (guard, без исключения). Хранится sealed at-rest
+     * (SEC-1c) — backing prefs обёрнут [SealingContactPrefs] в NodeViewModel.
+     */
+    fun ttlSeconds(hash: String): Int? =
+        prefs.getString(ttlKey(hash))?.toIntOrNull()?.takeIf { it > 0 }
+
+    /** Задать TTL (сек) для dest-hash. `null`/≤0 — выключить (удалить ключ). */
+    fun setTtlSeconds(hash: String, secs: Int?) {
+        if (secs != null && secs > 0) {
+            prefs.putString(ttlKey(hash), secs.toString())
+        } else {
+            prefs.remove(ttlKey(hash))
         }
     }
 }

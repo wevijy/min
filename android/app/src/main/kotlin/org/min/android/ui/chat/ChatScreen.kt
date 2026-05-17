@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +56,13 @@ fun ChatScreen(
     val verified = remember(peerHashHex, verifyRev) { nodeVm.isContactVerified(peerHashHex) }
     val messages = ui.messages[peerHashHex].orEmpty()
     var draft by rememberSaveable { mutableStateOf("") }
+    // MSGR-EPHEMERAL E1b-UI: per-chat TTL «исчезающих». Сид из sealed-
+    // prefs; re-seed при смене чата (ключ peerHashHex). Этот экран —
+    // единственный мутатор → глобальный rev (как verifyRev) не нужен.
+    var ttlMenuOpen by remember { mutableStateOf(false) }
+    var ttlSel by remember(peerHashHex) {
+        mutableStateOf(nodeVm.contactTtlSeconds(peerHashHex))
+    }
     val listState = rememberLazyListState()
 
     LaunchedEffect(peerHashHex) { nodeVm.markRead(peerHashHex) }
@@ -112,6 +121,59 @@ fun ChatScreen(
                     },
                     style = MaterialTheme.typography.labelMedium,
                 )
+            }
+            Box {
+                val ttlActive = ttlSel != null
+                IconButton(onClick = { ttlMenuOpen = true }) {
+                    Icon(
+                        MinIcons.Clock,
+                        stringResource(R.string.chat_ephemeral),
+                        tint = if (ttlActive) MaterialTheme.minColors.ok
+                        else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                DropdownMenu(
+                    expanded = ttlMenuOpen,
+                    onDismissRequest = { ttlMenuOpen = false },
+                ) {
+                    // Честная подсказка (think-фаза A2): не end-to-end
+                    // enforced — копию получателя его клиент может не удалить.
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(R.string.chat_ephemeral_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.minColors.text2,
+                            )
+                        },
+                        onClick = {},
+                        enabled = false,
+                    )
+                    listOf(
+                        null to R.string.chat_ephemeral_off,
+                        3600 to R.string.chat_ephemeral_1h,
+                        86400 to R.string.chat_ephemeral_1d,
+                    ).forEach { (secs, label) ->
+                        DropdownMenuItem(
+                            text = { Text(stringResource(label)) },
+                            trailingIcon = {
+                                if (ttlSel == secs) {
+                                    Icon(
+                                        MinIcons.Check2,
+                                        null,
+                                        tint = MaterialTheme.minColors.ok,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            },
+                            onClick = {
+                                ttlSel = secs
+                                nodeVm.setContactTtlSeconds(peerHashHex, secs)
+                                ttlMenuOpen = false
+                            },
+                        )
+                    }
+                }
             }
             IconButton(onClick = onVerify) {
                 Icon(

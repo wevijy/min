@@ -112,4 +112,12 @@
     <string name="qr_title">Ваш QR-код</string>
     <string name="qr_hint">Покажите другу рядом, чтобы он вас добавил.</string>
     <string name="close">Закрыть</string>
+
+    <!-- MSGR-EPHEMERAL E1b-UI: исчезающие сообщения (honest copy — не
+         end-to-end enforced: получатель может не удалить) -->
+    <string name="chat_ephemeral">Исчезающие сообщения</string>
+    <string name="chat_ephemeral_hint">Удаляются на вашем устройстве по таймеру. Получатель может не удалить свою копию.</string>
+    <string name="chat_ephemeral_off">Выкл</string>
+    <string name="chat_ephemeral_1h">Через 1 час</string>
+    <string name="chat_ephemeral_1d">Через 1 день</string>
 </resources>

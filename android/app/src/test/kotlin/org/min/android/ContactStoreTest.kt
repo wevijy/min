@@ -111,4 +111,63 @@ class ContactStoreTest {
         ContactStore(prefs).setVerified("h", true)
         assertTrue(ContactStore(prefs).isVerified("h")) // переживает «рестарт»
     }
+
+    // --- MSGR-EPHEMERAL E1b-UI: per-chat TTL «исчезающих» (per-dest-hash) ---
+
+    @Test
+    fun ttl_off_by_default() {
+        assertNull(ContactStore(FakePrefs()).ttlSeconds("h"))
+    }
+
+    @Test
+    fun set_ttl_then_get_then_clear() {
+        val s = ContactStore(FakePrefs())
+        s.setTtlSeconds("h", 3600)
+        assertEquals(3600, s.ttlSeconds("h"))
+        s.setTtlSeconds("h", null) // null → выключить (удалить ключ)
+        assertNull(s.ttlSeconds("h"))
+    }
+
+    @Test
+    fun ttl_non_positive_clears_entry() {
+        val s = ContactStore(FakePrefs())
+        s.setTtlSeconds("h", 86400)
+        s.setTtlSeconds("h", 0) // ≤0 трактуем как «выкл» (defensive)
+        assertNull(s.ttlSeconds("h"))
+        s.setTtlSeconds("h", 86400)
+        s.setTtlSeconds("h", -1)
+        assertNull(s.ttlSeconds("h"))
+    }
+
+    @Test
+    fun ttl_corrupt_stored_value_is_null() {
+        val prefs = FakePrefs()
+        prefs.putString("contact.h.ttl_s", "not-a-number") // битое значение at-rest
+        assertNull(ContactStore(prefs).ttlSeconds("h")) // guard, без исключения
+    }
+
+    @Test
+    fun ttl_is_per_dest_hash_isolated() {
+        val s = ContactStore(FakePrefs())
+        s.setTtlSeconds("hashA", 3600)
+        assertEquals(3600, s.ttlSeconds("hashA"))
+        assertNull(s.ttlSeconds("hashB")) // ротация identity = новый hash = заново выкл
+    }
+
+    @Test
+    fun ttl_independent_of_name_lifecycle() {
+        val s = ContactStore(FakePrefs())
+        s.setTtlSeconds("h", 3600)
+        s.setName("h", "Heidi")
+        s.setName("h", null) // удаление UI-метки не трогает ttl-ключ
+        assertEquals(3600, s.ttlSeconds("h"))
+        assertNull(s.nameFor("h"))
+    }
+
+    @Test
+    fun ttl_persists_across_new_store_same_prefs() {
+        val prefs = FakePrefs()
+        ContactStore(prefs).setTtlSeconds("h", 86400)
+        assertEquals(86400, ContactStore(prefs).ttlSeconds("h")) // переживает «рестарт»
+    }
 }
