@@ -18,13 +18,16 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.di.AppContainer
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -43,6 +46,7 @@ class MinService : Service() {
     private val _events = MutableSharedFlow<NodeEvent>(replay = 0, extraBufferCapacity = 256)
     private val events = _events.asSharedFlow()
     private val peers = mutableSetOf<String>()
+    private val missed = MissedTracker()
 
     @Volatile
     private var shuttingDown = false
@@ -73,6 +77,24 @@ class MinService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
         scope.launch { superviseEvents() }
+        scope.launch { observeForegroundClear() }
+    }
+
+    /**
+     * MSGR-NOTIFY: возврат в foreground (binder != null) = нотификация
+     * «пропущено» отслужила → сброс счётчика + снятие нотификации.
+     * Идемпотентно (повторные non-null значения безвредны). Граница:
+     * `binder` ≈ видимость UI (MainActivity.onStop обнуляет), не точная
+     * visibility — `ProcessLifecycleOwner` точнее, но это новая dep
+     * (carry); для v1 binder-прокси достаточно.
+     */
+    private suspend fun observeForegroundClear() {
+        AppContainer.binder.collect { b ->
+            if (b != null) {
+                missed.reset()
+                getSystemService(NotificationManager::class.java).cancel(MSGR_NOTIF_ID)
+            }
+        }
     }
 
     /**
@@ -113,6 +135,7 @@ class MinService : Service() {
             when (ev) {
                 is NodeEvent.PeerConnected -> peers.add(ev.addr)
                 is NodeEvent.PeerDisconnected -> peers.remove(ev.addr)
+                is NodeEvent.LxmfReceived -> onInboundLxmf()
                 else -> {}
             }
             updateNotification()
@@ -229,12 +252,53 @@ class MinService : Service() {
     }
 
     private fun createChannel() {
-        val ch = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.svc_channel),
-            NotificationManager.IMPORTANCE_LOW,
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.svc_channel),
+                NotificationManager.IMPORTANCE_LOW,
+            ),
         )
-        getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+        // MSGR-NOTIFY: отдельный канал для пропущенных — DEFAULT (heads-up),
+        // в отличие от тихого FGS-ongoing min_fg (LOW).
+        nm.createNotificationChannel(
+            NotificationChannel(
+                MSGR_CHANNEL_ID,
+                getString(R.string.msgs_channel),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ),
+        )
+    }
+
+    /**
+     * MSGR-NOTIFY: входящий LXMF. Нотификация только если app в фоне
+     * (`binder == null`) — на переднем плане in-app unread-бейдж
+     * ([ChatPreview.unread]) уже несёт сигнал. `notify()` при отозванном
+     * POST_NOTIFICATIONS (Android 13+) = тихий no-op (не падаем; лог для
+     * диагностики). Single-summary «пропущено N» — спека буквально «N»;
+     * per-sender/MessagingStyle = carry N3.
+     */
+    private fun onInboundLxmf() {
+        if (AppContainer.binder.value != null) return
+        val n = missed.record()
+        Timber.i("MSGR-NOTIFY: missed=%d (app backgrounded)", n)
+        val tap = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = NotificationCompat.Builder(this, MSGR_CHANNEL_ID)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.msgs_notif_text, n))
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setAutoCancel(true)
+            .setContentIntent(tap)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(MSGR_NOTIF_ID, notif)
     }
 
     private fun updateNotification() {
@@ -273,6 +337,8 @@ class MinService : Service() {
             minOf(1000L shl (attempt - 1), MAX_BACKOFF_MS)
         private const val NOTIF_ID = 1
         private const val CHANNEL_ID = "min_fg"
+        private const val MSGR_NOTIF_ID = 2
+        private const val MSGR_CHANNEL_ID = "min_msgs"
         private const val ASPECT = "delivery"
         private const val DEFAULT_LISTEN = "0.0.0.0:4242"
         const val ACTION_START_LISTEN = "org.min.android.START_LISTEN"

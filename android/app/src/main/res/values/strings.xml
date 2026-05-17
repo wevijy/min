@@ -97,6 +97,10 @@
     <string name="svc_channel">Фоновая работа Min</string>
     <string name="perm_notif_rationale">Min работает как фоновый узел mesh-сети. Уведомление обязательно, чтобы доставка сообщений не прерывалась в фоне.</string>
 
+    <!-- MSGR-NOTIFY: пропущенные сообщения (отдельный канал, heads-up) -->
+    <string name="msgs_channel">Новые сообщения</string>
+    <string name="msgs_notif_text">Пропущено сообщений: %1$d</string>
+
     <!-- chat -->
     <string name="chat_input">Сообщение</string>
     <string name="chat_conn_online">На связи</string>
