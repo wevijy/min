@@ -1,7 +1,9 @@
 package org.min.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** In-memory [ContactPrefs] для plain-JVM теста (в app — SharedPreferences). */
@@ -67,5 +69,46 @@ class ContactStoreTest {
         s.setName("h", "Frank")
         s.setName("h", "Franklin")
         assertEquals("Franklin", s.nameFor("h"))
+    }
+
+    // --- MSGR-VERIFY slice 2a: verified-флаг (per-dest-hash) ---
+
+    @Test
+    fun unverified_by_default() {
+        assertFalse(ContactStore(FakePrefs()).isVerified("h"))
+    }
+
+    @Test
+    fun set_verified_then_true_then_clear() {
+        val s = ContactStore(FakePrefs())
+        s.setVerified("h", true)
+        assertTrue(s.isVerified("h"))
+        s.setVerified("h", false)
+        assertFalse(s.isVerified("h"))
+    }
+
+    @Test
+    fun verified_is_per_dest_hash_isolated() {
+        val s = ContactStore(FakePrefs())
+        s.setVerified("hashA", true)
+        assertTrue(s.isVerified("hashA"))
+        assertFalse(s.isVerified("hashB")) // ротация identity = новый hash = заново false
+    }
+
+    @Test
+    fun verified_independent_of_name_lifecycle() {
+        val s = ContactStore(FakePrefs())
+        s.setVerified("h", true)
+        s.setName("h", "Grace")
+        s.setName("h", null) // удаление UI-метки
+        assertTrue(s.isVerified("h")) // крипто-факт (dest-hash↔pubkey) не изменился
+        assertNull(s.nameFor("h"))
+    }
+
+    @Test
+    fun verified_persists_across_new_store_same_prefs() {
+        val prefs = FakePrefs()
+        ContactStore(prefs).setVerified("h", true)
+        assertTrue(ContactStore(prefs).isVerified("h")) // переживает «рестарт»
     }
 }
