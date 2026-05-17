@@ -68,6 +68,12 @@ enum PathPhase {
 /// и CPU-overhead'ом холостых wakeup'ов.
 const PATH_RETRY_TICK_MS: u64 = 500;
 
+/// MSGR-EPHEMERAL (E1b-node): период sweep'а истёкших сообщений
+/// (`Store::purge_expired`). 60s — как `proof_gc` (disappearing —
+/// не real-time-критично; сообщение исчезает в пределах минуты после
+/// дедлайна). Config-вынос = carry (YAGNI).
+const EPHEMERAL_SWEEP_SECS: u64 = 60;
+
 /// Параметры для одного запуска `node_loop`.
 pub struct NodeContext {
     pub identity_name: String,
@@ -153,6 +159,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     outbox_tick.tick().await;
     let mut proof_gc_tick = tokio::time::interval(Duration::from_secs(60));
     proof_gc_tick.tick().await;
+    let mut ephemeral_tick =
+        tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
+    ephemeral_tick.tick().await; // skip immediate (startup-sweep ниже)
 
     let mut announce_limiter = AnnounceRateLimiter::new(
         config.announce.capacity_bps,
@@ -176,6 +185,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // на каждой строке. Запускается synchronously до главного `select!` —
     // первый `outbox_tick` подхватит хвост, если > 256 строк.
     replay_outbox_at_startup(&mut store, &transport, &events_tx).await;
+
+    // MSGR-EPHEMERAL (E1b-node): on-open sweep — сообщения, истёкшие пока
+    // узел был выключен, удаляются сразу при старте (не висят до первого
+    // периодического тика). Зеркалит идиому startup-replay выше.
+    match store.purge_expired(min_store::now_ms()) {
+        Ok(n) if n > 0 => tracing::debug!(purged = n, "MSGR-EPHEMERAL on-open sweep"),
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "ephemeral on-open purge failed"),
+    }
 
     loop {
         let deadline_fut = async {
@@ -331,6 +349,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         }
                     }
                     Err(e) => warn!(error = %e, "outbox_list_pending failed on tick"),
+                }
+            }
+
+            _ = ephemeral_tick.tick() => {
+                match store.purge_expired(min_store::now_ms()) {
+                    Ok(n) if n > 0 => {
+                        tracing::debug!(purged = n, "MSGR-EPHEMERAL sweep")
+                    }
+                    Ok(_) => {}
+                    Err(e) => warn!(error = %e, "ephemeral purge failed"),
                 }
             }
 
