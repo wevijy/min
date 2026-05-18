@@ -1,15 +1,16 @@
 package org.min.android.service
 
 /**
- * MSGR-NOTIFY: счётчик «пропущено N» — сообщений, пришедших пока app в
- * фоне (UI не виден). Чистая логика → plain-JVM unit-тест.
+ * MSGR-NOTIFY: счётчик пропущенных сообщений (пришедших пока app в
+ * фоне, UI не виден), сгруппированный **по отправителю** (N3). Чистая
+ * логика → plain-JVM unit-тест.
  *
  * **Honest boundary (advisor):** на эмуляторе нет реального mesh-peer →
  * нет настоящих `LxmfReceived`-событий, поэтому Android-постинг
  * нотификации on-device напрямую не воспроизвести. Верифицируем здесь
- * детерминированную счётную логику (record/​reset/total); Service —
- * тонкая Android-оболочка над ней (канал создаётся, codepath не падает —
- * проверяется отдельно `dumpsys`/no-crash).
+ * детерминированную счётную логику (record/​reset/total/bySender);
+ * Service — тонкая Android-оболочка над ней (канал создаётся, codepath
+ * не падает — проверяется отдельно `dumpsys`/no-crash).
  *
  * Семантика «при reconnect» из спеки реализована как **missed-while-
  * backgrounded** (counter-argument в `IMPROVEMENTS` §6 [MSGR-NOTIFY]):
@@ -17,23 +18,39 @@ package org.min.android.service
  * пропускал бы доминирующий кейс; LXMF без node-side store-and-forward ⇒
  * сообщения не приходят burst'ом. Сброс — при возврате в foreground.
  *
+ * N3-решение (advisor): данные = только счётчики per-sender ⇒ нотиф
+ * рендерится `InboxStyle` (строка на отправителя), НЕ `MessagingStyle`
+ * (та требует тел сообщений → scope-взрыв + немедленная
+ * lock-redaction-проблема; «MessagingStyle» в `IMPROVEMENTS` —
+ * казуальный лейбл N1-автора, не контракт).
+ *
  * `@Synchronized`: `record()` зовётся из event-loop (Dispatchers.IO),
- * `reset()` — из binder-коллектора (другая корутина) → конкурентно.
+ * `reset()`/`bySender()` — из binder-коллектора / построителя нотифа
+ * (другие корутины) → конкурентно. `bySender()` отдаёт **копию-снимок**
+ * (insertion-order), чтобы конкурентный `record()` во время построения
+ * нотификации не корраптил отрисовку.
  */
 class MissedTracker {
 
-    private var n = 0
+    private val perSender = LinkedHashMap<String, Int>()
 
-    /** Зарегистрировать пропущенное сообщение; вернуть новый total. */
+    /** Зарегистрировать пропущенное сообщение от отправителя. */
     @Synchronized
-    fun record(): Int = ++n
+    fun record(senderHash: String) {
+        perSender[senderHash] = (perSender[senderHash] ?: 0) + 1
+    }
 
     /** Сброс при возврате в foreground (нотификация своё отслужила). */
     @Synchronized
     fun reset() {
-        n = 0
+        perSender.clear()
     }
 
+    /** Всего пропущено (сумма по отправителям) — для summary «N». */
     @Synchronized
-    fun total(): Int = n
+    fun total(): Int = perSender.values.sum()
+
+    /** Снимок «отправитель → счётчик» в порядке первого появления. */
+    @Synchronized
+    fun bySender(): Map<String, Int> = LinkedHashMap(perSender)
 }

@@ -100,6 +100,8 @@
     <!-- MSGR-NOTIFY: пропущенные сообщения (отдельный канал, heads-up) -->
     <string name="msgs_channel">Новые сообщения</string>
     <string name="msgs_notif_text">Пропущено сообщений: %1$d</string>
+    <!-- MSGR-NOTIFY N3: строка InboxStyle на отправителя — «имя (кол-во)» -->
+    <string name="msgs_notif_line">%1$s (%2$d)</string>
 
     <!-- chat -->
     <string name="chat_input">Сообщение</string>

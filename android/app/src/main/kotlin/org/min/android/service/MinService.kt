@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
@@ -24,9 +25,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.min.android.ContactPrefs
+import org.min.android.ContactStore
 import org.min.android.MainActivity
 import org.min.android.MinApp
+import org.min.android.PrefSealer
 import org.min.android.R
+import org.min.android.SealingContactPrefs
 import org.min.android.di.AppContainer
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
@@ -47,6 +52,31 @@ class MinService : Service() {
     private val events = _events.asSharedFlow()
     private val peers = mutableSetOf<String>()
     private val missed = MissedTracker()
+
+    // MSGR-NOTIFY N3: service-side read-only lookup имени контакта по
+    // dest-hash для per-sender нотифа. Тот же prefs-файл (MinApp.PREFS) +
+    // тот же [PrefSealer], что [NodeViewModel] → те же SEC-1c-sealed
+    // значения; имена совпадают с чат-листом, второй sealing-ключ НЕ
+    // плодим. `by lazy`: Service base-context отсутствует во
+    // field-инициализаторе (нет AndroidViewModel.getApplication) —
+    // строим при первом обращении (onInboundLxmf, после onCreate).
+    private val contacts: ContactStore by lazy {
+        ContactStore(
+            SealingContactPrefs(
+                object : ContactPrefs {
+                    private val p = getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
+                    override fun getString(key: String): String? = p.getString(key, null)
+                    override fun putString(key: String, value: String) {
+                        p.edit().putString(key, value).apply()
+                    }
+                    override fun remove(key: String) {
+                        p.edit().remove(key).apply()
+                    }
+                },
+                PrefSealer,
+            ),
+        )
+    }
 
     @Volatile
     private var shuttingDown = false
@@ -135,7 +165,7 @@ class MinService : Service() {
             when (ev) {
                 is NodeEvent.PeerConnected -> peers.add(ev.addr)
                 is NodeEvent.PeerDisconnected -> peers.remove(ev.addr)
-                is NodeEvent.LxmfReceived -> onInboundLxmf()
+                is NodeEvent.LxmfReceived -> onInboundLxmf(ev)
                 else -> {}
             }
             updateNotification()
@@ -272,17 +302,27 @@ class MinService : Service() {
     }
 
     /**
-     * MSGR-NOTIFY: входящий LXMF. Нотификация только если app в фоне
+     * MSGR-NOTIFY N3: входящий LXMF. Нотификация только если app в фоне
      * (`binder == null`) — на переднем плане in-app unread-бейдж
-     * ([ChatPreview.unread]) уже несёт сигнал. `notify()` при отозванном
+     * ([ChatPreview.unread]) уже несёт сигнал. Per-sender `InboxStyle`:
+     * строка «имя (N)» на отправителя (имя из [ContactStore], fallback
+     * `dest-hash[:8]` — паттерн [NodeViewModel]); collapsed contentText
+     * = summary «пропущено N всего». `notify()` при отозванном
      * POST_NOTIFICATIONS (Android 13+) = тихий no-op (не падаем; лог для
-     * диагностики). Single-summary «пропущено N» — спека буквально «N»;
-     * per-sender/MessagingStyle = carry N3.
+     * диагностики). NB (advisor): тела сообщений в нотиф НЕ кладём
+     * (InboxStyle, не MessagingStyle) ⇒ lock-redaction — будущий carry,
+     * не зависимость N3.
      */
-    private fun onInboundLxmf() {
+    private fun onInboundLxmf(ev: NodeEvent.LxmfReceived) {
         if (AppContainer.binder.value != null) return
-        val n = missed.record()
-        Timber.i("MSGR-NOTIFY: missed=%d (app backgrounded)", n)
+        missed.record(ev.sourceHashHex)
+        val perSender = missed.bySender()
+        val total = missed.total()
+        Timber.i(
+            "MSGR-NOTIFY: missed=%d from %d sender(s) (app backgrounded)",
+            total,
+            perSender.size,
+        )
         val tap = PendingIntent.getActivity(
             this,
             0,
@@ -290,10 +330,17 @@ class MinService : Service() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
+        val summary = getString(R.string.msgs_notif_text, total)
+        val style = NotificationCompat.InboxStyle().setSummaryText(summary)
+        for ((hash, count) in perSender) {
+            val name = contacts.nameFor(hash) ?: hash.take(8)
+            style.addLine(getString(R.string.msgs_notif_line, name, count))
+        }
         val notif = NotificationCompat.Builder(this, MSGR_CHANNEL_ID)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.msgs_notif_text, n))
+            .setContentText(summary)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setStyle(style)
             .setAutoCancel(true)
             .setContentIntent(tap)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
