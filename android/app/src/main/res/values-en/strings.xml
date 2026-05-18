@@ -120,4 +120,5 @@
     <string name="chat_reply">Reply</string>
     <string name="chat_reply_cancel">Cancel reply</string>
     <string name="chat_reply_quoted">Quoted message</string>
+    <string name="chat_image_attachment">Image attachment</string>
 </resources>

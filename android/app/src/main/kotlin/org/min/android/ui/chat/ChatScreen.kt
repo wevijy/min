@@ -1,5 +1,8 @@
 package org.min.android.ui.chat
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -73,6 +77,30 @@ fun ChatScreen(
     // MSGR-REPLY R3: цитируемое сообщение (transient, per-chat —
     // как ttlSel; сброс при смене чата ключом peerHashHex).
     var pendingReply by remember(peerHashHex) { mutableStateOf<String?>(null) }
+    // MSGR-ATTACH R4c (P1): системный photo-picker (без runtime-
+    // permission). Выбор → читаем байты + mime → отправляем как
+    // FIELD_IMAGE (малое opportunistic; большое → честный FAILED,
+    // Resource-over-Link = R4b-integ carry).
+    val ctx = LocalContext.current
+    val pickImage = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            val cr = ctx.contentResolver
+            val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes != null) {
+                val mime = cr.getType(uri) ?: ""
+                val type = when {
+                    mime.contains("png") -> "png"
+                    mime.contains("webp") -> "webp"
+                    else -> "jpg"
+                }
+                nodeVm.send(peerHashHex, draft.trim(), pendingReply, type to bytes)
+                draft = ""
+                pendingReply = null
+            }
+        }
+    }
     val listState = rememberLazyListState()
 
     LaunchedEffect(peerHashHex) { nodeVm.markRead(peerHashHex) }
@@ -271,7 +299,11 @@ fun ChatScreen(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { /* attachments — Phase 5 */ }) {
+            IconButton(onClick = {
+                pickImage.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            }) {
                 Icon(MinIcons.Paperclip, null, tint = MaterialTheme.minColors.text2)
             }
             TextField(

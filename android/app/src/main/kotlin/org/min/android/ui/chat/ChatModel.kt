@@ -23,6 +23,11 @@ data class ChatMsg(
     // Transient: history-backfill её не восстанавливает (carry
     // [MSGR-REPLY-persist]) — как E3-countdown honest-boundary.
     val replyQuote: String? = null,
+    // MSGR-ATTACH R4c: изображение-вложение (P1). `imageType` —
+    // "png"/"jpg"/"webp" (LXMF FIELD_IMAGE). Transient как replyQuote
+    // (carry [MSGR-REPLY-persist]).
+    val imageBytes: ByteArray? = null,
+    val imageType: String? = null,
 )
 
 /** Превью чата для списка. */

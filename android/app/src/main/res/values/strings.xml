@@ -124,4 +124,5 @@
     <string name="chat_reply">Ответить</string>
     <string name="chat_reply_cancel">Отменить ответ</string>
     <string name="chat_reply_quoted">Цитируемое сообщение</string>
+    <string name="chat_image_attachment">Изображение-вложение</string>
 </resources>

@@ -25,6 +25,7 @@ import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
 import timber.log.Timber
+import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.SendStatus
@@ -217,6 +218,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         // R3: цитата из wire fields[0xFD]["min:reply"]
                         // (R2 decode → FFI). Уже ≤120 char (Rust cap).
                         replyQuote = ev.replyQuote,
+                        // R4c: изображение из wire fields[0x06]
+                        // (R4b decode → FFI Attachment). name = тип.
+                        imageBytes = ev.image?.bytes,
+                        imageType = ev.image?.name,
                     ),
                 )
                 val prev = chatMap[ev.sourceHashHex]
@@ -245,8 +250,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun send(peerHashHex: String, content: String, reply: String? = null) {
-        if (content.isBlank()) return
+    fun send(
+        peerHashHex: String,
+        content: String,
+        reply: String? = null,
+        // MSGR-ATTACH R4c (P1): изображение `(тип, байты)`. Малое
+        // едет opportunistic (R4b); большое → честный FAILED
+        // (Resource-over-Link = R4b-integ carry). Отправка с пустым
+        // text разрешена если есть вложение.
+        image: Pair<String, ByteArray>? = null,
+    ) {
+        if (content.isBlank() && image == null) return
         // Единая точка усечения цитаты (R3): локальный пузырь == wire
         // == декод получателя. Усечение по code points (НЕ UTF-16
         // Char) — иначе mid-surrogate split → UniFFI заменит непарный
@@ -269,10 +283,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 sendId = sendId,
                 status = MsgStatus.SENDING,
                 replyQuote = quote,
+                imageBytes = image?.second,
+                imageType = image?.first,
             ),
         )
+        val previewText = content.ifBlank { if (image != null) "📷 Image" else "" }
         chatMap[peerHashHex] = ChatPreview(
-            peerHashHex, nameFor(peerHashHex), content, now,
+            peerHashHex, nameFor(peerHashHex), previewText, now,
             chatMap[peerHashHex]?.unread ?: 0,
         )
         publish()
@@ -292,7 +309,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // R3: цитата (если есть) уходит в wire fields[0xFD]["min:reply"]
             // через R2-проводку; уже усечена до MAX_REPLY_CHARS.
-            runCatching { binder.nodeApi.sendLxmf(sendId, peerHashHex, "", content, ttlSecs, quote) }
+            val img = image?.let { (type, bytes) -> Attachment(type, bytes) }
+            runCatching {
+                binder.nodeApi.sendLxmf(
+                    sendId, peerHashHex, "", content, ttlSecs, quote, img, emptyList(),
+                )
+            }
                 .onFailure { e ->
                     markFailed(peerHashHex, sendId)
                     _state.update { it.copy(error = e.message) }
