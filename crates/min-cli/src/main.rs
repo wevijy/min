@@ -248,11 +248,17 @@ fn store_path(name: &str) -> Result<PathBuf> {
 
 fn identity_create(name: String, force: bool) -> Result<()> {
     let path = identity_path(&name)?;
-    let id = PrivateIdentity::generate();
+    let (id, phrase) = PrivateIdentity::generate_with_mnemonic();
     save_identity(&path, &id, force)
         .with_context(|| format!("сохранение identity в {}", path.display()))?;
     println!("created identity: {}", id.public().hex_hash());
     println!("path: {}", path.display());
+    // CLI = dev-инструмент без device-DEK: sealed-entropy НЕ персистим
+    // (plaintext entropy at-rest недопустим). Мнемонику печатаем сейчас —
+    // единственный момент её получить через CLI.
+    println!(
+        "\nBACKUP MNEMONIC (12 words) — write it down now, it is the ONLY way\nto recover this identity (not stored by the CLI):\n  {phrase}"
+    );
     Ok(())
 }
 

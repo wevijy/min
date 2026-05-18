@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use min_crypto::at_rest;
 use min_identity::storage::{save_identity, StorageError};
-use min_identity::{Destination, PrivateIdentity, TRUNCATED_HASH_LEN};
+use min_identity::{mnemonic, Destination, PrivateIdentity, TRUNCATED_HASH_LEN};
 use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
     SendStatus as CoreSendStatus,
@@ -41,6 +41,10 @@ use tokio_util::sync::CancellationToken;
 uniffi::setup_scaffolding!();
 
 const IDENTITY_EXT: &str = "identity";
+/// IDEXPORT base-2: sealed-entropy файл (отдельный at-rest-домен) рядом
+/// с `<name>.identity` — позволяет повторно показать backup-мнемонику.
+const SEED_EXT: &str = "seed";
+const MNEMONIC_AT_REST_DOMAIN: &[u8] = b"min-identity-mnemonic-at-rest-v1";
 /// SEC-1 HKDF domain-separation для identity-key envelope. Tier-2
 /// messages.db возьмёт другую строку → тот же device-DEK изолированно.
 const ID_AT_REST_DOMAIN: &[u8] = b"min-identity-at-rest-v1";
@@ -105,6 +109,10 @@ pub struct IdentityInfo {
     pub identity_hash_hex: String,
     pub destination_hash_hex: String,
     pub public_key_hex: String,
+    /// IDEXPORT base-2: 12-словная backup-мнемоника. `Some` ТОЛЬКО при
+    /// `identity_create` (модель A) — UI обязан показать сразу (M4).
+    /// `None` при `identity_load` (повторно — через `identity_mnemonic`).
+    pub mnemonic: Option<String>,
 }
 
 /// Статус исходящего сообщения для history-readback. Зеркалит Android
@@ -386,9 +394,14 @@ impl NodeApi {
         force: bool,
     ) -> Result<IdentityInfo, FfiError> {
         let path = self.identity_path(&name)?;
-        let id = PrivateIdentity::generate();
+        let (id, phrase) = PrivateIdentity::generate_with_mnemonic();
         self.write_identity(&path, &id, force)?;
-        Ok(build_identity_info(&name, &id))
+        // Персист sealed entropy → backup-мнемоника повторно показуема
+        // (M4 / IdentityScreen «Показать» / downstream #3). Только при
+        // device-DEK: plaintext entropy at-rest недопустим (честно: без
+        // DEK мнемоника отдаётся лишь сейчас, повторно не восстановима).
+        self.write_sealed_entropy(&name, &phrase, force)?;
+        Ok(build_identity_info(&name, &id, Some(phrase)))
     }
 
     pub fn identity_load(&self, name: String) -> Result<IdentityInfo, FfiError> {
@@ -397,7 +410,7 @@ impl NodeApi {
             return Err(FfiError::NotFound(name));
         }
         let id = self.read_identity(&path)?;
-        Ok(build_identity_info(&name, &id))
+        Ok(build_identity_info(&name, &id, None))
     }
 
     pub fn identity_list(&self) -> Result<Vec<String>, FfiError> {
@@ -872,6 +885,54 @@ impl NodeApi {
         Ok(id)
     }
 
+    /// Путь sealed-entropy файла (`<name>.seed`). Та же валидация имени,
+    /// что `identity_path` (без path-сепараторов).
+    fn seed_path(&self, name: &str) -> Result<PathBuf, FfiError> {
+        if name.is_empty() || name.contains('/') || name.contains('\\') {
+            return Err(FfiError::InvalidArgument(format!(
+                "identity name must be non-empty and not contain path separators: {name:?}"
+            )));
+        }
+        Ok(self.config_dir.join(format!("{name}.{SEED_EXT}")))
+    }
+
+    /// Запечатать 128-бит entropy мнемоники под device-DEK (отдельный
+    /// at-rest-домен `MNEMONIC_AT_REST_DOMAIN`). Без DEK — no-op (честно:
+    /// plaintext entropy at-rest недопустим; мнемоника отдана лишь на create).
+    fn write_sealed_entropy(&self, name: &str, phrase: &str, force: bool) -> Result<(), FfiError> {
+        let Some(dek) = &self.dek else { return Ok(()) };
+        let path = self.seed_path(name)?;
+        if path.exists() && !force {
+            return Err(FfiError::AlreadyExists(path.display().to_string()));
+        }
+        let entropy =
+            mnemonic::phrase_to_entropy(phrase).map_err(|e| FfiError::Identity(e.to_string()))?;
+        let blob = at_rest::seal(&entropy, dek, MNEMONIC_AT_REST_DOMAIN);
+        Self::atomic_write_0600(&path, &blob)
+    }
+
+    /// Повторно показать backup-мнемонику (identity создана моделью A и
+    /// есть device-DEK). Legacy/imported (нет `.seed`) → `NotFound`.
+    pub fn identity_mnemonic(&self, name: String) -> Result<String, FfiError> {
+        let path = self.seed_path(&name)?;
+        if !path.exists() {
+            return Err(FfiError::NotFound(format!(
+                "{name}: no recoverable mnemonic (legacy/imported identity)"
+            )));
+        }
+        let dek = self
+            .dek
+            .as_ref()
+            .ok_or_else(|| FfiError::Identity("sealed mnemonic, но DEK не предоставлен".into()))?;
+        let buf = std::fs::read(&path).map_err(|e| FfiError::Io(e.to_string()))?;
+        let entropy_bytes = at_rest::unseal(&buf, dek, MNEMONIC_AT_REST_DOMAIN)?;
+        let entropy = <[u8; mnemonic::ENTROPY_LEN]>::try_from(entropy_bytes.as_slice())
+            .map_err(|_| {
+                FfiError::Identity(format!("sealed entropy bad len {}", entropy_bytes.len()))
+            })?;
+        Ok(mnemonic::entropy_to_phrase(&entropy))
+    }
+
     fn store_path(&self, name: &str) -> Result<PathBuf, FfiError> {
         let dir = self.config_dir.join(name);
         std::fs::create_dir_all(&dir).map_err(|e| FfiError::Io(e.to_string()))?;
@@ -962,7 +1023,11 @@ fn generate_send_id() -> String {
     format!("snd-{unix_ms}-{}", hex::encode(rnd))
 }
 
-fn build_identity_info(name: &str, id: &PrivateIdentity) -> IdentityInfo {
+fn build_identity_info(
+    name: &str,
+    id: &PrivateIdentity,
+    mnemonic: Option<String>,
+) -> IdentityInfo {
     let pub_id = id.public();
     let dest = Destination::single_input(&pub_id, LXMF_APP, LXMF_ASPECTS)
         .expect("lxmf/delivery destination is constant-valid");
@@ -971,5 +1036,6 @@ fn build_identity_info(name: &str, id: &PrivateIdentity) -> IdentityInfo {
         identity_hash_hex: pub_id.hex_hash(),
         destination_hash_hex: dest.hex_hash(),
         public_key_hex: hex::encode(pub_id.to_bytes()),
+        mnemonic,
     }
 }

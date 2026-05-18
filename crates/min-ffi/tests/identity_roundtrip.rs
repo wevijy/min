@@ -106,6 +106,64 @@ fn identity_list_on_missing_dir_is_empty() {
     assert!(names.is_empty());
 }
 
+// ---- IDEXPORT base-2: backup-mnemonic surface ----
+
+#[test]
+fn identity_create_returns_mnemonic_load_does_not() {
+    let dir = temp_dir("mnem-surface");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+
+    let created = api.identity_create("alice".to_string(), false).unwrap();
+    let phrase = created.mnemonic.clone().expect("create must return mnemonic");
+    assert_eq!(phrase.split_whitespace().count(), 12, "12-word BIP39");
+
+    let loaded = api.identity_load("alice".to_string()).unwrap();
+    assert!(loaded.mnemonic.is_none(), "load must NOT leak mnemonic");
+    assert_eq!(loaded.identity_hash_hex, created.identity_hash_hex);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn no_dek_means_no_recoverable_mnemonic() {
+    // Честная граница: без device-DEK sealed-entropy не персистится
+    // (plaintext entropy at-rest недопустим).
+    let dir = temp_dir("mnem-nodek");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    api.identity_create("bob".to_string(), false).unwrap();
+    let err = api.identity_mnemonic("bob".to_string()).unwrap_err();
+    assert!(matches!(err, FfiError::NotFound(_)), "got {err:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn sealed_entropy_roundtrips_with_dek() {
+    let dir = temp_dir("mnem-dek");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![7u8; 32]));
+
+    let created = api.identity_create("carol".to_string(), false).unwrap();
+    let phrase = created.mnemonic.clone().expect("mnemonic on create");
+
+    // Повторный показ из sealed `.seed` — byte-identical фраза.
+    let again = api.identity_mnemonic("carol".to_string()).unwrap();
+    assert_eq!(again, phrase, "identity_mnemonic reproduces create-time phrase");
+
+    let loaded = api.identity_load("carol".to_string()).unwrap();
+    assert!(loaded.mnemonic.is_none());
+    assert_eq!(loaded.identity_hash_hex, created.identity_hash_hex);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn identity_mnemonic_missing_identity_not_found() {
+    let dir = temp_dir("mnem-ghost");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![1u8; 32]));
+    let err = api.identity_mnemonic("ghost".to_string()).unwrap_err();
+    assert!(matches!(err, FfiError::NotFound(_)), "got {err:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn identity_create_rejects_path_separator_in_name() {
     let dir = temp_dir("badname");
