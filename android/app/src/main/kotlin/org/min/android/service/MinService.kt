@@ -302,8 +302,8 @@ class MinService : Service() {
     }
 
     /**
-     * MSGR-NOTIFY N3: входящий LXMF. Нотификация только если app в фоне
-     * (`binder == null`) — на переднем плане in-app unread-бейдж
+     * MSGR-NOTIFY N3/N2: входящий LXMF. Нотификация только если app в
+     * фоне (`binder == null`) — на переднем плане in-app unread-бейдж
      * ([ChatPreview.unread]) уже несёт сигнал. Per-sender `InboxStyle`:
      * строка «имя (N)» на отправителя (имя из [ContactStore], fallback
      * `dest-hash[:8]` — паттерн [NodeViewModel]); collapsed contentText
@@ -311,24 +311,47 @@ class MinService : Service() {
      * POST_NOTIFICATIONS (Android 13+) = тихий no-op (не падаем; лог для
      * диагностики). NB (advisor): тела сообщений в нотиф НЕ кладём
      * (InboxStyle, не MessagingStyle) ⇒ lock-redaction — будущий carry,
-     * не зависимость N3.
+     * не зависимость N3. N2: один отправитель → tap deep-link'ит прямо
+     * в его чат (intent-extra → nav-arg), несколько → open app.
      */
     private fun onInboundLxmf(ev: NodeEvent.LxmfReceived) {
         if (AppContainer.binder.value != null) return
         missed.record(ev.sourceHashHex)
         val perSender = missed.bySender()
-        val total = missed.total()
+        // N2 atomicity: summary «N» из ТОГО ЖЕ снимка, что и строки —
+        // без второго @Synchronized-вызова (race reset() между bySender()
+        // и total() мог рассинхронить summary с суммой строк).
+        val total = perSender.values.sum()
         Timber.i(
             "MSGR-NOTIFY: missed=%d from %d sender(s) (app backgrounded)",
             total,
             perSender.size,
         )
+        // MSGR-NOTIFY N2: один отправитель → deep-link прямо в его чат
+        // (intent-extra → nav-arg в MainActivity); несколько → открыть
+        // app (chat-list) — у summary-нотифа нет одного «того» чата.
+        // FLAG_UPDATE_CURRENT обязателен: extras не входят в filterEquals
+        // → без него повторный нотиф от другого отправителя переиспользует
+        // устаревший PendingIntent. SINGLE_TOP → onNewIntent на тёплом app.
+        val tapIntent = Intent(this, MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
+        if (perSender.size == 1) {
+            val soleHash = perSender.keys.first()
+            tapIntent
+                .putExtra(EXTRA_OPEN_CHAT_HASH, soleHash)
+                .putExtra(
+                    EXTRA_OPEN_CHAT_NAME,
+                    contacts.nameFor(soleHash) ?: soleHash.take(8),
+                )
+        }
         val tap = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
+            tapIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val summary = getString(R.string.msgs_notif_text, total)
         val style = NotificationCompat.InboxStyle().setSummaryText(summary)
@@ -392,5 +415,9 @@ class MinService : Service() {
         const val ACTION_START_CLIENT = "org.min.android.START_CLIENT"
         const val ACTION_STOP = "org.min.android.STOP"
         const val EXTRA_ADDR = "addr"
+
+        // MSGR-NOTIFY N2: single-sender deep-link → конкретный чат.
+        const val EXTRA_OPEN_CHAT_HASH = "open_chat_hash"
+        const val EXTRA_OPEN_CHAT_NAME = "open_chat_name"
     }
 }

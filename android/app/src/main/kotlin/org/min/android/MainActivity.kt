@@ -58,6 +58,34 @@ class MainActivity : FragmentActivity() {
     private val appLockVault by lazy { AppLockVault.real(MinApp.from(this).prefs) }
     private val lockEnabled = mutableStateOf(false)
 
+    // MSGR-NOTIFY N2: deep-link из single-sender нотифа → прямо в чат.
+    // snapshot-state (тёплый onNewIntent → recomposition). Extras
+    // срезаются с intent СРАЗУ (advisor): иначе ротация (Activity
+    // recreate, поле сброшено в null, но getIntent() прежний) повторно
+    // навигировала бы в чат. После навигации nav-граф зовёт
+    // onDeepLinkConsumed → null (защита от re-nav на lock/unlock-цикле).
+    private val pendingChat = mutableStateOf<Pair<String, String>?>(null)
+
+    /**
+     * Считать и СРЕЗАТЬ chat-extra из intent. Идемпотентно: повторный
+     * вызов после Activity-recreate вернёт null — «consumed» живёт в
+     * самом intent, не в volatile-поле.
+     */
+    private fun consumeChatExtra() {
+        val i = intent ?: return
+        val hash = i.getStringExtra(MinService.EXTRA_OPEN_CHAT_HASH) ?: return
+        val name = i.getStringExtra(MinService.EXTRA_OPEN_CHAT_NAME).orEmpty()
+        i.removeExtra(MinService.EXTRA_OPEN_CHAT_HASH)
+        i.removeExtra(MinService.EXTRA_OPEN_CHAT_NAME)
+        pendingChat.value = hash to name
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeChatExtra()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // MSGR-SCRSEC v1: глобальный FLAG_SECURE на окне единственной
@@ -73,6 +101,7 @@ class MainActivity : FragmentActivity() {
         maybeRequestNotifications()
         val onboarded = MinApp.from(this).isOnboarded
         lockEnabled.value = appLockVault.isEnabled()
+        consumeChatExtra()
         setContent {
             MinTheme {
                 Surface(
@@ -98,6 +127,8 @@ class MainActivity : FragmentActivity() {
                         MinNavGraph(
                             isOnboarded = onboarded,
                             onOnboarded = ::onOnboardingComplete,
+                            deepLinkChat = pendingChat.value,
+                            onDeepLinkConsumed = { pendingChat.value = null },
                         )
                     }
                 }

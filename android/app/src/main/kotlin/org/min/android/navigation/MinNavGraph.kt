@@ -3,6 +3,7 @@ package org.min.android.navigation
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -43,8 +44,23 @@ object Routes {
 fun MinNavGraph(
     isOnboarded: Boolean,
     onOnboarded: () -> Unit = {},
+    deepLinkChat: Pair<String, String>? = null,
+    onDeepLinkConsumed: () -> Unit = {},
     navController: NavHostController = rememberNavController(),
 ) {
+    // MSGR-NOTIFY N2: deep-link из single-sender нотифа → прямо в чат.
+    // Композится (и эффект стартует) только после AppLock-gate —
+    // замок естественно откладывает переход. isOnboarded-guard: до
+    // онбординга чатов нет (но stale-extra возможен) → просто consume.
+    LaunchedEffect(deepLinkChat) {
+        val (hash, name) = deepLinkChat ?: return@LaunchedEffect
+        if (isOnboarded) {
+            navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}") {
+                launchSingleTop = true
+            }
+        }
+        onDeepLinkConsumed()
+    }
     NavHost(
         navController = navController,
         startDestination = if (isOnboarded) Routes.MAIN else Routes.ONBOARDING,
