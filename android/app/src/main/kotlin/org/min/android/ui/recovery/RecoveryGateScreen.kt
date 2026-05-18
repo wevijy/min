@@ -1,0 +1,173 @@
+package org.min.android.ui.recovery
+
+import android.util.Base64
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.min.android.AppLockCrypto
+import org.min.android.IdentityDek
+import org.min.android.R
+import org.min.android.RecoverySession
+import org.min.android.di.AppContainer
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.minColors
+import uniffi.min_ffi.recoveryUnwrapDek
+
+/**
+ * IDEXPORT #1 — экран re-auth (B2). Перекрывает ВЕСЬ UI пока
+ * `RecoverySession.requires == true` (после logout'а). MainActivity
+ * ставит этот gate ПЕРЕД APPLOCK LockGate (recovery фундаментальнее:
+ * нет DEK → узел не работает → PIN не релевантен).
+ *
+ * Успех: FFI `recoveryUnwrapDek` → DEK → [IdentityDek.store] (re-wrap
+ * живым Keystore-мастером, B2-инвариант: DEK байт-идентичен) →
+ * [RecoverySession.completeReauth] (снять флаг) → авто-unlock APPLOCK
+ * ([AppContainer.setUnlocked] — recovery-пароль строго сильнее
+ * 4-12-цифр PIN) → [onReauthed] (Activity: startNodeService+bind).
+ *
+ * Throttle = переиспользуем [AppLockCrypto.throttleDelayMs] (счётчик
+ * in-memory; модель угроз: blob Argon2id+Keystore-sealed, throttle
+ * тормозит лишь runtime-перебор на разблок. устройстве).
+ *
+ * Honest: recovery самого пароля НЕТ — забыл = вход невозможен,
+ * но сообщения целы (SEC-1 шифрует их отдельно).
+ */
+@Composable
+fun RecoveryGateScreen(
+    session: RecoverySession,
+    onReauthed: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pw by remember { mutableStateOf("") }
+    var failed by remember { mutableIntStateOf(0) }
+    var lockRemaining by remember { mutableIntStateOf(0) }
+    var error by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(lockRemaining) {
+        if (lockRemaining > 0) {
+            delay(1000)
+            lockRemaining -= 1
+        }
+    }
+    val locked = lockRemaining > 0
+
+    fun submit() {
+        val blobB64 = session.recoveryBlob() ?: return
+        busy = true
+        scope.launch {
+            val dek = try {
+                withContext(Dispatchers.IO) {
+                    val blob = Base64.decode(blobB64, Base64.NO_WRAP)
+                    recoveryUnwrapDek(blob, pw)
+                }
+            } catch (_: Exception) {
+                // Любая ошибка FFI = «неверный пароль» (S2 From-маппинг).
+                failed += 1
+                error = true
+                pw = ""
+                busy = false
+                val d = (AppLockCrypto.throttleDelayMs(failed) / 1000).toInt()
+                if (d > 0) lockRemaining = d
+                return@launch
+            }
+            // Re-wrap под живой Keystore-мастер ДО снятия флага: краш
+            // между ними → next boot снова RecoveryGate, store идемпотентен.
+            withContext(Dispatchers.IO) { IdentityDek.store(ctx, dek) }
+            session.completeReauth()
+            AppContainer.setUnlocked(true) // recovery > PIN → авто-unlock APPLOCK
+            onReauthed()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            MinIcons.Shield,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(48.dp),
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            stringResource(R.string.recovery_gate_title),
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.titleLarge,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            stringResource(R.string.recovery_gate_hint),
+            color = MaterialTheme.minColors.text3,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Spacer(Modifier.height(24.dp))
+        OutlinedTextField(
+            value = pw,
+            onValueChange = {
+                pw = it
+                error = false
+            },
+            label = { Text(stringResource(R.string.recovery_pw_label)) },
+            singleLine = true,
+            enabled = !locked && !busy,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        val status = when {
+            locked -> stringResource(R.string.applock_locked_for, lockRemaining)
+            error -> stringResource(R.string.recovery_wrong)
+            else -> " "
+        }
+        Text(
+            status,
+            color = if (locked || error) MaterialTheme.minColors.warn
+            else MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = { submit() },
+            enabled = !locked && !busy && pw.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.applock_unlock))
+        }
+    }
+}

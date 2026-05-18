@@ -178,4 +178,26 @@
     <string name="applock_pin_mismatch">PIN не совпадает</string>
     <string name="applock_save">Сохранить</string>
     <string name="applock_continue">Далее</string>
+
+    <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —
+         забыл пароль = вход невозможен, но сообщения целы) -->
+    <string name="s_recovery">Пароль восстановления</string>
+    <string name="s_recovery_sub">Выйти из аккаунта — переписки целы</string>
+    <string name="recovery_title">Пароль восстановления</string>
+    <string name="recovery_set">Задать пароль восстановления</string>
+    <string name="recovery_change">Сменить пароль восстановления</string>
+    <string name="recovery_set_title">Задать пароль</string>
+    <string name="recovery_change_title">Новый пароль</string>
+    <string name="recovery_pw_label">Пароль</string>
+    <string name="recovery_pw_confirm">Повторите пароль</string>
+    <string name="recovery_pw_policy">Минимум 8 символов и 2+ типа (буквы/цифры/символы)</string>
+    <string name="recovery_pw_mismatch">Пароли не совпадают</string>
+    <string name="recovery_logout">Выйти из аккаунта</string>
+    <string name="recovery_logout_title">Выйти из аккаунта?</string>
+    <string name="recovery_logout_body">Приложение заблокируется. Войти обратно можно только этим паролем — восстановления пароля нет. Переписки сохранятся (зашифрованы отдельно).</string>
+    <string name="recovery_logout_confirm">Выйти</string>
+    <string name="recovery_gate_title">Введите пароль восстановления</string>
+    <string name="recovery_gate_hint">Это пароль восстановления — не PIN и не backup-фраза. Без него вход невозможен.</string>
+    <string name="recovery_wrong">Неверный пароль</string>
+    <string name="recovery_footer">«Выйти» закрывает доступ к аккаунту до ввода этого пароля. Восстановления самого пароля нет. Сообщения зашифрованы отдельно (SEC-1) и сохранятся.</string>
 </resources>

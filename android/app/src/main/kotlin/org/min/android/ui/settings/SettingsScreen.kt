@@ -43,6 +43,7 @@ fun SettingsScreen(
     onOpenIdentity: () -> Unit,
     onOpenNet: () -> Unit,
     onOpenAppLock: () -> Unit,
+    onOpenRecovery: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val name = MinApp.from(ctx).activeIdentity ?: "—"
@@ -81,6 +82,7 @@ fun SettingsScreen(
                 SettingsRow(MinIcons.User, R.string.s_account, R.string.s_account_sub, onOpenIdentity)
                 SettingsRow(MinIcons.Sliders, R.string.s_net, R.string.s_net_sub, onOpenNet)
                 SettingsRow(MinIcons.Shield, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
+                SettingsRow(MinIcons.User, R.string.s_recovery, R.string.s_recovery_sub, onOpenRecovery)
                 SettingsToggleRow(
                     MinIcons.Eye,
                     R.string.s_scrsec,

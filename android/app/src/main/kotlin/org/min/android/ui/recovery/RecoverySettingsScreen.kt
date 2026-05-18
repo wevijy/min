@@ -1,0 +1,191 @@
+package org.min.android.ui.recovery
+
+import android.util.Base64
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import org.min.android.IdentityDek
+import org.min.android.MainActivity
+import org.min.android.MinApp
+import org.min.android.R
+import org.min.android.RecoveryPasswordPolicy
+import org.min.android.ui.components.MinRow
+import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.theme.minColors
+import uniffi.min_ffi.recoveryWrapDek
+
+/**
+ * IDEXPORT #1 — настройки recovery-пароля. Set/Change = wrap текущего
+ * DEK ([IdentityDek.load], узел запущен ⇒ DEK на месте) под новым
+ * паролём + атомарный [RecoverySession.persistPassword]. «Выйти» (только
+ * если пароль задан, Fork C) = `recoverySession.logout()` (атомарно
+ * флаг+wipe `sec1_dek_*`) → ACTION_STOP Service → `resetNode()`;
+ * `requires` StateFlow → MainActivity сам перекомпонует в RecoveryGate.
+ */
+@Composable
+fun RecoverySettingsScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val app = remember { MinApp.from(ctx) }
+    val session = remember { app.recoverySession }
+
+    var isSet by remember { mutableStateOf(session.isSet()) }
+    var showSet by remember { mutableStateOf(false) }
+    var showLogout by remember { mutableStateOf(false) }
+
+    fun persist(password: String) {
+        // Узел запущен (мы в Settings, requires=false) ⇒ DEK доступен.
+        val dek = IdentityDek.load(ctx) ?: return
+        val blob = recoveryWrapDek(dek, password)
+        session.persistPassword(Base64.encodeToString(blob, Base64.NO_WRAP))
+        isSet = true
+        showSet = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        ScreenHeader(title = stringResource(R.string.recovery_title), onBack = onBack)
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .background(MaterialTheme.colorScheme.surface),
+        ) {
+            MinRow(
+                title = stringResource(
+                    if (isSet) R.string.recovery_change else R.string.recovery_set,
+                ),
+                subtitle = stringResource(R.string.s_recovery_sub),
+                onClick = { showSet = true },
+            )
+            if (isSet) {
+                MinRow(
+                    title = stringResource(R.string.recovery_logout),
+                    onClick = { showLogout = true },
+                )
+            }
+        }
+        Text(
+            stringResource(R.string.recovery_footer),
+            color = MaterialTheme.minColors.text3,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(16.dp),
+        )
+    }
+
+    if (showSet) {
+        PasswordSetDialog(
+            title = stringResource(
+                if (isSet) R.string.recovery_change_title else R.string.recovery_set_title,
+            ),
+            onConfirm = ::persist,
+            onDismiss = { showSet = false },
+        )
+    }
+
+    if (showLogout) {
+        AlertDialog(
+            onDismissRequest = { showLogout = false },
+            title = { Text(stringResource(R.string.recovery_logout_title)) },
+            text = { Text(stringResource(R.string.recovery_logout_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLogout = false
+                    // Seq (advisor): (1) atomic prefs write + emit(true).
+                    session.logout()
+                    // (3)+(4) teardown централизован в Activity (владелец
+                    // bind-lifecycle): stop+unbind → Service onDestroy →
+                    // старый Arc<NodeApi> дропается (Rust Drop зануляет
+                    // DEK + гасит runtime). Без unbind'а bound-Service НЕ
+                    // уничтожается по stopSelf() → на re-auth висел бы
+                    // stale-Service со stopped-узлом. Паттерн
+                    // `(ctx as? MainActivity)` = как applyScreenSecurity.
+                    (ctx as? MainActivity)?.onRecoveryLogout()
+                }) { Text(stringResource(R.string.recovery_logout_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogout = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+}
+
+/** Ввод нового recovery-пароля + подтверждение (политика + совпадение). */
+@Composable
+private fun PasswordSetDialog(
+    title: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var pw by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    val policyOk = RecoveryPasswordPolicy.isValid(pw)
+    val match = pw == confirm
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                PasswordField(pw, { pw = it }, stringResource(R.string.recovery_pw_label))
+                PasswordField(
+                    confirm,
+                    { confirm = it },
+                    stringResource(R.string.recovery_pw_confirm),
+                )
+                val err = when {
+                    pw.isEmpty() -> " "
+                    !policyOk -> stringResource(R.string.recovery_pw_policy)
+                    !match -> stringResource(R.string.recovery_pw_mismatch)
+                    else -> " "
+                }
+                Text(
+                    err,
+                    color = MaterialTheme.minColors.warn,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = policyOk && match, onClick = { onConfirm(pw) }) {
+                Text(stringResource(R.string.applock_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun PasswordField(value: String, onChange: (String) -> Unit, label: String) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onChange(it.take(64)) },
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+    )
+}

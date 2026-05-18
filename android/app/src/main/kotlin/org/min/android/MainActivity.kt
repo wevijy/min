@@ -28,6 +28,7 @@ import org.min.android.navigation.MinNavGraph
 import org.min.android.service.MinBinder
 import org.min.android.service.MinService
 import org.min.android.ui.applock.LockGateScreen
+import org.min.android.ui.recovery.RecoveryGateScreen
 import org.min.android.ui.theme.MinTheme
 
 /**
@@ -57,6 +58,11 @@ class MainActivity : FragmentActivity() {
     // Settings → recomposition gate'а).
     private val appLockVault by lazy { AppLockVault.real(MinApp.from(this).prefs) }
     private val lockEnabled = mutableStateOf(false)
+
+    // IDEXPORT #1: тот же singleton, что Settings-logout и RecoveryGate
+    // (MinApp.recoverySession). `requires` StateFlow → перекомпозиция
+    // gate'а сразу при logout (foreground, без backgrounding).
+    private val recoverySession by lazy { MinApp.from(this).recoverySession }
 
     // MSGR-NOTIFY N2: deep-link из single-sender нотифа → прямо в чат.
     // snapshot-state (тёплый onNewIntent → recomposition). Extras
@@ -114,7 +120,19 @@ class MainActivity : FragmentActivity() {
                     // ON_STOP → AppContainer.lock()).
                     val enabled by lockEnabled
                     val unlocked by AppContainer.unlocked.collectAsState()
-                    if (enabled && !unlocked) {
+                    // IDEXPORT #1: RecoveryGate ПЕРЕД LockGate —
+                    // recovery фундаментальнее (нет DEK → узел не
+                    // работает → PIN не релевантен). onReauthed =
+                    // onOnboardingComplete (startNodeService+bindNode:
+                    // та же «поднять узел» семантика; флаг уже снят
+                    // completeReauth → canRunNode=true).
+                    val requires by recoverySession.requires.collectAsState()
+                    if (requires) {
+                        RecoveryGateScreen(
+                            session = recoverySession,
+                            onReauthed = { onOnboardingComplete() },
+                        )
+                    } else if (enabled && !unlocked) {
                         LockGateScreen(
                             vault = appLockVault,
                             onUnlocked = { AppContainer.setUnlocked(true) },
@@ -153,6 +171,31 @@ class MainActivity : FragmentActivity() {
     fun onOnboardingComplete() {
         MinApp.from(this).startNodeService()
         bindNode()
+    }
+
+    /**
+     * IDEXPORT #1 B2-logout teardown (вызывает RecoverySettingsScreen
+     * после `recoverySession.logout()`). Активити — владелец bind-
+     * lifecycle, поэтому stop+unbind тут: иначе bound-Service НЕ
+     * уничтожается по `stopSelf()` (Android держит bound-сервис живым),
+     * старый `NodeApi` висит остановленным, а на re-auth `startService`
+     * не пересоздаёт инстанс → узел не поднимется. unbind → Service
+     * onDestroy → старый `Arc<NodeApi>` refcount→0 → Rust `Drop`
+     * (зануляет DEK + гасит runtime; best-effort, реальная B2-граница
+     * = disk-wipe `sec1_dek_*`, уже сделан атомарно в `logout()`).
+     * `requires` StateFlow уже true → UI в RecoveryGate. На re-auth
+     * `onOnboardingComplete()` поднимет СВЕЖИЙ Service+NodeApi.
+     */
+    fun onRecoveryLogout() {
+        startService(
+            Intent(this, MinService::class.java).setAction(MinService.ACTION_STOP),
+        )
+        if (bound) {
+            unbindService(connection)
+            bound = false
+            AppContainer.setBinder(null)
+        }
+        MinApp.from(this).resetNode()
     }
 
     override fun onStop() {

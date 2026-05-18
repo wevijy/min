@@ -175,4 +175,26 @@
     <string name="applock_pin_mismatch">PIN does not match</string>
     <string name="applock_save">Save</string>
     <string name="applock_continue">Next</string>
+
+    <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —
+         forgot password = no way in, but messages stay intact) -->
+    <string name="s_recovery">Recovery password</string>
+    <string name="s_recovery_sub">Log out — conversations stay</string>
+    <string name="recovery_title">Recovery password</string>
+    <string name="recovery_set">Set recovery password</string>
+    <string name="recovery_change">Change recovery password</string>
+    <string name="recovery_set_title">Set a password</string>
+    <string name="recovery_change_title">New password</string>
+    <string name="recovery_pw_label">Password</string>
+    <string name="recovery_pw_confirm">Repeat password</string>
+    <string name="recovery_pw_policy">At least 8 characters and 2+ types (letters/digits/symbols)</string>
+    <string name="recovery_pw_mismatch">Passwords do not match</string>
+    <string name="recovery_logout">Log out</string>
+    <string name="recovery_logout_title">Log out?</string>
+    <string name="recovery_logout_body">The app will lock. The only way back in is this password — there is no password recovery. Conversations stay (encrypted separately).</string>
+    <string name="recovery_logout_confirm">Log out</string>
+    <string name="recovery_gate_title">Enter recovery password</string>
+    <string name="recovery_gate_hint">This is the recovery password — not the PIN, not the backup phrase. Without it you cannot get in.</string>
+    <string name="recovery_wrong">Wrong password</string>
+    <string name="recovery_footer">“Log out” blocks access to the account until this password is entered. The password itself cannot be recovered. Messages are encrypted separately (SEC-1) and stay intact.</string>
 </resources>
