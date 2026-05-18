@@ -10,6 +10,7 @@
 //! `RNS/Cryptography/HKDF.py`. Код не копируется — реализация по описанию.
 
 pub mod at_rest;
+pub mod backup;
 pub mod hkdf_kdf;
 pub mod identity_crypto;
 pub mod link;
