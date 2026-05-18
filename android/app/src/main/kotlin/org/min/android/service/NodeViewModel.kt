@@ -214,6 +214,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         text = ev.content,
                         timeMs = now,
                         verified = ev.verified,
+                        // R3: цитата из wire fields[0xFD]["min:reply"]
+                        // (R2 decode → FFI). Уже ≤120 char (Rust cap).
+                        replyQuote = ev.replyQuote,
                     ),
                 )
                 val prev = chatMap[ev.sourceHashHex]
@@ -242,8 +245,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun send(peerHashHex: String, content: String) {
+    fun send(peerHashHex: String, content: String, reply: String? = null) {
         if (content.isBlank()) return
+        // Единая точка усечения цитаты (R3): то, что в локальном
+        // пузыре == то, что в wire == то, что декодит получатель.
+        val quote = reply?.take(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
         val now = System.currentTimeMillis()
         // Локальный send_id отдаём в FFI как sendIdHint: Rust берёт его
         // канонически (lib.rs: send_id = send_id_hint.unwrap_or_else(...)),
@@ -260,6 +266,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 timeMs = now,
                 sendId = sendId,
                 status = MsgStatus.SENDING,
+                replyQuote = quote,
             ),
         )
         chatMap[peerHashHex] = ChatPreview(
@@ -281,9 +288,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // (from-send); копия получателя — E2 (LXMF-wire fields[0xFD]).
         val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
         viewModelScope.launch {
-            // reply=null: R2 — wire-проводка цитаты готова, но Android
-            // reply-UI (long-press→Reply) приедет в R3; пока обычная отправка.
-            runCatching { binder.nodeApi.sendLxmf(sendId, peerHashHex, "", content, ttlSecs, null) }
+            // R3: цитата (если есть) уходит в wire fields[0xFD]["min:reply"]
+            // через R2-проводку; уже усечена до MAX_REPLY_CHARS.
+            runCatching { binder.nodeApi.sendLxmf(sendId, peerHashHex, "", content, ttlSecs, quote) }
                 .onFailure { e ->
                     markFailed(peerHashHex, sendId)
                     _state.update { it.copy(error = e.message) }
@@ -303,7 +310,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val list = msgMap[peerHashHex] ?: return
         list.removeAll { it.id == msg.id }
         publish()
-        send(peerHashHex, msg.text)
+        send(peerHashHex, msg.text, msg.replyQuote)
     }
 
     fun markRead(peerHashHex: String) {
@@ -434,6 +441,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val ASPECT = "delivery"
         const val HISTORY_LIMIT = 500u
+
+        // MSGR-REPLY R3: зеркало Rust `MAX_REPLY_CHARS` (min-lxmf
+        // encode_payload — `s.chars().take(120)`, char-safe). Усечение
+        // в одной точке (send) → локальный пузырь == wire == пузырь
+        // получателя (честная симметрия, как E3 honest-boundary).
+        const val MAX_REPLY_CHARS = 120
     }
 }
 

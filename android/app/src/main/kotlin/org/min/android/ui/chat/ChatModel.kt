@@ -19,6 +19,10 @@ data class ChatMsg(
     val sendId: String? = null,
     val status: MsgStatus = MsgStatus.SENDING,
     val verified: Boolean = true,
+    // MSGR-REPLY R3: цитата-снимок (self-contained, не reply-to-id).
+    // Transient: history-backfill её не восстанавливает (carry
+    // [MSGR-REPLY-persist]) — как E3-countdown honest-boundary.
+    val replyQuote: String? = null,
 )
 
 /** Превью чата для списка. */

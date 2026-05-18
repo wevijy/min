@@ -3,11 +3,15 @@ package org.min.android.ui.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -33,8 +37,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import org.min.android.ConnStatus
 import org.min.android.R
 import org.min.android.connStatusOf
@@ -63,6 +70,9 @@ fun ChatScreen(
     var ttlSel by remember(peerHashHex) {
         mutableStateOf(nodeVm.contactTtlSeconds(peerHashHex))
     }
+    // MSGR-REPLY R3: цитируемое сообщение (transient, per-chat —
+    // как ttlSel; сброс при смене чата ключом peerHashHex).
+    var pendingReply by remember(peerHashHex) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(peerHashHex) { nodeVm.markRead(peerHashHex) }
@@ -204,11 +214,55 @@ fun ChatScreen(
                         msg,
                         ephemeral = ttlSel != null,
                         onRetry = { nodeVm.retry(peerHashHex, msg) },
+                        onReply = { pendingReply = msg.text },
                     )
                 }
             }
         }
 
+        // MSGR-REPLY R3: полоска цитаты над composer. pendingReply
+        // усекается в send() (single-cap) — здесь ellipsize в 1 строку.
+        pendingReply?.let { quote ->
+            val cancelDesc = stringResource(R.string.chat_reply_cancel)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(start = 12.dp, end = 4.dp, top = 6.dp)
+                    .height(IntrinsicSize.Min),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(
+                            MaterialTheme.colorScheme.primary,
+                            RoundedCornerShape(2.dp),
+                        ),
+                )
+                Text(
+                    text = quote,
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 8.dp),
+                )
+                IconButton(onClick = { pendingReply = null }) {
+                    Text(
+                        "✕",
+                        color = MaterialTheme.minColors.text2,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics {
+                            contentDescription = cancelDesc
+                        },
+                    )
+                }
+            }
+        }
         // input
         Row(
             modifier = Modifier
@@ -237,8 +291,9 @@ fun ChatScreen(
             val canSend = draft.isNotBlank()
             IconButton(
                 onClick = {
-                    nodeVm.send(peerHashHex, draft.trim())
+                    nodeVm.send(peerHashHex, draft.trim(), pendingReply)
                     draft = ""
+                    pendingReply = null
                 },
                 enabled = canSend,
             ) {

@@ -117,4 +117,7 @@
     <string name="chat_ephemeral_1h">After 1 hour</string>
     <string name="chat_ephemeral_1d">After 1 day</string>
     <string name="chat_ephemeral_badge">Disappearing message</string>
+    <string name="chat_reply">Reply</string>
+    <string name="chat_reply_cancel">Cancel reply</string>
+    <string name="chat_reply_quoted">Quoted message</string>
 </resources>
