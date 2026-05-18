@@ -28,6 +28,12 @@ data class ChatMsg(
     // (carry [MSGR-REPLY-persist]).
     val imageBytes: ByteArray? = null,
     val imageType: String? = null,
+    // MSGR-FILE R4d (P2): произвольный файл (LXMF FIELD_FILE_
+    // ATTACHMENTS 0x05). `fileName` = имя; `fileBytes` = контент.
+    // Transient (тот же carry). UX берёт один файл за раз; wire
+    // поддерживает список (R4b-wire).
+    val fileName: String? = null,
+    val fileBytes: ByteArray? = null,
 )
 
 /** Превью чата для списка. */

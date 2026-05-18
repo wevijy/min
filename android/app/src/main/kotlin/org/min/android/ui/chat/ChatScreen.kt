@@ -95,12 +95,34 @@ fun ChatScreen(
                     mime.contains("webp") -> "webp"
                     else -> "jpg"
                 }
-                nodeVm.send(peerHashHex, draft.trim(), pendingReply, type to bytes)
+                nodeVm.send(peerHashHex, draft.trim(), pendingReply, image = type to bytes)
                 draft = ""
                 pendingReply = null
             }
         }
     }
+    // MSGR-FILE R4d (P2): произвольный файл (LXMF FIELD_0x05).
+    // GetContent("*/*") + DISPLAY_NAME для имени. Малое → opportunistic
+    // (R4b); большое → честный FAILED (Resource-over-Link carry).
+    val pickFile = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            val cr = ctx.contentResolver
+            val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes != null) {
+                val name = cr.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null, null, null,
+                )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
+                nodeVm.send(peerHashHex, draft.trim(), pendingReply, file = name to bytes)
+                draft = ""
+                pendingReply = null
+            }
+        }
+    }
+    var attachMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(peerHashHex) { nodeVm.markRead(peerHashHex) }
@@ -299,12 +321,33 @@ fun ChatScreen(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = {
-                pickImage.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                )
-            }) {
-                Icon(MinIcons.Paperclip, null, tint = MaterialTheme.minColors.text2)
+            Box {
+                IconButton(onClick = { attachMenu = true }) {
+                    Icon(MinIcons.Paperclip, null, tint = MaterialTheme.minColors.text2)
+                }
+                DropdownMenu(
+                    expanded = attachMenu,
+                    onDismissRequest = { attachMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.attach_image)) },
+                        onClick = {
+                            attachMenu = false
+                            pickImage.launch(
+                                PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                ),
+                            )
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.attach_file)) },
+                        onClick = {
+                            attachMenu = false
+                            pickFile.launch("*/*")
+                        },
+                    )
+                }
             }
             TextField(
                 value = draft,

@@ -125,4 +125,6 @@
     <string name="chat_reply_cancel">Отменить ответ</string>
     <string name="chat_reply_quoted">Цитируемое сообщение</string>
     <string name="chat_image_attachment">Изображение-вложение</string>
+    <string name="attach_image">Изображение</string>
+    <string name="attach_file">Файл</string>
 </resources>

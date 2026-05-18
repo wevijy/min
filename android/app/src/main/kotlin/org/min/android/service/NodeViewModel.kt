@@ -222,6 +222,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         // (R4b decode → FFI Attachment). name = тип.
                         imageBytes = ev.image?.bytes,
                         imageType = ev.image?.name,
+                        // R4d: файл из wire fields[0x05] (берём первый;
+                        // wire-список поддержан, UX — один файл).
+                        fileName = ev.files.firstOrNull()?.name,
+                        fileBytes = ev.files.firstOrNull()?.bytes,
                     ),
                 )
                 val prev = chatMap[ev.sourceHashHex]
@@ -259,8 +263,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // (Resource-over-Link = R4b-integ carry). Отправка с пустым
         // text разрешена если есть вложение.
         image: Pair<String, ByteArray>? = null,
+        // MSGR-FILE R4d (P2): файл `(имя, байты)` → FIELD_0x05.
+        file: Pair<String, ByteArray>? = null,
     ) {
-        if (content.isBlank() && image == null) return
+        if (content.isBlank() && image == null && file == null) return
         // Единая точка усечения цитаты (R3): локальный пузырь == wire
         // == декод получателя. Усечение по code points (НЕ UTF-16
         // Char) — иначе mid-surrogate split → UniFFI заменит непарный
@@ -285,9 +291,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 replyQuote = quote,
                 imageBytes = image?.second,
                 imageType = image?.first,
+                fileName = file?.first,
+                fileBytes = file?.second,
             ),
         )
-        val previewText = content.ifBlank { if (image != null) "📷 Image" else "" }
+        val previewText = content.ifBlank {
+            when {
+                image != null -> "📷 Image"
+                file != null -> "📎 ${file.first}"
+                else -> ""
+            }
+        }
         chatMap[peerHashHex] = ChatPreview(
             peerHashHex, nameFor(peerHashHex), previewText, now,
             chatMap[peerHashHex]?.unread ?: 0,
@@ -310,9 +324,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             // R3: цитата (если есть) уходит в wire fields[0xFD]["min:reply"]
             // через R2-проводку; уже усечена до MAX_REPLY_CHARS.
             val img = image?.let { (type, bytes) -> Attachment(type, bytes) }
+            val fls = file?.let { (name, bytes) -> listOf(Attachment(name, bytes)) }
+                ?: emptyList()
             runCatching {
                 binder.nodeApi.sendLxmf(
-                    sendId, peerHashHex, "", content, ttlSecs, quote, img, emptyList(),
+                    sendId, peerHashHex, "", content, ttlSecs, quote, img, fls,
                 )
             }
                 .onFailure { e ->
