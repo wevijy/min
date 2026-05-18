@@ -38,6 +38,13 @@ pub const RESOURCE_RCL_CONTEXT: u8 = 0x07;
 /// `full_hash(data+random_hash)[:4]`).
 pub const MAPHASH_LEN: usize = 4;
 
+/// `Resource.HASHMAP_IS_NOT_EXHAUSTED` — сентинел-байт `request_data[0]`
+/// в `RESOURCE_REQ`: hashmap получателя ещё содержит хеши (`:139`).
+pub const HASHMAP_IS_NOT_EXHAUSTED: u8 = 0x00;
+/// `Resource.HASHMAP_IS_EXHAUSTED` — hashmap исчерпан, нужен HMU
+/// (`:140`); следом в payload идёт `last_map_hash[MAPHASH_LEN]`.
+pub const HASHMAP_IS_EXHAUSTED: u8 = 0xFF;
+
 /// `Resource.RANDOM_HASH_SIZE` — префикс случайного хеша перед телом
 /// (`data = get_random_hash()[:4] + payload`).
 pub const RANDOM_HASH_SIZE: usize = 4;
@@ -506,6 +513,133 @@ impl ResourceAdvertisement {
     }
 }
 
+/// Длина `Identity.HASHLENGTH//8` (full_hash, SHA-256) — 32 байта.
+/// Resource-`hash`/`proof`/`req`-поля используют именно её.
+pub const RESOURCE_HASH_LEN: usize = 32;
+
+// ───────── 5 малых Resource-payload (Resource.py, транскрипт) ─────
+// Тела пакетов едут как `data` пакета с соответствующим context-байтом
+// (шифруются link-session-key — не здесь). Reference в каждой fn.
+
+/// `RESOURCE_REQ` payload (`request_next`, `Resource.py:959-966`):
+/// `[exhausted] (+ last_map_hash[4] если exhausted) + hash[32] +
+/// requested_hashes` (k×`MAPHASH_LEN`). `exhausted` ∈
+/// {`HASHMAP_IS_NOT_EXHAUSTED`=0x00, `HASHMAP_IS_EXHAUSTED`=0xFF}.
+pub fn pack_resource_req(
+    exhausted: u8,
+    last_map_hash: Option<&[u8; MAPHASH_LEN]>,
+    hash: &[u8],
+    requested_hashes: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + MAPHASH_LEN + hash.len() + requested_hashes.len());
+    out.push(exhausted);
+    if let Some(lmh) = last_map_hash {
+        out.extend_from_slice(lmh);
+    }
+    out.extend_from_slice(hash);
+    out.extend_from_slice(requested_hashes);
+    out
+}
+
+/// Декодированный `RESOURCE_REQ` (`unpack_resource_req`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceReq {
+    /// `data[0] == HASHMAP_IS_EXHAUSTED` — получателю нужен HMU.
+    pub wants_more_hashmap: bool,
+    /// `last_map_hash[MAPHASH_LEN]` (присутствует только при exhausted).
+    pub last_map_hash: Option<[u8; MAPHASH_LEN]>,
+    /// Resource-`hash` (32B).
+    pub hash: Vec<u8>,
+    /// Запрошенные map-хеши (k×`MAPHASH_LEN`).
+    pub requested_hashes: Vec<u8>,
+}
+
+/// Декод `RESOURCE_REQ` → [`ResourceReq`]. Mirror `request()`
+/// `Resource.py:994-997`: `pad = 1+MAPHASH_LEN` если `data[0]==0xFF`
+/// иначе `1`; `hash = data[pad..pad+32]`; `requested = data[pad+32..]`.
+pub fn unpack_resource_req(data: &[u8]) -> Result<ResourceReq, ResourceCodecError> {
+    let flag = *data.first().ok_or(ResourceCodecError::Truncated(0))?;
+    let wants_more = flag == HASHMAP_IS_EXHAUSTED;
+    let (pad, lmh) = if wants_more {
+        let s = data
+            .get(1..1 + MAPHASH_LEN)
+            .ok_or(ResourceCodecError::Truncated(1))?;
+        let mut a = [0u8; MAPHASH_LEN];
+        a.copy_from_slice(s);
+        (1 + MAPHASH_LEN, Some(a))
+    } else {
+        (1, None)
+    };
+    let hash = data
+        .get(pad..pad + RESOURCE_HASH_LEN)
+        .ok_or(ResourceCodecError::Truncated(pad))?
+        .to_vec();
+    let requested = data
+        .get(pad + RESOURCE_HASH_LEN..)
+        .ok_or(ResourceCodecError::Truncated(pad + RESOURCE_HASH_LEN))?
+        .to_vec();
+    Ok(ResourceReq {
+        wants_more_hashmap: wants_more,
+        last_map_hash: lmh,
+        hash,
+        requested_hashes: requested,
+    })
+}
+
+/// `RESOURCE_HMU` payload (`request()`, `Resource.py:1055-1056`):
+/// `hash[32] + umsgpack([segment:int, hashmap:bin])`. msgpack-array
+/// = fixarray (`0x90|2`) + uint + bin (subset-энкодер, как adv).
+pub fn pack_resource_hmu(hash: &[u8], segment: u64, hashmap: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(hash.len() + 8 + hashmap.len());
+    out.extend_from_slice(hash);
+    out.push(0x90 | 2); // fixarray, 2 элемента
+    mp_write_uint(&mut out, segment);
+    mp_write_bin(&mut out, hashmap);
+    out
+}
+
+/// Декод `RESOURCE_HMU` → `(hash[32], segment, hashmap)`. Mirror
+/// `hashmap_update_packet` `Resource.py:488`: `umsgpack.unpackb(
+/// plaintext[32:])` → `[segment, hashmap]`.
+pub fn unpack_resource_hmu(data: &[u8]) -> Result<(Vec<u8>, u64, Vec<u8>), ResourceCodecError> {
+    let hash = data
+        .get(..RESOURCE_HASH_LEN)
+        .ok_or(ResourceCodecError::Truncated(0))?
+        .to_vec();
+    let mut c = Cur {
+        b: data,
+        i: RESOURCE_HASH_LEN,
+    };
+    let p = c.u8()?;
+    let arr_len = match p {
+        0x90..=0x9f => (p & 0x0f) as usize,
+        0xdc => c.be(2)? as usize,
+        0xdd => c.be(4)? as usize,
+        _ => return Err(ResourceCodecError::NotAMap(p)),
+    };
+    if arr_len != 2 {
+        return Err(ResourceCodecError::WrongType('m'));
+    }
+    let segment = c.read_uint()?;
+    let hashmap = c.read_bin()?;
+    Ok((hash, segment, hashmap))
+}
+
+/// `RESOURCE_PRF` payload (`prove`, `Resource.py:755-757`):
+/// `hash[32] + proof[32]`, где `proof = full_hash(data + hash)`.
+pub fn pack_resource_proof(hash: &[u8], proof: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(hash.len() + proof.len());
+    out.extend_from_slice(hash);
+    out.extend_from_slice(proof);
+    out
+}
+
+/// `RESOURCE_ICL`/`RESOURCE_RCL` payload — голый `hash[32]`
+/// (`Resource.py:1091` initiator-cancel / `:159-160` reject).
+pub fn pack_resource_cancel(hash: &[u8]) -> Vec<u8> {
+    hash.to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,6 +712,55 @@ mod tests {
         buf.push(42); // fixint 42
         let back = ResourceAdvertisement::unpack(&buf).unwrap();
         assert_eq!(back, adv);
+    }
+
+    #[test]
+    fn req_payload_roundtrip_both_branches() {
+        let hash = vec![0xAB; RESOURCE_HASH_LEN];
+        let reqh = vec![1, 2, 3, 4, 5, 6, 7, 8]; // 2 map-hash'а
+        // not-exhausted: нет last_map_hash, pad=1
+        let p = pack_resource_req(HASHMAP_IS_NOT_EXHAUSTED, None, &hash, &reqh);
+        assert_eq!(p[0], 0x00);
+        let r = unpack_resource_req(&p).unwrap();
+        assert!(!r.wants_more_hashmap);
+        assert_eq!(r.last_map_hash, None);
+        assert_eq!(r.hash, hash);
+        assert_eq!(r.requested_hashes, reqh);
+        // exhausted: +last_map_hash[4], pad=5
+        let lmh_in = [0xDE, 0xAD, 0xBE, 0xEF];
+        let p2 = pack_resource_req(HASHMAP_IS_EXHAUSTED, Some(&lmh_in), &hash, &reqh);
+        assert_eq!(p2[0], 0xFF);
+        let r2 = unpack_resource_req(&p2).unwrap();
+        assert!(r2.wants_more_hashmap);
+        assert_eq!(r2.last_map_hash, Some(lmh_in));
+        assert_eq!(r2.hash, hash);
+        assert_eq!(r2.requested_hashes, reqh);
+    }
+
+    #[test]
+    fn hmu_payload_roundtrip() {
+        let hash = vec![0x11; RESOURCE_HASH_LEN];
+        let hashmap = vec![0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x01];
+        let p = pack_resource_hmu(&hash, 3, &hashmap);
+        // hash[32] + 0x92 (fixarray2) + 0x03 (fixint seg) + bin8 hashmap
+        assert_eq!(&p[..32], &hash[..]);
+        assert_eq!(p[32], 0x92);
+        assert_eq!(p[33], 0x03);
+        let (h, seg, hm) = unpack_resource_hmu(&p).unwrap();
+        assert_eq!(h, hash);
+        assert_eq!(seg, 3);
+        assert_eq!(hm, hashmap);
+    }
+
+    #[test]
+    fn proof_and_cancel_payloads() {
+        let hash = vec![0x22; RESOURCE_HASH_LEN];
+        let proof = vec![0x33; RESOURCE_HASH_LEN];
+        let pr = pack_resource_proof(&hash, &proof);
+        assert_eq!(pr.len(), 64);
+        assert_eq!(&pr[..32], &hash[..]);
+        assert_eq!(&pr[32..], &proof[..]);
+        assert_eq!(pack_resource_cancel(&hash), hash);
     }
 
     #[test]

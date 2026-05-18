@@ -12,7 +12,10 @@
 //! `lrrtt_compat`, `buffer_compat`; очередное применение wire red-line —
 //! урок SEC-2: self-consistent Rust-тестов мало).
 
-use min_packet::resource::{compose_adv_flags, ResourceAdvertisement};
+use min_packet::resource::{
+    compose_adv_flags, pack_resource_hmu, pack_resource_req, unpack_resource_hmu,
+    unpack_resource_req, ResourceAdvertisement,
+};
 use serde_json::Value;
 
 const V: &str = include_str!("../../../tests/interop/resource_vectors.json");
@@ -168,5 +171,56 @@ fn resource_adv_flags_golden_byte_exact() {
         assert_eq!(bu, up["u"].as_bool().unwrap(), "{name}: uu");
         assert_eq!(bp, up["p"].as_bool().unwrap(), "{name}: up");
         assert_eq!(bx, up["x"].as_bool().unwrap(), "{name}: ux");
+    }
+}
+
+#[test]
+fn resource_req_golden_byte_exact() {
+    let root: Value = serde_json::from_str(V).expect("parse");
+    for v in root["req"].as_array().expect("req array") {
+        let name = v["name"].as_str().unwrap();
+        let exhausted = v["exhausted"].as_u64().unwrap() as u8;
+        let lmh_vec = v["last_map_hash_hex"]
+            .as_str()
+            .map(|s| hex::decode(s).unwrap());
+        let lmh: Option<[u8; 4]> = lmh_vec.as_ref().map(|x| {
+            let mut a = [0u8; 4];
+            a.copy_from_slice(x);
+            a
+        });
+        let hash = b(v, "hash_hex");
+        let requested = b(v, "requested_hex");
+        let got = pack_resource_req(exhausted, lmh.as_ref(), &hash, &requested);
+        assert_eq!(
+            hex::encode(&got),
+            v["raw_hex"].as_str().unwrap(),
+            "req '{name}': pack НЕ byte-exact vs python-rns"
+        );
+        let r = unpack_resource_req(&got).expect("unpack req");
+        assert_eq!(r.wants_more_hashmap, exhausted == 0xFF, "{name}: wants_more");
+        assert_eq!(r.last_map_hash, lmh, "{name}: last_map_hash");
+        assert_eq!(r.hash, hash, "{name}: hash");
+        assert_eq!(r.requested_hashes, requested, "{name}: requested");
+    }
+}
+
+#[test]
+fn resource_hmu_golden_byte_exact() {
+    let root: Value = serde_json::from_str(V).expect("parse");
+    for v in root["hmu"].as_array().expect("hmu array") {
+        let name = v["name"].as_str().unwrap();
+        let hash = b(v, "hash_hex");
+        let segment = v["segment"].as_u64().unwrap();
+        let hashmap = b(v, "hashmap_hex");
+        let got = pack_resource_hmu(&hash, segment, &hashmap);
+        assert_eq!(
+            hex::encode(&got),
+            v["raw_hex"].as_str().unwrap(),
+            "hmu '{name}': pack НЕ byte-exact vs python-rns umsgpack"
+        );
+        let (bh, bseg, bhm) = unpack_resource_hmu(&got).expect("unpack hmu");
+        assert_eq!(bh, hash, "{name}: hash");
+        assert_eq!(bseg, segment, "{name}: segment");
+        assert_eq!(bhm, hashmap, "{name}: hashmap");
     }
 }

@@ -23,3 +23,4 @@
 //! раз — анти-дрейф). Кодек/SM — R1/R2/R3 (carry, Tasks #1–#5).
 
 pub mod consts;
+pub mod hash;

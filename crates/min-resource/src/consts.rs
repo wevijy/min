@@ -104,10 +104,10 @@ pub const PER_RETRY_DELAY: f64 = 0.5;
 pub const WATCHDOG_MAX_SLEEP: f64 = 1.0;
 
 // ─────────────── HMU-сентинел (Resource.py:139-140) ───────────────
-/// `HASHMAP_IS_NOT_EXHAUSTED`.
-pub const HASHMAP_IS_NOT_EXHAUSTED: u8 = 0x00;
-/// `HASHMAP_IS_EXHAUSTED`.
-pub const HASHMAP_IS_EXHAUSTED: u8 = 0xFF;
+// Канонически живут в `min_packet::resource` (wire-байт
+// `request_data[0]` в RESOURCE_REQ) — слой-разделение; здесь
+// re-export для SM-кода (единый источник, DRY).
+pub use min_packet::{HASHMAP_IS_EXHAUSTED, HASHMAP_IS_NOT_EXHAUSTED};
 
 // ─────────────── Статус-коды (Resource.py:142-152) ────────────────
 // Транскрибированы как `u8` (НЕ enum): `REJECTED == NONE == 0x00`

@@ -23,6 +23,7 @@ import types
 
 import RNS
 from RNS.Resource import ResourceAdvertisement
+from RNS.vendor import umsgpack
 
 
 def wire_vec(name, t, d, n, h, r, o, i, l, q, f, m, segment=0):
@@ -80,6 +81,50 @@ def flag_vec(name, e, c, s, x, request_id, is_response):
     }
 
 
+def req_vec(name, exhausted, last_map_hash, hash32, requested):
+    """RESOURCE_REQ payload (`Resource.py:959-966`)."""
+    hmu_part = bytes([exhausted])
+    if last_map_hash is not None:
+        hmu_part += last_map_hash
+    raw = hmu_part + hash32 + requested
+    return {
+        "name": name,
+        "exhausted": exhausted,
+        "last_map_hash_hex": None if last_map_hash is None else last_map_hash.hex(),
+        "hash_hex": hash32.hex(),
+        "requested_hex": requested.hex(),
+        "raw_hex": raw.hex(),
+    }
+
+
+def hmu_vec(name, hash32, segment, hashmap):
+    """RESOURCE_HMU payload (`Resource.py:1055-1056`) — РЕАЛЬНЫЙ
+    `RNS.vendor.umsgpack.packb([segment, hashmap])`."""
+    raw = hash32 + umsgpack.packb([segment, hashmap])
+    return {
+        "name": name,
+        "hash_hex": hash32.hex(),
+        "segment": segment,
+        "hashmap_hex": hashmap.hex(),
+        "raw_hex": raw.hex(),
+    }
+
+
+def hash_vec(name, data, random_hash):
+    """Resource hash-algo (`Resource.py:441-443,505-506,755`) —
+    РЕАЛЬНЫЙ `RNS.Identity`."""
+    rhash = RNS.Identity.full_hash(data + random_hash)
+    return {
+        "name": name,
+        "data_hex": data.hex(),
+        "random_hash_hex": random_hash.hex(),
+        "resource_hash_hex": rhash.hex(),
+        "truncated_hash_hex": RNS.Identity.truncated_hash(data + random_hash).hex(),
+        "map_hash_hex": rhash[:4].hex(),
+        "expected_proof_hex": RNS.Identity.full_hash(data + rhash).hex(),
+    }
+
+
 if __name__ == "__main__":
     h32 = bytes(range(32))
     o32 = bytes([0xFF - i for i in range(32)])
@@ -125,6 +170,22 @@ if __name__ == "__main__":
             flag_vec("all_low", True, True, True, True, None, False),
             flag_vec("request", True, False, False, False, q16, False),
             flag_vec("response", True, False, False, False, q16, True),
+        ],
+        "req": [
+            req_vec("not_exhausted", 0x00, None, h32,
+                    bytes(range(8))),  # 2 map-hash'а
+            req_vec("exhausted", 0xFF, r4, h32, bytes(range(12))),
+            req_vec("empty_requested", 0x00, None, h32, b""),
+        ],
+        "hmu": [
+            hmu_vec("seg0_small", h32, 0, bytes(range(8))),
+            hmu_vec("seg_u8", h32, 200, bytes(range(20))),
+            hmu_vec("seg_big_map", h32, 1, bytes([i & 0xFF for i in range(300)])),
+        ],
+        "hashes": [
+            hash_vec("empty", b"", bytes([0, 0, 0, 0])),
+            hash_vec("short", b"hello resource", bytes([0xDE, 0xAD, 0xBE, 0xEF])),
+            hash_vec("block", bytes(range(64)), bytes([0x01, 0x02, 0x03, 0x04])),
         ],
     }
     json.dump(out, sys.stdout, indent=2)
