@@ -230,6 +230,105 @@ impl ResourceLinkState {
     }
 }
 
+/// R4b-integ: является ли `context` одним из RESOURCE-контекстов
+/// (0x01–0x07). Используется node_loop'ом для peek'а ДО decrypt'а:
+/// RESOURCE-пакет на live Link → `ResourceLinkContext`, иначе —
+/// нетронутый `handle_incoming_link_data` (keepalive/linkclose/none).
+/// Контексты непрерывны и не пересекаются с `CONTEXT_KEEPALIVE`
+/// (0xFA)/`CONTEXT_LINKCLOSE` (0xFC)/`CONTEXT_NONE` (0x00).
+pub fn is_resource_context(context: u8) -> bool {
+    (RESOURCE_CONTEXT..=RESOURCE_RCL_CONTEXT).contains(&context)
+}
+
+/// Что node_loop должен сделать после маршрутизации RESOURCE-пакета
+/// поверх живого Link. `sends` УЖЕ Link-Token-зашифрованы (caller лишь
+/// оборачивает `DataPacket::new_for_link(link_id, payload, ctx)`).
+#[derive(Debug, Default)]
+pub struct ResourceRouteOutcome {
+    /// Пакеты к отправке (ctx, Link-encrypted payload), в порядке.
+    pub sends: Vec<OutPacket>,
+    /// Входящий Resource собран: raw signed-LXMF байты. Caller:
+    /// `min_lxmf::parse` + verify (как `handle_incoming_data`).
+    pub completed_lxmf: Option<Vec<u8>>,
+    /// Исходящий Resource подтверждён proof'ом: `(send_id, outbox_id)`
+    /// для emit `SendStatus::Delivered` + `outbox_mark_delivered`.
+    pub delivered: Option<(String, i64)>,
+}
+
+/// R4b-integ production-обёртка над proven [`ResourceLinkState`]:
+/// (1) владеет Link-layer Token-crypt'ом (node_loop остаётся
+/// transport-only); (2) привязывает исходящий resource-hash к
+/// `(send_id, outbox_id)` — без неё нечем emit'ить `Delivered` на
+/// Resource-proof. `ResourceLinkState` НЕ тронут (resource_e2e.rs
+/// proven, surgical).
+pub struct ResourceLinkContext {
+    state: ResourceLinkState,
+    /// resource_hash → (send_id, outbox_id) для исходящих Resource.
+    outgoing_ids: HashMap<Vec<u8>, (String, i64)>,
+}
+
+impl ResourceLinkContext {
+    /// Новый контекст поверх установленного Link session key.
+    pub fn new(derived_key: [u8; 64]) -> Self {
+        Self {
+            state: ResourceLinkState::new(derived_key),
+            outgoing_ids: HashMap::new(),
+        }
+    }
+
+    /// Начать отправку `data` как Resource, привязав к
+    /// `(send_id, outbox_id)`. Возвращает `(RESOURCE_ADV, Link-
+    /// encrypted ADV)` — caller шлёт `DataPacket::new_for_link`.
+    /// `Err` пробрасывается caller'у (collision-retry с новым
+    /// `resource_random` ≤ 2, advisor R4a-инвариант).
+    pub fn start_send_tracked(
+        &mut self,
+        data: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+        send_id: String,
+        outbox_id: i64,
+    ) -> Result<OutPacket, String> {
+        let (rhash, (ctx, adv_plain)) =
+            self.state.start_send(data, prefix_random, resource_random)?;
+        let token = self.state.token()?;
+        self.outgoing_ids.insert(rhash, (send_id, outbox_id));
+        Ok((ctx, token.encrypt(&adv_plain)))
+    }
+
+    /// Маршрутизация входящего RESOURCE DataPacket-over-Link. Link-
+    /// Token-decrypt → proven `ResourceLinkState::route` → Link-Token-
+    /// encrypt ответных пакетов. Битый decrypt / неизвестный пакет —
+    /// пустой outcome (keep-link, как `handle_incoming_link_data`).
+    pub fn on_link_packet(&mut self, context: u8, encrypted_token: &[u8]) -> ResourceRouteOutcome {
+        let mut out = ResourceRouteOutcome::default();
+        let Ok(token) = min_crypto::Token::from_derived_key(&self.state.derived_key[..]) else {
+            return out;
+        };
+        let Ok(plain) = token.decrypt(encrypted_token) else {
+            return out;
+        };
+        let r = self.state.route(context, &plain);
+        for (ctx, pl) in r.sends {
+            out.sends.push((ctx, token.encrypt(&pl)));
+        }
+        if let Some((_rh, data)) = r.completed {
+            out.completed_lxmf = Some(data);
+        }
+        if let Some(rh) = r.delivered {
+            out.delivered = self.outgoing_ids.remove(&rh);
+        }
+        out
+    }
+
+    /// Слить все привязки исходящих Resource — для lifetime-sync при
+    /// teardown Link'а (watchdog STALE): node_loop эмитит `Failed`
+    /// каждому `(send_id, outbox_id)`, чтобы UI не висел вечно.
+    pub fn drain_outgoing(&mut self) -> Vec<(String, i64)> {
+        self.outgoing_ids.drain().map(|(_, v)| v).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +425,87 @@ mod tests {
         }
         assert_eq!(got1.as_deref(), Some(p1.as_slice()), "resource1 demux");
         assert_eq!(got2.as_deref(), Some(p2.as_slice()), "resource2 demux");
+    }
+
+    /// R4b-integ C1: production-обёртка end-to-end через ЗАШИФРОВАННУЮ
+    /// Link-границу (как node_loop). РЕАЛЬНЫЙ signed-LXMF с вложением-
+    /// изображением (multi-part Resource) едет A→B байт-в-байт +
+    /// parse+verify; A получает `delivered = (send_id, outbox_id)`
+    /// (привязка resource-hash, без которой нечем emit'ить Delivered).
+    #[test]
+    fn context_roundtrip_signed_lxmf_with_image_tracks_delivery() {
+        use min_identity::{Destination, PrivateIdentity};
+        use std::collections::VecDeque;
+
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        // ~6 KB изображение → заведомо multi-part Resource (SDU=431).
+        let mut img = vec![0u8; 6144];
+        let mut s: u32 = 0xC0FFEE11;
+        for x in img.iter_mut() {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            *x = (s >> 24) as u8;
+        }
+        let raw_lxmf = min_lxmf::build_with_attachments(
+            &alice,
+            bob_dest.hash,
+            1.0,
+            b"photo",
+            None,
+            None,
+            Some(("png", &img)),
+            &[],
+        );
+
+        let dk = [0x7Au8; 64];
+        let mut a = ResourceLinkContext::new(dk);
+        let mut b = ResourceLinkContext::new(dk);
+
+        let adv = a
+            .start_send_tracked(&raw_lxmf, &[1, 2, 3, 4], &[9, 8, 7, 6], "snd-x".into(), 77)
+            .expect("start_send_tracked");
+
+        // pump поверх on_link_packet (Link-encrypted boundary, FIFO =
+        // in-order TCP, как другие тесты).
+        let mut to_b: VecDeque<OutPacket> = VecDeque::from([adv]);
+        let mut to_a: VecDeque<OutPacket> = VecDeque::new();
+        let mut completed: Option<Vec<u8>> = None;
+        let mut delivered: Option<(String, i64)> = None;
+        for _ in 0..2_000_000 {
+            if completed.is_some() && delivered.is_some() {
+                break;
+            }
+            if let Some((ctx, p)) = to_b.pop_front() {
+                let r = b.on_link_packet(ctx, &p);
+                if let Some(d) = r.completed_lxmf {
+                    completed = Some(d);
+                }
+                to_a.extend(r.sends);
+            } else if let Some((ctx, p)) = to_a.pop_front() {
+                let r = a.on_link_packet(ctx, &p);
+                if let Some(d) = r.delivered {
+                    delivered = Some(d);
+                }
+                to_b.extend(r.sends);
+            } else {
+                break;
+            }
+        }
+
+        let got = completed.expect("B собрал Resource");
+        assert_eq!(got, raw_lxmf, "signed-LXMF байт-в-байт через Resource");
+        let parsed = min_lxmf::parse(&got).expect("parse signed-LXMF");
+        assert_eq!(parsed.content, b"photo");
+        assert_eq!(parsed.image.as_ref().map(|(t, _)| t.as_str()), Some("png"));
+        assert_eq!(parsed.image.as_ref().map(|(_, b)| b.as_slice()), Some(img.as_slice()));
+        min_lxmf::verify(&parsed, &alice.public(), &got).expect("signature verifies");
+        assert_eq!(
+            delivered,
+            Some(("snd-x".to_string(), 77)),
+            "A emit'ит Delivered с (send_id, outbox_id)"
+        );
     }
 }

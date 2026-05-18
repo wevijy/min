@@ -260,6 +260,66 @@ pub fn handle_incoming_data(
     out
 }
 
+/// R4b-integ: финализировать signed-LXMF, собранный по Resource-over-
+/// Link. Тело уже Link- и Resource-decrypted `ResourceLinkContext`'ом —
+/// это напрямую wire signed-LXMF (БЕЗ identity-encrypt'а, в отличие от
+/// opportunistic-пути). Parse → source-lookup в PathTable → verify →
+/// inbox_insert (+ttl). Зеркало verified-ветки [`handle_incoming_data`]
+/// БЕЗ PROOF (Resource несёт собственный proof). `None` — не парсится.
+pub fn ingest_link_lxmf(
+    raw_signed_lxmf: &[u8],
+    table: &PathTable,
+    store: Option<&min_store::Store>,
+) -> Option<LxmfOutcome> {
+    let lxmf = match min_lxmf::parse(raw_signed_lxmf) {
+        Ok(m) => m,
+        Err(e) => {
+            warn!(error = %e, "resource-lxmf parse failed");
+            return None;
+        }
+    };
+
+    let source_pub: Option<PublicIdentity> = table.destinations().find_map(|(_, entry)| {
+        (entry.public_identity.hash() == lxmf.source_hash).then(|| entry.public_identity.clone())
+    });
+    let verified = match &source_pub {
+        Some(pub_id) => min_lxmf::verify(&lxmf, pub_id, raw_signed_lxmf).is_ok(),
+        None => false,
+    };
+
+    if verified {
+        if let Some(s) = store {
+            let title: Option<&[u8]> = if lxmf.title.is_empty() {
+                None
+            } else {
+                Some(lxmf.title.as_slice())
+            };
+            let received_at = min_store::now_ms();
+            match s.inbox_insert(lxmf.source_hash, title, &lxmf.content, received_at) {
+                Ok(inbox_id) => {
+                    if let Some(exp) = ttl_deadline(received_at, lxmf.ttl_secs) {
+                        if let Err(e) = s.inbox_set_expires(inbox_id, Some(exp)) {
+                            warn!(error = %e, inbox_id, "resource-lxmf set_expires failed");
+                        }
+                    }
+                }
+                Err(e) => warn!(error = %e, "resource-lxmf inbox_insert failed"),
+            }
+        }
+    }
+
+    Some(LxmfOutcome {
+        source_hash: lxmf.source_hash,
+        timestamp: lxmf.timestamp,
+        title: lxmf.title,
+        content: lxmf.content,
+        verified,
+        reply_quote: lxmf.reply_quote,
+        image: lxmf.image,
+        files: lxmf.files,
+    })
+}
+
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
 pub fn handle_incoming_link_data(
     data: &DataPacket,

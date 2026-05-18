@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
-use min_packet::{PacketDestinationType, PathRequest};
+use min_packet::{DataPacket, PacketDestinationType, PathRequest};
 use min_path::PathTable;
 use min_transport::{IncomingPacket, Transport, TransportEvent};
 use rand::Rng;
@@ -29,6 +29,7 @@ use crate::pathfinder::random_tag;
 use crate::relay::{
     prepare_relayed_announce, prepare_relayed_data, prepare_relayed_path_request, TagCache,
 };
+use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::{build_datapacket_from_raw_lxmf, build_lxmf_datapacket};
 
 /// Один waiter за path-разрешением: исходящий LXMF ждёт, пока разрешится
@@ -67,6 +68,24 @@ enum PathPhase {
     /// Предыдущий PR истёк, ждём `retry_at` перед следующей попыткой.
     Grace { retry_at: tokio::time::Instant },
 }
+
+/// R4b-integ: исходящий direct-Link инициирован под крупное вложение,
+/// ждём `LinkProof` с нашим `expected_link_id`. По LP →
+/// `complete_initiated_link` → `start_send` Resource. TTL
+/// [`RESOURCE_LINK_TTL`]: LP не пришёл → honest `Failed` (НЕ висим).
+struct PendingResourceLink {
+    pending: crate::link_initiator::PendingLink,
+    /// Raw signed-LXMF (`build_with_attachments`) — тело Resource.
+    lxmf_wire: Vec<u8>,
+    send_id: String,
+    outbox_id: i64,
+    created_at: tokio::time::Instant,
+}
+
+/// R4b-integ: TTL ожидания `LinkProof` для инициированного Resource-
+/// Link. Урок G1/G2 live_links — без GC `pending_links` копился бы
+/// при недостижимом пире. Config-вынос = YAGNI (advisor).
+const RESOURCE_LINK_TTL: Duration = Duration::from_secs(10);
 
 /// Период wakeup-тика для проверки `pending_path` deadline'ов. Точные
 /// deadlines хранятся в `PathPhase` — тик лишь периодически просыпается
@@ -191,6 +210,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
     let pathfinder_cfg = config.pathfinder;
     let mut pending_path: HashMap<[u8; 16], PendingResolve> = HashMap::new();
+    // R4b-integ: исходящие Resource-Link'и в ожидании LinkProof + живые
+    // per-Link Resource-контексты (initiator и responder, keyed by link_id).
+    let mut pending_links: HashMap<[u8; 16], PendingResourceLink> = HashMap::new();
+    let mut resource_links: HashMap<[u8; 16], ResourceLinkContext> = HashMap::new();
     let mut path_retry_tick =
         tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
@@ -286,6 +309,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         &transport,
                         &events_tx,
                         &mut pending_path,
+                        &mut pending_links,
                         &pathfinder_cfg,
                     ).await;
                 }
@@ -302,6 +326,41 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     &path_table,
                     &config.propagation,
                 ).await;
+
+                // R4b-integ: pending_links TTL — LP не пришёл за
+                // RESOURCE_LINK_TTL → honest Failed (НЕ висим вечно;
+                // урок G1/G2 live_links).
+                let now = tokio::time::Instant::now();
+                let expired: Vec<[u8; 16]> = pending_links
+                    .iter()
+                    .filter(|(_, pl)| {
+                        now.duration_since(pl.created_at) > RESOURCE_LINK_TTL
+                    })
+                    .map(|(k, _)| *k)
+                    .collect();
+                for link_id in expired {
+                    if let Some(pl) = pending_links.remove(&link_id) {
+                        if let Err(e) = store.outbox_mark_dead(
+                            pl.outbox_id, "Resource-Link handshake timeout",
+                        ) {
+                            warn!(error = %e, outbox_id = pl.outbox_id,
+                                "outbox_mark_dead (resource-link timeout) failed");
+                        }
+                        info!(
+                            send_id = %pl.send_id,
+                            link_id = %hex::encode(link_id),
+                            "R4b-integ: LinkProof timeout → Failed"
+                        );
+                        emit(&events_tx, NodeEvent::SendReceipt {
+                            send_id: pl.send_id,
+                            status: SendStatus::Failed {
+                                reason: "Resource-Link handshake timeout \
+                                         (no LinkProof)"
+                                    .to_string(),
+                            },
+                        });
+                    }
+                }
             }
 
             _ = watchdog_tick.tick() => {
@@ -321,6 +380,28 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 }
                                 Err(e) => {
                                     warn!(error = %e, "build_linkclose_packet failed");
+                                }
+                            }
+                            // R4b-integ lifetime-sync: Link мёртв →
+                            // незавершённые исходящие Resource'ы не
+                            // доедут. Чистим контекст + honest Failed
+                            // (UI не виснет; advisor-обязательно).
+                            if let Some(mut rctx) = resource_links.remove(&link_id) {
+                                for (sid, oid) in rctx.drain_outgoing() {
+                                    if let Err(e) = store.outbox_mark_dead(
+                                        oid, "Resource-Link torn down (STALE)",
+                                    ) {
+                                        warn!(error = %e, outbox_id = oid,
+                                            "outbox_mark_dead (teardown) failed");
+                                    }
+                                    emit(&events_tx, NodeEvent::SendReceipt {
+                                        send_id: sid,
+                                        status: SendStatus::Failed {
+                                            reason: "Resource-Link torn down \
+                                                     before delivery"
+                                                .to_string(),
+                                        },
+                                    });
                                 }
                             }
                         }
@@ -518,11 +599,72 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             IncomingPacket::Data(data) => {
                                 tracing::debug!(?from, "data from peer");
                                 if data.destination_type == PacketDestinationType::Link {
-                                    handle_incoming_link_data(
-                                        &data, &mut link_registry,
-                                        Some(&store), min_store::now_ms(),
-                                        config.propagation.enforce_stamps,
-                                    );
+                                    let link_id = data.destination_hash;
+                                    // R4b-integ: RESOURCE-контекст на живом
+                                    // Resource-Link → ResourceLinkContext
+                                    // (peek ДО decrypt; иначе — нетронутый
+                                    // handle_incoming_link_data).
+                                    if is_resource_context(data.context)
+                                        && resource_links.contains_key(&link_id)
+                                    {
+                                        let rctx =
+                                            resource_links.get_mut(&link_id).unwrap();
+                                        let r = rctx.on_link_packet(
+                                            data.context, &data.encrypted_token,
+                                        );
+                                        link_registry.note_inbound(
+                                            &link_id, std::time::Instant::now(),
+                                        );
+                                        for (ctx, payload) in r.sends {
+                                            let pkt = DataPacket::new_for_link(
+                                                link_id, payload, ctx,
+                                            );
+                                            transport.broadcast(pkt.to_bytes()).await;
+                                        }
+                                        if let Some(raw) = r.completed_lxmf {
+                                            if let Some(lxmf) =
+                                                crate::handlers::ingest_link_lxmf(
+                                                    &raw, &path_table, Some(&store),
+                                                )
+                                            {
+                                                emit(&events_tx,
+                                                    NodeEvent::LxmfReceived {
+                                                        source_hash: lxmf.source_hash,
+                                                        timestamp: lxmf.timestamp,
+                                                        title: lxmf.title,
+                                                        content: lxmf.content,
+                                                        verified: lxmf.verified,
+                                                        reply_quote: lxmf.reply_quote,
+                                                        image: lxmf.image,
+                                                        files: lxmf.files,
+                                                    });
+                                            }
+                                        }
+                                        if let Some((sid, oid)) = r.delivered {
+                                            if let Err(e) = store
+                                                .outbox_mark_delivered(
+                                                    oid,
+                                                    min_store::outbox::ProofKind::Lxmf,
+                                                )
+                                            {
+                                                warn!(error = %e, outbox_id = oid,
+                                                    "outbox_mark_delivered (resource) failed");
+                                            }
+                                            resource_links.remove(&link_id);
+                                            emit(&events_tx, NodeEvent::SendReceipt {
+                                                send_id: sid,
+                                                status: SendStatus::Delivered {
+                                                    kind: min_packet::ProofKind::Lxmf,
+                                                },
+                                            });
+                                        }
+                                    } else {
+                                        handle_incoming_link_data(
+                                            &data, &mut link_registry,
+                                            Some(&store), min_store::now_ms(),
+                                            config.propagation.enforce_stamps,
+                                        );
+                                    }
                                 } else {
                                     let outcome = handle_incoming_data(
                                         &data, &me, &my_lxmf_dest.hash,
@@ -560,6 +702,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     &transport, from,
                                     &mut link_registry,
                                 ).await {
+                                    // R4b-integ: responder готов принять
+                                    // Resource ADV поверх этого Link (тот
+                                    // же router, что у initiator'а).
+                                    if let Some(dk) =
+                                        link_registry.derived_key(&outcome.link_id)
+                                    {
+                                        resource_links
+                                            .entry(outcome.link_id)
+                                            .or_insert_with(|| {
+                                                ResourceLinkContext::new(dk)
+                                            });
+                                    }
                                     emit(&events_tx, NodeEvent::LinkEstablished {
                                         link_id: outcome.link_id,
                                         role: outcome.role,
@@ -574,8 +728,121 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     "PathRequest received (own-handling: relay-only, no response)",
                                 );
                             }
-                            IncomingPacket::LinkProof(_) => {
-                                tracing::debug!(?from, "LP в server-mode не ожидается, игнор");
+                            IncomingPacket::LinkProof(lp) => {
+                                // R4b-integ: matched pending_links →
+                                // complete handshake, start Resource send.
+                                if let Some(pl) = pending_links.remove(&lp.link_id) {
+                                    match crate::link_initiator::complete_initiated_link(
+                                        &pl.pending, &lp,
+                                    ) {
+                                        Some(dk) => {
+                                            let link_id = pl.pending.expected_link_id;
+                                            let now = std::time::Instant::now();
+                                            // Initiator LinkSession — watchdog/
+                                            // keepalive + handle_incoming_link_data
+                                            // decrypt (keepalive/linkclose).
+                                            link_registry.insert(
+                                                link_state::LinkSession {
+                                                    link_id,
+                                                    derived_key: dk,
+                                                    role: link_state::LinkRole::Initiator,
+                                                    target_kind:
+                                                        link_state::LinkTargetKind::Delivery,
+                                                    state: link_state::LinkState::Active,
+                                                    activated_at: now,
+                                                    last_inbound: now,
+                                                    last_keepalive_sent: None,
+                                                },
+                                            );
+                                            emit(&events_tx,
+                                                NodeEvent::LinkEstablished {
+                                                    link_id,
+                                                    role: crate::events::LinkRole::Initiator,
+                                                });
+                                            let mut rctx =
+                                                ResourceLinkContext::new(dk);
+                                            // Collision-retry ≤2 с новым
+                                            // resource_random (advisor R4a-инв.).
+                                            let mut adv: Option<(u8, Vec<u8>)> = None;
+                                            for attempt in 0..3 {
+                                                match rctx.start_send_tracked(
+                                                    &pl.lxmf_wire,
+                                                    &random4(),
+                                                    &random4(),
+                                                    pl.send_id.clone(),
+                                                    pl.outbox_id,
+                                                ) {
+                                                    Ok(a) => {
+                                                        adv = Some(a);
+                                                        break;
+                                                    }
+                                                    Err(e) if attempt < 2 => warn!(
+                                                        error = %e, attempt,
+                                                        "resource start_send collision, retry"
+                                                    ),
+                                                    Err(e) => warn!(
+                                                        error = %e,
+                                                        "resource start_send failed"
+                                                    ),
+                                                }
+                                            }
+                                            match adv {
+                                                Some((ctx, payload)) => {
+                                                    resource_links
+                                                        .insert(link_id, rctx);
+                                                    let pkt =
+                                                        DataPacket::new_for_link(
+                                                            link_id, payload, ctx,
+                                                        );
+                                                    transport
+                                                        .broadcast(pkt.to_bytes())
+                                                        .await;
+                                                    info!(
+                                                        send_id = %pl.send_id,
+                                                        link_id = %hex::encode(link_id),
+                                                        "R4b-integ: Link up → Resource ADV sent"
+                                                    );
+                                                }
+                                                None => {
+                                                    let _ = store.outbox_mark_dead(
+                                                        pl.outbox_id,
+                                                        "resource start_send failed",
+                                                    );
+                                                    emit(&events_tx,
+                                                        NodeEvent::SendReceipt {
+                                                            send_id: pl.send_id,
+                                                            status:
+                                                                SendStatus::Failed {
+                                                                    reason:
+                                                                        "resource init failed"
+                                                                            .to_string(),
+                                                                },
+                                                        });
+                                                }
+                                            }
+                                        }
+                                        None => {
+                                            warn!(?from,
+                                                link_id = %hex::encode(lp.link_id),
+                                                "LP verify failed — Resource-Link rejected");
+                                            let _ = store.outbox_mark_dead(
+                                                pl.outbox_id, "LP rejected",
+                                            );
+                                            emit(&events_tx,
+                                                NodeEvent::SendReceipt {
+                                                    send_id: pl.send_id,
+                                                    status: SendStatus::Failed {
+                                                        reason:
+                                                            "Link handshake rejected"
+                                                                .to_string(),
+                                                    },
+                                                });
+                                        }
+                                    }
+                                } else {
+                                    tracing::debug!(?from,
+                                        "LP без pending_links match, игнор");
+                                }
                             }
                             IncomingPacket::Proof(proof) => {
                                 if let Some(outcome) =
@@ -626,6 +893,7 @@ async fn handle_command<T: Transport>(
     transport: &T,
     events_tx: &Option<mpsc::Sender<NodeEvent>>,
     pending_path: &mut HashMap<[u8; 16], PendingResolve>,
+    pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
     pathfinder_cfg: &PathfinderConfig,
 ) {
     match cmd {
@@ -675,21 +943,110 @@ async fn handle_command<T: Transport>(
                     )
                 };
                 let (wire, packet_hash) = match built {
+                    // Малое вложение / обычное сообщение — proven
+                    // opportunistic single-packet (downstream нетронут).
                     Ok(t) => t,
-                    Err(e) => {
-                        let reason = if has_attach {
-                            format!(
-                                "attachment exceeds opportunistic MDU — \
-                                 Resource-over-Link delivery is R4b-integ \
-                                 carry (protocol proven 2-node e2e): {e}"
-                            )
-                        } else {
-                            format!("build: {e}")
+                    // R4b-integ: вложение не влезло в opportunistic MDU →
+                    // Resource-over-Link (протокол доказан 2-node e2e).
+                    // Scope-cut (advisor): HIT-only; MISS = carry
+                    // [R4b-integ-MISS]; всегда новый Link = carry
+                    // [R4b-integ-link-reuse].
+                    Err(_) if has_attach => {
+                        let lxmf_wire = min_lxmf::build_with_attachments(
+                            me,
+                            recipient_hash,
+                            timestamp,
+                            &content,
+                            ttl_secs,
+                            reply_quote.as_deref(),
+                            image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+                            &files,
+                        );
+                        // MAX_EFFICIENT_SIZE checkpoint ДО handshake: иначе
+                        // ResourceSender::new упал бы internal'ом не на
+                        // красивой границе (advisor-флаг).
+                        if lxmf_wire.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
+                            warn!(
+                                len = lxmf_wire.len(),
+                                "attachment exceeds Resource MAX_EFFICIENT_SIZE"
+                            );
+                            emit(events_tx, NodeEvent::SendReceipt {
+                                send_id,
+                                status: SendStatus::Failed {
+                                    reason: "attachment exceeds Resource \
+                                             MAX_EFFICIENT_SIZE (1 MiB-1)"
+                                        .to_string(),
+                                },
+                            });
+                            return;
+                        }
+                        let outbox_id = match store.outbox_insert_with_send_id(
+                            &send_id,
+                            recipient_hash,
+                            &lxmf_wire,
+                            if title.is_empty() { None } else { Some(&title[..]) },
+                            &content,
+                            now_ms,
+                        ) {
+                            Ok(id) => id,
+                            Err(e) => {
+                                warn!(error = %e, send_id = %send_id,
+                                    "outbox_insert (resource) failed");
+                                emit(events_tx, NodeEvent::SendReceipt {
+                                    send_id,
+                                    status: SendStatus::Failed {
+                                        reason: format!("store: {e}"),
+                                    },
+                                });
+                                return;
+                            }
                         };
+                        if let Some(exp) = ttl_deadline(now_ms, ttl_secs) {
+                            if let Err(e) = store.outbox_set_expires(outbox_id, Some(exp)) {
+                                warn!(error = %e, outbox_id,
+                                    "ephemeral set_expires failed (resource)");
+                            }
+                        }
+                        match store.outbox_promote_to_in_flight(outbox_id) {
+                            Ok(_) => {}
+                            Err(e) => warn!(error = %e, outbox_id,
+                                "promote_to_in_flight failed (resource)"),
+                        }
+                        let built_lr = crate::link_initiator::build_direct_link_request(
+                            recipient_hash,
+                            recipient_pub.to_bytes(),
+                        );
+                        let expected_link_id = built_lr.pending.expected_link_id;
+                        transport.broadcast(built_lr.lr.to_bytes()).await;
+                        pending_links.insert(
+                            expected_link_id,
+                            PendingResourceLink {
+                                pending: built_lr.pending,
+                                lxmf_wire,
+                                send_id: send_id.clone(),
+                                outbox_id,
+                                created_at: tokio::time::Instant::now(),
+                            },
+                        );
+                        info!(
+                            send_id = %send_id,
+                            dest = %hex::encode(recipient_hash),
+                            link_id = %hex::encode(expected_link_id),
+                            "R4b-integ: large attachment → direct-Link initiated"
+                        );
+                        emit(events_tx, NodeEvent::SendReceipt {
+                            send_id,
+                            status: SendStatus::Sending,
+                        });
+                        return;
+                    }
+                    Err(e) => {
                         warn!(error = %e, has_attach, "lxmf datapacket build failed");
                         emit(events_tx, NodeEvent::SendReceipt {
                             send_id,
-                            status: SendStatus::Failed { reason },
+                            status: SendStatus::Failed {
+                                reason: format!("build: {e}"),
+                            },
                         });
                         return;
                     }
@@ -1128,6 +1485,16 @@ async fn send_lxmf_now<T: Transport>(
         send_id,
         status: SendStatus::Sending,
     });
+}
+
+/// R4b-integ: 4 случайных байта для `prefix_random`/`resource_random`
+/// (`ResourceSender::new` — `RANDOM_HASH=4`/`MAPHASH=4`). Collision →
+/// caller перегенерирует (retry≤2, advisor R4a-инвариант).
+fn random4() -> [u8; 4] {
+    use rand::RngCore;
+    let mut r = [0u8; 4];
+    rand::thread_rng().fill_bytes(&mut r);
+    r
 }
 
 /// Сгенерировать `send_id` для replay'нутой строки без зафиксированного
