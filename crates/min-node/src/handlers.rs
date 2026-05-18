@@ -101,10 +101,11 @@ pub fn handle_incoming_announce(
 ) -> Option<AnnounceOutcome> {
     match announce.verify() {
         Ok(pub_id) => {
+            // SEC-7: app_data несёт display-name (PII) — логируем только длину.
             tracing::info!(
                 destination = %hex::encode(announce.destination_hash),
                 identity = %pub_id.hex_hash(),
-                app_data = %String::from_utf8_lossy(&announce.app_data),
+                app_data_len = announce.app_data.len(),
                 "announce received"
             );
             if let Some(s) = store {
@@ -211,11 +212,11 @@ pub fn handle_incoming_data(
         "VERIFY-FAIL"
     };
 
-    tracing::info!(
+    // SEC-7: НЕ логируем plaintext content/source в release (фильтр ≥INFO).
+    tracing::debug!(
         status = verify_status,
-        from = %hex::encode(lxmf.source_hash),
         timestamp = lxmf.timestamp,
-        content = %String::from_utf8_lossy(&lxmf.content),
+        content_len = lxmf.content.len(),
         "lxmf message"
     );
 
@@ -384,9 +385,10 @@ pub fn handle_incoming_link_data(
                     handle_propagation_data(&plain, store, now_ms, enforce_stamps);
                 }
                 _ => {
-                    tracing::info!(
+                    // SEC-7: plaintext payload не в release-логи (≥INFO).
+                    tracing::debug!(
                         link_id = %hex::encode(link_id),
-                        text = %String::from_utf8_lossy(&plain),
+                        text_len = plain.len(),
                         "data over link"
                     );
                 }
@@ -510,9 +512,9 @@ pub async fn handle_incoming_link_request<T: Transport>(
         last_keepalive_sent: None,
     });
 
+    // SEC-7: НЕ логируем материал session-ключа (даже preview).
     info!(
         link_id = %hex::encode(link_id),
-        derived_key_preview = %hex::encode(&derived_key[..8]),
         live_links = link_registry.len(),
         peer = ?from,
         "Link established (responder side) — sending LRPROOF to initiator"
