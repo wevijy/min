@@ -16,6 +16,10 @@ data class OnboardingState(
     val creating: Boolean = false,
     val done: Boolean = false,
     val error: String? = null,
+    /** M4: 12-словная backup-фраза. Non-null ТОЛЬКО при свежем
+     * `identityCreate` (модель A) — UI обязан показать до выхода из
+     * онбординга. Null при повторном входе (загружена существующая). */
+    val mnemonic: String? = null,
 )
 
 /**
@@ -39,10 +43,12 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
                     .recoverCatching { app.nodeApi.identityLoad(name) }
             }
             result.fold(
-                onSuccess = {
+                onSuccess = { info ->
                     app.activeIdentity = name
                     app.isOnboarded = true
-                    _state.update { it.copy(creating = false, done = true) }
+                    _state.update {
+                        it.copy(creating = false, done = true, mnemonic = info.mnemonic)
+                    }
                 },
                 onFailure = { e ->
                     _state.update { it.copy(creating = false, error = e.message ?: "identity error") }

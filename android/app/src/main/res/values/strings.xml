@@ -16,6 +16,10 @@
     <string name="onb_gen_keys">Создаём ваши ключи…</string>
     <string name="onb_add_contact">Покажите этот QR другу рядом —\nили отсканируйте его QR.</string>
     <string name="onb_scan_qr">Сканировать чужой QR</string>
+    <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
+    <string name="onb_backup_title">Ваша backup-фраза</string>
+    <string name="onb_backup_hint">12 слов — единственный способ восстановить аккаунт. Запишите их офлайн по порядку и храните в надёжном месте.</string>
+    <string name="onb_backup_saved">Я записал</string>
 
     <!-- identity -->
     <string name="id_title">Аккаунт и идентификатор</string>
@@ -26,6 +30,7 @@
     <string name="id_copy">Скопировать</string>
     <string name="id_backup_warn">Не делитесь backup-фразой ни с кем. Кто-то с этой фразой = это вы в сети.</string>
     <string name="id_change_name">Изменить имя</string>
+    <string name="id_backup_unavailable">Для этого аккаунта backup-фраза недоступна (создан в старой версии или импортирован).</string>
 
     <!-- chats placeholder + temp nav -->
     <string name="chats_title">Чаты</string>

@@ -30,6 +30,8 @@ import android.net.Uri
 import org.min.android.ui.components.QrImage
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -72,13 +74,31 @@ fun IdentityScreen(
                     modifier = Modifier.padding(16.dp),
                     color = MaterialTheme.colorScheme.error,
                 )
-            is IdentityUi.Ready -> IdentityBody(name = s.name, hash = s.hashGrouped)
+            is IdentityUi.Ready -> {
+                val mnem by vm.mnemonic.collectAsState()
+                val clipboard = LocalClipboardManager.current
+                IdentityBody(
+                    name = s.name,
+                    hash = s.hashGrouped,
+                    mnem = mnem,
+                    onShow = { vm.revealMnemonic() },
+                    onHide = { vm.hideMnemonic() },
+                    onCopy = { clipboard.setText(AnnotatedString(it)) },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun IdentityBody(name: String, hash: String) {
+private fun IdentityBody(
+    name: String,
+    hash: String,
+    mnem: MnemonicUi,
+    onShow: () -> Unit,
+    onHide: () -> Unit,
+    onCopy: (String) -> Unit,
+) {
     var showQr by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
@@ -92,6 +112,9 @@ private fun IdentityBody(name: String, hash: String) {
                 rawHash = hash.replace(" ", ""),
                 onDismiss = { showQr = false },
             )
+        }
+        if (mnem is MnemonicUi.Shown) {
+            MnemonicDialog(phrase = mnem.phrase, onCopy = onCopy, onDismiss = onHide)
         }
         Column(
             modifier = Modifier
@@ -168,16 +191,25 @@ private fun IdentityBody(name: String, hash: String) {
                 style = MaterialTheme.typography.labelMedium,
             )
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PlaceholderButton(
-                    icon = MinIcons.Eye,
-                    label = stringResource(R.string.id_show),
-                    modifier = Modifier.weight(1f),
-                )
-                PlaceholderButton(
-                    icon = MinIcons.Copy,
-                    label = stringResource(R.string.id_copy),
-                    modifier = Modifier.weight(1f),
+            Button(
+                onClick = onShow,
+                modifier = Modifier.fillMaxWidth(),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.minColors.surface2,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
+                Icon(MinIcons.Eye, contentDescription = null, modifier = Modifier.height(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.id_show), style = MaterialTheme.typography.labelLarge)
+            }
+            if (mnem is MnemonicUi.Unavailable) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.id_backup_unavailable),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
@@ -199,23 +231,66 @@ private fun IdentityBody(name: String, hash: String) {
 }
 
 @Composable
-private fun PlaceholderButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    modifier: Modifier = Modifier,
+private fun MnemonicDialog(
+    phrase: String,
+    onCopy: (String) -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    Button(
-        onClick = { /* placeholder — Phase 5 */ },
-        modifier = modifier,
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.minColors.surface2,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ),
-    ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.height(16.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge)
+    val words = phrase.split(" ").filter { it.isNotBlank() }
+    Dialog(onDismissRequest = onDismiss) {
+        androidx.compose.material3.Surface(
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    stringResource(R.string.id_backup_phrase),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    listOf(words.take(6), words.drop(6)).forEachIndexed { col, group ->
+                        Column {
+                            group.forEachIndexed { i, w ->
+                                Text(
+                                    text = "${col * 6 + i + 1}. $w",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.padding(vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    stringResource(R.string.id_backup_warn),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { onCopy(phrase) }) {
+                        Text(
+                            stringResource(R.string.id_copy),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text(
+                            stringResource(R.string.close),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

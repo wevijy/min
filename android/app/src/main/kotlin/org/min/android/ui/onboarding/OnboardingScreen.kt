@@ -26,6 +26,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -54,7 +57,10 @@ fun OnboardingScreen(
     var step by rememberSaveable { mutableIntStateOf(0) }
     var name by rememberSaveable { mutableStateOf("") }
 
-    LaunchedEffect(ui.done) { if (ui.done) step = 1 }
+    // M4: свежесозданная identity (есть мнемоника) → обязательный backup-step
+    // (step 1) ДО экрана «готово». Повторный вход (мнемоники нет) → сразу step 2.
+    LaunchedEffect(ui.done) { if (ui.done) step = if (ui.mnemonic != null) 1 else 2 }
+    val clipboard = LocalClipboardManager.current
 
     Column(
         modifier = Modifier
@@ -70,7 +76,8 @@ fun OnboardingScreen(
         ) {
             when (step) {
                 0 -> Step0(name = name, onName = { name = it })
-                1 -> Step1()
+                1 -> StepBackup(phrase = ui.mnemonic.orEmpty())
+                2 -> Step1()
                 else -> Step2()
             }
         }
@@ -115,9 +122,29 @@ fun OnboardingScreen(
                         )
                     }
                 }
-                1 -> PillButton(
+                1 -> {
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(ui.mnemonic.orEmpty()))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            stringResource(R.string.id_copy),
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    PillButton(
+                        text = stringResource(R.string.onb_backup_saved),
+                        onClick = { step = 2 },
+                        modifier = Modifier.fillMaxWidth(),
+                        primary = true,
+                    )
+                }
+                2 -> PillButton(
                     text = stringResource(R.string.onb_next),
-                    onClick = { step = 2 },
+                    onClick = { step = 3 },
                     modifier = Modifier.fillMaxWidth(),
                     primary = true,
                 )
@@ -174,6 +201,61 @@ private fun Step0(name: String, onName: (String) -> Unit) {
             label = { Text(stringResource(R.string.onb_name_label)) },
             placeholder = { Text(stringResource(R.string.onb_name_hint)) },
         )
+    }
+}
+
+/** M4: обязательный показ 12-словной backup-фразы сразу после создания. */
+@Composable
+private fun StepBackup(phrase: String) {
+    val words = phrase.split(" ").filter { it.isNotBlank() }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = stringResource(R.string.onb_backup_title),
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.headlineSmall,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.onb_backup_hint),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            listOf(words.take(6), words.drop(6)).forEachIndexed { col, group ->
+                Column(modifier = Modifier.weight(1f)) {
+                    group.forEachIndexed { i, w ->
+                        Text(
+                            text = "${col * 6 + i + 1}. $w",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("⚠️", style = MaterialTheme.typography.bodySmall)
+            Text(
+                stringResource(R.string.id_backup_warn),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }
 

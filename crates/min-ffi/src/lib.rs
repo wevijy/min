@@ -413,6 +413,29 @@ impl NodeApi {
         Ok(build_identity_info(&name, &id, None))
     }
 
+    /// Повторно показать backup-мнемонику (identity создана моделью A и
+    /// есть device-DEK). Legacy/imported (нет `.seed`) → `NotFound`.
+    /// FFI-exported (в `#[uniffi::export]`-impl рядом с identity_load).
+    pub fn identity_mnemonic(&self, name: String) -> Result<String, FfiError> {
+        let path = self.seed_path(&name)?;
+        if !path.exists() {
+            return Err(FfiError::NotFound(format!(
+                "{name}: no recoverable mnemonic (legacy/imported identity)"
+            )));
+        }
+        let dek = self
+            .dek
+            .as_ref()
+            .ok_or_else(|| FfiError::Identity("sealed mnemonic, но DEK не предоставлен".into()))?;
+        let buf = std::fs::read(&path).map_err(|e| FfiError::Io(e.to_string()))?;
+        let entropy_bytes = at_rest::unseal(&buf, dek, MNEMONIC_AT_REST_DOMAIN)?;
+        let entropy = <[u8; mnemonic::ENTROPY_LEN]>::try_from(entropy_bytes.as_slice())
+            .map_err(|_| {
+                FfiError::Identity(format!("sealed entropy bad len {}", entropy_bytes.len()))
+            })?;
+        Ok(mnemonic::entropy_to_phrase(&entropy))
+    }
+
     pub fn identity_list(&self) -> Result<Vec<String>, FfiError> {
         if !self.config_dir.exists() {
             return Ok(Vec::new());
@@ -909,28 +932,6 @@ impl NodeApi {
             mnemonic::phrase_to_entropy(phrase).map_err(|e| FfiError::Identity(e.to_string()))?;
         let blob = at_rest::seal(&entropy, dek, MNEMONIC_AT_REST_DOMAIN);
         Self::atomic_write_0600(&path, &blob)
-    }
-
-    /// Повторно показать backup-мнемонику (identity создана моделью A и
-    /// есть device-DEK). Legacy/imported (нет `.seed`) → `NotFound`.
-    pub fn identity_mnemonic(&self, name: String) -> Result<String, FfiError> {
-        let path = self.seed_path(&name)?;
-        if !path.exists() {
-            return Err(FfiError::NotFound(format!(
-                "{name}: no recoverable mnemonic (legacy/imported identity)"
-            )));
-        }
-        let dek = self
-            .dek
-            .as_ref()
-            .ok_or_else(|| FfiError::Identity("sealed mnemonic, но DEK не предоставлен".into()))?;
-        let buf = std::fs::read(&path).map_err(|e| FfiError::Io(e.to_string()))?;
-        let entropy_bytes = at_rest::unseal(&buf, dek, MNEMONIC_AT_REST_DOMAIN)?;
-        let entropy = <[u8; mnemonic::ENTROPY_LEN]>::try_from(entropy_bytes.as_slice())
-            .map_err(|_| {
-                FfiError::Identity(format!("sealed entropy bad len {}", entropy_bytes.len()))
-            })?;
-        Ok(mnemonic::entropy_to_phrase(&entropy))
     }
 
     fn store_path(&self, name: &str) -> Result<PathBuf, FfiError> {

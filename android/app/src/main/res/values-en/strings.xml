@@ -16,6 +16,10 @@
     <string name="onb_gen_keys">Creating your keys…</string>
     <string name="onb_add_contact">Show this QR to a friend nearby —\nor scan theirs.</string>
     <string name="onb_scan_qr">Scan a QR</string>
+    <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
+    <string name="onb_backup_title">Your backup phrase</string>
+    <string name="onb_backup_hint">These 12 words are the only way to recover your account. Write them down offline, in order, and keep them safe.</string>
+    <string name="onb_backup_saved">I wrote it down</string>
 
     <!-- identity -->
     <string name="id_title">Account &amp; identity</string>
@@ -26,6 +30,7 @@
     <string name="id_copy">Copy</string>
     <string name="id_backup_warn">Never share the backup phrase. Whoever has it is you, on the network.</string>
     <string name="id_change_name">Change name</string>
+    <string name="id_backup_unavailable">Backup phrase is unavailable for this account (created on an older version or imported).</string>
 
     <!-- chats placeholder + temp nav -->
     <string name="chats_title">Chats</string>
