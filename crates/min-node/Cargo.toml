@@ -15,6 +15,7 @@ path = "src/lib.rs"
 min-identity = { path = "../min-identity" }
 min-packet = { path = "../min-packet" }
 min-crypto = { path = "../min-crypto" }
+min-resource = { path = "../min-resource" }
 min-lxmf = { path = "../min-lxmf" }
 min-path = { path = "../min-path" }
 min-store = { path = "../min-store" }
@@ -38,6 +39,7 @@ min-identity = { path = "../min-identity" }
 min-store = { path = "../min-store" }
 min-packet = { path = "../min-packet" }
 min-crypto = { path = "../min-crypto" }
+min-resource = { path = "../min-resource" }
 min-lxmf = { path = "../min-lxmf" }
 min-path = { path = "../min-path" }
 serde_json = "1"

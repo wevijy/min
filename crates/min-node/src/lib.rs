@@ -17,6 +17,7 @@ pub mod node;
 pub mod pathfinder;
 pub mod propagation;
 pub mod relay;
+pub mod resource_session;
 pub mod sender;
 pub mod stamp;
 
