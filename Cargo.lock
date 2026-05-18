@@ -895,6 +895,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "min-resource"
+version = "0.0.1"
+dependencies = [
+ "bzip2",
+ "hex",
+ "min-crypto",
+ "min-identity",
+ "min-packet",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "min-store"
 version = "0.0.1"
 dependencies = [

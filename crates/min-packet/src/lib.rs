@@ -17,6 +17,7 @@ pub mod link;
 pub mod lrrtt;
 pub mod path;
 pub mod proof;
+pub mod resource;
 
 pub use announce::{AnnouncePacket, AnnounceParseError};
 pub use channel::{
@@ -41,4 +42,9 @@ pub use path::{
 pub use proof::{
     compute_packet_hash, ProofKind, ProofPacket, ProofParseError, PROOF_CONTEXT_LXMF,
     PROOF_CONTEXT_PACKET, PROOF_PACKET_LEN, SIGNATURE_LEN,
+};
+pub use resource::{
+    ADV_OVERHEAD, COLLISION_GUARD_SIZE, HASHMAP_MAX_LEN, MAPHASH_LEN, RANDOM_HASH_SIZE,
+    RESOURCE_ADV_CONTEXT, RESOURCE_CONTEXT, RESOURCE_HMU_CONTEXT, RESOURCE_ICL_CONTEXT,
+    RESOURCE_PRF_CONTEXT, RESOURCE_RCL_CONTEXT, RESOURCE_REQ_CONTEXT,
 };

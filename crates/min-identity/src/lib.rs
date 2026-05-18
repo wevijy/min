@@ -298,6 +298,28 @@ fn build_display_name(app_name: &str, identity_hex: &str, aspects: &[&str]) -> S
     s
 }
 
+/// `Identity.full_hash` — полный SHA-256 произвольных байт (32 байта).
+///
+/// Reference: `python-rns/RNS/Identity.py::full_hash` →
+/// `RNS.Cryptography.sha256(data)`. Примитив нужен слою Resource
+/// (`resource hash`, `expected_proof`, `get_map_hash`) поверх
+/// произвольного потока, а не только ключей identity.
+pub fn full_hash(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finalize().into()
+}
+
+/// `Identity.truncated_hash` — усечённый SHA-256 (`full_hash[:16]`).
+///
+/// Reference: `python-rns/RNS/Identity.py::truncated_hash` →
+/// `full_hash(data)[:TRUNCATED_HASHLENGTH//8]` (128/8 = 16).
+pub fn truncated_hash(data: &[u8]) -> [u8; TRUNCATED_HASH_LEN] {
+    let mut out = [0u8; TRUNCATED_HASH_LEN];
+    out.copy_from_slice(&full_hash(data)[..TRUNCATED_HASH_LEN]);
+    out
+}
+
 /// name_hash = `SHA-256(hashing_name)[:10]`. Используется как в destination hash, так и в announce payload.
 fn compute_name_hash(hashing_name: &str) -> [u8; NAME_HASH_LEN] {
     let mut hasher = Sha256::new();

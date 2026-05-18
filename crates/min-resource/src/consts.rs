@@ -1,0 +1,135 @@
+//! Запиненные якоря и state-machine-константы `Resource`.
+//!
+//! Все значения выведены из `python-rns/RNS/Resource.py` (1.2.5)
+//! **константно, НЕ из runtime** — урок `MAX_DATA_LEN` (Buffer S4b):
+//! нарезка part'ов и hashmap зависят от `sdu`; runtime-вывод дал бы
+//! недетерминизм golden. Деривация записана здесь один раз и
+//! ревьюится один раз (анти-дрейф).
+//!
+//! Wire-codec-константы (`MAPHASH_LEN`, `RANDOM_HASH_SIZE`,
+//! `ADV_OVERHEAD`, `HASHMAP_MAX_LEN`, `COLLISION_GUARD_SIZE`,
+//! flag-биты) живут слоем ниже — `min_packet::resource` (зеркало
+//! `channel`↔`min-channel`); здесь — только state-machine.
+
+// ───────────────────────── Деривация SDU ──────────────────────────
+// python-rns константы (зафиксированы greps 2026-05-18):
+//   Reticulum.MTU              = 500
+//   Reticulum.TRUNCATED_HASHLENGTH = 128  → //8 = 16 байт
+//   Reticulum.HEADER_MINSIZE   = 2+1+16*1 = 19
+//   Reticulum.HEADER_MAXSIZE   = 2+1+16*2 = 35
+//   Reticulum.IFAC_MIN_SIZE    = 1
+//   Reticulum.MDU              = 500-35-1 = 464
+//   Identity.HASHLENGTH        = 256      → //8 = 32 байта (SHA-256)
+//   Identity.TOKEN_OVERHEAD    = 48  (iv16 + hmac32)
+//   Identity.AES128_BLOCKSIZE  = 16
+//   Packet.MDU                 = Reticulum.MDU = 464  (= Resource.SDU дефолт)
+//   Link.MDU = floor((500-1-19-48)/16)*16 - 1
+//            = floor(432/16)*16 - 1 = 27*16 - 1 = 431
+//            (сверено с Buffer S4b: «Link.MDU 431»)
+//
+// `Resource.SDU = RNS.Packet.MDU = 464` — класс-дефолт.
+// Инстанс: `self.sdu = link.mtu-HEADER_MAXSIZE-IFAC_MIN_SIZE` если
+// `link.mtu`, иначе `link.mdu or Resource.SDU`. Для Min↔Min Link
+// `link.mtu=None`, `link.mdu=431` ⇒ **sdu = 431**.
+
+/// Класс-дефолт `Resource.SDU = RNS.Packet.MDU` (когда нет Link).
+pub const SDU_DEFAULT: usize = 464;
+
+/// Рабочий `sdu` для Min↔Min Link (`link.mdu = 431`). Якорь нарезки
+/// part'ов: `data[i*SDU..(i+1)*SDU]`, `total_parts = ceil(size/SDU)`.
+pub const SDU: usize = 431;
+
+/// `Identity.HASHLENGTH // 8` — длина `full_hash` (SHA-256), байт.
+pub const HASH_LEN: usize = 32;
+/// `Reticulum.TRUNCATED_HASHLENGTH // 8` — `truncated_hash`, байт.
+pub const TRUNCATED_HASH_LEN: usize = 16;
+
+// ───────────────────── Window (Resource.py:57-99) ─────────────────
+/// `WINDOW` — стартовый размер окна.
+pub const WINDOW: usize = 4;
+/// `WINDOW_MIN` — абсолютный минимум окна.
+pub const WINDOW_MIN: usize = 2;
+/// `WINDOW_MAX_SLOW` — максимум для медленных линков.
+pub const WINDOW_MAX_SLOW: usize = 10;
+/// `WINDOW_MAX_VERY_SLOW` — максимум для очень медленных линков.
+pub const WINDOW_MAX_VERY_SLOW: usize = 4;
+/// `WINDOW_MAX_FAST` — максимум для быстрых линков.
+pub const WINDOW_MAX_FAST: usize = 75;
+/// `WINDOW_MAX = WINDOW_MAX_FAST` — глобальный максимум (для карт/guard).
+pub const WINDOW_MAX: usize = WINDOW_MAX_FAST;
+/// `FAST_RATE_THRESHOLD = WINDOW_MAX_SLOW - WINDOW - 2` = `10-4-2 = 4`.
+pub const FAST_RATE_THRESHOLD: usize = WINDOW_MAX_SLOW - WINDOW - 2;
+/// `VERY_SLOW_RATE_THRESHOLD`.
+pub const VERY_SLOW_RATE_THRESHOLD: usize = 2;
+/// `WINDOW_FLEXIBILITY` — минимальная гибкость окна.
+pub const WINDOW_FLEXIBILITY: usize = 4;
+
+/// `RATE_FAST = (50*1000)/8` байт/с (50 Kbps).
+pub const RATE_FAST: f64 = (50.0 * 1000.0) / 8.0;
+/// `RATE_VERY_SLOW = (2*1000)/8` байт/с (2 Kbps).
+pub const RATE_VERY_SLOW: f64 = (2.0 * 1000.0) / 8.0;
+
+// ──────────────── Размеры/таймауты (Resource.py:116-137) ──────────
+/// `MAX_EFFICIENT_SIZE = 1*1024*1024 - 1` — порог сегментации
+/// (cap 0xFFFFFF на сегмент в advertisement).
+pub const MAX_EFFICIENT_SIZE: usize = 1024 * 1024 - 1;
+/// `METADATA_MAX_SIZE = 16*1024*1024 - 1`.
+pub const METADATA_MAX_SIZE: usize = 16 * 1024 * 1024 - 1;
+/// `AUTO_COMPRESS_MAX_SIZE = 64*1024*1024`.
+pub const AUTO_COMPRESS_MAX_SIZE: usize = 64 * 1024 * 1024;
+/// `RESPONSE_MAX_GRACE_TIME`, с.
+pub const RESPONSE_MAX_GRACE_TIME: f64 = 10.0;
+
+/// `PART_TIMEOUT_FACTOR`.
+pub const PART_TIMEOUT_FACTOR: f64 = 4.0;
+/// `PART_TIMEOUT_FACTOR_AFTER_RTT`.
+pub const PART_TIMEOUT_FACTOR_AFTER_RTT: f64 = 2.0;
+/// `PROOF_TIMEOUT_FACTOR`.
+pub const PROOF_TIMEOUT_FACTOR: f64 = 3.0;
+/// `HMU_WAIT_FACTOR`.
+pub const HMU_WAIT_FACTOR: f64 = 3.5;
+/// `MAX_RETRIES`.
+pub const MAX_RETRIES: u32 = 16;
+/// `MAX_ADV_RETRIES`.
+pub const MAX_ADV_RETRIES: u32 = 4;
+/// `SENDER_GRACE_TIME`, с.
+pub const SENDER_GRACE_TIME: f64 = 10.0;
+/// `PROCESSING_GRACE`, с.
+pub const PROCESSING_GRACE: f64 = 1.0;
+/// `RETRY_GRACE_TIME`, с.
+pub const RETRY_GRACE_TIME: f64 = 0.25;
+/// `PER_RETRY_DELAY`, с.
+pub const PER_RETRY_DELAY: f64 = 0.5;
+/// `WATCHDOG_MAX_SLEEP`, с.
+pub const WATCHDOG_MAX_SLEEP: f64 = 1.0;
+
+// ─────────────── HMU-сентинел (Resource.py:139-140) ───────────────
+/// `HASHMAP_IS_NOT_EXHAUSTED`.
+pub const HASHMAP_IS_NOT_EXHAUSTED: u8 = 0x00;
+/// `HASHMAP_IS_EXHAUSTED`.
+pub const HASHMAP_IS_EXHAUSTED: u8 = 0xFF;
+
+// ─────────────── Статус-коды (Resource.py:142-152) ────────────────
+// Транскрибированы как `u8` (НЕ enum): `REJECTED == NONE == 0x00`
+// (псевдоним), а порядок важен для `status < ASSEMBLING` / `< COMPLETE`
+// в watchdog/cancel — числовая монотонность сохранена дословно.
+/// `NONE`.
+pub const STATUS_NONE: u8 = 0x00;
+/// `QUEUED`.
+pub const STATUS_QUEUED: u8 = 0x01;
+/// `ADVERTISED`.
+pub const STATUS_ADVERTISED: u8 = 0x02;
+/// `TRANSFERRING`.
+pub const STATUS_TRANSFERRING: u8 = 0x03;
+/// `AWAITING_PROOF`.
+pub const STATUS_AWAITING_PROOF: u8 = 0x04;
+/// `ASSEMBLING`.
+pub const STATUS_ASSEMBLING: u8 = 0x05;
+/// `COMPLETE`.
+pub const STATUS_COMPLETE: u8 = 0x06;
+/// `FAILED`.
+pub const STATUS_FAILED: u8 = 0x07;
+/// `CORRUPT`.
+pub const STATUS_CORRUPT: u8 = 0x08;
+/// `REJECTED` — псевдоним `NONE` (`Resource.py:152`).
+pub const STATUS_REJECTED: u8 = STATUS_NONE;
