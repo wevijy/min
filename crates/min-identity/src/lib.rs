@@ -11,6 +11,7 @@
 //! Destination hash (для SINGLE) = `SHA-256( SHA-256(name_utf8)[:10] || identity_hash )[:16]`,
 //! где `name_utf8` это `app_name` либо `app_name.aspect1.aspect2…` без identity hex.
 
+pub mod mnemonic;
 pub mod storage;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
