@@ -1,0 +1,542 @@
+//! Receiver state-machine Resource (sans-io). Транскрипт
+//! `python-rns/RNS/Resource.py` приёмной стороны:
+//! `accept` (`:166-243`) → `hashmap_update` (`:492-503`) →
+//! `request_next` (`:931-979`) → `receive_part` (`:828-928`) →
+//! `assemble` (`:672-723`) → `prove` (`:752-757`).
+//!
+//! **Sans-io** (как `min-channel`): ядро не делает I/O, не знает про
+//! threading. `threading`/`Lock`/`sleep(receiving_part)` в python —
+//! артефакт многопоточности, в однопоточном sans-io не нужен.
+//! Driver зовёт `on_part`/`take_request`/`assemble`, шлёт пакеты,
+//! гоняет `decrypt`-шов.
+//!
+//! **Осознанный scope R2 (честная граница, advisor-санкционирован):**
+//! функциональный путь успешного приёма + window-рост. RTT/EIFR/
+//! adaptive-rate-rounds/watchdog-таймауты (`:543-670,835-925`) =
+//! reliability-tuning, НЕ корректность успешного transfer → carry
+//! (как S2c adaptive). Wire уже залочен R1 byte-exact.
+
+use crate::consts::{AUTO_COMPRESS_MAX_SIZE, WINDOW, WINDOW_FLEXIBILITY, WINDOW_MIN};
+use crate::hash::{expected_proof, map_hash, resource_hash};
+use min_packet::resource::{
+    pack_resource_proof, ResourceAdvertisement, HASHMAP_IS_EXHAUSTED, HASHMAP_IS_NOT_EXHAUSTED,
+};
+use min_packet::{HASHMAP_MAX_LEN, MAPHASH_LEN, RANDOM_HASH_SIZE};
+use std::io::Read;
+use thiserror::Error;
+
+/// `WINDOW_MAX_SLOW` стартовый потолок окна получателя
+/// (`accept` `:192`: `window_max = Resource.WINDOW_MAX_SLOW`).
+use crate::consts::WINDOW_MAX_SLOW;
+
+/// Ошибки приёма Resource.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ReceiverError {
+    /// Поле advertisement несовместимо (size/sdu/parts).
+    #[error("invalid advertisement: {0}")]
+    InvalidAdvertisement(&'static str),
+    /// `assemble` до завершения приёма всех part'ов.
+    #[error("assemble called before all parts received")]
+    NotComplete,
+    /// bz2-decompression-bomb (`Resource.py:688-692`).
+    #[error("decompressed resource exceeded maximum size")]
+    DecompressionBomb,
+    /// Битый bz2-поток.
+    #[error("bz2 decompress error: {0}")]
+    Decompress(String),
+}
+
+/// Исход `on_part`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartOutcome {
+    /// Часть принята/проигнорирована, окно ещё не исчерпано — ждать.
+    InFlight,
+    /// Окно исчерпано (`outstanding_parts==0`) — драйвер обязан
+    /// вызвать [`ResourceReceiver::take_request`] и отправить REQ.
+    NeedRequest,
+    /// Все part'ы получены — драйвер вызывает [`ResourceReceiver::assemble`].
+    ReadyToAssemble,
+}
+
+/// Успешная сборка ресурса.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assembled {
+    /// Полезные данные (метаданные уже отделены).
+    pub data: Vec<u8>,
+    /// `umsgpack`-метаданные (если `has_metadata` ∧ `segment_index==1`).
+    pub metadata: Option<Vec<u8>>,
+    /// `RESOURCE_PRF` payload (`hash[32]+proof[32]`) — драйвер шлёт
+    /// пакетом `context=RESOURCE_PRF`, `packet_type=PROOF`.
+    pub proof_payload: Vec<u8>,
+}
+
+/// Исход `assemble`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssembleOutcome {
+    /// Хеш сошёлся — ресурс собран, нужно отправить proof.
+    Complete(Assembled),
+    /// `calculated_hash != hash` (`Resource.py:715`) — CORRUPT.
+    Corrupt,
+}
+
+/// Sans-io приёмник одного Resource-сегмента.
+#[derive(Debug, Clone)]
+pub struct ResourceReceiver {
+    encrypted: bool,
+    compressed: bool,
+    has_metadata: bool,
+    segment_index: u64,
+    /// `resource.hash` (adv.h) — ожидаемый full_hash.
+    hash: Vec<u8>,
+    /// `resource.random_hash` (adv.r, 4B).
+    random_hash: Vec<u8>,
+    total_parts: usize,
+    received_count: usize,
+    /// python `int` (может уйти в минус при дубле) → i64.
+    outstanding_parts: i64,
+    parts: Vec<Option<Vec<u8>>>,
+    hashmap: Vec<Option<[u8; MAPHASH_LEN]>>,
+    hashmap_height: usize,
+    consecutive_completed_height: i64,
+    window: usize,
+    window_max: usize,
+    window_min: usize,
+    waiting_for_hmu: bool,
+    failed: bool,
+}
+
+impl ResourceReceiver {
+    /// `Resource.accept` (`:166-243`): инициализация из advertisement
+    /// плюс первичный `hashmap_update(0, adv.m)`. `sdu` = `link.mdu`
+    /// (`consts::SDU`=431 для Min↔Min).
+    pub fn accept(adv: &ResourceAdvertisement, sdu: usize) -> Result<Self, ReceiverError> {
+        if sdu == 0 {
+            return Err(ReceiverError::InvalidAdvertisement("sdu==0"));
+        }
+        let (e, c, _s, _u, _p, x) = adv.flags();
+        // total_parts = ceil(size / sdu); size = adv.t (transfer size).
+        let size = adv.t as usize;
+        let total_parts = size.div_ceil(sdu);
+        let mut r = ResourceReceiver {
+            encrypted: e,
+            compressed: c,
+            has_metadata: x,
+            segment_index: adv.i,
+            hash: adv.h.clone(),
+            random_hash: adv.r.clone(),
+            total_parts,
+            received_count: 0,
+            outstanding_parts: 0,
+            parts: vec![None; total_parts],
+            hashmap: vec![None; total_parts],
+            hashmap_height: 0,
+            consecutive_completed_height: -1,
+            window: WINDOW,
+            window_max: WINDOW_MAX_SLOW,
+            window_min: WINDOW_MIN,
+            waiting_for_hmu: false,
+            failed: false,
+        };
+        // accept → resource.hashmap_update(0, resource.hashmap_raw)
+        r.absorb_hashmap(0, &adv.m);
+        Ok(r)
+    }
+
+    /// `hashmap_update(segment, hashmap)` (`:492-503`) — без
+    /// `request_next` (его инициирует драйвер через `take_request`).
+    /// HMU-пакет: драйвер декодит `unpack_resource_hmu`, зовёт это.
+    pub fn on_hashmap_update(&mut self, segment: u64, hashmap: &[u8]) {
+        if self.failed {
+            return;
+        }
+        self.absorb_hashmap(segment as usize, hashmap);
+        self.waiting_for_hmu = false;
+    }
+
+    fn absorb_hashmap(&mut self, segment: usize, hashmap: &[u8]) {
+        let seg_len = HASHMAP_MAX_LEN;
+        let hashes = hashmap.len() / MAPHASH_LEN;
+        for i in 0..hashes {
+            let idx = i + segment * seg_len;
+            if idx >= self.hashmap.len() {
+                break;
+            }
+            if self.hashmap[idx].is_none() {
+                self.hashmap_height += 1;
+            }
+            let mut mh = [0u8; MAPHASH_LEN];
+            mh.copy_from_slice(&hashmap[i * MAPHASH_LEN..(i + 1) * MAPHASH_LEN]);
+            self.hashmap[idx] = Some(mh);
+        }
+    }
+
+    /// `request_next` (`:931-979`) — payload для `context=RESOURCE_REQ`
+    /// (`[exhausted](+last_map_hash[4])+hash[32]+requested_hashes`).
+    /// `None` если failed либо `waiting_for_hmu` (нечего просить).
+    pub fn take_request(&mut self) -> Option<Vec<u8>> {
+        if self.failed || self.waiting_for_hmu {
+            return None;
+        }
+        self.outstanding_parts = 0;
+        let mut exhausted = HASHMAP_IS_NOT_EXHAUSTED;
+        let mut requested_hashes: Vec<u8> = Vec::new();
+
+        let mut i = 0usize;
+        let mut pn = (self.consecutive_completed_height + 1) as usize;
+        let search_start = pn;
+        let search_size = self.window;
+        let end = (search_start + search_size).min(self.parts.len());
+        while pn < end {
+            if self.parts[pn].is_none() {
+                match self.hashmap[pn] {
+                    Some(ph) => {
+                        requested_hashes.extend_from_slice(&ph);
+                        self.outstanding_parts += 1;
+                        i += 1;
+                    }
+                    None => exhausted = HASHMAP_IS_EXHAUSTED,
+                }
+            }
+            pn += 1;
+            if i >= self.window || exhausted == HASHMAP_IS_EXHAUSTED {
+                break;
+            }
+        }
+
+        let mut payload = Vec::with_capacity(1 + MAPHASH_LEN + self.hash.len());
+        payload.push(exhausted);
+        if exhausted == HASHMAP_IS_EXHAUSTED {
+            // last_map_hash = self.hashmap[self.hashmap_height-1]
+            let last = self
+                .hashmap
+                .get(self.hashmap_height.wrapping_sub(1))
+                .and_then(|o| o.as_ref());
+            if let Some(lmh) = last {
+                payload.extend_from_slice(lmh);
+            }
+            self.waiting_for_hmu = true;
+        }
+        payload.extend_from_slice(&self.hash);
+        payload.extend_from_slice(&requested_hashes);
+        Some(payload)
+    }
+
+    /// `receive_part(packet)` (`:828-928`, функциональное ядро):
+    /// dedup в `parts[]`, продвижение `consecutive_completed_height`,
+    /// рост окна при `outstanding_parts==0`. (RTT/rate/EIFR — carry.)
+    pub fn on_part(&mut self, part_data: &[u8]) -> PartOutcome {
+        if self.failed {
+            return PartOutcome::InFlight;
+        }
+        let part_hash = map_hash(part_data, &self.random_hash);
+
+        let ci = self.consecutive_completed_height.max(0) as usize;
+        let scan_end = (ci + self.window).min(self.hashmap.len());
+        let mut idx = ci;
+        while idx < scan_end {
+            if self.hashmap[idx] == Some(part_hash) && self.parts[idx].is_none() {
+                self.parts[idx] = Some(part_data.to_vec());
+                self.received_count += 1;
+                self.outstanding_parts -= 1;
+                if idx as i64 == self.consecutive_completed_height + 1 {
+                    self.consecutive_completed_height = idx as i64;
+                }
+                let mut cp = (self.consecutive_completed_height + 1) as usize;
+                while cp < self.parts.len() && self.parts[cp].is_some() {
+                    self.consecutive_completed_height = cp as i64;
+                    cp += 1;
+                }
+            }
+            idx += 1;
+        }
+
+        if self.received_count == self.total_parts {
+            PartOutcome::ReadyToAssemble
+        } else if self.outstanding_parts == 0 {
+            // window adapt (`:900-904`)
+            if self.window < self.window_max {
+                self.window += 1;
+                if (self.window - self.window_min) > (WINDOW_FLEXIBILITY - 1) {
+                    self.window_min += 1;
+                }
+            }
+            PartOutcome::NeedRequest
+        } else {
+            PartOutcome::InFlight
+        }
+    }
+
+    /// `assemble` (`:672-723`) + `prove` (`:752-757`). `decrypt` —
+    /// шов link-decrypt (sans-io: AES в драйвере; `None`⇒ошибка
+    /// дешифровки ⇒ CORRUPT, как python-исключение).
+    pub fn assemble<F>(&mut self, decrypt: F) -> Result<AssembleOutcome, ReceiverError>
+    where
+        F: FnOnce(&[u8]) -> Option<Vec<u8>>,
+    {
+        if self.received_count != self.total_parts {
+            return Err(ReceiverError::NotComplete);
+        }
+        // stream = b"".join(self.parts)
+        let mut stream = Vec::new();
+        for p in &self.parts {
+            match p {
+                Some(b) => stream.extend_from_slice(b),
+                None => return Err(ReceiverError::NotComplete),
+            }
+        }
+
+        let decrypted = if self.encrypted {
+            match decrypt(&stream) {
+                Some(d) => d,
+                None => {
+                    self.failed = true;
+                    return Ok(AssembleOutcome::Corrupt);
+                }
+            }
+        } else {
+            stream
+        };
+
+        // strip random hash prefix (`:682`: data = data[RANDOM_HASH_SIZE:])
+        if decrypted.len() < RANDOM_HASH_SIZE {
+            return Ok(AssembleOutcome::Corrupt);
+        }
+        let body = &decrypted[RANDOM_HASH_SIZE..];
+
+        let self_data = if !self.compressed {
+            body.to_vec()
+        } else {
+            match decompress_bombguarded(body, AUTO_COMPRESS_MAX_SIZE) {
+                Ok(d) => d,
+                Err(ReceiverError::DecompressionBomb) => {
+                    self.failed = true;
+                    return Ok(AssembleOutcome::Corrupt);
+                }
+                Err(e) => return Err(e),
+            }
+        };
+
+        // calculated_hash = full_hash(self.data + self.random_hash)
+        let calculated = resource_hash(&self_data, &self.random_hash);
+        if calculated.as_slice() != self.hash.as_slice() {
+            return Ok(AssembleOutcome::Corrupt);
+        }
+
+        // metadata extract (`:696-706`): только seg 1 ∧ has_metadata.
+        let (metadata, data) = if self.has_metadata && self.segment_index == 1 {
+            if self_data.len() < 3 {
+                return Ok(AssembleOutcome::Corrupt);
+            }
+            let msize = (self_data[0] as usize) << 16
+                | (self_data[1] as usize) << 8
+                | (self_data[2] as usize);
+            if 3 + msize > self_data.len() {
+                return Ok(AssembleOutcome::Corrupt);
+            }
+            (
+                Some(self_data[3..3 + msize].to_vec()),
+                self_data[3 + msize..].to_vec(),
+            )
+        } else {
+            (None, self_data.clone())
+        };
+
+        // prove: proof = full_hash(self.data + self.hash)
+        let proof = expected_proof(&self_data, &self.hash);
+        let proof_payload = pack_resource_proof(&self.hash, &proof);
+
+        Ok(AssembleOutcome::Complete(Assembled {
+            data,
+            metadata,
+            proof_payload,
+        }))
+    }
+
+    /// Получено `RESOURCE_RCL`/ошибка → пометить failed (`cancel`).
+    pub fn cancel(&mut self) {
+        self.failed = true;
+    }
+
+    /// Прогресс приёма `[0.0,1.0]` (`get_segment_progress` `:1183-1192`).
+    pub fn progress(&self) -> f64 {
+        if self.total_parts == 0 {
+            return 1.0;
+        }
+        (self.received_count as f64 / self.total_parts as f64).min(1.0)
+    }
+}
+
+/// bz2-распаковка с decompression-bomb guard (`Resource.py:686-692`:
+/// `BZ2Decompressor().decompress(data, max_length=max_decompressed_
+/// size)`; `if not decompressor.eof: CORRUPT`). Лимит =
+/// `AUTO_COMPRESS_MAX_SIZE` (64 MiB). Паттерн зеркалит min-channel
+/// `decompress_chunk`, но без upfront-аллокации лимита (64 MiB).
+fn decompress_bombguarded(data: &[u8], limit: usize) -> Result<Vec<u8>, ReceiverError> {
+    let mut dec = bzip2::read::BzDecoder::new(data);
+    let mut out: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match dec.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len() + n > limit {
+                    return Err(ReceiverError::DecompressionBomb);
+                }
+                out.extend_from_slice(&buf[..n]);
+            }
+            Err(e) => return Err(ReceiverError::Decompress(e.to_string())),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use min_packet::resource::compose_adv_flags;
+
+    /// Построить adv + part'ы для plaintext (identity-«шифрование»),
+    /// без сжатия. `sdu` мал → несколько part'ов.
+    fn make_plain(payload: &[u8], sdu: usize) -> (ResourceAdvertisement, Vec<Vec<u8>>) {
+        let random_hash = vec![0x01, 0x02, 0x03, 0x04];
+        // sender: data = random_hash[:4] + payload (no compress, no enc)
+        let mut stream = random_hash.clone();
+        stream.extend_from_slice(payload);
+        // resource.hash = full_hash(payload + random_hash)  (data перед
+        // random-префиксом/шифрованием = исходный payload; см. R3).
+        let rhash = resource_hash(payload, &random_hash);
+        let total_parts = stream.len().div_ceil(sdu);
+        let mut parts = Vec::new();
+        let mut hashmap = Vec::new();
+        for i in 0..total_parts {
+            let chunk = stream[i * sdu..((i + 1) * sdu).min(stream.len())].to_vec();
+            hashmap.extend_from_slice(&map_hash(&chunk, &random_hash));
+            parts.push(chunk);
+        }
+        let adv = ResourceAdvertisement {
+            t: stream.len() as u64,
+            d: payload.len() as u64,
+            n: total_parts as u64,
+            h: rhash.to_vec(),
+            r: random_hash,
+            o: rhash.to_vec(),
+            i: 1,
+            l: 1,
+            q: None,
+            f: compose_adv_flags(false, false, false, false, false, false),
+            m: hashmap,
+        };
+        (adv, parts)
+    }
+
+    #[test]
+    fn receiver_full_path_no_enc_no_compress() {
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+
+        // hashmap влез в одно adv (n < HASHMAP_MAX_LEN) — REQ готов.
+        let req = rx.take_request().expect("first request");
+        assert_eq!(req[0], HASHMAP_IS_NOT_EXHAUSTED);
+
+        // Фидим part'ы (в порядке), пока не ReadyToAssemble.
+        let mut outcome = PartOutcome::InFlight;
+        for p in &parts {
+            outcome = rx.on_part(p);
+        }
+        assert_eq!(outcome, PartOutcome::ReadyToAssemble);
+        assert_eq!(rx.progress(), 1.0);
+
+        match rx.assemble(|s| Some(s.to_vec())).unwrap() {
+            AssembleOutcome::Complete(a) => {
+                assert_eq!(a.data, payload, "round-trip payload");
+                assert_eq!(a.metadata, None);
+                assert_eq!(a.proof_payload.len(), 64);
+                assert_eq!(&a.proof_payload[..32], adv.h.as_slice());
+            }
+            AssembleOutcome::Corrupt => panic!("должно собраться"),
+        }
+    }
+
+    #[test]
+    fn receiver_corrupt_on_wrong_hash() {
+        let payload = b"corrupt me".to_vec();
+        let sdu = 64;
+        let (mut adv, parts) = make_plain(&payload, sdu);
+        adv.h = vec![0xFF; 32]; // подделанный hash
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        for p in &parts {
+            rx.on_part(p);
+        }
+        assert_eq!(
+            rx.assemble(|s| Some(s.to_vec())).unwrap(),
+            AssembleOutcome::Corrupt
+        );
+    }
+
+    #[test]
+    fn receiver_compressed_path_roundtrip() {
+        use std::io::Write;
+        let payload: Vec<u8> = (0..3000u32).map(|x| (x % 17) as u8).collect();
+        let random_hash = vec![0x09, 0x08, 0x07, 0x06];
+        // sender: stream = random_hash[:4] + bz2(payload)
+        let mut enc =
+            bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+        enc.write_all(&payload).unwrap();
+        let compressed = enc.finish().unwrap();
+        let mut stream = random_hash.clone();
+        stream.extend_from_slice(&compressed);
+        let rhash = resource_hash(&payload, &random_hash);
+
+        let sdu = 200;
+        let total = stream.len().div_ceil(sdu);
+        let mut parts = Vec::new();
+        let mut hm = Vec::new();
+        for i in 0..total {
+            let ch = stream[i * sdu..((i + 1) * sdu).min(stream.len())].to_vec();
+            hm.extend_from_slice(&map_hash(&ch, &random_hash));
+            parts.push(ch);
+        }
+        let adv = ResourceAdvertisement {
+            t: stream.len() as u64,
+            d: payload.len() as u64,
+            n: total as u64,
+            h: rhash.to_vec(),
+            r: random_hash,
+            o: rhash.to_vec(),
+            i: 1,
+            l: 1,
+            q: None,
+            f: compose_adv_flags(false, true, false, false, false, false), // compressed
+            m: hm,
+        };
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        for p in &parts {
+            rx.on_part(p);
+        }
+        match rx.assemble(|s| Some(s.to_vec())).unwrap() {
+            AssembleOutcome::Complete(a) => assert_eq!(a.data, payload),
+            AssembleOutcome::Corrupt => panic!("compressed round-trip должен собраться"),
+        }
+    }
+
+    #[test]
+    fn receiver_dedup_idempotent_parts() {
+        let payload = b"dedupe".to_vec();
+        let sdu = 4;
+        let (adv, parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        rx.take_request();
+        // Шлём каждую part дважды — received_count не должен переполнить.
+        for p in &parts {
+            rx.on_part(p);
+            rx.on_part(p);
+        }
+        assert_eq!(rx.received_count, parts.len());
+        match rx.assemble(|s| Some(s.to_vec())).unwrap() {
+            AssembleOutcome::Complete(a) => assert_eq!(a.data, payload),
+            AssembleOutcome::Corrupt => panic!(),
+        }
+    }
+}
