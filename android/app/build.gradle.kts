@@ -87,6 +87,16 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.navigation:navigation-compose:2.8.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
+    // MSGR-APPLOCK A4: ProcessLifecycleOwner (relock ТОЛЬКО при фоне
+    // всего процесса — не при picker/scanner external-Activity; иначе
+    // ломался бы каждый attach, advisor) + BiometricPrompt (требует
+    // FragmentActivity; тянет androidx.fragment транзитивно).
+    implementation("androidx.lifecycle:lifecycle-process:2.8.6")
+    implementation("androidx.biometric:biometric:1.1.0")
+    // biometric:1.1.0 тянет fragment:1.2.5 (старый — ломает
+    // registerForActivityResult lint/runtime). Явно поднимаем до
+    // версии, выровненной с activity-compose 1.9.x / lifecycle 2.8.x.
+    implementation("androidx.fragment:fragment:1.8.4")
     implementation("com.google.zxing:core:3.5.3") // QR encode (no camera)
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // QR scan (UX-C)
     implementation("com.jakewharton.timber:timber:5.0.1") // structured logging

@@ -10,8 +10,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -19,7 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import org.min.android.di.AppContainer
@@ -34,7 +34,7 @@ import org.min.android.ui.theme.MinTheme
  * публикует binder в [AppContainer]; ViewModel'и читают его реактивно.
  * NodeApi напрямую не трогает (владелец — MinApp singleton, decision A).
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private var bound = false
     private val connection = object : ServiceConnection {
@@ -50,11 +50,18 @@ class MainActivity : ComponentActivity() {
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* silent if denied */ }
 
+    // MSGR-APPLOCK A4: vault + реактивное «замок включён». `isEnabled()`
+    // не реактивен сам по себе → держим snapshot-state-поле,
+    // обновляемое в onStart() (возврат из фона / после включения в
+    // Settings → recomposition gate'а).
+    private val appLockVault by lazy { AppLockVault.real(MinApp.from(this).prefs) }
+    private val lockEnabled = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         maybeRequestNotifications()
         val onboarded = MinApp.from(this).isOnboarded
-        val lockPrefs = MinApp.from(this).prefs
+        lockEnabled.value = appLockVault.isEnabled()
         setContent {
             MinTheme {
                 Surface(
@@ -63,15 +70,17 @@ class MainActivity : ComponentActivity() {
                         .safeDrawingPadding(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    // MSGR-APPLOCK A3: gate перекрывает ВЕСЬ UI пока
-                    // PIN не введён (только если замок включён).
-                    // unlocked = сеансовый флаг (A4 ProcessLifecycleOwner
-                    // сбрасывает на уход процесса в фон).
-                    val vault = remember { AppLockVault.real(lockPrefs) }
+                    // MSGR-APPLOCK A3/A4: gate перекрывает ВЕСЬ UI пока
+                    // PIN не введён. `lockEnabled` = snapshot-state поле
+                    // Activity (обновляется в onStart → recomposition на
+                    // возврате из фона / после включения в Settings).
+                    // `unlocked` = сеансовый флаг (ProcessLifecycleOwner
+                    // ON_STOP → AppContainer.lock()).
+                    val enabled by lockEnabled
                     val unlocked by AppContainer.unlocked.collectAsState()
-                    if (vault.isEnabled() && !unlocked) {
+                    if (enabled && !unlocked) {
                         LockGateScreen(
-                            vault = vault,
+                            vault = appLockVault,
                             onUnlocked = { AppContainer.setUnlocked(true) },
                         )
                     } else {
@@ -87,6 +96,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // MSGR-APPLOCK A4: пере-читать «замок включён» на каждый ON_START
+        // (возврат из фона / включили в Settings) → recomposition gate'а.
+        // Relock делает ProcessLifecycleOwner ON_STOP (AppContainer.lock()).
+        lockEnabled.value = appLockVault.isEnabled()
         // До онбординга / без identity узла нет — не биндим (Service не
         // создаётся, нет idle-FGS). Тот же предикат, что и FGS-старт в MinApp.
         if (MinApp.from(this).canRunNode()) bindNode()

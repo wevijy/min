@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -29,9 +31,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.delay
 import org.min.android.AppLockCrypto
 import org.min.android.AppLockVault
@@ -85,6 +90,38 @@ fun LockGateScreen(
             if (delaySec > 0) lockRemaining = delaySec
         }
     }
+
+    val ctx = LocalContext.current
+    val bioTitle = stringResource(R.string.applock_biometric_title)
+    val bioCancel = stringResource(R.string.applock_biometric_cancel)
+    val bioOk = remember {
+        vault.isBiometricEnabled() &&
+            BiometricManager.from(ctx).canAuthenticate(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK,
+            ) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+    fun promptBiometric() {
+        val activity = ctx as? FragmentActivity ?: return
+        val prompt = BiometricPrompt(
+            activity,
+            ContextCompat.getMainExecutor(ctx),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    result: BiometricPrompt.AuthenticationResult,
+                ) = onUnlocked()
+            },
+        )
+        prompt.authenticate(
+            BiometricPrompt.PromptInfo.Builder()
+                .setTitle(bioTitle)
+                .setNegativeButtonText(bioCancel)
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                .build(),
+        )
+    }
+    // Авто-prompt один раз при входе на экран (Telegram-like); если
+    // юзер отменил — остаётся PIN + кнопка ниже как fallback.
+    LaunchedEffect(Unit) { if (bioOk) promptBiometric() }
 
     Column(
         modifier = Modifier
@@ -171,6 +208,14 @@ fun LockGateScreen(
         }
 
         Spacer(Modifier.height(8.dp))
+        if (bioOk && !locked) {
+            TextButton(onClick = { promptBiometric() }) {
+                Text(
+                    stringResource(R.string.applock_biometric_use),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
         TextButton(onClick = { showForgot = true }) {
             Text(
                 stringResource(R.string.applock_forgot),

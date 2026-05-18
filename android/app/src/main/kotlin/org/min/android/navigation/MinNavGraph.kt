@@ -19,6 +19,7 @@ import org.min.android.ui.chats.ChatListScreen
 import org.min.android.ui.identity.IdentityScreen
 import org.min.android.ui.nearby.NearbyScreen
 import org.min.android.ui.onboarding.OnboardingScreen
+import org.min.android.ui.applock.AppLockSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
 import org.min.android.ui.verify.VerifyScreen
@@ -28,6 +29,7 @@ object Routes {
     const val MAIN = "main"
     const val IDENTITY = "identity"
     const val NET = "net"
+    const val APPLOCK = "applock"
     const val CHAT = "chat" // chat/{hash}/{name}
     const val VERIFY = "verify" // verify/{hash}/{name}
 }
@@ -82,11 +84,15 @@ fun MinNavGraph(
                     onTab = { tab = it },
                     onOpenIdentity = { navController.navigate(Routes.IDENTITY) },
                     onOpenNet = { navController.navigate(Routes.NET) },
+                    onOpenAppLock = { navController.navigate(Routes.APPLOCK) },
                 )
             }
         }
         composable(Routes.IDENTITY) {
             IdentityScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.APPLOCK) {
+            AppLockSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.NET) {
             val activity = LocalContext.current as ComponentActivity

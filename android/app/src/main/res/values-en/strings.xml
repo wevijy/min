@@ -133,4 +133,31 @@
     <string name="applock_forgot">Forgot PIN?</string>
     <string name="applock_forgot_body">The PIN cannot be recovered — it only guards against someone accessing an unlocked device. Resetting removes the lock. Your messages stay intact (they are encrypted separately).</string>
     <string name="applock_forgot_confirm">Reset lock</string>
+    <!-- MSGR-APPLOCK A4: settings + biometrics -->
+    <string name="s_applock">App lock</string>
+    <string name="s_applock_sub">PIN and biometrics on launch</string>
+    <string name="applock_title">App lock</string>
+    <string name="applock_enable">Enable app lock</string>
+    <string name="applock_enable_sub">Ask for PIN when opening</string>
+    <string name="applock_change">Change PIN</string>
+    <string name="applock_biometric">Biometrics</string>
+    <string name="applock_biometric_sub">Unlock with fingerprint/face</string>
+    <string name="applock_biometric_unavailable">Not available on this device</string>
+    <string name="applock_biometric_title">Unlock Min</string>
+    <string name="applock_biometric_cancel">Use PIN</string>
+    <string name="applock_biometric_use">Use biometrics</string>
+    <string name="applock_footer">The PIN guards against access to an unlocked device. There is no recovery: message at-rest encryption is handled separately.</string>
+    <string name="applock_set_title">Set a PIN</string>
+    <string name="applock_change_verify">Current PIN</string>
+    <string name="applock_change_new">New PIN</string>
+    <string name="applock_disable_title">Disable app lock?</string>
+    <string name="applock_disable_body">The PIN will be removed. The app will stop asking for it on launch.</string>
+    <string name="applock_disable_confirm">Disable</string>
+    <string name="applock_pin_new">PIN (4–12 digits)</string>
+    <string name="applock_pin_confirm">Repeat PIN</string>
+    <string name="applock_pin_current">Enter current PIN</string>
+    <string name="applock_pin_policy">PIN: 4–12 digits</string>
+    <string name="applock_pin_mismatch">PIN does not match</string>
+    <string name="applock_save">Save</string>
+    <string name="applock_continue">Next</string>
 </resources>

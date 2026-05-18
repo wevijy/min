@@ -6,6 +6,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import org.min.android.di.AppContainer
 import org.min.android.service.MinService
 import timber.log.Timber
 import uniffi.min_ffi.NodeApi
@@ -27,6 +31,19 @@ class MinApp : Application() {
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             Timber.plant(Timber.DebugTree())
         }
+        // MSGR-APPLOCK A4: relock когда ВЕСЬ процесс ушёл в фон.
+        // ProcessLifecycleOwner.ON_STOP файрит только при настоящем
+        // backgrounding (task switcher/home), НЕ при transient
+        // Activity-переходе (photo/file picker, QR-scanner, intent-
+        // result) — иначе каждый attach под замком терял бы результат
+        // (advisor-критфикс vs наивный MainActivity.onStop).
+        ProcessLifecycleOwner.get().lifecycle.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onStop(owner: LifecycleOwner) {
+                    AppContainer.lock()
+                }
+            },
+        )
         // FGS только когда есть что гонять: до онбординга / без identity узла
         // нет — не показываем idle-нотификацию и не создаём Service впустую.
         // После онбординга Service поднимает MainActivity.onOnboardingComplete().

@@ -36,6 +36,7 @@ fun SettingsScreen(
     onTab: (String) -> Unit,
     onOpenIdentity: () -> Unit,
     onOpenNet: () -> Unit,
+    onOpenAppLock: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val name = MinApp.from(ctx).activeIdentity ?: "—"
@@ -72,6 +73,7 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
                 SettingsRow(MinIcons.User, R.string.s_account, R.string.s_account_sub, onOpenIdentity)
                 SettingsRow(MinIcons.Sliders, R.string.s_net, R.string.s_net_sub, onOpenNet)
+                SettingsRow(MinIcons.Shield, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
                 SettingsRow(MinIcons.Info, R.string.s_about, R.string.s_about_sub) { /* 4c+: About */ }
             }
         }

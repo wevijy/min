@@ -137,4 +137,31 @@
     <string name="applock_forgot">Забыли PIN?</string>
     <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет замок. Ваши сообщения сохранятся (они зашифрованы отдельно).</string>
     <string name="applock_forgot_confirm">Сбросить замок</string>
+    <!-- MSGR-APPLOCK A4: настройки + биометрия -->
+    <string name="s_applock">Блокировка приложения</string>
+    <string name="s_applock_sub">PIN-код и биометрия на вход</string>
+    <string name="applock_title">Блокировка приложения</string>
+    <string name="applock_enable">Включить блокировку</string>
+    <string name="applock_enable_sub">Запрашивать PIN при открытии</string>
+    <string name="applock_change">Сменить PIN</string>
+    <string name="applock_biometric">Биометрия</string>
+    <string name="applock_biometric_sub">Разблокировка отпечатком/лицом</string>
+    <string name="applock_biometric_unavailable">Недоступно на этом устройстве</string>
+    <string name="applock_biometric_title">Разблокировать Min</string>
+    <string name="applock_biometric_cancel">Ввести PIN</string>
+    <string name="applock_biometric_use">Войти по биометрии</string>
+    <string name="applock_footer">PIN — защита от чужого доступа к разблокированному устройству. Восстановления нет: at-rest-шифрование сообщений обеспечивает отдельный механизм.</string>
+    <string name="applock_set_title">Задайте PIN</string>
+    <string name="applock_change_verify">Текущий PIN</string>
+    <string name="applock_change_new">Новый PIN</string>
+    <string name="applock_disable_title">Отключить блокировку?</string>
+    <string name="applock_disable_body">PIN будет удалён. Приложение перестанет запрашивать его при открытии.</string>
+    <string name="applock_disable_confirm">Отключить</string>
+    <string name="applock_pin_new">PIN (4–12 цифр)</string>
+    <string name="applock_pin_confirm">Повторите PIN</string>
+    <string name="applock_pin_current">Введите текущий PIN</string>
+    <string name="applock_pin_policy">PIN: 4–12 цифр</string>
+    <string name="applock_pin_mismatch">PIN не совпадает</string>
+    <string name="applock_save">Сохранить</string>
+    <string name="applock_continue">Далее</string>
 </resources>
