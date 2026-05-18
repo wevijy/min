@@ -113,6 +113,8 @@
     <string name="chat_send_hint">Will be sent over local mesh</string>
     <string name="chat_unverified">unverified</string>
     <string name="chat_empty">No messages yet</string>
+    <!-- MSGR-BLOCK (mute-only): toggle in chat header menu -->
+    <string name="chat_mute_notifs">Mute notifications</string>
     <string name="qr_title">Your QR code</string>
     <string name="qr_hint">Show it to a friend nearby so they can add you.</string>
     <string name="close">Close</string>

@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +74,11 @@ fun ChatScreen(
     var ttlMenuOpen by remember { mutableStateOf(false) }
     var ttlSel by remember(peerHashHex) {
         mutableStateOf(nodeVm.contactTtlSeconds(peerHashHex))
+    }
+    // MSGR-BLOCK (mute-only): локальное состояние mute, как ttlSel
+    // (sealed-prefs, единственный мутатор — этот экран; reset по peerHashHex).
+    var muted by remember(peerHashHex) {
+        mutableStateOf(nodeVm.isContactMuted(peerHashHex))
     }
     // MSGR-REPLY R3: цитируемое сообщение (transient, per-chat —
     // как ttlSel; сброс при смене чата ключом peerHashHex).
@@ -233,6 +239,27 @@ fun ChatScreen(
                             },
                         )
                     }
+                    HorizontalDivider()
+                    // MSGR-BLOCK (mute-only): сообщения по-прежнему
+                    // приходят, гасится лишь missed-нотификация.
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_mute_notifs)) },
+                        trailingIcon = {
+                            if (muted) {
+                                Icon(
+                                    MinIcons.Check2,
+                                    null,
+                                    tint = MaterialTheme.minColors.ok,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        },
+                        onClick = {
+                            muted = !muted
+                            nodeVm.setContactMuted(peerHashHex, muted)
+                            ttlMenuOpen = false
+                        },
+                    )
                 }
             }
             IconButton(onClick = onVerify) {

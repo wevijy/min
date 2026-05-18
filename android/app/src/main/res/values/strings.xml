@@ -116,6 +116,8 @@
     <string name="chat_send_hint">Будет отправлено через локальную сеть</string>
     <string name="chat_unverified">не проверено</string>
     <string name="chat_empty">Сообщений пока нет</string>
+    <!-- MSGR-BLOCK (mute-only): тоггл в header-меню чата -->
+    <string name="chat_mute_notifs">Без уведомлений</string>
     <string name="qr_title">Ваш QR-код</string>
     <string name="qr_hint">Покажите другу рядом, чтобы он вас добавил.</string>
     <string name="close">Закрыть</string>

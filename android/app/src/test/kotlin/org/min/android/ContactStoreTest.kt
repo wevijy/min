@@ -112,6 +112,47 @@ class ContactStoreTest {
         assertTrue(ContactStore(prefs).isVerified("h")) // переживает «рестарт»
     }
 
+    // --- MSGR-BLOCK (mute-only): per-dest-hash mute-флаг ---
+
+    @Test
+    fun unmuted_by_default() {
+        assertFalse(ContactStore(FakePrefs()).isMuted("h"))
+    }
+
+    @Test
+    fun set_muted_then_true_then_clear() {
+        val s = ContactStore(FakePrefs())
+        s.setMuted("h", true)
+        assertTrue(s.isMuted("h"))
+        s.setMuted("h", false)
+        assertFalse(s.isMuted("h"))
+    }
+
+    @Test
+    fun muted_is_per_dest_hash_isolated() {
+        val s = ContactStore(FakePrefs())
+        s.setMuted("hashA", true)
+        assertTrue(s.isMuted("hashA"))
+        assertFalse(s.isMuted("hashB"))
+    }
+
+    @Test
+    fun muted_independent_of_name_lifecycle() {
+        val s = ContactStore(FakePrefs())
+        s.setMuted("h", true)
+        s.setName("h", "Grace")
+        s.setName("h", null)
+        assertTrue(s.isMuted("h"))
+        assertNull(s.nameFor("h"))
+    }
+
+    @Test
+    fun muted_persists_across_new_store_same_prefs() {
+        val prefs = FakePrefs()
+        ContactStore(prefs).setMuted("h", true)
+        assertTrue(ContactStore(prefs).isMuted("h")) // переживает «рестарт»
+    }
+
     // --- MSGR-EPHEMERAL E1b-UI: per-chat TTL «исчезающих» (per-dest-hash) ---
 
     @Test

@@ -22,6 +22,7 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun key(hash: String) = "contact.$hash"
     private fun verifiedKey(hash: String) = "contact.$hash.verified"
     private fun ttlKey(hash: String) = "contact.$hash.ttl_s"
+    private fun mutedKey(hash: String) = "contact.$hash.muted"
 
     /** Сохранённый alias, либо `null` если не задан. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
@@ -71,6 +72,25 @@ class ContactStore(private val prefs: ContactPrefs) {
             prefs.putString(ttlKey(hash), secs.toString())
         } else {
             prefs.remove(ttlKey(hash))
+        }
+    }
+
+    /**
+     * MSGR-BLOCK (mute-only): заглушены ли уведомления о пропущенных
+     * сообщениях от dest-hash. Привязан к **dest-hash** (как verified):
+     * ротация identity = другой dest-hash = заново НЕ заглушено.
+     * Сообщения по-прежнему принимаются (mute ≠ block) — гасится лишь
+     * missed-нотификация ([MinService.onInboundLxmf]). Sealed at-rest
+     * (SEC-1c) — backing prefs обёрнут [SealingContactPrefs] в NodeViewModel.
+     */
+    fun isMuted(hash: String): Boolean = prefs.getString(mutedKey(hash)) == "1"
+
+    /** Пометить/снять mute для dest-hash. Хранится sealed (SEC-1c). */
+    fun setMuted(hash: String, muted: Boolean) {
+        if (muted) {
+            prefs.putString(mutedKey(hash), "1")
+        } else {
+            prefs.remove(mutedKey(hash))
         }
     }
 }

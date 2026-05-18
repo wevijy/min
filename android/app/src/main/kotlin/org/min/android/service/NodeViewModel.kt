@@ -180,6 +180,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         contactStore.setTtlSeconds(hash, secs)
     }
 
+    /** MSGR-BLOCK (mute-only): заглушены ли missed-нотификации контакта. */
+    fun isContactMuted(hash: String): Boolean = contactStore.isMuted(hash)
+
+    /** Пометить/снять mute (sealed at-rest, SEC-1c). Mute ≠ block: */
+    fun setContactMuted(hash: String, muted: Boolean) {
+        contactStore.setMuted(hash, muted)
+    }
+
     private fun publish() {
         _state.update {
             it.copy(

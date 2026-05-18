@@ -324,6 +324,11 @@ class MinService : Service() {
      */
     private fun onInboundLxmf(ev: NodeEvent.LxmfReceived) {
         if (AppContainer.binder.value != null) return
+        // MSGR-BLOCK (mute-only): сообщение принимается обычным путём
+        // (event-loop → NodeViewModel reduce), но missed-нотификация от
+        // заглушённого отправителя подавляется — НЕ record'им (не попадёт
+        // ни в счётчик, ни в InboxStyle).
+        if (contacts.isMuted(ev.sourceHashHex)) return
         missed.record(ev.sourceHashHex)
         val perSender = missed.bySender()
         // N2 atomicity: summary «N» из ТОГО ЖЕ снимка, что и строки —
