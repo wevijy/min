@@ -19,3 +19,5 @@ rand = { workspace = true }
 x25519-dalek = { workspace = true }
 thiserror = { workspace = true }
 hex = { workspace = true }
+argon2 = { workspace = true }
+zeroize = { workspace = true }

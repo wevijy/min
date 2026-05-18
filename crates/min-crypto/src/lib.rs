@@ -14,6 +14,7 @@ pub mod hkdf_kdf;
 pub mod identity_crypto;
 pub mod link;
 pub mod pkcs7;
+pub mod recovery;
 pub mod token;
 
 pub use at_rest::{is_sealed, seal, unseal, AtRestError};
