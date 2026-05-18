@@ -544,6 +544,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             content: lxmf.content,
                                             verified: lxmf.verified,
                                             reply_quote: lxmf.reply_quote,
+                                            image: lxmf.image,
+                                            files: lxmf.files,
                                         });
                                     }
                                 }
@@ -634,8 +636,11 @@ async fn handle_command<T: Transport>(
             content,
             ttl_secs,
             reply_quote,
+            image,
+            files,
         } => {
             let now_ms = min_store::now_ms();
+            let has_attach = image.is_some() || !files.is_empty();
 
             // --- HIT: путь известен — отправляем сразу. ---
             if let Some(path_entry) = path_table.get(&recipient_hash) {
@@ -645,16 +650,46 @@ async fn handle_command<T: Transport>(
                     .map(|d| d.as_secs_f64())
                     .unwrap_or(0.0);
 
-                let (wire, packet_hash) = match build_lxmf_datapacket(
-                    me, &recipient_pub, recipient_hash, &title, &content, timestamp,
-                    ttl_secs, reply_quote.as_deref(),
-                ) {
+                // MSGR-ATTACH/FILE R4b: вложение → build_with_attachments.
+                // Малое (≤ OPPORTUNISTIC_LXMF_MAX) едет через proven
+                // opportunistic single-packet; большое → честный Failed
+                // (Resource-over-Link протокол доказан 2-node e2e,
+                // production node_loop-driving = carry R4b-integ; НЕ
+                // молча шлём обрезанное). Без вложений — путь не тронут.
+                let built = if has_attach {
+                    crate::sender::build_lxmf_datapacket_with_attachments(
+                        me,
+                        &recipient_pub,
+                        recipient_hash,
+                        &content,
+                        timestamp,
+                        ttl_secs,
+                        reply_quote.as_deref(),
+                        image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+                        &files,
+                    )
+                } else {
+                    build_lxmf_datapacket(
+                        me, &recipient_pub, recipient_hash, &title, &content, timestamp,
+                        ttl_secs, reply_quote.as_deref(),
+                    )
+                };
+                let (wire, packet_hash) = match built {
                     Ok(t) => t,
                     Err(e) => {
-                        warn!(error = %e, "build_lxmf_datapacket failed");
+                        let reason = if has_attach {
+                            format!(
+                                "attachment exceeds opportunistic MDU — \
+                                 Resource-over-Link delivery is R4b-integ \
+                                 carry (protocol proven 2-node e2e): {e}"
+                            )
+                        } else {
+                            format!("build: {e}")
+                        };
+                        warn!(error = %e, has_attach, "lxmf datapacket build failed");
                         emit(events_tx, NodeEvent::SendReceipt {
                             send_id,
-                            status: SendStatus::Failed { reason: format!("build: {e}") },
+                            status: SendStatus::Failed { reason },
                         });
                         return;
                     }
@@ -701,6 +736,25 @@ async fn handle_command<T: Transport>(
                     send_id, outbox_id, recipient_hash, wire, packet_hash,
                     store, transport, events_tx, now_ms,
                 ).await;
+                return;
+            }
+
+            // MSGR-ATTACH/FILE R4b honest-boundary: MISS-путь резюмит
+            // build_lxmf_datapacket БЕЗ вложений (pathfinder, :964) —
+            // молча терять image/files нельзя. Вложение требует
+            // known-path + (для крупного) Resource-over-Link =
+            // R4b-integ carry. Эмитим честный Failed, НЕ дропаем тихо.
+            if has_attach {
+                warn!(send_id = %send_id, "attachment send on unknown path — R4b-integ carry");
+                emit(events_tx, NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Failed {
+                        reason: "attachment send requires known path + \
+                                 Resource-over-Link (R4b-integ carry; \
+                                 protocol proven 2-node e2e)"
+                            .to_string(),
+                    },
+                });
                 return;
             }
 

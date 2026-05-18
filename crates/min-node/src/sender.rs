@@ -49,6 +49,47 @@ pub fn build_lxmf_datapacket(
     Ok((wire, packet_hash))
 }
 
+/// Консервативный потолок opportunistic single-packet LXMF wire
+/// (RNS `Reticulum.MTU=500` − HDLC/header запас). Сообщение с
+/// вложением больше этого НЕ влезает в один DataPacket ⇒ требует
+/// Resource-over-Link (R4a доказан e2e; production-driving в
+/// node_loop = carry [RNS-RES-R4b-integ]). Малые миниатюры/короткие
+/// файлы ≤ лимита проходят полностью через proven opportunistic-путь.
+pub const OPPORTUNISTIC_LXMF_MAX: usize = 440;
+
+/// Как [`build_lxmf_datapacket`], но с LXMF reserved attach-полями
+/// (`min_lxmf::build_with_attachments`: `image`→`fields[0x06]`,
+/// `files`→`fields[0x05]`). `Err(SenderError::ShortBuffer)` если
+/// результирующий wire > [`OPPORTUNISTIC_LXMF_MAX`] (caller обязан
+/// эмитить честный Failed — Resource-путь = R4b-integ carry; НЕ
+/// молча шлём битый/обрезанный пакет).
+#[allow(clippy::too_many_arguments)]
+pub fn build_lxmf_datapacket_with_attachments(
+    me: &PrivateIdentity,
+    recipient_pub: &PublicIdentity,
+    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    content: &[u8],
+    timestamp: f64,
+    ttl_secs: Option<u32>,
+    reply_quote: Option<&str>,
+    image: Option<(&str, &[u8])>,
+    files: &[(String, Vec<u8>)],
+) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
+    let lxmf_bytes = min_lxmf::build_with_attachments(
+        me, dest_hash, timestamp, content, ttl_secs, reply_quote, image, files,
+    );
+    let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
+    let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
+    let wire = packet.to_bytes();
+    if wire.len() > OPPORTUNISTIC_LXMF_MAX {
+        // Честная граница: большое вложение требует Resource-over-Link
+        // (протокол доказан 2-node e2e; node_loop-wiring = carry).
+        return Err(SenderError::ShortBuffer);
+    }
+    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
+    Ok((wire, packet_hash))
+}
+
 /// Обернуть УЖЕ готовые LXMF wire-байты (оригинальная подпись отправителя
 /// сохранена) в зашифрованный DataPacket для propagation-доставки получателю
 /// (Шаг 4.5 Phase 2b-3). В отличие от [`build_lxmf_datapacket`] НЕ строит и

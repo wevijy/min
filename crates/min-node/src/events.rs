@@ -40,6 +40,12 @@ pub enum NodeEvent {
         /// (`None` если нет/не-Min/малформ). Не персистится в inbox
         /// (R2-scope; кросс-рестарт = carry [MSGR-REPLY-persist]).
         reply_quote: Option<String>,
+        /// MSGR-ATTACH R4b: изображение из `fields[0x06]`
+        /// `(type, bytes)` (LXMF reserved FIELD_IMAGE). `None` нет.
+        image: Option<(String, Vec<u8>)>,
+        /// MSGR-FILE R4b: вложения `fields[0x05]`
+        /// `[(filename, bytes), …]` (LXMF FIELD_FILE_ATTACHMENTS).
+        files: Vec<(String, Vec<u8>)>,
     },
     /// Peer подключился к транспорту.
     PeerConnected { addr: PeerAddr },
@@ -96,6 +102,13 @@ pub enum NodeCommand {
         /// MSGR-REPLY R2: цитата-сниппет → LXMF wire `fields[0xFD]
         /// ["min:reply"]` (capped в codec). `None` = обычное сообщение.
         reply_quote: Option<String>,
+        /// MSGR-ATTACH R4b: изображение `(type, bytes)` →
+        /// `fields[0x06]`. Малое (укладывается в MDU) едет
+        /// opportunistic; большое → Resource-over-Link (R4b-integ).
+        image: Option<(String, Vec<u8>)>,
+        /// MSGR-FILE R4b: файлы `[(filename, bytes), …]` →
+        /// `fields[0x05]`.
+        files: Vec<(String, Vec<u8>)>,
     },
 }
 
@@ -135,6 +148,10 @@ pub struct LxmfOutcome {
     pub verified: bool,
     /// MSGR-REPLY R2: декодированная цитата (`lxmf.reply_quote`).
     pub reply_quote: Option<String>,
+    /// MSGR-ATTACH R4b: `lxmf.image` (`fields[0x06]`).
+    pub image: Option<(String, Vec<u8>)>,
+    /// MSGR-FILE R4b: `lxmf.files` (`fields[0x05]`).
+    pub files: Vec<(String, Vec<u8>)>,
 }
 
 /// Результат `handle_incoming_link_request`. `Some` — link зарегистрирован

@@ -204,6 +204,15 @@ impl From<CoreSendStatus> for SendStatus {
     }
 }
 
+/// MSGR-ATTACH/FILE R4b: одно вложение для FFI/Kotlin. Для image
+/// `name` = тип ("png"/"jpg"/"webp"); для файла `name` = имя файла.
+/// `bytes` — сырой контент (Kotlin `ByteArray`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Attachment {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
 /// FFI-уровневое событие. Аналог `min_node::NodeEvent` с UTF-8 lossy
 /// decoded строками вместо `Vec<u8>` (Kotlin work с `String` приятнее).
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -222,6 +231,10 @@ pub enum NodeEvent {
         verified: bool,
         /// MSGR-REPLY R2: цитата-сниппет (`None` = обычное сообщение).
         reply_quote: Option<String>,
+        /// MSGR-ATTACH R4b: изображение (`name`=тип). `None` нет.
+        image: Option<Attachment>,
+        /// MSGR-FILE R4b: файлы-вложения (`name`=имя файла).
+        files: Vec<Attachment>,
     },
     PeerConnected {
         addr: String,
@@ -262,6 +275,8 @@ impl From<CoreEvent> for NodeEvent {
                 content,
                 verified,
                 reply_quote,
+                image,
+                files,
             } => NodeEvent::LxmfReceived {
                 source_hash_hex: hex::encode(source_hash),
                 timestamp_unix: timestamp,
@@ -269,6 +284,11 @@ impl From<CoreEvent> for NodeEvent {
                 content: String::from_utf8_lossy(&content).into_owned(),
                 verified,
                 reply_quote,
+                image: image.map(|(name, bytes)| Attachment { name, bytes }),
+                files: files
+                    .into_iter()
+                    .map(|(name, bytes)| Attachment { name, bytes })
+                    .collect(),
             },
             CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
                 addr: fmt_transport_addr(&addr),
@@ -716,6 +736,7 @@ impl NodeApi {
     ///
     /// Phase 3a known limit: если `recipient_hash` неизвестен PathTable —
     /// сразу `Failed { reason: "NoPath" }` (pathfinder в Phase 3b).
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_lxmf(
         &self,
         send_id_hint: Option<String>,
@@ -724,6 +745,11 @@ impl NodeApi {
         content: String,
         ttl_secs: Option<u32>,
         reply_quote: Option<String>,
+        // MSGR-ATTACH R4b: image (`name`=тип png/jpg/webp); files
+        // (`name`=имя). Малое → opportunistic; большое → честный
+        // Failed (Resource-over-Link = R4b-integ carry).
+        image: Option<Attachment>,
+        files: Vec<Attachment>,
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
         let send_id = send_id_hint.unwrap_or_else(generate_send_id);
@@ -737,6 +763,8 @@ impl NodeApi {
             content: content.into_bytes(),
             ttl_secs,
             reply_quote,
+            image: image.map(|a| (a.name, a.bytes)),
+            files: files.into_iter().map(|a| (a.name, a.bytes)).collect(),
         };
         state.commands_tx.try_send(cmd).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {

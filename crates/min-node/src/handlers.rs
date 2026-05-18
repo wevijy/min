@@ -254,6 +254,8 @@ pub fn handle_incoming_data(
         content: lxmf.content,
         verified,
         reply_quote: lxmf.reply_quote,
+        image: lxmf.image,
+        files: lxmf.files,
     });
     out
 }
