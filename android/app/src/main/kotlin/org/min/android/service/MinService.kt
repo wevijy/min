@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.min.android.AppLockVault
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
 import org.min.android.MainActivity
@@ -60,6 +61,12 @@ class MinService : Service() {
     // плодим. `by lazy`: Service base-context отсутствует во
     // field-инициализаторе (нет AndroidViewModel.getApplication) —
     // строим при первом обращении (onInboundLxmf, после onCreate).
+    // MSGR-NOTIFY lock-redaction: read-only lock-state probe. `by lazy`
+    // по той же причине, что [contacts] (Service base-context).
+    private val appLock: AppLockVault by lazy {
+        AppLockVault.real(MinApp.from(this).prefs)
+    }
+
     private val contacts: ContactStore by lazy {
         ContactStore(
             SealingContactPrefs(
@@ -310,9 +317,10 @@ class MinService : Service() {
      * = summary «пропущено N всего». `notify()` при отозванном
      * POST_NOTIFICATIONS (Android 13+) = тихий no-op (не падаем; лог для
      * диагностики). NB (advisor): тела сообщений в нотиф НЕ кладём
-     * (InboxStyle, не MessagingStyle) ⇒ lock-redaction — будущий carry,
-     * не зависимость N3. N2: один отправитель → tap deep-link'ит прямо
-     * в его чат (intent-extra → nav-arg), несколько → open app.
+     * (InboxStyle, не MessagingStyle). lock-redaction: при включённом
+     * app-lock и заблокированном UI имена/счётчики НЕ раскрываются
+     * (generic «новые сообщения»). N2: один отправитель → tap deep-
+     * link'ит прямо в его чат (intent-extra → nav-arg), несколько → app.
      */
     private fun onInboundLxmf(ev: NodeEvent.LxmfReceived) {
         if (AppContainer.binder.value != null) return
@@ -322,10 +330,17 @@ class MinService : Service() {
         // без второго @Synchronized-вызова (race reset() между bySender()
         // и total() мог рассинхронить summary с суммой строк).
         val total = perSender.values.sum()
+        // MSGR-NOTIFY lock-redaction: app-lock включён И UI заблокирован
+        // → НЕ раскрываем «кто/сколько» на lock-screen/shade (иначе
+        // app-lock+FLAG_SECURE обходятся через нотиф-shade). Generic
+        // «новые сообщения». Deep-link extra (ниже) сохраняется: lock-
+        // gate перехватит тап и потребует PIN до показа чата (N2-дизайн).
+        val locked = appLock.isEnabled() && !AppContainer.unlocked.value
         Timber.i(
-            "MSGR-NOTIFY: missed=%d from %d sender(s) (app backgrounded)",
+            "MSGR-NOTIFY: missed=%d from %d sender(s), locked=%b (app backgrounded)",
             total,
             perSender.size,
+            locked,
         )
         // MSGR-NOTIFY N2: один отправитель → deep-link прямо в его чат
         // (intent-extra → nav-arg в MainActivity); несколько → открыть
@@ -353,22 +368,26 @@ class MinService : Service() {
             tapIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val summary = getString(R.string.msgs_notif_text, total)
-        val style = NotificationCompat.InboxStyle().setSummaryText(summary)
-        for ((hash, count) in perSender) {
-            val name = contacts.nameFor(hash) ?: hash.take(8)
-            style.addLine(getString(R.string.msgs_notif_line, name, count))
-        }
-        val notif = NotificationCompat.Builder(this, MSGR_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, MSGR_CHANNEL_ID)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(summary)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setStyle(style)
             .setAutoCancel(true)
             .setContentIntent(tap)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .build()
-        getSystemService(NotificationManager::class.java).notify(MSGR_NOTIF_ID, notif)
+        if (locked) {
+            // Никакого InboxStyle/имён/числа — только generic-строка.
+            builder.setContentText(getString(R.string.msgs_notif_locked))
+        } else {
+            val summary = getString(R.string.msgs_notif_text, total)
+            val style = NotificationCompat.InboxStyle().setSummaryText(summary)
+            for ((hash, count) in perSender) {
+                val name = contacts.nameFor(hash) ?: hash.take(8)
+                style.addLine(getString(R.string.msgs_notif_line, name, count))
+            }
+            builder.setContentText(summary).setStyle(style)
+        }
+        getSystemService(NotificationManager::class.java)
+            .notify(MSGR_NOTIF_ID, builder.build())
     }
 
     private fun updateNotification() {

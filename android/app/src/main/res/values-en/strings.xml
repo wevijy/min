@@ -101,6 +101,8 @@
 
     <!-- MSGR-NOTIFY N3: InboxStyle per-sender line — "name (count)" -->
     <string name="msgs_notif_line">%1$s (%2$d)</string>
+    <!-- MSGR-NOTIFY lock-redaction: generic text while app-lock is locked -->
+    <string name="msgs_notif_locked">You have new messages</string>
     <string name="perm_notif_rationale">Min runs as a background mesh node. The notification is required so message delivery isn\'t interrupted in the background.</string>
 
     <!-- chat -->

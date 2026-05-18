@@ -105,6 +105,8 @@
     <string name="msgs_notif_text">Пропущено сообщений: %1$d</string>
     <!-- MSGR-NOTIFY N3: строка InboxStyle на отправителя — «имя (кол-во)» -->
     <string name="msgs_notif_line">%1$s (%2$d)</string>
+    <!-- MSGR-NOTIFY lock-redaction: generic-текст при заблокированном app-lock -->
+    <string name="msgs_notif_locked">Получены новые сообщения</string>
 
     <!-- chat -->
     <string name="chat_input">Сообщение</string>
