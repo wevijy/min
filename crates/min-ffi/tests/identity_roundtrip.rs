@@ -1,7 +1,7 @@
 //! Integration-тесты identity surface FFI на нативном таргете.
 //! Kotlin-сторона тестируется отдельно (Phase 4).
 
-use min_ffi::{FfiError, NodeApi};
+use min_ffi::{recovery_unwrap_dek, recovery_wrap_dek, FfiError, NodeApi};
 use std::path::PathBuf;
 
 /// Уникальный temp-каталог per-test (избегаем коллизий при параллельном `cargo test`).
@@ -181,4 +181,34 @@ fn identity_create_rejects_path_separator_in_name() {
     assert!(matches!(err, FfiError::InvalidArgument(_)));
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---- IDEXPORT #1 recovery-password FFI (S2) ----
+
+#[test]
+fn recovery_wrap_unwrap_roundtrips_via_ffi() {
+    // S4-инвариант B2: DEK после re-auth БАЙТ-идентичен (identity/
+    // messages.db читаются без re-encrypt).
+    let dek = (0u8..32).collect::<Vec<u8>>();
+    let blob = recovery_wrap_dek(dek.clone(), "re-auth-pass-9chars".to_string()).unwrap();
+    assert_ne!(blob, dek, "blob не должен быть сырым DEK");
+    let back = recovery_unwrap_dek(blob, "re-auth-pass-9chars".to_string()).unwrap();
+    assert_eq!(back, dek);
+}
+
+#[test]
+fn recovery_unwrap_wrong_password_is_invalid_argument() {
+    let dek = vec![9u8; 32];
+    let blob = recovery_wrap_dek(dek, "the-right-one".to_string()).unwrap();
+    let err = recovery_unwrap_dek(blob, "the-wrong-one".to_string()).unwrap_err();
+    assert!(
+        matches!(err, FfiError::InvalidArgument(_)),
+        "wrong pass → InvalidArgument (gate трактует как «неверный пароль»), got {err:?}"
+    );
+}
+
+#[test]
+fn recovery_wrap_rejects_non_32b_dek() {
+    let err = recovery_wrap_dek(vec![1u8; 16], "pass".to_string()).unwrap_err();
+    assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
 }

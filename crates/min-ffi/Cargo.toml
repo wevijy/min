@@ -27,6 +27,7 @@ tokio-util = { workspace = true }
 thiserror = { workspace = true }
 hex = { workspace = true }
 rand = { workspace = true }
+zeroize = { workspace = true } # IDEXPORT #1: zeroize NodeApi.dek on drop
 anyhow = { workspace = true }
 tracing = { workspace = true }
 

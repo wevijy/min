@@ -881,6 +881,7 @@ dependencies = [
  "tracing",
  "uniffi",
  "uniffi_build",
+ "zeroize",
 ]
 
 [[package]]

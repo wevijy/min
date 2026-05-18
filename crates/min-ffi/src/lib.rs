@@ -23,7 +23,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use min_crypto::at_rest;
+use min_crypto::{at_rest, recovery};
 use min_identity::storage::{save_identity, StorageError};
 use min_identity::{mnemonic, Destination, PrivateIdentity, TRUNCATED_HASH_LEN};
 use min_node::events::{
@@ -37,6 +37,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroize;
 
 uniffi::setup_scaffolding!();
 
@@ -101,6 +102,42 @@ impl From<at_rest::AtRestError> for FfiError {
         // Неверный DEK/домен/порча/версия — целостность ключа нарушена.
         FfiError::Identity(err.to_string())
     }
+}
+
+impl From<recovery::RecoveryError> for FfiError {
+    fn from(err: recovery::RecoveryError) -> Self {
+        use recovery::RecoveryError as R;
+        match err {
+            // Неверный пароль / порча — единственный «нормальный» отказ
+            // re-auth. Kotlin-сторона трактует ЛЮБОЙ err `recovery_unwrap_
+            // dek` как «не тот пароль» (gate + throttle, S4).
+            R::WrongPassword => FfiError::InvalidArgument("wrong recovery password".into()),
+            R::NotRecovery | R::UnsupportedVersion(_) => {
+                FfiError::InvalidArgument(err.to_string())
+            }
+            R::Kdf(m) => FfiError::Identity(format!("argon2: {m}")),
+        }
+    }
+}
+
+/// IDEXPORT #1 — запечатать device-DEK под recovery-паролём (S4 logout-flow:
+/// Kotlin держит сырой DEK из Keystore → blob в `min_prefs`). Свободная
+/// FFI-функция (чистая крипта, без `NodeApi`-стейта).
+#[uniffi::export]
+pub fn recovery_wrap_dek(dek: Vec<u8>, password: String) -> Result<Vec<u8>, FfiError> {
+    let key = <[u8; 32]>::try_from(dek.as_slice())
+        .map_err(|_| FfiError::InvalidArgument("DEK must be exactly 32 bytes".into()))?;
+    recovery::wrap(&key, &password).map_err(FfiError::from)
+}
+
+/// IDEXPORT #1 — распечатать recovery-blob паролём → DEK (S4 re-auth:
+/// Kotlin затем re-wrap'ит DEK обратно под Keystore, КРИТ-инвариант B2).
+/// Любая ошибка = «неверный пароль» для gate'а.
+#[uniffi::export]
+pub fn recovery_unwrap_dek(blob: Vec<u8>, password: String) -> Result<Vec<u8>, FfiError> {
+    recovery::unwrap(&blob, &password)
+        .map(|k| k.to_vec())
+        .map_err(FfiError::from)
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -969,6 +1006,12 @@ impl NodeApi {
 
 impl Drop for NodeApi {
     fn drop(&mut self) {
+        // IDEXPORT #1 (advisor #4): DEK зануляется при drop — иначе
+        // «zeroize DEK in-memory» при logout = ложь. S3 resettable-holder
+        // дропает Arc<NodeApi> на logout → этот Drop стирает ключ. Поле
+        // остаётся `Option<[u8;32]>` (Copy на 6 call-site не задет —
+        // сменa типа на Zeroizing рябила бы min-store::open сигнатуру).
+        self.dek.zeroize();
         // shutdown_background: если NodeApi дроп'нут из tokio context (Kotlin
         // coroutine), обычный Runtime::drop паникует. background-вариант
         // не блокирует и не паникует. Worst case — фоновые tasks дотянутся.
