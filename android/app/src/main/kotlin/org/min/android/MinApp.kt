@@ -56,7 +56,8 @@ class MinApp : Application() {
      * MainActivity.onStart (bind) — рассинхрон гейтов мог дать bind без
      * upstream startForegroundService → FGS-exception на API 31+.
      */
-    fun canRunNode(): Boolean = isOnboarded && activeIdentity != null
+    fun canRunNode(): Boolean =
+        isOnboarded && activeIdentity != null && !requiresPassphrase
 
     /**
      * Persistent foreground Service — mesh-доставка не прерывается при закрытии
@@ -69,9 +70,34 @@ class MinApp : Application() {
     // SEC-1 (Slice 3): device-DEK из AndroidKeyStore-обёрнутого ключа →
     // Rust запечатывает <name>.identity at-rest. Legacy plaintext-файл
     // мигрируется в sealed при первой загрузке (Rust read_identity).
-    val nodeApi: NodeApi by lazy {
-        NodeApi(filesDir.absolutePath, IdentityDek.getOrCreate(this))
+    //
+    // IDEXPORT #1: resettable holder (НЕ `by lazy` — её нельзя сбросить).
+    // logout → [resetNode] роняет последнюю Kotlin-ссылку: после
+    // teardown'а Service'а Arc<NodeApi> refcount→0 → Rust `Drop` зануляет
+    // DEK + гасит tokio-runtime (best-effort in-mem wipe; реальная
+    // B2-граница = disk-wipe `sec1_dek_*`). Call-site'ы `app.nodeApi`
+    // не меняются (property-синтаксис сохранён) — ноль ripple.
+    @Volatile
+    private var _nodeApi: NodeApi? = null
+    private val nodeApiLock = Any()
+
+    val nodeApi: NodeApi
+        get() = _nodeApi ?: synchronized(nodeApiLock) {
+            _nodeApi ?: NodeApi(filesDir.absolutePath, IdentityDek.getOrCreate(this))
+                .also { _nodeApi = it }
+        }
+
+    /** Сбросить holder (logout). Следующий доступ создаст свежий NodeApi. */
+    fun resetNode() {
+        synchronized(nodeApiLock) { _nodeApi = null }
     }
+
+    /** IDEXPORT #1 recovery-сеанс (StateFlow + атомарные переходы). */
+    val recoverySession: RecoverySession by lazy { RecoverySession.real(prefs) }
+
+    /** B2: после logout'а узел НЕ стартует, пока не введён recovery-пароль. */
+    val requiresPassphrase: Boolean
+        get() = prefs.getBoolean(RecoverySession.KEY_REQUIRES_PASSPHRASE, false)
 
     val prefs: SharedPreferences by lazy {
         getSharedPreferences(PREFS, Context.MODE_PRIVATE)
