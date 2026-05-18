@@ -1,0 +1,239 @@
+package org.min.android.ui.applock
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import org.min.android.AppLockCrypto
+import org.min.android.AppLockVault
+import org.min.android.R
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.minColors
+
+/**
+ * MSGR-APPLOCK A3 — экран-замок. Перекрывает весь UI пока PIN не
+ * введён (gate решает MainActivity по [AppLockVault.isEnabled]).
+ *
+ * Throttle (security↔UX): после неверного ввода — экспоненциальная
+ * пауза [AppLockCrypto.throttleDelayMs], счётчик in-memory (рестарт
+ * = сброс, ≈модель угроз: blob Keystore-sealed, offline-перебор
+ * требует hardware-key). Биометрия = A4 (optional поверх PIN).
+ *
+ * «Забыли PIN?» — честно: recovery-flow НЕТ (PIN не восстановим, он
+ * лишь deterrent). Сброс = [AppLockVault.disable] (замок снят);
+ * сами сообщения целы (их at-rest защищает SEC-1, не app-lock).
+ */
+@Composable
+fun LockGateScreen(
+    vault: AppLockVault,
+    onUnlocked: () -> Unit,
+) {
+    var pin by remember { mutableStateOf("") }
+    var failed by remember { mutableIntStateOf(0) }
+    var lockRemaining by remember { mutableIntStateOf(0) } // сек до разблокировки ввода
+    var error by remember { mutableStateOf(false) }
+    var showForgot by remember { mutableStateOf(false) }
+
+    // Throttle-таймер: тикаем lockRemaining → 0 (ввод заблокирован пока >0).
+    LaunchedEffect(lockRemaining) {
+        if (lockRemaining > 0) {
+            delay(1000)
+            lockRemaining -= 1
+        }
+    }
+
+    val locked = lockRemaining > 0
+    val maxLen = 12
+
+    fun submit() {
+        if (vault.verify(pin)) {
+            onUnlocked()
+        } else {
+            failed += 1
+            error = true
+            pin = ""
+            val delaySec = (AppLockCrypto.throttleDelayMs(failed) / 1000).toInt()
+            if (delaySec > 0) lockRemaining = delaySec
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            MinIcons.Shield,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(48.dp),
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            stringResource(R.string.applock_enter_pin),
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.titleLarge,
+        )
+        Spacer(Modifier.height(24.dp))
+
+        // Индикатор-точки (растут по мере ввода; max 12).
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val shown = pin.length.coerceAtMost(maxLen)
+            repeat(shown.coerceAtLeast(4).coerceAtMost(maxLen)) { i ->
+                val filled = i < pin.length
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (filled) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.minColors.surface2,
+                        ),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        val status = when {
+            locked -> stringResource(R.string.applock_locked_for, lockRemaining)
+            error -> stringResource(R.string.applock_wrong_pin)
+            else -> " "
+        }
+        Text(
+            status,
+            color = if (locked || error) MaterialTheme.minColors.warn
+            else MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+
+        Spacer(Modifier.height(24.dp))
+
+        // Цифровая клавиатура: 1-9, [⌫ 0 ✓].
+        val rows = listOf(
+            listOf("1", "2", "3"),
+            listOf("4", "5", "6"),
+            listOf("7", "8", "9"),
+            listOf("del", "0", "ok"),
+        )
+        rows.forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                row.forEach { key ->
+                    KeypadKey(
+                        label = key,
+                        enabled = !locked,
+                        onClick = {
+                            error = false
+                            when (key) {
+                                "del" -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
+                                "ok" -> if (AppLockCrypto.isValidPin(pin)) submit()
+                                else -> if (pin.length < maxLen) pin += key
+                            }
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = { showForgot = true }) {
+            Text(
+                stringResource(R.string.applock_forgot),
+                color = MaterialTheme.minColors.text3,
+            )
+        }
+    }
+
+    if (showForgot) {
+        AlertDialog(
+            onDismissRequest = { showForgot = false },
+            title = { Text(stringResource(R.string.applock_forgot)) },
+            text = { Text(stringResource(R.string.applock_forgot_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showForgot = false
+                    vault.disable() // recovery нет — сброс снимает замок
+                    onUnlocked()
+                }) { Text(stringResource(R.string.applock_forgot_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showForgot = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun KeypadKey(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val isAction = label == "del" || label == "ok"
+    Box(
+        modifier = Modifier
+            .padding(6.dp)
+            .size(64.dp)
+            .clip(CircleShape)
+            .background(
+                if (isAction) Color.Transparent else MaterialTheme.minColors.surface2,
+            )
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (label) {
+            "del" -> Icon(
+                MinIcons.Back,
+                contentDescription = stringResource(R.string.applock_delete),
+                tint = if (enabled) MaterialTheme.colorScheme.onBackground
+                else MaterialTheme.minColors.text3,
+            )
+            "ok" -> Icon(
+                MinIcons.Send,
+                contentDescription = stringResource(R.string.applock_unlock),
+                tint = if (enabled) MaterialTheme.colorScheme.primary
+                else MaterialTheme.minColors.text3,
+            )
+            else -> Text(
+                label,
+                color = if (enabled) MaterialTheme.colorScheme.onBackground
+                else MaterialTheme.minColors.text3,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}

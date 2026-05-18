@@ -127,4 +127,14 @@
     <string name="chat_image_attachment">Изображение-вложение</string>
     <string name="attach_image">Изображение</string>
     <string name="attach_file">Файл</string>
+    <!-- MSGR-APPLOCK: экран-замок (honest: PIN — deterrent поверх SEC-1,
+         recovery нет; сброс снимает замок, сообщения целы) -->
+    <string name="applock_enter_pin">Введите PIN</string>
+    <string name="applock_wrong_pin">Неверный PIN</string>
+    <string name="applock_locked_for">Повторите через %d с</string>
+    <string name="applock_unlock">Разблокировать</string>
+    <string name="applock_delete">Удалить</string>
+    <string name="applock_forgot">Забыли PIN?</string>
+    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет замок. Ваши сообщения сохранятся (они зашифрованы отдельно).</string>
+    <string name="applock_forgot_confirm">Сбросить замок</string>
 </resources>

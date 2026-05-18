@@ -17,12 +17,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import org.min.android.di.AppContainer
 import org.min.android.navigation.MinNavGraph
 import org.min.android.service.MinBinder
 import org.min.android.service.MinService
+import org.min.android.ui.applock.LockGateScreen
 import org.min.android.ui.theme.MinTheme
 
 /**
@@ -50,6 +54,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         maybeRequestNotifications()
         val onboarded = MinApp.from(this).isOnboarded
+        val lockPrefs = MinApp.from(this).prefs
         setContent {
             MinTheme {
                 Surface(
@@ -58,10 +63,23 @@ class MainActivity : ComponentActivity() {
                         .safeDrawingPadding(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    MinNavGraph(
-                        isOnboarded = onboarded,
-                        onOnboarded = ::onOnboardingComplete,
-                    )
+                    // MSGR-APPLOCK A3: gate перекрывает ВЕСЬ UI пока
+                    // PIN не введён (только если замок включён).
+                    // unlocked = сеансовый флаг (A4 ProcessLifecycleOwner
+                    // сбрасывает на уход процесса в фон).
+                    val vault = remember { AppLockVault.real(lockPrefs) }
+                    val unlocked by AppContainer.unlocked.collectAsState()
+                    if (vault.isEnabled() && !unlocked) {
+                        LockGateScreen(
+                            vault = vault,
+                            onUnlocked = { AppContainer.setUnlocked(true) },
+                        )
+                    } else {
+                        MinNavGraph(
+                            isOnboarded = onboarded,
+                            onOnboarded = ::onOnboardingComplete,
+                        )
+                    }
                 }
             }
         }

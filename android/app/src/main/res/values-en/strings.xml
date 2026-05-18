@@ -123,4 +123,14 @@
     <string name="chat_image_attachment">Image attachment</string>
     <string name="attach_image">Image</string>
     <string name="attach_file">File</string>
+    <!-- MSGR-APPLOCK: lock screen (honest: PIN = deterrent over SEC-1,
+         no recovery; reset removes the lock, messages stay intact) -->
+    <string name="applock_enter_pin">Enter PIN</string>
+    <string name="applock_wrong_pin">Wrong PIN</string>
+    <string name="applock_locked_for">Try again in %d s</string>
+    <string name="applock_unlock">Unlock</string>
+    <string name="applock_delete">Delete</string>
+    <string name="applock_forgot">Forgot PIN?</string>
+    <string name="applock_forgot_body">The PIN cannot be recovered — it only guards against someone accessing an unlocked device. Resetting removes the lock. Your messages stay intact (they are encrypted separately).</string>
+    <string name="applock_forgot_confirm">Reset lock</string>
 </resources>
