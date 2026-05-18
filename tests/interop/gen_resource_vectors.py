@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""ResourceAdvertisement golden-vector generator — авторитетный
+ground-truth из РЕАЛЬНОГО установленного python-rns (1.2.5+).
+RNS-Шаг RES slice R1 — wire-codec cross-test fixture (keystone).
+
+`ResourceAdvertisement.pack(segment)` = `umsgpack.packb(dict)` с
+ключами в порядке вставки `t,d,n,h,r,o,i,l,q,f,m` (umsgpack пакует
+`dict.items()` как есть → порядок критичен для byte-exact). Flag-byte
+`f = x<<5 | p<<4 | u<<3 | s<<2 | c<<1 | e` (`Resource.py:1307`),
+u/p выводятся из request_id+is_response.
+
+Скрипт — репродуцируемый авторитет; JSON-вывод — фиксированный
+golden, против которого Rust `min-packet::resource` cross-тестится
+byte-exact (проектный wire red-line; урок SEC-2: self-consistent
+Rust-тестов мало).
+
+Запуск: /home/user/.local/share/uv/tools/rns/bin/python \
+   tests/interop/gen_resource_vectors.py > tests/interop/resource_vectors.json
+"""
+import json
+import sys
+import types
+
+import RNS
+from RNS.Resource import ResourceAdvertisement
+
+
+def wire_vec(name, t, d, n, h, r, o, i, l, q, f, m, segment=0):
+    """Прямой контроль полей: `ResourceAdvertisement()` (resource=None
+    ⇒ __init__ ничего не ставит), set полей, pack(segment). Изолирует
+    umsgpack-структуру (int-пороги, q None/bytes, hashmap-нарезка)."""
+    adv = ResourceAdvertisement()
+    adv.t, adv.d, adv.n = t, d, n
+    adv.h, adv.r, adv.o = h, r, o
+    adv.i, adv.l, adv.q = i, l, q
+    adv.f, adv.m = f, m
+    raw = adv.pack(segment)
+    return {
+        "name": name,
+        "segment": segment,
+        "t": t, "d": d, "n": n,
+        "h_hex": h.hex(), "r_hex": r.hex(), "o_hex": o.hex(),
+        "i": i, "l": l,
+        "q_hex": None if q is None else q.hex(),
+        "f": f,
+        "m_hex": m.hex(),
+        "raw_hex": raw.hex(),
+    }
+
+
+def flag_vec(name, e, c, s, x, request_id, is_response):
+    """Реальный путь `__init__(resource=...)`: проверяет композицию
+    `f` (incl. u/p из request_id+is_response) + pack + round-trip."""
+    n = 2
+    m = bytes(range(n * 4))
+    res = types.SimpleNamespace(
+        size=123, total_size=456, parts=[0] * n,
+        hash=bytes([0xAA] * 32), random_hash=bytes([0x01, 0x02, 0x03, 0x04]),
+        original_hash=bytes([0xBB] * 32), hashmap=m,
+        compressed=c, encrypted=e, split=s, has_metadata=x,
+        segment_index=1, total_segments=1,
+        request_id=request_id, is_response=is_response,
+    )
+    adv = ResourceAdvertisement(resource=res)
+    raw = adv.pack()
+    rt = ResourceAdvertisement.unpack(raw)
+    return {
+        "name": name,
+        "in": {"e": e, "c": c, "s": s, "x": x,
+               "request_id_hex": None if request_id is None else request_id.hex(),
+               "is_response": is_response},
+        "f": adv.f,
+        "u": bool(adv.u), "p": bool(adv.p),
+        "raw_hex": raw.hex(),
+        "unpack": {"t": rt.t, "d": rt.d, "n": rt.n, "i": rt.i, "l": rt.l,
+                   "f": rt.f, "q_hex": None if rt.q is None else rt.q.hex(),
+                   "h_hex": rt.h.hex(), "m_hex": rt.m.hex(),
+                   "e": bool(rt.e), "c": bool(rt.c), "s": bool(rt.s),
+                   "u": bool(rt.u), "p": bool(rt.p), "x": bool(rt.x)},
+    }
+
+
+if __name__ == "__main__":
+    h32 = bytes(range(32))
+    o32 = bytes([0xFF - i for i in range(32)])
+    r4 = bytes([0xDE, 0xAD, 0xBE, 0xEF])
+    q16 = bytes([0x10 + i for i in range(16)])
+    HML = ResourceAdvertisement.HASHMAP_MAX_LEN  # 74 (anchor verify)
+
+    # Multi-segment hashmap: n=80 > HML=74. m = 80*4 байт.
+    n_big = HML + 6
+    m_big = bytes([i & 0xFF for i in range(n_big * 4)])
+
+    out = {
+        "_source": "python-rns " + RNS.__version__ + " real installed source",
+        "_note": "ResourceAdvertisement.pack(seg)=umsgpack.packb(dict) "
+                 "keys insertion-order t,d,n,h,r,o,i,l,q,f,m; flag "
+                 "f=x<<5|p<<4|u<<3|s<<2|c<<1|e (Resource.py:1307); m "
+                 "sliced [seg*HML:min((seg+1)*HML,n)]*4. Rust "
+                 "min-packet::resource must match byte-exact (wire red-line).",
+        "hashmap_max_len": HML,
+        "adv_overhead": ResourceAdvertisement.OVERHEAD,
+        "collision_guard_size": ResourceAdvertisement.COLLISION_GUARD_SIZE,
+        "wire": [
+            # int-пороги umsgpack: fixint / 0xcc / 0xcd / 0xce / 0xcf
+            wire_vec("small_fixint", 1, 2, 0, b"", b"", b"", 1, 1, None, 1, b""),
+            wire_vec("u8_u16_boundary", 200, 300, 5, h32, r4, o32, 1, 1,
+                     None, 0b101010, bytes(range(20))),
+            wire_vec("u32_size", 70000, 4_000_000_000, 3, h32, r4, o32,
+                     2, 7, None, 0x3F, bytes(range(12))),
+            wire_vec("u64_size", 1, 5_000_000_000, 1, h32, r4, o32, 1, 1,
+                     None, 0, bytes(range(4))),
+            wire_vec("q_bytes16", 999, 1000, 2, h32, r4, o32, 1, 1, q16,
+                     compose := 0b011, bytes(range(8))),
+            # multi-segment hashmap slicing
+            wire_vec("multiseg_s0", 9, 9, n_big, h32, r4, o32, 1, 2, None,
+                     0b100, m_big, segment=0),
+            wire_vec("multiseg_s1", 9, 9, n_big, h32, r4, o32, 1, 2, None,
+                     0b100, m_big, segment=1),
+        ],
+        "flags": [
+            flag_vec("plain", False, False, False, False, None, False),
+            flag_vec("enc_comp", True, True, False, False, None, False),
+            flag_vec("split_meta", False, False, True, True, None, False),
+            flag_vec("all_low", True, True, True, True, None, False),
+            flag_vec("request", True, False, False, False, q16, False),
+            flag_vec("response", True, False, False, False, q16, True),
+        ],
+    }
+    json.dump(out, sys.stdout, indent=2)
+    sys.stdout.write("\n")

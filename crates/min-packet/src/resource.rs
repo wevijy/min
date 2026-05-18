@@ -73,3 +73,531 @@ pub const ADV_FLAG_IS_REQUEST_SHIFT: u8 = 3;
 pub const ADV_FLAG_IS_RESPONSE_SHIFT: u8 = 4;
 /// Бит `x` — has_metadata (позиция 5).
 pub const ADV_FLAG_HAS_METADATA_SHIFT: u8 = 5;
+
+use thiserror::Error;
+
+/// Лимит вложенности при `skip_value` (forward-compat) — DoS-резист
+/// (паттерн MSGR-EPHEMERAL E2 `MAX_SKIP_DEPTH`).
+const MAX_SKIP_DEPTH: u32 = 32;
+
+/// Ошибка кодека Resource-advertisement (msgpack-subset).
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ResourceCodecError {
+    /// Усечённый/битый msgpack-буфер.
+    #[error("truncated or malformed msgpack at offset {0}")]
+    Truncated(usize),
+    /// Корневой объект advertisement — не map.
+    #[error("expected msgpack map, got prefix {0:#04x}")]
+    NotAMap(u8),
+    /// Отсутствует обязательный ключ advertisement (`t/d/n/h/r/o/i/l/q/f/m`).
+    #[error("missing required advertisement key '{0}'")]
+    MissingKey(char),
+    /// Значение ключа имеет неверный msgpack-тип.
+    #[error("wrong msgpack type for key '{0}'")]
+    WrongType(char),
+    /// Целое не помещается в u64 либо отрицательное (adv-поля ≥0).
+    #[error("integer out of range / negative")]
+    IntRange,
+    /// Превышен лимит вложенности при skip (forward-compat DoS-guard).
+    #[error("skip depth exceeded")]
+    SkipDepth,
+}
+
+// ───────────────── umsgpack-subset writer (Python-3 path) ──────────
+// Транскрипт `RNS/vendor/umsgpack.py` (`compatibility=False`):
+//   _pack_integer (obj>=0): <128 fixint | <2^8 0xcc | <2^16 0xcd |
+//                           <2^32 0xce | <2^64 0xcf  (BE)
+//   _pack_binary: <2^8 0xc4 | <2^16 0xc5 | <2^32 0xc6  (НЕТ fixstr —
+//                 даже пустые bytes = 0xc4 0x00)
+//   _pack_string: len<32 → 0xa0|len (fixstr) — ключи 1-симв.
+//   _pack_nil: 0xc0 ; _pack_map: len<16 → 0x80|len
+
+fn mp_write_uint(out: &mut Vec<u8>, v: u64) {
+    if v < 128 {
+        out.push(v as u8);
+    } else if v < 1 << 8 {
+        out.push(0xcc);
+        out.push(v as u8);
+    } else if v < 1 << 16 {
+        out.push(0xcd);
+        out.extend_from_slice(&(v as u16).to_be_bytes());
+    } else if v < 1 << 32 {
+        out.push(0xce);
+        out.extend_from_slice(&(v as u32).to_be_bytes());
+    } else {
+        out.push(0xcf);
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+}
+
+fn mp_write_bin(out: &mut Vec<u8>, b: &[u8]) {
+    let n = b.len();
+    if n < 1 << 8 {
+        out.push(0xc4);
+        out.push(n as u8);
+    } else if n < 1 << 16 {
+        out.push(0xc5);
+        out.extend_from_slice(&(n as u16).to_be_bytes());
+    } else {
+        out.push(0xc6);
+        out.extend_from_slice(&(n as u32).to_be_bytes());
+    }
+    out.extend_from_slice(b);
+}
+
+/// Однобуквенный ключ → fixstr (`0xa0 | 1`).
+fn mp_write_key(out: &mut Vec<u8>, k: char) {
+    out.push(0xa0 | 1);
+    out.push(k as u8);
+}
+
+fn mp_write_nil(out: &mut Vec<u8>) {
+    out.push(0xc0);
+}
+
+// ───────────────── umsgpack-subset reader (tolerant) ──────────────
+
+struct Cur<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Cur<'a> {
+    fn u8(&mut self) -> Result<u8, ResourceCodecError> {
+        let v = *self
+            .b
+            .get(self.i)
+            .ok_or(ResourceCodecError::Truncated(self.i))?;
+        self.i += 1;
+        Ok(v)
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], ResourceCodecError> {
+        let end = self
+            .i
+            .checked_add(n)
+            .ok_or(ResourceCodecError::Truncated(self.i))?;
+        let s = self
+            .b
+            .get(self.i..end)
+            .ok_or(ResourceCodecError::Truncated(self.i))?;
+        self.i = end;
+        Ok(s)
+    }
+
+    fn be(&mut self, n: usize) -> Result<u64, ResourceCodecError> {
+        let mut v = 0u64;
+        for &x in self.take(n)? {
+            v = (v << 8) | x as u64;
+        }
+        Ok(v)
+    }
+
+    /// Длина map по prefix (fixmap / map16 / map32).
+    fn read_map_len(&mut self) -> Result<usize, ResourceCodecError> {
+        let p = self.u8()?;
+        match p {
+            0x80..=0x8f => Ok((p & 0x0f) as usize),
+            0xde => Ok(self.be(2)? as usize),
+            0xdf => Ok(self.be(4)? as usize),
+            _ => Err(ResourceCodecError::NotAMap(p)),
+        }
+    }
+
+    /// Прочитать 1-символьный строковый ключ; не-str → None (skip-кейс).
+    fn read_key(&mut self) -> Result<Option<char>, ResourceCodecError> {
+        let p = self.u8()?;
+        let len = match p {
+            0xa0..=0xbf => (p & 0x1f) as usize,
+            0xd9 => self.u8()? as usize,
+            0xda => self.be(2)? as usize,
+            0xdb => self.be(4)? as usize,
+            _ => {
+                // Ключ не строка — откатываем 1 байт, skip целиком.
+                self.i -= 1;
+                return Ok(None);
+            }
+        };
+        let s = self.take(len)?;
+        Ok(if len == 1 {
+            Some(s[0] as char)
+        } else {
+            None
+        })
+    }
+
+    fn read_uint(&mut self) -> Result<u64, ResourceCodecError> {
+        let p = self.u8()?;
+        match p {
+            0x00..=0x7f => Ok(p as u64),
+            0xcc => Ok(self.u8()? as u64),
+            0xcd => self.be(2),
+            0xce => self.be(4),
+            0xcf => self.be(8),
+            _ => Err(ResourceCodecError::IntRange),
+        }
+    }
+
+    fn read_bin(&mut self) -> Result<Vec<u8>, ResourceCodecError> {
+        let p = self.u8()?;
+        let len = match p {
+            0xc4 => self.u8()? as usize,
+            0xc5 => self.be(2)? as usize,
+            0xc6 => self.be(4)? as usize,
+            _ => return Err(ResourceCodecError::IntRange),
+        };
+        Ok(self.take(len)?.to_vec())
+    }
+
+    fn peek(&self) -> Result<u8, ResourceCodecError> {
+        self.b
+            .get(self.i)
+            .copied()
+            .ok_or(ResourceCodecError::Truncated(self.i))
+    }
+
+    /// Generic skip любого msgpack-значения (forward-compat: чужой
+    /// RNS-клиент мог дописать ключи). Depth-bounded (DoS-guard).
+    fn skip_value(&mut self, depth: u32) -> Result<(), ResourceCodecError> {
+        if depth > MAX_SKIP_DEPTH {
+            return Err(ResourceCodecError::SkipDepth);
+        }
+        let p = self.u8()?;
+        match p {
+            0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2 | 0xc3 => Ok(()), // fixint/nil/bool
+            0xcc | 0xd0 => {
+                self.u8()?;
+                Ok(())
+            }
+            0xcd | 0xd1 => {
+                self.take(2)?;
+                Ok(())
+            }
+            0xce | 0xd2 | 0xca => {
+                self.take(4)?;
+                Ok(())
+            }
+            0xcf | 0xd3 | 0xcb => {
+                self.take(8)?;
+                Ok(())
+            }
+            0xa0..=0xbf => {
+                self.take((p & 0x1f) as usize)?;
+                Ok(())
+            }
+            0xd9 | 0xc4 => {
+                let n = self.u8()? as usize;
+                self.take(n)?;
+                Ok(())
+            }
+            0xda | 0xc5 => {
+                let n = self.be(2)? as usize;
+                self.take(n)?;
+                Ok(())
+            }
+            0xdb | 0xc6 => {
+                let n = self.be(4)? as usize;
+                self.take(n)?;
+                Ok(())
+            }
+            0x90..=0x9f => {
+                for _ in 0..(p & 0x0f) {
+                    self.skip_value(depth + 1)?;
+                }
+                Ok(())
+            }
+            0xdc => {
+                let n = self.be(2)?;
+                for _ in 0..n {
+                    self.skip_value(depth + 1)?;
+                }
+                Ok(())
+            }
+            0x80..=0x8f => {
+                for _ in 0..(p & 0x0f) {
+                    self.skip_value(depth + 1)?;
+                    self.skip_value(depth + 1)?;
+                }
+                Ok(())
+            }
+            0xde => {
+                let n = self.be(2)?;
+                for _ in 0..n {
+                    self.skip_value(depth + 1)?;
+                    self.skip_value(depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => Err(ResourceCodecError::Truncated(self.i)),
+        }
+    }
+}
+
+/// `f = x<<5 | p<<4 | u<<3 | s<<2 | c<<1 | e` (`Resource.py:1307`).
+pub fn compose_adv_flags(e: bool, c: bool, s: bool, u: bool, p: bool, x: bool) -> u8 {
+    (e as u8) << ADV_FLAG_ENCRYPTED_SHIFT
+        | (c as u8) << ADV_FLAG_COMPRESSED_SHIFT
+        | (s as u8) << ADV_FLAG_SPLIT_SHIFT
+        | (u as u8) << ADV_FLAG_IS_REQUEST_SHIFT
+        | (p as u8) << ADV_FLAG_IS_RESPONSE_SHIFT
+        | (x as u8) << ADV_FLAG_HAS_METADATA_SHIFT
+}
+
+/// Обратное `compose_adv_flags`: `(e,c,s,u,p,x)` из `f`
+/// (`Resource.py:1374-1379`: `(f>>n)&1`).
+pub fn decompose_adv_flags(f: u8) -> (bool, bool, bool, bool, bool, bool) {
+    let bit = |sh: u8| (f >> sh) & 1 == 1;
+    (
+        bit(ADV_FLAG_ENCRYPTED_SHIFT),
+        bit(ADV_FLAG_COMPRESSED_SHIFT),
+        bit(ADV_FLAG_SPLIT_SHIFT),
+        bit(ADV_FLAG_IS_REQUEST_SHIFT),
+        bit(ADV_FLAG_IS_RESPONSE_SHIFT),
+        bit(ADV_FLAG_HAS_METADATA_SHIFT),
+    )
+}
+
+/// `ResourceAdvertisement` — umsgpack-дикт, едет в пакете
+/// `context=RESOURCE_ADV` (0x02). Reference: `Resource.py:1234-1381`.
+///
+/// Поля = ключи дикта в **порядке вставки** (umsgpack пакует
+/// `dict.items()` как есть — порядок критичен для byte-exact):
+/// `t,d,n,h,r,o,i,l,q,f,m`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceAdvertisement {
+    /// `t` — transfer size (длина зашифрованного потока).
+    pub t: u64,
+    /// `d` — total uncompressed data size.
+    pub d: u64,
+    /// `n` — общее число part'ов (НЕ срез сегмента).
+    pub n: u64,
+    /// `h` — resource hash (`full_hash(data+random_hash)`, 32B).
+    pub h: Vec<u8>,
+    /// `r` — random hash (`get_random_hash()[:4]`).
+    pub r: Vec<u8>,
+    /// `o` — original (first-segment) hash.
+    pub o: Vec<u8>,
+    /// `i` — segment index (1-based).
+    pub i: u64,
+    /// `l` — total segments.
+    pub l: u64,
+    /// `q` — request id (None либо bytes).
+    pub q: Option<Vec<u8>>,
+    /// `f` — flag-byte (`compose_adv_flags`).
+    pub f: u8,
+    /// `m` — **полный** hashmap (`n*MAPHASH_LEN` байт); `pack(segment)`
+    /// сам нарезает по `HASHMAP_MAX_LEN`.
+    pub m: Vec<u8>,
+}
+
+impl ResourceAdvertisement {
+    /// Сериализация сегмента `segment` (0-based) — точная копия
+    /// `ResourceAdvertisement.pack(segment)`: emit'ит **полный** `n`,
+    /// но `m` = срез `[seg*HASHMAP_MAX_LEN .. min((seg+1)*HML, n)]`
+    /// (по `MAPHASH_LEN`-байт на part). Дикт-порядок `t,d,n,h,r,o,i,l,q,f,m`.
+    pub fn pack(&self, segment: usize) -> Vec<u8> {
+        let hashmap_start = segment * HASHMAP_MAX_LEN;
+        let hashmap_end = ((segment + 1) * HASHMAP_MAX_LEN).min(self.n as usize);
+        // python: hashmap += self.m[i*4:(i+1)*4] для i in [start,end)
+        let (bs, be) = if hashmap_start >= hashmap_end {
+            (0, 0)
+        } else {
+            (
+                (hashmap_start * MAPHASH_LEN).min(self.m.len()),
+                (hashmap_end * MAPHASH_LEN).min(self.m.len()),
+            )
+        };
+        let hashmap = &self.m[bs..be];
+
+        let mut out = Vec::with_capacity(64 + hashmap.len());
+        out.push(0x80 | 11); // fixmap, 11 entries
+        mp_write_key(&mut out, 't');
+        mp_write_uint(&mut out, self.t);
+        mp_write_key(&mut out, 'd');
+        mp_write_uint(&mut out, self.d);
+        mp_write_key(&mut out, 'n');
+        mp_write_uint(&mut out, self.n);
+        mp_write_key(&mut out, 'h');
+        mp_write_bin(&mut out, &self.h);
+        mp_write_key(&mut out, 'r');
+        mp_write_bin(&mut out, &self.r);
+        mp_write_key(&mut out, 'o');
+        mp_write_bin(&mut out, &self.o);
+        mp_write_key(&mut out, 'i');
+        mp_write_uint(&mut out, self.i);
+        mp_write_key(&mut out, 'l');
+        mp_write_uint(&mut out, self.l);
+        mp_write_key(&mut out, 'q');
+        match &self.q {
+            Some(q) => mp_write_bin(&mut out, q),
+            None => mp_write_nil(&mut out),
+        }
+        mp_write_key(&mut out, 'f');
+        mp_write_uint(&mut out, self.f as u64);
+        mp_write_key(&mut out, 'm');
+        mp_write_bin(&mut out, hashmap);
+        out
+    }
+
+    /// Десериализация (`ResourceAdvertisement.unpack`). Порядок ключей
+    /// НЕ важен; неизвестные ключи (forward-compat: чужой RNS) —
+    /// `skip_value` (depth-bound). Отсутствие обязательного ключа =
+    /// `MissingKey` (python: `KeyError` → drop resource).
+    pub fn unpack(data: &[u8]) -> Result<Self, ResourceCodecError> {
+        let mut c = Cur { b: data, i: 0 };
+        let entries = c.read_map_len()?;
+
+        let mut t = None;
+        let mut d = None;
+        let mut n = None;
+        let mut h = None;
+        let mut r = None;
+        let mut o = None;
+        let mut i_seg = None;
+        let mut l = None;
+        let mut q: Option<Option<Vec<u8>>> = None;
+        let mut f = None;
+        let mut m = None;
+
+        for _ in 0..entries {
+            match c.read_key()? {
+                Some('t') => t = Some(c.read_uint()?),
+                Some('d') => d = Some(c.read_uint()?),
+                Some('n') => n = Some(c.read_uint()?),
+                Some('h') => h = Some(c.read_bin()?),
+                Some('r') => r = Some(c.read_bin()?),
+                Some('o') => o = Some(c.read_bin()?),
+                Some('i') => i_seg = Some(c.read_uint()?),
+                Some('l') => l = Some(c.read_uint()?),
+                Some('q') => {
+                    if c.peek()? == 0xc0 {
+                        c.u8()?;
+                        q = Some(None);
+                    } else {
+                        q = Some(Some(c.read_bin()?));
+                    }
+                }
+                Some('f') => f = Some(c.read_uint()?),
+                Some('m') => m = Some(c.read_bin()?),
+                Some(_) | None => c.skip_value(0)?, // unknown key либо не-str
+            }
+        }
+
+        let f = u8::try_from(f.ok_or(ResourceCodecError::MissingKey('f'))?)
+            .map_err(|_| ResourceCodecError::WrongType('f'))?;
+        Ok(ResourceAdvertisement {
+            t: t.ok_or(ResourceCodecError::MissingKey('t'))?,
+            d: d.ok_or(ResourceCodecError::MissingKey('d'))?,
+            n: n.ok_or(ResourceCodecError::MissingKey('n'))?,
+            h: h.ok_or(ResourceCodecError::MissingKey('h'))?,
+            r: r.ok_or(ResourceCodecError::MissingKey('r'))?,
+            o: o.ok_or(ResourceCodecError::MissingKey('o'))?,
+            i: i_seg.ok_or(ResourceCodecError::MissingKey('i'))?,
+            l: l.ok_or(ResourceCodecError::MissingKey('l'))?,
+            q: q.ok_or(ResourceCodecError::MissingKey('q'))?,
+            f,
+            m: m.ok_or(ResourceCodecError::MissingKey('m'))?,
+        })
+    }
+
+    /// `(e,c,s,u,p,x)` из `self.f` (`decompose_adv_flags`).
+    pub fn flags(&self) -> (bool, bool, bool, bool, bool, bool) {
+        decompose_adv_flags(self.f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flag_compose_decompose_roundtrip() {
+        for f in 0u8..64 {
+            let (e, c, s, u, p, x) = decompose_adv_flags(f);
+            assert_eq!(compose_adv_flags(e, c, s, u, p, x), f);
+        }
+        // Точечно: `Resource.py:1307` пример — encrypted+compressed.
+        assert_eq!(compose_adv_flags(true, true, false, false, false, false), 0b11);
+        assert_eq!(
+            compose_adv_flags(false, false, false, false, false, true),
+            0b100000
+        );
+    }
+
+    #[test]
+    fn pack_unpack_roundtrip_q_none_and_some() {
+        let adv = ResourceAdvertisement {
+            t: 300,
+            d: 70000,
+            n: 2,
+            h: vec![0xAB; 32],
+            r: vec![0x01, 0x02, 0x03, 0x04],
+            o: vec![0xCD; 32],
+            i: 1,
+            l: 1,
+            q: None,
+            f: compose_adv_flags(true, true, false, false, false, false),
+            m: vec![0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44],
+        };
+        let packed = adv.pack(0);
+        // map11 header + 11 fixstr-ключей.
+        assert_eq!(packed[0], 0x8b);
+        let back = ResourceAdvertisement::unpack(&packed).unwrap();
+        assert_eq!(back, adv);
+        assert_eq!(back.flags(), (true, true, false, false, false, false));
+
+        let adv2 = ResourceAdvertisement {
+            q: Some(vec![0xFE; 16]),
+            f: compose_adv_flags(true, false, true, true, false, true),
+            ..adv.clone()
+        };
+        let back2 = ResourceAdvertisement::unpack(&adv2.pack(0)).unwrap();
+        assert_eq!(back2, adv2);
+    }
+
+    #[test]
+    fn unpack_tolerates_unknown_trailing_key() {
+        // Берём валидный adv, добавляем 12-й ключ "z":42 (forward-compat).
+        let adv = ResourceAdvertisement {
+            t: 1,
+            d: 1,
+            n: 0,
+            h: vec![],
+            r: vec![],
+            o: vec![],
+            i: 1,
+            l: 1,
+            q: None,
+            f: 1,
+            m: vec![],
+        };
+        let mut buf = adv.pack(0);
+        buf[0] = 0x80 | 12; // объявляем 12 entries
+        buf.push(0xa0 | 1);
+        buf.push(b'z'); // ключ "z"
+        buf.push(42); // fixint 42
+        let back = ResourceAdvertisement::unpack(&buf).unwrap();
+        assert_eq!(back, adv);
+    }
+
+    #[test]
+    fn unpack_missing_required_key_errors() {
+        let adv = ResourceAdvertisement {
+            t: 1,
+            d: 1,
+            n: 0,
+            h: vec![],
+            r: vec![],
+            o: vec![],
+            i: 1,
+            l: 1,
+            q: None,
+            f: 1,
+            m: vec![],
+        };
+        let mut buf = adv.pack(0);
+        buf[0] = 0x80 | 10; // «забыли» последний ключ m
+        let err = ResourceAdvertisement::unpack(&buf).unwrap_err();
+        assert_eq!(err, ResourceCodecError::MissingKey('m'));
+    }
+}
