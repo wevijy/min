@@ -103,12 +103,23 @@ class MinApp : Application() {
             NodeConfig.write(filesDir, value)
         }
 
+    /**
+     * MSGR-SCRSEC: FLAG_SECURE вкл/выкл. Privacy-first дефолт = `true`
+     * (скриншоты/запись экрана/recents-thumbnail заблокированы) —
+     * Signal-style opt-out. Не секрет (UI-настройка) → plain prefs,
+     * как [lastNodeAddress]. Применяет [MainActivity.applyScreenSecurity].
+     */
+    var screenSecurity: Boolean
+        get() = prefs.getBoolean(KEY_SCRSEC, true)
+        set(value) = prefs.edit().putBoolean(KEY_SCRSEC, value).apply()
+
     companion object {
         const val PREFS = "min_prefs"
         const val KEY_ONBOARDED = "onboarded"
         const val KEY_ACTIVE_ID = "active_identity"
         const val KEY_LAST_ADDR = "last_node_address"
         const val KEY_PROP_NODE = "propagation_node_hex"
+        const val KEY_SCRSEC = "screen_security"
 
         fun from(context: Context): MinApp = context.applicationContext as MinApp
     }

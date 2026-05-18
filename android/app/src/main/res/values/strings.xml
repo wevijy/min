@@ -67,6 +67,9 @@
     <string name="s_net_sub">Транспорты, узлы, большая сеть</string>
     <string name="s_about">О приложении</string>
     <string name="s_about_sub">Версия, лицензия, наши обязательства</string>
+    <!-- MSGR-SCRSEC v2: opt-out тоггл (privacy-first дефолт ON) -->
+    <string name="s_scrsec">Защита экрана</string>
+    <string name="s_scrsec_sub">Блокировать скриншоты, запись экрана и превью в «Недавних»</string>
 
     <!-- net settings -->
     <string name="net_title">Сеть</string>

@@ -67,6 +67,9 @@
     <string name="s_net_sub">Transports, nodes, wider network</string>
     <string name="s_about">About</string>
     <string name="s_about_sub">Version, license, our commitments</string>
+    <!-- MSGR-SCRSEC v2: opt-out toggle (privacy-first default ON) -->
+    <string name="s_scrsec">Screen security</string>
+    <string name="s_scrsec_sub">Block screenshots, screen recording and the recents preview</string>
 
     <!-- net settings -->
     <string name="net_title">Network</string>

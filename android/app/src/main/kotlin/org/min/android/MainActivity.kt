@@ -88,16 +88,12 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // MSGR-SCRSEC v1: глобальный FLAG_SECURE на окне единственной
-        // Activity — блокирует скриншоты/screen-record и затирает
-        // recents-thumbnail (закрывает honest-boundary gap, явно
-        // отложенный APPLOCK A4: recent-apps thumbnail-trace). Ставим
-        // до setContent, чтобы окно создалось уже secure. Privacy-first
-        // дефолт; Signal-style opt-out toggle = carry.
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE,
-        )
+        // MSGR-SCRSEC: FLAG_SECURE на окне единственной Activity —
+        // блокирует скриншоты/screen-record и затирает recents-
+        // thumbnail. Privacy-first дефолт ON; Signal-style opt-out
+        // тоггл в Settings (MSGR-SCRSEC v2). Применяем до setContent,
+        // чтобы окно создалось уже secure при дефолте.
+        applyScreenSecurity()
         maybeRequestNotifications()
         val onboarded = MinApp.from(this).isOnboarded
         lockEnabled.value = appLockVault.isEnabled()
@@ -165,6 +161,20 @@ class MainActivity : FragmentActivity() {
             unbindService(connection)
             bound = false
             AppContainer.setBinder(null)
+        }
+    }
+
+    /**
+     * MSGR-SCRSEC: применить FLAG_SECURE по pref (default ON). Идемпотентно
+     * — зовётся в onCreate и из Settings-тоггла. SettingsScreen — таб
+     * внутри Routes.MAIN (не отдельная Activity) → нет lifecycle-события
+     * для re-apply, поэтому тоггл вызывает этот метод live через cast.
+     */
+    fun applyScreenSecurity() {
+        if (MinApp.from(this).screenSecurity) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 
