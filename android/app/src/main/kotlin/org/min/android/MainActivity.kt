@@ -101,7 +101,6 @@ class MainActivity : FragmentActivity() {
         // чтобы окно создалось уже secure при дефолте.
         applyScreenSecurity()
         maybeRequestNotifications()
-        val onboarded = MinApp.from(this).isOnboarded
         lockEnabled.value = appLockVault.isEnabled()
         consumeChatExtra()
         setContent {
@@ -139,7 +138,13 @@ class MainActivity : FragmentActivity() {
                         )
                     } else {
                         MinNavGraph(
-                            isOnboarded = onboarded,
+                            // IDEXPORT #1: читать live, НЕ захват 1× в
+                            // onCreate — gate-toggle (RecoveryGate/
+                            // LockGate → MinNavGraph) пересоздаёт граф;
+                            // stale `onboarded`=false (процесс, делавший
+                            // онбординг) регрессировал бы re-auth в
+                            // онбординг (баг найден on-device).
+                            isOnboarded = MinApp.from(this@MainActivity).isOnboarded,
                             onOnboarded = ::onOnboardingComplete,
                             deepLinkChat = pendingChat.value,
                             onDeepLinkConsumed = { pendingChat.value = null },
