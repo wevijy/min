@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,6 +60,16 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // MSGR-SCRSEC v1: глобальный FLAG_SECURE на окне единственной
+        // Activity — блокирует скриншоты/screen-record и затирает
+        // recents-thumbnail (закрывает honest-boundary gap, явно
+        // отложенный APPLOCK A4: recent-apps thumbnail-trace). Ставим
+        // до setContent, чтобы окно создалось уже secure. Privacy-first
+        // дефолт; Signal-style opt-out toggle = carry.
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE,
+        )
         maybeRequestNotifications()
         val onboarded = MinApp.from(this).isOnboarded
         lockEnabled.value = appLockVault.isEnabled()

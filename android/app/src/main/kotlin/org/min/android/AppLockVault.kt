@@ -1,5 +1,6 @@
 package org.min.android
 
+import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
@@ -202,6 +203,11 @@ class AppLockVault(
         fun sharedStore(prefs: SharedPreferences): LockStore = object : LockStore {
             override fun string(key: String): String? = prefs.getString(key, null)
             override fun bool(key: String): Boolean = prefs.getBoolean(key, false)
+            // ApplySharedPref: `.commit()` ОСОЗНАННО (см. ниже —
+            // security-critical atomic-enable durable к kill). Не
+            // hot-path (setPin/disable, редко). Suppress документирует
+            // намеренность ревью (advisor-completion-review).
+            @SuppressLint("ApplySharedPref")
             override fun write(
                 strings: Map<String, String?>,
                 bools: Map<String, Boolean>,
@@ -209,7 +215,12 @@ class AppLockVault(
                 val e = prefs.edit()
                 strings.forEach { (k, v) -> if (v == null) e.remove(k) else e.putString(k, v) }
                 bools.forEach { (k, v) -> e.putBoolean(k, v) }
-                e.apply() // один commit = атомарность набора
+                // commit() (sync), НЕ apply(): security-critical
+                // atomic-enable. apply() планирует запись async — kill
+                // между schedule и flush мог бы оставить enabled-без-PIN
+                // (тот самый race, ради которого flow атомарен). Вызов
+                // редкий (setPin/disable) — sync-цена пренебрежима.
+                e.commit()
             }
         }
 

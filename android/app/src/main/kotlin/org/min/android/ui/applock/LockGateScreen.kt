@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.delay
+import timber.log.Timber
 import org.min.android.AppLockCrypto
 import org.min.android.AppLockVault
 import org.min.android.R
@@ -49,9 +50,15 @@ import org.min.android.ui.theme.minColors
  * введён (gate решает MainActivity по [AppLockVault.isEnabled]).
  *
  * Throttle (security↔UX): после неверного ввода — экспоненциальная
- * пауза [AppLockCrypto.throttleDelayMs], счётчик in-memory (рестарт
- * = сброс, ≈модель угроз: blob Keystore-sealed, offline-перебор
- * требует hardware-key). Биометрия = A4 (optional поверх PIN).
+ * пауза [AppLockCrypto.throttleDelayMs], счётчик `failed` in-memory.
+ * Сброс не только при kill процесса, но и при КАЖДОЙ свежей
+ * композиции gate'а (unlock→фон→relock = новый `remember`-scope ⇒
+ * `failed=0`, недосчитанный countdown не переносится). Это
+ * ОСОЗНАННО (НЕ забытый TODO на персистентность): одновременно
+ * проще И мягче по UX, а модель угроз app-lock'а это допускает —
+ * blob Keystore-sealed, offline-перебор требует hardware-key,
+ * throttle тормозит лишь runtime-перебор на разблок. устройстве.
+ * Биометрия = optional поверх PIN (auto-prompt + fallback-кнопка).
  *
  * «Забыли PIN?» — честно: recovery-flow НЕТ (PIN не восстановим, он
  * лишь deterrent). Сброс = [AppLockVault.disable] (замок снят);
@@ -101,7 +108,15 @@ fun LockGateScreen(
             ) == BiometricManager.BIOMETRIC_SUCCESS
     }
     fun promptBiometric() {
-        val activity = ctx as? FragmentActivity ?: return
+        // Cold-path: на стандартном Compose-in-Activity ctx = host
+        // Activity (FragmentActivity после A4-свитча). Если обёртка
+        // Compose-контекста вернёт null — НЕ молчим: лог + PIN-fallback
+        // (кнопка/кейпад остаются). Сам путь не проверен on-device
+        // (нет enrolled-отпечатка на эмуляторе) — honest-boundary.
+        val activity = ctx as? FragmentActivity ?: run {
+            Timber.w("APPLOCK: biometric ctx is not FragmentActivity — PIN fallback")
+            return
+        }
         val prompt = BiometricPrompt(
             activity,
             ContextCompat.getMainExecutor(ctx),
