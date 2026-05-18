@@ -11,6 +11,7 @@ pub mod announce_rate;
 pub mod config;
 pub mod events;
 pub mod handlers;
+pub mod link_initiator;
 pub mod link_state;
 pub mod node;
 pub mod pathfinder;
