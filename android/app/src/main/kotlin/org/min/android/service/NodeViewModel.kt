@@ -247,9 +247,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun send(peerHashHex: String, content: String, reply: String? = null) {
         if (content.isBlank()) return
-        // Единая точка усечения цитаты (R3): то, что в локальном
-        // пузыре == то, что в wire == то, что декодит получатель.
-        val quote = reply?.take(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
+        // Единая точка усечения цитаты (R3): локальный пузырь == wire
+        // == декод получателя. Усечение по code points (НЕ UTF-16
+        // Char) — иначе mid-surrogate split → UniFFI заменит непарный
+        // surrogate на U+FFFD → расхождение sender↔wire на 1 символ.
+        val quote = reply?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
         val now = System.currentTimeMillis()
         // Локальный send_id отдаём в FFI как sendIdHint: Rust берёт его
         // канонически (lib.rs: send_id = send_id_hint.unwrap_or_else(...)),
@@ -458,4 +460,26 @@ internal fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
     uniffi.min_ffi.MsgStatus.SENDING -> MsgStatus.SENDING
     uniffi.min_ffi.MsgStatus.DELIVERED -> MsgStatus.DELIVERED
     uniffi.min_ffi.MsgStatus.FAILED -> MsgStatus.FAILED
+}
+
+/**
+ * Усечение до `n` Unicode code points — зеркалит Rust
+ * `s.chars().take(n)` (min-lxmf encode). НЕ `String.take` (тот режет
+ * UTF-16 `Char`-юниты): на surrogate-паре `take` оставил бы непарный
+ * surrogate, и UniFFI Kotlin→Rust заменил бы его на U+FFFD → цитата
+ * в локальном пузыре разошлась бы с wire/получателем на 1 символ.
+ * Так cap-симметрия sender==wire==receiver истинна by construction.
+ */
+private fun String.takeCodePoints(n: Int): String {
+    if (n <= 0) return ""
+    val sb = StringBuilder()
+    var i = 0
+    var taken = 0
+    while (i < length && taken < n) {
+        val cp = codePointAt(i)
+        sb.appendCodePoint(cp)
+        i += Character.charCount(cp)
+        taken++
+    }
+    return sb.toString()
 }
