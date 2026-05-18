@@ -105,5 +105,64 @@
       "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81ccfd81a96d696e3a7265706c79bcd09fd180d0b8d0b2d0b5d18220f09f918b20d0bed182d0b2d0b5d182",
       "note": "UTF-8 multibyte snippet (char-safe encode/decode)"
     }
+  ],
+  "field_image": 6,
+  "field_file_attachments": 5,
+  "attach": [
+    {
+      "label": "image_png",
+      "image": [
+        "png",
+        "89504e470d0a1a0a4445414442454546"
+      ],
+      "files": [],
+      "ttl": null,
+      "reply": null,
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c810692a3706e67c41089504e470d0a1a0a4445414442454546"
+    },
+    {
+      "label": "files_two",
+      "image": null,
+      "files": [
+        [
+          "a.txt",
+          "68656c6c6f"
+        ],
+        [
+          "b.bin",
+          "000102ff"
+        ]
+      ],
+      "ttl": null,
+      "reply": null,
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c81059292a5612e747874c40568656c6c6f92a5622e62696ec404000102ff"
+    },
+    {
+      "label": "image_and_ttl",
+      "image": [
+        "jpg",
+        "ffd8ffe06a706567626f6479"
+      ],
+      "files": [],
+      "ttl": 60,
+      "reply": null,
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c820692a36a7067c40cffd8ffe06a706567626f6479ccfd81a96d696e3a74746c5f733c"
+    },
+    {
+      "label": "file_image_ttl_reply",
+      "image": [
+        "webp",
+        "5249464677656270"
+      ],
+      "files": [
+        [
+          "doc.pdf",
+          "255044462d312e3420626f6479"
+        ]
+      ],
+      "ttl": 3600,
+      "reply": "quoted",
+      "payload_hex": "94cb41da09f460000000c400c40f68656c6c6f20657068656d6572616c83059192a7646f632e706466c40d255044462d312e3420626f64790692a477656270c4085249464677656270ccfd82a96d696e3a74746c5f73cd0e10a96d696e3a7265706c79a671756f746564"
+    }
   ]
 }

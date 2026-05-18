@@ -30,6 +30,15 @@ const MESSAGE_HASH_LEN: usize = 32;
 /// Min-extension кладёт сюда map с namespace-конвенцией `min:` (НЕ
 /// сквоттим неаллоцированный `0x10` — риск коллизии с будущим стандартом).
 const FIELD_CUSTOM_META: u8 = 0xFD;
+/// LXMF `FIELD_FILE_ATTACHMENTS` (`LXMF/LXMF.py:12`, REAL python-LXMF;
+/// reserved — НЕ `min:`-ext, иначе ломается interop с Sideband/
+/// Columba). Значение = msgpack-массив `[[fname:str, bytes], …]`
+/// (Sideband-конвенция). Запинено из РЕАЛЬНОГО источника (red-line
+/// как 0xFD): расхождение байта ⇒ чужой клиент не покажет вложение.
+const FIELD_FILE_ATTACHMENTS: u8 = 0x05;
+/// LXMF `FIELD_IMAGE` (`LXMF/LXMF.py:13`). Значение = msgpack
+/// `[type:str, bytes]`, type ∈ "png"/"jpg"/"webp" (Sideband-конв.).
+const FIELD_IMAGE: u8 = 0x06;
 /// Ключ TTL внутри `fields[0xFD]`. `min:`-namespace = project-wide
 /// конвенция для будущих Min-расширений (новая фича = новый ключ).
 const MIN_TTL_KEY: &str = "min:ttl_s";
@@ -67,6 +76,14 @@ pub struct LxmfMessage {
     /// (Min-extension, тот же толерантный forward-compat-контракт).
     /// `None` если нет/не-Min/малформ/слишком длинно (capped).
     pub reply_quote: Option<String>,
+    /// MSGR-ATTACH (R4b): изображение из `fields[0x06]` =
+    /// `(type, bytes)` (LXMF reserved FIELD_IMAGE). `None` если нет/
+    /// малформ — forward-compat (parse НЕ падает).
+    pub image: Option<(String, Vec<u8>)>,
+    /// MSGR-FILE (R4b): вложения из `fields[0x05]` =
+    /// `[(filename, bytes), …]` (LXMF reserved FIELD_FILE_ATTACHMENTS).
+    /// Пусто если нет/малформ.
+    pub files: Vec<(String, Vec<u8>)>,
 }
 
 #[derive(Debug, Error)]
@@ -124,9 +141,47 @@ pub fn build_with_fields(
     ttl_secs: Option<u32>,
     reply_quote: Option<&str>,
 ) -> Vec<u8> {
+    build_with_attachments(
+        source,
+        destination_hash,
+        timestamp,
+        content,
+        ttl_secs,
+        reply_quote,
+        None,
+        &[],
+    )
+}
+
+/// Как [`build_with_fields`], но + LXMF reserved-поля вложений:
+/// `image` = `(type, bytes)` → `fields[0x06]`; `files` =
+/// `[(filename, bytes), …]` → `fields[0x05]`. Сообщение с вложением
+/// велико ⇒ драйвер шлёт его как Resource поверх Link (R4a). Все
+/// поля едут в signed_part И wire через ЕДИНЫЙ `encode_payload` seam
+/// (подпись покрывает вложения). `image=None ∧ files=[] ∧ ttl=None ∧
+/// reply=None` ⇒ байт-идентично [`build`].
+#[allow(clippy::too_many_arguments)]
+pub fn build_with_attachments(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    content: &[u8],
+    ttl_secs: Option<u32>,
+    reply_quote: Option<&str>,
+    image: Option<(&str, &[u8])>,
+    files: &[(String, Vec<u8>)],
+) -> Vec<u8> {
     let source_hash = source.hash();
     let title: &[u8] = b"";
-    let payload = encode_payload(timestamp, title, content, ttl_secs, reply_quote);
+    let payload = encode_payload(
+        timestamp,
+        title,
+        content,
+        ttl_secs,
+        reply_quote,
+        image,
+        files,
+    );
 
     let mut hashed_part = Vec::with_capacity(DESTINATION_LEN * 2 + payload.len());
     hashed_part.extend_from_slice(&destination_hash);
@@ -179,6 +234,8 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         content: p.content,
         ttl_secs: p.fields.ttl_secs,
         reply_quote: p.fields.reply_quote,
+        image: p.fields.image,
+        files: p.fields.files,
     })
 }
 
@@ -268,12 +325,15 @@ pub fn parse_propagation_batch(buf: &[u8]) -> Result<(f64, Vec<Vec<u8>>), LxmfEr
 /// порядок детерминирован, НЕ зависит от наличия ttl). ttl-only ⇒
 /// байт-идентично E2 (regression). Byte-exact vs `RNS.vendor.umsgpack`
 /// (golden `lxmf_fields_compat`).
+#[allow(clippy::too_many_arguments)]
 fn encode_payload(
     timestamp: f64,
     title: &[u8],
     content: &[u8],
     ttl_secs: Option<u32>,
     reply_quote: Option<&str>,
+    image: Option<(&str, &[u8])>,
+    files: &[(String, Vec<u8>)],
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -289,24 +349,48 @@ fn encode_payload(
     });
 
     let meta_count = u32::from(ttl.is_some()) + u32::from(reply.is_some());
-    if meta_count == 0 {
-        // Нет Min-полей ⇒ пустой fields (байт-идентично прежнему build).
-        rmp::encode::write_map_len(&mut buf, 0).expect("write_map_len");
-        return buf;
+    let has_files = !files.is_empty();
+    let has_image = image.is_some();
+    // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
+    let fields_count =
+        u32::from(has_files) + u32::from(has_image) + u32::from(meta_count > 0);
+    rmp::encode::write_map_len(&mut buf, fields_count).expect("write_map_len fields");
+    if fields_count == 0 {
+        return buf; // байт-идентично прежнему build (regression-safe)
     }
-    // fields = { 0xFD: { … } }. Ключ 0xFD — minimal-uint (`write_uint`,
-    // umsgpack `cc fd`); строковые ключи/значения — `write_str` (fixstr;
-    // НЕ `write_bin` как title/content — advisor guard #1).
-    rmp::encode::write_map_len(&mut buf, 1).expect("write_map_len fields");
-    rmp::encode::write_uint(&mut buf, u64::from(FIELD_CUSTOM_META)).expect("write 0xFD key");
-    rmp::encode::write_map_len(&mut buf, meta_count).expect("write_map_len meta");
-    if let Some(t) = ttl {
-        rmp::encode::write_str(&mut buf, MIN_TTL_KEY).expect("write min:ttl_s key");
-        rmp::encode::write_uint(&mut buf, u64::from(t)).expect("write ttl value");
+
+    // Порядок ключей = ВОЗРАСТАНИЕ field-id (0x05 < 0x06 < 0xFD) —
+    // детерминизм для byte-exact golden. Field-id-ключи = minimal-uint
+    // (`write_uint`, umsgpack `cc <id>`); строки = `write_str` (fixstr,
+    // НЕ `write_bin`); бинарь вложения = `write_bin` (advisor guard #1).
+    if has_files {
+        rmp::encode::write_uint(&mut buf, u64::from(FIELD_FILE_ATTACHMENTS))
+            .expect("write 0x05 key");
+        rmp::encode::write_array_len(&mut buf, files.len() as u32).expect("files arr");
+        for (name, bytes) in files {
+            rmp::encode::write_array_len(&mut buf, 2).expect("file pair");
+            rmp::encode::write_str(&mut buf, name).expect("write filename");
+            rmp::encode::write_bin(&mut buf, bytes).expect("write file bytes");
+        }
     }
-    if let Some(r) = reply.as_deref() {
-        rmp::encode::write_str(&mut buf, MIN_REPLY_KEY).expect("write min:reply key");
-        rmp::encode::write_str(&mut buf, r).expect("write reply value");
+    if let Some((itype, idata)) = image {
+        rmp::encode::write_uint(&mut buf, u64::from(FIELD_IMAGE)).expect("write 0x06 key");
+        rmp::encode::write_array_len(&mut buf, 2).expect("image pair");
+        rmp::encode::write_str(&mut buf, itype).expect("write image type");
+        rmp::encode::write_bin(&mut buf, idata).expect("write image bytes");
+    }
+    if meta_count > 0 {
+        rmp::encode::write_uint(&mut buf, u64::from(FIELD_CUSTOM_META))
+            .expect("write 0xFD key");
+        rmp::encode::write_map_len(&mut buf, meta_count).expect("write_map_len meta");
+        if let Some(t) = ttl {
+            rmp::encode::write_str(&mut buf, MIN_TTL_KEY).expect("write min:ttl_s key");
+            rmp::encode::write_uint(&mut buf, u64::from(t)).expect("write ttl value");
+        }
+        if let Some(r) = reply.as_deref() {
+            rmp::encode::write_str(&mut buf, MIN_REPLY_KEY).expect("write min:reply key");
+            rmp::encode::write_str(&mut buf, r).expect("write reply value");
+        }
     }
     buf
 }
@@ -316,6 +400,8 @@ fn encode_payload(
 struct MinFields {
     ttl_secs: Option<u32>,
     reply_quote: Option<String>,
+    image: Option<(String, Vec<u8>)>,
+    files: Vec<(String, Vec<u8>)>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -375,11 +461,59 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             return out;
         }
         let end = cursor.position() as usize;
+        let Some(slice) = cursor.get_ref().get(start..end) else {
+            continue;
+        };
+        // Merge (НЕ replace — порядок 0x05<0x06<0xFD, иначе 0xFD
+        // затёр бы image/files). Каждый field изолирован по span'у,
+        // малформ ⇒ это поле default, parse НЕ падает (forward-compat).
         if key == u64::from(FIELD_CUSTOM_META) {
-            if let Some(slice) = cursor.get_ref().get(start..end) {
-                out = extract_min_fields(slice);
-            }
+            let m = extract_min_fields(slice);
+            out.ttl_secs = m.ttl_secs;
+            out.reply_quote = m.reply_quote;
+        } else if key == u64::from(FIELD_IMAGE) {
+            out.image = parse_image_field(slice);
+        } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
+            out.files = parse_files_field(slice);
         }
+    }
+    out
+}
+
+/// `fields[0x06]` = `[type:str, bytes]` → `(type, bytes)`. Любой
+/// структурный сбой ⇒ `None` (parse НЕ падает; forward-compat).
+fn parse_image_field(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
+    let mut c = Cursor::new(bytes);
+    if rmp::decode::read_array_len(&mut c).ok()? != 2 {
+        return None;
+    }
+    let itype = read_bin_or_str(&mut c).ok()?;
+    let idata = read_bin_or_str(&mut c).ok()?;
+    Some((String::from_utf8(itype).ok()?, idata))
+}
+
+/// `fields[0x05]` = `[[fname:str, bytes], …]` → `Vec<(fname, bytes)>`.
+/// Толерантно: битый элемент прерывает разбор (возвращаем собранное).
+fn parse_files_field(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut c = Cursor::new(bytes);
+    let Ok(n) = rmp::decode::read_array_len(&mut c) else {
+        return out;
+    };
+    for _ in 0..n {
+        if rmp::decode::read_array_len(&mut c).ok() != Some(2) {
+            return out;
+        }
+        let Ok(name) = read_bin_or_str(&mut c) else {
+            return out;
+        };
+        let Ok(data) = read_bin_or_str(&mut c) else {
+            return out;
+        };
+        let Ok(name) = String::from_utf8(name) else {
+            return out;
+        };
+        out.push((name, data));
     }
     out
 }

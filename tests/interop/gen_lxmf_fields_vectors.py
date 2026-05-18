@@ -32,7 +32,12 @@ import json
 import sys
 
 import RNS.vendor.umsgpack as umsgpack
-from LXMF.LXMF import FIELD_CUSTOM_META, FIELD_TELEMETRY
+from LXMF.LXMF import (
+    FIELD_CUSTOM_META,
+    FIELD_FILE_ATTACHMENTS,
+    FIELD_IMAGE,
+    FIELD_TELEMETRY,
+)
 
 TS = 1747440000.0  # детерминированный фикс timestamp (f64)
 TITLE = b""
@@ -122,6 +127,64 @@ if __name__ == "__main__":
                 None,
                 "UTF-8 multibyte snippet (char-safe encode/decode)",
                 expected_reply="Привет 👋 ответ"),
+        ],
+        # --- R4b: LXMF reserved attach-поля (FIELD_IMAGE 0x06 =
+        # [type,bytes]; FIELD_FILE_ATTACHMENTS 0x05 = [[fn,bytes],…]).
+        # Порядок ключей в dict = ВОЗРАСТАНИЕ field-id (0x05<0x06<0xFD)
+        # — Rust encode эмитит так же; umsgpack сохраняет insertion
+        # order ⇒ byte-exact. Reserved (НЕ min:-ext) для interop с
+        # Sideband/Columba. Запинено из РЕАЛЬНОГО python-LXMF. ---
+        "field_image": FIELD_IMAGE,  # 0x06
+        "field_file_attachments": FIELD_FILE_ATTACHMENTS,  # 0x05
+        "attach": [
+            {
+                "label": "image_png",
+                "image": ["png", b"\x89PNG\r\n\x1a\nDEADBEEF".hex()],
+                "files": [],
+                "ttl": None,
+                "reply": None,
+                "payload_hex": payload_hex(
+                    {FIELD_IMAGE: ["png", b"\x89PNG\r\n\x1a\nDEADBEEF"]}
+                ),
+            },
+            {
+                "label": "files_two",
+                "image": None,
+                "files": [["a.txt", b"hello".hex()],
+                          ["b.bin", b"\x00\x01\x02\xff".hex()]],
+                "ttl": None,
+                "reply": None,
+                "payload_hex": payload_hex(
+                    {FIELD_FILE_ATTACHMENTS: [["a.txt", b"hello"],
+                                              ["b.bin", b"\x00\x01\x02\xff"]]}
+                ),
+            },
+            {
+                "label": "image_and_ttl",
+                "image": ["jpg", b"\xff\xd8\xff\xe0jpegbody".hex()],
+                "files": [],
+                "ttl": 60,
+                "reply": None,
+                # ascending field-id: 0x06 then 0xFD.
+                "payload_hex": payload_hex(
+                    {FIELD_IMAGE: ["jpg", b"\xff\xd8\xff\xe0jpegbody"],
+                     FIELD_CUSTOM_META: {"min:ttl_s": 60}}
+                ),
+            },
+            {
+                "label": "file_image_ttl_reply",
+                "image": ["webp", b"RIFFwebp".hex()],
+                "files": [["doc.pdf", b"%PDF-1.4 body".hex()]],
+                "ttl": 3600,
+                "reply": "quoted",
+                # ascending: 0x05, 0x06, 0xFD (meta inner ttl→reply).
+                "payload_hex": payload_hex(
+                    {FIELD_FILE_ATTACHMENTS: [["doc.pdf", b"%PDF-1.4 body"]],
+                     FIELD_IMAGE: ["webp", b"RIFFwebp"],
+                     FIELD_CUSTOM_META: {"min:ttl_s": 3600,
+                                         "min:reply": "quoted"}}
+                ),
+            },
         ],
     }
     json.dump(out, sys.stdout, indent=2)
