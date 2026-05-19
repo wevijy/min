@@ -20,7 +20,9 @@ pub mod recovery;
 pub mod token;
 
 pub use at_rest::{is_sealed, seal, unseal, AtRestError};
-pub use group::{GroupSecret, GROUP_SECRET_LEN};
+pub use group::{
+    open_channel_message, seal_channel_message, ChannelMsgError, GroupSecret, GROUP_SECRET_LEN,
+};
 pub use identity_crypto::{decrypt, encrypt, IdentityCryptoError};
 pub use link::{derive_session_key, SESSION_KEY_LEN_AES256};
 pub use token::{Token, TokenError};
