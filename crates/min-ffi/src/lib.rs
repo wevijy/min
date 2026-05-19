@@ -23,7 +23,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use min_crypto::{at_rest, recovery};
+use min_crypto::{at_rest, backup, recovery};
 use min_identity::storage::{save_identity, StorageError};
 use min_identity::{mnemonic, Destination, PrivateIdentity, TRUNCATED_HASH_LEN};
 use min_node::events::{
@@ -138,6 +138,278 @@ pub fn recovery_unwrap_dek(blob: Vec<u8>, password: String) -> Result<Vec<u8>, F
     recovery::unwrap(&blob, &password)
         .map(|k| k.to_vec())
         .map_err(FfiError::from)
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// IDEXPORT #3 — зашифрованный OR-gate backup (passphrase ЛИБО мнемоника)
+// ──────────────────────────────────────────────────────────────────────
+
+impl From<backup::BackupError> for FfiError {
+    fn from(err: backup::BackupError) -> Self {
+        use backup::BackupError as B;
+        match err {
+            // Неверный секрет / повреждённое плечо — «нормальный» отказ
+            // restore (UI трактует как «не тот пароль/мнемоника»).
+            B::WrongPassphrase => FfiError::InvalidArgument("wrong backup passphrase".into()),
+            B::WrongMnemonic => FfiError::InvalidArgument("wrong backup mnemonic".into()),
+            B::NotBackup | B::UnsupportedVersion(_) | B::Corrupt => {
+                FfiError::InvalidArgument(err.to_string())
+            }
+            B::Kdf(m) => FfiError::Identity(format!("argon2: {m}")),
+        }
+    }
+}
+
+/// Версия РАСКЛАДКИ inner-bundle. Внешний конверт `MNB1`
+/// ([`min_crypto::backup`]) версионирует крипто-параметры независимо.
+/// Bundle хранит ТОЛЬКО entropy (не сырые ключи) ⇒ identity на restore
+/// ре-деривируется `min_identity::mnemonic::derive_seeds` **v1** — смена
+/// деривации ОБЯЗАНА бампнуть этот байт (формат ↔ алгоритм связаны).
+const BACKUP_BUNDLE_VER: u8 = 1;
+/// Кап имени identity в bundle (anti-DoS на decode: HMAC уже валиден,
+/// но дешёвая страховка от сюрприза-аллокации на битом-но-валидном blob).
+const BACKUP_NAME_MAX: usize = 256;
+/// `ver(1) || entropy(16) || dek(32) || name_len(u16)`.
+const BACKUP_BUNDLE_HEAD: usize = 1 + mnemonic::ENTROPY_LEN + 32 + 2;
+
+/// Секрет восстановления (OR-gate: вызывающий выбирает ровно один путь).
+#[derive(uniffi::Enum)]
+pub enum BackupSecret {
+    Passphrase { passphrase: String },
+    Mnemonic { phrase: String },
+}
+
+/// Результат phase-1 ([`backup_import_parse`]) — расшифрованное
+/// содержимое ДО записи на диск. Несёт чувствительные `dek`/`entropy`
+/// (неизбежно для two-phase: устраняет brick-окно между записью файлов
+/// и сохранением DEK в Keystore — Kotlin кладёт `dek` в Keystore МЕЖДУ
+/// parse и apply).
+#[derive(Debug, uniffi::Record)]
+pub struct BackupContent {
+    /// M2: UI показывает dest_hash и ждёт подтверждения до apply.
+    pub identity: IdentityInfo,
+    pub name: String,
+    /// Device-DEK из backup. Kotlin ОБЯЗАН записать его в Keystore как
+    /// device-DEK ПЕРЕД [`backup_import_apply`] — иначе messages.db
+    /// нечитаем (brick, тот же класс что #1 re-wrap-инвариант).
+    pub dek: Vec<u8>,
+    /// 16B BIP39-entropy: `.seed` + ре-деривация identity на apply.
+    pub entropy: Vec<u8>,
+    /// messages.db verbatim (пусто = store ещё не создавался).
+    pub db: Vec<u8>,
+}
+
+fn validate_identity_name(name: &str) -> Result<(), FfiError> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        return Err(FfiError::InvalidArgument(format!(
+            "identity name must be non-empty and not contain path separators: {name:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Force-strong для #3: blast-radius backup'а = ВЕСЬ архив
+/// (identity+DEK+messages.db) ⇒ строже #1 (`RecoveryPasswordPolicy`
+/// ≥8+≥2). ≥14 символов + ≥3 из 4 классов. zxcvbn НЕ тянем.
+fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
+    let len = p.chars().count();
+    let lower = p.chars().any(|c| c.is_lowercase());
+    let upper = p.chars().any(|c| c.is_uppercase());
+    let digit = p.chars().any(|c| c.is_ascii_digit());
+    let symbol = p.chars().any(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    let classes = [lower, upper, digit, symbol]
+        .into_iter()
+        .filter(|present| *present)
+        .count();
+    if len < 14 || classes < 3 {
+        return Err(FfiError::InvalidArgument(
+            "backup passphrase too weak: need >=14 chars and >=3 of \
+             {lowercase, uppercase, digit, symbol}"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// `ver(1) || entropy(16) || dek(32) || name_len(u16 BE) || name || db`.
+fn backup_bundle_encode(
+    entropy: &[u8; mnemonic::ENTROPY_LEN],
+    dek: &[u8; 32],
+    name: &str,
+    db: &[u8],
+) -> Vec<u8> {
+    let name_b = name.as_bytes();
+    let mut out = Vec::with_capacity(BACKUP_BUNDLE_HEAD + name_b.len() + db.len());
+    out.push(BACKUP_BUNDLE_VER);
+    out.extend_from_slice(entropy);
+    out.extend_from_slice(dek);
+    out.extend_from_slice(&(name_b.len() as u16).to_be_bytes());
+    out.extend_from_slice(name_b);
+    out.extend_from_slice(db);
+    out
+}
+
+#[derive(Debug)]
+struct BundleParts {
+    entropy: [u8; mnemonic::ENTROPY_LEN],
+    dek: [u8; 32],
+    name: String,
+    db: Vec<u8>,
+}
+
+fn backup_bundle_decode(buf: &[u8]) -> Result<BundleParts, FfiError> {
+    if buf.len() < BACKUP_BUNDLE_HEAD {
+        return Err(FfiError::InvalidArgument("backup bundle truncated".into()));
+    }
+    if buf[0] != BACKUP_BUNDLE_VER {
+        return Err(FfiError::InvalidArgument(format!(
+            "unsupported backup bundle version {}",
+            buf[0]
+        )));
+    }
+    let mut entropy = [0u8; mnemonic::ENTROPY_LEN];
+    entropy.copy_from_slice(&buf[1..1 + mnemonic::ENTROPY_LEN]);
+    let dek_off = 1 + mnemonic::ENTROPY_LEN;
+    let mut dek = [0u8; 32];
+    dek.copy_from_slice(&buf[dek_off..dek_off + 32]);
+    let nl_off = dek_off + 32;
+    let name_len = u16::from_be_bytes([buf[nl_off], buf[nl_off + 1]]) as usize;
+    if name_len > BACKUP_NAME_MAX {
+        return Err(FfiError::InvalidArgument(format!(
+            "backup bundle name too long ({name_len} > {BACKUP_NAME_MAX})"
+        )));
+    }
+    let name_end = BACKUP_BUNDLE_HEAD + name_len;
+    if buf.len() < name_end {
+        return Err(FfiError::InvalidArgument(
+            "backup bundle truncated (name)".into(),
+        ));
+    }
+    let name = String::from_utf8(buf[BACKUP_BUNDLE_HEAD..name_end].to_vec())
+        .map_err(|_| FfiError::InvalidArgument("backup bundle name not utf-8".into()))?;
+    validate_identity_name(&name)?;
+    Ok(BundleParts {
+        entropy,
+        dek,
+        name,
+        db: buf[name_end..].to_vec(),
+    })
+}
+
+/// IDEXPORT #3 export — собрать OR-gate backup identity `name`.
+/// `device_dek` (Kotlin из Keystore) распечатывает `<name>.seed`.
+/// Восстановление: backup-паролем ЛИБО 12-словной мнемоникой identity.
+///
+/// **Контракт:** узел для `name` ДОЛЖЕН быть остановлен (или применён
+/// T5 `journal_mode=DELETE`) — `messages.db` читается как файл, WAL-хвост
+/// иначе не попадёт (T5 закрывает это до S4-smoke; S2-unit без писателя).
+#[uniffi::export]
+pub fn backup_export(
+    config_dir: String,
+    name: String,
+    device_dek: Vec<u8>,
+    passphrase: String,
+) -> Result<Vec<u8>, FfiError> {
+    validate_identity_name(&name)?;
+    ensure_strong_backup_passphrase(&passphrase)?;
+    let dek = <[u8; 32]>::try_from(device_dek.as_slice())
+        .map_err(|_| FfiError::InvalidArgument("device DEK must be exactly 32 bytes".into()))?;
+    let base = PathBuf::from(&config_dir);
+
+    let seed_path = base.join(format!("{name}.{SEED_EXT}"));
+    if !seed_path.exists() {
+        return Err(FfiError::NotFound(format!(
+            "{name}: no sealed seed — backup requires a model-A (mnemonic) identity"
+        )));
+    }
+    let seed_blob = std::fs::read(&seed_path).map_err(|e| FfiError::Io(e.to_string()))?;
+    let entropy_v = at_rest::unseal(&seed_blob, &dek, MNEMONIC_AT_REST_DOMAIN)?;
+    let entropy = <[u8; mnemonic::ENTROPY_LEN]>::try_from(entropy_v.as_slice())
+        .map_err(|_| FfiError::Identity(format!("sealed entropy bad len {}", entropy_v.len())))?;
+
+    let db_path = base.join(&name).join("messages.db");
+    let db = match std::fs::read(&db_path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(FfiError::Io(e.to_string())),
+    };
+
+    let bundle = backup_bundle_encode(&entropy, &dek, &name, &db);
+    backup::wrap(&bundle, &passphrase, &entropy).map_err(FfiError::from)
+}
+
+/// IDEXPORT #3 restore phase-1 — расшифровать backup БЕЗ записи на диск.
+/// Kotlin: показать `identity` (M2 fingerprint-confirm) → записать
+/// `dek` в Keystore → [`backup_import_apply`]. Two-phase устраняет
+/// brick-окно DEK-handoff.
+#[uniffi::export]
+pub fn backup_import_parse(
+    blob: Vec<u8>,
+    secret: BackupSecret,
+) -> Result<BackupContent, FfiError> {
+    let bundle = match secret {
+        BackupSecret::Passphrase { passphrase } => {
+            backup::unwrap_with_passphrase(&blob, &passphrase)?
+        }
+        BackupSecret::Mnemonic { phrase } => {
+            let entropy = mnemonic::phrase_to_entropy(&phrase)
+                .map_err(|e| FfiError::InvalidArgument(format!("invalid mnemonic: {e}")))?;
+            backup::unwrap_with_mnemonic(&blob, &entropy)?
+        }
+    };
+    let parts = backup_bundle_decode(&bundle)?;
+    let (sign_seed, enc_seed) = mnemonic::derive_seeds(&parts.entropy);
+    let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
+    Ok(BackupContent {
+        identity: build_identity_info(&parts.name, &id, None),
+        name: parts.name,
+        dek: parts.dek.to_vec(),
+        entropy: parts.entropy.to_vec(),
+        db: parts.db,
+    })
+}
+
+/// IDEXPORT #3 restore phase-2 — записать восстановленную identity.
+/// Вызывать ПОСЛЕ записи `content.dek` в Keystore. Порядок записи:
+/// **db → seed → identity ПОСЛЕДНИМ** (наличие `<name>.identity` =
+/// маркер «restore завершён»; краш до него ⇒ next boot = first-install,
+/// чистый повтор import без brick-guard-тупика). `force=false` +
+/// существующий `<name>.identity` → `AlreadyExists` (политика
+/// replace/add решается в UI, S3).
+#[uniffi::export]
+pub fn backup_import_apply(
+    config_dir: String,
+    content: BackupContent,
+    force: bool,
+) -> Result<(), FfiError> {
+    validate_identity_name(&content.name)?;
+    let dek = <[u8; 32]>::try_from(content.dek.as_slice())
+        .map_err(|_| FfiError::InvalidArgument("backup DEK must be exactly 32 bytes".into()))?;
+    let entropy = <[u8; mnemonic::ENTROPY_LEN]>::try_from(content.entropy.as_slice())
+        .map_err(|_| FfiError::InvalidArgument("backup entropy must be 16 bytes".into()))?;
+    let base = PathBuf::from(&config_dir);
+
+    let id_path = base.join(format!("{}.{}", content.name, IDENTITY_EXT));
+    if id_path.exists() && !force {
+        return Err(FfiError::AlreadyExists(id_path.display().to_string()));
+    }
+
+    // 1) messages.db verbatim. Пусто ⇒ пропускаем (Store::open создаст).
+    if !content.db.is_empty() {
+        let db_path = base.join(&content.name).join("messages.db");
+        NodeApi::atomic_write_0600(&db_path, &content.db)?;
+    }
+    // 2) <name>.seed = entropy под backup-DEK (MNEMONIC_AT_REST_DOMAIN).
+    let seed_path = base.join(format!("{}.{}", content.name, SEED_EXT));
+    let seed_blob = at_rest::seal(&entropy, &dek, MNEMONIC_AT_REST_DOMAIN);
+    NodeApi::atomic_write_0600(&seed_path, &seed_blob)?;
+    // 3) <name>.identity ПОСЛЕДНИМ = commit-marker (re-derive из entropy,
+    //    model-A; derive_seeds v1 ↔ BACKUP_BUNDLE_VER).
+    let (sign_seed, enc_seed) = mnemonic::derive_seeds(&entropy);
+    let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
+    let id_blob = at_rest::seal(&id.private_bytes(), &dek, ID_AT_REST_DOMAIN);
+    NodeApi::atomic_write_0600(&id_path, &id_blob)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1081,5 +1353,81 @@ fn build_identity_info(
         destination_hash_hex: dest.hex_hash(),
         public_key_hex: hex::encode(pub_id.to_bytes()),
         mnemonic,
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    //! IDEXPORT #3 — приватные helper'ы (codec + force-strong). Public
+    //! FFI-поток (export→parse→apply) покрыт `tests/backup_roundtrip.rs`.
+    use super::*;
+
+    fn ent() -> [u8; mnemonic::ENTROPY_LEN] {
+        let mut e = [0u8; mnemonic::ENTROPY_LEN];
+        for (i, b) in e.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(7).wrapping_add(3);
+        }
+        e
+    }
+
+    #[test]
+    fn strong_passphrase_policy() {
+        // >=14 символов + >=3 классов — ок.
+        assert!(ensure_strong_backup_passphrase("Abcdefg1!hijkl").is_ok());
+        // 13 символов — слишком коротко (даже при 4 классах).
+        assert!(ensure_strong_backup_passphrase("Abc1!Abc1!Abc").is_err());
+        // 14+, но всего 2 класса (lower+upper).
+        assert!(ensure_strong_backup_passphrase("Abcdefghijklmn").is_err());
+        // Длина считается по символам (Unicode), не по байтам.
+        assert!(ensure_strong_backup_passphrase("Пароль1!Пароль").is_ok());
+    }
+
+    #[test]
+    fn bundle_roundtrips_with_and_without_db() {
+        let e = ent();
+        let dek = [0x42u8; 32];
+        for db in [&b""[..], &b"sqlite-bytes-here"[..]] {
+            let blob = backup_bundle_encode(&e, &dek, "alice", db);
+            let p = backup_bundle_decode(&blob).unwrap();
+            assert_eq!(p.entropy, e);
+            assert_eq!(p.dek, dek);
+            assert_eq!(p.name, "alice");
+            assert_eq!(p.db, db);
+        }
+    }
+
+    #[test]
+    fn bundle_decode_rejects_bad_inputs() {
+        let e = ent();
+        let dek = [1u8; 32];
+        let good = backup_bundle_encode(&e, &dek, "bob", b"x");
+
+        // обрезанный заголовок
+        assert!(matches!(
+            backup_bundle_decode(&good[..BACKUP_BUNDLE_HEAD - 1]).unwrap_err(),
+            FfiError::InvalidArgument(_)
+        ));
+        // неподдерживаемая версия
+        let mut bad_ver = good.clone();
+        bad_ver[0] = 0xFF;
+        assert!(matches!(
+            backup_bundle_decode(&bad_ver).unwrap_err(),
+            FfiError::InvalidArgument(_)
+        ));
+        // name_len > BACKUP_NAME_MAX (anti-DoS)
+        let mut huge = good.clone();
+        let nl_off = 1 + mnemonic::ENTROPY_LEN + 32;
+        huge[nl_off..nl_off + 2]
+            .copy_from_slice(&((BACKUP_NAME_MAX as u16) + 1).to_be_bytes());
+        assert!(matches!(
+            backup_bundle_decode(&huge).unwrap_err(),
+            FfiError::InvalidArgument(_)
+        ));
+        // имя с path-сепаратором отбивается (path-traversal)
+        let evil = backup_bundle_encode(&e, &dek, "../escape", b"");
+        assert!(matches!(
+            backup_bundle_decode(&evil).unwrap_err(),
+            FfiError::InvalidArgument(_)
+        ));
     }
 }
