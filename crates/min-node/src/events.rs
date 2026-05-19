@@ -154,6 +154,40 @@ pub struct LxmfOutcome {
     pub files: Vec<(String, Vec<u8>)>,
 }
 
+impl LxmfOutcome {
+    /// SEC-5: единственная точка построения `LxmfOutcome` из распарсенного
+    /// `LxmfMessage`. При `verified=false` plaintext-поля (content/title/
+    /// reply_quote/image/files) НЕ пробрасываются наверх caller'у — защита
+    /// от content-injection якобы от контакта (активный MITM до шифрования
+    /// announce). Сохраняются только metadata (source_hash/timestamp/
+    /// verified) — caller видит «пришло unverified от X», но не его тело.
+    pub fn from_parsed(lxmf: min_lxmf::LxmfMessage, verified: bool) -> Self {
+        if verified {
+            Self {
+                source_hash: lxmf.source_hash,
+                timestamp: lxmf.timestamp,
+                title: lxmf.title,
+                content: lxmf.content,
+                verified: true,
+                reply_quote: lxmf.reply_quote,
+                image: lxmf.image,
+                files: lxmf.files,
+            }
+        } else {
+            Self {
+                source_hash: lxmf.source_hash,
+                timestamp: lxmf.timestamp,
+                title: Vec::new(),
+                content: Vec::new(),
+                verified: false,
+                reply_quote: None,
+                image: None,
+                files: Vec::new(),
+            }
+        }
+    }
+}
+
 /// Результат `handle_incoming_link_request`. `Some` — link зарегистрирован
 /// в LinkRegistry; `None` — LR не к нашему destination, пропущен.
 #[derive(Debug, Clone)]

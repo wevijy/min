@@ -249,16 +249,9 @@ pub fn handle_incoming_data(
         }
     }
 
-    out.lxmf = Some(LxmfOutcome {
-        source_hash: lxmf.source_hash,
-        timestamp: lxmf.timestamp,
-        title: lxmf.title,
-        content: lxmf.content,
-        verified,
-        reply_quote: lxmf.reply_quote,
-        image: lxmf.image,
-        files: lxmf.files,
-    });
+    // SEC-5: при verified=false plaintext-content наверх НЕ уходит (см.
+    // `LxmfOutcome::from_parsed` — единственная точка построения).
+    out.lxmf = Some(LxmfOutcome::from_parsed(lxmf, verified));
     out
 }
 
@@ -310,16 +303,8 @@ pub fn ingest_link_lxmf(
         }
     }
 
-    Some(LxmfOutcome {
-        source_hash: lxmf.source_hash,
-        timestamp: lxmf.timestamp,
-        title: lxmf.title,
-        content: lxmf.content,
-        verified,
-        reply_quote: lxmf.reply_quote,
-        image: lxmf.image,
-        files: lxmf.files,
-    })
+    // SEC-5: при verified=false plaintext-content наверх НЕ уходит.
+    Some(LxmfOutcome::from_parsed(lxmf, verified))
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
