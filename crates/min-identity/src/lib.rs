@@ -197,11 +197,15 @@ impl PublicIdentity {
     }
 }
 
-/// Тип destination. Шаг 1 поддерживает только SINGLE.
+/// Тип destination. Поддерживаются SINGLE и GROUP (broadcast).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DestinationType {
     Single,
-    // Group, Plain, Link — реализуются на следующих Шагах.
+    /// GROUP — broadcast-адрес каналов/групп. Адрес считается ИДЕНТИЧНО
+    /// SINGLE; отличие лишь в шифровании payload'а симметричным PSK
+    /// (`min-crypto::GroupSecret`), а не X25519. См. `group_input`.
+    Group,
+    // Plain, Link — реализуются на следующих Шагах.
 }
 
 /// Destination — адресуемый endpoint в сети Reticulum.
@@ -255,6 +259,28 @@ impl Destination {
             name_hash,
             display_name,
         })
+    }
+
+    /// GROUP destination — broadcast-адрес для каналов/групп.
+    ///
+    /// Адрес GROUP вычисляется **идентично SINGLE**: в reference
+    /// `python-rns` GROUP IN использует обычную асимметричную identity
+    /// для адресации (`Destination.hash`), а симметричный PSK к адресу
+    /// не относится. PSK живёт отдельно (`min-crypto::GroupSecret`) и
+    /// применяется только для Token-шифрования payload'а.
+    ///
+    /// Подтверждено byte-exact против реального python-rns
+    /// (`tests/interop/group_vectors.json`, slice S-CH1) — поэтому здесь
+    /// переиспользуется golden-проверенный путь `single_input` без
+    /// собственной хеш-логики; меняется только тип destination.
+    pub fn group_input(
+        identity: &PublicIdentity,
+        app_name: &str,
+        aspects: &[&str],
+    ) -> Result<Self, DestinationError> {
+        let mut dest = Self::single_input(identity, app_name, aspects)?;
+        dest.destination_type = DestinationType::Group;
+        Ok(dest)
     }
 
     pub fn destination_type(&self) -> DestinationType {
@@ -391,6 +417,35 @@ mod tests {
         let d2 = Destination::single_input(&pub_id, "min", &["chat"]).unwrap();
         assert_eq!(d1.hash, d2.hash);
         assert_eq!(d1.identity_hash, pub_id.hash());
+    }
+
+    #[test]
+    fn group_destination_address_equals_single() {
+        // Якорь коррекции feasibility-дока (S-CH1, подтверждён golden vs
+        // python-rns): GROUP-адрес ИДЕНТИЧЕН SINGLE; PSK ортогонален.
+        // Если этот assert упадёт — кто-то reintroduce'нул неверную
+        // identity_hash=SHA256(psk)-логику. Тип при этом = Group.
+        let pub_id = PrivateIdentity::generate().public();
+        let single = Destination::single_input(&pub_id, "min", &["channel"]).unwrap();
+        let group = Destination::group_input(&pub_id, "min", &["channel"]).unwrap();
+        assert_eq!(group.hash, single.hash, "GROUP-адрес обязан == SINGLE");
+        assert_eq!(group.identity_hash, single.identity_hash);
+        assert_eq!(group.name_hash, single.name_hash);
+        assert_eq!(group.destination_type(), DestinationType::Group);
+        assert_eq!(single.destination_type(), DestinationType::Single);
+    }
+
+    #[test]
+    fn group_input_inherits_dot_validation() {
+        let pub_id = PrivateIdentity::generate().public();
+        assert!(matches!(
+            Destination::group_input(&pub_id, "min.evil", &["c"]).unwrap_err(),
+            DestinationError::DotInAppName(_)
+        ));
+        assert!(matches!(
+            Destination::group_input(&pub_id, "min", &["a.b"]).unwrap_err(),
+            DestinationError::DotInAspect(_)
+        ));
     }
 
     #[test]
