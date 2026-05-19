@@ -7,8 +7,15 @@
 //! `docs/ble-transport-design.md`.
 
 pub mod fragment;
+pub mod mock;
+pub mod transport_handle;
 
 pub use fragment::{
     BleFragmenter, BleReassembler, FragError, SenderId, HEADER_SIZE, MAX_FRAGMENTS, TYPE_CONTINUE,
     TYPE_END, TYPE_START,
+};
+pub use mock::{mock_ble_pair, mock_ble_pair_with_mtu, MockBlePair, MOCK_PEER_A, MOCK_PEER_B};
+pub use transport_handle::{
+    start_ble_transport, BleInbound, BleOutbound, BleRadioPort, BleTransportHandle,
+    DEFAULT_BLE_MTU,
 };

@@ -11,6 +11,7 @@
 use std::io;
 
 use crate::auto_iface::AutoInterfaceHandle;
+use crate::ble::BleTransportHandle;
 use crate::tcp_client::TcpClientHandle;
 use crate::tcp_server::ServerHandle;
 use crate::transport::{Transport, TransportAddr, TransportEvent};
@@ -25,6 +26,7 @@ pub enum Iface {
     Server(ServerHandle),
     Client(TcpClientHandle),
     Auto(AutoInterfaceHandle),
+    Ble(BleTransportHandle),
 }
 
 impl Transport for Iface {
@@ -33,6 +35,7 @@ impl Transport for Iface {
             Iface::Server(h) => Transport::broadcast(h, bytes).await,
             Iface::Client(h) => Transport::broadcast(h, bytes).await,
             Iface::Auto(h) => Transport::broadcast(h, bytes).await,
+            Iface::Ble(h) => Transport::broadcast(h, bytes).await,
         }
     }
 
@@ -41,6 +44,7 @@ impl Transport for Iface {
             Iface::Server(h) => Transport::broadcast_except(h, except, bytes).await,
             Iface::Client(h) => Transport::broadcast_except(h, except, bytes).await,
             Iface::Auto(h) => Transport::broadcast_except(h, except, bytes).await,
+            Iface::Ble(h) => Transport::broadcast_except(h, except, bytes).await,
         }
     }
 
@@ -49,6 +53,7 @@ impl Transport for Iface {
             Iface::Server(h) => Transport::send_to(h, addr, bytes).await,
             Iface::Client(h) => Transport::send_to(h, addr, bytes).await,
             Iface::Auto(h) => Transport::send_to(h, addr, bytes).await,
+            Iface::Ble(h) => Transport::send_to(h, addr, bytes).await,
         }
     }
 
@@ -57,6 +62,7 @@ impl Transport for Iface {
             Iface::Server(h) => Transport::recv(h).await,
             Iface::Client(h) => Transport::recv(h).await,
             Iface::Auto(h) => Transport::recv(h).await,
+            Iface::Ble(h) => Transport::recv(h).await,
         }
     }
 }

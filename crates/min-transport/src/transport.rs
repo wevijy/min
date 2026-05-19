@@ -21,6 +21,10 @@ use crate::IncomingPacket;
 pub enum TransportAddr {
     Tcp(SocketAddr),
     Udp { addr: Ipv6Addr, scope_id: u32 },
+    /// BLE-пир (Шаг 6). Ключ = 16-байтовый identity-hash, НЕ MAC/RPA
+    /// (D2: ble-reticulum ключует `spawned_interfaces[id_hash]`;
+    /// MAC-ротация решается Kotlin-стороной, в Rust не протекает).
+    Ble([u8; 16]),
 }
 
 /// Событие, прилетевшее наверх в `node_loop` от транспорта.
@@ -70,7 +74,11 @@ impl Transport for ServerHandle {
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
         match except {
             TransportAddr::Tcp(addr) => self.sender().broadcast_except(addr, bytes).await,
-            TransportAddr::Udp { .. } => self.sender().broadcast(bytes).await,
+            // Не наше адресное пространство → полный broadcast всем
+            // TCP-пирам (корректный relay fan-out на другой iface).
+            TransportAddr::Udp { .. } | TransportAddr::Ble(_) => {
+                self.sender().broadcast(bytes).await
+            }
         }
     }
 
@@ -118,7 +126,9 @@ impl Transport for AutoInterfaceHandle {
                 let errors = AutoInterfaceHandle::broadcast_except(self, addr, &bytes).await;
                 total.saturating_sub(errors.len())
             }
-            TransportAddr::Tcp(_) => {
+            // Не наше адресное пространство → полный broadcast всем
+            // UDP-пирам (корректный relay fan-out на другой iface).
+            TransportAddr::Tcp(_) | TransportAddr::Ble(_) => {
                 let total = self.live_peer_count().await;
                 let errors = AutoInterfaceHandle::broadcast(self, &bytes).await;
                 total.saturating_sub(errors.len())

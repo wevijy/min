@@ -1302,12 +1302,14 @@ impl Drop for NodeApi {
 /// (он не стабилен между релизами std/min-transport):
 /// - TCP → `tcp://127.0.0.1:54321`
 /// - UDP → `udp://[fe80::1%eth0_index]:port` (link-local IPv6 со scope_id).
+/// - BLE → `ble://<hex16>` (16-байтовый identity-hash, D2; НЕ MAC).
 fn fmt_transport_addr(addr: &TransportAddr) -> String {
     match addr {
         TransportAddr::Tcp(sock) => format!("tcp://{sock}"),
         TransportAddr::Udp { addr, scope_id } => {
             format!("udp://[{addr}%{scope_id}]")
         }
+        TransportAddr::Ble(id) => format!("ble://{}", hex::encode(id)),
     }
 }
 
