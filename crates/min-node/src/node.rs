@@ -15,6 +15,7 @@ use rand::Rng;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
+use zeroize::Zeroizing;
 
 use crate::announce_rate::AnnounceRateLimiter;
 use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SECS};
@@ -744,7 +745,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             link_registry.insert(
                                                 link_state::LinkSession {
                                                     link_id,
-                                                    derived_key: dk,
+                                                    // SEC-4: session key zeroize-on-drop.
+                                                    derived_key: Zeroizing::new(dk),
                                                     role: link_state::LinkRole::Initiator,
                                                     target_kind:
                                                         link_state::LinkTargetKind::Delivery,

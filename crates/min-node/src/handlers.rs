@@ -15,6 +15,7 @@ use min_path::PathTable;
 use min_transport::{Transport, TransportAddr};
 use rand::RngCore;
 use tracing::{info, warn};
+use zeroize::Zeroizing;
 
 use crate::events::{
     AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome, ProofOutcome,
@@ -481,7 +482,10 @@ pub async fn handle_incoming_link_request<T: Transport>(
     my_long_term_ed25519_pub.copy_from_slice(&my_long_term_pub[32..]);
 
     let shared = my_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
-    let derived_key = min_crypto::derive_session_key(&shared, &link_id);
+    // SEC-4: key-material обёрнут на месте вычисления — zeroize при любом
+    // выходе из функции (включая early-return ниже).
+    let derived_key: Zeroizing<[u8; 64]> =
+        Zeroizing::new(min_crypto::derive_session_key(&shared, &link_id));
 
     let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
     let signed = signed_data_for_proof(

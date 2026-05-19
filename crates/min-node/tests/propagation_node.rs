@@ -25,6 +25,7 @@ use min_store::Store;
 use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
 
 const LINK_ID: [u8; 16] = [0x77; 16];
 const KEY: [u8; 64] = [0xCD; 64];
@@ -33,7 +34,7 @@ fn session(kind: LinkTargetKind) -> LinkSession {
     let now = Instant::now();
     LinkSession {
         link_id: LINK_ID,
-        derived_key: KEY,
+        derived_key: Zeroizing::new(KEY),
         role: LinkRole::Responder,
         target_kind: kind,
         state: LinkState::Active,

@@ -26,6 +26,7 @@ use min_resource::consts::SDU;
 use min_resource::receiver::{AssembleOutcome, PartOutcome, ResourceReceiver};
 use min_resource::sender::{ResourceSender, SenderError};
 use std::collections::HashMap;
+use zeroize::Zeroizing;
 
 /// Пакет к отправке: `(context_byte, plaintext_payload)`. Caller
 /// Token-шифрует payload и шлёт `DataPacket::new_for_link`.
@@ -49,7 +50,8 @@ pub struct RouterOut {
 /// resource-hash (32B) — демультиплексор нескольких одновременных
 /// Resource поверх одного Link (advisor-инвариант).
 pub struct ResourceLinkState {
-    derived_key: [u8; 64],
+    /// SEC-4: long-lived copy of session key — zeroize-on-drop.
+    derived_key: Zeroizing<[u8; 64]>,
     outgoing: HashMap<Vec<u8>, ResourceSender>,
     incoming: HashMap<Vec<u8>, ResourceReceiver>,
 }
@@ -58,7 +60,7 @@ impl ResourceLinkState {
     /// Новое состояние поверх установленного Link session key.
     pub fn new(derived_key: [u8; 64]) -> Self {
         Self {
-            derived_key,
+            derived_key: Zeroizing::new(derived_key),
             outgoing: HashMap::new(),
             incoming: HashMap::new(),
         }
@@ -168,7 +170,7 @@ impl ResourceLinkState {
         let Some((rh, outcome)) = owner else { return };
         match outcome {
             PartOutcome::ReadyToAssemble => {
-                let dk = self.derived_key;
+                let dk = self.derived_key.clone();
                 let rx = self.incoming.get_mut(&rh).unwrap();
                 let res = rx.assemble(|s| {
                     min_crypto::Token::from_derived_key(&dk[..])

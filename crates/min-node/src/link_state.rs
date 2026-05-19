@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use min_packet::{DataPacket, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE};
+use zeroize::Zeroizing;
 
 /// Default keepalive interval. Reference: `Link.py::KEEPALIVE_MAX = 360`.
 pub const KEEPALIVE: Duration = Duration::from_secs(360);
@@ -66,7 +67,11 @@ pub enum LinkTargetKind {
 #[derive(Clone, Debug)]
 pub struct LinkSession {
     pub link_id: [u8; 16],
-    pub derived_key: [u8; 64],
+    /// SEC-4: session key зануляется при drop сессии (HashMap-evict в `tick`/
+    /// `close`, drop регистра). Deref'ится в `&[u8; 64]` / `[u8; 64]` через
+    /// `*session.derived_key` для transient-use (Token-конструкция, teardown-
+    /// пакет) — Token сам уже zeroize-on-drop (SEC-4 keystone).
+    pub derived_key: Zeroizing<[u8; 64]>,
     pub role: LinkRole,
     /// Назначение сессии (delivery vs propagation). Default `Delivery`.
     pub target_kind: LinkTargetKind,
@@ -114,7 +119,7 @@ impl LinkRegistry {
 
     /// Достать session key для decrypt'а incoming пакета.
     pub fn derived_key(&self, link_id: &[u8; 16]) -> Option<[u8; 64]> {
-        self.sessions.get(link_id).map(|s| s.derived_key)
+        self.sessions.get(link_id).map(|s| *s.derived_key)
     }
 
     /// Отметить что мы получили валидный пакет на этот link (любой context: data, keepalive).
@@ -174,7 +179,7 @@ impl LinkRegistry {
                     if since_inbound >= STALE_TIME + STALE_GRACE {
                         actions.push(TickAction::SendTeardown {
                             link_id: *link_id,
-                            derived_key: s.derived_key,
+                            derived_key: *s.derived_key,
                         });
                         to_remove.push(*link_id);
                     }
@@ -229,7 +234,7 @@ mod tests {
     fn make_session(role: LinkRole, at: Instant) -> LinkSession {
         LinkSession {
             link_id: [0xAB; 16],
-            derived_key: [0xCD; 64],
+            derived_key: Zeroizing::new([0xCD; 64]),
             role,
             target_kind: LinkTargetKind::Delivery,
             state: LinkState::Active,
