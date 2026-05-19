@@ -197,4 +197,44 @@
     <string name="recovery_gate_hint">This is the recovery password — not the PIN, not the backup phrase. Without it you cannot get in.</string>
     <string name="recovery_wrong">Wrong password</string>
     <string name="recovery_footer">“Log out” blocks access to the account until this password is entered. The password itself cannot be recovered. Messages are encrypted separately (SEC-1) and stay intact.</string>
+
+    <!-- IDEXPORT #3 — encrypted backup -->
+    <string name="s_backup">Backup</string>
+    <string name="s_backup_sub">Encrypted account export and restore</string>
+    <string name="backup_title">Backup</string>
+    <string name="backup_export">Create backup</string>
+    <string name="backup_export_sub">Encrypted file of the whole account</string>
+    <string name="backup_import">Restore from backup</string>
+    <string name="backup_import_sub">Pick a backup file</string>
+    <string name="backup_footer">This file + (the password OR your 12 words) = full access to every conversation, on any device, forever. Store it like a password. Tip: set a recovery password — export will sit behind it too.</string>
+    <string name="backup_warn_title">This is a dangerous file</string>
+    <string name="backup_warn_body">A backup holds the keys to ALL your conversations. Anyone with this file and the password (or your 12 words) can read everything, on any device, forever.</string>
+    <string name="backup_warn_ack">I understand: I store this file like a password</string>
+    <string name="backup_continue">Continue</string>
+    <string name="backup_recovery_title">Confirm with recovery password</string>
+    <string name="backup_recovery_hint">Export is protected by your recovery password. Enter it.</string>
+    <string name="backup_pw_title">Backup password</string>
+    <string name="backup_pw_policy">At least 14 chars and 3+ types (lower/UPPER/digit/symbol)</string>
+    <string name="backup_save_name">min-backup.mbk</string>
+    <string name="backup_exported">Backup saved</string>
+    <string name="backup_export_fail">Could not create backup</string>
+    <string name="backup_too_big">File is too large for a backup</string>
+    <string name="backup_secret_title">Restore using</string>
+    <string name="backup_secret_pass">Backup password</string>
+    <string name="backup_secret_mnem">12 words (mnemonic)</string>
+    <string name="backup_mnem_label">12 words separated by spaces</string>
+    <string name="backup_open">Open</string>
+    <string name="backup_bad">Wrong password/mnemonic or corrupted file</string>
+    <string name="backup_confirm_title">Is this your account?</string>
+    <string name="backup_confirm_body">Account “%1$s”, fingerprint %2$s. Check the fingerprint against the one you saved when creating the backup.</string>
+    <string name="backup_confirm_ok">Restore</string>
+    <string name="backup_exists_body">This device already has an account. Restoring over it is only possible via “Wipe and restore”: the current account and all messages will be erased permanently.</string>
+    <string name="backup_wipe">Wipe and restore</string>
+    <string name="backup_wipe_title">Wipe the current account?</string>
+    <string name="backup_wipe_body">This erases the current account and all messages on this device. This cannot be undone.</string>
+    <string name="backup_wipe_token">WIPE</string>
+    <string name="backup_wipe_token_hint">Type “%1$s” to confirm</string>
+    <string name="backup_wipe_confirm">Wipe and restore</string>
+    <string name="backup_restored">Account restored</string>
+    <string name="backup_restore_fail">Could not restore from backup</string>
 </resources>

@@ -200,4 +200,44 @@
     <string name="recovery_gate_hint">Это пароль восстановления — не PIN и не backup-фраза. Без него вход невозможен.</string>
     <string name="recovery_wrong">Неверный пароль</string>
     <string name="recovery_footer">«Выйти» закрывает доступ к аккаунту до ввода этого пароля. Восстановления самого пароля нет. Сообщения зашифрованы отдельно (SEC-1) и сохранятся.</string>
+
+    <!-- IDEXPORT #3 — зашифрованный backup -->
+    <string name="s_backup">Резервная копия</string>
+    <string name="s_backup_sub">Зашифрованный экспорт и восстановление аккаунта</string>
+    <string name="backup_title">Резервная копия</string>
+    <string name="backup_export">Создать резервную копию</string>
+    <string name="backup_export_sub">Зашифрованный файл всего аккаунта</string>
+    <string name="backup_import">Восстановить из копии</string>
+    <string name="backup_import_sub">Выбрать файл резервной копии</string>
+    <string name="backup_footer">Этот файл + (пароль ИЛИ ваши 12 слов) = полный доступ ко всем перепискам на любом устройстве, навсегда. Храните как пароль. Совет: задайте пароль восстановления — экспорт будет дополнительно за ним.</string>
+    <string name="backup_warn_title">Это опасный файл</string>
+    <string name="backup_warn_body">Резервная копия содержит ключи ко ВСЕМ вашим перепискам. Кто угодно с этим файлом и паролем (или вашими 12 словами) прочитает всё, на любом устройстве, навсегда.</string>
+    <string name="backup_warn_ack">Понимаю: храню этот файл как пароль</string>
+    <string name="backup_continue">Продолжить</string>
+    <string name="backup_recovery_title">Подтвердите паролем восстановления</string>
+    <string name="backup_recovery_hint">Экспорт защищён вашим паролем восстановления. Введите его.</string>
+    <string name="backup_pw_title">Пароль резервной копии</string>
+    <string name="backup_pw_policy">Минимум 14 символов и 3+ типа (строчные/ПРОПИСНЫЕ/цифры/символы)</string>
+    <string name="backup_save_name">min-backup.mbk</string>
+    <string name="backup_exported">Резервная копия сохранена</string>
+    <string name="backup_export_fail">Не удалось создать резервную копию</string>
+    <string name="backup_too_big">Файл слишком большой для резервной копии</string>
+    <string name="backup_secret_title">Чем восстановить</string>
+    <string name="backup_secret_pass">Паролем резервной копии</string>
+    <string name="backup_secret_mnem">12 словами (мнемоника)</string>
+    <string name="backup_mnem_label">12 слов через пробел</string>
+    <string name="backup_open">Открыть</string>
+    <string name="backup_bad">Неверный пароль/мнемоника или повреждённый файл</string>
+    <string name="backup_confirm_title">Это ваш аккаунт?</string>
+    <string name="backup_confirm_body">Аккаунт «%1$s», отпечаток %2$s. Сверьте отпечаток с записанным при создании копии.</string>
+    <string name="backup_confirm_ok">Восстановить</string>
+    <string name="backup_exists_body">На устройстве уже есть аккаунт. Восстановление поверх — только через «Стереть и восстановить»: текущий аккаунт и все сообщения будут стёрты безвозвратно.</string>
+    <string name="backup_wipe">Стереть и восстановить</string>
+    <string name="backup_wipe_title">Стереть текущий аккаунт?</string>
+    <string name="backup_wipe_body">Это сотрёт текущий аккаунт и все сообщения на этом устройстве. Действие необратимо.</string>
+    <string name="backup_wipe_token">СТЕРЕТЬ</string>
+    <string name="backup_wipe_token_hint">Введите «%1$s» для подтверждения</string>
+    <string name="backup_wipe_confirm">Стереть и восстановить</string>
+    <string name="backup_restored">Аккаунт восстановлен</string>
+    <string name="backup_restore_fail">Не удалось восстановить из копии</string>
 </resources>

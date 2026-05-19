@@ -203,6 +203,29 @@ class MainActivity : FragmentActivity() {
         MinApp.from(this).resetNode()
     }
 
+    /**
+     * IDEXPORT #3-S3 restore teardown (шаг A). Симметрично
+     * [onRecoveryLogout]: stop+unbind → Service onDestroy → старый
+     * `Arc<NodeApi>` (со СТАРЫМ device-DEK) refcount→0 → Rust `Drop`
+     * зануляет DEK+runtime. Без unbind'а bound-Service пережил бы
+     * `stopSelf()` → restore поднял бы новый NodeApi поверх живого
+     * старого (старый DEK, нечитаемый restored-архив). После
+     * [BackupRestore] шага E экран зовёт [onOnboardingComplete] (F):
+     * свежий Service+NodeApi, `IdentityDek.getOrCreate` отдаст уже
+     * сохранённый (шаг C) backup-DEK.
+     */
+    fun onRestoreTeardown() {
+        startService(
+            Intent(this, MinService::class.java).setAction(MinService.ACTION_STOP),
+        )
+        if (bound) {
+            unbindService(connection)
+            bound = false
+            AppContainer.setBinder(null)
+        }
+        MinApp.from(this).resetNode()
+    }
+
     override fun onStop() {
         super.onStop()
         if (bound) {
