@@ -32,7 +32,9 @@ use min_node::events::{
 };
 use min_node::{node_loop, NodeContext};
 use min_packet::ProofKind as CoreProofKind;
-use min_transport::{Iface, MultiTransport, TransportAddr};
+use min_transport::{
+    start_ble_transport, BleInbound, Iface, MultiTransport, TransportAddr,
+};
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
@@ -530,6 +532,15 @@ pub struct Attachment {
     pub bytes: Vec<u8>,
 }
 
+/// Шаг 6 S3: outbound BLE-чанк ИЗ ядра К Kotlin-радио. Kotlin
+/// long-poll'ит `recv_ble_outbound` и пишет `chunk` пиру `to`
+/// (16-байтовый identity-hash, D2) через GATT.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct BleOutboundChunk {
+    pub to: Vec<u8>,
+    pub chunk: Vec<u8>,
+}
+
 /// FFI-уровневое событие. Аналог `min_node::NodeEvent` с UTF-8 lossy
 /// decoded строками вместо `Vec<u8>` (Kotlin work с `String` приятнее).
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -663,6 +674,15 @@ pub struct NodeApi {
     /// `stop()` не deadlock'ался с висящим `recv_event` (recv держит этот
     /// lock через await, stop работает с `state`, lock'ы не пересекаются).
     events_rx: Mutex<Option<mpsc::Receiver<CoreEvent>>>,
+    /// Шаг 6 S3: BLE inbound — Kotlin-радио пушит peer-события и сырые
+    /// GATT-чанки. Sender (Clone) ставится `start_ble`, перетирается
+    /// следующим `start_ble` (старый converter-task тогда завершается).
+    ble_inbound: Mutex<Option<mpsc::Sender<BleInbound>>>,
+    /// Шаг 6 S3: BLE outbound — single-consumer (как `events_rx`,
+    /// отдельный mutex от `state`: `stop()` не должен deadlock'ить
+    /// висящий `recv_ble_outbound`). Канал закрывается сам, когда
+    /// `node_loop`-task завершится (handle drop → outbound_tx drop).
+    ble_outbound: Mutex<Option<mpsc::Receiver<min_transport::BleOutbound>>>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -692,6 +712,8 @@ impl NodeApi {
             runtime: std::sync::Mutex::new(Some(runtime)),
             state: Mutex::new(None),
             events_rx: Mutex::new(None),
+            ble_inbound: Mutex::new(None),
+            ble_outbound: Mutex::new(None),
         })
     }
 
@@ -1037,6 +1059,75 @@ impl NodeApi {
         Ok(format!("udp://[{own_addr}%{ifindex}]"))
     }
 
+    /// Шаг 6 S3: запустить узел поверх BLE-транспорта. BLE-радио живёт
+    /// на Kotlin-стороне (arch-final.md:54) — Rust сокеты не открывает.
+    /// Зеркало [`start_auto`], транспорт = [`start_ble_transport`].
+    ///
+    /// Kotlin после `start_ble`: advertise свой identity (возврат
+    /// `ble://<hex16>`), на connect → [`ble_peer_connected`], сырые
+    /// GATT-нотификации → [`ingest_ble_chunk`], а исходящие тянет
+    /// long-poll'ом [`recv_ble_outbound`] и пишет через GATT.
+    ///
+    /// [`start_auto`]: NodeApi::start_auto
+    pub async fn start_ble(
+        &self,
+        identity: String,
+        aspect: String,
+    ) -> Result<String, FfiError> {
+        let mut guard = self.state.lock().await;
+        if guard.is_some() {
+            return Err(FfiError::AlreadyRunning);
+        }
+
+        let id_path = self.identity_path(&identity)?;
+        if !id_path.exists() {
+            return Err(FfiError::NotFound(identity));
+        }
+        let me = self.read_identity(&id_path)?;
+        let aspect_refs: Vec<&str> = vec![aspect.as_str()];
+        let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
+            .map_err(|e| FfiError::Identity(e.to_string()))?;
+        let own_id_hex = hex::encode(me.public().hash());
+
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+
+        let (handle, port) = start_ble_transport();
+
+        let cancel = CancellationToken::new();
+        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
+        let config = self.load_config();
+        let my_propagation_dest = if config.propagation.enabled {
+            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
+        } else {
+            None
+        };
+        let ctx = NodeContext {
+            identity_name: identity,
+            me,
+            my_lxmf_dest,
+            my_propagation_dest,
+            store,
+            seconds: 0,
+            config,
+            events_tx: Some(events_tx.clone()),
+            shutdown: Some(cancel.clone()),
+            commands: Some(commands_rx),
+        };
+
+        let runtime_handle = self.runtime_handle()?;
+        let transport = MultiTransport::new(vec![Iface::Ble(handle)]);
+        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
+
+        *self.events_rx.lock().await = Some(events_rx);
+        *self.ble_inbound.lock().await = Some(port.inbound_tx);
+        *self.ble_outbound.lock().await = Some(port.outbound_rx);
+        *guard = Some(RunState { cancel, join, events_tx, commands_tx });
+        Ok(format!("ble://{own_id_hex}"))
+    }
+
     /// Запросить остановку. Если узел не запущен — `NotRunning`. Дожидается
     /// завершения task'а через `JoinHandle`. Дроп `RunState` закрывает
     /// broadcast-канал — все `recv_event` получат `None`.
@@ -1122,9 +1213,74 @@ impl NodeApi {
         })?;
         Ok(send_id)
     }
+
+    /// Kotlin: BLE-пир подключён, GATT-MTU согласован. `peer_id` —
+    /// ровно 16B identity-hash (D2; Kotlin читает Identity-char или
+    /// принимает 16B первым пакетом — см. design-doc §3).
+    pub async fn ble_peer_connected(
+        &self,
+        peer_id: Vec<u8>,
+        mtu: u16,
+    ) -> Result<(), FfiError> {
+        let peer = ble_peer_id(&peer_id)?;
+        self.push_ble_inbound(BleInbound::PeerConnected { peer, mtu })
+            .await
+    }
+
+    /// Kotlin: BLE-пир отключён (все его адреса; identity-level D2).
+    pub async fn ble_peer_disconnected(&self, peer_id: Vec<u8>) -> Result<(), FfiError> {
+        let peer = ble_peer_id(&peer_id)?;
+        self.push_ble_inbound(BleInbound::PeerDisconnected { peer })
+            .await
+    }
+
+    /// Kotlin: сырой GATT-чанк от пира (после identity-handshake).
+    /// Реассембли + parse — в ядре (D1: Rust владеет фрагментацией).
+    pub async fn ingest_ble_chunk(
+        &self,
+        peer_id: Vec<u8>,
+        chunk: Vec<u8>,
+    ) -> Result<(), FfiError> {
+        let from = ble_peer_id(&peer_id)?;
+        self.push_ble_inbound(BleInbound::Chunk { from, chunk }).await
+    }
+
+    /// Long-poll исходящий BLE-чанк (ядро → Kotlin-радио). `None` —
+    /// узел остановлен / не BLE-режим (канал закрыт).
+    ///
+    /// **Single-consumer контракт** (как [`recv_event`]): держит lock
+    /// на `ble_outbound` через await — один Kotlin-loop. Lock берётся
+    /// ТОЛЬКО на `ble_outbound`, не на `state` (иначе висящий вызов
+    /// deadlock'нул бы `stop()`).
+    ///
+    /// [`recv_event`]: NodeApi::recv_event
+    pub async fn recv_ble_outbound(&self) -> Option<BleOutboundChunk> {
+        let mut guard = self.ble_outbound.lock().await;
+        let rx = guard.as_mut()?;
+        rx.recv().await.map(|o| BleOutboundChunk {
+            to: o.to.to_vec(),
+            chunk: o.chunk,
+        })
+    }
 }
 
 impl NodeApi {
+    /// Шаг 6 S3: Kotlin-радио → ядро. Один inbound `BleInbound`
+    /// (non-blocking `try_send` — backpressure-drop как UDP). В
+    /// приватном (НЕ `#[uniffi::export]`) блоке: `BleInbound` —
+    /// foreign-тип, не uniffi-liftable; экспортируемые обёртки
+    /// (`ble_peer_connected`/`ingest_ble_chunk`/…) берут uniffi-типы.
+    async fn push_ble_inbound(&self, ev: BleInbound) -> Result<(), FfiError> {
+        let guard = self.ble_inbound.lock().await;
+        let tx = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        tx.try_send(ev).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => {
+                FfiError::Transport("ble inbound buffer full".to_string())
+            }
+            mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+        })
+    }
+
     fn identity_path(&self, name: &str) -> Result<PathBuf, FfiError> {
         if name.is_empty() || name.contains('/') || name.contains('\\') {
             return Err(FfiError::InvalidArgument(format!(
@@ -1327,6 +1483,20 @@ fn parse_dest_hash(hex_str: &str) -> Result<[u8; TRUNCATED_HASH_LEN], FfiError> 
     }
     let mut out = [0u8; TRUNCATED_HASH_LEN];
     out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+/// Шаг 6 S3: валидировать сырой BLE peer-id (Kotlin шлёт `Vec<u8>`) —
+/// ровно `TRUNCATED_HASH_LEN` (16) байт identity-hash (D2).
+fn ble_peer_id(bytes: &[u8]) -> Result<[u8; TRUNCATED_HASH_LEN], FfiError> {
+    if bytes.len() != TRUNCATED_HASH_LEN {
+        return Err(FfiError::InvalidArgument(format!(
+            "ble peer_id must be {TRUNCATED_HASH_LEN} bytes, got {}",
+            bytes.len()
+        )));
+    }
+    let mut out = [0u8; TRUNCATED_HASH_LEN];
+    out.copy_from_slice(bytes);
     Ok(out)
 }
 
