@@ -5,6 +5,7 @@
 //!   позволяя peer-to-peer без rnsd.
 
 pub mod auto_iface;
+pub mod ble;
 pub mod ifac;
 pub mod iface;
 pub mod multi;
