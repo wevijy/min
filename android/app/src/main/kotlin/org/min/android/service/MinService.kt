@@ -284,10 +284,13 @@ class MinService : Service() {
                             val url = nodeApi.startBle(identity, ASPECT)
                             val ownId = parseBleUrlId(url)
                             if (ownId != null) {
+                                val pm = runCatching { nodeApi.blePowerMode() }
+                                    .getOrDefault("balanced")
                                 val radio = BleRadioManager(
                                     this@MinService,
                                     nodeApi,
                                     scope,
+                                    pm,
                                 )
                                 bleRadio = radio
                                 radio.start(ownId)

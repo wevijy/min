@@ -61,6 +61,40 @@ pub struct Config {
     pub propagation: PropagationConfig,
     #[serde(default)]
     pub interface: HashMap<String, InterfaceConfig>,
+    #[serde(default)]
+    pub ble: BleConfig,
+}
+
+/// Шаг 6 S5 (D7): BLE battery-профиль. Точные scan/advertise-интервалы
+/// задаёт Android-сторона (`BleRadioManager`) по этому профилю —
+/// `ble-reticulum` `power_mode` даёт только семантику, не мс.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BlePowerMode {
+    /// Continuous scan, discovery <5s — быстрее, дороже по батарее.
+    Aggressive,
+    /// Periodic ~5s (default) — баланс.
+    #[default]
+    Balanced,
+    /// Minimal ~10s — экономия батареи, медленнее discovery.
+    Saver,
+}
+
+impl BlePowerMode {
+    /// Стабильная строка для FFI (Kotlin мапит в Scan/AdvertiseSettings).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BlePowerMode::Aggressive => "aggressive",
+            BlePowerMode::Balanced => "balanced",
+            BlePowerMode::Saver => "saver",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct BleConfig {
+    pub power_mode: BlePowerMode,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
@@ -407,6 +441,23 @@ mod tests {
     fn transport_mode_auto_parses() {
         let cfg: Config = toml::from_str(r#"transport.mode = "auto""#).unwrap();
         assert_eq!(cfg.transport.mode, TransportMode::Auto);
+    }
+
+    #[test]
+    fn ble_power_mode_default_is_balanced() {
+        let cfg = Config::default();
+        assert_eq!(cfg.ble.power_mode, BlePowerMode::Balanced);
+        assert_eq!(cfg.ble.power_mode.as_str(), "balanced");
+    }
+
+    #[test]
+    fn ble_power_mode_parses_and_rejects_unknown() {
+        let cfg: Config = toml::from_str(r#"ble.power_mode = "saver""#).unwrap();
+        assert_eq!(cfg.ble.power_mode, BlePowerMode::Saver);
+        assert_eq!(cfg.ble.power_mode.as_str(), "saver");
+        let agg: Config = toml::from_str(r#"ble.power_mode = "aggressive""#).unwrap();
+        assert_eq!(agg.ble.power_mode, BlePowerMode::Aggressive);
+        assert!(toml::from_str::<Config>(r#"ble.power_mode = "turbo""#).is_err());
     }
 
     #[test]

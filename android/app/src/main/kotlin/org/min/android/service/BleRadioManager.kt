@@ -56,7 +56,23 @@ class BleRadioManager(
     private val context: Context,
     private val nodeApi: NodeApi,
     private val scope: CoroutineScope,
+    /** S5/D7 battery-профиль: "aggressive"|"balanced"|"saver"
+     *  (из Rust `[ble] power_mode` через `nodeApi.blePowerMode()`). */
+    private val powerMode: String = "balanced",
 ) {
+    /** Scan-режим по battery-профилю (D7-маппинг). */
+    private fun scanMode(): Int = when (powerMode) {
+        "aggressive" -> ScanSettings.SCAN_MODE_LOW_LATENCY
+        "saver" -> ScanSettings.SCAN_MODE_LOW_POWER
+        else -> ScanSettings.SCAN_MODE_BALANCED
+    }
+
+    /** Advertise-режим по battery-профилю (D7-маппинг). */
+    private fun advertiseMode(): Int = when (powerMode) {
+        "aggressive" -> AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
+        "saver" -> AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
+        else -> AdvertiseSettings.ADVERTISE_MODE_BALANCED
+    }
     /** Собственный 16B identity-hash (из `startBle` → `ble://<hex16>`). */
     private lateinit var ownId: ByteArray
     private var ownMacInt: BigInteger = BigInteger.ZERO
@@ -270,7 +286,7 @@ class BleRadioManager(
         val adv = ad.bluetoothLeAdvertiser ?: return
         advertiser = adv
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            .setAdvertiseMode(advertiseMode())
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .setConnectable(true)
             .build()
@@ -410,7 +426,7 @@ class BleRadioManager(
             ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build(),
         )
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+            .setScanMode(scanMode())
             .build()
         sc.startScan(filters, settings, scanCallback)
     }

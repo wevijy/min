@@ -1128,6 +1128,14 @@ impl NodeApi {
         Ok(format!("ble://{own_id_hex}"))
     }
 
+    /// Шаг 6 S5 (D7): BLE battery-профиль из конфига
+    /// (`[ble] power_mode`, default `balanced`). Kotlin
+    /// `BleRadioManager` мапит в Scan/AdvertiseSettings-режимы.
+    /// Sync — чистое чтение конфига, без node-state.
+    pub fn ble_power_mode(&self) -> String {
+        self.load_config().ble.power_mode.as_str().to_string()
+    }
+
     /// Запросить остановку. Если узел не запущен — `NotRunning`. Дожидается
     /// завершения task'а через `JoinHandle`. Дроп `RunState` закрывает
     /// broadcast-канал — все `recv_event` получат `None`.
