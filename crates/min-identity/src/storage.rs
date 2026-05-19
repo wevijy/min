@@ -67,19 +67,19 @@ pub fn save_identity(path: &Path, identity: &PrivateIdentity, force: bool) -> Re
 /// (чтобы можно было импортировать identity из других источников).
 pub fn load_identity(path: &Path) -> Result<PrivateIdentity, StorageError> {
     let mut file = fs::File::open(path)?;
-    // SEC-4: heap-копия с диска и stack-копия [u8;64] обёрнуты Zeroizing —
-    // зануляются по выходу из функции (после построения PrivateIdentity).
-    let mut buf: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(IDENTITY_FILE_LEN));
-    file.read_to_end(&mut buf)?;
-
-    if buf.len() != IDENTITY_FILE_LEN {
+    // SEC-4 follow-up: read_to_end в Vec на файле другого размера вызвал
+    // бы realloc — старый backing free'ится БЕЗ zeroize (heap-residue
+    // секретов в failure-path). Размер проверяем до read через metadata,
+    // потом read_exact в fixed-size Zeroizing-буфер.
+    let file_len = file.metadata()?.len();
+    if file_len != IDENTITY_FILE_LEN as u64 {
         return Err(StorageError::InvalidSize {
             expected: IDENTITY_FILE_LEN,
-            got: buf.len(),
+            got: file_len as usize,
         });
     }
     let mut bytes = Zeroizing::new([0u8; IDENTITY_FILE_LEN]);
-    bytes.copy_from_slice(&buf);
+    file.read_exact(&mut bytes[..])?;
     Ok(PrivateIdentity::from_private_bytes(&bytes))
 }
 

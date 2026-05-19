@@ -20,7 +20,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use sha2::Sha256;
 use thiserror::Error;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::PrivateIdentity;
 
@@ -91,10 +91,20 @@ impl PrivateIdentity {
     /// (Copy-копии [u8;32]).
     pub fn from_mnemonic(phrase: &str) -> Result<Self, MnemonicError> {
         let entropy = Zeroizing::new(phrase_to_entropy(phrase)?);
-        let (s_raw, e_raw) = derive_seeds(&entropy);
+        // SEC-4 follow-up: derive_seeds возвращает ([u8;32],[u8;32]) —
+        // Copy-типы. `Zeroizing::new(s_raw)` КОПИРУЕТ в обёртку, не
+        // забирает: оригинальные именованные `s_raw, e_raw` остаются
+        // жить на стеке как отдельные слоты со своими экземплярами
+        // секрета и при выходе НЕ зануляются (нет Drop у [u8;N]).
+        // Поэтому помечаем mut и явно `.zeroize()` после копий —
+        // тот же паттерн, что в `from_seeds`.
+        let (mut s_raw, mut e_raw) = derive_seeds(&entropy);
         let s = Zeroizing::new(s_raw);
         let e = Zeroizing::new(e_raw);
-        Ok(Self::from_seeds(*s, *e))
+        let id = Self::from_seeds(*s, *e);
+        s_raw.zeroize();
+        e_raw.zeroize();
+        Ok(id)
     }
 
     /// Сгенерировать НОВУЮ seed-derived identity; вернуть её и мнемонику.
@@ -106,9 +116,13 @@ impl PrivateIdentity {
     pub fn generate_with_mnemonic() -> (Self, String) {
         let entropy = Zeroizing::new(generate_entropy());
         let phrase = entropy_to_phrase(&entropy);
-        let (s_raw, e_raw) = derive_seeds(&entropy);
+        // SEC-4 follow-up — см. комментарий выше в from_mnemonic.
+        let (mut s_raw, mut e_raw) = derive_seeds(&entropy);
         let s = Zeroizing::new(s_raw);
         let e = Zeroizing::new(e_raw);
-        (Self::from_seeds(*s, *e), phrase)
+        let id = Self::from_seeds(*s, *e);
+        s_raw.zeroize();
+        e_raw.zeroize();
+        (id, phrase)
     }
 }
