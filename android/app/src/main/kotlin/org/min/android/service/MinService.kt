@@ -54,6 +54,10 @@ class MinService : Service() {
     private val peers = mutableSetOf<String>()
     private val missed = MissedTracker()
 
+    // Шаг 6 S4: BLE-радио (Kotlin GATT central+peripheral). Живёт пока
+    // узел в BLE-режиме; teardown в shutdown() ДО nodeApi.stop().
+    private var bleRadio: BleRadioManager? = null
+
     // MSGR-NOTIFY N3: service-side read-only lookup имени контакта по
     // dest-hash для per-sender нотифа. Тот же prefs-файл (MinApp.PREFS) +
     // тот же [PrefSealer], что [NodeViewModel] → те же SEC-1c-sealed
@@ -99,8 +103,22 @@ class MinService : Service() {
     private suspend fun shutdown() {
         if (shuttingDown) return
         shuttingDown = true
+        // BLE-радио ДО nodeApi.stop(): прекращаем pump'ить в закрывающийся
+        // FFI-канал (recvBleOutbound вернёт None по node-stop в любом случае).
+        runCatching { bleRadio?.stop() }
+            .onFailure { Timber.w(it, "ble radio stop failed") }
+        bleRadio = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.w(it, "node stop failed") }
+    }
+
+    /** `ble://<hex32>` → 16B identity-hash; `null` если формат не тот. */
+    private fun parseBleUrlId(url: String): ByteArray? {
+        val hex = url.removePrefix("ble://")
+        if (hex.length != 32) return null
+        return runCatching {
+            ByteArray(16) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        }.getOrNull()
     }
 
     override fun onCreate() {
@@ -253,6 +271,30 @@ class MinService : Service() {
                     scope.launch {
                         runCatching { nodeApi.startClient(identity, addr, ASPECT) }
                             .onFailure { Timber.w(it, "startClient failed") }
+                    }
+                }
+            }
+            ACTION_START_BLE -> {
+                // Шаг 6 S4: BLE-режим. startBle → "ble://<hex16>" (наш
+                // identity-hash для advertise). Радио поднимает GATT
+                // central+peripheral и мостит чанки в FFI-шов.
+                if (identity != null) {
+                    scope.launch {
+                        runCatching {
+                            val url = nodeApi.startBle(identity, ASPECT)
+                            val ownId = parseBleUrlId(url)
+                            if (ownId != null) {
+                                val radio = BleRadioManager(
+                                    this@MinService,
+                                    nodeApi,
+                                    scope,
+                                )
+                                bleRadio = radio
+                                radio.start(ownId)
+                            } else {
+                                Timber.w("startBle вернул неожиданный url: %s", url)
+                            }
+                        }.onFailure { Timber.w(it, "startBle failed") }
                     }
                 }
             }
@@ -437,6 +479,7 @@ class MinService : Service() {
         private const val DEFAULT_LISTEN = "0.0.0.0:4242"
         const val ACTION_START_LISTEN = "org.min.android.START_LISTEN"
         const val ACTION_START_CLIENT = "org.min.android.START_CLIENT"
+        const val ACTION_START_BLE = "org.min.android.START_BLE"
         const val ACTION_STOP = "org.min.android.STOP"
         const val EXTRA_ADDR = "addr"
 

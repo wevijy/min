@@ -52,6 +52,11 @@ class MainActivity : FragmentActivity() {
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* silent if denied */ }
 
+    // Шаг 6 S4: BLE-права (API31+ SCAN/ADVERTISE/CONNECT). Silent-deny —
+    // узел работает по Wi-Fi/TCP без BLE (graceful degrade в BleRadioManager).
+    private val blePermission =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { /* silent */ }
+
     // MSGR-APPLOCK A4: vault + реактивное «замок включён». `isEnabled()`
     // не реактивен сам по себе → держим snapshot-state-поле,
     // обновляемое в onStart() (возврат из фона / после включения в
@@ -101,6 +106,7 @@ class MainActivity : FragmentActivity() {
         // чтобы окно создалось уже secure при дефолте.
         applyScreenSecurity()
         maybeRequestNotifications()
+        maybeRequestBlePermissions()
         lockEnabled.value = appLockVault.isEnabled()
         consumeChatExtra()
         setContent {
@@ -268,6 +274,37 @@ class MainActivity : FragmentActivity() {
                 .show()
         } else {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    /**
+     * Шаг 6 S4: запросить BLE-права (API31+: SCAN/ADVERTISE/CONNECT).
+     * pre-12 BLE-скан идёт через FINE_LOCATION (legacy) — там
+     * отдельный flow не делаем (Wi-Fi/TCP покрывает MVP). Silent-deny:
+     * [BleRadioManager] gracefully no-op'ит без прав.
+     */
+    private fun maybeRequestBlePermissions() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val perms = arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT,
+        )
+        val allGranted = perms.all {
+            ContextCompat.checkSelfPermission(this, it) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        if (allGranted) return
+        if (perms.any { shouldShowRequestPermissionRationale(it) }) {
+            AlertDialog.Builder(this)
+                .setMessage(R.string.perm_ble_rationale)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    blePermission.launch(perms)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        } else {
+            blePermission.launch(perms)
         }
     }
 }

@@ -104,6 +104,7 @@
     <string name="svc_stop">Остановить</string>
     <string name="svc_channel">Фоновая работа Min</string>
     <string name="perm_notif_rationale">Min работает как фоновый узел mesh-сети. Уведомление обязательно, чтобы доставка сообщений не прерывалась в фоне.</string>
+    <string name="perm_ble_rationale">Bluetooth нужен, чтобы передавать сообщения соседним устройствам без интернета. Min не использует Bluetooth для определения местоположения.</string>
 
     <!-- MSGR-NOTIFY: пропущенные сообщения (отдельный канал, heads-up) -->
     <string name="msgs_channel">Новые сообщения</string>

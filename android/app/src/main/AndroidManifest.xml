@@ -10,9 +10,26 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- Шаг 6 S4: BLE-транспорт. API31+ runtime-права (neverForLocation —
+         мы не выводим местоположение из BLE-скана). -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- pre-12 BLE-скан требует FINE_LOCATION (maxSdk 30 — на 12+ не нужен). -->
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30" />
+    <!-- API34+ FGS-тип для удержания BLE-соединений. -->
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+
     <!-- UX-C: камера нужна ТОЛЬКО для скана контакт-QR; вставка hex руками
          работает без неё → required=false (Play не фильтрует устройства). -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- BLE опционально: без радио узел работает по Wi-Fi/TCP. -->
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
     <application
         android:name=".MinApp"
@@ -36,6 +53,6 @@
         <service
             android:name=".service.MinService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|connectedDevice" />
     </application>
 </manifest>

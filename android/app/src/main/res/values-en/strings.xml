@@ -109,6 +109,7 @@
     <!-- MSGR-NOTIFY lock-redaction: generic text while app-lock is locked -->
     <string name="msgs_notif_locked">You have new messages</string>
     <string name="perm_notif_rationale">Min runs as a background mesh node. The notification is required so message delivery isn\'t interrupted in the background.</string>
+    <string name="perm_ble_rationale">Bluetooth lets Min relay messages to nearby devices without internet. Min does not use Bluetooth to derive location.</string>
 
     <!-- chat -->
     <string name="chat_input">Message</string>
