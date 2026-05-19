@@ -15,6 +15,7 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use crate::pkcs7;
 
@@ -51,8 +52,11 @@ pub enum TokenError {
 
 pub struct Token {
     mode: AesMode,
-    signing_key: Vec<u8>,
-    encryption_key: Vec<u8>,
+    // SEC-4: ключевой материал зануляется при drop (heap-буфер не переживает
+    // Token, не утекает в swap/crash-dump). Zeroizing<Vec<u8>> деref'ится в
+    // &[u8] на всех внутренних call-site (new_from_slice(s)).
+    signing_key: Zeroizing<Vec<u8>>,
+    encryption_key: Zeroizing<Vec<u8>>,
 }
 
 impl Token {
@@ -60,13 +64,13 @@ impl Token {
         match derived.len() {
             32 => Ok(Self {
                 mode: AesMode::Aes128Cbc,
-                signing_key: derived[..16].to_vec(),
-                encryption_key: derived[16..].to_vec(),
+                signing_key: Zeroizing::new(derived[..16].to_vec()),
+                encryption_key: Zeroizing::new(derived[16..].to_vec()),
             }),
             64 => Ok(Self {
                 mode: AesMode::Aes256Cbc,
-                signing_key: derived[..32].to_vec(),
-                encryption_key: derived[32..].to_vec(),
+                signing_key: Zeroizing::new(derived[..32].to_vec()),
+                encryption_key: Zeroizing::new(derived[32..].to_vec()),
             }),
             n => Err(TokenError::InvalidKeyLength(n)),
         }
