@@ -16,6 +16,17 @@ use min_packet::AnnouncePacket;
 /// Default TTL для path-записей = 7 дней (`DESTINATION_TIMEOUT` в RNS).
 pub const DEFAULT_PATH_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// SEC-10: hard-cap размера path-table для защиты от announce-flood DoS.
+/// Без cap'а атакующий-rogue в открытом сегменте (default — без IFAC,
+/// см. [SEC-16]) шлёт уникальные announce → unbounded HashMap →
+/// RAM-exhaustion → Android kills. TTL-gc не спасает на потоке.
+///
+/// 4096 destinations — порядка десятков MB при заполненных PathEntry с
+/// длинным `app_data`; для P2P-мессенджера это много (а не infrastructure-
+/// router). При переполнении эвиктится запись с наименьшим `last_seen`
+/// (LRU поверх existing TTL-gc — освобождаем место под новый dest).
+pub const MAX_KNOWN_DESTINATIONS: usize = 4096;
+
 #[derive(Clone, Debug)]
 pub struct PathEntry {
     pub public_identity: PublicIdentity,
@@ -32,14 +43,35 @@ impl PathEntry {
     }
 }
 
-#[derive(Default)]
 pub struct PathTable {
     by_destination: HashMap<[u8; TRUNCATED_HASH_LEN], PathEntry>,
+    /// SEC-10: предел `by_destination.len()`. Production = `MAX_KNOWN_
+    /// DESTINATIONS`; тесты могут уменьшить через [`PathTable::with_cap`].
+    max_destinations: usize,
+}
+
+impl Default for PathTable {
+    fn default() -> Self {
+        Self {
+            by_destination: HashMap::new(),
+            max_destinations: MAX_KNOWN_DESTINATIONS,
+        }
+    }
 }
 
 impl PathTable {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// PathTable с произвольным cap'ом — для тестов SEC-10-поведения
+    /// (с production-cap 4096 unit-тест эвикта непрактично долог).
+    /// Production-call: всегда `new()`.
+    pub fn with_cap(max_destinations: usize) -> Self {
+        Self {
+            by_destination: HashMap::new(),
+            max_destinations,
+        }
     }
 
     /// Записать запись из принятого announce (последний-видели = сейчас).
@@ -62,7 +94,33 @@ impl PathTable {
             app_data: packet.app_data.clone(),
             last_seen: at,
         };
+        // SEC-10: cap+LRU-evict ДО insert (только если новый dest;
+        // refresh existing — без роста, не триггерим evict).
+        self.evict_oldest_if_full(&packet.destination_hash);
         self.by_destination.insert(packet.destination_hash, entry);
+    }
+
+    /// SEC-10: если новый ключ И таблица заполнена — эвиктим запись с
+    /// минимальным `last_seen`. Для существующего ключа — no-op (это
+    /// refresh, размер не растёт).
+    fn evict_oldest_if_full(
+        &mut self,
+        incoming_key: &[u8; TRUNCATED_HASH_LEN],
+    ) {
+        if self.by_destination.contains_key(incoming_key) {
+            return;
+        }
+        if self.by_destination.len() < self.max_destinations {
+            return;
+        }
+        if let Some(oldest_key) = self
+            .by_destination
+            .iter()
+            .min_by_key(|(_, e)| e.last_seen)
+            .map(|(k, _)| *k)
+        {
+            self.by_destination.remove(&oldest_key);
+        }
     }
 
     pub fn get(&self, destination_hash: &[u8; TRUNCATED_HASH_LEN]) -> Option<&PathEntry> {
@@ -77,6 +135,8 @@ impl PathTable {
         destination_hash: [u8; TRUNCATED_HASH_LEN],
         entry: PathEntry,
     ) {
+        // SEC-10: тот же cap+LRU и для warm-up snapshot'а.
+        self.evict_oldest_if_full(&destination_hash);
         self.by_destination.insert(destination_hash, entry);
     }
 
@@ -174,6 +234,41 @@ mod tests {
         let evicted = t.gc(t0 + Duration::from_secs(50), Duration::from_secs(100));
         assert_eq!(evicted, 0);
         assert_eq!(t.len(), 1);
+    }
+
+    /// SEC-10: при переполнении cap'а новая запись вытесняет самую
+    /// старую по `last_seen` (LRU). Refresh существующей записи (тот же
+    /// dest_hash) НЕ триггерит evict — это update, не рост.
+    #[test]
+    fn sec10_cap_lru_evicts_oldest() {
+        let a = PrivateIdentity::generate();
+        let b = PrivateIdentity::generate();
+        let c = PrivateIdentity::generate();
+        let a_dest = Destination::single_input(&a.public(), "lxmf", &["delivery"]).unwrap();
+        let b_dest = Destination::single_input(&b.public(), "lxmf", &["delivery"]).unwrap();
+        let c_dest = Destination::single_input(&c.public(), "lxmf", &["delivery"]).unwrap();
+        let a_ann = AnnouncePacket::build(&a, &a_dest, [0u8; 10], b"a");
+        let b_ann = AnnouncePacket::build(&b, &b_dest, [0u8; 10], b"b");
+        let c_ann = AnnouncePacket::build(&c, &c_dest, [0u8; 10], b"c");
+
+        let t0 = Instant::now();
+        let mut t = PathTable::with_cap(2);
+        t.record_at(&a_ann, a.public(), t0);
+        t.record_at(&b_ann, b.public(), t0 + Duration::from_secs(10));
+        assert_eq!(t.len(), 2);
+
+        // Вставка третьей → cap exceeded → эвиктится самая старая (a).
+        t.record_at(&c_ann, c.public(), t0 + Duration::from_secs(20));
+        assert_eq!(t.len(), 2, "cap соблюдён");
+        assert!(t.get(&a_dest.hash).is_none(), "oldest (a) вытеснена");
+        assert!(t.get(&b_dest.hash).is_some());
+        assert!(t.get(&c_dest.hash).is_some());
+
+        // Refresh существующего dest (b) — не эвиктит ничего, размер тот же.
+        let b_ann2 = AnnouncePacket::build(&b, &b_dest, [1u8; 10], b"b-v2");
+        t.record_at(&b_ann2, b.public(), t0 + Duration::from_secs(30));
+        assert_eq!(t.len(), 2);
+        assert!(t.get(&c_dest.hash).is_some(), "c НЕ эвиктнут refresh'ем b");
     }
 
     #[test]
