@@ -6,6 +6,8 @@
 
 pub mod auto_iface;
 pub mod ifac;
+pub mod iface;
+pub mod multi;
 pub mod tcp_client;
 pub mod tcp_server;
 pub mod transport;
@@ -18,5 +20,7 @@ pub use tcp_client::{
     connect_persistent, send_announce, ClientError, ClientEvent, IncomingPacket,
     TcpAnnounceClient, TcpClientHandle, TcpClientSender, TcpClientSendError,
 };
+pub use iface::Iface;
+pub use multi::{MultiTransport, TunnelTable};
 pub use tcp_server::{serve, SendError, ServerEvent, ServerHandle, ServerSender};
 pub use transport::{Transport, TransportAddr, TransportEvent};

@@ -27,7 +27,7 @@ use min_packet::link::{
 };
 use min_packet::{AnnouncePacket, DataPacket};
 use min_path::PathTable;
-use min_transport::{IncomingPacket, TcpAnnounceClient};
+use min_transport::{Iface, IncomingPacket, MultiTransport, TcpAnnounceClient};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -522,7 +522,7 @@ async fn run_server(
         None
     };
     node_loop(
-        server,
+        MultiTransport::new(vec![Iface::Server(server)]),
         NodeContext {
             identity_name,
             me,
@@ -608,7 +608,7 @@ async fn run_auto(
         None
     };
     node_loop(
-        handle,
+        MultiTransport::new(vec![Iface::Auto(handle)]),
         NodeContext {
             identity_name,
             me,

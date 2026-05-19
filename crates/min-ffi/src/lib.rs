@@ -32,7 +32,7 @@ use min_node::events::{
 };
 use min_node::{node_loop, NodeContext};
 use min_packet::ProofKind as CoreProofKind;
-use min_transport::TransportAddr;
+use min_transport::{Iface, MultiTransport, TransportAddr};
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
@@ -880,7 +880,8 @@ impl NodeApi {
         };
 
         let runtime_handle = self.runtime_handle()?;
-        let join = runtime_handle.spawn(async move { node_loop(server, ctx).await });
+        let transport = MultiTransport::new(vec![Iface::Server(server)]);
+        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
         *guard = Some(RunState { cancel, join, events_tx, commands_tx });
@@ -942,7 +943,8 @@ impl NodeApi {
         };
 
         let runtime_handle = self.runtime_handle()?;
-        let join = runtime_handle.spawn(async move { node_loop(client, ctx).await });
+        let transport = MultiTransport::new(vec![Iface::Client(client)]);
+        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
         *guard = Some(RunState { cancel, join, events_tx, commands_tx });
@@ -1027,7 +1029,8 @@ impl NodeApi {
         };
 
         let runtime_handle = self.runtime_handle()?;
-        let join = runtime_handle.spawn(async move { node_loop(handle, ctx).await });
+        let transport = MultiTransport::new(vec![Iface::Auto(handle)]);
+        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
         *guard = Some(RunState { cancel, join, events_tx, commands_tx });
