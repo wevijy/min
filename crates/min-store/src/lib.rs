@@ -5,7 +5,9 @@
 //! `~/.config/min/<identity_hex>/messages.db`.
 //!
 //! Архитектурные решения:
-//! - **WAL journal mode** — конкурентный чтение во время записи.
+//! - **journal_mode=DELETE** (SEC-6) — нет persistent `-wal`-файла
+//!   (plaintext-метаданные до checkpoint + не попадает в #3 backup);
+//!   `messages.db` self-contained.
 //! - **foreign_keys = ON** — `proof_index.outbox_id` каскад при удалении outbox row.
 //! - **Версионирование схемы** — таблица `schema_version`, миграция через
 //!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v5.
@@ -114,8 +116,16 @@ impl Store {
     }
 
     fn configure(conn: &Connection) -> Result<()> {
+        // SEC-6: journal_mode=DELETE (НЕ WAL). Persistent `messages.db-wal`
+        // — plaintext до checkpoint (коммуникационный граф без DEK при
+        // изъятии) И отдельный файл, не попадающий в IDEXPORT #3 backup.
+        // DELETE убирает `-wal`-поверхность и делает `messages.db`
+        // self-contained ⇒ backup_export читает один файл консистентно.
+        // Trade-off: теряем WAL concurrent-read-during-write — для
+        // single-process мобильного узла (один Connection на Store)
+        // несущественно.
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;\n\
+            "PRAGMA journal_mode = DELETE;\n\
              PRAGMA synchronous = NORMAL;\n\
              PRAGMA foreign_keys = ON;",
         )?;
@@ -183,6 +193,34 @@ mod tests {
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, 5);
+    }
+
+    #[test]
+    fn sec6_journal_mode_delete_no_persistent_wal() {
+        // SEC-6: режим = delete и НИКАКОГО `messages.db-wal` сайдкара
+        // после записи+закрытия (иначе plaintext-граф мимо backup/DEK).
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        let wal = {
+            let mut w = tmp.clone().into_os_string();
+            w.push("-wal");
+            std::path::PathBuf::from(w)
+        };
+        {
+            let store = Store::open(&tmp, None).expect("open");
+            let mode: String = store
+                .conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, "delete", "journal_mode должен быть DELETE");
+            store
+                .inbox_insert([1u8; 16], None, b"x", 1)
+                .expect("write a row");
+            assert!(!wal.exists(), "WAL-сайдкар не должен существовать в DELETE");
+        }
+        // После Drop тоже никакого `-wal`.
+        assert!(!wal.exists(), "после закрытия `-wal` не должен остаться");
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
