@@ -16,6 +16,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 pub mod ephemeral;
 pub mod inbox;
@@ -46,7 +47,7 @@ const STORE_BLOB_DOMAIN: &[u8] = b"min-store-blob-v1";
 /// Запечатать колонку под `dek` (free fn — `outbox_claim_due` зовёт её с
 /// извлечённым `dek` внутри активного `tx`, где `&self`-метод недоступен:
 /// `tx` держит `&mut self.conn`). `None` → passthrough (legacy).
-pub(crate) fn seal_with(dek: &Option<[u8; 32]>, plain: &[u8]) -> Vec<u8> {
+pub(crate) fn seal_with(dek: Option<&[u8; 32]>, plain: &[u8]) -> Vec<u8> {
     match dek {
         Some(d) => min_crypto::at_rest::seal(plain, d, STORE_BLOB_DOMAIN),
         None => plain.to_vec(),
@@ -55,7 +56,7 @@ pub(crate) fn seal_with(dek: &Option<[u8; 32]>, plain: &[u8]) -> Vec<u8> {
 
 /// Распечатать колонку → `(plaintext, was_legacy)`. Битый sealed-blob →
 /// `StoreError::Decrypt` (loud). См. [`seal_with`] про free-fn.
-pub(crate) fn open_with(dek: &Option<[u8; 32]>, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
+pub(crate) fn open_with(dek: Option<&[u8; 32]>, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
     match dek {
         Some(d) => {
             if min_crypto::at_rest::is_sealed(stored) {
@@ -76,7 +77,11 @@ pub struct Store {
     /// SEC-1 Tier-2 device-DEK (32B). `Some` → чувствительные BLOB-колонки
     /// (`inbox.title/content`, `outbox.title/content/payload`) sealed
     /// at-rest; `None` → legacy plaintext (backward-compat / in-memory).
-    pub(crate) dek: Option<[u8; 32]>,
+    /// SEC-4/SEC-9: `Zeroizing` зануляет ключ при drop Store — DEK не
+    /// переживает процесс в swap/crash-dump, аппаратная граница Keystore
+    /// не обходится «голым» heap-копированием. (Сессионный DEK-TTL под
+    /// MSGR-APPLOCK — отдельный слайс, нужен сам MSGR-APPLOCK.)
+    pub(crate) dek: Option<Zeroizing<[u8; 32]>>,
 }
 
 impl Store {
@@ -86,7 +91,7 @@ impl Store {
     pub fn open(path: impl AsRef<Path>, dek: Option<[u8; 32]>) -> Result<Self> {
         let conn = Connection::open(path)?;
         Self::configure(&conn)?;
-        let mut store = Self { conn, dek };
+        let mut store = Self { conn, dek: dek.map(Zeroizing::new) };
         store.migrate()?;
         Ok(store)
     }
@@ -104,7 +109,7 @@ impl Store {
     /// Запечатать чувствительную колонку под device-DEK (если задан).
     /// `None` → passthrough (legacy plaintext, backward-compat).
     pub(crate) fn seal_col(&self, plain: &[u8]) -> Vec<u8> {
-        seal_with(&self.dek, plain)
+        seal_with(self.dek.as_deref(), plain)
     }
 
     /// Распечатать колонку. Возвращает `(plaintext, was_legacy)`:
@@ -112,7 +117,7 @@ impl Store {
     /// мигрирует (re-seal UPDATE). Sealed-blob с битым DEK/порчей →
     /// `StoreError::Decrypt` (loud, как S2/S3 — не молчать о потере данных).
     pub(crate) fn open_col(&self, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
-        open_with(&self.dek, stored)
+        open_with(self.dek.as_deref(), stored)
     }
 
     fn configure(conn: &Connection) -> Result<()> {

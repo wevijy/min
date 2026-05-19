@@ -980,6 +980,7 @@ dependencies = [
  "rand",
  "rusqlite",
  "thiserror 1.0.69",
+ "zeroize",
 ]
 
 [[package]]

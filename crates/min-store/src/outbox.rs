@@ -231,10 +231,11 @@ impl Store {
 
     /// Атомарно забрать N сообщений готовых к отправке и пометить in_flight (inc attempts).
     pub fn outbox_claim_due(&mut self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
-        // `dek` извлекаем ДО tx: `tx` берёт `&mut self.conn`, поэтому
-        // `&self`-методы (`open_col`/`seal_col`) внутри недоступны →
-        // используем free-fns `crate::{open,seal}_with` с copy `dek`.
-        let dek = self.dek;
+        // `dek` берём borrow'ом ДО tx (disjoint-field-borrow с
+        // self.conn): `tx` берёт `&mut self.conn`, `&self`-методы
+        // (`open_col`/`seal_col`) внутри недоступны → используем
+        // free-fns `crate::{open,seal}_with` с `Option<&[u8;32]>`.
+        let dek: Option<&[u8; 32]> = self.dek.as_deref();
         let tx = self.conn.transaction()?;
         let raws: Vec<RawOutbox> = {
             let mut stmt = tx.prepare(
@@ -251,17 +252,17 @@ impl Store {
         };
         let mut entries = Vec::with_capacity(raws.len());
         for raw in raws {
-            let (payload, pl) = crate::open_with(&dek, &raw.payload)?;
+            let (payload, pl) = crate::open_with(dek, &raw.payload)?;
             let (content, cl) = match &raw.content {
                 Some(c) => {
-                    let (p, l) = crate::open_with(&dek, c)?;
+                    let (p, l) = crate::open_with(dek, c)?;
                     (Some(p), l)
                 }
                 None => (None, false),
             };
             let (title, tl) = match &raw.title {
                 Some(t) => {
-                    let (p, l) = crate::open_with(&dek, t)?;
+                    let (p, l) = crate::open_with(dek, t)?;
                     (Some(p), l)
                 }
                 None => (None, false),
@@ -273,9 +274,9 @@ impl Store {
                 tx.execute(
                     "UPDATE outbox SET payload = ?1, content = ?2, title = ?3 WHERE id = ?4",
                     params![
-                        crate::seal_with(&dek, &payload),
-                        content.as_deref().map(|c| crate::seal_with(&dek, c)),
-                        title.as_deref().map(|t| crate::seal_with(&dek, t)),
+                        crate::seal_with(dek, &payload),
+                        content.as_deref().map(|c| crate::seal_with(dek, c)),
+                        title.as_deref().map(|t| crate::seal_with(dek, t)),
                         id
                     ],
                 )?;
