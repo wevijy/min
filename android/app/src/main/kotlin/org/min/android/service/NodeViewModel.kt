@@ -2,6 +2,7 @@ package org.min.android.service
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.wifi.WifiManager
 import java.net.Inet6Address
 import java.net.NetworkInterface
@@ -40,6 +41,10 @@ data class NodeUiState(
     val chats: List<ChatPreview> = emptyList(),
     val messages: Map<String, List<ChatMsg>> = emptyMap(),
     val autoOn: Boolean = false,
+    // Шаг 6 S7: комбинированный BLE+Wi-Fi режим активен (drives
+    // disconnect-routing: teardown через MinService.shutdown, чтобы
+    // остановить и BleRadioManager, не только nodeApi).
+    val bleWifiOn: Boolean = false,
     // FFI node-loop запущен (≠ «есть подключённый пир»). Драйвит
     // Connect/Disconnect: пир может отвалиться при живом loop'е (B4).
     val nodeRunning: Boolean = false,
@@ -426,6 +431,39 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Шаг 6 S7: **комбинированный dual-transport** — узел держит BLE
+     * И Wi-Fi одновременно. Идёт через MinService (`ACTION_START_BLE_
+     * AUTO`), т.к. `BleRadioManager` обязан жить в FGS (переживает
+     * бэкграунд — VM-scoped радио умерло бы). Multicast-lock держим
+     * здесь (process-global; Wi-Fi link-local multicast иначе
+     * фильтруется чипом — как `startNearby`). Liveness UI получит
+     * через events; ставим optimistic-state.
+     */
+    fun startBleWifi() {
+        val binder = AppContainer.binder.value
+        val identity = getApplication<MinApp>().activeIdentity
+        if (binder == null || identity == null) {
+            _state.update { it.copy(error = "service/identity not ready") }
+            return
+        }
+        val ifname = pickWifiInterface()
+        if (ifname == null) {
+            _state.update { it.copy(error = "Wi-Fi-интерфейс не найден — включите Wi-Fi") }
+            return
+        }
+        acquireMulticast()
+        val app = getApplication<MinApp>()
+        app.startService(
+            Intent(app, MinService::class.java)
+                .setAction(MinService.ACTION_START_BLE_AUTO)
+                .putExtra(MinService.EXTRA_DEVICE, ifname),
+        )
+        _state.update {
+            it.copy(autoOn = true, bleWifiOn = true, nodeRunning = true, error = null)
+        }
+    }
+
     /** Первый up/non-loopback интерфейс с fe80::* (Wi-Fi `wlan*` приоритетно). */
     private fun pickWifiInterface(): String? = runCatching {
         NetworkInterface.getNetworkInterfaces().toList()
@@ -456,9 +494,22 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun disconnect() {
         val binder = AppContainer.binder.value ?: return
+        // S7: комбинированный режим тушим через MinService.shutdown()
+        // (ACTION_STOP) — иначе прямой nodeApi.stop() оставит
+        // BleRadioManager сканировать/advertise (утечка радио). Wi-Fi-
+        // only / client — прежний прямой путь (Surgical: не трогаем).
+        val combined = _state.value.bleWifiOn
         viewModelScope.launch {
-            runCatching { binder.nodeApi.stop() }
-                .onFailure { Timber.w(it, "disconnect stop failed") }
+            if (combined) {
+                val app = getApplication<MinApp>()
+                app.startService(
+                    Intent(app, MinService::class.java)
+                        .setAction(MinService.ACTION_STOP),
+                )
+            } else {
+                runCatching { binder.nodeApi.stop() }
+                    .onFailure { Timber.w(it, "disconnect stop failed") }
+            }
             releaseMulticast()
             nearbyMap.clear()
             // Сбрасываем только сетевое состояние. chatMap/msgMap — это
@@ -471,6 +522,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     peers = emptySet(),
                     nearby = emptyList(),
                     autoOn = false,
+                    bleWifiOn = false,
                     nodeRunning = false,
                     error = null,
                 )

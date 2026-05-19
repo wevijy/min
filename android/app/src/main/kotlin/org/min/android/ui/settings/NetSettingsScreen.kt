@@ -66,8 +66,18 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             SectionLabel(stringResource(R.string.net_transports))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                TransportRow(MinIcons.Wifi, "Wi-Fi", on = true, enabled = false)
-                TransportRow(MinIcons.Bluetooth, "Bluetooth", on = false, enabled = false)
+                TransportRow(
+                    MinIcons.Wifi,
+                    "Wi-Fi",
+                    on = ui.autoOn || ui.bleWifiOn,
+                    enabled = false,
+                )
+                TransportRow(
+                    MinIcons.Bluetooth,
+                    "Bluetooth",
+                    on = ui.bleWifiOn,
+                    enabled = false,
+                )
             }
 
             SectionLabel(stringResource(R.string.net_nearby_label))
@@ -79,16 +89,31 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             ) {
                 if (ui.autoOn) {
                     Text(
-                        stringResource(R.string.net_nearby_on),
+                        stringResource(
+                            if (ui.bleWifiOn) R.string.net_blewifi_on
+                            else R.string.net_nearby_on,
+                        ),
                         color = MaterialTheme.minColors.text2,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 } else {
+                    // Шаг 6 S7: комбинированный BLE+Wi-Fi (user-цель —
+                    // «включал bluetooth и wifi, сигнал любым»). Wi-Fi-
+                    // only оставлен отдельной кнопкой (graceful, если
+                    // BLE-радио/прав нет — BleRadioManager no-op'ит).
+                    PillButton(
+                        text = stringResource(R.string.net_blewifi_start),
+                        onClick = { nodeVm.startBleWifi() },
+                        modifier = Modifier.fillMaxWidth(),
+                        primary = true,
+                        enabled = !running,
+                    )
+                    Spacer(Modifier.height(8.dp))
                     PillButton(
                         text = stringResource(R.string.net_nearby_start),
                         onClick = { nodeVm.startNearby() },
                         modifier = Modifier.fillMaxWidth(),
-                        primary = true,
+                        primary = false,
                         enabled = !running,
                     )
                 }

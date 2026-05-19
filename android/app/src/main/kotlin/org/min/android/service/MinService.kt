@@ -121,6 +121,23 @@ class MinService : Service() {
         }.getOrNull()
     }
 
+    /**
+     * Поднять [BleRadioManager] по `ble://<hex16>` из start_ble/
+     * start_ble_auto. Общий хвост BLE-only и комбинированного режима
+     * (DRY). Радио живёт в Service (FGS) — переживает бэкграунд.
+     */
+    private fun spawnBleRadio(url: String) {
+        val ownId = parseBleUrlId(url)
+        if (ownId == null) {
+            Timber.w("start_ble* вернул неожиданный url: %s", url)
+            return
+        }
+        val pm = runCatching { nodeApi.blePowerMode() }.getOrDefault("balanced")
+        val radio = BleRadioManager(this, nodeApi, scope, pm)
+        bleRadio = radio
+        radio.start(ownId)
+    }
+
     override fun onCreate() {
         super.onCreate()
         nodeApi = MinApp.from(this).nodeApi
@@ -275,29 +292,27 @@ class MinService : Service() {
                 }
             }
             ACTION_START_BLE -> {
-                // Шаг 6 S4: BLE-режим. startBle → "ble://<hex16>" (наш
-                // identity-hash для advertise). Радио поднимает GATT
-                // central+peripheral и мостит чанки в FFI-шов.
+                // Шаг 6 S4: BLE-only режим. startBle → "ble://<hex16>".
                 if (identity != null) {
                     scope.launch {
                         runCatching {
-                            val url = nodeApi.startBle(identity, ASPECT)
-                            val ownId = parseBleUrlId(url)
-                            if (ownId != null) {
-                                val pm = runCatching { nodeApi.blePowerMode() }
-                                    .getOrDefault("balanced")
-                                val radio = BleRadioManager(
-                                    this@MinService,
-                                    nodeApi,
-                                    scope,
-                                    pm,
-                                )
-                                bleRadio = radio
-                                radio.start(ownId)
-                            } else {
-                                Timber.w("startBle вернул неожиданный url: %s", url)
-                            }
+                            spawnBleRadio(nodeApi.startBle(identity, ASPECT))
                         }.onFailure { Timber.w(it, "startBle failed") }
+                    }
+                }
+            }
+            ACTION_START_BLE_AUTO -> {
+                // Шаг 6 S7: КОМБИНИРОВАННЫЙ dual-transport — узел держит
+                // BLE И Wi-Fi(AutoInterface) одновременно (FFI собирает
+                // MultiTransport[Ble,Auto]; G9 гасит relay-петлю).
+                // multicast-lock держит caller (NodeViewModel) — Wi-Fi
+                // link-local multicast иначе фильтруется чипом.
+                val device = intent.getStringExtra(EXTRA_DEVICE)
+                if (identity != null && device != null) {
+                    scope.launch {
+                        runCatching {
+                            spawnBleRadio(nodeApi.startBleAuto(identity, device, ASPECT))
+                        }.onFailure { Timber.w(it, "startBleAuto failed") }
                     }
                 }
             }
@@ -483,8 +498,10 @@ class MinService : Service() {
         const val ACTION_START_LISTEN = "org.min.android.START_LISTEN"
         const val ACTION_START_CLIENT = "org.min.android.START_CLIENT"
         const val ACTION_START_BLE = "org.min.android.START_BLE"
+        const val ACTION_START_BLE_AUTO = "org.min.android.START_BLE_AUTO"
         const val ACTION_STOP = "org.min.android.STOP"
         const val EXTRA_ADDR = "addr"
+        const val EXTRA_DEVICE = "device"
 
         // MSGR-NOTIFY N2: single-sender deep-link → конкретный чат.
         const val EXTRA_OPEN_CHAT_HASH = "open_chat_hash"

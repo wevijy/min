@@ -86,6 +86,8 @@
     <string name="net_nearby_label">Nearby over Wi-Fi</string>
     <string name="net_nearby_start">Find devices nearby</string>
     <string name="net_nearby_on">Wi-Fi discovery on</string>
+    <string name="net_blewifi_start">Bluetooth + Wi-Fi (mesh)</string>
+    <string name="net_blewifi_on">Bluetooth + Wi-Fi on</string>
     <string name="net_bridge">Wider Reticulum network</string>
     <string name="net_bridge_body">Talk to Sideband/Columba. Separate phase — off for now.</string>
 
