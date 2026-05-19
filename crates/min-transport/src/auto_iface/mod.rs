@@ -55,7 +55,10 @@ pub struct AutoInterfaceHandle {
     /// События пир-таблицы: первое появление и таймаут.
     pub peer_events: mpsc::Receiver<PeerEvent>,
     /// Входящие data-пакеты (любого типа: Announce / Data / LR / LP / PathRequest).
-    pub incoming: mpsc::Receiver<(Ipv6Addr, IncomingPacket)>,
+    /// Tuple: `(sender_addr, scope_id, packet)`. `scope_id` берётся из source-
+    /// адреса датаграммы (`SocketAddrV6::scope_id`), потребитель не делает
+    /// второй `.await` на live_peers — см. BUG-2.
+    pub incoming: mpsc::Receiver<(Ipv6Addr, u32, IncomingPacket)>,
 
     data_sock: Arc<UdpSocket>,
     data_port: u16,
@@ -168,7 +171,7 @@ pub fn start_auto_interface(cfg: DiscoveryConfig) -> io::Result<AutoInterfaceHan
         }
     });
 
-    let (data_tx, data_rx) = mpsc::channel::<(Ipv6Addr, IncomingPacket)>(64);
+    let (data_tx, data_rx) = mpsc::channel::<(Ipv6Addr, u32, IncomingPacket)>(64);
     let data_recv_task = tokio::spawn(data::recv_loop(
         Arc::clone(&data_sock),
         own_addr,

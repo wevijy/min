@@ -47,7 +47,7 @@ pub fn build_data_socket(port: u16) -> io::Result<UdpSocket> {
 pub(crate) async fn recv_loop(
     sock: Arc<UdpSocket>,
     own_addr: Ipv6Addr,
-    tx: mpsc::Sender<(Ipv6Addr, IncomingPacket)>,
+    tx: mpsc::Sender<(Ipv6Addr, u32, IncomingPacket)>,
 ) {
     let mut buf = vec![0u8; RECV_BUF];
     loop {
@@ -61,6 +61,10 @@ pub(crate) async fn recv_loop(
 
         let SocketAddr::V6(src_v6) = src else { continue };
         let sender = *src_v6.ip();
+        // BUG-2: scope_id берём прямо из source-адреса (точный ifindex датаграммы)
+        // и кладём в tuple — потребитель не делает второй .await на live_peers
+        // lookup, recv() становится genuinely cancel-safe.
+        let scope_id = src_v6.scope_id();
         if sender == own_addr {
             trace!("data: self-echo dropped");
             continue;
@@ -68,7 +72,7 @@ pub(crate) async fn recv_loop(
 
         match try_parse_packet(&buf[..n]) {
             Some(packet) => {
-                if tx.send((sender, packet)).await.is_err() {
+                if tx.send((sender, scope_id, packet)).await.is_err() {
                     return;
                 }
             }

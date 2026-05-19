@@ -147,7 +147,10 @@ impl Transport for AutoInterfaceHandle {
     }
 
     async fn recv(&mut self) -> Option<TransportEvent> {
-        let live_peers = self.live_peers.clone();
+        // BUG-2: tokio::select! cancel-safety — после select-резолва оба
+        // арма СТРОГО synchronous (никаких `.await`). scope_id для packet-
+        // арма приходит в самом tuple от `data::recv_loop` (= точный ifindex
+        // источника датаграммы), не через `live_peers.read().await`-lookup.
         tokio::select! {
             peer_ev = self.peer_events.recv() => {
                 let peer_ev = peer_ev?;
@@ -166,11 +169,7 @@ impl Transport for AutoInterfaceHandle {
                 })
             }
             packet = self.incoming.recv() => {
-                let (from, pkt) = packet?;
-                // Lookup scope_id из live_peers: пакет только что пришёл, peer ещё
-                // должен быть в кеше. Без этого PROOF-reply через `send_to` уходит
-                // c scope_id=0 и не маршрутизируется на fe80::*.
-                let scope_id = live_peers.read().await.get(&from).copied().unwrap_or(0);
+                let (from, scope_id, pkt) = packet?;
                 Some(TransportEvent::Packet {
                     from: TransportAddr::Udp { addr: from, scope_id },
                     packet: Box::new(pkt),
