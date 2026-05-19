@@ -32,8 +32,8 @@ Min не использует ни одной зависимости от Beecha
 | Шаг | Scope | Статус | Оценка |
 |---|---|---|---|
 | **5.5** | **Usability closure**: UX-D richer relayed-status, contact delete/edit-UI, `min://`-URI-paste (R1) | 🔄 carry из 5.x | 2-4 дня |
-| **5.6** | **Foreground service / фоновый приём** — приём сообщений при закрытом app + local-notification (R2; ранее утоплено в «7+») | ⬜ | 1-1.5 недели |
-| **6** | **BLEInterface** (Rust trait + Kotlin `BluetoothGatt`). Под-пункты (R4): G11 MTU/MDU-discovery, G10 `MODE_*` revisit, G9 tunnel-table (когда BLE+Auto одновременно) | ⬜ | 3-4 недели |
+| **5.6** | **Foreground service / фоновый приём** — приём сообщений при закрытом app + local-notification (R2; ранее утоплено в «7+») | ✅ MinService FGS + MSGR-NOTIFY N1 (`340f6ab`) | — |
+| **6** | **BLEInterface** (Rust trait + Kotlin `BluetoothGatt`) — **dual-transport mesh** (BLE+AutoInterface одновременно, релей BLE↔Wi-Fi) + battery-дути-цикл. Под-пункты (R4): G11 MTU/MDU-discovery, G10 `MODE_*` revisit, G9 tunnel-table | ▶ ИСПОЛНЕНИЕ (план одобрен 2026-05-19 → `~/<каталог агента>/plans/spicy-tumbling-rain.md`; AUTO; advisor-gate перед слайсами) | 3-4 недели |
 | **6.5** | **G8 `request()`/RESPONSE** (+ G7 `identify()`) — закрывает `PROP-WIRE-COMPAT`, interop с Sideband/Columba propagation-нодами (R5) | ⬜ | 1 неделя |
 | **7a** | **Channel/Buffer (G6)** — надёжная двунаправленная доставка поверх Link (sequence/window/retry). Пререквизит приличного группового чата и typing-индикаторов (R3) | ⬜ | ~1 неделя |
 | **7+** | **Группы** (GROUP dest), **Resource** (chunked transfer), **Ratchet** (announce-level FS, 30-дн ротация) — после 7a | ⬜ | — |
