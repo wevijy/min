@@ -20,6 +20,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use sha2::Sha256;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use crate::PrivateIdentity;
 
@@ -84,18 +85,30 @@ pub fn derive_seeds(entropy: &[u8; ENTROPY_LEN]) -> ([u8; 32], [u8; 32]) {
 
 impl PrivateIdentity {
     /// Восстановить identity из 12-словной BIP39-мнемоники (модель A).
+    ///
+    /// SEC-4: локальная entropy и derived seed'ы обёрнуты Zeroizing —
+    /// зануляются по выходу. `from_seeds` сам зануляет свои аргументы
+    /// (Copy-копии [u8;32]).
     pub fn from_mnemonic(phrase: &str) -> Result<Self, MnemonicError> {
-        let entropy = phrase_to_entropy(phrase)?;
-        let (s, e) = derive_seeds(&entropy);
-        Ok(Self::from_seeds(s, e))
+        let entropy = Zeroizing::new(phrase_to_entropy(phrase)?);
+        let (s_raw, e_raw) = derive_seeds(&entropy);
+        let s = Zeroizing::new(s_raw);
+        let e = Zeroizing::new(e_raw);
+        Ok(Self::from_seeds(*s, *e))
     }
 
     /// Сгенерировать НОВУЮ seed-derived identity; вернуть её и мнемонику.
     /// Вызывающий ОБЯЗАН показать мнемонику пользователю (M4).
+    ///
+    /// SEC-4: entropy и seed'ы оборачиваем Zeroizing — зануляются по
+    /// выходу. Возвращаемая `phrase` (String) — backup-плечо, caller
+    /// должен обращаться с ней аккуратно (показал → отдал GC).
     pub fn generate_with_mnemonic() -> (Self, String) {
-        let entropy = generate_entropy();
+        let entropy = Zeroizing::new(generate_entropy());
         let phrase = entropy_to_phrase(&entropy);
-        let (s, e) = derive_seeds(&entropy);
-        (Self::from_seeds(s, e), phrase)
+        let (s_raw, e_raw) = derive_seeds(&entropy);
+        let s = Zeroizing::new(s_raw);
+        let e = Zeroizing::new(e_raw);
+        (Self::from_seeds(*s, *e), phrase)
     }
 }

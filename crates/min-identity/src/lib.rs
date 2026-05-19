@@ -19,6 +19,7 @@ use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::{Zeroize, Zeroizing, ZeroizeOnDrop};
 
 /// Длина усечённого хеша identity и destination — 16 байт (128 бит).
 pub const TRUNCATED_HASH_LEN: usize = 16;
@@ -42,9 +43,34 @@ pub enum DestinationError {
 }
 
 /// Приватная identity — пара секретных ключей.
+///
+/// SEC-4: оба поля (`SigningKey`, `StaticSecret`) реализуют `ZeroizeOnDrop`
+/// через default-features `ed25519-dalek`/`x25519-dalek` (workspace-pin'ы
+/// оба с `default-features=true` → включает feature `zeroize`). При drop
+/// `PrivateIdentity` происходит cascade-zeroize обоих ключей. Тип не
+/// реализует `Clone` (предотвращает silent-copy ключевого материала).
+/// Compile-time проверка инварианта — `_assert_dalek_zeroize_on_drop`
+/// ниже: если будущий апгрейд dalek отключит feature `zeroize`,
+/// крейт не скомпилируется.
 pub struct PrivateIdentity {
     sign_key: SigningKey,
     enc_secret: StaticSecret,
+}
+
+/// SEC-4 compile-time check: оба dalek-ключевых типа имеют zero-on-drop
+/// поведение, но через РАЗНЫЕ интерфейсы (исторический shift в crate
+/// `zeroize` 1.x): `SigningKey` (ed25519-dalek 2.x) — marker
+/// `ZeroizeOnDrop`; `StaticSecret` (x25519-dalek 2.0) — `Zeroize` +
+/// `#[zeroize(drop)]` (генерит `impl Drop`, но БЕЗ marker'а
+/// ZeroizeOnDrop). Поведенчески эквивалентно: при drop ключевой
+/// материал зануляется. Если будущий апгрейд dalek отключит feature
+/// `zeroize` — обе проверки упадут, и gate это поймает.
+#[allow(dead_code)]
+fn _assert_dalek_zeroize_on_drop() {
+    fn _check_marker<T: ZeroizeOnDrop>() {}
+    _check_marker::<SigningKey>();
+    fn _check_zeroize<T: Zeroize>() {}
+    _check_zeroize::<StaticSecret>();
 }
 
 impl std::fmt::Debug for PrivateIdentity {
@@ -70,9 +96,13 @@ impl PrivateIdentity {
     /// Создать identity из фиксированных seed-байт. Используется в interop-тестах
     /// для детерминированной генерации; в продакшн-коде применять только если
     /// seed получен из криптографически стойкого источника (HKDF, OS RNG и т.п.).
-    pub fn from_seeds(sign_seed: [u8; 32], enc_seed: [u8; 32]) -> Self {
+    pub fn from_seeds(mut sign_seed: [u8; 32], mut enc_seed: [u8; 32]) -> Self {
         let sign_key = SigningKey::from_bytes(&sign_seed);
+        // SEC-4: StaticSecret::from(enc_seed) копирует Copy-массив → local
+        // enc_seed остаётся валидной копией; zeroize ниже зануляет её.
         let enc_secret = StaticSecret::from(enc_seed);
+        sign_seed.zeroize();
+        enc_seed.zeroize();
         Self {
             sign_key,
             enc_secret,
@@ -82,20 +112,30 @@ impl PrivateIdentity {
     /// Сериализовать приватные ключи в 64 байта: `X25519_priv (32) || Ed25519_priv (32)`.
     /// Тот же формат, что `RNS.Identity.load_private_key` — даёт прозрачную совместимость
     /// для импорта/экспорта identity между Min и reference RNS.
-    pub fn private_bytes(&self) -> [u8; 64] {
-        let mut out = [0u8; 64];
-        out[..32].copy_from_slice(&self.enc_secret.to_bytes());
-        out[32..].copy_from_slice(&self.sign_key.to_bytes());
+    ///
+    /// SEC-4: возвращает `Zeroizing<[u8;64]>` — буфер зануляется при drop,
+    /// даже если caller просто прочитал срез через Deref. Промежуточные
+    /// `.to_bytes()` от dalek (stack [u8;32]) — тоже Zeroizing-обёрнуты.
+    pub fn private_bytes(&self) -> Zeroizing<[u8; 64]> {
+        let mut out = Zeroizing::new([0u8; 64]);
+        let enc = Zeroizing::new(self.enc_secret.to_bytes());
+        let sign = Zeroizing::new(self.sign_key.to_bytes());
+        out[..32].copy_from_slice(&*enc);
+        out[32..].copy_from_slice(&*sign);
         out
     }
 
     /// Восстановить identity из 64-байтового представления (формат `RNS`).
     pub fn from_private_bytes(bytes: &[u8; 64]) -> Self {
-        let mut enc_arr = [0u8; 32];
+        // SEC-4: локальные seed-копии оборачиваем в Zeroizing —
+        // зануление по выходу. Передача в from_seeds — Copy-копия,
+        // зануляется уже внутри from_seeds (sign_seed.zeroize/enc_seed
+        // .zeroize), здесь же гасим наш собственный stack-arrays.
+        let mut enc_arr = Zeroizing::new([0u8; 32]);
         enc_arr.copy_from_slice(&bytes[..32]);
-        let mut sign_arr = [0u8; 32];
+        let mut sign_arr = Zeroizing::new([0u8; 32]);
         sign_arr.copy_from_slice(&bytes[32..]);
-        Self::from_seeds(sign_arr, enc_arr)
+        Self::from_seeds(*sign_arr, *enc_arr)
     }
 
     /// Публичная часть identity.

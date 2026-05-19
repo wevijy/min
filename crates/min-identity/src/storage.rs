@@ -18,6 +18,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use crate::PrivateIdentity;
 
@@ -54,8 +55,10 @@ pub fn save_identity(path: &Path, identity: &PrivateIdentity, force: bool) -> Re
     opts.write(true).create(true).truncate(true).mode(IDENTITY_FILE_MODE);
     let mut file = opts.open(path)?;
 
+    // SEC-4: private_bytes теперь возвращает Zeroizing<[u8;64]> — буфер
+    // зануляется по выходу из функции (после write_all/sync_all).
     let bytes = identity.private_bytes();
-    file.write_all(&bytes)?;
+    file.write_all(&bytes[..])?;
     file.sync_all()?;
     Ok(())
 }
@@ -64,7 +67,9 @@ pub fn save_identity(path: &Path, identity: &PrivateIdentity, force: bool) -> Re
 /// (чтобы можно было импортировать identity из других источников).
 pub fn load_identity(path: &Path) -> Result<PrivateIdentity, StorageError> {
     let mut file = fs::File::open(path)?;
-    let mut buf = Vec::with_capacity(IDENTITY_FILE_LEN);
+    // SEC-4: heap-копия с диска и stack-копия [u8;64] обёрнуты Zeroizing —
+    // зануляются по выходу из функции (после построения PrivateIdentity).
+    let mut buf: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(IDENTITY_FILE_LEN));
     file.read_to_end(&mut buf)?;
 
     if buf.len() != IDENTITY_FILE_LEN {
@@ -73,7 +78,7 @@ pub fn load_identity(path: &Path) -> Result<PrivateIdentity, StorageError> {
             got: buf.len(),
         });
     }
-    let mut bytes = [0u8; IDENTITY_FILE_LEN];
+    let mut bytes = Zeroizing::new([0u8; IDENTITY_FILE_LEN]);
     bytes.copy_from_slice(&buf);
     Ok(PrivateIdentity::from_private_bytes(&bytes))
 }

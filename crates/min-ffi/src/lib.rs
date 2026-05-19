@@ -409,7 +409,11 @@ pub fn backup_import_apply(
     //    model-A; derive_seeds v1 ↔ BACKUP_BUNDLE_VER).
     let (sign_seed, enc_seed) = mnemonic::derive_seeds(&entropy);
     let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
-    let id_blob = at_rest::seal(&id.private_bytes(), &dek, ID_AT_REST_DOMAIN);
+    // SEC-4: private_bytes() = Zeroizing<[u8;64]>; локальное связывание
+    // удерживает Zeroizing-обёртку до конца оператора (зануление при
+    // drop), `&id_priv[..]` коэрсит в &[u8] для at_rest::seal.
+    let id_priv = id.private_bytes();
+    let id_blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN);
     NodeApi::atomic_write_0600(&id_path, &id_blob)?;
     Ok(())
 }
@@ -1449,7 +1453,9 @@ impl NodeApi {
                 if path.exists() && !force {
                     return Err(FfiError::AlreadyExists(path.display().to_string()));
                 }
-                let blob = at_rest::seal(&id.private_bytes(), dek, ID_AT_REST_DOMAIN);
+                // SEC-4: см. id_priv-binding выше в init_with_mnemonic.
+                let id_priv = id.private_bytes();
+                let blob = at_rest::seal(&id_priv[..], dek, ID_AT_REST_DOMAIN);
                 Self::atomic_write_0600(path, &blob)
             }
             None => Ok(save_identity(path, id, force)?),
@@ -1477,7 +1483,9 @@ impl NodeApi {
             .map_err(|_| FfiError::Identity(format!("identity bad size {}", buf.len())))?;
         let id = PrivateIdentity::from_private_bytes(&arr);
         if let Some(dek) = &self.dek {
-            let blob = at_rest::seal(&id.private_bytes(), dek, ID_AT_REST_DOMAIN);
+            // SEC-4: см. id_priv-binding выше.
+            let id_priv = id.private_bytes();
+            let blob = at_rest::seal(&id_priv[..], dek, ID_AT_REST_DOMAIN);
             Self::atomic_write_0600(path, &blob)?;
             tracing::info!(
                 path = %path.display(),
