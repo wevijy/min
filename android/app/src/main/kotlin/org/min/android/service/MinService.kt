@@ -439,6 +439,15 @@ class MinService : Service() {
             .setAutoCancel(true)
             .setContentIntent(tap)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            // MSGR-NOTIFY N2: system lockscreen redaction. VISIBILITY_PRIVATE
+            // = на lockscreen Android показывает только название канала +
+            // счётчик, БЕЗ контента/имени отправителя. Signal-стиль privacy-
+            // first дефолт (зеркало MSGR-SCRSEC FLAG_SECURE для recents).
+            // App-lock-сценарий уже redact'ит builder.setContentText выше
+            // (`locked → msgs_notif_locked`); этот флаг покрывает ОТДЕЛЬНУЮ
+            // поверхность — phone lockscreen, когда app не lock'нут, но
+            // экран заблокирован.
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         if (locked) {
             // Никакого InboxStyle/имён/числа — только generic-строка.
             builder.setContentText(getString(R.string.msgs_notif_locked))
@@ -478,6 +487,12 @@ class MinService : Service() {
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            // MSGR-NOTIFY N2: FGS-notif на lockscreen скрывает status-line
+            // (transport=offline/online — НЕ секрет, но privacy-first style:
+            // network-presence не раскрываем при заблокированном экране).
+            // Generic «Min работает» вместо состояния (Android отрисует
+            // channel name + generic message).
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .addAction(0, getString(R.string.svc_stop), stopIntent)
             .build()
     }
