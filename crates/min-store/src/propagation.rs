@@ -9,7 +9,13 @@
 //!   store (ingestion от клиента) → list_for_dest (pull получателем) →
 //!   delete (ack после подтверждённой доставки) | gc (истёк TTL).
 
-use crate::{Result, Store};
+use crate::{Result, Store, StoreError};
+
+/// SEC-14 HKDF domain-separation для propagation_queue.payload — отличается
+/// от identity (`min-identity-at-rest-v1`) и inbox/outbox (`min-store-blob-v1`).
+/// Тот же device-DEK ключует все три контекста криптографически изолированно
+/// (unit-proven `min_crypto::at_rest` `domain_separation_same_dek_isolated`).
+const PROP_BLOB_DOMAIN: &[u8] = b"min-store-prop-v1";
 
 /// Одна очередённая для пересылки LXMF-запись.
 #[derive(Debug, Clone)]
@@ -29,9 +35,49 @@ pub struct PropagationEntry {
 }
 
 impl Store {
+    /// SEC-14: запечатать propagation `payload` под device-DEK с отдельным
+    /// HKDF-доменом `min-store-prop-v1`. `dek=None && !locked` →
+    /// passthrough (legacy plaintext, backward-compat). `locked=true` →
+    /// `Err(Locked)` (зеркало `seal_col`).
+    fn seal_propagation_payload(&self, plain: &[u8]) -> Result<Vec<u8>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        Ok(match self.dek.as_deref() {
+            Some(dek) => min_crypto::at_rest::seal(plain, dek, PROP_BLOB_DOMAIN),
+            None => plain.to_vec(),
+        })
+    }
+
+    /// SEC-14: расшифровать propagation `payload`. Возвращает `(plain,
+    /// was_legacy)`: `was_legacy=true` — строка хранилась plaintext, а DEK
+    /// задан → caller мигрирует (re-seal UPDATE). Битый sealed-blob →
+    /// `StoreError::Decrypt` (loud).
+    fn open_propagation_payload(&self, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        match self.dek.as_deref() {
+            Some(dek) => {
+                if min_crypto::at_rest::is_sealed(stored) {
+                    let pt = min_crypto::at_rest::unseal(stored, dek, PROP_BLOB_DOMAIN)
+                        .map_err(|_| StoreError::Decrypt)?;
+                    Ok((pt, false))
+                } else {
+                    Ok((stored.to_vec(), true)) // legacy plaintext → migrate
+                }
+            }
+            None => Ok((stored.to_vec(), false)), // legacy mode, no DEK
+        }
+    }
+
     /// Положить сообщение в очередь пересылки. Идемпотентно по `transient_id`:
     /// повторная доставка того же сообщения — no-op. Возвращает `true`, если
     /// строка реально добавлена (новая), `false` — дубликат (уже была).
+    ///
+    /// SEC-14: `payload` запечатывается под device-DEK перед INSERT (отдельный
+    /// HKDF-домен от inbox/outbox). `msg_size` остаётся РАЗМЕРОМ ОТКРЫТОГО
+    /// payload (метаданные для UI/throttle); sealed-blob больше из-за header.
     pub fn propagation_store(
         &self,
         transient_id: &[u8],
@@ -40,6 +86,7 @@ impl Store {
         received_at_ms: i64,
         stamp_value: Option<i64>,
     ) -> Result<bool> {
+        let sealed_payload = self.seal_propagation_payload(payload)?;
         let n = self.conn.execute(
             "INSERT OR IGNORE INTO propagation_queue \
              (transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value) \
@@ -47,7 +94,7 @@ impl Store {
             rusqlite::params![
                 transient_id,
                 dest_hash,
-                payload,
+                sealed_payload,
                 received_at_ms,
                 payload.len() as i64,
                 stamp_value,
@@ -58,28 +105,60 @@ impl Store {
 
     /// Все очередённые сообщения для получателя, FIFO по времени приёма
     /// (старые первыми — порядок доставки при pull).
+    ///
+    /// SEC-14: расшифровывает payload каждого row через `open_propagation_payload`.
+    /// Legacy-plaintext строки (до SEC-14) при заданном DEK молча мигрируются
+    /// (per-row re-seal UPDATE). Two-phase: collect raw rows, ПОТОМ
+    /// decrypt+UPDATE — иначе write-during-active-read = "database is locked".
     pub fn propagation_list_for_dest(
         &self,
         dest_hash: &[u8],
     ) -> Result<Vec<PropagationEntry>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value \
-             FROM propagation_queue WHERE dest_hash = ?1 \
-             ORDER BY received_at_ms ASC, transient_id ASC",
-        )?;
-        let rows = stmt.query_map([dest_hash], |r| {
-            Ok(PropagationEntry {
-                transient_id: r.get(0)?,
-                dest_hash: r.get(1)?,
-                payload: r.get(2)?,
-                received_at_ms: r.get(3)?,
-                msg_size: r.get(4)?,
-                stamp_value: r.get(5)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
+        struct RawProp {
+            transient_id: Vec<u8>,
+            dest_hash: Vec<u8>,
+            payload: Vec<u8>,
+            received_at_ms: i64,
+            msg_size: i64,
+            stamp_value: Option<i64>,
+        }
+        let raw: Vec<RawProp> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value \
+                 FROM propagation_queue WHERE dest_hash = ?1 \
+                 ORDER BY received_at_ms ASC, transient_id ASC",
+            )?;
+            let rows = stmt.query_map([dest_hash], |r| {
+                Ok(RawProp {
+                    transient_id: r.get(0)?,
+                    dest_hash: r.get(1)?,
+                    payload: r.get(2)?,
+                    received_at_ms: r.get(3)?,
+                    msg_size: r.get(4)?,
+                    stamp_value: r.get(5)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut out = Vec::with_capacity(raw.len());
+        for r in raw {
+            let (plain, was_legacy) = self.open_propagation_payload(&r.payload)?;
+            if was_legacy && self.dek.is_some() {
+                let sealed = self.seal_propagation_payload(&plain)?;
+                self.conn.execute(
+                    "UPDATE propagation_queue SET payload = ?1 WHERE transient_id = ?2",
+                    rusqlite::params![sealed, r.transient_id],
+                )?;
+            }
+            out.push(PropagationEntry {
+                transient_id: r.transient_id,
+                dest_hash: r.dest_hash,
+                payload: plain,
+                received_at_ms: r.received_at_ms,
+                msg_size: r.msg_size,
+                stamp_value: r.stamp_value,
+            });
         }
         Ok(out)
     }
@@ -159,6 +238,83 @@ mod tests {
         assert!(s.propagation_list_for_dest(D1).unwrap().is_empty());
         // Повторный delete — нечего удалять.
         assert!(!s.propagation_delete(&tid(1)).unwrap());
+    }
+
+    /// SEC-14: payload sealed at-rest при наличии DEK. Проверяем что
+    /// raw SELECT возвращает MNK1-маркер (sealed-формат), а
+    /// `propagation_list_for_dest` всё ещё отдаёт открытый plaintext.
+    #[test]
+    fn sec14_payload_sealed_at_rest_with_dek() {
+        let path = {
+            let mut p = std::env::temp_dir();
+            p.push(format!(
+                "min-store-sec14-{}-{}.db",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            p
+        };
+        let store = Store::open(&path, Some([0x88; 32])).unwrap();
+        store
+            .propagation_store(&tid(1), D1, b"secret-lxmf-bytes", 1000, None)
+            .unwrap();
+        // Read-back через API — открытый.
+        let list = store.propagation_list_for_dest(D1).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].payload, b"secret-lxmf-bytes");
+        // Read-back raw из БД — sealed (MNK1-маркер).
+        let raw_blob: Vec<u8> = store
+            .conn
+            .query_row(
+                "SELECT payload FROM propagation_queue WHERE transient_id = ?1",
+                [tid(1)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            min_crypto::at_rest::is_sealed(&raw_blob),
+            "payload должен быть sealed (MNK1-маркер), получено {:?}",
+            &raw_blob[..raw_blob.len().min(8)]
+        );
+        // msg_size — РАЗМЕР открытого, не sealed-blob'а.
+        assert_eq!(list[0].msg_size, b"secret-lxmf-bytes".len() as i64);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// SEC-14: legacy plaintext-строка (до SEC-14, payload не sealed) при
+    /// активном DEK молча мигрируется через `propagation_list_for_dest`.
+    #[test]
+    fn sec14_legacy_row_auto_migrates_on_read() {
+        let path = {
+            let mut p = std::env::temp_dir();
+            p.push(format!(
+                "min-store-sec14-legacy-{}-{}.db",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            p
+        };
+        // 1) Открываем без DEK, кладём строку plaintext (имитация pre-SEC-14).
+        {
+            let s = Store::open(&path, None).unwrap();
+            s.propagation_store(&tid(1), D1, b"legacy-payload", 1000, None)
+                .unwrap();
+        }
+        // 2) Открываем с DEK — read должен мигрировать.
+        let store = Store::open(&path, Some([0x77; 32])).unwrap();
+        let list = store.propagation_list_for_dest(D1).unwrap();
+        assert_eq!(list[0].payload, b"legacy-payload");
+        // После миграции — sealed на диске.
+        let raw_blob: Vec<u8> = store
+            .conn
+            .query_row(
+                "SELECT payload FROM propagation_queue WHERE transient_id = ?1",
+                [tid(1)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(min_crypto::at_rest::is_sealed(&raw_blob));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
