@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
-use crate::announce_rate::AnnounceRateLimiter;
+use crate::announce_rate::{AnnounceRateLimiter, IncomingPerSourceLimiter};
 use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SECS};
 use crate::events::{NodeCommand, NodeEvent, SendStatus};
 use crate::handlers::{
@@ -203,6 +203,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         config.announce.rate_cap_percent,
         Duration::from_secs(config.announce.window_secs),
     );
+
+    // SEC-10 carry: per-source incoming announce rate-limit. Срабатывает
+    // ДО Ed25519-verify в `handle_incoming_announce` и ДО relay-broadcast —
+    // иначе flood амплифицируется через verify-CPU и broadcast-IO.
+    // Дефолты: 10/60s per source, до 4096 tracked sources (LRU-evict).
+    let mut announce_per_source_rl = IncomingPerSourceLimiter::new();
 
     let mut tag_cache = TagCache::new();
     if config.transport.mode != TransportMode::Off {
@@ -491,6 +497,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                     }
                     TransportEvent::Packet { from, packet } => {
+                        // SEC-10: pre-verify rate-limit на announce per
+                        // transport-source. Гасим CPU-вектор (Ed25519-verify) и
+                        // IO-вектор (relay-broadcast) ещё до dispatch'а. Не
+                        // ограничивает Data/PathRequest/Link* — у них свои
+                        // защиты (proof_index, tag_cache, LinkRegistry).
+                        if matches!(&*packet, IncomingPacket::Announce(_))
+                            && !announce_per_source_rl
+                                .allow(from, std::time::Instant::now())
+                        {
+                            tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
+                            continue;
+                        }
                         if config.transport.mode != TransportMode::Off {
                             let now = std::time::Instant::now();
                             match &*packet {
