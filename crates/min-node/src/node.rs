@@ -47,6 +47,11 @@ struct PathWaiter {
     /// MSGR-REPLY R2: цитата-сниппет — едет в wire при resume (MISS)
     /// идентично HIT. `None` = обычное сообщение.
     reply_quote: Option<String>,
+    /// R4b-integ-MISS: вложения переживают MISS → resume. Малое едет
+    /// opportunistic single-packet; большое (> opportunistic MDU) →
+    /// direct-Link initiator + Resource-over-Link (зеркало HIT-пути).
+    image: Option<(String, Vec<u8>)>,
+    files: Vec<(String, Vec<u8>)>,
 }
 
 /// Pending path-разрешение для одного destination. Phase 3d: несколько
@@ -585,6 +590,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     &mut store,
                                                     &transport,
                                                     &events_tx,
+                                                    &mut pending_links,
                                                 ).await;
                                             }
                                         }
@@ -1116,25 +1122,11 @@ async fn handle_command<T: Transport>(
                 return;
             }
 
-            // MSGR-ATTACH/FILE R4b honest-boundary: MISS-путь резюмит
-            // build_lxmf_datapacket БЕЗ вложений (pathfinder, :964) —
-            // молча терять image/files нельзя. Вложение требует
-            // known-path + (для крупного) Resource-over-Link =
-            // R4b-integ carry. Эмитим честный Failed, НЕ дропаем тихо.
-            if has_attach {
-                warn!(send_id = %send_id, "attachment send on unknown path — R4b-integ carry");
-                emit(events_tx, NodeEvent::SendReceipt {
-                    send_id,
-                    status: SendStatus::Failed {
-                        reason: "attachment send requires known path + \
-                                 Resource-over-Link (R4b-integ carry; \
-                                 protocol proven 2-node e2e)"
-                            .to_string(),
-                    },
-                });
-                return;
-            }
-
+            // R4b-integ-MISS: вложения переживают MISS → resume. PathWaiter
+            // несёт image/files; pathfinder резолвит path → resume строит
+            // build_lxmf_datapacket_with_attachments и веткой по размеру:
+            // малое → opportunistic single-packet; большое → direct-Link
+            // initiator + Resource-over-Link (зеркало HIT-large-attach).
             // --- MISS: path неизвестен — поднимаем pathfinder state machine. ---
             let outbox_id = match store.outbox_insert_with_send_id(
                 &send_id,
@@ -1172,6 +1164,8 @@ async fn handle_command<T: Transport>(
                 content,
                 ttl_secs,
                 reply_quote,
+                image,
+                files,
             };
             match pending_path.entry(recipient_hash) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -1386,6 +1380,13 @@ async fn try_propagation_fallback<T: Transport>(
 
 /// Pathfinder resume: путь разрешён (получен Announce для нужного destination),
 /// собираем wire, обновляем payload в outbox, отправляем, эмитим Sending.
+///
+/// R4b-integ-MISS: при `has_attach` решает 3 случая (зеркало HIT):
+/// - вложений нет → обычный opportunistic `build_lxmf_datapacket`;
+/// - малое вложение (fits MDU) → opportunistic `build_with_attachments`;
+/// - крупное вложение → direct-Link initiator + Resource-over-Link
+///   (build_lxmf_datapacket_with_attachments возвращает Err → fallback
+///   на чистый `build_with_attachments` для Resource-транспорта).
 #[allow(clippy::too_many_arguments)]
 async fn resume_pending_send<T: Transport>(
     waiter: PathWaiter,
@@ -1396,19 +1397,109 @@ async fn resume_pending_send<T: Transport>(
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
 ) {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
 
-    let (wire, packet_hash) = match build_lxmf_datapacket(
-        me, recipient_pub, dest_hash, &waiter.title, &waiter.content, timestamp,
-        waiter.ttl_secs, waiter.reply_quote.as_deref(),
-    ) {
+    let has_attach = waiter.image.is_some() || !waiter.files.is_empty();
+
+    // R4b-integ-MISS: зеркало HIT-логики (node.rs:947 onwards).
+    let built = if has_attach {
+        crate::sender::build_lxmf_datapacket_with_attachments(
+            me,
+            recipient_pub,
+            dest_hash,
+            &waiter.content,
+            timestamp,
+            waiter.ttl_secs,
+            waiter.reply_quote.as_deref(),
+            waiter.image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+            &waiter.files,
+        )
+    } else {
+        build_lxmf_datapacket(
+            me, recipient_pub, dest_hash, &waiter.title, &waiter.content, timestamp,
+            waiter.ttl_secs, waiter.reply_quote.as_deref(),
+        )
+    };
+
+    let (wire, packet_hash) = match built {
         Ok(t) => t,
+        // R4b-integ-MISS: крупное вложение — переключаемся на Link-initiator
+        // (mirror HIT large-attach в node.rs:974-1061).
+        Err(_) if has_attach => {
+            let lxmf_wire = min_lxmf::build_with_attachments(
+                me,
+                dest_hash,
+                timestamp,
+                &waiter.content,
+                waiter.ttl_secs,
+                waiter.reply_quote.as_deref(),
+                waiter.image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+                &waiter.files,
+            );
+            if lxmf_wire.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
+                warn!(
+                    len = lxmf_wire.len(),
+                    "attachment exceeds Resource MAX_EFFICIENT_SIZE (MISS resume)"
+                );
+                let _ = store.outbox_mark_dead(
+                    waiter.outbox_id,
+                    "attachment exceeds Resource MAX_EFFICIENT_SIZE",
+                );
+                emit(events_tx, NodeEvent::SendReceipt {
+                    send_id: waiter.send_id,
+                    status: SendStatus::Failed {
+                        reason: "attachment exceeds Resource \
+                                 MAX_EFFICIENT_SIZE (1 MiB-1)"
+                            .to_string(),
+                    },
+                });
+                return;
+            }
+            // Обновляем outbox payload финальным wire (был пустой при MISS-инсёрте).
+            if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &lxmf_wire) {
+                warn!(error = %e, outbox_id = waiter.outbox_id,
+                    "outbox_update_payload (resume large-attach) failed");
+            }
+            if let Err(e) = store.outbox_promote_to_in_flight(waiter.outbox_id) {
+                warn!(error = %e, outbox_id = waiter.outbox_id,
+                    "promote_to_in_flight failed (resume large-attach)");
+            }
+            let built_lr = crate::link_initiator::build_direct_link_request(
+                dest_hash,
+                recipient_pub.to_bytes(),
+            );
+            let expected_link_id = built_lr.pending.expected_link_id;
+            transport.broadcast(built_lr.lr.to_bytes()).await;
+            pending_links.insert(
+                expected_link_id,
+                PendingResourceLink {
+                    pending: built_lr.pending,
+                    lxmf_wire,
+                    send_id: waiter.send_id.clone(),
+                    outbox_id: waiter.outbox_id,
+                    created_at: tokio::time::Instant::now(),
+                },
+            );
+            info!(
+                send_id = %waiter.send_id,
+                dest = %hex::encode(dest_hash),
+                link_id = %hex::encode(expected_link_id),
+                attempts = attempt + 1,
+                "R4b-integ-MISS: pathfinder resolved → large attach → direct-Link initiated"
+            );
+            emit(events_tx, NodeEvent::SendReceipt {
+                send_id: waiter.send_id,
+                status: SendStatus::Sending,
+            });
+            return;
+        }
         Err(e) => {
-            warn!(error = %e, outbox_id = waiter.outbox_id,
+            warn!(error = %e, outbox_id = waiter.outbox_id, has_attach,
                 "build_lxmf_datapacket failed on resume");
             let _ = store.outbox_mark_dead(waiter.outbox_id, "resume build failed");
             emit(events_tx, NodeEvent::SendReceipt {
@@ -1435,6 +1526,7 @@ async fn resume_pending_send<T: Transport>(
         send_id = %waiter.send_id,
         dest = %hex::encode(dest_hash),
         attempts = attempt + 1,
+        has_attach,
         "pathfinder resolved — resuming send"
     );
 
