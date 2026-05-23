@@ -34,6 +34,12 @@ pub enum StoreError {
     Migration(String),
     #[error("at-rest decrypt failed (wrong DEK or corruption)")]
     Decrypt,
+    /// SEC-9: Store был открыт с DEK, затем `lock()` обнулил его. Запись/чтение
+    /// зашифрованных колонок отклоняется — иначе passthrough записал бы plaintext
+    /// на диск (silent at-rest downgrade). Higher-layer retransmit покрывает
+    /// потерю (LXMF stamps, propagation re-pull). Reactive caller: warn+drop.
+    #[error("store locked (DEK cleared by APPLOCK)")]
+    Locked,
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -76,12 +82,18 @@ pub struct Store {
     pub(crate) conn: Connection,
     /// SEC-1 Tier-2 device-DEK (32B). `Some` → чувствительные BLOB-колонки
     /// (`inbox.title/content`, `outbox.title/content/payload`) sealed
-    /// at-rest; `None` → legacy plaintext (backward-compat / in-memory).
-    /// SEC-4/SEC-9: `Zeroizing` зануляет ключ при drop Store — DEK не
-    /// переживает процесс в swap/crash-dump, аппаратная граница Keystore
-    /// не обходится «голым» heap-копированием. (Сессионный DEK-TTL под
-    /// MSGR-APPLOCK — отдельный слайс, нужен сам MSGR-APPLOCK.)
+    /// at-rest; `None` → legacy plaintext (backward-compat / in-memory) ЛИБО
+    /// заблокированный режим (см. `locked`).
+    /// SEC-4: `Zeroizing` зануляет ключ при drop Store — DEK не переживает
+    /// процесс в swap/crash-dump, аппаратная граница Keystore не обходится
+    /// «голым» heap-копированием.
     pub(crate) dek: Option<Zeroizing<[u8; 32]>>,
+    /// SEC-9: `true` после `Store::lock()` — Store был открыт с DEK, но DEK
+    /// сейчас обнулён по APPLOCK. Различает «legacy plaintext install»
+    /// (`dek=None, locked=false`) и «временно заблокирован» (`dek=None,
+    /// locked=true`). Первый — passthrough работает; второй — `seal_col`/
+    /// `open_col` возвращают `Err(Locked)` (НЕ silent-plaintext, advisor).
+    pub(crate) locked: bool,
 }
 
 impl Store {
@@ -91,7 +103,7 @@ impl Store {
     pub fn open(path: impl AsRef<Path>, dek: Option<[u8; 32]>) -> Result<Self> {
         let conn = Connection::open(path)?;
         Self::configure(&conn)?;
-        let mut store = Self { conn, dek: dek.map(Zeroizing::new) };
+        let mut store = Self { conn, dek: dek.map(Zeroizing::new), locked: false };
         store.migrate()?;
         Ok(store)
     }
@@ -101,22 +113,55 @@ impl Store {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         Self::configure_in_memory(&conn)?;
-        let mut store = Self { conn, dek: None };
+        let mut store = Self { conn, dek: None, locked: false };
         store.migrate()?;
         Ok(store)
     }
 
+    /// SEC-9: ЗАБЛОКИРОВАТЬ Store (APPLOCK `lock()` flow). Обнуляет DEK
+    /// (`Zeroizing` стирает heap-буфер) и поднимает флаг `locked` — все
+    /// последующие `seal_col`/`open_col` вернут `Err(Locked)`. Idempotent.
+    pub fn lock(&mut self) {
+        // dek.take() → drop → Zeroizing::drop → keys стёрты с heap.
+        let _ = self.dek.take();
+        self.locked = true;
+    }
+
+    /// SEC-9: РАЗБЛОКИРОВАТЬ Store (после успешной PIN/биометрии). Принимает
+    /// DEK byte-by-byte (caller обычно re-unseal'ит Keystore-обёрнутый blob).
+    /// Очищает `locked`-флаг, активирует at-rest-операции.
+    pub fn unlock(&mut self, dek: [u8; 32]) {
+        self.dek = Some(Zeroizing::new(dek));
+        self.locked = false;
+    }
+
+    /// `true`, если Store сейчас в locked-состоянии. Для FFI/UI honest-
+    /// status (caller знает, надо ли просить PIN до операции).
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
     /// Запечатать чувствительную колонку под device-DEK (если задан).
-    /// `None` → passthrough (legacy plaintext, backward-compat).
-    pub(crate) fn seal_col(&self, plain: &[u8]) -> Vec<u8> {
-        seal_with(self.dek.as_deref(), plain)
+    /// `dek=None && !locked` → passthrough (legacy plaintext, backward-compat).
+    /// `locked=true` → `Err(Locked)` (SEC-9 anti-downgrade).
+    pub(crate) fn seal_col(&self, plain: &[u8]) -> Result<Vec<u8>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        Ok(seal_with(self.dek.as_deref(), plain))
     }
 
     /// Распечатать колонку. Возвращает `(plaintext, was_legacy)`:
     /// `was_legacy=true` — строка хранилась plaintext, а DEK задан → caller
     /// мигрирует (re-seal UPDATE). Sealed-blob с битым DEK/порчей →
     /// `StoreError::Decrypt` (loud, как S2/S3 — не молчать о потере данных).
+    /// `locked=true` → `Err(Locked)` (SEC-9: иначе passthrough вернул бы
+    /// ciphertext-as-plaintext, а на unlock сработал бы ложный was_legacy=true
+    /// и re-seal по уже-sealed данным — двойная порча, advisor).
     pub(crate) fn open_col(&self, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
         open_with(self.dek.as_deref(), stored)
     }
 
@@ -174,6 +219,104 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod sec9_lock_tests {
+    use super::*;
+
+    fn dek() -> [u8; 32] {
+        [0x77; 32]
+    }
+
+    fn tmp_db_path(suffix: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "min-store-sec9-{}-{}-{suffix}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        p
+    }
+
+    /// Открываем Store с DEK, кладём строку, lock'аем, проверяем что новая
+    /// запись отклоняется (а не пишется plaintext).
+    #[test]
+    fn locked_store_refuses_seal_col_writes() {
+        let path = tmp_db_path("locked.db");
+        let mut store = Store::open(&path, Some(dek())).unwrap();
+        // Pre-lock: запись успешна.
+        store.inbox_insert([0xAA; 16], None, b"before lock", 1_000).unwrap();
+        // Lock.
+        store.lock();
+        assert!(store.is_locked());
+        // Post-lock: запись отвергнута Locked, НИЧЕГО на диск.
+        let err = store
+            .inbox_insert([0xAA; 16], None, b"during lock", 2_000)
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Locked), "ожидался Locked, получено {err:?}");
+        // Outbox тоже:
+        let err2 = store
+            .outbox_insert_with_send_id("sid", [0xBB; 16], b"p", None, b"c", 3_000)
+            .unwrap_err();
+        assert!(matches!(err2, StoreError::Locked));
+    }
+
+    /// Чтение sealed-колонок тоже refused — иначе ciphertext-as-plaintext.
+    #[test]
+    fn locked_store_refuses_open_col_reads() {
+        let path = tmp_db_path("locked_read.db");
+        let mut store = Store::open(&path, Some(dek())).unwrap();
+        store.inbox_insert([0xAA; 16], None, b"sealed payload", 1_000).unwrap();
+        store.lock();
+        // inbox_list → open_col под капотом ⇒ Err(Locked).
+        let err = store.inbox_list(10).unwrap_err();
+        assert!(matches!(err, StoreError::Locked));
+    }
+
+    /// Unlock возвращает functional state. Sealed at-rest данные ДО lock
+    /// читаются корректно.
+    #[test]
+    fn unlock_restores_full_functionality() {
+        let path = tmp_db_path("unlock.db");
+        let mut store = Store::open(&path, Some(dek())).unwrap();
+        store.inbox_insert([0xAA; 16], None, b"pre lock", 1_000).unwrap();
+        store.lock();
+        store.unlock(dek());
+        assert!(!store.is_locked());
+        let entries = store.inbox_list(10).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].content, b"pre lock");
+        // Новая запись после unlock работает.
+        store.inbox_insert([0xAA; 16], None, b"post unlock", 2_000).unwrap();
+        let entries2 = store.inbox_list(10).unwrap();
+        assert_eq!(entries2.len(), 2);
+    }
+
+    /// Lock/unlock idempotent: повторный lock без unlock — no-op.
+    #[test]
+    fn lock_idempotent() {
+        let path = tmp_db_path("idem.db");
+        let mut store = Store::open(&path, Some(dek())).unwrap();
+        store.lock();
+        store.lock(); // no panic
+        assert!(store.is_locked());
+    }
+
+    /// Legacy-режим (открыт без DEK) lock() не делает сильнее: dek=None
+    /// был и так, locked=true просто отрубит at-rest-операции, что в legacy
+    /// эквивалентно отрубить plaintext-записи. Для honest-граничного
+    /// behavior: в legacy-режиме lock() = explicit «никаких записей до
+    /// unlock'а», даже без DEK.
+    #[test]
+    fn locked_in_legacy_mode_still_refuses() {
+        let mut store = Store::open_in_memory().unwrap();
+        // Pre-lock: legacy passthrough работает.
+        store.inbox_insert([0xAA; 16], None, b"legacy", 1_000).unwrap();
+        store.lock();
+        let err = store.inbox_insert([0xAA; 16], None, b"after", 2_000).unwrap_err();
+        assert!(matches!(err, StoreError::Locked));
     }
 }
 

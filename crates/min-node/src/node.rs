@@ -1196,6 +1196,18 @@ async fn handle_command<T: Transport>(
                 status: SendStatus::Resolving,
             });
         }
+        NodeCommand::DekLock => {
+            // SEC-9: APPLOCK lock — обнулить DEK в живом Store, чтобы
+            // reactive путь не писал plaintext на диск (Err(Locked) → drop).
+            store.lock();
+            info!("SEC-9: Store locked — DEK обнулён, новые seal/open будут отклонены");
+        }
+        NodeCommand::DekUnlock { dek } => {
+            // SEC-9: APPLOCK unlock — восстановить DEK после успешной
+            // PIN/биометрии. Caller (Kotlin) re-unseal'ит Keystore-blob.
+            store.unlock(dek);
+            info!("SEC-9: Store unlocked — at-rest операции возобновлены");
+        }
     }
 }
 

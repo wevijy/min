@@ -39,7 +39,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
 
@@ -668,7 +668,13 @@ pub struct NodeApi {
     /// at-rest (`min_crypto::at_rest`); `None` → legacy plaintext
     /// (backward-compat). Передаётся caller'ом 1× в [`NodeApi::new`]
     /// (Android: распакованный из Keystore — Slice 3).
-    dek: Option<[u8; 32]>,
+    ///
+    /// SEC-9: обёрнут в `Mutex<Option<Zeroizing<[u8;32]>>>` для session-
+    /// scoped DEK-TTL: `lock_dek()` обнуляет heap-копию (Zeroizing::drop
+    /// стирает), `unlock_dek()` восстанавливает. Bundle SEC-4-cleanup #2:
+    /// поле было `Option<[u8;32]>` (зануление только в `Drop`); теперь
+    /// Zeroizing-managed между lock/unlock циклами.
+    dek: std::sync::Mutex<Option<Zeroizing<[u8; 32]>>>,
     /// Tokio runtime для spawn'а node_loop'а. В `Option` — для
     /// `shutdown_background()` в `Drop`.
     runtime: std::sync::Mutex<Option<Runtime>>,
@@ -712,7 +718,7 @@ impl NodeApi {
             .expect("failed to create tokio runtime");
         Arc::new(Self {
             config_dir: PathBuf::from(config_dir),
-            dek,
+            dek: std::sync::Mutex::new(dek.map(Zeroizing::new)),
             runtime: std::sync::Mutex::new(Some(runtime)),
             state: Mutex::new(None),
             events_rx: Mutex::new(None),
@@ -758,12 +764,12 @@ impl NodeApi {
                 "{name}: no recoverable mnemonic (legacy/imported identity)"
             )));
         }
+        // SEC-9: dek_copy() — короткий Mutex lock.
         let dek = self
-            .dek
-            .as_ref()
+            .dek_copy()
             .ok_or_else(|| FfiError::Identity("sealed mnemonic, но DEK не предоставлен".into()))?;
         let buf = std::fs::read(&path).map_err(|e| FfiError::Io(e.to_string()))?;
-        let entropy_bytes = at_rest::unseal(&buf, dek, MNEMONIC_AT_REST_DOMAIN)?;
+        let entropy_bytes = at_rest::unseal(&buf, &dek, MNEMONIC_AT_REST_DOMAIN)?;
         let entropy = <[u8; mnemonic::ENTROPY_LEN]>::try_from(entropy_bytes.as_slice())
             .map_err(|_| {
                 FfiError::Identity(format!("sealed entropy bad len {}", entropy_bytes.len()))
@@ -802,7 +808,7 @@ impl NodeApi {
         limit: u32,
     ) -> Result<Vec<HistoryItem>, FfiError> {
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek)
+        let store = min_store::Store::open(&store_path, self.dek_copy())
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let n = limit as usize;
         let mut items: Vec<HistoryItem> = Vec::new();
@@ -875,7 +881,7 @@ impl NodeApi {
             .map_err(|e| FfiError::Identity(e.to_string()))?;
 
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek)
+        let store = min_store::Store::open(&store_path, self.dek_copy())
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
         let config = self.load_config();
@@ -938,7 +944,7 @@ impl NodeApi {
             .map_err(|e| FfiError::Identity(e.to_string()))?;
 
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek)
+        let store = min_store::Store::open(&store_path, self.dek_copy())
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
         let config = self.load_config();
@@ -1010,7 +1016,7 @@ impl NodeApi {
             .map_err(|e| FfiError::Identity(e.to_string()))?;
 
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek)
+        let store = min_store::Store::open(&store_path, self.dek_copy())
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
         let (own_addr, ifindex) = find_link_local(&device)
@@ -1094,7 +1100,7 @@ impl NodeApi {
         let own_id_hex = hex::encode(me.public().hash());
 
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek)
+        let store = min_store::Store::open(&store_path, self.dek_copy())
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
         let (handle, port) = start_ble_transport();
@@ -1174,7 +1180,7 @@ impl NodeApi {
         let own_id_hex = hex::encode(me.public().hash());
 
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek)
+        let store = min_store::Store::open(&store_path, self.dek_copy())
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
         // Wi-Fi half (может фейлиться — делаем ДО спавна BLE).
@@ -1329,6 +1335,63 @@ impl NodeApi {
         Ok(send_id)
     }
 
+    /// SEC-9: APPLOCK lock — обнулить DEK heap-копию И заблокировать
+    /// живой `min_store::Store` в `node_loop`'е. Idempotent.
+    /// Caller (Kotlin `AppContainer.lock`) должен ВСЕГДА звать этот метод,
+    /// даже если процесс не активен: обнуление self.dek = honest accounting
+    /// (DEK не переживает locked-screen seizure ⇒ at-rest Tier-2 цел).
+    /// `NotRunning` НЕ-fatal — caller игнорирует (нет live node_loop → нет
+    /// reactive пути, который надо гейтить).
+    pub async fn lock_dek(&self) -> Result<(), FfiError> {
+        // Сначала обнуляем FFI-side копию (sync), чтобы любой будущий
+        // dek_copy() читал None. Mutex lock короткий.
+        if let Ok(mut guard) = self.dek.lock() {
+            let _ = guard.take();
+        }
+        // Затем сигналим live node_loop'у (если запущен). NotRunning =
+        // best-effort: caller всё равно хотел lock — heap-копия уже стёрта.
+        let guard = self.state.lock().await;
+        if let Some(state) = guard.as_ref() {
+            state
+                .commands_tx
+                .try_send(CoreCommand::DekLock)
+                .map_err(|e| match e {
+                    mpsc::error::TrySendError::Full(_) => {
+                        FfiError::Transport("command buffer full".to_string())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+                })?;
+        }
+        Ok(())
+    }
+
+    /// SEC-9: APPLOCK unlock — восстановить DEK и разблокировать живой Store.
+    /// Caller передаёт DEK байтами (Kotlin re-unseal'ит из Keystore). Длина
+    /// ровно 32 = AES-256 (red-line); иной размер → Err.
+    pub async fn unlock_dek(&self, dek: Vec<u8>) -> Result<(), FfiError> {
+        let dek_arr = <[u8; 32]>::try_from(dek.as_slice())
+            .map_err(|_| FfiError::InvalidArgument("SEC-9 DEK must be exactly 32 bytes".into()))?;
+        // Сначала восстанавливаем FFI-side копию (sync), чтобы dek_copy()
+        // вернул Some.
+        if let Ok(mut guard) = self.dek.lock() {
+            *guard = Some(Zeroizing::new(dek_arr));
+        }
+        // Затем сигналим live node_loop'у. NotRunning = best-effort.
+        let guard = self.state.lock().await;
+        if let Some(state) = guard.as_ref() {
+            state
+                .commands_tx
+                .try_send(CoreCommand::DekUnlock { dek: dek_arr })
+                .map_err(|e| match e {
+                    mpsc::error::TrySendError::Full(_) => {
+                        FfiError::Transport("command buffer full".to_string())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+                })?;
+        }
+        Ok(())
+    }
+
     /// Kotlin: BLE-пир подключён, GATT-MTU согласован. `peer_id` —
     /// ровно 16B identity-hash (D2; Kotlin читает Identity-char или
     /// принимает 16B первым пакетом — см. design-doc §3).
@@ -1448,14 +1511,15 @@ impl NodeApi {
         id: &PrivateIdentity,
         force: bool,
     ) -> Result<(), FfiError> {
-        match &self.dek {
+        // SEC-9: dek_copy() читает Mutex'д значение под коротким lock'ом.
+        match self.dek_copy() {
             Some(dek) => {
                 if path.exists() && !force {
                     return Err(FfiError::AlreadyExists(path.display().to_string()));
                 }
                 // SEC-4: см. id_priv-binding выше в init_with_mnemonic.
                 let id_priv = id.private_bytes();
-                let blob = at_rest::seal(&id_priv[..], dek, ID_AT_REST_DOMAIN);
+                let blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN);
                 Self::atomic_write_0600(path, &blob)
             }
             None => Ok(save_identity(path, id, force)?),
@@ -1468,9 +1532,11 @@ impl NodeApi {
     /// первом запуске после апгрейда.
     fn read_identity(&self, path: &std::path::Path) -> Result<PrivateIdentity, FfiError> {
         let buf = std::fs::read(path).map_err(|e| FfiError::Io(e.to_string()))?;
+        // SEC-9: единая копия DEK на всю функцию — Mutex lock короткий, потом
+        // байт-копия используется и для unseal, и для potential migration.
+        let dek_opt = self.dek_copy();
         if at_rest::is_sealed(&buf) {
-            let dek = self
-                .dek
+            let dek = dek_opt
                 .as_ref()
                 .ok_or_else(|| FfiError::Identity("identity sealed, но DEK не предоставлен".into()))?;
             let bytes = at_rest::unseal(&buf, dek, ID_AT_REST_DOMAIN)?;
@@ -1482,7 +1548,7 @@ impl NodeApi {
         let arr = <[u8; 64]>::try_from(buf.as_slice())
             .map_err(|_| FfiError::Identity(format!("identity bad size {}", buf.len())))?;
         let id = PrivateIdentity::from_private_bytes(&arr);
-        if let Some(dek) = &self.dek {
+        if let Some(dek) = dek_opt.as_ref() {
             // SEC-4: см. id_priv-binding выше.
             let id_priv = id.private_bytes();
             let blob = at_rest::seal(&id_priv[..], dek, ID_AT_REST_DOMAIN);
@@ -1510,14 +1576,15 @@ impl NodeApi {
     /// at-rest-домен `MNEMONIC_AT_REST_DOMAIN`). Без DEK — no-op (честно:
     /// plaintext entropy at-rest недопустим; мнемоника отдана лишь на create).
     fn write_sealed_entropy(&self, name: &str, phrase: &str, force: bool) -> Result<(), FfiError> {
-        let Some(dek) = &self.dek else { return Ok(()) };
+        // SEC-9: dek_copy() — короткий Mutex lock.
+        let Some(dek) = self.dek_copy() else { return Ok(()) };
         let path = self.seed_path(name)?;
         if path.exists() && !force {
             return Err(FfiError::AlreadyExists(path.display().to_string()));
         }
         let entropy =
             mnemonic::phrase_to_entropy(phrase).map_err(|e| FfiError::Identity(e.to_string()))?;
-        let blob = at_rest::seal(&entropy, dek, MNEMONIC_AT_REST_DOMAIN);
+        let blob = at_rest::seal(&entropy, &dek, MNEMONIC_AT_REST_DOMAIN);
         Self::atomic_write_0600(&path, &blob)
     }
 
@@ -1542,6 +1609,18 @@ impl NodeApi {
         }
     }
 
+    /// SEC-9: получить байт-копию текущего DEK для передачи в
+    /// `min_store::Store::open` (сигнатура `Option<[u8; 32]>` by value).
+    /// Mutex держится коротко — копия делается под lock'ом, lock сразу
+    /// отпускается. Если `lock_dek()` уже сработал → `None`, FFI-sync
+    /// Store открывается без DEK (passthrough mode без heap-residency).
+    fn dek_copy(&self) -> Option<[u8; 32]> {
+        self.dek
+            .lock()
+            .ok()
+            .and_then(|g| g.as_deref().copied())
+    }
+
     fn runtime_handle(&self) -> Result<tokio::runtime::Handle, FfiError> {
         let guard = self
             .runtime
@@ -1558,10 +1637,13 @@ impl Drop for NodeApi {
     fn drop(&mut self) {
         // IDEXPORT #1 (advisor #4): DEK зануляется при drop — иначе
         // «zeroize DEK in-memory» при logout = ложь. S3 resettable-holder
-        // дропает Arc<NodeApi> на logout → этот Drop стирает ключ. Поле
-        // остаётся `Option<[u8;32]>` (Copy на 6 call-site не задет —
-        // сменa типа на Zeroizing рябила бы min-store::open сигнатуру).
-        self.dek.zeroize();
+        // дропает Arc<NodeApi> на logout → этот Drop стирает ключ.
+        // SEC-9: поле теперь Mutex<Option<Zeroizing<[u8;32]>>> — Drop
+        // Zeroizing'а сам зануляет; явный `.take()` гарантирует выполнение
+        // даже если Mutex poison'нут (best-effort).
+        if let Ok(mut guard) = self.dek.lock() {
+            let _ = guard.take();
+        }
         // shutdown_background: если NodeApi дроп'нут из tokio context (Kotlin
         // coroutine), обычный Runtime::drop паникует. background-вариант
         // не блокирует и не паникует. Worst case — фоновые tasks дотянутся.

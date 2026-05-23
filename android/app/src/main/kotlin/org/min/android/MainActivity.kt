@@ -140,7 +140,21 @@ class MainActivity : FragmentActivity() {
                     } else if (enabled && !unlocked) {
                         LockGateScreen(
                             vault = appLockVault,
-                            onUnlocked = { AppContainer.setUnlocked(true) },
+                            onUnlocked = {
+                                AppContainer.setUnlocked(true)
+                                // SEC-9: разблокировка Rust-стороны после
+                                // успешного PIN/биометрии — DEK берём из
+                                // Keystore-обёрнутого blob'а (IdentityDek уже
+                                // развёрнут раз при создании NodeApi; здесь
+                                // повторно загружаем для FFI). load() возвращает
+                                // null если sec1_dek_* пуст (legacy/no-DEK install)
+                                // — тогда unlock пропускаем, Store работает в
+                                // legacy-passthrough режиме (`dek=None,
+                                // locked=false` после lock_dek() выше).
+                                IdentityDek.load(this@MainActivity)?.let { dek ->
+                                    MinApp.from(this@MainActivity).unlockNodeDekAsync(dek)
+                                }
+                            },
                         )
                     } else {
                         MinNavGraph(

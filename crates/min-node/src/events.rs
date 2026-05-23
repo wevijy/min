@@ -110,6 +110,15 @@ pub enum NodeCommand {
         /// `fields[0x05]`.
         files: Vec<(String, Vec<u8>)>,
     },
+    /// SEC-9: APPLOCK lock → обнулить `Store.dek` в живом `node_loop`'е.
+    /// Reactive путь (`handle_incoming_data → inbox_insert`) после этого
+    /// получит `Err(Locked)` и warn+drop — higher-layer LXMF stamps /
+    /// propagation re-pull восстанавливают.
+    DekLock,
+    /// SEC-9: APPLOCK unlock → восстановить `Store.dek` после успешного
+    /// PIN/биометрии. Caller (Kotlin `AppContainer.unlock`) передаёт DEK
+    /// re-unsealed из Keystore.
+    DekUnlock { dek: [u8; 32] },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был

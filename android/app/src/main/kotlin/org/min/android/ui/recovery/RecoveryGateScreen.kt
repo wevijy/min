@@ -35,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.AppLockCrypto
 import org.min.android.IdentityDek
+import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.RecoverySession
 import org.min.android.di.AppContainer
@@ -106,6 +107,11 @@ fun RecoveryGateScreen(
             withContext(Dispatchers.IO) { IdentityDek.store(ctx, dek) }
             session.completeReauth()
             AppContainer.setUnlocked(true) // recovery > PIN → авто-unlock APPLOCK
+            // SEC-9: recovery-путь тоже возрождает DEK в Rust-стороне (parallel
+            // с PIN-разблокировкой в MainActivity.onUnlocked). Свежеsтор'енный
+            // dek используем напрямую — повторный IdentityDek.load = тот же
+            // байт-в-байт.
+            MinApp.from(ctx).unlockNodeDekAsync(dek)
             onReauthed()
         }
     }

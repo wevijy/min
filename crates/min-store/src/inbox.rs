@@ -34,8 +34,13 @@ impl Store {
     ) -> Result<i64> {
         // SEC-1 Tier-2: чувствительные колонки sealed под device-DEK
         // (passthrough если DEK не задан — legacy backward-compat).
-        let sealed_title: Option<Vec<u8>> = title.map(|t| self.seal_col(t));
-        let sealed_content = self.seal_col(content);
+        // SEC-9: при locked-Store seal_col вернёт Err(Locked) → caller
+        // warn+drop (higher-layer retransmit покрывает).
+        let sealed_title: Option<Vec<u8>> = match title {
+            Some(t) => Some(self.seal_col(t)?),
+            None => None,
+        };
+        let sealed_content = self.seal_col(content)?;
         self.conn.execute(
             "INSERT INTO inbox (from_hash, title, content, received_at_ms, read) \
              VALUES (?1, ?2, ?3, ?4, 0)",
@@ -89,8 +94,11 @@ impl Store {
                 None => (None, false),
             };
             if self.dek.is_some() && (c_legacy || t_legacy) {
-                let st: Option<Vec<u8>> = title.as_deref().map(|t| self.seal_col(t));
-                let sc = self.seal_col(&content);
+                let st: Option<Vec<u8>> = match title.as_deref() {
+                    Some(t) => Some(self.seal_col(t)?),
+                    None => None,
+                };
+                let sc = self.seal_col(&content)?;
                 self.conn.execute(
                     "UPDATE inbox SET title = ?1, content = ?2 WHERE id = ?3",
                     params![st, sc, r.id],

@@ -9,6 +9,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.min.android.di.AppContainer
 import org.min.android.service.MinService
 import timber.log.Timber
@@ -41,6 +45,14 @@ class MinApp : Application() {
             object : DefaultLifecycleObserver {
                 override fun onStop(owner: LifecycleOwner) {
                     AppContainer.lock()
+                    // SEC-9: ВСЕГДА зовём lockDek при backgrounding — обнуляет
+                    // heap-копию DEK в Rust + сигналит live node_loop'у обнулить
+                    // Store.dek (reactive путь после этого получит Err(Locked) и
+                    // warn+drop вместо silent-plaintext-on-disk). Fire-and-forget:
+                    // Mutex обнуления sync, command-send sync, обе быстрые. Без
+                    // FFI-ошибок здесь молчим — обнуление уже произошло (or no-op
+                    // если nodeApi не инстанциирован).
+                    lockNodeDekAsync()
                 }
             },
         )
@@ -90,6 +102,38 @@ class MinApp : Application() {
     /** Сбросить holder (logout). Следующий доступ создаст свежий NodeApi. */
     fun resetNode() {
         synchronized(nodeApiLock) { _nodeApi = null }
+    }
+
+    /**
+     * SEC-9: application-scoped coroutine для fire-and-forget FFI вызовов
+     * APPLOCK lock/unlock. SupervisorJob — отказ одного не валит остальные;
+     * Dispatchers.Default — без UI блокировок (Mutex и try_send быстрые,
+     * но без main thread).
+     */
+    private val sec9Scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * SEC-9: обнулить DEK heap-копию и заблокировать живой Store. Вызывается
+     * из ProcessLifecycleOwner ON_STOP (entire process backgrounded) и из
+     * `resetNode()`-flow при logout. No-op если NodeApi не инстанциирован.
+     */
+    fun lockNodeDekAsync() {
+        val api = _nodeApi ?: return
+        sec9Scope.launch {
+            runCatching { api.lockDek() }.onFailure { Timber.w(it, "lockDek failed") }
+        }
+    }
+
+    /**
+     * SEC-9: восстановить DEK heap-копию и разблокировать живой Store.
+     * Вызывается из LockGate `onUnlocked` после успешного PIN/биометрии.
+     * Caller (UI) передаёт DEK байтами (из [IdentityDek.load]).
+     */
+    fun unlockNodeDekAsync(dek: ByteArray) {
+        val api = _nodeApi ?: return
+        sec9Scope.launch {
+            runCatching { api.unlockDek(dek) }.onFailure { Timber.w(it, "unlockDek failed") }
+        }
     }
 
     /** IDEXPORT #1 recovery-сеанс (StateFlow + атомарные переходы). */

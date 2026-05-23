@@ -82,10 +82,11 @@ impl Store {
         payload: &[u8],
         now_ms: i64,
     ) -> Result<i64> {
+        let sealed_payload = self.seal_col(payload)?;
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
              VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
-            params![&dest_hash[..], self.seal_col(payload), now_ms],
+            params![&dest_hash[..], sealed_payload, now_ms],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -102,16 +103,25 @@ impl Store {
         content: &[u8],
         now_ms: i64,
     ) -> Result<i64> {
+        // SEC-9: pre-seal все три blob'а — если Store locked, не делаем
+        // никакой INSERT (warn+drop). Альтернатива (lazy seal в params!)
+        // потребовала бы fallible-`map`, params!-макрос не поддерживает `?`.
+        let sealed_payload = self.seal_col(payload)?;
+        let sealed_content = self.seal_col(content)?;
+        let sealed_title: Option<Vec<u8>> = match title {
+            Some(t) => Some(self.seal_col(t)?),
+            None => None,
+        };
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, send_id, content, title) \
              VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4, ?5, ?6)",
             params![
                 &dest_hash[..],
-                self.seal_col(payload),
+                sealed_payload,
                 now_ms,
                 send_id,
-                self.seal_col(content),
-                title.map(|t| self.seal_col(t))
+                sealed_content,
+                sealed_title,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -159,9 +169,10 @@ impl Store {
     /// при path-miss строка инсёртится с пустым payload, после AnnounceReceived
     /// payload восстанавливается через `build_lxmf_datapacket`.
     pub fn outbox_update_payload(&self, id: i64, payload: &[u8]) -> Result<()> {
+        let sealed_payload = self.seal_col(payload)?;
         self.conn.execute(
             "UPDATE outbox SET payload = ?1 WHERE id = ?2",
-            params![self.seal_col(payload), id],
+            params![sealed_payload, id],
         )?;
         Ok(())
     }
@@ -231,6 +242,12 @@ impl Store {
 
     /// Атомарно забрать N сообщений готовых к отправке и пометить in_flight (inc attempts).
     pub fn outbox_claim_due(&mut self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
+        // SEC-9: гейт на входе — free fns crate::{seal,open}_with не различают
+        // locked vs legacy, поэтому проверяем тут перед tx (иначе locked-Store
+        // вернул бы ciphertext-as-plaintext и сломал outbox row'ы).
+        if self.locked {
+            return Err(crate::StoreError::Locked);
+        }
         // `dek` берём borrow'ом ДО tx (disjoint-field-borrow с
         // self.conn): `tx` берёт `&mut self.conn`, `&self`-методы
         // (`open_col`/`seal_col`) внутри недоступны → используем
@@ -440,14 +457,20 @@ impl Store {
     /// Re-seal legacy outbox-строки in-place через `self.conn` (миграция).
     /// НЕ для `outbox_claim_due` — там свой активный `tx` (re-seal инлайн).
     fn migrate_outbox(&self, e: &OutboxEntry) -> Result<()> {
+        // SEC-9: pre-seal — params!-макрос не пробрасывает `?`. Locked ⇒
+        // Err(Locked) на первом же seal_col.
+        let sealed_payload = self.seal_col(&e.payload)?;
+        let sealed_content: Option<Vec<u8>> = match e.content.as_deref() {
+            Some(c) => Some(self.seal_col(c)?),
+            None => None,
+        };
+        let sealed_title: Option<Vec<u8>> = match e.title.as_deref() {
+            Some(t) => Some(self.seal_col(t)?),
+            None => None,
+        };
         self.conn.execute(
             "UPDATE outbox SET payload = ?1, content = ?2, title = ?3 WHERE id = ?4",
-            params![
-                self.seal_col(&e.payload),
-                e.content.as_deref().map(|c| self.seal_col(c)),
-                e.title.as_deref().map(|t| self.seal_col(t)),
-                e.id
-            ],
+            params![sealed_payload, sealed_content, sealed_title, e.id],
         )?;
         Ok(())
     }
