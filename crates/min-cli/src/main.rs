@@ -751,8 +751,9 @@ async fn link_initiator(
 
     // 6. Отправить тестовое сообщение через established Link: Token(derived_key)
     //    encrypt поверх UTF-8 текста, обёртка в DataPacket с destination_type=LINK.
-    let token = min_crypto::Token::from_derived_key(&derived_key[..])
-        .map_err(|e| anyhow::anyhow!("Token::from_derived_key: {e}"))?;
+    // SEC-11: derive_session_key возвращает [u8; SESSION_KEY_LEN_AES256=64] —
+    // type-enforced AES-256, без runtime-проверки длины.
+    let token = min_crypto::Token::from_derived_key_256(&derived_key);
     let plaintext = format!(
         "hello over Link from {} ({}!)",
         identity_name,

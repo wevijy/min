@@ -87,7 +87,8 @@ async fn resource_2node_loopback_100kb_byte_equal() {
                         let Some((rls, lid, dk)) = st.as_mut() else {
                             continue;
                         };
-                        let tok = min_crypto::Token::from_derived_key(&dk[..]).unwrap();
+                        // SEC-11: dk: [u8; 64] — type-enforced AES-256.
+                        let tok = min_crypto::Token::from_derived_key_256(dk);
                         let Ok(plain) = tok.decrypt(&dp.encrypted_token) else {
                             continue;
                         };
@@ -131,7 +132,8 @@ async fn resource_2node_loopback_100kb_byte_equal() {
     };
 
     let lid = built.pending.expected_link_id;
-    let tok_a = min_crypto::Token::from_derived_key(&dk_a[..]).unwrap();
+    // SEC-11: dk_a — complete_initiated_link → [u8; 64], type-enforced AES-256.
+    let tok_a = min_crypto::Token::from_derived_key_256(&dk_a);
     let mut a_state = ResourceLinkState::new(dk_a);
     let (_h, (ctx0, adv0)) = a_state
         .start_send(&payload, &[0xA1, 0xA2, 0xA3, 0xA4], &[0xC1, 0xC2, 0xC3, 0xC4])

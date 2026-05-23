@@ -207,22 +207,28 @@ impl LinkRegistry {
 }
 
 /// Построить KEEPALIVE-пакет: DataPacket(LINK, context=0xFA, payload=encrypt([0xFF])).
+/// SEC-11: type-enforced 256 — Link session key всегда 64 байта (X25519+HKDF).
+/// `Result` сохранён сурджично для совместимости call-сайтов; ветка `Err`
+/// недостижима по конструкции `&[u8; 64]`.
 pub fn build_keepalive_packet(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
 ) -> Result<DataPacket, min_crypto::TokenError> {
-    let token = min_crypto::Token::from_derived_key(&derived_key[..])?;
+    let token = min_crypto::Token::from_derived_key_256(derived_key);
     let cipher = token.encrypt(&[0xFFu8]);
     Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_KEEPALIVE))
 }
 
 /// Построить LINKCLOSE-пакет: DataPacket(LINK, context=0xFC, payload=encrypt(link_id)).
 /// Receiver decrypt'ит и проверит `plaintext == link_id` (proof владения session key).
+/// SEC-11: type-enforced 256 — Link session key всегда 64 байта (X25519+HKDF).
+/// `Result` сохранён сурджично для совместимости call-сайтов; ветка `Err`
+/// недостижима по конструкции `&[u8; 64]`.
 pub fn build_linkclose_packet(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
 ) -> Result<DataPacket, min_crypto::TokenError> {
-    let token = min_crypto::Token::from_derived_key(&derived_key[..])?;
+    let token = min_crypto::Token::from_derived_key_256(derived_key);
     let cipher = token.encrypt(&link_id);
     Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_LINKCLOSE))
 }

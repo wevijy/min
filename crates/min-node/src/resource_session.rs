@@ -67,7 +67,10 @@ impl ResourceLinkState {
     }
 
     fn token(&self) -> Result<min_crypto::Token, String> {
-        min_crypto::Token::from_derived_key(&self.derived_key[..]).map_err(|e| e.to_string())
+        // SEC-11: derived_key — Zeroizing<[u8;64]> ⇒ deref-форма `&*self.derived_key`
+        // даёт `&[u8;64]`, type-enforced AES-256. Result сохранён сурджично для
+        // call-сайтов с `?`; ветка Err недостижима по конструкции.
+        Ok(min_crypto::Token::from_derived_key_256(&self.derived_key))
     }
 
     /// Начать отправку `data` как Resource. Возвращает
@@ -173,9 +176,9 @@ impl ResourceLinkState {
                 let dk = self.derived_key.clone();
                 let rx = self.incoming.get_mut(&rh).unwrap();
                 let res = rx.assemble(|s| {
-                    min_crypto::Token::from_derived_key(&dk[..])
-                        .ok()
-                        .and_then(|t| t.decrypt(s).ok())
+                    // SEC-11: dk — Zeroizing<[u8;64]> ⇒ type-enforced AES-256.
+                    let t = min_crypto::Token::from_derived_key_256(&dk);
+                    t.decrypt(s).ok()
                 });
                 match res {
                     Ok(AssembleOutcome::Complete(a)) => {
@@ -304,9 +307,8 @@ impl ResourceLinkContext {
     /// пустой outcome (keep-link, как `handle_incoming_link_data`).
     pub fn on_link_packet(&mut self, context: u8, encrypted_token: &[u8]) -> ResourceRouteOutcome {
         let mut out = ResourceRouteOutcome::default();
-        let Ok(token) = min_crypto::Token::from_derived_key(&self.state.derived_key[..]) else {
-            return out;
-        };
+        // SEC-11: state.derived_key — Zeroizing<[u8;64]> ⇒ type-enforced AES-256.
+        let token = min_crypto::Token::from_derived_key_256(&self.state.derived_key);
         let Ok(plain) = token.decrypt(encrypted_token) else {
             return out;
         };

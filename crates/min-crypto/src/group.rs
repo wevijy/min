@@ -38,10 +38,11 @@ impl GroupSecret {
     }
 
     /// Token для encrypt/decrypt payload'а GROUP-destination. Длина уже
-    /// провалидирована в [`GroupSecret::from_bytes`], поэтому `expect`
-    /// здесь недостижим.
+    /// провалидирована в [`GroupSecret::from_bytes`].
     pub fn token(&self) -> Token {
-        Token::from_derived_key(&self.0[..]).expect("64-байтовый PSK валиден по конструкции")
+        // SEC-11: `self.0: Zeroizing<[u8;64]>` ⇒ deref-форма `&*self.0`
+        // даёт `&[u8;64]` — type-enforced AES-256, без runtime-проверки длины.
+        Token::from_derived_key_256(&self.0)
     }
 }
 

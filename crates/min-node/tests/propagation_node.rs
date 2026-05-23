@@ -48,7 +48,8 @@ fn session(kind: LinkTargetKind) -> LinkSession {
 fn batch_datapacket(messages: &[Vec<u8>]) -> DataPacket {
     let mut plain = vec![0xC0u8];
     plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages));
-    let token = Token::from_derived_key(&KEY).unwrap();
+    // SEC-11: KEY: [u8; 64] — type-enforced AES-256.
+    let token = Token::from_derived_key_256(&KEY);
     let encrypted = token.encrypt(&plain);
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }

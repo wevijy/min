@@ -45,7 +45,11 @@ pub fn encrypt(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
     let salt = recipient.hash();
     let derived = derive(shared.as_bytes(), Some(&salt), b"", 64);
 
-    let token = Token::from_derived_key(&derived).expect("64-byte derived → AES-256");
+    // SEC-11: type-enforced AES-256 для encrypt-пути (red-line). 64-байт
+    // выход derive(...) известен на этом сайте (последний аргумент=64).
+    let derived_arr: &[u8; 64] = derived.as_slice().try_into()
+        .expect("derive(...,64) возвращает 64 байта");
+    let token = Token::from_derived_key_256(derived_arr);
     let envelope_inner = token.encrypt(plaintext);
 
     let mut out = Vec::with_capacity(EPHEMERAL_PUB_LEN + envelope_inner.len());
@@ -72,14 +76,20 @@ pub fn decrypt(my_identity: &PrivateIdentity, envelope: &[u8]) -> Result<Vec<u8>
 
     // Try AES-256 (DERIVED_KEY_LENGTH=64) — стандартный путь RNS 1.2.5+.
     let derived64 = derive(&shared, Some(&salt), b"", 64);
-    let token256 = Token::from_derived_key(&derived64).expect("64 → AES-256");
+    let d64_arr: &[u8; 64] = derived64.as_slice().try_into()
+        .expect("derive(...,64) возвращает 64 байта");
+    let token256 = Token::from_derived_key_256(d64_arr);
     if let Ok(plain) = token256.decrypt(inner) {
         return Ok(plain);
     }
 
     // Defensive fallback: AES-128 (DERIVED_KEY_LENGTH_LEGACY=32) для очень старых peer'ов.
+    // SEC-11: имя `_decrypt_fallback` кодирует intent — это единственная
+    // legit'ная позиция для дуального конструктора, защищает от case'а
+    // «новый код случайно вызовет 32-байт encrypt».
     let derived32 = derive(&shared, Some(&salt), b"", 32);
-    let token128 = Token::from_derived_key(&derived32).expect("32 → AES-128");
+    let token128 = Token::from_derived_key_decrypt_fallback(&derived32)
+        .expect("32 → AES-128");
     Ok(token128.decrypt(inner)?)
 }
 

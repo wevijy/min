@@ -323,13 +323,9 @@ pub fn handle_incoming_link_data(
         );
         return;
     };
-    let token = match min_crypto::Token::from_derived_key(&key[..]) {
-        Ok(t) => t,
-        Err(e) => {
-            warn!(error = %e, "Token::from_derived_key для session key упал");
-            return;
-        }
-    };
+    // SEC-11: LinkRegistry::derived_key возвращает `[u8; 64]` — type-enforced
+    // AES-256 без runtime-проверки длины.
+    let token = min_crypto::Token::from_derived_key_256(&key);
     let plain = match token.decrypt(&data.encrypted_token) {
         Ok(p) => p,
         Err(e) => {

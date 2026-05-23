@@ -60,7 +60,27 @@ pub struct Token {
 }
 
 impl Token {
-    pub fn from_derived_key(derived: &[u8]) -> Result<Self, TokenError> {
+    /// Type-enforced AES-256 конструктор. **Все encrypt-call-сайты обязаны
+    /// использовать его** — 64-байтовый литерал гарантирует AES-256 mode на
+    /// compile-time (red-line: encrypt всегда AES-256-CBC, AES-128 — только
+    /// decrypt-fallback при interop'е с legacy-узлами).
+    pub fn from_derived_key_256(derived: &[u8; 64]) -> Self {
+        Self {
+            mode: AesMode::Aes256Cbc,
+            signing_key: Zeroizing::new(derived[..32].to_vec()),
+            encryption_key: Zeroizing::new(derived[32..].to_vec()),
+        }
+    }
+
+    /// **Decrypt-fallback only.** Дуальная длина (32→AES-128, 64→AES-256)
+    /// сохранена для wire-interop с legacy/RNS-12.5 узлами и golden-tests
+    /// (python-rns AES-128 ветка). Encrypt-сайты должны использовать
+    /// [`Self::from_derived_key_256`], иначе 32-байт input молча даёт AES-128
+    /// encrypt = footgun против red-line.
+    ///
+    /// SEC-11: имя кодирует intent — новый код, попавший в encrypt-путь
+    /// через эту функцию, провалит code-review по grep'у `decrypt_fallback`.
+    pub fn from_derived_key_decrypt_fallback(derived: &[u8]) -> Result<Self, TokenError> {
         match derived.len() {
             32 => Ok(Self {
                 mode: AesMode::Aes128Cbc,
@@ -175,7 +195,7 @@ mod tests {
     #[test]
     fn aes256_roundtrip_random_plaintext() {
         let derived = vec![0xABu8; 64];
-        let token = Token::from_derived_key(&derived).unwrap();
+        let token = Token::from_derived_key_decrypt_fallback(&derived).unwrap();
         for n in [0usize, 1, 15, 16, 17, 31, 100, 1024] {
             let plain: Vec<u8> = (0..n).map(|i| i as u8).collect();
             let ct = token.encrypt(&plain);
@@ -187,7 +207,7 @@ mod tests {
     #[test]
     fn aes128_roundtrip_random_plaintext() {
         let derived = vec![0xCDu8; 32];
-        let token = Token::from_derived_key(&derived).unwrap();
+        let token = Token::from_derived_key_decrypt_fallback(&derived).unwrap();
         for n in [0usize, 1, 16, 17, 100] {
             let plain: Vec<u8> = (0..n).map(|i| i as u8).collect();
             let ct = token.encrypt(&plain);
@@ -198,17 +218,17 @@ mod tests {
 
     #[test]
     fn mode_from_key_length() {
-        assert_eq!(Token::from_derived_key(&[0u8; 32]).unwrap().mode(), AesMode::Aes128Cbc);
-        assert_eq!(Token::from_derived_key(&[0u8; 64]).unwrap().mode(), AesMode::Aes256Cbc);
+        assert_eq!(Token::from_derived_key_decrypt_fallback(&[0u8; 32]).unwrap().mode(), AesMode::Aes128Cbc);
+        assert_eq!(Token::from_derived_key_decrypt_fallback(&[0u8; 64]).unwrap().mode(), AesMode::Aes256Cbc);
         assert!(matches!(
-            Token::from_derived_key(&[0u8; 33]),
+            Token::from_derived_key_decrypt_fallback(&[0u8; 33]),
             Err(TokenError::InvalidKeyLength(33))
         ));
     }
 
     #[test]
     fn tampered_ciphertext_fails_hmac() {
-        let token = Token::from_derived_key(&[0xABu8; 64]).unwrap();
+        let token = Token::from_derived_key_256(&[0xABu8; 64]);
         let mut ct = token.encrypt(b"secret message");
         ct[20] ^= 0x01;
         assert!(matches!(token.decrypt(&ct), Err(TokenError::BadHmac)));
@@ -216,7 +236,7 @@ mod tests {
 
     #[test]
     fn tampered_hmac_fails() {
-        let token = Token::from_derived_key(&[0xABu8; 64]).unwrap();
+        let token = Token::from_derived_key_256(&[0xABu8; 64]);
         let mut ct = token.encrypt(b"secret message");
         let last = ct.len() - 1;
         ct[last] ^= 0x01;
@@ -225,22 +245,22 @@ mod tests {
 
     #[test]
     fn wrong_key_fails_hmac() {
-        let a = Token::from_derived_key(&[0x11u8; 64]).unwrap();
-        let b = Token::from_derived_key(&[0x22u8; 64]).unwrap();
+        let a = Token::from_derived_key_256(&[0x11u8; 64]);
+        let b = Token::from_derived_key_256(&[0x22u8; 64]);
         let ct = a.encrypt(b"hello");
         assert!(matches!(b.decrypt(&ct), Err(TokenError::BadHmac)));
     }
 
     #[test]
     fn too_short_token_rejected() {
-        let token = Token::from_derived_key(&[0u8; 64]).unwrap();
+        let token = Token::from_derived_key_256(&[0u8; 64]);
         let short = vec![0u8; 30];
         assert!(matches!(token.decrypt(&short), Err(TokenError::TooShort { .. })));
     }
 
     #[test]
     fn fixed_iv_gives_deterministic_output() {
-        let token = Token::from_derived_key(&[0xABu8; 64]).unwrap();
+        let token = Token::from_derived_key_256(&[0xABu8; 64]);
         let iv = [0x5Au8; 16];
         let a = token.encrypt_with_iv(b"deterministic", iv);
         let b = token.encrypt_with_iv(b"deterministic", iv);

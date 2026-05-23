@@ -38,13 +38,15 @@ fn group_crypto_golden_vectors_byte_exact() {
     //     PSK 64B ⇒ AES-256, 32B ⇒ AES-128 — связь константы с поведением.
     assert_eq!(root["aes256_key_len"].as_u64().unwrap(), 64);
     assert_eq!(root["aes128_key_len"].as_u64().unwrap(), 32);
+    // SEC-11: 64-байт ⇒ type-enforced AES-256 (новый красно-линейный
+    // конструктор). 32-байт ⇒ только legit fallback-конструктор.
     assert_eq!(
-        format!("{:?}", Token::from_derived_key(&[0u8; 64]).unwrap().mode()),
+        format!("{:?}", Token::from_derived_key_256(&[0u8; 64]).mode()),
         "Aes256Cbc",
         "PSK 64B должен дать AES-256 (Token.py:67-70)"
     );
     assert_eq!(
-        format!("{:?}", Token::from_derived_key(&[0u8; 32]).unwrap().mode()),
+        format!("{:?}", Token::from_derived_key_decrypt_fallback(&[0u8; 32]).unwrap().mode()),
         "Aes128Cbc",
         "PSK 32B должен дать AES-128 (Token.py:62-65)"
     );
@@ -59,7 +61,7 @@ fn group_crypto_golden_vectors_byte_exact() {
         let expected = hexd(v, "token_hex");
         let aes = v["aes"].as_u64().unwrap();
 
-        let token = Token::from_derived_key(&psk).expect("psk → Token");
+        let token = Token::from_derived_key_decrypt_fallback(&psk).expect("psk → Token");
         assert_eq!(
             hex::encode(token.encrypt_with_iv(&pt, iv)),
             hex::encode(&expected),
@@ -82,7 +84,7 @@ fn group_crypto_golden_vectors_byte_exact() {
         let pt = hexd(v, "plaintext_hex");
         let token = hexd(v, "token_hex");
         assert_eq!(
-            Token::from_derived_key(&psk).unwrap().decrypt(&token).expect("decrypt python wire"),
+            Token::from_derived_key_decrypt_fallback(&psk).unwrap().decrypt(&token).expect("decrypt python wire"),
             pt,
             "decrypt[{idx}] python-wire mismatch"
         );
@@ -98,7 +100,7 @@ fn group_crypto_golden_vectors_byte_exact() {
         let pt = hexd(v, "plaintext_hex");
         let token = hexd(v, "token_hex");
         assert_eq!(
-            Token::from_derived_key(&psk).unwrap().decrypt(&token).expect("decrypt GROUP-dest wire"),
+            Token::from_derived_key_decrypt_fallback(&psk).unwrap().decrypt(&token).expect("decrypt GROUP-dest wire"),
             pt,
             "group_dest_decrypt[{idx}]: GROUP-destination токен != Token(psk) wire \
              (если падает — feasibility-коррекция НЕВЕРНА, стоп)"
@@ -166,7 +168,7 @@ fn tampered_group_token_rejected() {
     let last = token.len() - 1;
     token[last] ^= 0x01; // флип 1 бита в HMAC-хвосте
 
-    let token_obj = Token::from_derived_key(&psk).unwrap();
+    let token_obj = Token::from_derived_key_decrypt_fallback(&psk).unwrap();
     assert!(
         matches!(token_obj.decrypt(&token), Err(TokenError::BadHmac)),
         "подделанный токен обязан → BadHmac, а не plaintext/иную ошибку"
