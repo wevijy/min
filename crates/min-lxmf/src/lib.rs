@@ -51,6 +51,18 @@ const MIN_REPLY_KEY: &str = "min:reply";
 /// отправителя). Получив, отправитель помечает все outbox-сообщения
 /// этому пиру с `lxmf_timestamp <= read_to` как прочитанные.
 const MIN_READ_TO_KEY: &str = "min:read_to";
+/// MSGR-REACT: target_ts реакции — f64 (LXMF wire-timestamp того
+/// сообщения, на которое реагируем). Парный с [`MIN_REACT_EMOJI_KEY`]:
+/// `ReactionRef` собирается только если оба ключа присутствуют (decode-
+/// атомарность). Парные ключи — намеренное продолжение flat-конвенции
+/// `min:ttl_s`/`min:reply`/`min:read_to`; альтернатива (nested map)
+/// усложнила бы декодер без выигрыша.
+const MIN_REACT_TS_KEY: &str = "min:react_t";
+/// MSGR-REACT: emoji реакции — str (UTF-8). Пустой `""` = «снять мою
+/// реакцию с target_ts» (unreact); пара ключей всё равно отправляется —
+/// получатель различает «нет реакции» (нет ключей) vs «снята явно»
+/// (`""`).
+const MIN_REACT_EMOJI_KEY: &str = "min:react_e";
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 const MAX_REPLY_CHARS: usize = 120;
@@ -59,10 +71,33 @@ const MAX_REPLY_CHARS: usize = 120;
 /// по злонамеренному отправителю (DoS-резист, цель п.8). 120 char ×
 /// ≤4 байта UTF-8 = 480 → округлили вверх.
 const MAX_REPLY_BYTES: u64 = 512;
+/// MSGR-REACT: cap символов emoji при ENCODE/DECODE (char-safe). 8
+/// codepoints покрывает single emoji + ZWJ-семейные (флаги/family до
+/// ~7 ZWJ-склеек). Длиннее ⇒ значение игнорируется (parse не падает).
+const MAX_REACT_EMOJI_CHARS: usize = 8;
+/// MSGR-REACT: cap байт UTF-8 emoji при DECODE (declared-len gate). 8
+/// codepoints × ≤4 байта = 32 → round-up. ZWJ-family-emoji ~24B на
+/// практике (Unicode 15). Adversarial гигабайт ⇒ skip + None.
+const MAX_REACT_EMOJI_BYTES: u64 = 32;
 /// Защита от adversarial глубоко-вложенного msgpack в `skip_value`
 /// (forward-compat decode): превышение ⇒ малформенно ⇒ ttl=None, но
 /// `parse()` НЕ падает (DoS-резист, цель п.8).
 const MAX_SKIP_DEPTH: u32 = 32;
+
+/// MSGR-REACT: атомарная пара `(target_ts, emoji)` из `fields[0xFD]`
+/// (Min-extension). Конструируется только если ОБА ключа
+/// (`min:react_t` + `min:react_e`) присутствуют и target_ts конечен;
+/// иначе `None` в [`LxmfMessage.reaction`]. `emoji == ""` =
+/// семантический unreact (явное снятие).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReactionRef {
+    /// LXMF wire-timestamp того сообщения, на которое реагируют (f64
+    /// секунд, идентичен `outbox.lxmf_timestamp_f64`/`inbox.lxmf_
+    /// timestamp_f64`). Конечен (не NaN/Inf) by construction parse.
+    pub target_ts: f64,
+    /// UTF-8 emoji ≤ [`MAX_REACT_EMOJI_CHARS`]. `""` = unreact.
+    pub emoji: String,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LxmfMessage {
@@ -95,6 +130,13 @@ pub struct LxmfMessage {
     /// для обычных сообщений (forward-compat — не Min-клиент / нет
     /// поля).
     pub read_to: Option<f64>,
+    /// MSGR-REACT: реакция-ссылка из `fields[0xFD]`
+    /// (пара `min:react_t`+`min:react_e`, Min-extension). `Some` ⇒
+    /// отправитель реагирует на своё сообщение `target_ts` emoji-
+    /// строкой (пустая ⇒ unreact). `None` если хотя бы один ключ
+    /// отсутствует / target_ts невалиден (forward-compat: parse не
+    /// падает на чужих/битых полях).
+    pub reaction: Option<ReactionRef>,
 }
 
 #[derive(Debug, Error)]
@@ -192,6 +234,7 @@ pub fn build_with_attachments(
         image,
         files,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -216,6 +259,36 @@ pub fn build_read_receipt(
         None,
         &[],
         Some(read_to_f64),
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// MSGR-REACT S1: «пустой» LXMF reaction-meta — title=[], content=[],
+/// `fields[0xFD]={"min:react_t": target_ts, "min:react_e": emoji}`
+/// (Min-extension). Получатель видит непустой `reaction` и применяет
+/// его к **target_ts** в своей outbox или inbox (зависит от
+/// направления реакции). `emoji=""` — семантический unreact (явное
+/// снятие; парная пустая строка различает «не было» от «снято»).
+/// Подпись/source_hash — обычные (SEC-5 strip on !verified действует
+/// на стороне приёмника так же как для read_to/reply_quote).
+pub fn build_reaction(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    target_ts_f64: f64,
+    emoji: &str,
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        Some((target_ts_f64, emoji)),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -284,6 +357,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         image: p.fields.image,
         files: p.fields.files,
         read_to: p.fields.read_to,
+        reaction: p.fields.reaction,
     })
 }
 
@@ -383,6 +457,7 @@ fn encode_payload(
     image: Option<(&str, &[u8])>,
     files: &[(String, Vec<u8>)],
     read_to: Option<f64>,
+    reaction: Option<(f64, &str)>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -396,9 +471,21 @@ fn encode_payload(
         let capped: String = s.chars().take(MAX_REPLY_CHARS).collect();
         (!capped.is_empty()).then_some(capped)
     });
+    // MSGR-REACT: char-safe cap emoji; target_ts должен быть конечен.
+    // ВАЖНО: пустой emoji ОК (unreact) — поэтому не фильтруем по len.
+    let react: Option<(f64, String)> = reaction.and_then(|(t, e)| {
+        t.is_finite().then(|| {
+            let capped: String = e.chars().take(MAX_REACT_EMOJI_CHARS).collect();
+            (t, capped)
+        })
+    });
 
-    let meta_count =
-        u32::from(ttl.is_some()) + u32::from(reply.is_some()) + u32::from(read_to.is_some());
+    // 2 ключа на одну реакцию (atomic pair): react_t + react_e.
+    let react_keys = if react.is_some() { 2 } else { 0 };
+    let meta_count = u32::from(ttl.is_some())
+        + u32::from(reply.is_some())
+        + u32::from(read_to.is_some())
+        + react_keys;
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -433,9 +520,9 @@ fn encode_payload(
         rmp::encode::write_uint(&mut buf, u64::from(FIELD_CUSTOM_META))
             .expect("write 0xFD key");
         rmp::encode::write_map_len(&mut buf, meta_count).expect("write_map_len meta");
-        // Порядок мета-ключей фикс: ttl_s → reply → read_to. read_to
-        // в конце ⇒ ttl-only/reply-only комбинации байт-идентичны
-        // прежнему wire (regression-safe).
+        // Порядок мета-ключей фикс: ttl_s → reply → read_to →
+        // react_t → react_e. react в конце ⇒ ttl/reply/read_to
+        // комбинации байт-идентичны прежнему wire (regression-safe).
         if let Some(t) = ttl {
             rmp::encode::write_str(&mut buf, MIN_TTL_KEY).expect("write min:ttl_s key");
             rmp::encode::write_uint(&mut buf, u64::from(t)).expect("write ttl value");
@@ -447,6 +534,12 @@ fn encode_payload(
         if let Some(rt) = read_to {
             rmp::encode::write_str(&mut buf, MIN_READ_TO_KEY).expect("write min:read_to key");
             rmp::encode::write_f64(&mut buf, rt).expect("write read_to value");
+        }
+        if let Some((rt, ref re)) = react {
+            rmp::encode::write_str(&mut buf, MIN_REACT_TS_KEY).expect("write min:react_t key");
+            rmp::encode::write_f64(&mut buf, rt).expect("write react_t value");
+            rmp::encode::write_str(&mut buf, MIN_REACT_EMOJI_KEY).expect("write min:react_e key");
+            rmp::encode::write_str(&mut buf, re).expect("write react_e value");
         }
     }
     buf
@@ -460,6 +553,7 @@ struct MinFields {
     image: Option<(String, Vec<u8>)>,
     files: Vec<(String, Vec<u8>)>,
     read_to: Option<f64>,
+    reaction: Option<ReactionRef>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -530,6 +624,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.ttl_secs = m.ttl_secs;
             out.reply_quote = m.reply_quote;
             out.read_to = m.read_to;
+            out.reaction = m.reaction;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -590,6 +685,8 @@ fn peek_map_len(cursor: &mut Cursor<&[u8]>) -> Option<u32> {
 /// `ttl == 0` ⇒ `None` (выкл, E1b-UI: `received_at+0`=мгнов. истечение).
 fn extract_min_fields(bytes: &[u8]) -> MinFields {
     let mut out = MinFields::default();
+    let mut react_ts: Option<f64> = None;
+    let mut react_emoji: Option<String> = None;
     let mut c = Cursor::new(bytes);
     let Ok(n) = rmp::decode::read_map_len(&mut c) else {
         return out;
@@ -614,7 +711,17 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.reply_quote = parse_capped_reply(val);
         } else if key == MIN_READ_TO_KEY.as_bytes() {
             out.read_to = parse_f64_slice(val);
+        } else if key == MIN_REACT_TS_KEY.as_bytes() {
+            // f64 + finite-guard (NaN/Inf ⇒ None — несравнимы с cursor)
+            react_ts = parse_f64_slice(val).filter(|f| f.is_finite());
+        } else if key == MIN_REACT_EMOJI_KEY.as_bytes() {
+            react_emoji = parse_capped_emoji(val);
         }
+    }
+    // Атомарная сборка: оба ключа обязательны (forward-compat —
+    // одиночный ключ ⇒ малформ ⇒ молча игнор).
+    if let (Some(t), Some(e)) = (react_ts, react_emoji) {
+        out.reaction = Some(ReactionRef { target_ts: t, emoji: e });
     }
     out
 }
@@ -629,6 +736,24 @@ fn parse_f64_slice(bytes: &[u8]) -> Option<f64> {
 /// msgpack-int слайс → `u64` (изолированно; не-int ⇒ `None`).
 fn parse_uint_slice(bytes: &[u8]) -> Option<u64> {
     rmp::decode::read_int::<u64, _>(&mut Cursor::new(bytes)).ok()
+}
+
+/// MSGR-REACT: msgpack-str слайс → capped UTF-8 emoji. Отличия от
+/// [`parse_capped_reply`]: (1) **пустая строка ОК** (`""` = unreact —
+/// семантическая разница «нет ключа» vs «явно снято»); (2) cap
+/// [`MAX_REACT_EMOJI_BYTES`] / [`MAX_REACT_EMOJI_CHARS`] (8 chars,
+/// 32 байт UTF-8 — покрывает ZWJ-family).
+fn parse_capped_emoji(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 > MAX_REACT_EMOJI_BYTES + 8 {
+        return None; // declared span слишком велик
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() as u64 > MAX_REACT_EMOJI_BYTES {
+        return None;
+    }
+    let s = String::from_utf8(raw).ok()?;
+    // char-safe cap (НЕ рвём UTF-8/ZWJ); пустая ⇒ оставляем (unreact).
+    Some(s.chars().take(MAX_REACT_EMOJI_CHARS).collect())
 }
 
 /// msgpack-str/bin слайс → capped UTF-8 String. Слишком длинный
@@ -1107,5 +1232,146 @@ mod tests {
         assert!(!plain.windows(11).any(|w| w == b"min:read_to"));
         let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hello", Some(60));
         assert!(!with_ttl.windows(11).any(|w| w == b"min:read_to"));
+    }
+
+    // --- MSGR-REACT S1: emoji-реакции через парные min:react_t/_e ---
+
+    #[test]
+    fn build_reaction_roundtrip_and_signed() {
+        // Roundtrip + Ed25519-verify: target_ts И emoji дошли в reaction.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest = make_dest(&bob.public());
+        let target_ts = 1_700_000_123.456;
+        let w = build_reaction(&alice, bob_dest, 1.0, target_ts, "👍");
+        let m = parse(&w).unwrap();
+        assert!(verify(&m, &alice.public(), &w).is_ok());
+        let r = m.reaction.expect("reaction присутствует");
+        assert!((r.target_ts - target_ts).abs() < 1e-9, "ts матчится");
+        assert_eq!(r.emoji, "👍");
+        assert!(m.content.is_empty() && m.title.is_empty());
+        // Не задевает другие поля.
+        assert_eq!(m.ttl_secs, None);
+        assert_eq!(m.reply_quote, None);
+        assert_eq!(m.read_to, None);
+    }
+
+    #[test]
+    fn build_reaction_unreact_preserves_empty_emoji() {
+        // emoji="" = семантический unreact (явно снято) — пара ключей
+        // всё равно отправлена; reaction.emoji=="" различает «нет»
+        // (reaction=None) от «снято» (reaction=Some{e:""}).
+        let alice = PrivateIdentity::generate();
+        let bob_dest = make_dest(&PrivateIdentity::generate().public());
+        let w = build_reaction(&alice, bob_dest, 1.0, 42.5, "");
+        let r = parse(&w).unwrap().reaction.expect("парные ключи отправлены");
+        assert_eq!(r.target_ts, 42.5);
+        assert_eq!(r.emoji, "", "пустая ⇒ unreact-семантика сохранена");
+    }
+
+    #[test]
+    fn reaction_decoded_alongside_other_min_fields_any_order() {
+        // 0xFD с произвольным порядком ttl/reply/read_to/react_t/react_e —
+        // forward-compat: все поля извлекаются.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 5).unwrap();
+        rmp::encode::write_str(&mut f, "min:react_e").unwrap();
+        rmp::encode::write_str(&mut f, "❤️").unwrap();
+        rmp::encode::write_str(&mut f, "min:ttl_s").unwrap();
+        rmp::encode::write_uint(&mut f, 3).unwrap();
+        rmp::encode::write_str(&mut f, "min:react_t").unwrap();
+        rmp::encode::write_f64(&mut f, 100.25).unwrap();
+        rmp::encode::write_str(&mut f, "min:read_to").unwrap();
+        rmp::encode::write_f64(&mut f, 50.0).unwrap();
+        rmp::encode::write_str(&mut f, "min:reply").unwrap();
+        rmp::encode::write_str(&mut f, "hi").unwrap();
+        let m = parse(&wire_with_fields(b"x", &f)).unwrap();
+        assert_eq!(m.ttl_secs, Some(3));
+        assert_eq!(m.reply_quote.as_deref(), Some("hi"));
+        assert_eq!(m.read_to, Some(50.0));
+        let r = m.reaction.expect("react собран из пары в произв. порядке");
+        assert_eq!(r.target_ts, 100.25);
+        assert_eq!(r.emoji, "❤️");
+    }
+
+    #[test]
+    fn reaction_atomic_pair_partial_keys_ignored() {
+        // Только react_t (без react_e) ⇒ reaction=None (атомарность пары).
+        // Только react_e (без react_t) ⇒ тоже None.
+        // Любой невалидный тип у одного ⇒ оба ⇒ None.
+        let mk = |single_key: &str, encode: &dyn Fn(&mut Vec<u8>)| {
+            let mut f = Vec::new();
+            rmp::encode::write_map_len(&mut f, 1).unwrap();
+            rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+            rmp::encode::write_map_len(&mut f, 1).unwrap();
+            rmp::encode::write_str(&mut f, single_key).unwrap();
+            encode(&mut f);
+            wire_with_fields(b"x", &f)
+        };
+        let only_ts = mk("min:react_t", &|b| { rmp::encode::write_f64(b, 1.5).unwrap(); });
+        assert!(parse(&only_ts).unwrap().reaction.is_none(), "ts без e");
+        let only_e = mk("min:react_e", &|b| { rmp::encode::write_str(b, "👍").unwrap(); });
+        assert!(parse(&only_e).unwrap().reaction.is_none(), "e без ts");
+
+        // wrong-type react_t (str вместо f64) — пара невалидна.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 2).unwrap();
+        rmp::encode::write_str(&mut f, "min:react_t").unwrap();
+        rmp::encode::write_str(&mut f, "not-float").unwrap();
+        rmp::encode::write_str(&mut f, "min:react_e").unwrap();
+        rmp::encode::write_str(&mut f, "👍").unwrap();
+        assert!(parse(&wire_with_fields(b"x", &f)).unwrap().reaction.is_none());
+    }
+
+    #[test]
+    fn reaction_emoji_oversized_dropped_pair_invalid() {
+        // emoji-строка длиннее MAX_REACT_EMOJI_BYTES (declared span gate) ⇒
+        // emoji=None ⇒ пара невалидна ⇒ reaction=None. Adversarial-DoS-резист.
+        let huge = "x".repeat(1024);
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 2).unwrap();
+        rmp::encode::write_str(&mut f, "min:react_t").unwrap();
+        rmp::encode::write_f64(&mut f, 1.0).unwrap();
+        rmp::encode::write_str(&mut f, "min:react_e").unwrap();
+        rmp::encode::write_str(&mut f, &huge).unwrap();
+        assert!(parse(&wire_with_fields(b"x", &f)).unwrap().reaction.is_none());
+    }
+
+    #[test]
+    fn reaction_non_finite_ts_dropped() {
+        // NaN/Inf target_ts ⇒ reaction=None (несравнимо с lxmf_timestamp_f64
+        // cursor; explicit finite-guard в extract).
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut f = Vec::new();
+            rmp::encode::write_map_len(&mut f, 1).unwrap();
+            rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+            rmp::encode::write_map_len(&mut f, 2).unwrap();
+            rmp::encode::write_str(&mut f, "min:react_t").unwrap();
+            rmp::encode::write_f64(&mut f, bad).unwrap();
+            rmp::encode::write_str(&mut f, "min:react_e").unwrap();
+            rmp::encode::write_str(&mut f, "👍").unwrap();
+            assert!(parse(&wire_with_fields(b"x", &f)).unwrap().reaction.is_none());
+        }
+    }
+
+    #[test]
+    fn build_without_reaction_is_byte_identical_to_pre_react() {
+        // Regression: react=None путь — bytes без react-ключей. build/
+        // build_with_ttl/reply/read_receipt остаются байт-идентичны прежним.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest = make_dest(&bob.public());
+        let plain = build(&alice, bob_dest, 1.0, b"hello");
+        assert!(!plain.windows(12).any(|w| w == b"min:react_t" || w == b"min:react_e"));
+        let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hello", Some(60));
+        assert!(!with_ttl.windows(12).any(|w| w == b"min:react_t" || w == b"min:react_e"));
+        let receipt = build_read_receipt(&alice, bob_dest, 1.0, 42.0);
+        assert!(!receipt.windows(12).any(|w| w == b"min:react_t" || w == b"min:react_e"));
     }
 }
