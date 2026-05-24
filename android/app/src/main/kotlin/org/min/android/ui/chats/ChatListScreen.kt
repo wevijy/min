@@ -1,6 +1,8 @@
 package org.min.android.ui.chats
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +41,7 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.NetworkBanner
 import org.min.android.ui.theme.minColors
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatListScreen(
     nodeVm: NodeViewModel,
@@ -101,46 +107,68 @@ fun ChatListScreen(
                 )
             }
         } else {
+            // MSGR-BLOCK: фильтруем заблокированные превью.
+            val visibleChats = remember(ui.chats, ui.blocked) {
+                ui.chats.filterNot { ui.blocked.contains(it.peerHashHex) }
+            }
             LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                items(ui.chats, key = { it.peerHashHex }) { c ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenChat(c.peerHashHex, c.name) }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Avatar(name = c.name, size = 46.dp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                c.name,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                c.lastText.ifBlank { "—" },
-                                color = MaterialTheme.minColors.text2,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (c.unread > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                            ) {
+                items(visibleChats, key = { it.peerHashHex }) { c ->
+                    var menuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { onOpenChat(c.peerHashHex, c.name) },
+                                    onLongClick = { menuOpen = true },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Avatar(name = c.name, size = 46.dp)
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    c.unread.toString(),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    c.name,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    c.lastText.ifBlank { "—" },
+                                    color = MaterialTheme.minColors.text2,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            if (c.unread > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        c.unread.toString(),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_block_contact)) },
+                                onClick = {
+                                    menuOpen = false
+                                    nodeVm.setContactBlocked(c.peerHashHex, true)
+                                },
+                            )
                         }
                     }
                 }

@@ -68,6 +68,13 @@ data class NodeUiState(
      * Удаляется на SendReceipt.Delivered (финал) или на Failed.
      */
     val sendProgress: Map<String, Float> = emptyMap(),
+    /**
+     * MSGR-BLOCK: dest_hex'и заблокированных контактов. UI ChatList
+     * фильтрует превью + reducer LxmfReceived пропускает входящие
+     * (decrypt всё ещё произошёл — protocol-level не обходим).
+     * Persisted в sealed-prefs ([ContactStore.isBlocked]).
+     */
+    val blocked: Set<String> = emptySet(),
 )
 
 /**
@@ -136,8 +143,20 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 getApplication<MinApp>().nodeApi.history(identity, HISTORY_LIMIT)
             }.onFailure { Timber.w(it, "history load failed") }
                 .getOrNull() ?: return@launch
+            // MSGR-BLOCK: hydrate state.blocked из персистентного pref +
+            // фильтруем сразу — заблокированный peer не попадает в
+            // msgMap/chatMap (consistent с reduce LxmfReceived path).
+            val blockedPeers = items.asSequence()
+                .map { it.peerHashHex }
+                .distinct()
+                .filter { contactStore.isBlocked(it) }
+                .toSet()
+            if (blockedPeers.isNotEmpty()) {
+                _state.update { it.copy(blocked = it.blocked + blockedPeers) }
+            }
             // items уже отсортированы по timestamp ASC (FFI).
             items.forEach { h ->
+                if (h.peerHashHex in blockedPeers) return@forEach
                 val list = msgMap.getOrPut(h.peerHashHex) { mutableListOf() }
                 val id =
                     if (h.mine) h.sendId ?: "snd-hist-${h.timestampMs}-${list.size}"
@@ -214,6 +233,26 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         contactStore.setMuted(hash, muted)
     }
 
+    /** MSGR-BLOCK: полный block — ChatList скрывает превью, новые
+     *  входящие пропускаются в UI (decrypt всё ещё происходит). */
+    fun isContactBlocked(hash: String): Boolean = contactStore.isBlocked(hash)
+
+    /** Пометить/снять block (sealed at-rest, SEC-1c). При block — drop
+     *  существующий чат из видимости (msgMap+chatMap) + republish.
+     *  При unblock — re-load history из store (FFI history). */
+    fun setContactBlocked(hash: String, blocked: Boolean) {
+        contactStore.setBlocked(hash, blocked)
+        if (blocked) {
+            msgMap.remove(hash)
+            chatMap.remove(hash)
+            _state.update { it.copy(blocked = it.blocked + hash) }
+            publish()
+        } else {
+            _state.update { it.copy(blocked = it.blocked - hash) }
+            loadHistory() // обратно из store (асинхронно, на IO)
+        }
+    }
+
     private fun publish() {
         _state.update {
             it.copy(
@@ -240,6 +279,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 publish()
             }
             is NodeEvent.LxmfReceived -> {
+                // MSGR-BLOCK: входящий от заблокированного — decrypt уже
+                // произошёл (core-level), но в UI не пробрасываем (msgMap/
+                // chatMap не меняем; AnnounceReceived не блокируется,
+                // т.к. nearby-видимость отдельно от чата).
+                if (_state.value.blocked.contains(ev.sourceHashHex)) return
                 val now = System.currentTimeMillis()
                 val list = msgMap.getOrPut(ev.sourceHashHex) { mutableListOf() }
                 list.add(

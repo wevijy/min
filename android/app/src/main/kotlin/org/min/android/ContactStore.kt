@@ -23,6 +23,7 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun verifiedKey(hash: String) = "contact.$hash.verified"
     private fun ttlKey(hash: String) = "contact.$hash.ttl_s"
     private fun mutedKey(hash: String) = "contact.$hash.muted"
+    private fun blockedKey(hash: String) = "contact.$hash.blocked"
 
     /** Сохранённый alias, либо `null` если не задан. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
@@ -91,6 +92,29 @@ class ContactStore(private val prefs: ContactPrefs) {
             prefs.putString(mutedKey(hash), "1")
         } else {
             prefs.remove(mutedKey(hash))
+        }
+    }
+
+    /**
+     * MSGR-BLOCK (полный block, vs mute-only): входящие сообщения от
+     * этого dest-hash скрываются из UI-чатов (не показываются в
+     * `chats`/`messages`). Decrypt всё ещё происходит (нужен для PROOF/
+     * стабильности транспорта; mesh-протокол НЕ обходится), но Bubble
+     * не появляется и preview не обновляется. Привязан к **dest-hash**:
+     * ротация identity = другой dest-hash = заново НЕ заблокирован
+     * (нельзя унаследовать блок на сменённый ключ, как verified).
+     * Sealed at-rest (SEC-1c) — backing prefs обёрнут [SealingContactPrefs].
+     * Mute (≠ block): `isMuted` гасит только notif при пропуске; block
+     * скрывает чат полностью.
+     */
+    fun isBlocked(hash: String): Boolean = prefs.getString(blockedKey(hash)) == "1"
+
+    /** Пометить/снять block для dest-hash. Хранится sealed (SEC-1c). */
+    fun setBlocked(hash: String, blocked: Boolean) {
+        if (blocked) {
+            prefs.putString(blockedKey(hash), "1")
+        } else {
+            prefs.remove(blockedKey(hash))
         }
     }
 }
