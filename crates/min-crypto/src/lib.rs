@@ -18,6 +18,7 @@ pub mod link;
 pub mod pkcs7;
 pub mod recovery;
 pub mod token;
+pub mod wrapper;
 
 pub use at_rest::{is_sealed, seal, unseal, AtRestError};
 pub use group::{
@@ -27,3 +28,4 @@ pub use group::{
 pub use identity_crypto::{decrypt, encrypt, IdentityCryptoError};
 pub use link::{derive_session_key, SESSION_KEY_LEN_AES256};
 pub use token::{Token, TokenError};
+pub use wrapper::{WireToken, WrapperError, WRAPPER_HEADER_LEN, WRAPPER_VERSION_V1};
