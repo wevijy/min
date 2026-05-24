@@ -16,6 +16,7 @@ pub mod hkdf_kdf;
 pub mod identity_crypto;
 pub mod link;
 pub mod pkcs7;
+pub mod propagation;
 pub mod recovery;
 pub mod token;
 pub mod wrapper;
