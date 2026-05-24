@@ -48,7 +48,7 @@ Min не использует ни одной зависимости от Beecha
 | **5.5** | Usability closure: UX-D richer relayed-status, contact delete/edit-UI, `min://`-URI-paste (R1) | 🔄 carry из 5.x | 2-4 дня |
 | **6.5** | G8 `request()`/RESPONSE (+ G7 `identify()`) — закрывает `PROP-WIRE-COMPAT`, interop с Sideband/Columba propagation-нодами (R5) | ⬜ | 1 неделя |
 | **S3c** | Real `LinkChannelOutlet` + `CHANNEL_CONTEXT`-arm; **разблокирует** MSGR-TYPING + group-channel UX (требует advisor — multi-crate coupling min-node↔min-channel) | ⬜ gated | 3-5 дней |
-| **MSGR P2** | READ-receipts / EDITDEL / REACT / PROFILE / BLOCK / SEARCH / VOICE | 🔄 wire-фундамент готов (LXMF `fields[0xFD]` ✅), нужен per-slice impl | по 1-2 коммита |
+| **MSGR P2** | READ ✅ / REACT ✅ / BLOCK ✅ — closed 2026-05-24/25. EDITDEL → Batch A (planned). PROFILE → Cluster C (груминг). SEARCH/VOICE → defer / post-Channel | 🔄 LXMF `fields[0xFD]` инфра ✅; meta-dispatcher разделяемый | EDITDEL: 5-7 коммитов |
 | **MSGR-GROUP** | Групповые чаты с admin/invite/member-mgmt UI (крипто-ядро S-GRP1 ✅ + RATCHET-1 ✅) | ⬜ нужен `[A-S4-group-wire]` carry | 1-2 недели |
 | **MSGR-MULTIDEV** | Linked devices — нужен `[A-S4c2-multiple-secure-per-peer]` carry + identity-handoff design | ⬜ дизайн-фаза | — |
 | **v0.3+** | rnsd-style standalone daemon, I2PInterface, UDPInterface, RNode/LoRa, Tauri 2 Desktop, iOS | ⬜ позднее | — |
@@ -56,6 +56,55 @@ Min не использует ни одной зависимости от Beecha
 > Feasibility-заметки по группам/каналам → `plans/groups-and-channels-feasibility.md`.
 > META-SPAM-MVP дизайн → `plans/meta-spam-defense-design.md` (ждёт Q1-Q4 decisions).
 > Long-investment-design (A/B/C-tracks) → `plans/long-investment-design.md` (A-track ✅ закрыт; B/C — см. ниже).
+
+## Согласованные batches (план execution 2026-05-25)
+
+Раздел фиксирует план обсуждённый в groom-сессии 2026-05-25 после
+закрытия MSGR-REACT (5-слайс + fresh-outbox-ts fix). Полные wire-shape /
+store-schema / UX-decisions раскрываются per-slice как обычно.
+
+### Batch B — Android-only refinements (next; ждёт user-целей перед стартом)
+- **MSGR-NOTIFY N2** — deep-link тап нотификации → MainActivity intent-extra → nav в конкретный чат
+- **MSGR-NOTIFY N3** — per-sender MessagingStyle + имя контакта (reuse ContactStore)
+- **SEC-13 (notif-scope)** — filename redaction в notification body (паттерн как MSGR-NOTIFY-lock-redaction / MSGR-SCRSEC)
+- **SEC-17** — 24-word passphrase backup UX (Argon2id-инфра ✅ из IDEXPORT #3; нужен Android-UX-слой; FFI reconnaissance в первом коммите)
+- **MSGR-IDEXPORT share-file UX** — SAF/ACTION_SEND кнопка в IdentityScreen (carry из IMPROVEMENTS:2090)
+
+Размер: ~5-8 коммитов одной волной. Без user-input (после установки целей в groom-сессии).
+
+### Batch A — wire-extension EDIT + DELETE-pair (mirror REACT/READ 5-слой каскад)
+- **EDIT**: LWW последняя версия. Only sender of original can edit (auth-check автоматический через `(source_hash, target_ts_f64)` match). Wire `fields[0xFD]={"min:edit_t": f64, "min:edit_text": str≤capped}`; store v10 `+edited_text TEXT, +edited_at_ms INTEGER` на inbox/outbox (Tier-2 sealed как `content`).
+- **DELETE-for-me**: тривиальный hard-DELETE row (no wire). Доступно на ВСЕХ msgs (моих и peer'овых).
+- **DELETE-for-everyone**: wire `fields[0xFD]={"min:delete_t": f64}` meta-msg; store v10 `+deleted_at_ms INTEGER` (tombstone); UI рендерит «Message was deleted» placeholder. Доступно только на МОИХ msgs (auth-check автоматический).
+- **Forward** → defer до MSGR-CHANNEL (privacy-concern в 1:1 / 1-to-N: forward-snippet нарушает privacy expectation отправителя; в public-каналах OK by-design).
+- **Group permissions** → defer до MSGR-GROUP UX-слой.
+- **Time-window удаления** (Telegram 48h ограничение) → не делаем; carry если потом понадобится.
+
+Размер: 5-7 коммитов 5-слой каскад S1-min-lxmf → S2-min-store-v10 → S3-min-node → S4-min-ffi → S5-Android. Mirror MSGR-REACT pattern; переиспользует весь dispatcher / meta-msg / SEC-5-strip / local-echo / target_ts-cursor каркас.
+
+### Cluster C — отдельный груминг
+**MSGR-PROFILE** — wire-shape avatar/status broadcast (расширение AnnounceReceived app_data vs новый ProfilePacket), broadcast frequency, persist. Не стартуем без груминг-сессии.
+
+### Cluster E — большие отдельные сессии (после Channel S2/S3/S4)
+- **Channel S2/S3/S4** (state-machine + Link-integration + Buffer+bz2) — разблокирует TYPING / CHANNEL UX
+- **MSGR-GROUP** UI/UX/routing над MLS group-ratchet (A-S3 `75e3f9a` ✅). Крипто-ядро готово; **остаётся:** group-state mgmt (sealed-prefs либо новая table), member-mgmt + admin-permissions UI, LXMF fan-out routing, group-create dialog
+- **VOICE notes** (opus-attachments over R4d-base ✅) — **не** calls (MSGR-CALLS wontfix per IMPROVEMENTS)
+- **TYPING** — gated на Channel session-layer (либо carry-альтернатива throttled meta-LXMF, не приоритет)
+- **MSGR-CHANNEL** — broadcast one-to-many, требует Channel session-layer
+
+### Defer / large design
+- **MSGR-MULTIDEV** — live sync N-устройств (≠ backup handoff — handoff уже работает через IDEXPORT #3). Нужен sync-protocol (Signal pairing / Matrix cross-signing). Отдельный design.
+- **MSGR-INCOGNITO** — это privacy-framework (per-permission матрица: кто видит online/typing/read/forward/invite/...). Большой отдельный design-трек, не одна фича.
+- **SEC-15 TOFU UI** — отдельный груминг
+- **SEC-12 crypto-agility** — отдельная golden-cycle redesign (P3)
+- **IDEXPORT #2 social 4-из-7** (Shamir) — отдельная design-фаза
+
+### A-track ✅ полный
+A-S3 (MLS group ratchet N>2 members) ✅ ЗАКРЫТ `75e3f9a` 2026-05-24. Goal трека достигнут. Carries `[A-S4c2-multiple-secure-per-peer]` и `[A-S4-group-wire]` остаются — относятся к MSGR-GROUP UX (Cluster E).
+
+### Wontfix (подтверждено)
+- **MSGR-CALLS** voice/video (LoRa/BLE полоса не тянет)
+- **MSGR-LINKPREVIEW** (metadata-leak против privacy-first)
 
 ## Security / Infra — ОТКРЫТЫЕ (нужны decisions или design-фаза)
 
