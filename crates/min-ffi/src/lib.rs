@@ -461,6 +461,12 @@ pub struct HistoryItem {
     /// `NodeEvent::LxmfReceived.reply_quote` (live-rx) — Android маппит
     /// единообразно в `ChatMsg.replyQuote`.
     pub reply_quote: Option<String>,
+    /// MSGR-READ (v8): wall-clock момент применения incoming read-receipt'а
+    /// (`outbox.read_at_ms`). `Some` ⇒ UI рисует ✓✓ blue. `None` ⇒
+    /// не прочитано. Inbox-строки всегда `None` (Min трактует входящие
+    /// как прочитанные при первом открытии чата локально, без штатной
+    /// `inbox.read` колонки в HistoryItem).
+    pub read_at_ms: Option<i64>,
 }
 
 /// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet и
@@ -890,6 +896,7 @@ impl NodeApi {
                 reply_quote: e
                     .reply_quote
                     .map(|q| String::from_utf8_lossy(&q).into_owned()),
+                read_at_ms: None,
             });
         }
         for e in store
@@ -913,6 +920,7 @@ impl NodeApi {
                 reply_quote: e
                     .reply_quote
                     .map(|q| String::from_utf8_lossy(&q).into_owned()),
+                read_at_ms: e.read_at_ms,
             });
         }
         items.sort_by_key(|i| i.timestamp_ms);
@@ -1413,6 +1421,37 @@ impl NodeApi {
         state
             .commands_tx
             .try_send(CoreCommand::EstablishSecureSession { dest_hash })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// MSGR-READ: отправить empty-content LXMF read-receipt пиру.
+    /// `read_to_f64` = MAX(lxmf_timestamp_f64) входящих от пира — клиент
+    /// строит через `inbox_max_lxmf_timestamp` (helper в min-store),
+    /// либо берёт максимум по локальной in-memory history. HIT-only:
+    /// если path не известен, node silent-дропает (cursor устаревает
+    /// быстрее propagation). Команда асинхронная, статуса не возвращает
+    /// (метаданное; UI узнаёт о применении через `ReadReceiptApplied`
+    /// на стороне отправителя).
+    pub async fn send_read_receipt(
+        &self,
+        peer_hash_hex: String,
+        read_to_f64: f64,
+    ) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::SendReadReceipt {
+                peer_hash,
+                read_to_f64,
+            })
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => {
                     FfiError::Transport("command buffer full".to_string())
