@@ -20,6 +20,7 @@ min-lxmf = { path = "../min-lxmf" }
 min-path = { path = "../min-path" }
 min-store = { path = "../min-store" }
 min-transport = { path = "../min-transport" }
+min-ratchet = { path = "../min-ratchet" }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 anyhow = { workspace = true }

@@ -26,6 +26,7 @@ pub use channel::{
 };
 pub use data::{
     DataPacket, DataParseError, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
+    CONTEXT_RATCHET,
 };
 pub use hdlc::{hdlc_decode_frame, hdlc_encode, split_hdlc_frames, HdlcError};
 pub use header::{PacketFlags, PacketType, DestinationType as PacketDestinationType, HeaderType, TransportType};

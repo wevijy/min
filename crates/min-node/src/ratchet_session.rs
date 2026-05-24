@@ -1,0 +1,869 @@
+//! A-S4c2: `RatchetRegistry` — оркестрация PQXDH→MLS handshake'ов и
+//! app-message encrypt/decrypt поверх direct-Link (sans-io).
+//!
+//! Wire — `DataPacket-over-Link` с `ctx = CONTEXT_RATCHET` (0x10):
+//!   `WireToken::wrap(Token(link_key).encrypt(plain), V1, flags, link_key)`
+//!   - `flags = F_MLS_HANDSHAKE` ⇒ `plain` = handshake-stream
+//!     (subtype-prefixed, см. [`min_ratchet::handshake`]);
+//!   - `flags = F_MLS_APP_MESSAGE` ⇒ `plain` = TLS-bytes MLS PrivateMessage
+//!     (`Session::encrypt` output).
+//!
+//! Identity-binding (MITM-defense): после Established сверяем
+//! `Session::other_member_credential()` с long-term Ed25519 пира из
+//! path_table; несовпадение ⇒ `Failed` (НЕ Established).
+//!
+//! Concurrent-init tiebreak: `my_dest_hash < peer_dest_hash` ⇒ keep my
+//! Initiator, drop received bundle; иначе ⇒ drop my, transition в Responder.
+//! См. unit-test ниже.
+//!
+//! Sans-io: возвращает [`RatchetAction`] caller'у — он сам wrap'ит,
+//! broadcast'ит и emit'ит `NodeEvent`. Зеркало паттерна `resource_session`.
+//!
+//! ## Carries (зафиксированы upfront, urok A-S4c1)
+//! - `[A-S4c2-persist]` — Session in-memory, рестарт = потеря;
+//!   `[A-S1-persistence-shim]`.
+//! - `[A-S4c2-link-reuse]` — новый Link per-handshake (KISS, как R4b-integ).
+//! - `[A-S4c2-group-wire]` — только 1:1; N>2 distribution = отдельный slice.
+//! - `[A-S4c2-multiple-secure-per-peer]` — Established + новый
+//!   BUNDLE_REQUEST = игнор; rotate = carry.
+//! - `[A-S4c2-auto-route]` — SendLxmf не auto-route'ит через ratchet;
+//!   `SendLxmfSecure` = explicit команда (zero regression).
+//! - `[A-S4c2-miss-resume]` — MISS-path для secure-сессий = honest Failed
+//!   (pathfinder-resume не подключён).
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use min_crypto::wrapper::{flags::*, WireToken, WRAPPER_VERSION_V1};
+use min_crypto::Token;
+use min_identity::PrivateIdentity;
+use min_packet::CONTEXT_RATCHET;
+use min_ratchet::handshake::{
+    HandshakeInitiator, HandshakeResponder, HS_TYPE_BUNDLE_REQUEST, HS_TYPE_RESPONSE_AND_KP,
+    HS_TYPE_WELCOME, INITIATOR_DEST_HASH_LEN,
+};
+use min_ratchet::{Identity, RatchetError, Session};
+
+use crate::events::LinkRole;
+
+/// TTL для Pending-сессий (handshake-timeout). LP/BUNDLE/RESPONSE/WELCOME
+/// должны завершиться в этот срок; иначе `gc_expired` эвиктит + caller
+/// эмитит `SecureSessionFailed{reason="handshake timeout"}`.
+pub const RATCHET_PENDING_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Debug, thiserror::Error)]
+pub enum RatchetSessionError {
+    #[error("ratchet wrap/unwrap: {0}")]
+    Wrap(String),
+    #[error("ratchet: {0}")]
+    Ratchet(String),
+    #[error("registry: {0}")]
+    Registry(String),
+}
+
+impl From<RatchetError> for RatchetSessionError {
+    fn from(e: RatchetError) -> Self {
+        RatchetSessionError::Ratchet(e.to_string())
+    }
+}
+
+/// Output sans-io: caller сам делает I/O (broadcast / emit-event /
+/// store-update).
+#[derive(Debug, Clone)]
+pub enum RatchetAction {
+    /// Завернуть `plain` через [`wrap_for_ratchet`] и отправить как
+    /// `DataPacket::new_for_link(link_id, wrapped, CONTEXT_RATCHET)`.
+    SendOnLink {
+        link_id: [u8; 16],
+        wrapper_flags: u8,
+        plain: Vec<u8>,
+    },
+    /// Эмит `NodeEvent::SecureSessionEstablished`.
+    Established {
+        dest_hash: [u8; 16],
+        role: LinkRole,
+    },
+    /// Эмит `NodeEvent::SecureSessionFailed{reason}`.
+    Failed {
+        dest_hash: [u8; 16],
+        reason: String,
+    },
+    /// Расшифрованное app-сообщение (TLS-bytes raw signed LXMF по
+    /// конвенции `SendLxmfSecure`). Caller парсит через `min_lxmf` и
+    /// эмитит `LxmfReceived`.
+    DecryptedApp {
+        dest_hash: [u8; 16],
+        plaintext: Vec<u8>,
+    },
+}
+
+/// Peek по context-байту входящего `DataPacket-over-Link` — это ratchet?
+/// Mirror `is_resource_context` в [`crate::resource_session`].
+pub fn is_ratchet_context(ctx: u8) -> bool {
+    ctx == CONTEXT_RATCHET
+}
+
+/// Token + WireToken-wrap байтов для отправки `RatchetAction::SendOnLink`.
+/// Возвращает буфер `encrypted_token` для `DataPacket::new_for_link`.
+pub fn wrap_for_ratchet(plain: &[u8], wrapper_flags: u8, link_key: &[u8; 64]) -> Vec<u8> {
+    let token = Token::from_derived_key_256(link_key);
+    let inner = token.encrypt(plain);
+    WireToken::wrap(&inner, WRAPPER_VERSION_V1, wrapper_flags, link_key)
+}
+
+/// Зеркало [`wrap_for_ratchet`]: разворачивает WireToken → Token → `plain`.
+/// Возвращает `(wrapper_flags, plain)`.
+pub fn unwrap_ratchet(
+    wrapped: &[u8],
+    link_key: &[u8; 64],
+) -> Result<(u8, Vec<u8>), RatchetSessionError> {
+    let (_v, flags, inner) =
+        WireToken::unwrap(wrapped, link_key).map_err(|e| RatchetSessionError::Wrap(e.to_string()))?;
+    let token = Token::from_derived_key_256(link_key);
+    let plain = token
+        .decrypt(inner)
+        .map_err(|e| RatchetSessionError::Wrap(e.to_string()))?;
+    Ok((flags, plain))
+}
+
+/// State одной 1:1-сессии с конкретным peer'ом.
+enum Entry {
+    /// Локально инициированный handshake; ждём LP пира (link не Established).
+    PendingInitiator {
+        handshake: HandshakeInitiator,
+        link_id: Option<[u8; 16]>,
+        started_at: Instant,
+    },
+    /// Локально responder: обработали BUNDLE_REQUEST, отправили
+    /// RESPONSE_AND_KP, ждём WELCOME.
+    PendingResponder {
+        handshake: HandshakeResponder,
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+        started_at: Instant,
+    },
+    /// Установлено: encrypt/decrypt доступны.
+    Established {
+        session: Session,
+        link_id: [u8; 16],
+        /// Cached на момент Established; не используется напрямую (Token-wrap
+        /// проходит через LinkRegistry::derived_key в caller'е), но
+        /// удерживается на carry [`A-S4c2-link-reuse`] (если в будущем
+        /// re-key потребует независимый key) — KISS.
+        #[allow(dead_code)]
+        link_key: [u8; 64],
+        /// hint для будущих audit-логов (carry: показывать в UI Verify).
+        #[allow(dead_code)]
+        peer_credential: Vec<u8>,
+        /// Какая сторона мы. Carry: возможный UI-нюанс A-S4d.
+        #[allow(dead_code)]
+        role: LinkRole,
+    },
+}
+
+/// In-memory registry secure-сессий одного узла. Keyed by peer LXMF dest_hash.
+pub struct RatchetRegistry {
+    entries: HashMap<[u8; 16], Entry>,
+    /// link_id → peer LXMF dest_hash. Заполняется при on_link_established
+    /// (initiator) или при decode BUNDLE_REQUEST (responder).
+    link_to_dest: HashMap<[u8; 16], [u8; 16]>,
+    /// Owner's LXMF dest_hash — нужен для concurrent-init tiebreak
+    /// (lower-dest_hash-wins) и embed в BUNDLE_REQUEST.
+    my_dest_hash: [u8; 16],
+}
+
+impl RatchetRegistry {
+    pub fn new(my_dest_hash: [u8; 16]) -> Self {
+        Self {
+            entries: HashMap::new(),
+            link_to_dest: HashMap::new(),
+            my_dest_hash,
+        }
+    }
+
+    /// `true` ⇒ есть Established-сессия c этим peer'ом.
+    pub fn is_established(&self, peer_dest: &[u8; 16]) -> bool {
+        matches!(self.entries.get(peer_dest), Some(Entry::Established { .. }))
+    }
+
+    /// `Some(dest_hash)` если для `link_id` есть associated peer
+    /// (initiator-side после LP, responder-side после BUNDLE_REQUEST).
+    pub fn dest_for_link(&self, link_id: &[u8; 16]) -> Option<[u8; 16]> {
+        self.link_to_dest.get(link_id).copied()
+    }
+
+    /// Caller вызывает на `NodeCommand::EstablishSecureSession`.
+    /// Возвращает `Err` если уже есть Pending* (idempotent) или если
+    /// Identity::from_min_identity упал.
+    pub fn start_initiator(
+        &mut self,
+        peer_dest_hash: [u8; 16],
+        me: &PrivateIdentity,
+    ) -> Result<(), RatchetSessionError> {
+        if matches!(
+            self.entries.get(&peer_dest_hash),
+            Some(Entry::PendingInitiator { .. } | Entry::PendingResponder { .. })
+        ) {
+            return Err(RatchetSessionError::Registry(
+                "handshake уже в Pending".into(),
+            ));
+        }
+        let identity = Identity::from_min_identity(me)?;
+        let hs = HandshakeInitiator::new(identity, self.my_dest_hash);
+        self.entries.insert(
+            peer_dest_hash,
+            Entry::PendingInitiator {
+                handshake: hs,
+                link_id: None,
+                started_at: Instant::now(),
+            },
+        );
+        Ok(())
+    }
+
+    /// LP пришёл для PendingInitiator. Отправляем BUNDLE_REQUEST поверх Link.
+    pub fn on_link_established_as_initiator(
+        &mut self,
+        peer_dest_hash: [u8; 16],
+        link_id: [u8; 16],
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+        let entry = self.entries.get_mut(&peer_dest_hash).ok_or_else(|| {
+            RatchetSessionError::Registry(format!(
+                "no PendingInitiator for {}",
+                hex::encode(peer_dest_hash)
+            ))
+        })?;
+        let Entry::PendingInitiator {
+            handshake,
+            link_id: link_id_slot,
+            ..
+        } = entry
+        else {
+            return Err(RatchetSessionError::Registry(
+                "ожидался PendingInitiator".into(),
+            ));
+        };
+        let plain = handshake.start()?;
+        *link_id_slot = Some(link_id);
+        self.link_to_dest.insert(link_id, peer_dest_hash);
+        Ok(vec![RatchetAction::SendOnLink {
+            link_id,
+            wrapper_flags: F_MLS_HANDSHAKE,
+            plain,
+        }])
+    }
+
+    /// Driver для входящего `DataPacket-over-Link` c `ctx=CONTEXT_RATCHET`.
+    /// `peer_pub_lookup` — fn `peer_dest_hash → Ed25519 long-term pubkey 32B`
+    /// (caller передаёт closure поверх PathTable). `me` нужен для
+    /// `Identity::from_min_identity` при создании PendingResponder.
+    pub fn on_link_message(
+        &mut self,
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+        wrapped: &[u8],
+        me: &PrivateIdentity,
+        peer_pub_lookup: impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+        let (flags, plain) = unwrap_ratchet(wrapped, &link_key)?;
+        if plain.is_empty() {
+            return Err(RatchetSessionError::Wrap("ratchet plain пуст".into()));
+        }
+        if flags & F_MLS_HANDSHAKE != 0 {
+            self.dispatch_handshake(link_id, link_key, &plain, me, &peer_pub_lookup)
+        } else if flags & F_MLS_APP_MESSAGE != 0 {
+            self.dispatch_app(link_id, &plain)
+        } else {
+            Err(RatchetSessionError::Wrap(format!(
+                "wrapper flags 0x{:02X} без MLS-флага",
+                flags
+            )))
+        }
+    }
+
+    fn dispatch_handshake(
+        &mut self,
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+        plain: &[u8],
+        me: &PrivateIdentity,
+        peer_pub_lookup: &impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+        let subtype = plain[0];
+        match subtype {
+            HS_TYPE_BUNDLE_REQUEST => {
+                if plain.len() < 1 + INITIATOR_DEST_HASH_LEN {
+                    return Err(RatchetSessionError::Wrap("BUNDLE_REQUEST: усечён".into()));
+                }
+                let mut peer_dest = [0u8; 16];
+                peer_dest.copy_from_slice(&plain[1..1 + INITIATOR_DEST_HASH_LEN]);
+                // Concurrent-init tiebreak: lower-dest_hash-wins.
+                if matches!(self.entries.get(&peer_dest), Some(Entry::PendingInitiator { .. })) {
+                    if self.my_dest_hash < peer_dest {
+                        // Мой Initiator выигрывает — игнорить чужой bundle.
+                        return Ok(vec![]);
+                    }
+                    // Иначе — drop свой PendingInitiator, transition в Responder.
+                    if let Some(Entry::PendingInitiator {
+                        link_id: Some(lid), ..
+                    }) = self.entries.remove(&peer_dest)
+                    {
+                        self.link_to_dest.remove(&lid);
+                    }
+                }
+                if matches!(self.entries.get(&peer_dest), Some(Entry::Established { .. })) {
+                    // Уже Established — carry [A-S4c2-multiple-secure-per-peer]:
+                    // не rotate (KISS), игнорить новый bundle.
+                    return Ok(vec![]);
+                }
+                let identity = Identity::from_min_identity(me)?;
+                let mut responder = HandshakeResponder::new(identity);
+                let (got_peer_dest, response_plain) = responder.on_bundle_request(plain)?;
+                if got_peer_dest != peer_dest {
+                    return Err(RatchetSessionError::Wrap(
+                        "BUNDLE_REQUEST peer_dest mismatch (внутренний инвариант)".into(),
+                    ));
+                }
+                self.entries.insert(
+                    peer_dest,
+                    Entry::PendingResponder {
+                        handshake: responder,
+                        link_id,
+                        link_key,
+                        started_at: Instant::now(),
+                    },
+                );
+                self.link_to_dest.insert(link_id, peer_dest);
+                Ok(vec![RatchetAction::SendOnLink {
+                    link_id,
+                    wrapper_flags: F_MLS_HANDSHAKE,
+                    plain: response_plain,
+                }])
+            }
+            HS_TYPE_RESPONSE_AND_KP => {
+                let peer_dest = *self.link_to_dest.get(&link_id).ok_or_else(|| {
+                    RatchetSessionError::Registry(format!(
+                        "RESPONSE_AND_KP по неизвестному link_id {}",
+                        hex::encode(link_id)
+                    ))
+                })?;
+                let entry = self.entries.remove(&peer_dest).ok_or_else(|| {
+                    RatchetSessionError::Registry("RESPONSE_AND_KP: no entry".into())
+                })?;
+                let Entry::PendingInitiator { mut handshake, .. } = entry else {
+                    return Err(RatchetSessionError::Registry(
+                        "RESPONSE_AND_KP: ожидался PendingInitiator".into(),
+                    ));
+                };
+                let welcome_plain = handshake.on_response(plain)?;
+                let session = handshake.into_session().ok_or_else(|| {
+                    RatchetSessionError::Ratchet("session not Established after on_response".into())
+                })?;
+                match check_identity_binding(&session, &peer_dest, peer_pub_lookup) {
+                    Ok(peer_cred) => {
+                        self.entries.insert(
+                            peer_dest,
+                            Entry::Established {
+                                session,
+                                link_id,
+                                link_key,
+                                peer_credential: peer_cred,
+                                role: LinkRole::Initiator,
+                            },
+                        );
+                        Ok(vec![
+                            RatchetAction::SendOnLink {
+                                link_id,
+                                wrapper_flags: F_MLS_HANDSHAKE,
+                                plain: welcome_plain,
+                            },
+                            RatchetAction::Established {
+                                dest_hash: peer_dest,
+                                role: LinkRole::Initiator,
+                            },
+                        ])
+                    }
+                    Err(reason) => {
+                        self.link_to_dest.remove(&link_id);
+                        Ok(vec![RatchetAction::Failed {
+                            dest_hash: peer_dest,
+                            reason,
+                        }])
+                    }
+                }
+            }
+            HS_TYPE_WELCOME => {
+                let peer_dest = *self.link_to_dest.get(&link_id).ok_or_else(|| {
+                    RatchetSessionError::Registry(format!(
+                        "WELCOME по неизвестному link_id {}",
+                        hex::encode(link_id)
+                    ))
+                })?;
+                let entry = self.entries.remove(&peer_dest).ok_or_else(|| {
+                    RatchetSessionError::Registry("WELCOME: no entry".into())
+                })?;
+                let Entry::PendingResponder {
+                    mut handshake,
+                    link_id: lid,
+                    link_key: lkey,
+                    ..
+                } = entry
+                else {
+                    return Err(RatchetSessionError::Registry(
+                        "WELCOME: ожидался PendingResponder".into(),
+                    ));
+                };
+                handshake.on_welcome(plain)?;
+                let session = handshake.into_session().ok_or_else(|| {
+                    RatchetSessionError::Ratchet("session not Established after on_welcome".into())
+                })?;
+                match check_identity_binding(&session, &peer_dest, peer_pub_lookup) {
+                    Ok(peer_cred) => {
+                        self.entries.insert(
+                            peer_dest,
+                            Entry::Established {
+                                session,
+                                link_id: lid,
+                                link_key: lkey,
+                                peer_credential: peer_cred,
+                                role: LinkRole::Responder,
+                            },
+                        );
+                        Ok(vec![RatchetAction::Established {
+                            dest_hash: peer_dest,
+                            role: LinkRole::Responder,
+                        }])
+                    }
+                    Err(reason) => {
+                        self.link_to_dest.remove(&link_id);
+                        Ok(vec![RatchetAction::Failed {
+                            dest_hash: peer_dest,
+                            reason,
+                        }])
+                    }
+                }
+            }
+            other => Err(RatchetSessionError::Wrap(format!(
+                "неизвестный handshake subtype 0x{:02X}",
+                other
+            ))),
+        }
+    }
+
+    fn dispatch_app(
+        &mut self,
+        link_id: [u8; 16],
+        plain: &[u8],
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+        let peer_dest = *self.link_to_dest.get(&link_id).ok_or_else(|| {
+            RatchetSessionError::Registry(format!(
+                "app msg по неизвестному link_id {}",
+                hex::encode(link_id)
+            ))
+        })?;
+        let entry = self.entries.get_mut(&peer_dest).ok_or_else(|| {
+            RatchetSessionError::Registry("app msg: no entry".into())
+        })?;
+        let Entry::Established { session, .. } = entry else {
+            return Err(RatchetSessionError::Registry(
+                "app msg на не-Established session".into(),
+            ));
+        };
+        let pt = session.decrypt(plain)?;
+        Ok(vec![RatchetAction::DecryptedApp {
+            dest_hash: peer_dest,
+            plaintext: pt,
+        }])
+    }
+
+    /// `SendLxmfSecure` entry: MLS encrypt `plaintext`, возвращает action
+    /// для caller-broadcast'а. `Err` если нет Established.
+    pub fn encrypt_app(
+        &mut self,
+        peer_dest: &[u8; 16],
+        plaintext: &[u8],
+    ) -> Result<RatchetAction, RatchetSessionError> {
+        let entry = self.entries.get_mut(peer_dest).ok_or_else(|| {
+            RatchetSessionError::Registry(format!(
+                "encrypt_app: no entry for {}",
+                hex::encode(peer_dest)
+            ))
+        })?;
+        let Entry::Established {
+            session, link_id, ..
+        } = entry
+        else {
+            return Err(RatchetSessionError::Registry(
+                "encrypt_app: session не Established".into(),
+            ));
+        };
+        let ct = session.encrypt(plaintext)?;
+        Ok(RatchetAction::SendOnLink {
+            link_id: *link_id,
+            wrapper_flags: F_MLS_APP_MESSAGE,
+            plain: ct,
+        })
+    }
+
+    /// GC: возвращает `Vec<dest_hash>` Pending-сессий, чей `started_at`
+    /// старше [`RATCHET_PENDING_TTL`]. Caller emit'ит `SecureSessionFailed`
+    /// для каждого.
+    pub fn gc_expired(&mut self, now: Instant) -> Vec<[u8; 16]> {
+        let expired: Vec<[u8; 16]> = self
+            .entries
+            .iter()
+            .filter_map(|(dest, entry)| match entry {
+                Entry::PendingInitiator { started_at, .. }
+                | Entry::PendingResponder { started_at, .. }
+                    if now.duration_since(*started_at) > RATCHET_PENDING_TTL =>
+                {
+                    Some(*dest)
+                }
+                _ => None,
+            })
+            .collect();
+        for dest in &expired {
+            if let Some(e) = self.entries.remove(dest) {
+                match e {
+                    Entry::PendingInitiator {
+                        link_id: Some(lid), ..
+                    } => {
+                        self.link_to_dest.remove(&lid);
+                    }
+                    Entry::PendingResponder { link_id: lid, .. } => {
+                        self.link_to_dest.remove(&lid);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        expired
+    }
+}
+
+/// Identity-binding check после Established: peer_credential ==
+/// path_table[peer_dest].ed25519. Возвращает `Ok(peer_credential)` либо
+/// `Err(reason)` для `RatchetAction::Failed`.
+fn check_identity_binding(
+    session: &Session,
+    peer_dest: &[u8; 16],
+    peer_pub_lookup: &impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
+) -> Result<Vec<u8>, String> {
+    let peer_cred = session.other_member_credential().map_err(|e| e.to_string())?;
+    let expected = match peer_pub_lookup(peer_dest) {
+        Some(p) => p,
+        None => {
+            return Err(format!(
+                "identity-binding: нет path_table entry для {} (peer не анонсил identity)",
+                hex::encode(peer_dest)
+            ))
+        }
+    };
+    if peer_cred != expected.as_slice() {
+        return Err("identity-binding mismatch (MITM-reject)".into());
+    }
+    Ok(peer_cred)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use min_identity::{Destination, PrivateIdentity};
+
+    fn make(name: &str) -> (PrivateIdentity, [u8; 16], [u8; 32]) {
+        let pid = PrivateIdentity::generate();
+        let dest = Destination::single_input(&pid.public(), name, &["delivery"])
+            .expect("dest")
+            .hash;
+        let pub32 = pid.public().sign_pub_bytes();
+        (pid, dest, pub32)
+    }
+
+    /// Полный handshake в одном тесте без транспорта: проверяем, что
+    /// registry собирает обе стороны в Established и encrypt/decrypt
+    /// app round-trip работает.
+    #[test]
+    fn full_handshake_via_registry_and_app_round_trip() {
+        let (alice_pid, alice_dest, alice_pub) = make("lxmf");
+        let (bob_pid, bob_dest, bob_pub) = make("lxmf");
+        let link_id = [0xABu8; 16];
+        let link_key = [0xCDu8; 64];
+
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+
+        // Alice: start + on_link_established.
+        alice.start_initiator(bob_dest, &alice_pid).expect("start");
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .expect("on_link_established");
+        let RatchetAction::SendOnLink {
+            wrapper_flags,
+            plain: bundle_req,
+            ..
+        } = &acts[0]
+        else {
+            panic!("expected SendOnLink")
+        };
+        assert_eq!(*wrapper_flags, F_MLS_HANDSHAKE);
+
+        // wrap для wire-проверки (используется в integ-test caller'ом).
+        let wire_bundle = wrap_for_ratchet(bundle_req, *wrapper_flags, &link_key);
+
+        // Bob (peer_pub_lookup возвращает alice_pub под alice_dest):
+        let alice_lookup = |dh: &[u8; 16]| -> Option<[u8; 32]> {
+            if *dh == alice_dest {
+                Some(alice_pub)
+            } else {
+                None
+            }
+        };
+        let bob_acts = bob
+            .on_link_message(link_id, link_key, &wire_bundle, &bob_pid, alice_lookup)
+            .expect("bob on_link_message");
+        let RatchetAction::SendOnLink {
+            plain: response_kp,
+            ..
+        } = &bob_acts[0]
+        else {
+            panic!("expected SendOnLink (RESPONSE_AND_KP)")
+        };
+        let wire_response = wrap_for_ratchet(response_kp, F_MLS_HANDSHAKE, &link_key);
+
+        // Alice:
+        let bob_lookup = |dh: &[u8; 16]| -> Option<[u8; 32]> {
+            if *dh == bob_dest {
+                Some(bob_pub)
+            } else {
+                None
+            }
+        };
+        let alice_acts = alice
+            .on_link_message(link_id, link_key, &wire_response, &alice_pid, bob_lookup)
+            .expect("alice on_link_message");
+        // Должны быть 2 action: SendOnLink(WELCOME) + Established.
+        assert!(matches!(alice_acts[0], RatchetAction::SendOnLink { .. }));
+        assert!(matches!(
+            alice_acts[1],
+            RatchetAction::Established {
+                role: LinkRole::Initiator,
+                ..
+            }
+        ));
+        let RatchetAction::SendOnLink {
+            plain: welcome_plain,
+            ..
+        } = &alice_acts[0]
+        else {
+            unreachable!()
+        };
+        let wire_welcome = wrap_for_ratchet(welcome_plain, F_MLS_HANDSHAKE, &link_key);
+
+        // Bob:
+        let bob_acts2 = bob
+            .on_link_message(link_id, link_key, &wire_welcome, &bob_pid, alice_lookup)
+            .expect("bob on_welcome");
+        assert!(matches!(
+            bob_acts2[0],
+            RatchetAction::Established {
+                role: LinkRole::Responder,
+                ..
+            }
+        ));
+
+        // Обе стороны Established.
+        assert!(alice.is_established(&bob_dest));
+        assert!(bob.is_established(&alice_dest));
+
+        // App round-trip.
+        let RatchetAction::SendOnLink {
+            plain: app_ct,
+            wrapper_flags: app_flags,
+            ..
+        } = alice.encrypt_app(&bob_dest, b"hello").expect("alice encrypt")
+        else {
+            panic!()
+        };
+        assert_eq!(app_flags, F_MLS_APP_MESSAGE);
+        let wire_app = wrap_for_ratchet(&app_ct, app_flags, &link_key);
+        let bob_app = bob
+            .on_link_message(link_id, link_key, &wire_app, &bob_pid, alice_lookup)
+            .expect("bob app");
+        let RatchetAction::DecryptedApp {
+            dest_hash,
+            plaintext,
+        } = &bob_app[0]
+        else {
+            panic!()
+        };
+        assert_eq!(*dest_hash, alice_dest);
+        assert_eq!(plaintext, b"hello");
+    }
+
+    /// Identity-binding MITM-reject: peer_pub_lookup даёт ДРУГОЙ Ed25519
+    /// (не тот, что peer заявил в MLS-credential) ⇒ Failed вместо Established.
+    #[test]
+    fn identity_binding_mismatch_rejects() {
+        let (alice_pid, alice_dest, _alice_pub_true) = make("lxmf");
+        let (bob_pid, bob_dest, bob_pub) = make("lxmf");
+        let link_id = [0x11u8; 16];
+        let link_key = [0x22u8; 64];
+
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+        alice.start_initiator(bob_dest, &alice_pid).expect("start");
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .expect("link");
+        let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
+            unreachable!()
+        };
+        let wire_bundle = wrap_for_ratchet(bundle, F_MLS_HANDSHAKE, &link_key);
+
+        // Bob's lookup для alice = ПРАВИЛЬНЫЙ (alice_pub_true) — bob
+        // отдаст RESPONSE_AND_KP без identity-объекта-проверки на своей
+        // стороне (identity-binding делается ПОСЛЕ Established).
+        // Alice's lookup для bob — мокаем АТАКУЮЩИЙ Ed25519 (≠ bob_cred);
+        // alice ждёт bob_pub_true, видит attacker ⇒ Failed.
+        let attacker = [0xFFu8; 32];
+        let _alice_pub_used = _alice_pub_true;
+        let alice_lookup_true = move |dh: &[u8; 16]| -> Option<[u8; 32]> {
+            if *dh == alice_dest {
+                Some(_alice_pub_used)
+            } else {
+                None
+            }
+        };
+        let alice_lookup_attacker = |_dh: &[u8; 16]| -> Option<[u8; 32]> { Some(attacker) };
+        let _ = bob_pub; // bob_pub неиспользован в этом тесте (mock-attacker сценарий)
+        let bob_acts = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                &wire_bundle,
+                &bob_pid,
+                alice_lookup_true,
+            )
+            .expect("bob");
+        let RatchetAction::SendOnLink {
+            plain: response_kp, ..
+        } = &bob_acts[0]
+        else {
+            unreachable!()
+        };
+        let wire_response = wrap_for_ratchet(response_kp, F_MLS_HANDSHAKE, &link_key);
+
+        let alice_acts = alice
+            .on_link_message(
+                link_id,
+                link_key,
+                &wire_response,
+                &alice_pid,
+                alice_lookup_attacker,
+            )
+            .expect("alice");
+        // Должен быть Failed, не Established.
+        assert!(
+            alice_acts.iter().any(|a| matches!(
+                a,
+                RatchetAction::Failed { reason, .. } if reason.contains("identity-binding")
+            )),
+            "ожидался Failed(identity-binding), получили {alice_acts:?}"
+        );
+        assert!(
+            !alice_acts
+                .iter()
+                .any(|a| matches!(a, RatchetAction::Established { .. })),
+            "Established НЕ должен возникнуть при mismatch"
+        );
+    }
+
+    /// Concurrent-init tiebreak: lower-dest_hash-wins. Симметричный
+    /// scenario — оба EstablishSecureSession одновременно к друг другу,
+    /// потом каждая сторона получает чужой BUNDLE_REQUEST.
+    #[test]
+    fn concurrent_init_lower_dest_hash_wins() {
+        let pid_a = PrivateIdentity::generate();
+        let dest_a_full = Destination::single_input(&pid_a.public(), "lxmf", &["delivery"])
+            .expect("a")
+            .hash;
+        let pid_b = PrivateIdentity::generate();
+        let dest_b_full = Destination::single_input(&pid_b.public(), "lxmf", &["delivery"])
+            .expect("b")
+            .hash;
+        // Принудительно делаем dest_a < dest_b чтобы tiebreak был детерминирован.
+        let (mut dest_a, mut dest_b) = (dest_a_full, dest_b_full);
+        if dest_a > dest_b {
+            std::mem::swap(&mut dest_a, &mut dest_b);
+        }
+        let mut low = RatchetRegistry::new(dest_a);
+        let mut high = RatchetRegistry::new(dest_b);
+        low.start_initiator(dest_b, &pid_a).expect("low start");
+        high.start_initiator(dest_a, &pid_b).expect("high start");
+
+        // Имитируем bundle от high-стороны к low-стороне.
+        let link_id = [0xAAu8; 16];
+        let link_key = [0xBBu8; 64];
+        let _ = high
+            .on_link_established_as_initiator(dest_a, link_id)
+            .expect("high link");
+        // High построил свой BUNDLE_REQUEST с initiator_dest_hash=dest_b.
+        // Low получит — peer=high, my_dest=dest_a, dest_a < dest_b ⇒ keep my,
+        // игнор чужого bundle. Симулируем плеймой high's bundle к low'у.
+        // Сначала достанем сам bundle из low.entries[dest_b].handshake'а? Нет —
+        // нам нужен СВОЙ объект handshake, мы не имеем доступ. Симулируем
+        // отдельной парой: high строит свой Initiator + start вручную, low
+        // имитирует приём.
+        let mut high_init_only = HandshakeInitiator::new(
+            Identity::from_min_identity(&pid_b).expect("hi"),
+            dest_b,
+        );
+        let high_bundle_plain = high_init_only.start().expect("hb start");
+        let wire = wrap_for_ratchet(&high_bundle_plain, F_MLS_HANDSHAKE, &link_key);
+        let acts = low
+            .on_link_message(link_id, link_key, &wire, &pid_a, |_| Some([0u8; 32]))
+            .expect("low recv");
+        assert!(
+            acts.is_empty(),
+            "low (my < peer) должен игнорить чужой bundle при concurrent init, получили {acts:?}"
+        );
+
+        // Симметрично: low-bundle → high должен принять (drop свой Initiator,
+        // стать Responder).
+        let mut low_init_only = HandshakeInitiator::new(
+            Identity::from_min_identity(&pid_a).expect("lo"),
+            dest_a,
+        );
+        let low_bundle_plain = low_init_only.start().expect("lb start");
+        let wire2 = wrap_for_ratchet(&low_bundle_plain, F_MLS_HANDSHAKE, &link_key);
+        let link_id_b = [0xCCu8; 16];
+        let acts2 = high
+            .on_link_message(link_id_b, link_key, &wire2, &pid_b, |_| Some([0u8; 32]))
+            .expect("high recv");
+        assert!(
+            acts2
+                .iter()
+                .any(|a| matches!(a, RatchetAction::SendOnLink { wrapper_flags, .. }
+                                  if *wrapper_flags == F_MLS_HANDSHAKE)),
+            "high (my > peer) должен ответить RESPONSE_AND_KP (transition в Responder)"
+        );
+    }
+
+    /// `gc_expired` снимает Pending старше TTL.
+    #[test]
+    fn gc_expired_removes_old_pending() {
+        let (alice_pid, alice_dest, _) = make("lxmf");
+        let (_, bob_dest, _) = make("lxmf");
+        let mut alice = RatchetRegistry::new(alice_dest);
+        alice.start_initiator(bob_dest, &alice_pid).expect("start");
+        // С Instant::now() (fresh) GC не зачистит.
+        assert!(alice.gc_expired(Instant::now()).is_empty());
+        // Подменим started_at вручную: имитируем «давно».
+        if let Some(Entry::PendingInitiator { started_at, .. }) = alice.entries.get_mut(&bob_dest) {
+            *started_at = Instant::now() - Duration::from_secs(120);
+        }
+        let expired = alice.gc_expired(Instant::now());
+        assert_eq!(expired, vec![bob_dest]);
+        assert!(!alice.is_established(&bob_dest));
+    }
+}

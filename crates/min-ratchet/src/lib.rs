@@ -358,6 +358,30 @@ impl Session {
         serialize_out(&commit_out)
     }
 
+    /// A-S4c2: возвращает байты `serialized_content()` ЕДИНСТВЕННОГО другого
+    /// члена 1:1-группы (т.е. credential = Ed25519-pubkey пира в нашей
+    /// конвенции `from_min_identity`). Используется для identity-binding
+    /// после `on_response`/`on_welcome`: caller сравнивает результат с
+    /// long-term Ed25519 пира из path_table; несовпадение ⇒ MITM-reject.
+    ///
+    /// 1:1 модель ⇒ ожидается ровно 2 члена (свой + чужой). Любое другое
+    /// число членов = ошибка контракта (group N>2 вне scope A-S4).
+    pub fn other_member_credential(&self) -> Result<Vec<u8>, RatchetError> {
+        let mut others = self
+            .group
+            .members()
+            .filter(|m| m.credential.serialized_content() != self.identity.credential_pubkey());
+        let first = others.next().ok_or_else(|| {
+            RatchetError::Library("other_member_credential: в группе только свой член".into())
+        })?;
+        if others.next().is_some() {
+            return Err(RatchetError::Library(
+                "other_member_credential: ожидалась 1:1-группа, найдено N>2".into(),
+            ));
+        }
+        Ok(first.credential.serialized_content().to_vec())
+    }
+
     fn find_member_index(&self, label: &[u8]) -> Result<LeafNodeIndex, RatchetError> {
         self.group
             .members()

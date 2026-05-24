@@ -586,6 +586,18 @@ pub enum NodeEvent {
         send_id: String,
         status: SendStatus,
     },
+    /// A-S4c2: PQXDH→MLS secure session с пиром установлен. UI поднимает
+    /// shield (A-S4d). `dest_hex` = LXMF dest пира в hex.
+    SecureSessionEstablished {
+        dest_hex: String,
+        role: LinkRole,
+    },
+    /// A-S4c2: secure session НЕ установлен (timeout/identity-binding/
+    /// MLS-error/LP rejected). UI снимает «устанавливается…».
+    SecureSessionFailed {
+        dest_hex: String,
+        reason: String,
+    },
 }
 
 impl From<CoreEvent> for NodeEvent {
@@ -636,6 +648,18 @@ impl From<CoreEvent> for NodeEvent {
                 send_id,
                 status: status.into(),
             },
+            CoreEvent::SecureSessionEstablished { dest_hash, role } => {
+                NodeEvent::SecureSessionEstablished {
+                    dest_hex: hex::encode(dest_hash),
+                    role: role.into(),
+                }
+            }
+            CoreEvent::SecureSessionFailed { dest_hash, reason } => {
+                NodeEvent::SecureSessionFailed {
+                    dest_hex: hex::encode(dest_hash),
+                    reason,
+                }
+            }
         }
     }
 }

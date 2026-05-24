@@ -1592,6 +1592,7 @@ dependencies = [
  "min-lxmf",
  "min-packet",
  "min-path",
+ "min-ratchet",
  "min-resource",
  "min-store",
  "min-transport",

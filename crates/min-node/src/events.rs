@@ -57,6 +57,20 @@ pub enum NodeEvent {
         link_id: [u8; 16],
         role: LinkRole,
     },
+    /// A-S4c2: PQXDH→MLS secure session с пиром установлен (1:1). UI рисует
+    /// shield-индикатор (A-S4d). `dest_hash` = LXMF dest пира. `role`
+    /// Initiator/Responder — кто кому отправил BUNDLE_REQUEST.
+    SecureSessionEstablished {
+        dest_hash: [u8; 16],
+        role: LinkRole,
+    },
+    /// A-S4c2: secure session НЕ установлен (timeout / identity-binding /
+    /// MLS-join-error / LP rejected). UI должен снять «устанавливается…»
+    /// и оставить shield серым. `reason` — короткая диагностика.
+    SecureSessionFailed {
+        dest_hash: [u8; 16],
+        reason: String,
+    },
     /// Прогресс/итог отправки LXMF-сообщения (Stage-4 Phase 3a).
     /// `send_id` совпадает с тем, что вернул `NodeApi::send_lxmf` caller'у.
     /// `Delivered` эмитится **дважды** — отдельно для Packet и Lxmf PROOF,
@@ -119,6 +133,26 @@ pub enum NodeCommand {
     /// PIN/биометрии. Caller (Kotlin `AppContainer.unlock`) передаёт DEK
     /// re-unsealed из Keystore.
     DekUnlock { dek: [u8; 32] },
+    /// A-S4c2 strict-explicit (НЕ auto-route на SendLxmf): инициировать
+    /// PQXDH→MLS handshake к пиру. HIT (path известен) → direct-Link
+    /// initiator → BUNDLE_REQUEST поверх Link. Дублирующий вызов к тому
+    /// же `dest_hash` пока Pending = no-op (idempotent); Established =
+    /// эвикт старой сессии и rehandshake (carry `[A-S4c2-multiple-secure-per-peer]`).
+    /// MISS (path неизвестен) → SecureSessionFailed{reason="no path"};
+    /// pathfinder-resume для secure-сессий = carry `[A-S4c2-miss-resume]`.
+    EstablishSecureSession { dest_hash: [u8; 16] },
+    /// A-S4c2 strict-explicit: отправить LXMF поверх Established secure
+    /// session (MLS app-message). Если нет Established session к
+    /// `recipient_hash` ⇒ `SendStatus::Failed{reason="no secure session"}`
+    /// (НЕ молчаливый fallback на clear SendLxmf — explicit user-choice;
+    /// auto-route = carry `[A-S4c2-auto-route]`). Подмножество SendLxmf:
+    /// без attachments/ttl/reply в A-S4c2; UX будет в A-S4d (или carry).
+    SendLxmfSecure {
+        send_id: String,
+        recipient_hash: [u8; 16],
+        title: Vec<u8>,
+        content: Vec<u8>,
+    },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был

@@ -30,6 +30,9 @@ use crate::pathfinder::random_tag;
 use crate::relay::{
     prepare_relayed_announce, prepare_relayed_data, prepare_relayed_path_request, TagCache,
 };
+use crate::ratchet_session::{
+    is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
+};
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
 
@@ -92,6 +95,18 @@ struct PendingResourceLink {
 /// Link. Урок G1/G2 live_links — без GC `pending_links` копился бы
 /// при недостижимом пире. Config-вынос = YAGNI (advisor).
 const RESOURCE_LINK_TTL: Duration = Duration::from_secs(10);
+
+/// A-S4c2: исходящий direct-Link инициирован под PQXDH→MLS handshake
+/// (отдельная map от `pending_links`, потому что post-LP-action разный —
+/// Resource start_send vs RatchetRegistry::on_link_established_as_initiator).
+struct PendingRatchetLink {
+    pending: crate::link_initiator::PendingLink,
+    peer_dest_hash: [u8; 16],
+    created_at: tokio::time::Instant,
+}
+
+/// A-S4c2: TTL ожидания LP для ratchet-Link. Симметрично [`RESOURCE_LINK_TTL`].
+const RATCHET_LINK_TTL: Duration = Duration::from_secs(10);
 
 /// Период wakeup-тика для проверки `pending_path` deadline'ов. Точные
 /// deadlines хранятся в `PathPhase` — тик лишь периодически просыпается
@@ -246,6 +261,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // per-Link Resource-контексты (initiator и responder, keyed by link_id).
     let mut pending_links: HashMap<[u8; 16], PendingResourceLink> = HashMap::new();
     let mut resource_links: HashMap<[u8; 16], ResourceLinkContext> = HashMap::new();
+    // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
+    let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
+    let mut pending_ratchet_links: HashMap<[u8; 16], PendingRatchetLink> = HashMap::new();
     let mut path_retry_tick =
         tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
@@ -342,6 +360,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         &events_tx,
                         &mut pending_path,
                         &mut pending_links,
+                        &mut pending_ratchet_links,
+                        &mut ratchet_registry,
+                        &link_registry,
                         &pathfinder_cfg,
                     ).await;
                 }
@@ -392,6 +413,32 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             },
                         });
                     }
+                }
+                // A-S4c2: pending_ratchet_links TTL — LP не пришёл
+                // → SecureSessionFailed.
+                let expired_rl: Vec<[u8; 16]> = pending_ratchet_links
+                    .iter()
+                    .filter(|(_, prl)| {
+                        now.duration_since(prl.created_at) > RATCHET_LINK_TTL
+                    })
+                    .map(|(k, _)| *k)
+                    .collect();
+                for link_id in expired_rl {
+                    if let Some(prl) = pending_ratchet_links.remove(&link_id) {
+                        emit(&events_tx, NodeEvent::SecureSessionFailed {
+                            dest_hash: prl.peer_dest_hash,
+                            reason: "ratchet Link handshake timeout (no LinkProof)".into(),
+                        });
+                    }
+                }
+                // A-S4c2: gc_expired эвиктит Pending* старше RATCHET_PENDING_TTL.
+                let now_std = std::time::Instant::now();
+                let expired_sessions = ratchet_registry.gc_expired(now_std);
+                for dest_hash in expired_sessions {
+                    emit(&events_tx, NodeEvent::SecureSessionFailed {
+                        dest_hash,
+                        reason: "ratchet handshake timeout (>30s без завершения)".into(),
+                    });
                 }
             }
 
@@ -662,11 +709,108 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 tracing::debug!(?from, "data from peer");
                                 if data.destination_type == PacketDestinationType::Link {
                                     let link_id = data.destination_hash;
-                                    // R4b-integ: RESOURCE-контекст на живом
-                                    // Resource-Link → ResourceLinkContext
-                                    // (peek ДО decrypt; иначе — нетронутый
-                                    // handle_incoming_link_data).
-                                    if is_resource_context(data.context)
+                                    // A-S4c2: RATCHET-контекст peek ДО Resource
+                                    // (новый dedicated 0x10 — не пересекается).
+                                    if is_ratchet_context(data.context) {
+                                        if let Some(dk) =
+                                            link_registry.derived_key(&link_id)
+                                        {
+                                            let peer_lookup = |dh: &[u8; 16]| {
+                                                path_table.get(dh).map(|e| {
+                                                    let mut out = [0u8; 32];
+                                                    out.copy_from_slice(
+                                                        &e.public_identity.to_bytes()[32..],
+                                                    );
+                                                    out
+                                                })
+                                            };
+                                            match ratchet_registry.on_link_message(
+                                                link_id, dk, &data.encrypted_token,
+                                                &me, peer_lookup,
+                                            ) {
+                                                Ok(actions) => {
+                                                    link_registry.note_inbound(
+                                                        &link_id, std::time::Instant::now(),
+                                                    );
+                                                    for a in actions {
+                                                        match a {
+                                                            RatchetAction::SendOnLink {
+                                                                link_id: lid,
+                                                                wrapper_flags,
+                                                                plain,
+                                                            } => {
+                                                                let wrapped = wrap_for_ratchet(
+                                                                    &plain, wrapper_flags, &dk,
+                                                                );
+                                                                let pkt =
+                                                                    DataPacket::new_for_link(
+                                                                        lid, wrapped,
+                                                                        min_packet::CONTEXT_RATCHET,
+                                                                    );
+                                                                transport.broadcast(
+                                                                    pkt.to_bytes(),
+                                                                ).await;
+                                                            }
+                                                            RatchetAction::Established {
+                                                                dest_hash, role,
+                                                            } => {
+                                                                emit(&events_tx,
+                                                                    NodeEvent::SecureSessionEstablished {
+                                                                        dest_hash, role,
+                                                                    });
+                                                            }
+                                                            RatchetAction::Failed {
+                                                                dest_hash, reason,
+                                                            } => {
+                                                                emit(&events_tx,
+                                                                    NodeEvent::SecureSessionFailed {
+                                                                        dest_hash, reason,
+                                                                    });
+                                                            }
+                                                            RatchetAction::DecryptedApp {
+                                                                dest_hash: _, plaintext,
+                                                            } => {
+                                                                if let Some(lxmf) =
+                                                                    crate::handlers::ingest_link_lxmf(
+                                                                        &plaintext, &path_table,
+                                                                        Some(&store),
+                                                                    )
+                                                                {
+                                                                    emit(&events_tx,
+                                                                        NodeEvent::LxmfReceived {
+                                                                            source_hash:
+                                                                                lxmf.source_hash,
+                                                                            timestamp:
+                                                                                lxmf.timestamp,
+                                                                            title: lxmf.title,
+                                                                            content:
+                                                                                lxmf.content,
+                                                                            verified:
+                                                                                lxmf.verified,
+                                                                            reply_quote:
+                                                                                lxmf.reply_quote,
+                                                                            image: lxmf.image,
+                                                                            files:
+                                                                                lxmf.files,
+                                                                        });
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    warn!(error = %e,
+                                                        link_id = %hex::encode(link_id),
+                                                        "ratchet on_link_message failed");
+                                                }
+                                            }
+                                        } else {
+                                            tracing::debug!(
+                                                link_id = %hex::encode(link_id),
+                                                "ratchet-data на Link без derived_key, игнор"
+                                            );
+                                        }
+                                    } else if is_resource_context(data.context)
                                         && resource_links.contains_key(&link_id)
                                     {
                                         let rctx =
@@ -793,9 +937,88 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 );
                             }
                             IncomingPacket::LinkProof(lp) => {
-                                // R4b-integ: matched pending_links →
-                                // complete handshake, start Resource send.
-                                if let Some(pl) = pending_links.remove(&lp.link_id) {
+                                // A-S4c2: ratchet-Link LP — отдельная map от
+                                // pending_links (post-LP-action разный).
+                                if let Some(prl) = pending_ratchet_links.remove(&lp.link_id) {
+                                    match crate::link_initiator::complete_initiated_link(
+                                        &prl.pending, &lp,
+                                    ) {
+                                        Some(dk) => {
+                                            let link_id = prl.pending.expected_link_id;
+                                            let now = std::time::Instant::now();
+                                            link_registry.insert(
+                                                link_state::LinkSession {
+                                                    link_id,
+                                                    derived_key: Zeroizing::new(dk),
+                                                    role: link_state::LinkRole::Initiator,
+                                                    target_kind:
+                                                        link_state::LinkTargetKind::Delivery,
+                                                    state: link_state::LinkState::Active,
+                                                    activated_at: now,
+                                                    last_inbound: now,
+                                                    last_keepalive_sent: None,
+                                                },
+                                            );
+                                            emit(&events_tx, NodeEvent::LinkEstablished {
+                                                link_id,
+                                                role: crate::events::LinkRole::Initiator,
+                                            });
+                                            match ratchet_registry
+                                                .on_link_established_as_initiator(
+                                                    prl.peer_dest_hash, link_id,
+                                                )
+                                            {
+                                                Ok(actions) => {
+                                                    for a in actions {
+                                                        if let RatchetAction::SendOnLink {
+                                                            link_id: lid,
+                                                            wrapper_flags,
+                                                            plain,
+                                                        } = a
+                                                        {
+                                                            let wrapped = wrap_for_ratchet(
+                                                                &plain, wrapper_flags, &dk,
+                                                            );
+                                                            let pkt = DataPacket::new_for_link(
+                                                                lid, wrapped,
+                                                                min_packet::CONTEXT_RATCHET,
+                                                            );
+                                                            transport.broadcast(
+                                                                pkt.to_bytes(),
+                                                            ).await;
+                                                        }
+                                                    }
+                                                    info!(
+                                                        dest = %hex::encode(prl.peer_dest_hash),
+                                                        link_id = %hex::encode(link_id),
+                                                        "A-S4c2: Link up → BUNDLE_REQUEST sent"
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    warn!(error = %e,
+                                                        "ratchet on_link_established failed");
+                                                    emit(&events_tx,
+                                                        NodeEvent::SecureSessionFailed {
+                                                            dest_hash: prl.peer_dest_hash,
+                                                            reason: format!(
+                                                                "on_link_established: {e}"
+                                                            ),
+                                                        });
+                                                }
+                                            }
+                                        }
+                                        None => {
+                                            warn!(?from,
+                                                link_id = %hex::encode(lp.link_id),
+                                                "LP verify failed — ratchet Link rejected");
+                                            emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                                dest_hash: prl.peer_dest_hash,
+                                                reason: "Link handshake rejected (LP verify)"
+                                                    .into(),
+                                            });
+                                        }
+                                    }
+                                } else if let Some(pl) = pending_links.remove(&lp.link_id) {
                                     match crate::link_initiator::complete_initiated_link(
                                         &pl.pending, &lp,
                                     ) {
@@ -959,6 +1182,9 @@ async fn handle_command<T: Transport>(
     events_tx: &Option<mpsc::Sender<NodeEvent>>,
     pending_path: &mut HashMap<[u8; 16], PendingResolve>,
     pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
+    pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
+    ratchet_registry: &mut RatchetRegistry,
+    link_registry: &LinkRegistry,
     pathfinder_cfg: &PathfinderConfig,
 ) {
     match cmd {
@@ -1240,6 +1466,149 @@ async fn handle_command<T: Transport>(
             // PIN/биометрии. Caller (Kotlin) re-unseal'ит Keystore-blob.
             store.unlock(dek);
             info!("SEC-9: Store unlocked — at-rest операции возобновлены");
+        }
+        NodeCommand::EstablishSecureSession { dest_hash } => {
+            // A-S4c2: HIT-only слайс (carry [A-S4c2-miss-resume]). Если уже
+            // Established — игнор (idempotent); если уже Pending — Err
+            // (от start_initiator). MISS → честный Failed{no path}.
+            if ratchet_registry.is_established(&dest_hash) {
+                info!(
+                    dest = %hex::encode(dest_hash),
+                    "EstablishSecureSession: уже Established, идемпотентный игнор"
+                );
+                return;
+            }
+            let Some(path_entry) = path_table.get(&dest_hash) else {
+                emit(
+                    events_tx,
+                    NodeEvent::SecureSessionFailed {
+                        dest_hash,
+                        reason: "no path к peer (carry [A-S4c2-miss-resume])".into(),
+                    },
+                );
+                return;
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            if let Err(e) = ratchet_registry.start_initiator(dest_hash, me) {
+                emit(
+                    events_tx,
+                    NodeEvent::SecureSessionFailed {
+                        dest_hash,
+                        reason: format!("start_initiator: {e}"),
+                    },
+                );
+                return;
+            }
+            // Direct-Link initiator (mirror R4b-integ HIT-large-attach).
+            let built_lr = crate::link_initiator::build_direct_link_request(
+                dest_hash,
+                recipient_pub.to_bytes(),
+            );
+            let expected_link_id = built_lr.pending.expected_link_id;
+            transport.broadcast(built_lr.lr.to_bytes()).await;
+            pending_ratchet_links.insert(
+                expected_link_id,
+                PendingRatchetLink {
+                    pending: built_lr.pending,
+                    peer_dest_hash: dest_hash,
+                    created_at: tokio::time::Instant::now(),
+                },
+            );
+            info!(
+                dest = %hex::encode(dest_hash),
+                link_id = %hex::encode(expected_link_id),
+                "A-S4c2: secure session → direct-Link initiated"
+            );
+        }
+        NodeCommand::SendLxmfSecure {
+            send_id,
+            recipient_hash,
+            title: _title,
+            content,
+        } => {
+            // A-S4c2 scope: title не пробрасывается в LXMF wire (carry —
+            // UX заходит позже A-S4d). content + dest_hash достаточны для
+            // proof-of-flow gate. ttl/reply/attachments = carry.
+            // A-S4c2 strict-explicit: требует Established. NoSession → Failed,
+            // НЕ молчаливый fallback (carry [A-S4c2-auto-route]).
+            if !ratchet_registry.is_established(&recipient_hash) {
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: "no secure session to recipient \
+                                     (вызовите EstablishSecureSession)"
+                                .into(),
+                        },
+                    },
+                );
+                return;
+            }
+            // Build signed LXMF wire (как Resource-over-Link тело).
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let lxmf_wire =
+                min_lxmf::build_with_ttl(me, recipient_hash, timestamp, &content, None);
+            let action = match ratchet_registry.encrypt_app(&recipient_hash, &lxmf_wire) {
+                Ok(a) => a,
+                Err(e) => {
+                    emit(
+                        events_tx,
+                        NodeEvent::SendReceipt {
+                            send_id,
+                            status: SendStatus::Failed {
+                                reason: format!("ratchet encrypt: {e}"),
+                            },
+                        },
+                    );
+                    return;
+                }
+            };
+            let RatchetAction::SendOnLink {
+                link_id,
+                wrapper_flags,
+                plain,
+            } = action
+            else {
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: "ratchet encrypt: неожиданный action".into(),
+                        },
+                    },
+                );
+                return;
+            };
+            let Some(link_key) = link_registry.derived_key(&link_id) else {
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: format!(
+                                "link {} session не активна (teardown?)",
+                                hex::encode(link_id)
+                            ),
+                        },
+                    },
+                );
+                return;
+            };
+            let wrapped = wrap_for_ratchet(&plain, wrapper_flags, &link_key);
+            let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
+            transport.broadcast(pkt.to_bytes()).await;
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Sending,
+                },
+            );
         }
     }
 }

@@ -17,6 +17,7 @@ pub mod node;
 pub mod nonce_cache;
 pub mod pathfinder;
 pub mod propagation;
+pub mod ratchet_session;
 pub mod relay;
 pub mod resource_session;
 pub mod sender;

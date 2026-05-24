@@ -11,8 +11,12 @@
 //! (это делает A-S4c2 wiring; здесь чистые байты subtype||payload).
 //!
 //! - **`0x01` BUNDLE_REQUEST** — Alice → Bob:
-//!   `subtype(1) | bundle_wire(1217)` = 1218B fixed.
+//!   `subtype(1) | initiator_lxmf_dest_hash(16) | bundle_wire(1217)` = 1234B fixed.
 //!   Bundle = [`crate::pqxdh::InitiatorBundle::to_wire_bytes`].
+//!   `initiator_lxmf_dest_hash` нужен Bob'у для identity-binding (lookup
+//!   alice's long-term Ed25519 в path_table) и для адресации
+//!   `NodeEvent::SecureSessionEstablished` обратно UI — Link-уровень
+//!   сообщает только эфемерный pub, не long-term identity.
 //!
 //! - **`0x02` RESPONSE_AND_KP** — Bob → Alice:
 //!   `subtype(1) | response_wire(1121) | psk_id_len(4 BE) | psk_id(N)
@@ -54,18 +58,27 @@ pub const HS_TYPE_WELCOME: u8 = 0x03;
 /// id'ов между параллельными сессиями в одном provider'е).
 pub const PSK_LABEL_LEN: usize = 16;
 
+/// Длина identity-binding-якоря (LXMF dest_hash) в BUNDLE_REQUEST.
+pub const INITIATOR_DEST_HASH_LEN: usize = 16;
+
 /// State-machine инициатора handshake'а (Alice).
 pub struct HandshakeInitiator {
     identity: Option<Identity>,
+    my_dest_hash: [u8; INITIATOR_DEST_HASH_LEN],
     eph: Option<InitiatorEphemeral>,
     session: Option<Session>,
 }
 
 impl HandshakeInitiator {
     /// Создаёт инициатора. Не отправляет ничего — звать [`Self::start`].
-    pub fn new(identity: Identity) -> Self {
+    ///
+    /// `my_lxmf_dest_hash` — собственный LXMF dest_hash инициатора; Bob
+    /// использует его для lookup'а Alice's long-term Ed25519 в path_table
+    /// (identity-binding ⇒ MITM-reject если KP.signature_key не совпал).
+    pub fn new(identity: Identity, my_lxmf_dest_hash: [u8; INITIATOR_DEST_HASH_LEN]) -> Self {
         Self {
             identity: Some(identity),
+            my_dest_hash: my_lxmf_dest_hash,
             eph: None,
             session: None,
         }
@@ -79,7 +92,7 @@ impl HandshakeInitiator {
         }
         let (eph, bundle) = initiator_start();
         self.eph = Some(eph);
-        Ok(encode_bundle_request(&bundle))
+        Ok(encode_bundle_request(&self.my_dest_hash, &bundle))
     }
 
     /// Шаг 3 (после получения `RESPONSE_AND_KP` от Bob'а): восстанавливает
@@ -130,13 +143,19 @@ impl HandshakeResponder {
 
     /// Шаг 2 (RT1↓): принимает `BUNDLE_REQUEST` от Alice'ы, выполняет
     /// PQXDH-responder, регистрирует свой PSK с свежим label, формирует
-    /// свой KeyPackage. Возвращает сериализованный `RESPONSE_AND_KP`.
-    pub fn on_bundle_request(&mut self, msg: &[u8]) -> Result<Vec<u8>, RatchetError> {
+    /// свой KeyPackage. Возвращает кортеж `(initiator_lxmf_dest_hash,
+    /// response_bytes)` — `initiator_lxmf_dest_hash` нужен caller'у в
+    /// min-node для identity-binding (lookup peer's Ed25519 в path_table)
+    /// и для записи Pending → Established по dest_hash.
+    pub fn on_bundle_request(
+        &mut self,
+        msg: &[u8],
+    ) -> Result<([u8; INITIATOR_DEST_HASH_LEN], Vec<u8>), RatchetError> {
         let identity_ref = self
             .identity
             .as_ref()
             .ok_or_else(|| RatchetError::Library("identity уже потреблена".into()))?;
-        let bundle = decode_bundle_request(msg)?;
+        let (initiator_dest_hash, bundle) = decode_bundle_request(msg)?;
         let (hybrid, response) = responder_complete(&bundle, HANDSHAKE_CONTEXT)?;
 
         // Bob — создатель PSK id (только он знает hybrid одновременно с RNG).
@@ -147,7 +166,10 @@ impl HandshakeResponder {
         let psk_id_bytes = psk_handle.id_bytes()?;
 
         let kp_bytes = identity_ref.keypackage()?;
-        Ok(encode_response_and_kp(&response, &psk_id_bytes, &kp_bytes))
+        Ok((
+            initiator_dest_hash,
+            encode_response_and_kp(&response, &psk_id_bytes, &kp_bytes),
+        ))
     }
 
     /// Шаг 4 (после получения `WELCOME` от Alice'ы): join'ится → Established.
@@ -169,20 +191,30 @@ impl HandshakeResponder {
 
 // ---- Codecs ----
 
-fn encode_bundle_request(bundle: &InitiatorBundle) -> Vec<u8> {
+/// Полная длина BUNDLE_REQUEST на проводе (subtype + dest_hash + bundle).
+pub const BUNDLE_REQUEST_WIRE_LEN: usize =
+    1 + INITIATOR_DEST_HASH_LEN + PQXDH_BUNDLE_WIRE_LEN;
+
+fn encode_bundle_request(
+    initiator_dest_hash: &[u8; INITIATOR_DEST_HASH_LEN],
+    bundle: &InitiatorBundle,
+) -> Vec<u8> {
     let bw = bundle.to_wire_bytes();
-    let mut out = Vec::with_capacity(1 + bw.len());
+    let mut out = Vec::with_capacity(BUNDLE_REQUEST_WIRE_LEN);
     out.push(HS_TYPE_BUNDLE_REQUEST);
+    out.extend_from_slice(initiator_dest_hash);
     out.extend_from_slice(&bw);
     out
 }
 
-fn decode_bundle_request(msg: &[u8]) -> Result<InitiatorBundle, RatchetError> {
-    if msg.len() != 1 + PQXDH_BUNDLE_WIRE_LEN {
+fn decode_bundle_request(
+    msg: &[u8],
+) -> Result<([u8; INITIATOR_DEST_HASH_LEN], InitiatorBundle), RatchetError> {
+    if msg.len() != BUNDLE_REQUEST_WIRE_LEN {
         return Err(codec_err(format!(
             "BUNDLE_REQUEST: длина {} ≠ {}",
             msg.len(),
-            1 + PQXDH_BUNDLE_WIRE_LEN
+            BUNDLE_REQUEST_WIRE_LEN
         )));
     }
     if msg[0] != HS_TYPE_BUNDLE_REQUEST {
@@ -191,7 +223,10 @@ fn decode_bundle_request(msg: &[u8]) -> Result<InitiatorBundle, RatchetError> {
             HS_TYPE_BUNDLE_REQUEST, msg[0]
         )));
     }
-    InitiatorBundle::from_wire_bytes(&msg[1..])
+    let mut dest_hash = [0u8; INITIATOR_DEST_HASH_LEN];
+    dest_hash.copy_from_slice(&msg[1..1 + INITIATOR_DEST_HASH_LEN]);
+    let bundle = InitiatorBundle::from_wire_bytes(&msg[1 + INITIATOR_DEST_HASH_LEN..])?;
+    Ok((dest_hash, bundle))
 }
 
 fn encode_response_and_kp(
