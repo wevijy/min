@@ -24,6 +24,7 @@
 //! - in-memory provider (тест-каркас; биндинг к `min-store` отложен до A-S3+);
 //! - НЕТ `min-node`-интеграции, НЕТ `ml-kem` (PQXDH = A-S2).
 
+pub mod handshake;
 pub mod pqxdh;
 
 use openmls::group::{MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedWelcome};
@@ -61,7 +62,7 @@ fn lib_err<E: std::fmt::Display>(e: E) -> RatchetError {
     RatchetError::Library(e.to_string())
 }
 
-fn codec_err<E: std::fmt::Display>(e: E) -> RatchetError {
+pub(crate) fn codec_err<E: std::fmt::Display>(e: E) -> RatchetError {
     RatchetError::Codec(e.to_string())
 }
 
