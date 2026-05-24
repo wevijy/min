@@ -10,7 +10,7 @@
 //!   `messages.db` self-contained.
 //! - **foreign_keys = ON** — `proof_index.outbox_id` каскад при удалении outbox row.
 //! - **Версионирование схемы** — таблица `schema_version`, миграция через
-//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v8.
+//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v9.
 
 use std::path::Path;
 
@@ -44,6 +44,16 @@ pub enum StoreError {
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// MSGR-REACT (v9): какой из двух reaction-слотов в строке (mine/theirs).
+/// Direction-relative: «mine» — реакция текущего устройства, «theirs» —
+/// реакция другой стороны. Передаётся в `{inbox,outbox}_set_reaction`,
+/// которое мапит на пару колонок `reaction_{mine|theirs}_{emoji,at_ms}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReactionSide {
+    Mine,
+    Theirs,
+}
 
 /// SEC-1 Tier-2 HKDF domain-separation для messages.db BLOB-колонок.
 /// Отличается от identity-домена (`min-ffi` `min-identity-at-rest-v1`) →
@@ -230,6 +240,10 @@ impl Store {
             tx.execute_batch(include_str!("migrations/0008_read_receipts.sql"))?;
             tx.execute("INSERT INTO schema_version (version) VALUES (8)", [])?;
         }
+        if current < 9 {
+            tx.execute_batch(include_str!("migrations/0009_reactions.sql"))?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (9)", [])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -353,7 +367,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
     }
 
     #[test]
@@ -399,7 +413,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -433,7 +447,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
@@ -476,7 +490,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         // Колонки content/title существуют и NULL для legacy строки.
         let content: Option<Vec<u8>> = s
             .conn
@@ -533,7 +547,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         // Старые данные v3 выжили.
         let payload: Vec<u8> = s
             .conn
@@ -598,7 +612,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         // Старые v4-строки выжили.
         let payload: Vec<u8> = s
             .conn

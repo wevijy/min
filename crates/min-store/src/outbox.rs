@@ -15,7 +15,7 @@
 
 use rusqlite::{params, OptionalExtension};
 
-use crate::{Result, Store};
+use crate::{ReactionSide, Result, Store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -84,6 +84,14 @@ pub struct OutboxEntry {
     /// MSGR-READ (v8): wall-clock момент применения receipt'а
     /// (UI-статус «прочитано»). `None` = не прочитано.
     pub read_at_ms: Option<i64>,
+    /// MSGR-REACT (v9): моя self-react на собственное outbox-сообщение.
+    /// `None` = не реагировал/снято.
+    pub reaction_mine_emoji: Option<String>,
+    pub reaction_mine_at_ms: Option<i64>,
+    /// MSGR-REACT (v9): реакция peer'а на моё outbox-сообщение.
+    /// `None` = peer не реагировал/снял.
+    pub reaction_theirs_emoji: Option<String>,
+    pub reaction_theirs_at_ms: Option<i64>,
 }
 
 impl Store {
@@ -144,7 +152,7 @@ impl Store {
     pub fn outbox_get_by_send_id(&self, send_id: &str) -> Result<Option<OutboxEntry>> {
         let raw = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
                  FROM outbox WHERE send_id = ?1",
                 params![send_id],
                 row_to_raw,
@@ -233,6 +241,37 @@ impl Store {
         Ok(n as u64)
     }
 
+    /// MSGR-REACT (v9): задать/снять emoji-реакцию для outbox-строки,
+    /// идентифицируемой парой `(dest_hash=peer_hash, lxmf_timestamp_f64=
+    /// target_ts_f64)`. Зеркало `inbox_set_reaction` (см. её doc).
+    ///
+    /// `emoji=""` ⇒ clear (NULL обеих колонок слота, LWW). Возвращает
+    /// число обновлённых строк (0 = target не найден).
+    pub fn outbox_set_reaction(
+        &self,
+        peer_hash: [u8; 16],
+        target_ts_f64: f64,
+        side: ReactionSide,
+        emoji: &str,
+        now_ms: i64,
+    ) -> Result<u64> {
+        let (emoji_col, at_col) = match side {
+            ReactionSide::Mine => ("reaction_mine_emoji", "reaction_mine_at_ms"),
+            ReactionSide::Theirs => ("reaction_theirs_emoji", "reaction_theirs_at_ms"),
+        };
+        let (emoji_val, at_val): (Option<&str>, Option<i64>) =
+            if emoji.is_empty() { (None, None) } else { (Some(emoji), Some(now_ms)) };
+        let sql = format!(
+            "UPDATE outbox SET {emoji_col} = ?3, {at_col} = ?4 \
+             WHERE dest_hash = ?1 AND lxmf_timestamp_f64 = ?2"
+        );
+        let n = self.conn.execute(
+            &sql,
+            params![&peer_hash[..], target_ts_f64, emoji_val, at_val],
+        )?;
+        Ok(n as u64)
+    }
+
     /// Перезаписать payload outbox-строки. Используется Phase 3b pathfinder'ом:
     /// при path-miss строка инсёртится с пустым payload, после AnnounceReceived
     /// payload восстанавливается через `build_lxmf_datapacket`.
@@ -281,7 +320,7 @@ impl Store {
     ) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC, id ASC \
@@ -324,7 +363,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let raws: Vec<RawOutbox> = {
             let mut stmt = tx.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC \
@@ -393,6 +432,10 @@ impl Store {
                 reply_quote,
                 lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
                 read_at_ms: raw.read_at_ms,
+                reaction_mine_emoji: raw.reaction_mine_emoji,
+                reaction_mine_at_ms: raw.reaction_mine_at_ms,
+                reaction_theirs_emoji: raw.reaction_theirs_emoji,
+                reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
             });
         }
         tx.commit()?;
@@ -463,7 +506,7 @@ impl Store {
     pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
         let raw = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
                  FROM outbox WHERE id = ?1",
                 params![id],
                 row_to_raw,
@@ -480,7 +523,7 @@ impl Store {
         // корректно исключает legacy <v3 (там content реально NULL).
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
                  FROM outbox \
                  WHERE content IS NOT NULL \
                  ORDER BY created_at_ms ASC, id ASC \
@@ -538,6 +581,10 @@ impl Store {
                 reply_quote,
                 lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
                 read_at_ms: raw.read_at_ms,
+                reaction_mine_emoji: raw.reaction_mine_emoji,
+                reaction_mine_at_ms: raw.reaction_mine_at_ms,
+                reaction_theirs_emoji: raw.reaction_theirs_emoji,
+                reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
             },
             pl || cl || tl || ql,
         ))
@@ -602,6 +649,10 @@ struct RawOutbox {
     reply_quote: Option<Vec<u8>>,
     lxmf_timestamp_f64: Option<f64>,
     read_at_ms: Option<i64>,
+    reaction_mine_emoji: Option<String>,
+    reaction_mine_at_ms: Option<i64>,
+    reaction_theirs_emoji: Option<String>,
+    reaction_theirs_at_ms: Option<i64>,
 }
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -636,6 +687,10 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         reply_quote: row.get(11)?,
         lxmf_timestamp_f64: row.get(12)?,
         read_at_ms: row.get(13)?,
+        reaction_mine_emoji: row.get(14)?,
+        reaction_mine_at_ms: row.get(15)?,
+        reaction_theirs_emoji: row.get(16)?,
+        reaction_theirs_at_ms: row.get(17)?,
     })
 }
 
@@ -1116,6 +1171,64 @@ mod tests {
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().read_at_ms, Some(5000),
             "оригинальный read_at_ms не перетёрт",
+        );
+    }
+
+    // ── MSGR-REACT (v9): outbox_set_reaction ─────────────────────────────
+
+    #[test]
+    fn outbox_set_reaction_both_slots_independent_and_clear() {
+        // mine/theirs пишутся в разные колонки; empty emoji = clear.
+        let store = Store::open_in_memory().unwrap();
+        let peer = [0xBB; 16];
+        let id = store.outbox_insert(peer, b"hi", 1_000).unwrap();
+        store.outbox_set_lxmf_timestamp(id, 1.5).unwrap();
+
+        let n = store.outbox_set_reaction(peer, 1.5, ReactionSide::Theirs, "👍", 2_000).unwrap();
+        assert_eq!(n, 1);
+        let row = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(row.reaction_theirs_emoji.as_deref(), Some("👍"));
+        assert_eq!(row.reaction_theirs_at_ms, Some(2_000));
+        assert!(row.reaction_mine_emoji.is_none());
+
+        // Добавить mine отдельно.
+        let n = store.outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "🔥", 2_500).unwrap();
+        assert_eq!(n, 1);
+        let row = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(row.reaction_theirs_emoji.as_deref(), Some("👍"), "theirs не задет");
+        assert_eq!(row.reaction_mine_emoji.as_deref(), Some("🔥"));
+
+        // Clear theirs (empty emoji).
+        let n = store.outbox_set_reaction(peer, 1.5, ReactionSide::Theirs, "", 3_000).unwrap();
+        assert_eq!(n, 1);
+        let row = store.outbox_get(id).unwrap().unwrap();
+        assert!(row.reaction_theirs_emoji.is_none());
+        assert!(row.reaction_theirs_at_ms.is_none());
+        assert_eq!(row.reaction_mine_emoji.as_deref(), Some("🔥"), "mine выжил");
+    }
+
+    #[test]
+    fn outbox_set_reaction_no_match_returns_zero() {
+        // Не совпало по peer ИЛИ ts ⇒ 0 affected, не ошибка.
+        let store = Store::open_in_memory().unwrap();
+        let peer = [0xBB; 16];
+        let id = store.outbox_insert(peer, b"hi", 1_000).unwrap();
+        // Без set_lxmf_timestamp колонка NULL ≠ 1.5
+        assert_eq!(
+            store.outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "👍", 1).unwrap(),
+            0
+        );
+        store.outbox_set_lxmf_timestamp(id, 1.5).unwrap();
+        // Чужой peer.
+        let other = [0xCC; 16];
+        assert_eq!(
+            store.outbox_set_reaction(other, 1.5, ReactionSide::Mine, "👍", 1).unwrap(),
+            0
+        );
+        // Целевой ОК.
+        assert_eq!(
+            store.outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "👍", 1).unwrap(),
+            1
         );
     }
 }

@@ -2,7 +2,7 @@
 
 use rusqlite::params;
 
-use crate::{Result, Store};
+use crate::{ReactionSide, Result, Store};
 
 #[derive(Debug, Clone)]
 pub struct InboxEntry {
@@ -21,6 +21,15 @@ pub struct InboxEntry {
     /// использует MAX по пиру для построения cursor read-receipt'а
     /// (`inbox_max_lxmf_timestamp`). NOT sealed.
     pub lxmf_timestamp_f64: Option<f64>,
+    /// MSGR-REACT (v9): emoji реакции ТЕКУЩЕГО устройства на эту строку
+    /// (моя реакция на peer'ово сообщение). `None` = не реагировал/снято.
+    pub reaction_mine_emoji: Option<String>,
+    pub reaction_mine_at_ms: Option<i64>,
+    /// MSGR-REACT (v9): emoji self-react peer'а на собственное сообщение
+    /// (peer оставил реакцию на свою же входящую к нам строку). `None` —
+    /// тривиальный случай.
+    pub reaction_theirs_emoji: Option<String>,
+    pub reaction_theirs_at_ms: Option<i64>,
 }
 
 /// Сырая строка как лежит в БД (BLOB'ы ещё sealed/legacy, не распечатаны).
@@ -33,6 +42,10 @@ struct RawInbox {
     read: bool,
     reply_quote: Option<Vec<u8>>,
     lxmf_timestamp_f64: Option<f64>,
+    reaction_mine_emoji: Option<String>,
+    reaction_mine_at_ms: Option<i64>,
+    reaction_theirs_emoji: Option<String>,
+    reaction_theirs_at_ms: Option<i64>,
 }
 
 impl Store {
@@ -68,7 +81,8 @@ impl Store {
     pub fn inbox_list(&self, limit: usize) -> Result<Vec<InboxEntry>> {
         let raw: Vec<RawInbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64 \
+                "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
+                        reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
                  FROM inbox ORDER BY received_at_ms DESC LIMIT ?1",
             )?;
             let rows = stmt
@@ -90,6 +104,10 @@ impl Store {
                         read: row.get::<_, i64>(5)? != 0,
                         reply_quote: row.get(6)?,
                         lxmf_timestamp_f64: row.get(7)?,
+                        reaction_mine_emoji: row.get(8)?,
+                        reaction_mine_at_ms: row.get(9)?,
+                        reaction_theirs_emoji: row.get(10)?,
+                        reaction_theirs_at_ms: row.get(11)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -137,6 +155,10 @@ impl Store {
                 read: r.read,
                 reply_quote,
                 lxmf_timestamp_f64: r.lxmf_timestamp_f64,
+                reaction_mine_emoji: r.reaction_mine_emoji,
+                reaction_mine_at_ms: r.reaction_mine_at_ms,
+                reaction_theirs_emoji: r.reaction_theirs_emoji,
+                reaction_theirs_at_ms: r.reaction_theirs_at_ms,
             });
         }
         Ok(out)
@@ -206,6 +228,42 @@ impl Store {
                 |row| row.get(0),
             )?;
         Ok(v)
+    }
+
+    /// MSGR-REACT (v9): задать/снять emoji-реакцию для inbox-строки,
+    /// идентифицируемой парой `(from_hash=peer_hash, lxmf_timestamp_f64=
+    /// target_ts_f64)`. Возвращает число обновлённых строк (0 = target
+    /// не найден — пред-v9 / NULL lxmf_ts; UI обычно показывает реакцию
+    /// оптимистично, но wire-side это no-op).
+    ///
+    /// `emoji` пустой (`""`) ⇒ NULL обеих колонок слота (clear,
+    /// эквивалент «снять реакцию»). Не-пустой ⇒ записать + at_ms.
+    /// LWW-семантика per-slot (mine/theirs не пересекаются).
+    pub fn inbox_set_reaction(
+        &self,
+        peer_hash: [u8; 16],
+        target_ts_f64: f64,
+        side: ReactionSide,
+        emoji: &str,
+        now_ms: i64,
+    ) -> Result<u64> {
+        let (emoji_col, at_col) = match side {
+            ReactionSide::Mine => ("reaction_mine_emoji", "reaction_mine_at_ms"),
+            ReactionSide::Theirs => ("reaction_theirs_emoji", "reaction_theirs_at_ms"),
+        };
+        let (emoji_val, at_val): (Option<&str>, Option<i64>) =
+            if emoji.is_empty() { (None, None) } else { (Some(emoji), Some(now_ms)) };
+        // SQL формируется из enum-маппа (whitelist колонок), НЕ из user-
+        // input — injection невозможен (только две константных пары).
+        let sql = format!(
+            "UPDATE inbox SET {emoji_col} = ?3, {at_col} = ?4 \
+             WHERE from_hash = ?1 AND lxmf_timestamp_f64 = ?2"
+        );
+        let n = self.conn.execute(
+            &sql,
+            params![&peer_hash[..], target_ts_f64, emoji_val, at_val],
+        )?;
+        Ok(n as u64)
     }
 }
 
@@ -396,6 +454,77 @@ mod tests {
         store.inbox_set_expires(id, None).unwrap(); // снять
         assert_eq!(store.purge_expired(9_999).unwrap(), 0);
         assert_eq!(store.inbox_list(10).unwrap().len(), 1);
+    }
+
+    // ── MSGR-REACT (v9): inbox_set_reaction ──────────────────────────────
+
+    #[test]
+    fn inbox_set_reaction_mine_then_theirs_independent_slots() {
+        // Два слота в одной строке независимы: mine vs theirs пишутся в
+        // разные колонки, LWW per-slot.
+        let store = Store::open_in_memory().unwrap();
+        let alice = [0xAA; 16];
+        let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
+        store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
+
+        // mine = 👍
+        let n = store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap();
+        assert_eq!(n, 1);
+        let row = &store.inbox_list(1).unwrap()[0];
+        assert_eq!(row.reaction_mine_emoji.as_deref(), Some("👍"));
+        assert_eq!(row.reaction_mine_at_ms, Some(2_000));
+        assert!(row.reaction_theirs_emoji.is_none());
+
+        // theirs = ❤️
+        let n = store.inbox_set_reaction(alice, 1.5, ReactionSide::Theirs, "❤️", 3_000).unwrap();
+        assert_eq!(n, 1);
+        let row = &store.inbox_list(1).unwrap()[0];
+        assert_eq!(row.reaction_mine_emoji.as_deref(), Some("👍"), "mine не задет");
+        assert_eq!(row.reaction_theirs_emoji.as_deref(), Some("❤️"));
+        assert_eq!(row.reaction_theirs_at_ms, Some(3_000));
+    }
+
+    #[test]
+    fn inbox_set_reaction_empty_emoji_clears_slot() {
+        // Empty emoji (wire unreact) ⇒ NULL обеих колонок слота.
+        let store = Store::open_in_memory().unwrap();
+        let alice = [0xAA; 16];
+        let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
+        store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
+        store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap();
+        // clear:
+        let n = store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "", 4_000).unwrap();
+        assert_eq!(n, 1);
+        let row = &store.inbox_list(1).unwrap()[0];
+        assert!(row.reaction_mine_emoji.is_none(), "emoji NULL");
+        assert!(row.reaction_mine_at_ms.is_none(), "at_ms NULL (парно)");
+    }
+
+    #[test]
+    fn inbox_set_reaction_no_match_returns_zero() {
+        // Target_ts/peer не найдены ⇒ 0 affected, не ошибка. Например,
+        // legacy-row без lxmf_timestamp_f64 (NULL) или неверный peer.
+        let store = Store::open_in_memory().unwrap();
+        let alice = [0xAA; 16];
+        let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
+        let _ = id; // namespace_кl
+        // ts не выставлен ⇒ NULL ≠ 1.5
+        assert_eq!(
+            store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap(),
+            0
+        );
+        // правильный ts, но чужой peer:
+        store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
+        let other = [0xBB; 16];
+        assert_eq!(
+            store.inbox_set_reaction(other, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap(),
+            0
+        );
+        // целевой ОК:
+        assert_eq!(
+            store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap(),
+            1
+        );
     }
 
     #[test]
