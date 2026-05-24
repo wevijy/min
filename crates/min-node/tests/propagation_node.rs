@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use min_crypto::{encrypt as identity_encrypt, Token};
+use min_crypto::{encrypt as identity_encrypt, Token, WireToken, WRAPPER_VERSION_V1};
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::handlers::{
@@ -45,12 +45,14 @@ fn session(kind: LinkTargetKind) -> LinkSession {
 }
 
 /// Зашифрованный Link-DataPacket с `0xC0 || msgpack([timebase,[m1,m2]])`.
+/// C-S1b (scope=2 non-Resource Link-data): payload обёрнут `WireToken::wrap`.
 fn batch_datapacket(messages: &[Vec<u8>]) -> DataPacket {
     let mut plain = vec![0xC0u8];
     plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages));
     // SEC-11: KEY: [u8; 64] — type-enforced AES-256.
     let token = Token::from_derived_key_256(&KEY);
-    let encrypted = token.encrypt(&plain);
+    let encrypted_inner = token.encrypt(&plain);
+    let encrypted = WireToken::wrap(&encrypted_inner, WRAPPER_VERSION_V1, 0, &KEY);
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 

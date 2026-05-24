@@ -325,8 +325,17 @@ pub fn handle_incoming_link_data(
     };
     // SEC-11: LinkRegistry::derived_key возвращает `[u8; 64]` — type-enforced
     // AES-256 без runtime-проверки длины.
+    // C-S1b (provisional, scope=2): non-Resource Link-data — unwrap external
+    // wrapper перед decrypt (см. `plans/long-investment-design.md` §C C2).
     let token = min_crypto::Token::from_derived_key_256(&key);
-    let plain = match token.decrypt(&data.encrypted_token) {
+    let inner = match min_crypto::WireToken::unwrap(&data.encrypted_token, &key) {
+        Ok((_v, _f, inner)) => inner,
+        Err(e) => {
+            warn!(error = ?e, "unwrap link data failed");
+            return;
+        }
+    };
+    let plain = match token.decrypt(inner) {
         Ok(p) => p,
         Err(e) => {
             warn!(error = %e, "decrypt link data failed");

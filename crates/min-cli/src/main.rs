@@ -750,16 +750,25 @@ async fn link_initiator(
     );
 
     // 6. Отправить тестовое сообщение через established Link: Token(derived_key)
-    //    encrypt поверх UTF-8 текста, обёртка в DataPacket с destination_type=LINK.
+    //    encrypt поверх UTF-8 текста, wrap external wrapper'ом, обёртка в
+    //    DataPacket с destination_type=LINK.
     // SEC-11: derive_session_key возвращает [u8; SESSION_KEY_LEN_AES256=64] —
     // type-enforced AES-256, без runtime-проверки длины.
+    // C-S1b (provisional, scope=2 non-Resource Link-data): payload обёрнут
+    // `WireToken::wrap` (anti-downgrade, см. `plans/long-investment-design.md` §C).
     let token = min_crypto::Token::from_derived_key_256(&derived_key);
     let plaintext = format!(
         "hello over Link from {} ({}!)",
         identity_name,
         me.public().hex_hash()
     );
-    let cipher = token.encrypt(plaintext.as_bytes());
+    let cipher_inner = token.encrypt(plaintext.as_bytes());
+    let cipher = min_crypto::WireToken::wrap(
+        &cipher_inner,
+        min_crypto::WRAPPER_VERSION_V1,
+        0,
+        &derived_key,
+    );
     let link_data = DataPacket::new_for_link(expected_link_id, cipher, 0x00);
     client.send_data(&link_data).await.context("send link data")?;
     println!("link_msg    : {} bytes plaintext отправлено через Link", plaintext.len());
