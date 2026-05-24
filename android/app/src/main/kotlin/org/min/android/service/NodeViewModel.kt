@@ -144,6 +144,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         sendId = if (h.mine) h.sendId else null,
                         status = mapStatus(h.status),
                         verified = h.verified,
+                        // MSGR-REPLY-persist (v7): цитата выживает рестарт UI.
+                        replyQuote = h.replyQuote,
                     ),
                 )
                 val prev = chatMap[h.peerHashHex]

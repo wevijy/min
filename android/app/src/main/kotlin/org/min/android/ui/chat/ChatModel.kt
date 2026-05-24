@@ -19,9 +19,9 @@ data class ChatMsg(
     val sendId: String? = null,
     val status: MsgStatus = MsgStatus.SENDING,
     val verified: Boolean = true,
-    // MSGR-REPLY R3: цитата-снимок (self-contained, не reply-to-id).
-    // Transient: history-backfill её не восстанавливает (carry
-    // [MSGR-REPLY-persist]) — как E3-countdown honest-boundary.
+    // MSGR-REPLY R3+persist: цитата-снимок (self-contained, не reply-to-id).
+    // Persisted: history-backfill восстанавливает из messages.db v7
+    // (HistoryItem.reply_quote → ChatMsg.replyQuote).
     val replyQuote: String? = null,
     // MSGR-ATTACH R4c: изображение-вложение (P1). `imageType` —
     // "png"/"jpg"/"webp" (LXMF FIELD_IMAGE). Transient как replyQuote

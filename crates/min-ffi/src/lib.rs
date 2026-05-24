@@ -456,6 +456,11 @@ pub struct HistoryItem {
     /// Inbox всегда verified (вставляются только verified, handlers.rs).
     pub verified: bool,
     pub read: bool,
+    /// MSGR-REPLY-persist (v7): snapshot цитаты, на которую отвечает
+    /// данное сообщение. `None` = не reply. Wire/store byte-symmetric с
+    /// `NodeEvent::LxmfReceived.reply_quote` (live-rx) — Android маппит
+    /// единообразно в `ChatMsg.replyQuote`.
+    pub reply_quote: Option<String>,
 }
 
 /// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet и
@@ -853,6 +858,9 @@ impl NodeApi {
                 send_id: None,
                 verified: true,
                 read: e.read,
+                reply_quote: e
+                    .reply_quote
+                    .map(|q| String::from_utf8_lossy(&q).into_owned()),
             });
         }
         for e in store
@@ -873,6 +881,9 @@ impl NodeApi {
                 send_id: e.send_id,
                 verified: true,
                 read: true,
+                reply_quote: e
+                    .reply_quote
+                    .map(|q| String::from_utf8_lossy(&q).into_owned()),
             });
         }
         items.sort_by_key(|i| i.timestamp_ms);
