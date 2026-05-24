@@ -342,23 +342,29 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             is NodeEvent.ReadReceiptApplied -> {
-                // MSGR-READ: пир прочитал наши сообщения. Оптимистично
-                // помечаем все исходящие к пиру с readAtMs=null (только
-                // ещё не прочитанные; ✓✓ blue в Bubble). Точное cmp по
-                // lxmf_timestamp_f64 у нас нет в UI — store уже применил
-                // cursor истинно, мы лишь синхронизируем картинку.
-                if (ev.count == 0UL) return
-                val now = System.currentTimeMillis()
+                // MSGR-READ: пир прочитал наши сообщения. Точное cmp по
+                // lxmf_timestamp_f64 у нас нет в UI — но msgMap отсортирован
+                // chronologically-ascending (как и store оrders по
+                // lxmf_timestamp), а store маркирует oldest-first
+                // (lxmf_ts <= cursor). Идём по тому же ordering и
+                // останавливаемся на ev.count → ровно та же граница,
+                // что в store (без over-mark последующих in-flight,
+                // advisor-catch). loadHistory на рестарте читает store-
+                // truth (read_at_ms persisted, v8) — финальная сверка.
+                val target = ev.count.toInt()
+                if (target == 0) return
                 val list = msgMap[ev.peerHashHex] ?: return
-                var changed = false
+                val now = System.currentTimeMillis()
+                var marked = 0
                 for (i in list.indices) {
                     val m = list[i]
                     if (m.mine && m.readAtMs == null) {
                         list[i] = m.copy(readAtMs = now)
-                        changed = true
+                        marked++
+                        if (marked >= target) break
                     }
                 }
-                if (changed) publish()
+                if (marked > 0) publish()
             }
             is NodeEvent.SecureSessionEstablished -> {
                 _state.update {
