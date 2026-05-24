@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSGR-IDEXPORT share-file: единственный путь для FileProvider —
+  cache/backups/ (encrypted backup-blob). Не используем external-* —
+  файлы не должны переживать deletion app или быть видны file-managers
+  без явного user-action. Cache очищается ОС под давлением + best-effort
+  DisposableEffect в BackupSettingsScreen.
+-->
+<paths>
+    <cache-path name="backups" path="backups/" />
+</paths>

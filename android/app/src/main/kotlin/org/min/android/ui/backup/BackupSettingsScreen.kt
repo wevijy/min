@@ -1,5 +1,6 @@
 package org.min.android.ui.backup
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +52,7 @@ import uniffi.min_ffi.backupExport
 import uniffi.min_ffi.backupImportApply
 import uniffi.min_ffi.backupImportParse
 import uniffi.min_ffi.recoveryUnwrapDek
+import java.io.File
 
 /** Жёсткий потолок на читаемый backup-файл (anti-DoS, advisor). */
 private const val MAX_BACKUP_BYTES = 256L * 1024 * 1024
@@ -74,7 +78,11 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     var note by remember { mutableStateOf<String?>(null) }
 
     // ── Export pipeline state ──
+    // exportMode фиксируется при тапе по строке («сохранить» ИЛИ «поделиться»);
+    // диалоги ACK/RECOVERY/PASS не знают про режим — после PASS produce() сам
+    // ветвит. Surgical: один pipeline, две terminal-ветки.
     var exportStage by remember { mutableStateOf(ExportStage.IDLE) }
+    var exportMode by remember { mutableStateOf(ExportMode.SAVE) }
     var exportBytes by remember { mutableStateOf<ByteArray?>(null) }
     val saveLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -88,7 +96,40 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             .onFailure { note = ctx.getString(R.string.backup_export_fail) }
     }
 
-    fun produceAndSave(passphrase: String) {
+    // MSGR-IDEXPORT share-file: best-effort cleanup на выходе с экрана.
+    // cache/backups/ — privacy boundary: chooser-приложение уже получило
+    // copy (необратимо), но локальная тень должна жить минимум.
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                File(ctx.cacheDir, "backups").listFiles()?.forEach { it.delete() }
+            }
+        }
+    }
+
+    fun shareViaProvider(bytes: ByteArray) {
+        runCatching {
+            val dir = File(ctx.cacheDir, "backups").apply { mkdirs() }
+            val file = File(dir, ctx.getString(R.string.backup_save_name))
+            file.writeBytes(bytes)
+            val uri = FileProvider.getUriForFile(
+                ctx,
+                "${ctx.packageName}.fileprovider",
+                file,
+            )
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(
+                Intent.createChooser(send, ctx.getString(R.string.backup_share_chooser))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure { note = ctx.getString(R.string.backup_share_fail) }
+    }
+
+    fun produceAndDeliver(passphrase: String) {
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -104,9 +145,14 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 }
             }
             busy = false
-            result.onSuccess {
-                exportBytes = it
-                saveLauncher.launch(ctx.getString(R.string.backup_save_name))
+            result.onSuccess { bytes ->
+                when (exportMode) {
+                    ExportMode.SAVE -> {
+                        exportBytes = bytes
+                        saveLauncher.launch(ctx.getString(R.string.backup_save_name))
+                    }
+                    ExportMode.SHARE -> shareViaProvider(bytes)
+                }
             }.onFailure { note = ctx.getString(R.string.backup_export_fail) }
         }
     }
@@ -182,7 +228,22 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             MinRow(
                 title = stringResource(R.string.backup_export),
                 subtitle = stringResource(R.string.backup_export_sub),
-                onClick = { if (!busy) exportStage = ExportStage.ACK },
+                onClick = {
+                    if (!busy) {
+                        exportMode = ExportMode.SAVE
+                        exportStage = ExportStage.ACK
+                    }
+                },
+            )
+            MinRow(
+                title = stringResource(R.string.backup_share),
+                subtitle = stringResource(R.string.backup_share_sub),
+                onClick = {
+                    if (!busy) {
+                        exportMode = ExportMode.SHARE
+                        exportStage = ExportStage.ACK
+                    }
+                },
             )
             MinRow(
                 title = stringResource(R.string.backup_import),
@@ -233,7 +294,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         ExportStage.PASS -> BackupPassDialog(
             onConfirm = {
                 exportStage = ExportStage.IDLE
-                produceAndSave(it)
+                produceAndDeliver(it)
             },
             onDismiss = { exportStage = ExportStage.IDLE },
         )
@@ -284,6 +345,9 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
 }
 
 private enum class ExportStage { IDLE, ACK, RECOVERY, PASS }
+
+/** SAVE = SAF CreateDocument (на диск); SHARE = FileProvider + ACTION_SEND. */
+private enum class ExportMode { SAVE, SHARE }
 
 /** Читать поток с жёстким потолком [MAX_BACKUP_BYTES]; превышение → null. */
 private fun readCapped(input: java.io.InputStream): ByteArray? {

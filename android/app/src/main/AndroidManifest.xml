@@ -54,5 +54,19 @@
             android:name=".service.MinService"
             android:exported="false"
             android:foregroundServiceType="dataSync|connectedDevice" />
+
+        <!-- MSGR-IDEXPORT share-file: FileProvider для ACTION_SEND из
+             cache/backups (encrypted backup-blob). exported=false +
+             grantUriPermissions=true: только chooser-выбранное
+             приложение получает временный READ-grant. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

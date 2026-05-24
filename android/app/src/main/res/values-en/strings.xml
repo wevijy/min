@@ -208,8 +208,12 @@
     <string name="s_backup">Backup</string>
     <string name="s_backup_sub">Encrypted account export and restore</string>
     <string name="backup_title">Backup</string>
-    <string name="backup_export">Create backup</string>
-    <string name="backup_export_sub">Encrypted file of the whole account</string>
+    <string name="backup_export">Save as file</string>
+    <string name="backup_export_sub">Encrypted account backup — to disk</string>
+    <string name="backup_share">Share file</string>
+    <string name="backup_share_sub">Same backup — via another app</string>
+    <string name="backup_share_chooser">Share backup</string>
+    <string name="backup_share_fail">Could not share backup</string>
     <string name="backup_import">Restore from backup</string>
     <string name="backup_import_sub">Pick a backup file</string>
     <string name="backup_footer">This file + (the password OR your 12 words) = full access to every conversation, on any device, forever. Store it like a password. Tip: set a recovery password — export will sit behind it too.</string>
