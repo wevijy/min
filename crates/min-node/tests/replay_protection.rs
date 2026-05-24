@@ -3,7 +3,8 @@
 //! Captured-replay = byte-identical DataPacket посылается дважды. Первый
 //! проход разрешён, второй блокируется ДО decrypt (по HMAC-tag nonce).
 //!
-//! Legitimate retransmit (рандомизированный IV) → другой nonce_id → проходит.
+//! Под C-S2 SEC-3 (`498af31`) Link-propagation arm принимает только
+//! envelope (`0xC0||ver=1||...`); legacy plain `0xC0`-batch drop'ается.
 
 use std::time::Instant;
 
@@ -33,69 +34,79 @@ fn session() -> LinkSession {
     }
 }
 
-fn datapacket(plain: &[u8]) -> DataPacket {
+fn link_datapacket(plain: &[u8]) -> DataPacket {
     let token = Token::from_derived_key_256(&KEY);
     let inner = token.encrypt(plain);
     let encrypted = WireToken::wrap(&inner, WRAPPER_VERSION_V1, 0, &KEY);
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 
+fn envelope_for(bob: &PrivateIdentity) -> (Vec<u8>, [u8; 16]) {
+    let bob_dest = min_identity::Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let alice = PrivateIdentity::generate();
+    let lxmf_raw = min_lxmf::build(&alice, bob_dest, 1.0, b"payload");
+    let envelope = min_crypto::propagation::seal_envelope(&bob.public(), bob_dest, &lxmf_raw);
+    (envelope, bob_dest)
+}
+
 #[test]
 fn replay_of_same_packet_is_dropped_before_decrypt() {
     let store = Store::open_in_memory().unwrap();
     let bob = PrivateIdentity::generate();
-    let bob_dest = min_identity::Destination::single_input(&bob.public(), "lxmf", &["delivery"])
-        .unwrap()
-        .hash;
-    let alice = PrivateIdentity::generate();
-    let m1 = min_lxmf::build(&alice, bob_dest, 1.0, b"once");
-
-    let mut plain = vec![0xC0u8];
-    plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, std::slice::from_ref(&m1)));
+    let (envelope, bob_dest) = envelope_for(&bob);
+    let pkt = link_datapacket(&envelope);
 
     let mut reg = LinkRegistry::new();
     reg.insert(session());
-
-    // Один и тот же байтовый DataPacket — captured-replay сценарий.
-    let pkt = datapacket(&plain);
-
     let mut tracker = NonceTracker::new();
 
     handle_incoming_link_data(&pkt, &mut reg, Some(&store), &mut tracker, 1000, false);
     let q1 = store.propagation_list_for_dest(&bob_dest).unwrap();
-    assert_eq!(q1.len(), 1, "первый проход — batch ингестится");
+    assert_eq!(q1.len(), 1, "первый проход — envelope ingested opaque");
 
     // Повтор: байт-идентичный DataPacket → тот же HMAC-tag → replay-drop ДО decrypt.
     handle_incoming_link_data(&pkt, &mut reg, Some(&store), &mut tracker, 2000, false);
     let q2 = store.propagation_list_for_dest(&bob_dest).unwrap();
-    assert_eq!(q2.len(), 1, "replay-пакет НЕ должен пройти до propagation-ingest");
+    assert_eq!(q2.len(), 1, "replay не должен пройти ко второму ingest");
 }
 
 #[test]
-fn legitimate_retransmit_with_fresh_iv_passes() {
+fn legitimate_retransmit_with_fresh_iv_passes_both() {
+    // Sender re-build'ит envelope (рандомный eph-X25519 + IV) → разный
+    // envelope-byte → разный nonce_id + разный SHA-256(envelope) → оба
+    // проходят tracker И обе строки в propagation_queue (нода не имеет
+    // LXMF-уровневого transient_id — under SEC-3 by design).
     let store = Store::open_in_memory().unwrap();
     let bob = PrivateIdentity::generate();
-    let bob_dest = min_identity::Destination::single_input(&bob.public(), "lxmf", &["delivery"])
-        .unwrap()
-        .hash;
-    let alice = PrivateIdentity::generate();
-    let m1 = min_lxmf::build(&alice, bob_dest, 1.0, b"twice");
-
-    let mut plain = vec![0xC0u8];
-    plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, std::slice::from_ref(&m1)));
+    let (envelope1, bob_dest) = envelope_for(&bob);
+    let (envelope2, _) = envelope_for(&bob);
+    assert_ne!(envelope1, envelope2, "ephemeral keys → разные envelope-bytes");
 
     let mut reg = LinkRegistry::new();
     reg.insert(session());
     let mut tracker = NonceTracker::new();
 
-    // Два независимых encrypt — разный IV → разный HMAC-tag → разные nonce_id.
-    handle_incoming_link_data(&datapacket(&plain), &mut reg, Some(&store), &mut tracker, 1000, false);
-    handle_incoming_link_data(&datapacket(&plain), &mut reg, Some(&store), &mut tracker, 2000, false);
+    handle_incoming_link_data(
+        &link_datapacket(&envelope1),
+        &mut reg,
+        Some(&store),
+        &mut tracker,
+        1000,
+        false,
+    );
+    handle_incoming_link_data(
+        &link_datapacket(&envelope2),
+        &mut reg,
+        Some(&store),
+        &mut tracker,
+        2000,
+        false,
+    );
 
-    // propagation-уровневый transient_id-дедуп всё равно отлавливает второй
-    // экземпляр того же LXMF (один и тот же transient_id).
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
-    assert_eq!(q.len(), 1, "transient_id-дедуп оставляет одну строку");
+    assert_eq!(q.len(), 2, "две разные envelope-копии хранятся opaque");
     assert_eq!(tracker.len(), 2, "anti-replay-кэш видел два разных nonce_id");
 }
 
@@ -103,24 +114,23 @@ fn legitimate_retransmit_with_fresh_iv_passes() {
 fn boot_replay_from_nonce_journal_blocks_captured_packet() {
     let mut store = Store::open_in_memory().unwrap();
     let bob = PrivateIdentity::generate();
-    let alice = PrivateIdentity::generate();
-    let bob_dest = min_identity::Destination::single_input(&bob.public(), "lxmf", &["delivery"])
-        .unwrap()
-        .hash;
-    let m1 = min_lxmf::build(&alice, bob_dest, 1.0, b"persisted");
-
-    let mut plain = vec![0xC0u8];
-    plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, std::slice::from_ref(&m1)));
-    let pkt = datapacket(&plain);
+    let (envelope, bob_dest) = envelope_for(&bob);
+    let pkt = link_datapacket(&envelope);
 
     // "Первый запуск": видим, записываем nonce в journal.
-    let inner = min_crypto::WireToken::unwrap(&pkt.encrypted_token, &KEY).unwrap().2;
+    let inner = min_crypto::WireToken::unwrap(&pkt.encrypted_token, &KEY)
+        .unwrap()
+        .2;
     let mut nonce_id = [0u8; 32];
     nonce_id.copy_from_slice(&inner[inner.len() - 32..]);
-    store.nonce_journal_append_batch(&[(nonce_id, 1000)]).unwrap();
+    store
+        .nonce_journal_append_batch(&[(nonce_id, 1000)])
+        .unwrap();
 
-    // "Второй запуск": loadrecent + populate → captured-replay должен блокнуться.
-    let recent = store.nonce_journal_load_recent(2000, 60 * 60 * 1000).unwrap();
+    // "Второй запуск": load_recent + populate → captured-replay блокается.
+    let recent = store
+        .nonce_journal_load_recent(2000, 60 * 60 * 1000)
+        .unwrap();
     let mut tracker = NonceTracker::new();
     tracker.populate_from(recent);
 
@@ -130,6 +140,6 @@ fn boot_replay_from_nonce_journal_blocks_captured_packet() {
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert!(
         q.is_empty(),
-        "captured-replay после рестарта должен блокироваться journal-восстановленным кэшем"
+        "captured-replay после рестарта блокируется journal-восстановленным кэшем"
     );
 }

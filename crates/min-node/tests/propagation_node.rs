@@ -67,17 +67,64 @@ fn two_msgs_for(bob: &PrivateIdentity) -> ([u8; 16], Vec<Vec<u8>>) {
     (bob_dest, vec![m1, m2])
 }
 
-/// Propagation-Link: `0xC0`-batch попадает в `propagation_queue`.
+/// **C-S2 SEC-3:** Link-propagation теперь должна приехать как envelope
+/// (`0xC0||ver=1||...`) — нода ingest'ит opaque без parse'а. Legacy
+/// `0xC0`-batch отбрасывается под CC-1 (отдельный тест ниже).
+fn envelope_link_datapacket(envelope: &[u8]) -> DataPacket {
+    // SEC-11: KEY: [u8; 64] — type-enforced AES-256.
+    let token = Token::from_derived_key_256(&KEY);
+    let encrypted_inner = token.encrypt(envelope);
+    let encrypted = WireToken::wrap(&encrypted_inner, WRAPPER_VERSION_V1, 0, &KEY);
+    DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
+}
+
 #[test]
-fn propagation_link_data_ingests_batch() {
+fn propagation_link_envelope_ingests_opaque() {
+    let store = Store::open_in_memory().unwrap();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let alice = PrivateIdentity::generate();
+    let lxmf_raw = min_lxmf::build(&alice, bob_dest, 1.0, b"via-link-prop");
+    let envelope = min_crypto::propagation::seal_envelope(&bob.public(), bob_dest, &lxmf_raw);
+
+    let mut reg = LinkRegistry::new();
+    reg.insert(session(LinkTargetKind::Propagation));
+    let mut nonce_tracker = NonceTracker::new();
+
+    handle_incoming_link_data(
+        &envelope_link_datapacket(&envelope),
+        &mut reg,
+        Some(&store),
+        &mut nonce_tracker,
+        1000,
+        false,
+    );
+
+    let q = store.propagation_list_for_dest(&bob_dest).unwrap();
+    assert_eq!(q.len(), 1, "envelope ingested как opaque payload");
+    assert_eq!(q[0].payload, envelope, "stored payload = byte-identical envelope");
+    // Privacy инвариант: нода держит opaque, без recipient_priv decrypt fail'ит.
+    let node_pretend = PrivateIdentity::generate();
+    assert!(
+        min_crypto::propagation::open_envelope(&node_pretend, &q[0].payload, None).is_err(),
+        "случайная нода не может открыть envelope"
+    );
+}
+
+#[test]
+fn propagation_link_legacy_batch_dropped_under_cc1() {
+    // Legacy plain `0xC0||msgpack`-batch — receive-side drop'ает под CC-1
+    // (production sender больше не строит этот формат; нет fallback'а).
     let store = Store::open_in_memory().unwrap();
     let bob = PrivateIdentity::generate();
     let (bob_dest, msgs) = two_msgs_for(&bob);
 
     let mut reg = LinkRegistry::new();
     reg.insert(session(LinkTargetKind::Propagation));
-
     let mut nonce_tracker = NonceTracker::new();
+
     handle_incoming_link_data(
         &batch_datapacket(&msgs),
         &mut reg,
@@ -87,30 +134,9 @@ fn propagation_link_data_ingests_batch() {
         false,
     );
 
-    let q = store.propagation_list_for_dest(&bob_dest).unwrap();
-    assert_eq!(q.len(), 2, "оба сообщения должны попасть в очередь");
-    // Внутри одной batch received_at_ms одинаков → порядок = transient_id-hash
-    // (NOTE-1), не insertion. Проверяем по множеству, не по позиции.
-    let payloads: std::collections::HashSet<&Vec<u8>> =
-        q.iter().map(|e| &e.payload).collect();
-    assert!(payloads.contains(&msgs[0]) && payloads.contains(&msgs[1]));
-    assert!(q[0].stamp_value.is_none(), "SEC-2 accept-all → stamp None");
-
-    // Идемпотентность: повторная доставка той же пачки — дедуп по transient_id.
-    // `batch_datapacket` рандомизирует IV каждый вызов → разный nonce_id →
-    // anti-replay не дропнет; propagation-уровневый transient_id-дедуп работает.
-    handle_incoming_link_data(
-        &batch_datapacket(&msgs),
-        &mut reg,
-        Some(&store),
-        &mut nonce_tracker,
-        2000,
-        false,
-    );
-    assert_eq!(
-        store.propagation_list_for_dest(&bob_dest).unwrap().len(),
-        2,
-        "дубликаты не должны множить очередь"
+    assert!(
+        store.propagation_list_for_dest(&bob_dest).unwrap().is_empty(),
+        "legacy plain-batch не должен ингеститься"
     );
 }
 

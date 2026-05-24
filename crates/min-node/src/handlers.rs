@@ -458,39 +458,37 @@ pub fn handle_incoming_link_data(
     }
 }
 
-/// Propagation push-batch: `0xC0 || msgpack([timebase,[lxmf,…]])` (Min-internal-v1
-/// dispatch-префикс — НЕ RNS REQUEST/RESPONSE; см. `IMPROVEMENTS.md`
-/// `[PROP-WIRE-COMPAT]`). Парсит и ингестит в очередь. Вызывается из обоих
-/// путей: Link-data (`target_kind=Propagation`) и plain-DataPacket на
-/// `lxmf.propagation`-dest (`[ARCH-2]`, Phase 3).
+/// Link-propagation push после link-layer decrypt'а. **C-S2 SEC-3:**
+/// peek первые два байта plaintext'а:
+/// - `0xC0 || ver=1` → SEC-3 envelope, ingest opaque БЕЗ parse'а LXMF
+///   (нода не должна видеть content даже через Link-путь).
+/// - `0xC0 || любой другой ver` → legacy plain `0xC0`-batch, drop под
+///   CC-1 (production sender больше не строит этот формат; receive-side
+///   leak path закрыт).
+/// - иначе → неизвестный dispatch, drop.
 fn handle_propagation_data(
     plain: &[u8],
     store: Option<&min_store::Store>,
     now_ms: i64,
-    enforce_stamps: bool,
+    _enforce_stamps: bool,
 ) {
     let Some(store) = store else {
         warn!("propagation link-data без store — drop");
         return;
     };
-    match plain.split_first() {
-        Some((&0xC0, body)) => match min_lxmf::parse_propagation_batch(body) {
-            Ok((_timebase, messages)) => {
-                let stored = crate::propagation::ingest_propagation_batch(
-                    store,
-                    &messages,
-                    now_ms,
-                    enforce_stamps,
-                );
-                info!(
-                    stored,
-                    total = messages.len(),
-                    "propagation batch ingested"
-                );
-            }
-            Err(e) => warn!(error = %e, "propagation batch parse failed"),
-        },
-        _ => warn!("propagation link-data: неизвестный dispatch-префикс, drop"),
+    let prefix_match = matches!(plain.first(), Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX));
+    let ver_match = plain
+        .get(1)
+        .copied()
+        .map(|v| v == min_crypto::propagation::PROPAGATION_ENVELOPE_VER)
+        .unwrap_or(false);
+    if prefix_match && ver_match {
+        let stored = crate::propagation::ingest_propagation_envelope(store, plain, now_ms);
+        tracing::debug!(stored, "Link-propagation envelope ingested (opaque)");
+    } else if prefix_match {
+        warn!("legacy Link-propagation batch (без envelope) — drop под CC-1");
+    } else {
+        warn!("Link-propagation: неизвестный dispatch-префикс, drop");
     }
 }
 
