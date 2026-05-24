@@ -10,7 +10,7 @@
 //!   `messages.db` self-contained.
 //! - **foreign_keys = ON** — `proof_index.outbox_id` каскад при удалении outbox row.
 //! - **Версионирование схемы** — таблица `schema_version`, миграция через
-//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v6.
+//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v7.
 
 use std::path::Path;
 
@@ -222,6 +222,10 @@ impl Store {
             tx.execute_batch(include_str!("migrations/0006_nonce_journal.sql"))?;
             tx.execute("INSERT INTO schema_version (version) VALUES (6)", [])?;
         }
+        if current < 7 {
+            tx.execute_batch(include_str!("migrations/0007_reply_quote.sql"))?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (7)", [])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -345,7 +349,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
     }
 
     #[test]
@@ -391,7 +395,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -425,7 +429,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
@@ -468,7 +472,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         // Колонки content/title существуют и NULL для legacy строки.
         let content: Option<Vec<u8>> = s
             .conn
@@ -525,7 +529,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         // Старые данные v3 выжили.
         let payload: Vec<u8> = s
             .conn
@@ -590,7 +594,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         // Старые v4-строки выжили.
         let payload: Vec<u8> = s
             .conn

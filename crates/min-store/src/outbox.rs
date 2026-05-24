@@ -72,6 +72,9 @@ pub struct OutboxEntry {
     /// payload зашифрован, восстановить текст из них нельзя.
     pub content: Option<Vec<u8>>,
     pub title: Option<Vec<u8>>,
+    /// MSGR-REPLY-persist (v7): snapshot цитаты для history-rehydrate.
+    /// Sealed под device-DEK (Tier-2), как content/title.
+    pub reply_quote: Option<Vec<u8>>,
 }
 
 impl Store {
@@ -132,7 +135,7 @@ impl Store {
     pub fn outbox_get_by_send_id(&self, send_id: &str) -> Result<Option<OutboxEntry>> {
         let raw = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote \
                  FROM outbox WHERE send_id = ?1",
                 params![send_id],
                 row_to_raw,
@@ -161,6 +164,24 @@ impl Store {
         self.conn.execute(
             "UPDATE outbox SET expires_at_ms = ?1 WHERE id = ?2",
             params![expires_at_ms, id],
+        )?;
+        Ok(())
+    }
+
+    /// MSGR-REPLY-persist (v7): задать/снять snapshot цитаты исходящей строки.
+    /// Send-path вызывает post-`outbox_insert_with_send_id` с
+    /// `cmd.reply_quote.as_deref()` (R3 UI long-press→DropdownMenu). No-ripple
+    /// сеттер (зеркало `outbox_set_expires`). `None` = снять. SEC-1 Tier-2:
+    /// sealed под device-DEK. SEC-9: при locked-Store seal_col вернёт
+    /// Err(Locked). Несуществующий id = no-op.
+    pub fn outbox_set_reply_quote(&self, id: i64, quote: Option<&[u8]>) -> Result<()> {
+        let sealed: Option<Vec<u8>> = match quote {
+            Some(q) => Some(self.seal_col(q)?),
+            None => None,
+        };
+        self.conn.execute(
+            "UPDATE outbox SET reply_quote = ?1 WHERE id = ?2",
+            params![sealed, id],
         )?;
         Ok(())
     }
@@ -213,7 +234,7 @@ impl Store {
     ) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC, id ASC \
@@ -256,7 +277,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let raws: Vec<RawOutbox> = {
             let mut stmt = tx.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC \
@@ -284,16 +305,24 @@ impl Store {
                 }
                 None => (None, false),
             };
+            let (reply_quote, ql) = match &raw.reply_quote {
+                Some(q) => {
+                    let (p, l) = crate::open_with(dek, q)?;
+                    (Some(p), l)
+                }
+                None => (None, false),
+            };
             let id = raw.id;
             // Миграция legacy-строки — в ЭТОЙ ЖЕ транзакции (атомарно
             // вместе со status-переходом; tmp+rename S2 не нужен — БД-движок).
-            if (pl || cl || tl) && dek.is_some() {
+            if (pl || cl || tl || ql) && dek.is_some() {
                 tx.execute(
-                    "UPDATE outbox SET payload = ?1, content = ?2, title = ?3 WHERE id = ?4",
+                    "UPDATE outbox SET payload = ?1, content = ?2, title = ?3, reply_quote = ?4 WHERE id = ?5",
                     params![
                         crate::seal_with(dek, &payload),
                         content.as_deref().map(|c| crate::seal_with(dek, c)),
                         title.as_deref().map(|t| crate::seal_with(dek, t)),
+                        reply_quote.as_deref().map(|q| crate::seal_with(dek, q)),
                         id
                     ],
                 )?;
@@ -314,6 +343,7 @@ impl Store {
                 send_id: raw.send_id,
                 content,
                 title,
+                reply_quote,
             });
         }
         tx.commit()?;
@@ -384,7 +414,7 @@ impl Store {
     pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
         let raw = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote \
                  FROM outbox WHERE id = ?1",
                 params![id],
                 row_to_raw,
@@ -401,7 +431,7 @@ impl Store {
         // корректно исключает legacy <v3 (там content реально NULL).
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote \
                  FROM outbox \
                  WHERE content IS NOT NULL \
                  ORDER BY created_at_ms ASC, id ASC \
@@ -417,8 +447,8 @@ impl Store {
 
     // ── SEC-1 Tier-2 S4b: outbox at-rest decrypt/migrate helpers ──────────
 
-    /// Расшифровать `payload`/`content`/`title`. `was_legacy=true` если
-    /// хоть одна была plaintext при заданном DEK (→ caller мигрирует).
+    /// Расшифровать `payload`/`content`/`title`/`reply_quote`. `was_legacy=true`
+    /// если хоть одна была plaintext при заданном DEK (→ caller мигрирует).
     /// Битый sealed-blob → `StoreError::Decrypt` (loud, как S2/S3).
     fn decrypt_outbox(&self, raw: RawOutbox) -> Result<(OutboxEntry, bool)> {
         let (payload, pl) = self.open_col(&raw.payload)?;
@@ -436,6 +466,13 @@ impl Store {
             }
             None => (None, false),
         };
+        let (reply_quote, ql) = match &raw.reply_quote {
+            Some(q) => {
+                let (p, l) = self.open_col(q)?;
+                (Some(p), l)
+            }
+            None => (None, false),
+        };
         Ok((
             OutboxEntry {
                 id: raw.id,
@@ -449,8 +486,9 @@ impl Store {
                 send_id: raw.send_id,
                 content,
                 title,
+                reply_quote,
             },
-            pl || cl || tl,
+            pl || cl || tl || ql,
         ))
     }
 
@@ -468,9 +506,13 @@ impl Store {
             Some(t) => Some(self.seal_col(t)?),
             None => None,
         };
+        let sealed_quote: Option<Vec<u8>> = match e.reply_quote.as_deref() {
+            Some(q) => Some(self.seal_col(q)?),
+            None => None,
+        };
         self.conn.execute(
-            "UPDATE outbox SET payload = ?1, content = ?2, title = ?3 WHERE id = ?4",
-            params![sealed_payload, sealed_content, sealed_title, e.id],
+            "UPDATE outbox SET payload = ?1, content = ?2, title = ?3, reply_quote = ?4 WHERE id = ?5",
+            params![sealed_payload, sealed_content, sealed_title, sealed_quote, e.id],
         )?;
         Ok(())
     }
@@ -506,6 +548,7 @@ struct RawOutbox {
     send_id: Option<String>,
     content: Option<Vec<u8>>,
     title: Option<Vec<u8>>,
+    reply_quote: Option<Vec<u8>>,
 }
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -537,6 +580,7 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         send_id: row.get(8)?,
         content: row.get(9)?,
         title: row.get(10)?,
+        reply_quote: row.get(11)?,
     })
 }
 
@@ -927,5 +971,52 @@ mod tests {
     fn set_expires_nonexistent_is_noop() {
         let store = Store::open_in_memory().unwrap();
         store.outbox_set_expires(999, Some(1)).unwrap(); // нет строки → Ok
+    }
+
+    // ── MSGR-REPLY-persist (v7): outbox_set_reply_quote ──────────────────
+
+    #[test]
+    fn set_reply_quote_outbox_roundtrip_via_list_and_get() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .outbox_insert_with_send_id("sid", [1; 16], b"wire", None, b"my reply", 1000)
+            .unwrap();
+        assert!(store.outbox_get(id).unwrap().unwrap().reply_quote.is_none());
+        store.outbox_set_reply_quote(id, Some(b"quoted bit")).unwrap();
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().reply_quote.as_deref(),
+            Some(&b"quoted bit"[..])
+        );
+        assert_eq!(
+            store.outbox_list(10).unwrap()[0].reply_quote.as_deref(),
+            Some(&b"quoted bit"[..])
+        );
+        // Снять.
+        store.outbox_set_reply_quote(id, None).unwrap();
+        assert!(store.outbox_get(id).unwrap().unwrap().reply_quote.is_none());
+    }
+
+    #[test]
+    fn outbox_reply_quote_sealed_at_rest_and_survives_claim_due() {
+        let path = tmpdb();
+        {
+            let mut s = Store::open(&path, Some(dek())).unwrap();
+            let id = s
+                .outbox_insert_with_send_id("sid", [1; 16], b"wire", None, b"body", 1000)
+                .unwrap();
+            s.outbox_set_reply_quote(id, Some(b"original-snippet")).unwrap();
+            // На диске ciphertext.
+            let raw: Vec<u8> = s
+                .conn
+                .query_row("SELECT reply_quote FROM outbox WHERE id = ?1", params![id], |r| r.get(0))
+                .unwrap();
+            assert!(min_crypto::at_rest::is_sealed(&raw));
+            assert!(!raw.windows(16).any(|w| w == b"original-snippet"));
+            // claim_due расшифровывает reply_quote.
+            let due = s.outbox_claim_due(1500, 10).unwrap();
+            assert_eq!(due.len(), 1);
+            assert_eq!(due[0].reply_quote.as_deref(), Some(&b"original-snippet"[..]));
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
