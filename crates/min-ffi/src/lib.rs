@@ -611,6 +611,15 @@ pub enum NodeEvent {
         send_id: String,
         progress: f32,
     },
+    /// MSGR-READ: incoming read-receipt применён — UI должен пометить
+    /// outbox-сообщения к `peer_hash_hex` с `lxmf_timestamp <=
+    /// read_to_f64` как прочитанные (✓✓ blue в Bubble). `count` =
+    /// число помеченных строк (0 = idempotent re-mark).
+    ReadReceiptApplied {
+        peer_hash_hex: String,
+        read_to_f64: f64,
+        count: u64,
+    },
 }
 
 impl From<CoreEvent> for NodeEvent {
@@ -676,6 +685,15 @@ impl From<CoreEvent> for NodeEvent {
             CoreEvent::ResourceSendProgress { send_id, progress } => {
                 NodeEvent::ResourceSendProgress { send_id, progress }
             }
+            CoreEvent::ReadReceiptApplied {
+                peer_hash,
+                read_to_f64,
+                count,
+            } => NodeEvent::ReadReceiptApplied {
+                peer_hash_hex: hex::encode(peer_hash),
+                read_to_f64,
+                count,
+            },
         }
     }
 }

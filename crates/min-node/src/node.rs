@@ -155,6 +155,49 @@ pub struct NodeContext {
     pub commands: Option<mpsc::Receiver<NodeCommand>>,
 }
 
+/// MSGR-READ: один из трёх путей входящего LXMF (regular / resource /
+/// secure-session) — общий dispatcher. Read-receipt (empty content+title +
+/// Some(read_to)) применяется к `outbox` и эмитит `ReadReceiptApplied`;
+/// обычное сообщение — `LxmfReceived`. Используется чтобы три call-сайта
+/// в `node_loop` не дублировали логику.
+fn emit_lxmf_or_apply_receipt(
+    tx: &Option<mpsc::Sender<NodeEvent>>,
+    store: &min_store::Store,
+    lxmf: crate::events::LxmfOutcome,
+) {
+    let is_read_receipt =
+        lxmf.read_to.is_some() && lxmf.content.is_empty() && lxmf.title.is_empty();
+    if is_read_receipt {
+        let read_to_f64 = lxmf.read_to.unwrap();
+        let now = min_store::now_ms();
+        match store.outbox_mark_read_to(lxmf.source_hash, read_to_f64, now) {
+            Ok(count) => emit(
+                tx,
+                NodeEvent::ReadReceiptApplied {
+                    peer_hash: lxmf.source_hash,
+                    read_to_f64,
+                    count,
+                },
+            ),
+            Err(e) => warn!(error = %e, "outbox_mark_read_to failed (read-receipt drop)"),
+        }
+        return;
+    }
+    emit(
+        tx,
+        NodeEvent::LxmfReceived {
+            source_hash: lxmf.source_hash,
+            timestamp: lxmf.timestamp,
+            title: lxmf.title,
+            content: lxmf.content,
+            verified: lxmf.verified,
+            reply_quote: lxmf.reply_quote,
+            image: lxmf.image,
+            files: lxmf.files,
+        },
+    );
+}
+
 /// Push event в `events_tx`, если он есть. Overflow логируется warn'ом,
 /// loop никогда не блокируется.
 fn emit(tx: &Option<mpsc::Sender<NodeEvent>>, ev: NodeEvent) {
@@ -776,23 +819,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         Some(&store),
                                                                     )
                                                                 {
-                                                                    emit(&events_tx,
-                                                                        NodeEvent::LxmfReceived {
-                                                                            source_hash:
-                                                                                lxmf.source_hash,
-                                                                            timestamp:
-                                                                                lxmf.timestamp,
-                                                                            title: lxmf.title,
-                                                                            content:
-                                                                                lxmf.content,
-                                                                            verified:
-                                                                                lxmf.verified,
-                                                                            reply_quote:
-                                                                                lxmf.reply_quote,
-                                                                            image: lxmf.image,
-                                                                            files:
-                                                                                lxmf.files,
-                                                                        });
+                                                                    emit_lxmf_or_apply_receipt(
+                                                                        &events_tx, &store, lxmf,
+                                                                    );
                                                                 }
                                                             }
                                                         }
@@ -833,17 +862,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     &raw, &path_table, Some(&store),
                                                 )
                                             {
-                                                emit(&events_tx,
-                                                    NodeEvent::LxmfReceived {
-                                                        source_hash: lxmf.source_hash,
-                                                        timestamp: lxmf.timestamp,
-                                                        title: lxmf.title,
-                                                        content: lxmf.content,
-                                                        verified: lxmf.verified,
-                                                        reply_quote: lxmf.reply_quote,
-                                                        image: lxmf.image,
-                                                        files: lxmf.files,
-                                                    });
+                                                emit_lxmf_or_apply_receipt(
+                                                    &events_tx, &store, lxmf,
+                                                );
                                             }
                                         }
                                         if let Some((sid, oid)) = r.delivered {
@@ -894,16 +915,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         }
                                     }
                                     if let Some(lxmf) = outcome.lxmf {
-                                        emit(&events_tx, NodeEvent::LxmfReceived {
-                                            source_hash: lxmf.source_hash,
-                                            timestamp: lxmf.timestamp,
-                                            title: lxmf.title,
-                                            content: lxmf.content,
-                                            verified: lxmf.verified,
-                                            reply_quote: lxmf.reply_quote,
-                                            image: lxmf.image,
-                                            files: lxmf.files,
-                                        });
+                                        emit_lxmf_or_apply_receipt(&events_tx, &store, lxmf);
                                     }
                                 }
                             }
@@ -1314,6 +1326,13 @@ async fn handle_command<T: Transport>(
                                     "set_reply_quote failed (resource)");
                             }
                         }
+                        // MSGR-READ: sender-set wire-timestamp (тот же f64,
+                        // что в build_lxmf_datapacket → cursor identical
+                        // на обеих сторонах).
+                        if let Err(e) = store.outbox_set_lxmf_timestamp(outbox_id, timestamp) {
+                            warn!(error = %e, outbox_id,
+                                "set_lxmf_timestamp failed (resource)");
+                        }
                         match store.outbox_promote_to_in_flight(outbox_id) {
                             Ok(_) => {}
                             Err(e) => warn!(error = %e, outbox_id,
@@ -1388,6 +1407,10 @@ async fn handle_command<T: Transport>(
                     if let Err(e) = store.outbox_set_reply_quote(outbox_id, Some(q.as_bytes())) {
                         warn!(error = %e, outbox_id, "set_reply_quote failed");
                     }
+                }
+                // MSGR-READ: sender-set wire-timestamp = cursor для receipt'ов.
+                if let Err(e) = store.outbox_set_lxmf_timestamp(outbox_id, timestamp) {
+                    warn!(error = %e, outbox_id, "set_lxmf_timestamp failed");
                 }
 
                 match store.outbox_promote_to_in_flight(outbox_id) {
@@ -1636,6 +1659,40 @@ async fn handle_command<T: Transport>(
                     send_id,
                     status: SendStatus::Sending,
                 },
+            );
+        }
+        NodeCommand::SendReadReceipt {
+            peer_hash,
+            read_to_f64,
+        } => {
+            // MSGR-READ: empty-content LXMF read-receipt. HIT-only (нет
+            // path ⇒ silent drop; volatile cursor устаревает быстрее
+            // propagation-доставки). НЕ инсёртим в outbox (meta-сообщение,
+            // statusless — UI не видит) и НЕ ждём PROOF.
+            let path_entry = match path_table.get(&peer_hash) {
+                Some(p) => p,
+                None => {
+                    tracing::debug!(
+                        peer = %hex::encode(peer_hash),
+                        "SendReadReceipt: no path — silent drop",
+                    );
+                    return;
+                }
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let signed_lxmf =
+                min_lxmf::build_read_receipt(me, peer_hash, now_f64, read_to_f64);
+            let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
+            let pkt = DataPacket::new(peer_hash, envelope, min_packet::CONTEXT_NONE);
+            transport.broadcast(pkt.to_bytes()).await;
+            tracing::debug!(
+                peer = %hex::encode(peer_hash),
+                read_to_f64,
+                "SendReadReceipt: sent opportunistic",
             );
         }
     }
@@ -1925,6 +1982,11 @@ async fn resume_pending_send<T: Transport>(
                 warn!(error = %e, outbox_id = waiter.outbox_id,
                     "outbox_update_payload (resume large-attach) failed");
             }
+            // MSGR-READ: тот же timestamp, что в build_with_attachments выше.
+            if let Err(e) = store.outbox_set_lxmf_timestamp(waiter.outbox_id, timestamp) {
+                warn!(error = %e, outbox_id = waiter.outbox_id,
+                    "set_lxmf_timestamp (resume large-attach) failed");
+            }
             if let Err(e) = store.outbox_promote_to_in_flight(waiter.outbox_id) {
                 warn!(error = %e, outbox_id = waiter.outbox_id,
                     "promote_to_in_flight failed (resume large-attach)");
@@ -1973,6 +2035,11 @@ async fn resume_pending_send<T: Transport>(
     let now_ms = min_store::now_ms();
     if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &wire) {
         warn!(error = %e, outbox_id = waiter.outbox_id, "outbox_update_payload failed");
+    }
+    // MSGR-READ: sender-set wire-timestamp (тот же, что в build выше).
+    if let Err(e) = store.outbox_set_lxmf_timestamp(waiter.outbox_id, timestamp) {
+        warn!(error = %e, outbox_id = waiter.outbox_id,
+            "set_lxmf_timestamp on resume failed");
     }
     match store.outbox_promote_to_in_flight(waiter.outbox_id) {
         Ok(true) => {}

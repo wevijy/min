@@ -273,32 +273,45 @@ pub fn handle_incoming_data(
         out.proofs.push(
             min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me).to_bytes(),
         );
-        if let Some(s) = store {
-            let title: Option<&[u8]> = if lxmf.title.is_empty() {
-                None
-            } else {
-                Some(lxmf.title.as_slice())
-            };
-            // MSGR-EPHEMERAL E2: один received_at для insert И expiry
-            // (from-received — копия получателя; mesh-задержка не должна
-            // истечь до доставки, research advisor #4). sweep удалит
-            // (E1b-node-1). ttl=None ⇒ не исчезает (как раньше).
-            let received_at = min_store::now_ms();
-            match s.inbox_insert(lxmf.source_hash, title, &lxmf.content, received_at) {
-                Ok(inbox_id) => {
-                    if let Some(exp) = ttl_deadline(received_at, lxmf.ttl_secs) {
-                        if let Err(e) = s.inbox_set_expires(inbox_id, Some(exp)) {
-                            warn!(error = %e, inbox_id, "ephemeral inbox set_expires failed");
+        // MSGR-READ: meta-сообщение read-receipt (empty content+title +
+        // min:read_to) НЕ попадает в inbox — node.rs применит cursor к
+        // outbox. PROOF выше уже отправлен (let sender knows we got it).
+        let is_read_receipt =
+            lxmf.read_to.is_some() && lxmf.content.is_empty() && lxmf.title.is_empty();
+        if !is_read_receipt {
+            if let Some(s) = store {
+                let title: Option<&[u8]> = if lxmf.title.is_empty() {
+                    None
+                } else {
+                    Some(lxmf.title.as_slice())
+                };
+                // MSGR-EPHEMERAL E2: один received_at для insert И expiry
+                // (from-received — копия получателя; mesh-задержка не должна
+                // истечь до доставки, research advisor #4). sweep удалит
+                // (E1b-node-1). ttl=None ⇒ не исчезает (как раньше).
+                let received_at = min_store::now_ms();
+                match s.inbox_insert(lxmf.source_hash, title, &lxmf.content, received_at) {
+                    Ok(inbox_id) => {
+                        if let Some(exp) = ttl_deadline(received_at, lxmf.ttl_secs) {
+                            if let Err(e) = s.inbox_set_expires(inbox_id, Some(exp)) {
+                                warn!(error = %e, inbox_id, "ephemeral inbox set_expires failed");
+                            }
+                        }
+                        // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
+                        if let Some(q) = lxmf.reply_quote.as_deref() {
+                            if let Err(e) = s.inbox_set_reply_quote(inbox_id, Some(q.as_bytes())) {
+                                warn!(error = %e, inbox_id, "inbox set_reply_quote failed");
+                            }
+                        }
+                        // MSGR-READ: sender-set wire-timestamp нужен для
+                        // построения cursor'а receipt'а (`inbox_max_lxmf_
+                        // timestamp`). Идентичен на обеих сторонах.
+                        if let Err(e) = s.inbox_set_lxmf_timestamp(inbox_id, lxmf.timestamp) {
+                            warn!(error = %e, inbox_id, "inbox set_lxmf_timestamp failed");
                         }
                     }
-                    // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
-                    if let Some(q) = lxmf.reply_quote.as_deref() {
-                        if let Err(e) = s.inbox_set_reply_quote(inbox_id, Some(q.as_bytes())) {
-                            warn!(error = %e, inbox_id, "inbox set_reply_quote failed");
-                        }
-                    }
+                    Err(e) => warn!(error = %e, "inbox_insert failed"),
                 }
-                Err(e) => warn!(error = %e, "inbox_insert failed"),
             }
         }
     }
@@ -337,29 +350,40 @@ pub fn ingest_link_lxmf(
     };
 
     if verified {
-        if let Some(s) = store {
-            let title: Option<&[u8]> = if lxmf.title.is_empty() {
-                None
-            } else {
-                Some(lxmf.title.as_slice())
-            };
-            let received_at = min_store::now_ms();
-            match s.inbox_insert(lxmf.source_hash, title, &lxmf.content, received_at) {
-                Ok(inbox_id) => {
-                    if let Some(exp) = ttl_deadline(received_at, lxmf.ttl_secs) {
-                        if let Err(e) = s.inbox_set_expires(inbox_id, Some(exp)) {
-                            warn!(error = %e, inbox_id, "resource-lxmf set_expires failed");
+        // MSGR-READ: meta-сообщение read-receipt НЕ попадает в inbox (см.
+        // handle_incoming_data — тот же скип-критерий).
+        let is_read_receipt =
+            lxmf.read_to.is_some() && lxmf.content.is_empty() && lxmf.title.is_empty();
+        if !is_read_receipt {
+            if let Some(s) = store {
+                let title: Option<&[u8]> = if lxmf.title.is_empty() {
+                    None
+                } else {
+                    Some(lxmf.title.as_slice())
+                };
+                let received_at = min_store::now_ms();
+                match s.inbox_insert(lxmf.source_hash, title, &lxmf.content, received_at) {
+                    Ok(inbox_id) => {
+                        if let Some(exp) = ttl_deadline(received_at, lxmf.ttl_secs) {
+                            if let Err(e) = s.inbox_set_expires(inbox_id, Some(exp)) {
+                                warn!(error = %e, inbox_id, "resource-lxmf set_expires failed");
+                            }
                         }
-                    }
-                    // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
-                    if let Some(q) = lxmf.reply_quote.as_deref() {
-                        if let Err(e) = s.inbox_set_reply_quote(inbox_id, Some(q.as_bytes())) {
+                        // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
+                        if let Some(q) = lxmf.reply_quote.as_deref() {
+                            if let Err(e) = s.inbox_set_reply_quote(inbox_id, Some(q.as_bytes())) {
+                                warn!(error = %e, inbox_id,
+                                    "resource-lxmf inbox set_reply_quote failed");
+                            }
+                        }
+                        // MSGR-READ: sender-set wire-timestamp.
+                        if let Err(e) = s.inbox_set_lxmf_timestamp(inbox_id, lxmf.timestamp) {
                             warn!(error = %e, inbox_id,
-                                "resource-lxmf inbox set_reply_quote failed");
+                                "resource-lxmf inbox set_lxmf_timestamp failed");
                         }
                     }
+                    Err(e) => warn!(error = %e, "resource-lxmf inbox_insert failed"),
                 }
-                Err(e) => warn!(error = %e, "resource-lxmf inbox_insert failed"),
             }
         }
     }

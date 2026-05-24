@@ -89,6 +89,15 @@ pub enum NodeEvent {
         send_id: String,
         progress: f32,
     },
+    /// MSGR-READ: incoming read-receipt применён — UI должен пометить
+    /// outbox-сообщения к `peer_hash` с `lxmf_timestamp_f64 <= read_to_f64`
+    /// как прочитанные (✓✓ blue). `count` = число помеченных строк
+    /// (0 = idempotent re-mark / нет совпадений).
+    ReadReceiptApplied {
+        peer_hash: [u8; 16],
+        read_to_f64: f64,
+        count: u64,
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -163,6 +172,15 @@ pub enum NodeCommand {
         title: Vec<u8>,
         content: Vec<u8>,
     },
+    /// MSGR-READ: отправить empty-content LXMF read-receipt пиру.
+    /// `read_to_f64` = MAX(lxmf_timestamp_f64) входящих от `peer_hash`
+    /// (UI-driven через `inbox_max_lxmf_timestamp`). HIT-only — если
+    /// пути нет, receipt тихо дропается (не запихиваем в propagation:
+    /// volatile cursor устаревает быстрее доставки).
+    SendReadReceipt {
+        peer_hash: [u8; 16],
+        read_to_f64: f64,
+    },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был
@@ -205,6 +223,11 @@ pub struct LxmfOutcome {
     pub image: Option<(String, Vec<u8>)>,
     /// MSGR-FILE R4b: `lxmf.files` (`fields[0x05]`).
     pub files: Vec<(String, Vec<u8>)>,
+    /// MSGR-READ: cursor read-receipt'а (`lxmf.read_to`). `Some(ts)`+
+    /// пустой content+title ⇒ meta-сообщение: node.rs применит
+    /// `outbox_mark_read_to`, НЕ эмитит `LxmfReceived`. Unverified
+    /// read-receipt'ы отвергаются (`from_parsed` обнуляет).
+    pub read_to: Option<f64>,
 }
 
 impl LxmfOutcome {
@@ -225,6 +248,7 @@ impl LxmfOutcome {
                 reply_quote: lxmf.reply_quote,
                 image: lxmf.image,
                 files: lxmf.files,
+                read_to: lxmf.read_to,
             }
         } else {
             Self {
@@ -236,6 +260,7 @@ impl LxmfOutcome {
                 reply_quote: None,
                 image: None,
                 files: Vec::new(),
+                read_to: None,
             }
         }
     }
