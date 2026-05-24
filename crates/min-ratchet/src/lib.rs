@@ -29,8 +29,8 @@ pub mod pqxdh;
 use openmls::group::{MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedWelcome};
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, KeyPackage, KeyPackageIn,
-    MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, ProtocolMessage,
-    ProtocolVersion,
+    LeafNodeIndex, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent,
+    ProtocolMessage, ProtocolVersion,
 };
 use openmls::schedule::{ExternalPsk, PreSharedKeyId, Psk};
 use openmls_basic_credential::SignatureKeyPair;
@@ -247,6 +247,77 @@ impl Session {
             welcome: serialize_out(&welcome_out)?,
             commit: serialize_out(&commit_out)?,
         })
+    }
+
+    /// A-S3: применяет полученный commit (Add/Remove/Update) к локальной
+    /// группе и продвигает epoch. Существующие участники ОБЯЗАНЫ вызвать это
+    /// на каждый commit от других, иначе застрянут в старой эпохе и потеряют
+    /// ключи декодирования. Создатель commit'а уже мёрджит его внутри
+    /// `add_member`/`remove_member_by_identity` — повторно вызывать `apply_commit`
+    /// у себя НЕ нужно (и нельзя — own-commit не приходит через
+    /// `process_message`).
+    pub fn apply_commit(&mut self, commit_bytes: &[u8]) -> Result<(), RatchetError> {
+        let msg_in = MlsMessageIn::tls_deserialize_exact(commit_bytes).map_err(codec_err)?;
+        let protocol_message: ProtocolMessage = match msg_in.extract() {
+            MlsMessageBodyIn::PublicMessage(pm) => pm.into(),
+            MlsMessageBodyIn::PrivateMessage(pm) => pm.into(),
+            _ => {
+                return Err(RatchetError::UnexpectedBody {
+                    expected: "Commit (Public/Private)",
+                })
+            }
+        };
+        let processed = self
+            .group
+            .process_message(&self.identity.provider, protocol_message)
+            .map_err(lib_err)?;
+        match processed.into_content() {
+            ProcessedMessageContent::StagedCommitMessage(staged) => {
+                self.group
+                    .merge_staged_commit(&self.identity.provider, *staged)
+                    .map_err(lib_err)?;
+                Ok(())
+            }
+            _ => Err(RatchetError::UnsupportedContent),
+        }
+    }
+
+    /// A-S3: удаляет участника по байтам identity-label (то, что было
+    /// передано в `Identity::new`). Возвращает commit для рассылки оставшимся —
+    /// каждый из них обязан вызвать [`Session::apply_commit`]. Локальный
+    /// pending commit мёрджится сразу.
+    ///
+    /// Forward-secrecy: после rotate epoch удалённый участник теряет
+    /// application-secret следующей эпохи (своих senders-keys у него нет в
+    /// новом TreeKEM-секрете) ⇒ сообщения после remove он расшифровать НЕ
+    /// сможет, даже если перехватит wire.
+    pub fn remove_member_by_identity(&mut self, label: &[u8]) -> Result<Vec<u8>, RatchetError> {
+        let target_index = self.find_member_index(label)?;
+        let (commit_out, _welcome, _group_info) = self
+            .group
+            .remove_members(
+                &self.identity.provider,
+                &self.identity.signer,
+                &[target_index],
+            )
+            .map_err(lib_err)?;
+        self.group
+            .merge_pending_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        serialize_out(&commit_out)
+    }
+
+    fn find_member_index(&self, label: &[u8]) -> Result<LeafNodeIndex, RatchetError> {
+        self.group
+            .members()
+            .find(|m| m.credential.serialized_content() == label)
+            .map(|m| m.index)
+            .ok_or_else(|| {
+                RatchetError::Library(format!(
+                    "member с label {:?} не найден в группе",
+                    String::from_utf8_lossy(label)
+                ))
+            })
     }
 
     /// Шифрует прикладное сообщение.
