@@ -324,6 +324,12 @@ fun ChatScreen(
                         progress = msg.sendId?.let { ui.sendProgress[it] },
                         onRetry = { nodeVm.retry(peerHashHex, msg) },
                         onReply = { pendingReply = msg.text },
+                        // MSGR-REACT (v9): React-меню доступно если у
+                        // строки есть wire-ts (legacy/pre-v8 ⇒ null ⇒
+                        // Bubble сам скроет item).
+                        onReact = msg.lxmfTimestampF64?.let { ts ->
+                            { emoji -> nodeVm.react(peerHashHex, ts, emoji) }
+                        },
                     )
                 }
             }

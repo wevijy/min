@@ -29,6 +29,7 @@ import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.ReactionSide
 import uniffi.min_ffi.SendStatus
 
 @Immutable
@@ -174,6 +175,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         replyQuote = h.replyQuote,
                         // MSGR-READ (v8): «прочитано» переживает рестарт.
                         readAtMs = h.readAtMs,
+                        // MSGR-REACT (v9): identifier для wire-react +
+                        // persisted slots переживают рестарт.
+                        lxmfTimestampF64 = h.lxmfTimestampF64,
+                        reactionMineEmoji = h.reactionMineEmoji,
+                        reactionTheirsEmoji = h.reactionTheirsEmoji,
                     ),
                 )
                 val prev = chatMap[h.peerHashHex]
@@ -306,6 +312,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         // wire-список поддержан, UX — один файл).
                         fileName = ev.files.firstOrNull()?.name,
                         fileBytes = ev.files.firstOrNull()?.bytes,
+                        // MSGR-REACT (v9): sender-set wire-timestamp — UI
+                        // нужен как target_ts для react(). Identical с
+                        // store.inbox.lxmf_timestamp_f64 (handlers пишут
+                        // тот же ev.timestampUnix).
+                        lxmfTimestampF64 = ev.timestampUnix,
                     ),
                 )
                 val prev = chatMap[ev.sourceHashHex]
@@ -340,6 +351,25 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update {
                     it.copy(sendProgress = it.sendProgress + (ev.sendId to ev.progress))
                 }
+            }
+            is NodeEvent.ReactionApplied -> {
+                // MSGR-REACT: lookup msg по точному lxmf_timestamp_f64 ==
+                // target_ts (sender-set wire-ts identical на обоих
+                // концах). Side определяет slot: Mine = текущее
+                // устройство, Theirs = peer. emoji="" ⇒ clear slot.
+                val list = msgMap[ev.peerHashHex] ?: return
+                val target = ev.targetTsF64
+                val i = list.indexOfFirst { m ->
+                    m.lxmfTimestampF64 != null
+                        && kotlin.math.abs(m.lxmfTimestampF64 - target) < 1e-9
+                }
+                if (i < 0) return // legacy/pre-v8 row либо ещё не в msgMap
+                val emoji = ev.emoji.ifEmpty { null }
+                list[i] = when (ev.side) {
+                    ReactionSide.MINE -> list[i].copy(reactionMineEmoji = emoji)
+                    ReactionSide.THEIRS -> list[i].copy(reactionTheirsEmoji = emoji)
+                }
+                publish()
             }
             is NodeEvent.ReadReceiptApplied -> {
                 // MSGR-READ: пир прочитал наши сообщения. Точное cmp по
@@ -482,6 +512,21 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { binder.nodeApi.markChatRead(identity, peerHashHex) }
             // Метаданное: ошибка отправки (NotRunning/no-path) — silent.
+        }
+    }
+
+    /**
+     * MSGR-REACT: отправить emoji-реакцию на сообщение `targetTs` пира.
+     * `emoji=""` ⇒ unreact (clear). Local-echo делается в node_loop
+     * синхронно (UI получит `ReactionApplied{side=Mine}` мгновенно),
+     * wire идёт opportunistic. `targetTs` берётся из `ChatMsg.
+     * lxmfTimestampF64` — null ⇒ legacy/pre-v8, реагировать нельзя
+     * (caller обязан проверить до вызова, UI заглушит menu-item).
+     */
+    fun react(peerHashHex: String, targetTs: Double, emoji: String) {
+        val binder = AppContainer.binder.value ?: return
+        viewModelScope.launch {
+            runCatching { binder.nodeApi.sendReaction(peerHashHex, targetTs, emoji) }
         }
     }
 

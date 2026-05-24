@@ -64,6 +64,10 @@ fun Bubble(
     progress: Float? = null,
     onRetry: (() -> Unit)? = null,
     onReply: (() -> Unit)? = null,
+    // MSGR-REACT (v9): callback с выбранным emoji (`""` = снять
+    // mine-реакцию). `null` ⇒ menu-item скрыт (msg.lxmfTimestampF64 ==
+    // null, legacy/pre-v8 — нечем target'нуть wire).
+    onReact: ((String) -> Unit)? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED
@@ -92,8 +96,8 @@ fun Bubble(
                 .fillMaxWidth(0.78f)
                 .background(bg, shape)
                 .combinedClickable(
-                    enabled = canRetry || onReply != null,
-                    onLongClick = if (onReply != null) {
+                    enabled = canRetry || onReply != null || onReact != null,
+                    onLongClick = if (onReply != null || onReact != null) {
                         { menuOpen = true }
                     } else {
                         null
@@ -258,10 +262,78 @@ fun Bubble(
                         onReply?.invoke()
                     },
                 )
+                // MSGR-REACT (v9): emoji-picker как inline row из 8
+                // Telegram-default emoji. msg.lxmfTimestampF64==null
+                // (legacy/pre-v8) ⇒ onReact==null ⇒ скрываем item.
+                if (onReact != null && msg.lxmfTimestampF64 != null) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (e in REACT_EMOJI_SET) {
+                            Text(
+                                e,
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier
+                                    .combinedClickable(
+                                        onClick = {
+                                            menuOpen = false
+                                            // Toggle: тапнул тот же emoji
+                                            // что моя текущая реакция ⇒ unreact.
+                                            val next =
+                                                if (msg.reactionMineEmoji == e) "" else e
+                                            onReact(next)
+                                        },
+                                    )
+                                    .padding(4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            // MSGR-REACT (v9): chip-блок с реакциями (mine + theirs),
+            // под бабблом, ниже status-row. Видим если хотя бы один
+            // slot не null. Mine — primary tint, theirs — surface tint.
+            val mine = msg.reactionMineEmoji
+            val theirs = msg.reactionTheirsEmoji
+            if (mine != null || theirs != null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    mine?.let { ReactionChip(it, isMine = true) }
+                    theirs?.let { ReactionChip(it, isMine = false) }
+                }
             }
         }
     }
 }
+
+/** MSGR-REACT: маленький chip с emoji. Mine = акцент-tint (primary),
+ *  theirs = surface-tint. Плоский — не cluttered. */
+@Composable
+private fun ReactionChip(emoji: String, isMine: Boolean) {
+    val bg = if (isMine) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+    } else {
+        MaterialTheme.minColors.surface2
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(emoji, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+private val REACT_EMOJI_SET =
+    listOf("👍", "❤️", "😂", "😮",
+           "😢", "👏", "🔥", "💯")
 
 private fun hhmm(ms: Long): String {
     val d = java.util.Date(ms)

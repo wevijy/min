@@ -39,6 +39,16 @@ data class ChatMsg(
     // ✓✓ blue «прочитано». Inbox-сообщения всегда null (не показывают
     // receipt на стороне получателя).
     val readAtMs: Long? = null,
+    // MSGR-REACT (v9): sender-set LXMF wire-timestamp — identifier для
+    // wire-реакций. NodeViewModel.react передаёт это в send_reaction как
+    // target_ts. `null` = legacy/pre-v8 строка (long-press → React
+    // отключён, нечем targetnut'ь).
+    val lxmfTimestampF64: Double? = null,
+    // MSGR-REACT (v9): emoji реакции текущего устройства. `null` =
+    // не реагировал/снял. Bubble рисует chip под текстом.
+    val reactionMineEmoji: String? = null,
+    // MSGR-REACT (v9): emoji реакции peer'а. `null` = peer не реагировал.
+    val reactionTheirsEmoji: String? = null,
 )
 
 /** Превью чата для списка. */
