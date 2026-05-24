@@ -79,6 +79,16 @@ pub enum NodeEvent {
         send_id: String,
         status: SendStatus,
     },
+    /// MSGR-ATTACH-progress: прогресс отправки крупного вложения через
+    /// Resource-over-Link (sender-side). `progress ∈ [0.0..1.0]`. Эмитится
+    /// после каждого REQ-батча (~30+ part'ов = 1 событие). UI показывает
+    /// `LinearProgressIndicator` в Bubble отправителя. **Sender-side only;**
+    /// recipient-side progress = carry `[MSGR-ATTACH-progress-rx]` (нужен
+    /// другой ID-mapping, у получателя только rhash).
+    ResourceSendProgress {
+        send_id: String,
+        progress: f32,
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →

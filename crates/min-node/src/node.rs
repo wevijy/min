@@ -864,6 +864,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 },
                                             });
                                         }
+                                        // MSGR-ATTACH-progress: эмит после каждого REQ-батча.
+                                        if let Some((sid, p)) = r.progress {
+                                            emit(&events_tx,
+                                                NodeEvent::ResourceSendProgress {
+                                                    send_id: sid, progress: p,
+                                                });
+                                        }
                                     } else {
                                         handle_incoming_link_data(
                                             &data, &mut link_registry,

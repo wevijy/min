@@ -44,6 +44,10 @@ pub struct RouterOut {
     pub completed: Option<CompletedResource>,
     /// Исходящий Resource подтверждён proof'ом (resource_hash).
     pub delivered: Option<Vec<u8>>,
+    /// MSGR-ATTACH-progress: текущий прогресс sender'а (rhash, [0.0..1.0])
+    /// если данная маршрутизация продвинула отправку. None — прогресс
+    /// не изменился (ничего не posted).
+    pub outgoing_progress: Option<(Vec<u8>, f32)>,
 }
 
 /// Per-Link Resource-состояние. `outgoing`/`incoming` keyed by
@@ -150,6 +154,8 @@ impl ResourceLinkState {
         if let Some(hmu) = act.hmu {
             out.sends.push((RESOURCE_HMU_CONTEXT, hmu));
         }
+        // MSGR-ATTACH-progress: каждый REQ батчем продвигает sent_parts.
+        out.outgoing_progress = Some((req.hash.clone(), sender.progress() as f32));
     }
 
     fn on_part(&mut self, part: &[u8], out: &mut RouterOut) {
@@ -258,6 +264,10 @@ pub struct ResourceRouteOutcome {
     /// Исходящий Resource подтверждён proof'ом: `(send_id, outbox_id)`
     /// для emit `SendStatus::Delivered` + `outbox_mark_delivered`.
     pub delivered: Option<(String, i64)>,
+    /// MSGR-ATTACH-progress: `(send_id, progress [0.0..1.0])` если
+    /// данный пакет продвинул отправку. None — прогресс не изменился.
+    /// Маппинг rhash→send_id через `outgoing_ids` (single source).
+    pub progress: Option<(String, f32)>,
 }
 
 /// R4b-integ production-обёртка над proven [`ResourceLinkState`]:
@@ -321,6 +331,15 @@ impl ResourceLinkContext {
         }
         if let Some(rh) = r.delivered {
             out.delivered = self.outgoing_ids.remove(&rh);
+        }
+        // MSGR-ATTACH-progress: маппим rhash → send_id (single source —
+        // outgoing_ids, тот же словарь что для delivered). Если delivered
+        // уже remove'нул запись, progress=Some(1.0) тоже честно отбросится
+        // (delivery событие уже эмитится отдельно).
+        if let Some((rh, p)) = r.outgoing_progress {
+            if let Some((send_id, _)) = self.outgoing_ids.get(&rh) {
+                out.progress = Some((send_id.clone(), p));
+            }
         }
         out
     }

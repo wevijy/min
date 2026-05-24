@@ -603,6 +603,14 @@ pub enum NodeEvent {
         dest_hex: String,
         reason: String,
     },
+    /// MSGR-ATTACH-progress: прогресс отправки крупного вложения
+    /// (Resource-over-Link, sender-side). `progress ∈ [0.0..1.0]`. UI
+    /// показывает LinearProgressIndicator в Bubble отправителя.
+    /// Recipient-side progress = carry (другой ID-mapping).
+    ResourceSendProgress {
+        send_id: String,
+        progress: f32,
+    },
 }
 
 impl From<CoreEvent> for NodeEvent {
@@ -664,6 +672,9 @@ impl From<CoreEvent> for NodeEvent {
                     dest_hex: hex::encode(dest_hash),
                     reason,
                 }
+            }
+            CoreEvent::ResourceSendProgress { send_id, progress } => {
+                NodeEvent::ResourceSendProgress { send_id, progress }
             }
         }
     }

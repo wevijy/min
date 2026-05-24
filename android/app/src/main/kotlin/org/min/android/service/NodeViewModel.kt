@@ -61,6 +61,13 @@ data class NodeUiState(
      * и SecureSessionEstablished/Failed). UI рисует «устанавливается…».
      */
     val securePending: Set<String> = emptySet(),
+    /**
+     * MSGR-ATTACH-progress: sendId → прогресс [0.0..1.0] для крупных
+     * вложений, идущих через Resource-over-Link. Bubble отправителя
+     * показывает LinearProgressIndicator пока запись присутствует.
+     * Удаляется на SendReceipt.Delivered (финал) или на Failed.
+     */
+    val sendProgress: Map<String, Float> = emptyMap(),
 )
 
 /**
@@ -275,7 +282,18 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     val i = list.indexOfFirst { it.sendId == ev.sendId }
                     if (i >= 0) list[i] = list[i].copy(status = st)
                 }
+                // MSGR-ATTACH-progress: убираем progress на финальный
+                // Delivered/Failed (Sending → progress продолжает
+                // прогрессировать через ResourceSendProgress events).
+                if (ev.status is SendStatus.Delivered || ev.status is SendStatus.Failed) {
+                    _state.update { it.copy(sendProgress = it.sendProgress - ev.sendId) }
+                }
                 publish()
+            }
+            is NodeEvent.ResourceSendProgress -> {
+                _state.update {
+                    it.copy(sendProgress = it.sendProgress + (ev.sendId to ev.progress))
+                }
             }
             is NodeEvent.SecureSessionEstablished -> {
                 _state.update {

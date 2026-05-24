@@ -314,6 +314,9 @@ fun ChatScreen(
                     Bubble(
                         msg,
                         ephemeral = ttlSel != null,
+                        // MSGR-ATTACH-progress: sender-side прогресс для
+                        // крупных вложений (Resource-over-Link).
+                        progress = msg.sendId?.let { ui.sendProgress[it] },
                         onRetry = { nodeVm.retry(peerHashHex, msg) },
                         onReply = { pendingReply = msg.text },
                     )

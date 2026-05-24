@@ -58,6 +58,10 @@ import org.min.android.ui.theme.minColors
 fun Bubble(
     msg: ChatMsg,
     ephemeral: Boolean = false,
+    // MSGR-ATTACH-progress: sender-side прогресс отправки крупного
+    // вложения (Resource-over-Link) `[0.0..1.0]`. `null` = не показывать.
+    // ChatScreen передаёт `ui.sendProgress[msg.sendId]`.
+    progress: Float? = null,
     onRetry: (() -> Unit)? = null,
     onReply: (() -> Unit)? = null,
 ) {
@@ -182,6 +186,18 @@ fun Bubble(
                         text = msg.text,
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+                // MSGR-ATTACH-progress: видим только пока progress в (0..1).
+                if (mine && progress != null && progress in 0f..1f) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { progress },
+                        color = MaterialTheme.minColors.ok,
+                        trackColor = MaterialTheme.minColors.surface2,
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .fillMaxWidth()
+                            .height(3.dp),
                     )
                 }
             }
