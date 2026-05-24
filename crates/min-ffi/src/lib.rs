@@ -637,6 +637,15 @@ pub enum NodeEvent {
         read_to_f64: f64,
         count: u64,
     },
+    /// MSGR-REACT (fresh-outbox-ts fix): сразу после `outbox_set_lxmf_
+    /// timestamp` UI получает Rust-exact wire-ts свежеотправленного
+    /// сообщения. UI патчит `ChatMsg.lxmfTimestampF64` по `send_id` —
+    /// после этого React на свеже-отправленное (peer→моё И self-react)
+    /// работает live без рестарта app.
+    OutboxLxmfTimestampSet {
+        send_id: String,
+        ts_f64: f64,
+    },
     /// MSGR-REACT: реакция применена к outbox/inbox-строке — UI рисует
     /// emoji-чип под бабблом с `lxmf_timestamp == target_ts_f64`.
     /// `side` определяет какой slot: Mine (наша реакция, local-echo
@@ -755,6 +764,9 @@ impl From<CoreEvent> for NodeEvent {
                 side: side.into(),
                 count,
             },
+            CoreEvent::OutboxLxmfTimestampSet { send_id, ts_f64 } => {
+                NodeEvent::OutboxLxmfTimestampSet { send_id, ts_f64 }
+            }
         }
     }
 }

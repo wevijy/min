@@ -1403,6 +1403,11 @@ async fn handle_command<T: Transport>(
                             warn!(error = %e, outbox_id,
                                 "set_lxmf_timestamp failed (resource)");
                         }
+                        // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
+                        emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
+                            send_id: send_id.clone(),
+                            ts_f64: timestamp,
+                        });
                         match store.outbox_promote_to_in_flight(outbox_id) {
                             Ok(_) => {}
                             Err(e) => warn!(error = %e, outbox_id,
@@ -1482,6 +1487,11 @@ async fn handle_command<T: Transport>(
                 if let Err(e) = store.outbox_set_lxmf_timestamp(outbox_id, timestamp) {
                     warn!(error = %e, outbox_id, "set_lxmf_timestamp failed");
                 }
+                // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
+                emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
+                    send_id: send_id.clone(),
+                    ts_f64: timestamp,
+                });
 
                 match store.outbox_promote_to_in_flight(outbox_id) {
                     Ok(true) => {}
@@ -2139,6 +2149,11 @@ async fn resume_pending_send<T: Transport>(
                 warn!(error = %e, outbox_id = waiter.outbox_id,
                     "set_lxmf_timestamp (resume large-attach) failed");
             }
+            // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
+            emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
+                send_id: waiter.send_id.clone(),
+                ts_f64: timestamp,
+            });
             if let Err(e) = store.outbox_promote_to_in_flight(waiter.outbox_id) {
                 warn!(error = %e, outbox_id = waiter.outbox_id,
                     "promote_to_in_flight failed (resume large-attach)");
@@ -2193,6 +2208,11 @@ async fn resume_pending_send<T: Transport>(
         warn!(error = %e, outbox_id = waiter.outbox_id,
             "set_lxmf_timestamp on resume failed");
     }
+    // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
+    emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
+        send_id: waiter.send_id.clone(),
+        ts_f64: timestamp,
+    });
     match store.outbox_promote_to_in_flight(waiter.outbox_id) {
         Ok(true) => {}
         Ok(false) => warn!(outbox_id = waiter.outbox_id,

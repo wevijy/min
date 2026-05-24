@@ -352,6 +352,22 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(sendProgress = it.sendProgress + (ev.sendId to ev.progress))
                 }
             }
+            is NodeEvent.OutboxLxmfTimestampSet -> {
+                // MSGR-REACT fresh-outbox-ts fix: Rust сообщает exact
+                // wire-ts свежеотправленной outbox-строки → патчим
+                // ChatMsg.lxmfTimestampF64 по send_id. После этого React
+                // на свежее outbox (peer→моё И self-react) работает
+                // live, без рестарта app + loadHistory.
+                var patched = false
+                msgMap.values.forEach { list ->
+                    val i = list.indexOfFirst { it.sendId == ev.sendId }
+                    if (i >= 0) {
+                        list[i] = list[i].copy(lxmfTimestampF64 = ev.tsF64)
+                        patched = true
+                    }
+                }
+                if (patched) publish()
+            }
             is NodeEvent.ReactionApplied -> {
                 // MSGR-REACT: lookup msg по точному lxmf_timestamp_f64 ==
                 // target_ts (sender-set wire-ts identical на обоих

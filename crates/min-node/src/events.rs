@@ -100,6 +100,18 @@ pub enum NodeEvent {
         read_to_f64: f64,
         count: u64,
     },
+    /// MSGR-REACT (fresh-outbox-ts fix): emitted right after
+    /// `outbox_set_lxmf_timestamp` setter — сообщает UI Rust-exact wire-
+    /// timestamp свежеотправленной outbox-строки (UI сам не знает, у
+    /// него System.currentTimeMillis() ≠ Rust SystemTime::now() на
+    /// миллисекунды). UI патчит `ChatMsg.lxmfTimestampF64` по send_id —
+    /// после этого React (mine self-react И peer→моё) работает live
+    /// без рестарта. Эмитится из 4 сайтов: HIT send-path (2), MISS-
+    /// resume (2); send_id всегда в scope.
+    OutboxLxmfTimestampSet {
+        send_id: String,
+        ts_f64: f64,
+    },
     /// MSGR-REACT: реакция применена к outbox/inbox-строке (моей при
     /// local-echo SendReaction OR peer'овой при incoming wire). UI
     /// обновляет реакцию у targeted-msg. `side` = Mine (наша реакция)
