@@ -46,6 +46,11 @@ const MIN_TTL_KEY: &str = "min:ttl_s";
 /// 0xFD meta-map, что `min:ttl_s`). Self-contained snippet (НЕ
 /// reply-to-id — хрупко на mesh без гарант. истории).
 const MIN_REPLY_KEY: &str = "min:reply";
+/// MSGR-READ: ключ cursor'а read-receipt'а внутри `fields[0xFD]` —
+/// f64 секунд (LXMF wire-timestamp последнего прочитанного сообщения
+/// отправителя). Получив, отправитель помечает все outbox-сообщения
+/// этому пиру с `lxmf_timestamp <= read_to` как прочитанные.
+const MIN_READ_TO_KEY: &str = "min:read_to";
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 const MAX_REPLY_CHARS: usize = 120;
@@ -84,6 +89,12 @@ pub struct LxmfMessage {
     /// `[(filename, bytes), …]` (LXMF reserved FIELD_FILE_ATTACHMENTS).
     /// Пусто если нет/малформ.
     pub files: Vec<(String, Vec<u8>)>,
+    /// MSGR-READ: cursor read-receipt'а из `fields[0xFD]["min:read_to"]`
+    /// (Min-extension). `Some(ts_f64)` ⇒ отправитель прочитал все
+    /// сообщения с `lxmf_timestamp <= ts_f64` от этого пира. `None`
+    /// для обычных сообщений (forward-compat — не Min-клиент / нет
+    /// поля).
+    pub read_to: Option<f64>,
 }
 
 #[derive(Debug, Error)]
@@ -171,7 +182,6 @@ pub fn build_with_attachments(
     image: Option<(&str, &[u8])>,
     files: &[(String, Vec<u8>)],
 ) -> Vec<u8> {
-    let source_hash = source.hash();
     let title: &[u8] = b"";
     let payload = encode_payload(
         timestamp,
@@ -181,12 +191,49 @@ pub fn build_with_attachments(
         reply_quote,
         image,
         files,
+        None,
     );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// MSGR-READ: «пустой» LXMF read-receipt — title=[], content=[],
+/// `fields[0xFD]={"min:read_to": ts_f64}` (Min-extension). Получатель
+/// (он же отправитель тех сообщений) видит непустой `read_to` и
+/// помечает свои outbox-записи к пиру с `lxmf_timestamp <= ts_f64`
+/// как прочитанные. Подпись/source_hash — обычные.
+pub fn build_read_receipt(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    read_to_f64: f64,
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        Some(read_to_f64),
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// Общий хвост сборки wire'а: hashed_part → message_hash → signed_part →
+/// signature → wire. Извлечён чтобы [`build_with_attachments`] и
+/// [`build_read_receipt`] не дублировали 15 строк.
+fn assemble_signed_wire(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    payload: &[u8],
+) -> Vec<u8> {
+    let source_hash = source.hash();
 
     let mut hashed_part = Vec::with_capacity(DESTINATION_LEN * 2 + payload.len());
     hashed_part.extend_from_slice(&destination_hash);
     hashed_part.extend_from_slice(&source_hash);
-    hashed_part.extend_from_slice(&payload);
+    hashed_part.extend_from_slice(payload);
 
     let mut hasher = Sha256::new();
     hasher.update(&hashed_part);
@@ -202,7 +249,7 @@ pub fn build_with_attachments(
     wire.extend_from_slice(&destination_hash);
     wire.extend_from_slice(&source_hash);
     wire.extend_from_slice(&signature);
-    wire.extend_from_slice(&payload);
+    wire.extend_from_slice(payload);
     wire
 }
 
@@ -236,6 +283,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         reply_quote: p.fields.reply_quote,
         image: p.fields.image,
         files: p.fields.files,
+        read_to: p.fields.read_to,
     })
 }
 
@@ -334,6 +382,7 @@ fn encode_payload(
     reply_quote: Option<&str>,
     image: Option<(&str, &[u8])>,
     files: &[(String, Vec<u8>)],
+    read_to: Option<f64>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -348,7 +397,8 @@ fn encode_payload(
         (!capped.is_empty()).then_some(capped)
     });
 
-    let meta_count = u32::from(ttl.is_some()) + u32::from(reply.is_some());
+    let meta_count =
+        u32::from(ttl.is_some()) + u32::from(reply.is_some()) + u32::from(read_to.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -383,6 +433,9 @@ fn encode_payload(
         rmp::encode::write_uint(&mut buf, u64::from(FIELD_CUSTOM_META))
             .expect("write 0xFD key");
         rmp::encode::write_map_len(&mut buf, meta_count).expect("write_map_len meta");
+        // Порядок мета-ключей фикс: ttl_s → reply → read_to. read_to
+        // в конце ⇒ ttl-only/reply-only комбинации байт-идентичны
+        // прежнему wire (regression-safe).
         if let Some(t) = ttl {
             rmp::encode::write_str(&mut buf, MIN_TTL_KEY).expect("write min:ttl_s key");
             rmp::encode::write_uint(&mut buf, u64::from(t)).expect("write ttl value");
@@ -390,6 +443,10 @@ fn encode_payload(
         if let Some(r) = reply.as_deref() {
             rmp::encode::write_str(&mut buf, MIN_REPLY_KEY).expect("write min:reply key");
             rmp::encode::write_str(&mut buf, r).expect("write reply value");
+        }
+        if let Some(rt) = read_to {
+            rmp::encode::write_str(&mut buf, MIN_READ_TO_KEY).expect("write min:read_to key");
+            rmp::encode::write_f64(&mut buf, rt).expect("write read_to value");
         }
     }
     buf
@@ -402,6 +459,7 @@ struct MinFields {
     reply_quote: Option<String>,
     image: Option<(String, Vec<u8>)>,
     files: Vec<(String, Vec<u8>)>,
+    read_to: Option<f64>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -471,6 +529,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             let m = extract_min_fields(slice);
             out.ttl_secs = m.ttl_secs;
             out.reply_quote = m.reply_quote;
+            out.read_to = m.read_to;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -553,9 +612,18 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
                 .filter(|&t| t > 0);
         } else if key == MIN_REPLY_KEY.as_bytes() {
             out.reply_quote = parse_capped_reply(val);
+        } else if key == MIN_READ_TO_KEY.as_bytes() {
+            out.read_to = parse_f64_slice(val);
         }
     }
     out
+}
+
+/// Извлечь `f64` из одного msgpack-маркера (`0xCB` = float64 BE). Любой
+/// другой маркер ⇒ `None` (forward-compat — поле молча игнорируется).
+fn parse_f64_slice(bytes: &[u8]) -> Option<f64> {
+    let mut c = Cursor::new(bytes);
+    rmp::decode::read_f64(&mut c).ok()
 }
 
 /// msgpack-int слайс → `u64` (изолированно; не-int ⇒ `None`).
@@ -971,5 +1039,73 @@ mod tests {
             parse(&wire_with_fields(b"y", &g)).unwrap().reply_quote.as_deref(),
             Some("ok"),
         );
+    }
+
+    #[test]
+    fn build_read_receipt_roundtrip_and_signed() {
+        // MSGR-READ S1: read_to f64 → wire → parse → ts матчится; верифицируется.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest = make_dest(&bob.public());
+        let cursor_ts = 1_700_000_123.456;
+        let w = build_read_receipt(&alice, bob_dest, 1.0, cursor_ts);
+        let m = parse(&w).unwrap();
+        assert!(verify(&m, &alice.public(), &w).is_ok());
+        assert_eq!(m.read_to, Some(cursor_ts), "cursor дошёл");
+        assert!(m.content.is_empty(), "read-receipt без контента");
+        assert!(m.title.is_empty(), "read-receipt без title");
+        assert_eq!(m.ttl_secs, None);
+        assert_eq!(m.reply_quote, None);
+        assert!(m.image.is_none() && m.files.is_empty());
+    }
+
+    #[test]
+    fn read_to_decoded_alongside_ttl_and_reply_any_order() {
+        // 0xFD = { min:read_to: f64, min:ttl_s: 3, min:reply: "hi" }
+        // в произвольном порядке — все три извлекаются (forward-compat).
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 3).unwrap();
+        rmp::encode::write_str(&mut f, "min:read_to").unwrap();
+        rmp::encode::write_f64(&mut f, 42.5).unwrap();
+        rmp::encode::write_str(&mut f, "min:ttl_s").unwrap();
+        rmp::encode::write_uint(&mut f, 3).unwrap();
+        rmp::encode::write_str(&mut f, "min:reply").unwrap();
+        rmp::encode::write_str(&mut f, "hi").unwrap();
+        let m = parse(&wire_with_fields(b"x", &f)).unwrap();
+        assert_eq!(m.read_to, Some(42.5));
+        assert_eq!(m.ttl_secs, Some(3));
+        assert_eq!(m.reply_quote.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn read_to_wrong_type_ignored_does_not_break_parse() {
+        // min:read_to с не-f64 значением (str) ⇒ read_to=None, parse не падает
+        // (forward-compat). Соседний ttl всё ещё извлечён.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 2).unwrap();
+        rmp::encode::write_str(&mut f, "min:ttl_s").unwrap();
+        rmp::encode::write_uint(&mut f, 7).unwrap();
+        rmp::encode::write_str(&mut f, "min:read_to").unwrap();
+        rmp::encode::write_str(&mut f, "not-a-float").unwrap();
+        let m = parse(&wire_with_fields(b"x", &f)).unwrap();
+        assert_eq!(m.ttl_secs, Some(7));
+        assert_eq!(m.read_to, None, "wrong-type read_to молча игнорируется");
+    }
+
+    #[test]
+    fn build_without_read_to_is_byte_identical_to_pre_read_to() {
+        // Regression: read_to=None путь — bytes без MIN_READ_TO_KEY
+        // (build/build_with_ttl/reply остаются байт-идентичны прежним).
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest = make_dest(&bob.public());
+        let plain = build(&alice, bob_dest, 1.0, b"hello");
+        assert!(!plain.windows(11).any(|w| w == b"min:read_to"));
+        let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hello", Some(60));
+        assert!(!with_ttl.windows(11).any(|w| w == b"min:read_to"));
     }
 }
