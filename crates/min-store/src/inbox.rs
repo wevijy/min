@@ -16,6 +16,11 @@ pub struct InboxEntry {
     /// сообщение. Уже доходит по wire LXMF `fields[0xFD]={"min:reply": …}`
     /// (R1 codec, cap 120 chars / 512 bytes). `None` = не reply.
     pub reply_quote: Option<Vec<u8>>,
+    /// MSGR-READ (v8): sender-set LXMF wire-timestamp (секунды, f64) из
+    /// `LxmfMessage.timestamp`. Identical на обеих сторонах. Receiver
+    /// использует MAX по пиру для построения cursor read-receipt'а
+    /// (`inbox_max_lxmf_timestamp`). NOT sealed.
+    pub lxmf_timestamp_f64: Option<f64>,
 }
 
 /// Сырая строка как лежит в БД (BLOB'ы ещё sealed/legacy, не распечатаны).
@@ -27,6 +32,7 @@ struct RawInbox {
     received_at_ms: i64,
     read: bool,
     reply_quote: Option<Vec<u8>>,
+    lxmf_timestamp_f64: Option<f64>,
 }
 
 impl Store {
@@ -62,7 +68,7 @@ impl Store {
     pub fn inbox_list(&self, limit: usize) -> Result<Vec<InboxEntry>> {
         let raw: Vec<RawInbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote \
+                "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64 \
                  FROM inbox ORDER BY received_at_ms DESC LIMIT ?1",
             )?;
             let rows = stmt
@@ -83,6 +89,7 @@ impl Store {
                         received_at_ms: row.get(4)?,
                         read: row.get::<_, i64>(5)? != 0,
                         reply_quote: row.get(6)?,
+                        lxmf_timestamp_f64: row.get(7)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -129,6 +136,7 @@ impl Store {
                 received_at_ms: r.received_at_ms,
                 read: r.read,
                 reply_quote,
+                lxmf_timestamp_f64: r.lxmf_timestamp_f64,
             });
         }
         Ok(out)
@@ -171,6 +179,33 @@ impl Store {
             params![sealed, id],
         )?;
         Ok(())
+    }
+
+    /// MSGR-READ (v8): задать sender-set LXMF wire-timestamp для inbox-строки
+    /// (`LxmfMessage.timestamp` parsed payload). Receiver вызывает после
+    /// `inbox_insert` тем же значением, что в `lxmf.timestamp` (f64 секунд).
+    /// No-ripple-сеттер (mirror `inbox_set_reply_quote`); NOT sealed.
+    pub fn inbox_set_lxmf_timestamp(&self, id: i64, ts_f64: f64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE inbox SET lxmf_timestamp_f64 = ?1 WHERE id = ?2",
+            params![ts_f64, id],
+        )?;
+        Ok(())
+    }
+
+    /// MSGR-READ (v8): максимальный sender-set wire-timestamp по входящим
+    /// от `peer_hash`. Receiver использует это значение как cursor для
+    /// отправки read-receipt'а пиру (`min:read_to = max_ts`). `None` если
+    /// сообщений от пира нет либо ни одно не имеет lxmf_timestamp_f64.
+    pub fn inbox_max_lxmf_timestamp(&self, peer_hash: [u8; 16]) -> Result<Option<f64>> {
+        let v: Option<f64> = self
+            .conn
+            .query_row(
+                "SELECT MAX(lxmf_timestamp_f64) FROM inbox WHERE from_hash = ?1",
+                params![&peer_hash[..]],
+                |row| row.get(0),
+            )?;
+        Ok(v)
     }
 }
 
@@ -361,5 +396,28 @@ mod tests {
         store.inbox_set_expires(id, None).unwrap(); // снять
         assert_eq!(store.purge_expired(9_999).unwrap(), 0);
         assert_eq!(store.inbox_list(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn inbox_max_lxmf_timestamp_returns_max_per_peer() {
+        // MSGR-READ S2: helper для receiver-cursor'а — MAX(lxmf_ts) по
+        // пиру, NULL/other-peer не учитываются.
+        let store = Store::open_in_memory().unwrap();
+        let alice = [0xAA; 16];
+        let bob = [0xBB; 16];
+        let id1 = store.inbox_insert(alice, None, b"hi", 1000).unwrap();
+        let id2 = store.inbox_insert(alice, None, b"hi2", 2000).unwrap();
+        let id3 = store.inbox_insert(alice, None, b"hi3", 3000).unwrap();
+        let id_bob = store.inbox_insert(bob, None, b"bob", 4000).unwrap();
+        store.inbox_set_lxmf_timestamp(id1, 1.5).unwrap();
+        store.inbox_set_lxmf_timestamp(id2, 2.5).unwrap();
+        // id3 без timestamp — не должен влиять.
+        store.inbox_set_lxmf_timestamp(id_bob, 9.9).unwrap();
+        let _ = id3;
+
+        assert_eq!(store.inbox_max_lxmf_timestamp(alice).unwrap(), Some(2.5));
+        assert_eq!(store.inbox_max_lxmf_timestamp(bob).unwrap(), Some(9.9));
+        let other = [0xCC; 16];
+        assert_eq!(store.inbox_max_lxmf_timestamp(other).unwrap(), None);
     }
 }

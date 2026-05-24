@@ -75,6 +75,15 @@ pub struct OutboxEntry {
     /// MSGR-REPLY-persist (v7): snapshot цитаты для history-rehydrate.
     /// Sealed под device-DEK (Tier-2), как content/title.
     pub reply_quote: Option<Vec<u8>>,
+    /// MSGR-READ (v8): sender-set LXMF wire-timestamp (секунды, f64) —
+    /// тот же что в `min_lxmf::build_*(timestamp=…)`. Identical на обеих
+    /// сторонах ⇒ ключ для сравнения с cursor'ом read-receipt'а
+    /// (`outbox_mark_read_to`). `None` для legacy/неустановленных строк
+    /// (mark_read_to такие пропускает).
+    pub lxmf_timestamp_f64: Option<f64>,
+    /// MSGR-READ (v8): wall-clock момент применения receipt'а
+    /// (UI-статус «прочитано»). `None` = не прочитано.
+    pub read_at_ms: Option<i64>,
 }
 
 impl Store {
@@ -135,7 +144,7 @@ impl Store {
     pub fn outbox_get_by_send_id(&self, send_id: &str) -> Result<Option<OutboxEntry>> {
         let raw = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms \
                  FROM outbox WHERE send_id = ?1",
                 params![send_id],
                 row_to_raw,
@@ -186,6 +195,44 @@ impl Store {
         Ok(())
     }
 
+    /// MSGR-READ (v8): задать sender-set LXMF wire-timestamp (секунды, f64).
+    /// Вызывается send-path'ом сразу после `outbox_insert_with_send_id` тем
+    /// же значением, что передаётся в `build_lxmf_datapacket(timestamp=…)` —
+    /// тогда обе стороны видят идентичный cursor (no-ripple сеттер, mirror
+    /// `outbox_set_reply_quote`). NOT sealed (cursor — публичный момент
+    /// отправки, cmp-по-индексу). Несуществующий id = no-op.
+    pub fn outbox_set_lxmf_timestamp(&self, id: i64, ts_f64: f64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET lxmf_timestamp_f64 = ?1 WHERE id = ?2",
+            params![ts_f64, id],
+        )?;
+        Ok(())
+    }
+
+    /// MSGR-READ (v8): применить incoming read-receipt — пометить все
+    /// outbox-строки к `peer_hash` с `lxmf_timestamp_f64 <= read_to_f64` и
+    /// без уже выставленного `read_at_ms` как прочитанные (`read_at_ms =
+    /// now_ms`). NULL `lxmf_timestamp_f64` (legacy / не установлен) молча
+    /// пропускается — иначе legacy-строки попадали бы под cursor=∞ ложно.
+    /// Идемпотентно (re-mark не перезаписывает: `read_at_ms IS NULL` guard).
+    /// Возвращает число помеченных строк.
+    pub fn outbox_mark_read_to(
+        &self,
+        peer_hash: [u8; 16],
+        read_to_f64: f64,
+        now_ms: i64,
+    ) -> Result<u64> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET read_at_ms = ?3 \
+             WHERE dest_hash = ?1 \
+               AND read_at_ms IS NULL \
+               AND lxmf_timestamp_f64 IS NOT NULL \
+               AND lxmf_timestamp_f64 <= ?2",
+            params![&peer_hash[..], read_to_f64, now_ms],
+        )?;
+        Ok(n as u64)
+    }
+
     /// Перезаписать payload outbox-строки. Используется Phase 3b pathfinder'ом:
     /// при path-miss строка инсёртится с пустым payload, после AnnounceReceived
     /// payload восстанавливается через `build_lxmf_datapacket`.
@@ -234,7 +281,7 @@ impl Store {
     ) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC, id ASC \
@@ -277,7 +324,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let raws: Vec<RawOutbox> = {
             let mut stmt = tx.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC \
@@ -344,6 +391,8 @@ impl Store {
                 content,
                 title,
                 reply_quote,
+                lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
+                read_at_ms: raw.read_at_ms,
             });
         }
         tx.commit()?;
@@ -414,7 +463,7 @@ impl Store {
     pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
         let raw = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms \
                  FROM outbox WHERE id = ?1",
                 params![id],
                 row_to_raw,
@@ -431,7 +480,7 @@ impl Store {
         // корректно исключает legacy <v3 (там content реально NULL).
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms \
                  FROM outbox \
                  WHERE content IS NOT NULL \
                  ORDER BY created_at_ms ASC, id ASC \
@@ -487,6 +536,8 @@ impl Store {
                 content,
                 title,
                 reply_quote,
+                lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
+                read_at_ms: raw.read_at_ms,
             },
             pl || cl || tl || ql,
         ))
@@ -549,6 +600,8 @@ struct RawOutbox {
     content: Option<Vec<u8>>,
     title: Option<Vec<u8>>,
     reply_quote: Option<Vec<u8>>,
+    lxmf_timestamp_f64: Option<f64>,
+    read_at_ms: Option<i64>,
 }
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -581,6 +634,8 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         content: row.get(9)?,
         title: row.get(10)?,
         reply_quote: row.get(11)?,
+        lxmf_timestamp_f64: row.get(12)?,
+        read_at_ms: row.get(13)?,
     })
 }
 
@@ -1018,5 +1073,49 @@ mod tests {
             assert_eq!(due[0].reply_quote.as_deref(), Some(&b"original-snippet"[..]));
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mark_read_to_marks_only_le_cursor_and_known_timestamp() {
+        // MSGR-READ S2: cursor cmp + NULL-skip + не трогает чужого пира.
+        let store = Store::open_in_memory().unwrap();
+        let peer = [0xAA; 16];
+        let other = [0xBB; 16];
+        let id1 = store.outbox_insert(peer, b"a", 1000).unwrap();
+        let id2 = store.outbox_insert(peer, b"b", 1100).unwrap();
+        let id3 = store.outbox_insert(peer, b"c", 1200).unwrap();
+        let id_other = store.outbox_insert(other, b"x", 1000).unwrap();
+        store.outbox_set_lxmf_timestamp(id1, 100.0).unwrap();
+        store.outbox_set_lxmf_timestamp(id2, 200.0).unwrap();
+        // id3 без lxmf_timestamp ⇒ должен быть пропущен.
+        store.outbox_set_lxmf_timestamp(id_other, 50.0).unwrap();
+
+        let marked = store.outbox_mark_read_to(peer, 150.0, 9999).unwrap();
+        assert_eq!(marked, 1, "ровно id1 (ts=100 <= 150)");
+        assert_eq!(store.outbox_get(id1).unwrap().unwrap().read_at_ms, Some(9999));
+        assert_eq!(store.outbox_get(id2).unwrap().unwrap().read_at_ms, None, "id2 ts=200 > cursor");
+        assert_eq!(store.outbox_get(id3).unwrap().unwrap().read_at_ms, None, "NULL ts пропускается");
+        assert_eq!(
+            store.outbox_get(id_other).unwrap().unwrap().read_at_ms, None,
+            "чужой пир не тронут",
+        );
+    }
+
+    #[test]
+    fn mark_read_to_is_idempotent_does_not_overwrite() {
+        // MSGR-READ S2: re-mark с тем же или большим cursor'ом не
+        // обновляет read_at_ms (read_at_ms IS NULL guard).
+        let store = Store::open_in_memory().unwrap();
+        let peer = [0xAA; 16];
+        let id = store.outbox_insert(peer, b"a", 1000).unwrap();
+        store.outbox_set_lxmf_timestamp(id, 100.0).unwrap();
+        let first = store.outbox_mark_read_to(peer, 200.0, 5000).unwrap();
+        assert_eq!(first, 1);
+        let again = store.outbox_mark_read_to(peer, 200.0, 7777).unwrap();
+        assert_eq!(again, 0, "уже прочитано — игнор");
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().read_at_ms, Some(5000),
+            "оригинальный read_at_ms не перетёрт",
+        );
     }
 }
