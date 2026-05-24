@@ -273,12 +273,14 @@ pub fn handle_incoming_data(
         out.proofs.push(
             min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me).to_bytes(),
         );
-        // MSGR-READ: meta-сообщение read-receipt (empty content+title +
-        // min:read_to) НЕ попадает в inbox — node.rs применит cursor к
-        // outbox. PROOF выше уже отправлен (let sender knows we got it).
-        let is_read_receipt =
-            lxmf.read_to.is_some() && lxmf.content.is_empty() && lxmf.title.is_empty();
-        if !is_read_receipt {
+        // MSGR-READ/REACT: meta-сообщения (empty content+title + либо
+        // min:read_to, либо min:react_*) НЕ попадают в inbox — node.rs
+        // применит к outbox/inbox через свой dispatcher. PROOF выше уже
+        // отправлен (let sender knows we got it).
+        let is_meta_msg = lxmf.content.is_empty()
+            && lxmf.title.is_empty()
+            && (lxmf.read_to.is_some() || lxmf.reaction.is_some());
+        if !is_meta_msg {
             if let Some(s) = store {
                 let title: Option<&[u8]> = if lxmf.title.is_empty() {
                     None
@@ -350,11 +352,12 @@ pub fn ingest_link_lxmf(
     };
 
     if verified {
-        // MSGR-READ: meta-сообщение read-receipt НЕ попадает в inbox (см.
+        // MSGR-READ/REACT: meta-сообщения НЕ попадают в inbox (см.
         // handle_incoming_data — тот же скип-критерий).
-        let is_read_receipt =
-            lxmf.read_to.is_some() && lxmf.content.is_empty() && lxmf.title.is_empty();
-        if !is_read_receipt {
+        let is_meta_msg = lxmf.content.is_empty()
+            && lxmf.title.is_empty()
+            && (lxmf.read_to.is_some() || lxmf.reaction.is_some());
+        if !is_meta_msg {
             if let Some(s) = store {
                 let title: Option<&[u8]> = if lxmf.title.is_empty() {
                     None

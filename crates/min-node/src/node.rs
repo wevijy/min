@@ -155,33 +155,39 @@ pub struct NodeContext {
     pub commands: Option<mpsc::Receiver<NodeCommand>>,
 }
 
-/// MSGR-READ: один из трёх путей входящего LXMF (regular / resource /
-/// secure-session) — общий dispatcher. Read-receipt (empty content+title +
-/// Some(read_to)) применяется к `outbox` и эмитит `ReadReceiptApplied`;
-/// обычное сообщение — `LxmfReceived`. Используется чтобы три call-сайта
-/// в `node_loop` не дублировали логику.
+/// MSGR-READ + MSGR-REACT: один из трёх путей входящего LXMF (regular /
+/// resource / secure-session) — общий dispatcher. Meta-сообщения
+/// (empty content+title + Some(read_to) ИЛИ Some(reaction)) применяются
+/// к store'у И эмитят свой event-вариант; обычное сообщение — обычный
+/// `LxmfReceived`. Используется чтобы три call-сайта в `node_loop` не
+/// дублировали логику. Mutual-exclusive: read_to проверяется первым,
+/// reaction вторым (build_*-хелперы не смешивают meta-типы).
 fn emit_lxmf_or_apply_receipt(
     tx: &Option<mpsc::Sender<NodeEvent>>,
     store: &min_store::Store,
     lxmf: crate::events::LxmfOutcome,
 ) {
-    let is_read_receipt =
-        lxmf.read_to.is_some() && lxmf.content.is_empty() && lxmf.title.is_empty();
-    if is_read_receipt {
-        let read_to_f64 = lxmf.read_to.unwrap();
-        let now = min_store::now_ms();
-        match store.outbox_mark_read_to(lxmf.source_hash, read_to_f64, now) {
-            Ok(count) => emit(
-                tx,
-                NodeEvent::ReadReceiptApplied {
-                    peer_hash: lxmf.source_hash,
-                    read_to_f64,
-                    count,
-                },
-            ),
-            Err(e) => warn!(error = %e, "outbox_mark_read_to failed (read-receipt drop)"),
+    let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
+    if is_meta {
+        if let Some(read_to_f64) = lxmf.read_to {
+            let now = min_store::now_ms();
+            match store.outbox_mark_read_to(lxmf.source_hash, read_to_f64, now) {
+                Ok(count) => emit(
+                    tx,
+                    NodeEvent::ReadReceiptApplied {
+                        peer_hash: lxmf.source_hash,
+                        read_to_f64,
+                        count,
+                    },
+                ),
+                Err(e) => warn!(error = %e, "outbox_mark_read_to failed (read-receipt drop)"),
+            }
+            return;
         }
-        return;
+        if let Some(r) = lxmf.reaction {
+            apply_incoming_reaction(tx, store, lxmf.source_hash, r);
+            return;
+        }
     }
     emit(
         tx,
@@ -196,6 +202,70 @@ fn emit_lxmf_or_apply_receipt(
             files: lxmf.files,
         },
     );
+}
+
+/// MSGR-REACT: применить incoming reaction (side=Theirs) к store. Target
+/// может быть в нашем outbox (peer реагирует на наше сообщение) ИЛИ inbox
+/// (peer self-react на собственное сообщение, которое мы получили).
+/// Пробуем outbox первым — более частый сценарий. Эмитит ReactionApplied
+/// независимо от count (UI прикладывает оптимистично; count=0 = legacy
+/// row без lxmf_ts).
+fn apply_incoming_reaction(
+    tx: &Option<mpsc::Sender<NodeEvent>>,
+    store: &min_store::Store,
+    peer_hash: [u8; 16],
+    reaction: min_lxmf::ReactionRef,
+) {
+    let now = min_store::now_ms();
+    let ts = reaction.target_ts;
+    let emoji = reaction.emoji;
+    let try_apply = |table: &str, n: u64| {
+        emit(
+            tx,
+            NodeEvent::ReactionApplied {
+                peer_hash,
+                target_ts_f64: ts,
+                emoji: emoji.clone(),
+                side: min_store::ReactionSide::Theirs,
+                count: n,
+            },
+        );
+        if n == 0 {
+            tracing::debug!(
+                table,
+                target_ts = ts,
+                "reaction target not found in {table} (legacy/no ts)"
+            );
+        }
+    };
+    match store.outbox_set_reaction(
+        peer_hash,
+        ts,
+        min_store::ReactionSide::Theirs,
+        &emoji,
+        now,
+    ) {
+        Ok(n) if n > 0 => {
+            try_apply("outbox", n);
+            return;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            warn!(error = %e, "outbox_set_reaction failed (incoming react drop)");
+            return;
+        }
+    }
+    // Fallback: peer self-react на собственное сообщение (наш inbox).
+    match store.inbox_set_reaction(
+        peer_hash,
+        ts,
+        min_store::ReactionSide::Theirs,
+        &emoji,
+        now,
+    ) {
+        Ok(n) => try_apply("inbox", n),
+        Err(e) => warn!(error = %e, "inbox_set_reaction failed (incoming react drop)"),
+    }
 }
 
 /// Push event в `events_tx`, если он есть. Overflow логируется warn'ом,
@@ -1693,6 +1763,88 @@ async fn handle_command<T: Transport>(
                 peer = %hex::encode(peer_hash),
                 read_to_f64,
                 "SendReadReceipt: sent opportunistic",
+            );
+        }
+        NodeCommand::SendReaction {
+            peer_hash,
+            target_ts_f64,
+            emoji,
+        } => {
+            // MSGR-REACT: (1) local-echo — применить к нашему store ДО
+            // wire-отправки, UI обновляется мгновенно (advisor #2: REACT
+            // отличается от READ-receipt'а — реактор видит свою реакцию
+            // немедленно, не ждёт delivery-loop). (2) HIT-only opportunistic
+            // wire-send (нет path ⇒ silent drop; в propagation не сваливаем —
+            // реакция волатильна).
+            //
+            // Lookup-порядок для local-echo: inbox первым (более частый
+            // сценарий — реагируем на peer'ово сообщение), outbox fallback
+            // (self-react на собственное). Симметричен apply_incoming_reaction.
+            let now = min_store::now_ms();
+            let mut applied = 0u64;
+            match store.inbox_set_reaction(
+                peer_hash,
+                target_ts_f64,
+                min_store::ReactionSide::Mine,
+                &emoji,
+                now,
+            ) {
+                Ok(n) if n > 0 => applied = n,
+                Ok(_) => {
+                    // Fallback: self-react на свой outbox.
+                    match store.outbox_set_reaction(
+                        peer_hash,
+                        target_ts_f64,
+                        min_store::ReactionSide::Mine,
+                        &emoji,
+                        now,
+                    ) {
+                        Ok(n) => applied = n,
+                        Err(e) => {
+                            warn!(error = %e, "outbox_set_reaction local-echo failed");
+                        }
+                    }
+                }
+                Err(e) => {
+                    warn!(error = %e, "inbox_set_reaction local-echo failed");
+                }
+            }
+            emit(
+                events_tx,
+                NodeEvent::ReactionApplied {
+                    peer_hash,
+                    target_ts_f64,
+                    emoji: emoji.clone(),
+                    side: min_store::ReactionSide::Mine,
+                    count: applied,
+                },
+            );
+
+            // Wire-отправка (HIT-only).
+            let path_entry = match path_table.get(&peer_hash) {
+                Some(p) => p,
+                None => {
+                    tracing::debug!(
+                        peer = %hex::encode(peer_hash),
+                        "SendReaction: no path — silent drop (local-echo OK)",
+                    );
+                    return;
+                }
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let signed_lxmf =
+                min_lxmf::build_reaction(me, peer_hash, now_f64, target_ts_f64, &emoji);
+            let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
+            let pkt = DataPacket::new(peer_hash, envelope, min_packet::CONTEXT_NONE);
+            transport.broadcast(pkt.to_bytes()).await;
+            tracing::debug!(
+                peer = %hex::encode(peer_hash),
+                target_ts_f64,
+                "SendReaction: sent opportunistic",
             );
         }
     }

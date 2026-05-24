@@ -626,6 +626,37 @@ pub enum NodeEvent {
         read_to_f64: f64,
         count: u64,
     },
+    /// MSGR-REACT: реакция применена к outbox/inbox-строке — UI рисует
+    /// emoji-чип под бабблом с `lxmf_timestamp == target_ts_f64`.
+    /// `side` определяет какой slot: Mine (наша реакция, local-echo
+    /// SendReaction либо чужая в редком self-react кейсе) либо Theirs
+    /// (peer'ова). `emoji=""` ⇒ unreact (UI убирает чип). `count`=0 ⇒
+    /// store не нашёл target_ts (legacy/pre-v9 row); UI обычно показывает
+    /// оптимистично.
+    ReactionApplied {
+        peer_hash_hex: String,
+        target_ts_f64: f64,
+        emoji: String,
+        side: ReactionSide,
+        count: u64,
+    },
+}
+
+/// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
+/// [`min_store::ReactionSide`] для UniFFI binding (Kotlin enum).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReactionSide {
+    Mine,
+    Theirs,
+}
+
+impl From<min_store::ReactionSide> for ReactionSide {
+    fn from(s: min_store::ReactionSide) -> Self {
+        match s {
+            min_store::ReactionSide::Mine => Self::Mine,
+            min_store::ReactionSide::Theirs => Self::Theirs,
+        }
+    }
 }
 
 impl From<CoreEvent> for NodeEvent {
@@ -698,6 +729,19 @@ impl From<CoreEvent> for NodeEvent {
             } => NodeEvent::ReadReceiptApplied {
                 peer_hash_hex: hex::encode(peer_hash),
                 read_to_f64,
+                count,
+            },
+            CoreEvent::ReactionApplied {
+                peer_hash,
+                target_ts_f64,
+                emoji,
+                side,
+                count,
+            } => NodeEvent::ReactionApplied {
+                peer_hash_hex: hex::encode(peer_hash),
+                target_ts_f64,
+                emoji,
+                side: side.into(),
                 count,
             },
         }

@@ -4,7 +4,9 @@
 //! `NodeEvent` несёт сырые байты (`Vec<u8>`) — UTF-8 lossy decode делает caller
 //! (FFI слой при сериализации в Kotlin `String`).
 
+use min_lxmf::ReactionRef;
 use min_packet::ProofKind;
+use min_store::ReactionSide;
 use min_transport::TransportAddr;
 
 /// Адресная информация peer'а, привязанная к транспорту (TCP socket, UDP fe80::*).
@@ -98,6 +100,19 @@ pub enum NodeEvent {
         read_to_f64: f64,
         count: u64,
     },
+    /// MSGR-REACT: реакция применена к outbox/inbox-строке (моей при
+    /// local-echo SendReaction OR peer'овой при incoming wire). UI
+    /// обновляет реакцию у targeted-msg. `side` = Mine (наша реакция)
+    /// либо Theirs (другой стороны). `emoji=""` = unreact (slot
+    /// очищен). `count`=0 ⇒ target_ts не найден (legacy NULL ts) —
+    /// UI обычно показывает оптимистично, store-side это no-op.
+    ReactionApplied {
+        peer_hash: [u8; 16],
+        target_ts_f64: f64,
+        emoji: String,
+        side: ReactionSide,
+        count: u64,
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -181,6 +196,19 @@ pub enum NodeCommand {
         peer_hash: [u8; 16],
         read_to_f64: f64,
     },
+    /// MSGR-REACT: отправить emoji-реакцию пиру (empty-content LXMF
+    /// meta-msg c `fields[0xFD]={"min:react_t": ts, "min:react_e":
+    /// emoji}`). `target_ts_f64` идентифицирует сообщение по
+    /// lxmf_timestamp_f64. `emoji=""` ⇒ wire-unreact (clear). HIT-only
+    /// как SendReadReceipt — реакция волатильна, в propagation не
+    /// сваливаем. **Local-echo** (advisor #2): перед wire-отправкой
+    /// dispatcher применяет реакцию к локальному store (side=Mine) —
+    /// UX обновляется немедленно, не ждёт delivery-loop.
+    SendReaction {
+        peer_hash: [u8; 16],
+        target_ts_f64: f64,
+        emoji: String,
+    },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был
@@ -228,6 +256,12 @@ pub struct LxmfOutcome {
     /// `outbox_mark_read_to`, НЕ эмитит `LxmfReceived`. Unverified
     /// read-receipt'ы отвергаются (`from_parsed` обнуляет).
     pub read_to: Option<f64>,
+    /// MSGR-REACT: реакция-ссылка (`lxmf.reaction`). `Some(ReactionRef)`+
+    /// пустой content+title ⇒ meta-сообщение: node.rs применит к
+    /// outbox/inbox через `*_set_reaction(Theirs)`, НЕ эмитит
+    /// `LxmfReceived`. Unverified реакции отвергаются (`from_parsed`
+    /// обнуляет — защита от спуфа, SEC-5 ripple).
+    pub reaction: Option<ReactionRef>,
 }
 
 impl LxmfOutcome {
@@ -249,6 +283,7 @@ impl LxmfOutcome {
                 image: lxmf.image,
                 files: lxmf.files,
                 read_to: lxmf.read_to,
+                reaction: lxmf.reaction,
             }
         } else {
             Self {
@@ -261,6 +296,7 @@ impl LxmfOutcome {
                 image: None,
                 files: Vec::new(),
                 read_to: None,
+                reaction: None,
             }
         }
     }
