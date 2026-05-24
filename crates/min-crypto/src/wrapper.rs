@@ -40,6 +40,13 @@ pub mod flags {
     /// `plans/long-investment-design.md` §B B Q5 — упаковка stamp на wire
     /// делегирована external-wrapper-flag после C1 clean-break).
     pub const F_HAS_IDENTITY_STAMP: u8 = 0b0000_0001;
+    /// A-S1 (RATCHET-1): полезная нагрузка — сериализованный MLS
+    /// `PrivateMessage` (см. `min-ratchet`). Outer Token шифрует на link-key,
+    /// inner MLS шифрует ratchet'ом на per-message ключе.
+    pub const F_MLS_APP_MESSAGE: u8 = 0b0000_0010;
+    /// A-S3/A-S4 carry: MLS handshake-сообщение (KeyPackage, Welcome, Commit,
+    /// Proposal). Используется при wiring в `min-node`.
+    pub const F_MLS_HANDSHAKE: u8 = 0b0000_0100;
     // Future: F_PADDED, F_FRAGMENTED, F_COMPRESSED, ...
 }
 

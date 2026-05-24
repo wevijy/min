@@ -1,0 +1,223 @@
+//! Forward-secrecy ratchet (A-track, slice A-S1).
+//!
+//! Тонкий sans-io фасад над [`openmls`] 0.8: 1:1 (MLS-of-2) и групповые
+//! сессии с TreeKEM-ratchet'ом, прямой/обратной секретностью. Внешние API
+//! принимают только сериализованные байты — openmls-типы НЕ протекают из
+//! публичной поверхности (легче переехать на другую библиотеку при нужде).
+//!
+//! Baseline ciphersuite — [`BASELINE_CIPHERSUITE`]
+//! (`MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`). Выбор обусловлен:
+//! - X25519/Ed25519 совпадают с примитивами `min-identity` ⇒ identity-binding
+//!   через `BasicCredential` поверх raw Ed25519-pubkey (A-S4) без новых ключей;
+//! - ChaCha20-Poly1305 — 256-битный AEAD (TLS 1.3 / Signal / IETF), полностью
+//!   укладывается в «AES-256-эквивалент»-принцип `feedback_crypto_aes256_pq`
+//!   на inner-уровне ratchet'а (outer Token остаётся AES-256-CBC);
+//! - метка «128» в имени ciphersuite относится к классической security-strength
+//!   X25519/SHA-256, не к длине AEAD-ключа (см. RFC 9420 §17.1).
+//!
+//! Альтернатива `MLS_256_DHKEMX448_AES256GCM_SHA512_Ed448` потребовала бы новой
+//! identity-пары X448/Ed448 — ломает binding к существующему `min-identity`
+//! и не несёт выгоды (X25519 ≥128-bit classical security достаточно до PQ-S2).
+//!
+//! A-S1 scope (advisor-cap):
+//! - in-process round-trip (Alice/Bob, app-сообщение);
+//! - in-memory provider (тест-каркас; биндинг к `min-store` отложен до A-S3+);
+//! - НЕТ `min-node`-интеграции, НЕТ `ml-kem` (PQXDH = A-S2).
+
+use openmls::group::{MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedWelcome};
+use openmls::prelude::{
+    BasicCredential, Ciphersuite, Credential, CredentialWithKey, KeyPackage, KeyPackageIn,
+    MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, ProtocolMessage,
+    ProtocolVersion,
+};
+use openmls_basic_credential::SignatureKeyPair;
+use openmls_rust_crypto::OpenMlsRustCrypto;
+use openmls_traits::types::SignatureScheme;
+use openmls_traits::OpenMlsProvider;
+use thiserror::Error;
+use tls_codec::{Deserialize as TlsDeserialize, Serialize as TlsSerialize};
+
+/// Базовый ciphersuite для A-S1: ChaCha20-Poly1305 + X25519 + Ed25519 + SHA-256.
+/// PQ-варианты (A-S2) добавляются как альтернативные ciphersuites.
+pub const BASELINE_CIPHERSUITE: Ciphersuite =
+    Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+
+#[derive(Debug, Error)]
+pub enum RatchetError {
+    #[error("openmls error: {0}")]
+    Library(String),
+    #[error("tls codec error: {0}")]
+    Codec(String),
+    #[error("unexpected MLS message body (ожидался {expected})")]
+    UnexpectedBody { expected: &'static str },
+    #[error("неподдерживаемый processed-content")]
+    UnsupportedContent,
+}
+
+fn lib_err<E: std::fmt::Display>(e: E) -> RatchetError {
+    RatchetError::Library(e.to_string())
+}
+
+fn codec_err<E: std::fmt::Display>(e: E) -> RatchetError {
+    RatchetError::Codec(e.to_string())
+}
+
+/// Криптографическая identity участника ratchet'а.
+///
+/// Хранит provider (= storage для приватных частей), signer (Ed25519) и
+/// credential-with-key. Привязка к существующему `min-identity` (A-S4)
+/// будет через подмену signer'а на ключ из `PrivateIdentity` — сейчас
+/// scaffold генерит свежий Ed25519 для теста.
+pub struct Identity {
+    provider: OpenMlsRustCrypto,
+    signer: SignatureKeyPair,
+    credential_with_key: CredentialWithKey,
+}
+
+impl Identity {
+    /// Создаёт новую identity с произвольной меткой (попадёт в credential).
+    pub fn new(label: &[u8]) -> Result<Self, RatchetError> {
+        let provider = OpenMlsRustCrypto::default();
+        let credential: Credential = BasicCredential::new(label.to_vec()).into();
+        let signer = SignatureKeyPair::new(SignatureScheme::ED25519).map_err(lib_err)?;
+        signer.store(provider.storage()).map_err(lib_err)?;
+        let credential_with_key = CredentialWithKey {
+            credential,
+            signature_key: signer.to_public_vec().into(),
+        };
+        Ok(Self {
+            provider,
+            signer,
+            credential_with_key,
+        })
+    }
+
+    /// Создаёт свежий KeyPackage и кладёт приватные части в собственный
+    /// storage. Возвращает сериализованную публичную часть для отправки.
+    pub fn keypackage(&self) -> Result<Vec<u8>, RatchetError> {
+        let kp_bundle = KeyPackage::builder()
+            .build(
+                BASELINE_CIPHERSUITE,
+                &self.provider,
+                &self.signer,
+                self.credential_with_key.clone(),
+            )
+            .map_err(lib_err)?;
+        let kp: KeyPackage = kp_bundle.key_package().clone();
+        kp.tls_serialize_detached().map_err(codec_err)
+    }
+}
+
+/// Артефакты приглашения нового участника.
+pub struct WelcomeArtifacts {
+    /// `Welcome`-сообщение для приглашаемого (содержит ключи к группе).
+    pub welcome: Vec<u8>,
+    /// `Commit`-сообщение для уже существующих участников (fan-out).
+    pub commit: Vec<u8>,
+}
+
+/// Активная ratchet-сессия (MLS-группа).
+pub struct Session {
+    identity: Identity,
+    group: MlsGroup,
+}
+
+impl Session {
+    /// Создаёт пустую группу-инициатора.
+    pub fn create_group(identity: Identity) -> Result<Self, RatchetError> {
+        let cfg = MlsGroupCreateConfig::builder()
+            .ciphersuite(BASELINE_CIPHERSUITE)
+            .use_ratchet_tree_extension(true)
+            .build();
+        let group = MlsGroup::new(
+            &identity.provider,
+            &identity.signer,
+            &cfg,
+            identity.credential_with_key.clone(),
+        )
+        .map_err(lib_err)?;
+        Ok(Self { identity, group })
+    }
+
+    /// Присоединяется к группе по полученному `Welcome`-сообщению.
+    pub fn join_from_welcome(
+        identity: Identity,
+        welcome_bytes: &[u8],
+    ) -> Result<Self, RatchetError> {
+        let msg_in = MlsMessageIn::tls_deserialize_exact(welcome_bytes).map_err(codec_err)?;
+        let welcome = match msg_in.extract() {
+            MlsMessageBodyIn::Welcome(w) => w,
+            _ => {
+                return Err(RatchetError::UnexpectedBody {
+                    expected: "Welcome",
+                })
+            }
+        };
+        let join_cfg = MlsGroupJoinConfig::builder()
+            .use_ratchet_tree_extension(true)
+            .build();
+        let staged = StagedWelcome::new_from_welcome(&identity.provider, &join_cfg, welcome, None)
+            .map_err(lib_err)?;
+        let group = staged.into_group(&identity.provider).map_err(lib_err)?;
+        Ok(Self { identity, group })
+    }
+
+    /// Добавляет участника по его сериализованному KeyPackage.
+    /// Локальный commit мерджится сразу (1:1 случай: единственный участник).
+    pub fn add_member(&mut self, keypackage_bytes: &[u8]) -> Result<WelcomeArtifacts, RatchetError> {
+        let kp_in = KeyPackageIn::tls_deserialize_exact(keypackage_bytes).map_err(codec_err)?;
+        let kp = kp_in
+            .validate(self.identity.provider.crypto(), ProtocolVersion::Mls10)
+            .map_err(lib_err)?;
+        let (commit_out, welcome_out, _group_info) = self
+            .group
+            .add_members(
+                &self.identity.provider,
+                &self.identity.signer,
+                core::slice::from_ref(&kp),
+            )
+            .map_err(lib_err)?;
+        self.group
+            .merge_pending_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        Ok(WelcomeArtifacts {
+            welcome: serialize_out(&welcome_out)?,
+            commit: serialize_out(&commit_out)?,
+        })
+    }
+
+    /// Шифрует прикладное сообщение.
+    pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, RatchetError> {
+        let out = self
+            .group
+            .create_message(&self.identity.provider, &self.identity.signer, plaintext)
+            .map_err(lib_err)?;
+        serialize_out(&out)
+    }
+
+    /// Расшифровывает прикладное сообщение.
+    /// Поддерживает только `PrivateMessage` (app-сообщения).
+    pub fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, RatchetError> {
+        let msg_in = MlsMessageIn::tls_deserialize_exact(ciphertext).map_err(codec_err)?;
+        let protocol_message: ProtocolMessage = match msg_in.extract() {
+            MlsMessageBodyIn::PrivateMessage(pm) => pm.into(),
+            _ => {
+                return Err(RatchetError::UnexpectedBody {
+                    expected: "PrivateMessage",
+                })
+            }
+        };
+        let processed = self
+            .group
+            .process_message(&self.identity.provider, protocol_message)
+            .map_err(lib_err)?;
+        match processed.into_content() {
+            ProcessedMessageContent::ApplicationMessage(app) => Ok(app.into_bytes()),
+            _ => Err(RatchetError::UnsupportedContent),
+        }
+    }
+}
+
+fn serialize_out(out: &MlsMessageOut) -> Result<Vec<u8>, RatchetError> {
+    out.tls_serialize_detached().map_err(codec_err)
+}

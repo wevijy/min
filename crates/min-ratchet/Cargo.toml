@@ -1,0 +1,18 @@
+[package]
+name = "min-ratchet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[dependencies]
+openmls = { workspace = true, features = ["openmls_rust_crypto"] }
+openmls_rust_crypto = { workspace = true }
+openmls_traits = { workspace = true }
+openmls_basic_credential = { workspace = true }
+tls_codec = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]

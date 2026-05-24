@@ -10,6 +10,7 @@ members = [
     "crates/min-store",
     "crates/min-channel",
     "crates/min-resource",
+    "crates/min-ratchet",
     "crates/min-node",
     "crates/min-cli",
     "crates/min-ffi",
@@ -63,6 +64,14 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 # FFI (UniFFI) — пин на конкретный stable, ломает API между минорами
 uniffi = { version = "=0.31.1" }
 uniffi_build = { version = "=0.31.1" }
+
+# A-S1 (RATCHET-1, baseline 1:1): MLS through openmls 0.8. PQ-варианты (A-S2)
+# добавляются отдельно (ml-kem). Pure-Rust deps, ноль C/NDK (cross-compile-safe).
+openmls = "0.8"
+openmls_rust_crypto = "0.5"
+openmls_traits = "0.5"
+openmls_basic_credential = "0.5"
+tls_codec = { version = "0.4", features = ["derive"] }
 
 [profile.release]
 lto = "thin"
