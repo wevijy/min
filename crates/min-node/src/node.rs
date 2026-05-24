@@ -1298,6 +1298,15 @@ async fn handle_command<T: Transport>(
                                     "ephemeral set_expires failed (resource)");
                             }
                         }
+                        // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
+                        if let Some(q) = reply_quote.as_deref() {
+                            if let Err(e) =
+                                store.outbox_set_reply_quote(outbox_id, Some(q.as_bytes()))
+                            {
+                                warn!(error = %e, outbox_id,
+                                    "set_reply_quote failed (resource)");
+                            }
+                        }
                         match store.outbox_promote_to_in_flight(outbox_id) {
                             Ok(_) => {}
                             Err(e) => warn!(error = %e, outbox_id,
@@ -1367,6 +1376,12 @@ async fn handle_command<T: Transport>(
                         warn!(error = %e, outbox_id, "ephemeral set_expires failed");
                     }
                 }
+                // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
+                if let Some(q) = reply_quote.as_deref() {
+                    if let Err(e) = store.outbox_set_reply_quote(outbox_id, Some(q.as_bytes())) {
+                        warn!(error = %e, outbox_id, "set_reply_quote failed");
+                    }
+                }
 
                 match store.outbox_promote_to_in_flight(outbox_id) {
                     Ok(true) => {}
@@ -1415,6 +1430,12 @@ async fn handle_command<T: Transport>(
             if let Some(exp) = ttl_deadline(now_ms, ttl_secs) {
                 if let Err(e) = store.outbox_set_expires(outbox_id, Some(exp)) {
                     warn!(error = %e, outbox_id, "ephemeral set_expires failed");
+                }
+            }
+            // MSGR-REPLY-persist: snapshot цитаты переживает рестарт (MISS-path).
+            if let Some(q) = reply_quote.as_deref() {
+                if let Err(e) = store.outbox_set_reply_quote(outbox_id, Some(q.as_bytes())) {
+                    warn!(error = %e, outbox_id, "set_reply_quote (MISS) failed");
                 }
             }
             emit(events_tx, NodeEvent::SendReceipt {

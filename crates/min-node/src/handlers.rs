@@ -291,6 +291,12 @@ pub fn handle_incoming_data(
                             warn!(error = %e, inbox_id, "ephemeral inbox set_expires failed");
                         }
                     }
+                    // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
+                    if let Some(q) = lxmf.reply_quote.as_deref() {
+                        if let Err(e) = s.inbox_set_reply_quote(inbox_id, Some(q.as_bytes())) {
+                            warn!(error = %e, inbox_id, "inbox set_reply_quote failed");
+                        }
+                    }
                 }
                 Err(e) => warn!(error = %e, "inbox_insert failed"),
             }
@@ -343,6 +349,13 @@ pub fn ingest_link_lxmf(
                     if let Some(exp) = ttl_deadline(received_at, lxmf.ttl_secs) {
                         if let Err(e) = s.inbox_set_expires(inbox_id, Some(exp)) {
                             warn!(error = %e, inbox_id, "resource-lxmf set_expires failed");
+                        }
+                    }
+                    // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
+                    if let Some(q) = lxmf.reply_quote.as_deref() {
+                        if let Err(e) = s.inbox_set_reply_quote(inbox_id, Some(q.as_bytes())) {
+                            warn!(error = %e, inbox_id,
+                                "resource-lxmf inbox set_reply_quote failed");
                         }
                     }
                 }
