@@ -1,0 +1,224 @@
+//! A-S2: PQXDH hybrid handshake (X25519 + ML-KEM-768).
+//!
+//! Производит общий 32-байтный секрет, который инжектится в MLS как ExternalPsk
+//! (см. `Identity::register_external_psk`). Это hybrid PQ-resistant key
+//! agreement: атакующему нужно сломать И X25519 (classical), И ML-KEM-768
+//! (post-quantum) одновременно, чтобы восстановить итоговый секрет.
+//!
+//! **AND-composition vs OR-gate (отличие от IDEXPORT #3).** В IDEXPORT #3
+//! recovery-bundle защищается ИЛИ паролем ИЛИ мнемоникой (OR-gate): добавление
+//! ml-kem туда было бы PQ-театром — слабое звено = классический passphrase-arm,
+//! и злоумышленник идёт через него. Здесь же ikm — конкатенация
+//! `X25519_ss ‖ MLKEM_ss ‖ context` под одним HKDF: компрометация любого
+//! одного KEM/DH секрета сама по себе НЕ раскрывает hybrid_secret (другая
+//! половина остаётся в ikm и пропускается через HKDF-Extract). Это
+//! стандартная конструкция Signal/IETF (см. PQXDH whitepaper).
+//!
+//! Wire-transport механизм для bundle/response (отдельный pre-MLS обмен или
+//! KeyPackage-extension) — design choice; A-S2 scaffold реализует чистую
+//! crypto-сторону без wire-кодеков. Привязка к LXMF/Link-arm = A-S3/A-S4.
+
+use core::convert::Infallible;
+
+use hkdf::Hkdf;
+use ml_kem::array::Array;
+use ml_kem::kem::Key;
+use ml_kem::ml_kem_768 as mlk;
+use ml_kem::{Ciphertext, Decapsulate, Encapsulate, Kem, KeyExport, MlKem768, TryKeyInit};
+use rand_core::{TryCryptoRng, TryRng};
+use sha2::Sha256;
+use x25519_dalek::{PublicKey as X25519Pub, StaticSecret as X25519Secret};
+
+use crate::RatchetError;
+
+/// `rand_core@0.10`-совместимый OS RNG поверх `getrandom 0.3`. ml-kem 0.3
+/// требует `CryptoRng` нового trait-семейства, а workspace всё ещё на
+/// `rand@0.8` / `rand_core@0.6` — поэтому здесь мини-обёртка вместо
+/// массового апгрейда всего дерева.
+#[derive(Debug, Default, Clone, Copy)]
+struct OsRandom;
+
+impl TryRng for OsRandom {
+    type Error = Infallible;
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(getrandom::u32().expect("getrandom u32"))
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(getrandom::u64().expect("getrandom u64"))
+    }
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        getrandom::fill(dst).expect("getrandom fill");
+        Ok(())
+    }
+}
+
+impl TryCryptoRng for OsRandom {}
+
+/// Длина итогового hybrid-секрета (в байтах). 32B = достаточно для ChaCha20-
+/// Poly1305 / AES-256, соответствует MLS PSK-секрету.
+pub const PQXDH_HYBRID_SECRET_LEN: usize = 32;
+
+/// HKDF `info` domain-separator для PQXDH (`min-pqxdh-v1`).
+pub const PQXDH_INFO: &[u8] = b"min-pqxdh-v1";
+
+/// Длина public-байтов ML-KEM-768 encapsulation-key.
+pub const MLKEM768_EK_LEN: usize = 1184;
+/// Длина ciphertext'а ML-KEM-768.
+pub const MLKEM768_CT_LEN: usize = 1088;
+
+type MlkemDk = mlk::DecapsulationKey;
+type MlkemEk = mlk::EncapsulationKey;
+type MlkemCt = Ciphertext<MlKem768>;
+
+/// Эфемерное состояние инициатора PQXDH. Уничтожается после `complete`.
+pub struct InitiatorEphemeral {
+    x25519_priv: X25519Secret,
+    mlkem_dk: MlkemDk,
+}
+
+/// Public-bundle инициатора, передаётся ответчику.
+pub struct InitiatorBundle {
+    pub x25519_pub: [u8; 32],
+    pub mlkem_ek: [u8; MLKEM768_EK_LEN],
+}
+
+/// Ответ responder'а, передаётся обратно инициатору.
+pub struct ResponderResponse {
+    pub x25519_pub: [u8; 32],
+    pub mlkem_ct: [u8; MLKEM768_CT_LEN],
+}
+
+/// Шаг 1 (инициатор): генерирует эфемерные X25519/ML-KEM пары и публичные
+/// материалы для отправки responder'у.
+pub fn initiator_start() -> (InitiatorEphemeral, InitiatorBundle) {
+    let mut rng = OsRandom;
+    let (dk, ek) = MlKem768::generate_keypair_from_rng(&mut rng);
+    let mut x_seed = [0u8; 32];
+    rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
+    let x_priv = X25519Secret::from(x_seed);
+    let x_pub = X25519Pub::from(&x_priv).to_bytes();
+    let ek_bytes = ek.to_bytes();
+    let mut ek_arr = [0u8; MLKEM768_EK_LEN];
+    ek_arr.copy_from_slice(ek_bytes.as_slice());
+    (
+        InitiatorEphemeral {
+            x25519_priv: x_priv,
+            mlkem_dk: dk,
+        },
+        InitiatorBundle {
+            x25519_pub: x_pub,
+            mlkem_ek: ek_arr,
+        },
+    )
+}
+
+/// Шаг 2 (responder): парсит bundle инициатора, выполняет X25519-DH и
+/// ML-KEM-encapsulation, возвращает hybrid-секрет и материалы для отправки
+/// инициатору. `context` примешивается в ikm как domain-separator для конкретной
+/// сессии (group_id, transcript hash и т.п.) — обе стороны должны передавать
+/// идентичный context.
+pub fn responder_complete(
+    bundle: &InitiatorBundle,
+    context: &[u8],
+) -> Result<([u8; PQXDH_HYBRID_SECRET_LEN], ResponderResponse), RatchetError> {
+    let ek_arr = <Key<MlkemEk>>::try_from(&bundle.mlkem_ek[..])
+        .map_err(|_| RatchetError::Library("ml-kem ek длина не 1184".into()))?;
+    let ek = <MlkemEk as TryKeyInit>::new(&ek_arr)
+        .map_err(|e| RatchetError::Library(format!("ml-kem ek decode: {e:?}")))?;
+    let mut rng = OsRandom;
+    let (mlkem_ct, mlkem_ss) = ek.encapsulate_with_rng(&mut rng);
+
+    let mut x_seed = [0u8; 32];
+    rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
+    let x_priv = X25519Secret::from(x_seed);
+    let x_pub = X25519Pub::from(&x_priv).to_bytes();
+    let init_x_pub = X25519Pub::from(bundle.x25519_pub);
+    let x_ss = x_priv.diffie_hellman(&init_x_pub);
+
+    let secret = hkdf_combine(x_ss.as_bytes(), mlkem_ss.as_slice(), context);
+
+    let mut ct_arr = [0u8; MLKEM768_CT_LEN];
+    ct_arr.copy_from_slice(mlkem_ct.as_slice());
+    Ok((
+        secret,
+        ResponderResponse {
+            x25519_pub: x_pub,
+            mlkem_ct: ct_arr,
+        },
+    ))
+}
+
+/// Шаг 3 (инициатор): получает ответ responder'а, выполняет X25519-DH и
+/// ML-KEM-decapsulation, восстанавливает тот же hybrid-секрет. `context`
+/// обязан совпадать с тем, что responder подавал в `responder_complete`.
+pub fn initiator_finish(
+    eph: InitiatorEphemeral,
+    response: &ResponderResponse,
+    context: &[u8],
+) -> Result<[u8; PQXDH_HYBRID_SECRET_LEN], RatchetError> {
+    let ct: MlkemCt = <Array<u8, <MlKem768 as Kem>::CiphertextSize>>::try_from(
+        &response.mlkem_ct[..],
+    )
+    .map_err(|_| RatchetError::Library("ml-kem ct длина не 1088".into()))?;
+    let mlkem_ss = eph.mlkem_dk.decapsulate(&ct);
+
+    let resp_x_pub = X25519Pub::from(response.x25519_pub);
+    let x_ss = eph.x25519_priv.diffie_hellman(&resp_x_pub);
+
+    Ok(hkdf_combine(x_ss.as_bytes(), mlkem_ss.as_slice(), context))
+}
+
+fn hkdf_combine(x_ss: &[u8], mlkem_ss: &[u8], context: &[u8]) -> [u8; PQXDH_HYBRID_SECRET_LEN] {
+    let mut ikm = Vec::with_capacity(x_ss.len() + mlkem_ss.len() + context.len());
+    ikm.extend_from_slice(x_ss);
+    ikm.extend_from_slice(mlkem_ss);
+    ikm.extend_from_slice(context);
+    let h = Hkdf::<Sha256>::new(None, &ikm);
+    let mut out = [0u8; PQXDH_HYBRID_SECRET_LEN];
+    h.expand(PQXDH_INFO, &mut out)
+        .expect("HKDF-SHA256 expand 32 bytes не должен падать");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handshake_produces_matching_secret() {
+        let (eph, bundle) = initiator_start();
+        let context = b"test-session";
+        let (resp_secret, response) =
+            responder_complete(&bundle, context).expect("responder complete");
+        let init_secret = initiator_finish(eph, &response, context).expect("initiator finish");
+        assert_eq!(resp_secret, init_secret);
+        assert_eq!(init_secret.len(), PQXDH_HYBRID_SECRET_LEN);
+    }
+
+    #[test]
+    fn different_context_produces_different_secret() {
+        let (eph, bundle) = initiator_start();
+        let (resp_secret, response) =
+            responder_complete(&bundle, b"context-A").expect("responder");
+        let init_secret =
+            initiator_finish(eph, &response, b"context-B").expect("initiator finish");
+        // Contexts mismatch ⇒ обе стороны получили разные HKDF-OKM.
+        assert_ne!(resp_secret, init_secret);
+    }
+
+    #[test]
+    fn corrupted_mlkem_ciphertext_changes_secret() {
+        // Tamper в ciphertext'е ML-KEM не падает на decapsulate (FO-transform
+        // даёт implicit rejection — derived "shared" под бракованный ct ≠
+        // оригинал), но инициатор получит ДРУГОЙ secret ⇒ MLS-PSK не сойдётся
+        // ⇒ join из welcome завалится. Это honest-boundary: integrity у нас на
+        // уровне внешнего Token-wrapper'а (HMAC), а не KEM-FO.
+        let (eph, bundle) = initiator_start();
+        let context = b"corrupt-test";
+        let (resp_secret, mut response) =
+            responder_complete(&bundle, context).expect("responder");
+        response.mlkem_ct[0] ^= 0xFF;
+        let init_secret = initiator_finish(eph, &response, context).expect("decap не падает");
+        assert_ne!(resp_secret, init_secret);
+    }
+}

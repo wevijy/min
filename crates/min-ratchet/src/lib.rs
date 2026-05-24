@@ -24,12 +24,15 @@
 //! - in-memory provider (тест-каркас; биндинг к `min-store` отложен до A-S3+);
 //! - НЕТ `min-node`-интеграции, НЕТ `ml-kem` (PQXDH = A-S2).
 
+pub mod pqxdh;
+
 use openmls::group::{MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedWelcome};
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, KeyPackage, KeyPackageIn,
     MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, ProtocolMessage,
     ProtocolVersion,
 };
+use openmls::schedule::{ExternalPsk, PreSharedKeyId, Psk};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::types::SignatureScheme;
@@ -74,6 +77,20 @@ pub struct Identity {
     credential_with_key: CredentialWithKey,
 }
 
+/// Дескриптор external PSK, зарегистрированного в provider'е identity.
+/// Содержит сериализованный `PreSharedKeyId` (publishable) — передаётся
+/// второй стороне для регистрации тем же id (с тем же hybrid-секретом).
+pub struct ExternalPskHandle {
+    psk_id: PreSharedKeyId,
+}
+
+impl ExternalPskHandle {
+    /// Сериализует id (publishable). Secret-материал НЕ включён.
+    pub fn id_bytes(&self) -> Result<Vec<u8>, RatchetError> {
+        self.psk_id.tls_serialize_detached().map_err(codec_err)
+    }
+}
+
 impl Identity {
     /// Создаёт новую identity с произвольной меткой (попадёт в credential).
     pub fn new(label: &[u8]) -> Result<Self, RatchetError> {
@@ -90,6 +107,35 @@ impl Identity {
             signer,
             credential_with_key,
         })
+    }
+
+    /// Регистрирует новый external PSK (например, hybrid-секрет PQXDH) в
+    /// provider'е identity. `psk_id_bytes` — публичный идентификатор (попадёт
+    /// в wire); `psk_secret` — общий секретный материал, который ДОЛЖЕН быть
+    /// идентичен у второй стороны.
+    pub fn register_new_external_psk(
+        &self,
+        psk_id_bytes: Vec<u8>,
+        psk_secret: &[u8],
+    ) -> Result<ExternalPskHandle, RatchetError> {
+        let psk = Psk::External(ExternalPsk::new(psk_id_bytes));
+        let psk_id = PreSharedKeyId::new(BASELINE_CIPHERSUITE, self.provider.rand(), psk)
+            .map_err(lib_err)?;
+        psk_id.store(&self.provider, psk_secret).map_err(lib_err)?;
+        Ok(ExternalPskHandle { psk_id })
+    }
+
+    /// Регистрирует ту же external-PSK на второй стороне по сериализованному
+    /// id, полученному из [`ExternalPskHandle::id_bytes`]. `psk_secret`
+    /// обязан совпадать с зарегистрированным инициатором.
+    pub fn import_external_psk(
+        &self,
+        id_bytes: &[u8],
+        psk_secret: &[u8],
+    ) -> Result<ExternalPskHandle, RatchetError> {
+        let psk_id = PreSharedKeyId::tls_deserialize_exact(id_bytes).map_err(codec_err)?;
+        psk_id.store(&self.provider, psk_secret).map_err(lib_err)?;
+        Ok(ExternalPskHandle { psk_id })
     }
 
     /// Создаёт свежий KeyPackage и кладёт приватные части в собственный
@@ -160,6 +206,23 @@ impl Session {
             .map_err(lib_err)?;
         let group = staged.into_group(&identity.provider).map_err(lib_err)?;
         Ok(Self { identity, group })
+    }
+
+    /// A-S2: добавляет PSK proposal в pending-список группы. При следующем
+    /// [`Session::add_member`] этот proposal войдёт в commit и `Welcome`-
+    /// сообщение, замешивая PSK-секрет в epoch-1 key-schedule.
+    pub fn propose_external_psk(
+        &mut self,
+        handle: &ExternalPskHandle,
+    ) -> Result<(), RatchetError> {
+        self.group
+            .propose_external_psk(
+                &self.identity.provider,
+                &self.identity.signer,
+                handle.psk_id.clone(),
+            )
+            .map_err(lib_err)?;
+        Ok(())
     }
 
     /// Добавляет участника по его сериализованному KeyPackage.

@@ -65,13 +65,15 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 uniffi = { version = "=0.31.1" }
 uniffi_build = { version = "=0.31.1" }
 
-# A-S1 (RATCHET-1, baseline 1:1): MLS through openmls 0.8. PQ-варианты (A-S2)
-# добавляются отдельно (ml-kem). Pure-Rust deps, ноль C/NDK (cross-compile-safe).
+# A-S1 (RATCHET-1, baseline 1:1): MLS through openmls 0.8. Pure-Rust deps,
+# ноль C/NDK (cross-compile-safe).
 openmls = "0.8"
 openmls_rust_crypto = "0.5"
 openmls_traits = "0.5"
 openmls_basic_credential = "0.5"
 tls_codec = { version = "0.4", features = ["derive"] }
+# A-S2 (PQXDH): NIST FIPS-203 ML-KEM (Kyber). Pure-Rust RustCrypto.
+ml-kem = "0.3"
 
 [profile.release]
 lto = "thin"
