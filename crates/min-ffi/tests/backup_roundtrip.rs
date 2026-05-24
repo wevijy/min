@@ -28,7 +28,7 @@ fn export_import_roundtrip_via_passphrase_and_mnemonic() {
     let src = temp_dir("src");
     let dek = vec![0x33u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone()));
-    let created = api.identity_create("alice".into(), false).unwrap();
+    let created = api.identity_create("alice".into(), false, false).unwrap();
     let phrase = created.mnemonic.clone().expect("create returns mnemonic");
 
     // Реальный Tier-2 row под device-DEK — доказывает, что backup-DEK
@@ -110,11 +110,58 @@ fn export_import_roundtrip_via_passphrase_and_mnemonic() {
 }
 
 #[test]
+fn sec17_high_security_24word_backup_roundtrips() {
+    // SEC-17: end-to-end 24-слов identity через FFI. Bundle = V2 (по
+    // entropy.len()==32). identity_hash инвариантен после restore;
+    // sealed entropy сохраняется как 32-байт под backup-DEK.
+    let src = temp_dir("hs-src");
+    let dek = vec![0xAAu8; 32];
+    let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone()));
+    let created = api.identity_create("hs_user".into(), false, true).unwrap();
+    let phrase = created.mnemonic.clone().expect("create returns mnemonic");
+    assert_eq!(
+        phrase.split_whitespace().count(),
+        24,
+        "high_security=true → 24-слов мнемоника"
+    );
+
+    let blob = backup_export(
+        src.to_string_lossy().into_owned(),
+        "hs_user".into(),
+        dek.clone(),
+        PASS.into(),
+    )
+    .unwrap();
+    assert!(blob.starts_with(b"MNB1"), "OR-gate envelope marker (V1 outer)");
+
+    let dst = temp_dir("hs-dst");
+    let parsed = backup_import_parse(
+        blob.clone(),
+        BackupSecret::Passphrase {
+            passphrase: PASS.into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(parsed.entropy.len(), 32, "V2 bundle carries 32-byte entropy");
+    assert_eq!(parsed.identity.identity_hash_hex, created.identity_hash_hex);
+    backup_import_apply(dst.to_string_lossy().into_owned(), parsed, false).unwrap();
+
+    let rapi = NodeApi::new(dst.to_string_lossy().into_owned(), Some(dek));
+    let loaded = rapi.identity_load("hs_user".into()).unwrap();
+    assert_eq!(loaded.identity_hash_hex, created.identity_hash_hex);
+    // 24-слов phrase repeatable via stored .seed (32-byte entropy).
+    assert_eq!(rapi.identity_mnemonic("hs_user".into()).unwrap(), phrase);
+
+    std::fs::remove_dir_all(&src).ok();
+    std::fs::remove_dir_all(&dst).ok();
+}
+
+#[test]
 fn wrong_secret_rejected_as_invalid_argument() {
     let src = temp_dir("wrong");
     let dek = vec![5u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone()));
-    api.identity_create("z".into(), false).unwrap();
+    api.identity_create("z".into(), false, false).unwrap();
     let blob = backup_export(
         src.to_string_lossy().into_owned(),
         "z".into(),
@@ -152,7 +199,7 @@ fn weak_export_passphrase_rejected() {
     let src = temp_dir("weak");
     let dek = vec![2u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone()));
-    api.identity_create("w".into(), false).unwrap();
+    api.identity_create("w".into(), false, false).unwrap();
     let err = backup_export(
         src.to_string_lossy().into_owned(),
         "w".into(),
@@ -169,7 +216,7 @@ fn apply_refuses_existing_then_force_overwrites() {
     let src = temp_dir("ov-src");
     let dek = vec![8u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone()));
-    let created = api.identity_create("dup".into(), false).unwrap();
+    let created = api.identity_create("dup".into(), false, false).unwrap();
     let blob = backup_export(
         src.to_string_lossy().into_owned(),
         "dup".into(),

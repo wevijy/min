@@ -257,14 +257,26 @@ impl From<backup::BackupError> for FfiError {
 /// Версия РАСКЛАДКИ inner-bundle. Внешний конверт `MNB1`
 /// ([`min_crypto::backup`]) версионирует крипто-параметры независимо.
 /// Bundle хранит ТОЛЬКО entropy (не сырые ключи) ⇒ identity на restore
-/// ре-деривируется `min_identity::mnemonic::derive_seeds` **v1** — смена
-/// деривации ОБЯЗАНА бампнуть этот байт (формат ↔ алгоритм связаны).
-const BACKUP_BUNDLE_VER: u8 = 1;
+/// ре-деривируется `min_identity::mnemonic::derive_seeds` — смена
+/// деривации ОБЯЗАНА бампнуть эти байты (формат ↔ алгоритм связаны).
+///
+/// **V1** (legacy, 128-бит entropy): `ver(1) || entropy(16) || dek(32)
+/// || name_len(u16 BE) || name || db` — байт-идентичен pre-SEC-17 для
+/// 12-слов identity (regression-safe).
+///
+/// **V2** (SEC-17 high-security, переменная entropy): `ver(2) ||
+/// entropy_len(u8) || entropy(N) || dek(32) || name_len(u16 BE) || name
+/// || db`. `entropy_len` валидируется на decode (16/32 разрешены).
+const BACKUP_BUNDLE_VER_V1: u8 = 1;
+const BACKUP_BUNDLE_VER_V2: u8 = 2;
 /// Кап имени identity в bundle (anti-DoS на decode: HMAC уже валиден,
 /// но дешёвая страховка от сюрприза-аллокации на битом-но-валидном blob).
 const BACKUP_NAME_MAX: usize = 256;
-/// `ver(1) || entropy(16) || dek(32) || name_len(u16)`.
-const BACKUP_BUNDLE_HEAD: usize = 1 + mnemonic::ENTROPY_LEN + 32 + 2;
+/// V1 header: `ver(1) || entropy(16) || dek(32) || name_len(u16)` = 51.
+const BACKUP_BUNDLE_HEAD_V1: usize = 1 + mnemonic::ENTROPY_LEN + 32 + 2;
+/// V2 header MIN (без entropy байт): `ver(1) || entropy_len(1) || dek(32)
+/// || name_len(u16)` = 36; полный = 36 + entropy_len.
+const BACKUP_BUNDLE_HEAD_V2_MIN: usize = 1 + 1 + 32 + 2;
 
 /// Секрет восстановления (OR-gate: вызывающий выбирает ровно один путь).
 #[derive(uniffi::Enum)]
@@ -325,44 +337,73 @@ fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
     Ok(())
 }
 
-/// `ver(1) || entropy(16) || dek(32) || name_len(u16 BE) || name || db`.
+/// SEC-17: encode V1 (16-байт entropy) или V2 (32-байт). 12-слов
+/// идентичен pre-SEC-17 layout (regression-safe).
 fn backup_bundle_encode(
-    entropy: &[u8; mnemonic::ENTROPY_LEN],
+    entropy: &[u8],
     dek: &[u8; 32],
     name: &str,
     db: &[u8],
 ) -> Vec<u8> {
     let name_b = name.as_bytes();
-    let mut out = Vec::with_capacity(BACKUP_BUNDLE_HEAD + name_b.len() + db.len());
-    out.push(BACKUP_BUNDLE_VER);
-    out.extend_from_slice(entropy);
-    out.extend_from_slice(dek);
-    out.extend_from_slice(&(name_b.len() as u16).to_be_bytes());
-    out.extend_from_slice(name_b);
-    out.extend_from_slice(db);
-    out
+    match entropy.len() {
+        mnemonic::ENTROPY_LEN => {
+            let mut out = Vec::with_capacity(BACKUP_BUNDLE_HEAD_V1 + name_b.len() + db.len());
+            out.push(BACKUP_BUNDLE_VER_V1);
+            out.extend_from_slice(entropy);
+            out.extend_from_slice(dek);
+            out.extend_from_slice(&(name_b.len() as u16).to_be_bytes());
+            out.extend_from_slice(name_b);
+            out.extend_from_slice(db);
+            out
+        }
+        mnemonic::ENTROPY_LEN_HS => {
+            let mut out = Vec::with_capacity(
+                BACKUP_BUNDLE_HEAD_V2_MIN + entropy.len() + name_b.len() + db.len(),
+            );
+            out.push(BACKUP_BUNDLE_VER_V2);
+            out.push(entropy.len() as u8);
+            out.extend_from_slice(entropy);
+            out.extend_from_slice(dek);
+            out.extend_from_slice(&(name_b.len() as u16).to_be_bytes());
+            out.extend_from_slice(name_b);
+            out.extend_from_slice(db);
+            out
+        }
+        other => panic!(
+            "backup_bundle_encode: unsupported entropy length {other} (expected 16 or 32)"
+        ),
+    }
 }
 
 #[derive(Debug)]
 struct BundleParts {
-    entropy: [u8; mnemonic::ENTROPY_LEN],
+    /// SEC-17: variable len (16 для V1, 16/32 для V2).
+    entropy: Vec<u8>,
     dek: [u8; 32],
     name: String,
     db: Vec<u8>,
 }
 
 fn backup_bundle_decode(buf: &[u8]) -> Result<BundleParts, FfiError> {
-    if buf.len() < BACKUP_BUNDLE_HEAD {
+    if buf.is_empty() {
         return Err(FfiError::InvalidArgument("backup bundle truncated".into()));
     }
-    if buf[0] != BACKUP_BUNDLE_VER {
-        return Err(FfiError::InvalidArgument(format!(
-            "unsupported backup bundle version {}",
-            buf[0]
-        )));
+    let ver = buf[0];
+    match ver {
+        BACKUP_BUNDLE_VER_V1 => backup_bundle_decode_v1(buf),
+        BACKUP_BUNDLE_VER_V2 => backup_bundle_decode_v2(buf),
+        _ => Err(FfiError::InvalidArgument(format!(
+            "unsupported backup bundle version {ver}"
+        ))),
     }
-    let mut entropy = [0u8; mnemonic::ENTROPY_LEN];
-    entropy.copy_from_slice(&buf[1..1 + mnemonic::ENTROPY_LEN]);
+}
+
+fn backup_bundle_decode_v1(buf: &[u8]) -> Result<BundleParts, FfiError> {
+    if buf.len() < BACKUP_BUNDLE_HEAD_V1 {
+        return Err(FfiError::InvalidArgument("backup bundle truncated".into()));
+    }
+    let entropy = buf[1..1 + mnemonic::ENTROPY_LEN].to_vec();
     let dek_off = 1 + mnemonic::ENTROPY_LEN;
     let mut dek = [0u8; 32];
     dek.copy_from_slice(&buf[dek_off..dek_off + 32]);
@@ -373,13 +414,57 @@ fn backup_bundle_decode(buf: &[u8]) -> Result<BundleParts, FfiError> {
             "backup bundle name too long ({name_len} > {BACKUP_NAME_MAX})"
         )));
     }
-    let name_end = BACKUP_BUNDLE_HEAD + name_len;
+    let name_end = BACKUP_BUNDLE_HEAD_V1 + name_len;
     if buf.len() < name_end {
         return Err(FfiError::InvalidArgument(
             "backup bundle truncated (name)".into(),
         ));
     }
-    let name = String::from_utf8(buf[BACKUP_BUNDLE_HEAD..name_end].to_vec())
+    let name = String::from_utf8(buf[BACKUP_BUNDLE_HEAD_V1..name_end].to_vec())
+        .map_err(|_| FfiError::InvalidArgument("backup bundle name not utf-8".into()))?;
+    validate_identity_name(&name)?;
+    Ok(BundleParts {
+        entropy,
+        dek,
+        name,
+        db: buf[name_end..].to_vec(),
+    })
+}
+
+fn backup_bundle_decode_v2(buf: &[u8]) -> Result<BundleParts, FfiError> {
+    if buf.len() < BACKUP_BUNDLE_HEAD_V2_MIN {
+        return Err(FfiError::InvalidArgument("backup bundle truncated".into()));
+    }
+    let entropy_len = buf[1] as usize;
+    if entropy_len != mnemonic::ENTROPY_LEN && entropy_len != mnemonic::ENTROPY_LEN_HS {
+        return Err(FfiError::InvalidArgument(format!(
+            "backup bundle V2: unsupported entropy_len {entropy_len} (expected 16 or 32)"
+        )));
+    }
+    let head_full = BACKUP_BUNDLE_HEAD_V2_MIN + entropy_len;
+    if buf.len() < head_full {
+        return Err(FfiError::InvalidArgument(
+            "backup bundle truncated (entropy)".into(),
+        ));
+    }
+    let entropy = buf[2..2 + entropy_len].to_vec();
+    let dek_off = 2 + entropy_len;
+    let mut dek = [0u8; 32];
+    dek.copy_from_slice(&buf[dek_off..dek_off + 32]);
+    let nl_off = dek_off + 32;
+    let name_len = u16::from_be_bytes([buf[nl_off], buf[nl_off + 1]]) as usize;
+    if name_len > BACKUP_NAME_MAX {
+        return Err(FfiError::InvalidArgument(format!(
+            "backup bundle name too long ({name_len} > {BACKUP_NAME_MAX})"
+        )));
+    }
+    let name_end = head_full + name_len;
+    if buf.len() < name_end {
+        return Err(FfiError::InvalidArgument(
+            "backup bundle truncated (name)".into(),
+        ));
+    }
+    let name = String::from_utf8(buf[head_full..name_end].to_vec())
         .map_err(|_| FfiError::InvalidArgument("backup bundle name not utf-8".into()))?;
     validate_identity_name(&name)?;
     Ok(BundleParts {
@@ -421,8 +506,14 @@ pub fn backup_export(
     }
     let seed_blob = std::fs::read(&seed_path).map_err(|e| FfiError::Io(e.to_string()))?;
     let entropy_v = at_rest::unseal(&seed_blob, &dek, MNEMONIC_AT_REST_DOMAIN)?;
-    let entropy = <[u8; mnemonic::ENTROPY_LEN]>::try_from(entropy_v.as_slice())
-        .map_err(|_| FfiError::Identity(format!("sealed entropy bad len {}", entropy_v.len())))?;
+    // SEC-17: entropy переменной длины (16 для legacy 12-слов, 32 для
+    // high-security 24-слов). backup_bundle_encode определяет V1/V2 по len.
+    if entropy_v.len() != mnemonic::ENTROPY_LEN && entropy_v.len() != mnemonic::ENTROPY_LEN_HS {
+        return Err(FfiError::Identity(format!(
+            "sealed entropy bad len {} (expected 16 or 32)",
+            entropy_v.len()
+        )));
+    }
 
     let db_path = base.join(&name).join("messages.db");
     let db = match std::fs::read(&db_path) {
@@ -431,8 +522,8 @@ pub fn backup_export(
         Err(e) => return Err(FfiError::Io(e.to_string())),
     };
 
-    let bundle = backup_bundle_encode(&entropy, &dek, &name, &db);
-    backup::wrap(&bundle, &passphrase, &entropy).map_err(FfiError::from)
+    let bundle = backup_bundle_encode(&entropy_v, &dek, &name, &db);
+    backup::wrap(&bundle, &passphrase, &entropy_v).map_err(FfiError::from)
 }
 
 /// IDEXPORT #3 restore phase-1 — расшифровать backup БЕЗ записи на диск.
@@ -455,6 +546,8 @@ pub fn backup_import_parse(
         }
     };
     let parts = backup_bundle_decode(&bundle)?;
+    // SEC-17: derive_seeds принимает slice (16 или 32) — HKDF естественно
+    // даёт разные seed'ы для разных длин IKM (natural domain-sep).
     let (sign_seed, enc_seed) = mnemonic::derive_seeds(&parts.entropy);
     let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
     Ok(BackupContent {
@@ -482,8 +575,14 @@ pub fn backup_import_apply(
     validate_identity_name(&content.name)?;
     let dek = <[u8; 32]>::try_from(content.dek.as_slice())
         .map_err(|_| FfiError::InvalidArgument("backup DEK must be exactly 32 bytes".into()))?;
-    let entropy = <[u8; mnemonic::ENTROPY_LEN]>::try_from(content.entropy.as_slice())
-        .map_err(|_| FfiError::InvalidArgument("backup entropy must be 16 bytes".into()))?;
+    // SEC-17: entropy переменной длины (16 для V1 legacy, 32 для V2 HS).
+    let entropy_len = content.entropy.len();
+    if entropy_len != mnemonic::ENTROPY_LEN && entropy_len != mnemonic::ENTROPY_LEN_HS {
+        return Err(FfiError::InvalidArgument(format!(
+            "backup entropy must be 16 or 32 bytes (got {entropy_len})"
+        )));
+    }
+    let entropy: &[u8] = &content.entropy;
     let base = PathBuf::from(&config_dir);
 
     // SEC-13: hashed-stem paths. На restore-сценарии legacy не должно быть
@@ -506,11 +605,11 @@ pub fn backup_import_apply(
     }
     // 2) seed = entropy под backup-DEK (MNEMONIC_AT_REST_DOMAIN).
     let seed_path = seed_file_path(&base, &content.name)?;
-    let seed_blob = at_rest::seal(&entropy, &dek, MNEMONIC_AT_REST_DOMAIN);
+    let seed_blob = at_rest::seal(entropy, &dek, MNEMONIC_AT_REST_DOMAIN);
     NodeApi::atomic_write_0600(&seed_path, &seed_blob)?;
     // 3) identity ПОСЛЕДНИМ = commit-marker (re-derive из entropy,
-    //    model-A; derive_seeds v1 ↔ BACKUP_BUNDLE_VER).
-    let (sign_seed, enc_seed) = mnemonic::derive_seeds(&entropy);
+    //    model-A; derive_seeds V1/V2 ↔ BACKUP_BUNDLE_VER).
+    let (sign_seed, enc_seed) = mnemonic::derive_seeds(entropy);
     let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
     // SEC-4: private_bytes() = Zeroizing<[u8;64]>; локальное связывание
     // удерживает Zeroizing-обёртку до конца оператора (зануление при
@@ -963,13 +1062,22 @@ impl NodeApi {
 
     // ---- Identity (sync, Phase 1) ----
 
+    /// Создать identity. SEC-17: `high_security=true` → 256-бит entropy
+    /// (24-слов BIP39). `false` = 128-бит default (12-слов, байт-идентично
+    /// pre-SEC-17). Curve-bound seeds остаются ≈128-бит — выигрыш в
+    /// floor'е backup-плеча arm-M' под Grover (2⁶⁴ → 2¹²⁸).
     pub fn identity_create(
         &self,
         name: String,
         force: bool,
+        high_security: bool,
     ) -> Result<IdentityInfo, FfiError> {
         let path = self.identity_path(&name)?;
-        let (id, phrase) = PrivateIdentity::generate_with_mnemonic();
+        let (id, phrase) = if high_security {
+            PrivateIdentity::generate_with_mnemonic_hs()
+        } else {
+            PrivateIdentity::generate_with_mnemonic()
+        };
         self.write_identity(&path, &id, force)?;
         // Персист sealed entropy → backup-мнемоника повторно показуема
         // (M4 / IdentityScreen «Показать» / downstream #3). Только при
@@ -1004,11 +1112,17 @@ impl NodeApi {
             .ok_or_else(|| FfiError::Identity("sealed mnemonic, но DEK не предоставлен".into()))?;
         let buf = std::fs::read(&path).map_err(|e| FfiError::Io(e.to_string()))?;
         let entropy_bytes = at_rest::unseal(&buf, &dek, MNEMONIC_AT_REST_DOMAIN)?;
-        let entropy = <[u8; mnemonic::ENTROPY_LEN]>::try_from(entropy_bytes.as_slice())
-            .map_err(|_| {
-                FfiError::Identity(format!("sealed entropy bad len {}", entropy_bytes.len()))
-            })?;
-        Ok(mnemonic::entropy_to_phrase(&entropy))
+        // SEC-17: entropy переменной длины (16 либо 32). entropy_to_phrase
+        // принимает slice — выдаёт 12 или 24 слов соответственно.
+        if entropy_bytes.len() != mnemonic::ENTROPY_LEN
+            && entropy_bytes.len() != mnemonic::ENTROPY_LEN_HS
+        {
+            return Err(FfiError::Identity(format!(
+                "sealed entropy bad len {} (expected 16 or 32)",
+                entropy_bytes.len()
+            )));
+        }
+        Ok(mnemonic::entropy_to_phrase(&entropy_bytes))
     }
 
     pub fn identity_list(&self) -> Result<Vec<String>, FfiError> {
@@ -2162,11 +2276,44 @@ mod backup_tests {
         for db in [&b""[..], &b"sqlite-bytes-here"[..]] {
             let blob = backup_bundle_encode(&e, &dek, "alice", db);
             let p = backup_bundle_decode(&blob).unwrap();
-            assert_eq!(p.entropy, e);
+            assert_eq!(&p.entropy[..], &e[..]);
             assert_eq!(p.dek, dek);
             assert_eq!(p.name, "alice");
             assert_eq!(p.db, db);
         }
+    }
+
+    #[test]
+    fn bundle_v2_roundtrips_with_32byte_entropy() {
+        // SEC-17: V2 layout — `ver(2) || entropy_len(1) || entropy(N)
+        // || dek(32) || name_len(u16) || name || db`. Decode инвариантен
+        // к длине, encode определяется по entropy.len().
+        let mut e32 = [0u8; mnemonic::ENTROPY_LEN_HS];
+        for (i, b) in e32.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(11).wrapping_add(5);
+        }
+        let dek = [0x77u8; 32];
+        let blob = backup_bundle_encode(&e32, &dek, "carol", b"db-bytes");
+        assert_eq!(blob[0], super::BACKUP_BUNDLE_VER_V2);
+        assert_eq!(blob[1] as usize, mnemonic::ENTROPY_LEN_HS);
+        let p = backup_bundle_decode(&blob).unwrap();
+        assert_eq!(&p.entropy[..], &e32[..]);
+        assert_eq!(p.dek, dek);
+        assert_eq!(p.name, "carol");
+        assert_eq!(p.db, b"db-bytes");
+    }
+
+    #[test]
+    fn bundle_v1_layout_byte_identical_for_16byte_entropy() {
+        // SEC-17 regression: 12-слов путь обязан давать байт-идентичный
+        // pre-SEC-17 V1 layout (иначе backup'ы пользователей, созданные
+        // до апгрейда, не сойдутся при load). Контракт: первый байт = 1
+        // (не 2); следом 16 байт entropy БЕЗ entropy_len-байта.
+        let e = ent();
+        let dek = [0x42u8; 32];
+        let blob = backup_bundle_encode(&e, &dek, "alice", b"x");
+        assert_eq!(blob[0], super::BACKUP_BUNDLE_VER_V1);
+        assert_eq!(&blob[1..1 + mnemonic::ENTROPY_LEN], &e[..]);
     }
 
     #[test]
@@ -2175,9 +2322,9 @@ mod backup_tests {
         let dek = [1u8; 32];
         let good = backup_bundle_encode(&e, &dek, "bob", b"x");
 
-        // обрезанный заголовок
+        // обрезанный заголовок V1
         assert!(matches!(
-            backup_bundle_decode(&good[..BACKUP_BUNDLE_HEAD - 1]).unwrap_err(),
+            backup_bundle_decode(&good[..BACKUP_BUNDLE_HEAD_V1 - 1]).unwrap_err(),
             FfiError::InvalidArgument(_)
         ));
         // неподдерживаемая версия

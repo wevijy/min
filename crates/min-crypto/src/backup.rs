@@ -51,10 +51,6 @@ const SALT_LEN: usize = 16;
 /// MAGIC(4) + VERSION(1) + salt(16) + arm_len(u16) = 23.
 const HEADER_LEN: usize = 4 + 1 + SALT_LEN + 2;
 
-/// 128-бит entropy BIP39-мнемоники (12 слов). Локальная константа —
-/// `min-crypto` НЕ зависит от `min-identity` (иначе цикл).
-const MNEMONIC_ENTROPY_LEN: usize = 16;
-
 /// HKDF-домены внутренних `at_rest`-Token'ов. Изолируют содержимое и
 /// оба плеча друг от друга и от identity/store/recovery-доменов.
 const BACKUP_CONTENT_DOMAIN: &[u8] = b"min-backup-content-v1";
@@ -107,11 +103,12 @@ fn mnemonic_kek(entropy: &[u8]) -> Zeroizing<[u8; DEK_LEN]> {
 }
 
 /// Запечатать `content` под OR-gate. Свежие криптослучайные CEK и соль
-/// на КАЖДЫЙ вызов.
+/// на КАЖДЫЙ вызов. SEC-17: `mnemonic_entropy` — slice (16 или 32 байт);
+/// HKDF-derive KEK работает с любой длиной IKM.
 pub fn wrap(
     content: &[u8],
     passphrase: &str,
-    mnemonic_entropy: &[u8; MNEMONIC_ENTROPY_LEN],
+    mnemonic_entropy: &[u8],
 ) -> Result<Vec<u8>, BackupError> {
     let mut rng = rand::thread_rng();
     let cek = Zeroizing::new({
@@ -204,10 +201,11 @@ pub fn unwrap_with_passphrase(blob: &[u8], passphrase: &str) -> Result<Vec<u8>, 
     content_with_cek(p.content, &cek)
 }
 
-/// Восстановить содержимое по **мнемонике** (mnemonic-плечо).
+/// Восстановить содержимое по **мнемонике** (mnemonic-плечо). SEC-17:
+/// slice (16 или 32 байт).
 pub fn unwrap_with_mnemonic(
     blob: &[u8],
-    mnemonic_entropy: &[u8; MNEMONIC_ENTROPY_LEN],
+    mnemonic_entropy: &[u8],
 ) -> Result<Vec<u8>, BackupError> {
     let p = parse(blob)?;
     let kek = mnemonic_kek(mnemonic_entropy);
@@ -220,10 +218,21 @@ pub fn unwrap_with_mnemonic(
 mod tests {
     use super::*;
 
-    fn entropy() -> [u8; MNEMONIC_ENTROPY_LEN] {
-        let mut e = [0u8; MNEMONIC_ENTROPY_LEN];
+    /// 128-бит тест-entropy (фиксированный паттерн). SEC-17: остаётся
+    /// для V1 регрессии; для V2 теста — `entropy_hs()` ниже.
+    fn entropy() -> [u8; 16] {
+        let mut e = [0u8; 16];
         for (i, b) in e.iter_mut().enumerate() {
             *b = (i as u8).wrapping_mul(13).wrapping_add(7);
+        }
+        e
+    }
+
+    /// SEC-17: 256-бит тест-entropy (24-слов high-security plug).
+    fn entropy_hs() -> [u8; 32] {
+        let mut e = [0u8; 32];
+        for (i, b) in e.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(17).wrapping_add(3);
         }
         e
     }
@@ -343,6 +352,28 @@ mod tests {
         assert_ne!(b1, b2, "CEK+соль случайны на каждый wrap");
         assert_eq!(unwrap_with_passphrase(&b1, PASS).unwrap(), CONTENT);
         assert_eq!(unwrap_with_mnemonic(&b2, &e).unwrap(), CONTENT);
+    }
+
+    #[test]
+    fn high_security_32byte_entropy_roundtrips_both_arms() {
+        // SEC-17: arm-M' принимает 32-байт IKM (slice-API), пароль-плечо
+        // не зависит от entropy → симметрично с V1 регрессией.
+        let e = entropy_hs();
+        let blob = wrap(CONTENT, PASS, &e).unwrap();
+        assert_eq!(unwrap_with_passphrase(&blob, PASS).unwrap(), CONTENT);
+        assert_eq!(unwrap_with_mnemonic(&blob, &e).unwrap(), CONTENT);
+    }
+
+    #[test]
+    fn mismatched_entropy_length_rejected_as_wrong_mnemonic() {
+        // wrap 32-байт → unwrap 16-байт = другой HKDF-KEK → WrongMnemonic.
+        let e32 = entropy_hs();
+        let e16 = entropy();
+        let blob = wrap(CONTENT, PASS, &e32).unwrap();
+        assert!(matches!(
+            unwrap_with_mnemonic(&blob, &e16).unwrap_err(),
+            BackupError::WrongMnemonic
+        ));
     }
 
     #[test]

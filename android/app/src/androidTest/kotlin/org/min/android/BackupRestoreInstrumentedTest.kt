@@ -79,7 +79,7 @@ class BackupRestoreInstrumentedTest {
         val dek = ByteArray(32) { (it * 7 + 3).toByte() }
 
         // Создать model-A identity под device-DEK (sealed .identity+.seed).
-        val created = NodeApi(dir.absolutePath, dek).identityCreate("alice", false)
+        val created = NodeApi(dir.absolutePath, dek).identityCreate("alice", false, false)
         val phrase = created.mnemonic!!
         assertEquals(12, phrase.split(" ").size)
 

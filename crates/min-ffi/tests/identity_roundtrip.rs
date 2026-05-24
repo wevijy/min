@@ -22,7 +22,7 @@ fn identity_create_then_load_roundtrips_hash() {
     let dir = temp_dir("roundtrip");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
-    let created = api.identity_create("alice".to_string(), false).unwrap();
+    let created = api.identity_create("alice".to_string(), false, false).unwrap();
     assert_eq!(created.name, "alice");
     assert_eq!(created.identity_hash_hex.len(), 32, "16 байт hex = 32 char");
     assert_eq!(created.destination_hash_hex.len(), 32);
@@ -41,8 +41,8 @@ fn identity_create_refuses_overwrite_without_force() {
     let dir = temp_dir("overwrite");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
-    api.identity_create("alice".to_string(), false).unwrap();
-    let err = api.identity_create("alice".to_string(), false).unwrap_err();
+    api.identity_create("alice".to_string(), false, false).unwrap();
+    let err = api.identity_create("alice".to_string(), false, false).unwrap_err();
     assert!(
         matches!(err, FfiError::AlreadyExists(_)),
         "ожидался AlreadyExists, получено: {err:?}"
@@ -56,8 +56,8 @@ fn identity_create_with_force_overwrites() {
     let dir = temp_dir("force");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
-    let first = api.identity_create("alice".to_string(), false).unwrap();
-    let second = api.identity_create("alice".to_string(), true).unwrap();
+    let first = api.identity_create("alice".to_string(), false, false).unwrap();
+    let second = api.identity_create("alice".to_string(), true, false).unwrap();
     assert_ne!(
         first.identity_hash_hex, second.identity_hash_hex,
         "force-overwrite должен сгенерировать новый identity"
@@ -89,9 +89,9 @@ fn identity_list_returns_sorted_hashed_stems() {
     let dir = temp_dir("list");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
-    api.identity_create("charlie".to_string(), false).unwrap();
-    api.identity_create("alice".to_string(), false).unwrap();
-    api.identity_create("bob".to_string(), false).unwrap();
+    api.identity_create("charlie".to_string(), false, false).unwrap();
+    api.identity_create("alice".to_string(), false, false).unwrap();
+    api.identity_create("bob".to_string(), false, false).unwrap();
     std::fs::write(dir.join("not-an-identity.txt"), b"noise").unwrap();
 
     let names = api.identity_list().unwrap();
@@ -162,11 +162,11 @@ fn install_salt_file_is_created_and_stable() {
     // и identity нельзя было бы найти).
     let dir = temp_dir("salt-stable");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("a".to_string(), false).unwrap();
+    api.identity_create("a".to_string(), false, false).unwrap();
     let salt1 = std::fs::read(dir.join(".identity_salt")).unwrap();
     assert_eq!(salt1.len(), 16);
 
-    api.identity_create("b".to_string(), false).unwrap();
+    api.identity_create("b".to_string(), false, false).unwrap();
     let salt2 = std::fs::read(dir.join(".identity_salt")).unwrap();
     assert_eq!(salt1, salt2, "salt must be stable across creates");
 
@@ -199,7 +199,7 @@ fn identity_create_returns_mnemonic_load_does_not() {
     let dir = temp_dir("mnem-surface");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
-    let created = api.identity_create("alice".to_string(), false).unwrap();
+    let created = api.identity_create("alice".to_string(), false, false).unwrap();
     let phrase = created.mnemonic.clone().expect("create must return mnemonic");
     assert_eq!(phrase.split_whitespace().count(), 12, "12-word BIP39");
 
@@ -216,7 +216,7 @@ fn no_dek_means_no_recoverable_mnemonic() {
     // (plaintext entropy at-rest недопустим).
     let dir = temp_dir("mnem-nodek");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("bob".to_string(), false).unwrap();
+    api.identity_create("bob".to_string(), false, false).unwrap();
     let err = api.identity_mnemonic("bob".to_string()).unwrap_err();
     assert!(matches!(err, FfiError::NotFound(_)), "got {err:?}");
     std::fs::remove_dir_all(&dir).ok();
@@ -227,7 +227,7 @@ fn sealed_entropy_roundtrips_with_dek() {
     let dir = temp_dir("mnem-dek");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![7u8; 32]));
 
-    let created = api.identity_create("carol".to_string(), false).unwrap();
+    let created = api.identity_create("carol".to_string(), false, false).unwrap();
     let phrase = created.mnemonic.clone().expect("mnemonic on create");
 
     // Повторный показ из sealed `.seed` — byte-identical фраза.
@@ -256,14 +256,14 @@ fn identity_create_rejects_path_separator_in_name() {
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
     let err = api
-        .identity_create("../escape".to_string(), false)
+        .identity_create("../escape".to_string(), false, false)
         .unwrap_err();
     assert!(
         matches!(err, FfiError::InvalidArgument(_)),
         "ожидался InvalidArgument, получено: {err:?}"
     );
 
-    let err = api.identity_create("".to_string(), false).unwrap_err();
+    let err = api.identity_create("".to_string(), false, false).unwrap_err();
     assert!(matches!(err, FfiError::InvalidArgument(_)));
 
     std::fs::remove_dir_all(&dir).ok();

@@ -1544,6 +1544,7 @@ dependencies = [
  "min-store",
  "min-transport",
  "rand 0.8.6",
+ "sha2",
  "thiserror 1.0.69",
  "tokio",
  "tokio-util",

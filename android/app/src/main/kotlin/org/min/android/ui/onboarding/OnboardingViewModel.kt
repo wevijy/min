@@ -39,7 +39,7 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(creating = true, error = null) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { app.nodeApi.identityCreate(name, false) }
+                runCatching { app.nodeApi.identityCreate(name, false, false) }
                     .recoverCatching { app.nodeApi.identityLoad(name) }
             }
             result.fold(

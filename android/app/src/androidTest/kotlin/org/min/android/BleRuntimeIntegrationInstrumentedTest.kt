@@ -69,7 +69,7 @@ class BleRuntimeIntegrationInstrumentedTest {
         // (2) Реальная identity + startBle реально поднимает BLE-транспорт
         //     в runtime (node_loop поверх MultiTransport[Iface::Ble] +
         //     FFI port-wiring) — возвращает ble://<hex32> (наш id-hash).
-        api.identityCreate("alice", false)
+        api.identityCreate("alice", false, false)
         val url = api.startBle("alice", "delivery")
         assertTrue("startBle → ble://<hex32>, got: $url",
             url.startsWith("ble://") && url.removePrefix("ble://").length == 32)
@@ -115,7 +115,7 @@ class BleRuntimeIntegrationInstrumentedTest {
         runBlocking {
             val dek = ByteArray(32) { (it * 3 + 2).toByte() }
             val api = NodeApi(dir.absolutePath, dek)
-            api.identityCreate("bob", false)
+            api.identityCreate("bob", false, false)
 
             var threw = false
             try {
