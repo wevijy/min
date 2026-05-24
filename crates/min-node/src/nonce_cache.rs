@@ -113,6 +113,66 @@ impl Default for NonceCache {
     }
 }
 
+/// Адаптер над [`NonceCache`] для интеграции в `node_loop`. Хранит pending-
+/// батч новых nonce'ов до следующего persist-tick'а (C-S3c).
+#[derive(Debug, Default)]
+pub struct NonceTracker {
+    cache: NonceCache,
+    pending: Vec<([u8; 32], i64)>,
+}
+
+impl NonceTracker {
+    /// Создать tracker с дефолтным кэшем (10k / 1ч).
+    pub fn new() -> Self {
+        Self { cache: NonceCache::with_defaults(), pending: Vec::new() }
+    }
+
+    /// Создать tracker с заданным кэшем (тесты, кастом конфиг).
+    pub fn with_cache(cache: NonceCache) -> Self {
+        Self { cache, pending: Vec::new() }
+    }
+
+    /// Проверить nonce и записать. `true` — впервые видим, caller продолжает
+    /// decrypt; `false` — replay, caller должен дропнуть пакет.
+    pub fn check(&mut self, nonce: [u8; 32], now_ms: i64) -> bool {
+        if self.cache.check_and_record(nonce, now_ms) {
+            self.pending.push((nonce, now_ms));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Забрать накопленные nonce'ы для persist-batch'а (`Store::
+    /// nonce_journal_append_batch`).
+    pub fn drain_pending(&mut self) -> Vec<([u8; 32], i64)> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Восстановить кэш на boot из journal'а. Принимает уже отсортированные
+    /// записи (см. `Store::nonce_journal_load_recent`).
+    pub fn populate_from(&mut self, entries: Vec<([u8; 32], i64)>) {
+        self.cache.populate_from(entries);
+    }
+
+    /// Истечь устаревшие записи (gc-tick).
+    pub fn evict_expired(&mut self, now_ms: i64) {
+        self.cache.evict_expired(now_ms);
+    }
+
+    pub fn len(&self) -> usize {
+        self.cache.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cache.is_empty()
+    }
+
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +228,18 @@ mod tests {
         c.populate_from(vec![(n(1), 1), (n(2), 2), (n(3), 3)]);
         assert_eq!(c.len(), 2);
         assert!(c.check_and_record(n(1), 100));
+    }
+
+    #[test]
+    fn tracker_check_pushes_pending_only_on_fresh() {
+        let mut t = NonceTracker::new();
+        assert!(t.check(n(1), 100));
+        assert!(!t.check(n(1), 200));
+        assert_eq!(t.pending_len(), 1);
+        assert!(t.check(n(2), 300));
+        let drained = t.drain_pending();
+        assert_eq!(drained.len(), 2);
+        assert_eq!(t.pending_len(), 0);
     }
 
     #[test]

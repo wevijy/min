@@ -182,6 +182,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
     let mut link_registry = LinkRegistry::new();
 
+    // C-S3 SEC-8 anti-replay: in-memory NonceTracker (10k/1h) + persist
+    // в `nonce_journal`. На boot восстанавливаем кэш за TTL — captured-replay
+    // в окне TTL отлавливается даже после рестарта.
+    let mut nonce_tracker = crate::nonce_cache::NonceTracker::new();
+    {
+        let boot_now = min_store::now_ms();
+        match store.nonce_journal_load_recent(boot_now, crate::nonce_cache::DEFAULT_TTL_MS) {
+            Ok(entries) => {
+                let n = entries.len();
+                nonce_tracker.populate_from(entries);
+                if n > 0 {
+                    info!(loaded = n, "nonce_journal: restored NonceCache on boot");
+                }
+            }
+            Err(e) => warn!(error = %e, "nonce_journal load_recent failed (continuing)"),
+        }
+    }
+    let mut nonce_persist_tick = tokio::time::interval(Duration::from_millis(500));
+    nonce_persist_tick.tick().await; // skip immediate
+
     let deadline = (seconds > 0)
         .then(|| tokio::time::Instant::now() + Duration::from_secs(seconds));
 
@@ -470,6 +490,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 }
             }
 
+            _ = nonce_persist_tick.tick() => {
+                // C-S3c: async-batched persist + periodic gc для NonceTracker.
+                let now = min_store::now_ms();
+                let pending = nonce_tracker.drain_pending();
+                if !pending.is_empty() {
+                    if let Err(e) = store.nonce_journal_append_batch(&pending) {
+                        warn!(error = %e, "nonce_journal append_batch failed");
+                    }
+                }
+                nonce_tracker.evict_expired(now);
+                if let Err(e) = store
+                    .nonce_journal_purge_expired(now, crate::nonce_cache::DEFAULT_TTL_MS)
+                {
+                    warn!(error = %e, "nonce_journal purge_expired failed");
+                }
+            }
+
             _ = proof_gc_tick.tick() => {
                 let now = min_store::now_ms();
                 match store.proof_gc(now) {
@@ -686,7 +723,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     } else {
                                         handle_incoming_link_data(
                                             &data, &mut link_registry,
-                                            Some(&store), min_store::now_ms(),
+                                            Some(&store), &mut nonce_tracker,
+                                            min_store::now_ms(),
                                             config.propagation.enforce_stamps,
                                         );
                                     }

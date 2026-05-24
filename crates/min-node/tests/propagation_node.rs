@@ -15,6 +15,7 @@ use min_node::config::Config;
 use min_node::handlers::{
     build_self_announce, handle_incoming_data, handle_incoming_link_data,
 };
+use min_node::nonce_cache::NonceTracker;
 use min_path::PathTable;
 use min_node::link_state::{
     LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind,
@@ -76,10 +77,12 @@ fn propagation_link_data_ingests_batch() {
     let mut reg = LinkRegistry::new();
     reg.insert(session(LinkTargetKind::Propagation));
 
+    let mut nonce_tracker = NonceTracker::new();
     handle_incoming_link_data(
         &batch_datapacket(&msgs),
         &mut reg,
         Some(&store),
+        &mut nonce_tracker,
         1000,
         false,
     );
@@ -94,7 +97,16 @@ fn propagation_link_data_ingests_batch() {
     assert!(q[0].stamp_value.is_none(), "SEC-2 accept-all → stamp None");
 
     // Идемпотентность: повторная доставка той же пачки — дедуп по transient_id.
-    handle_incoming_link_data(&batch_datapacket(&msgs), &mut reg, Some(&store), 2000, false);
+    // `batch_datapacket` рандомизирует IV каждый вызов → разный nonce_id →
+    // anti-replay не дропнет; propagation-уровневый transient_id-дедуп работает.
+    handle_incoming_link_data(
+        &batch_datapacket(&msgs),
+        &mut reg,
+        Some(&store),
+        &mut nonce_tracker,
+        2000,
+        false,
+    );
     assert_eq!(
         store.propagation_list_for_dest(&bob_dest).unwrap().len(),
         2,
@@ -113,10 +125,12 @@ fn delivery_link_data_does_not_ingest() {
     let mut reg = LinkRegistry::new();
     reg.insert(session(LinkTargetKind::Delivery));
 
+    let mut nonce_tracker = NonceTracker::new();
     handle_incoming_link_data(
         &batch_datapacket(&msgs),
         &mut reg,
         Some(&store),
+        &mut nonce_tracker,
         1000,
         false,
     );

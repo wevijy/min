@@ -22,6 +22,7 @@ use crate::events::{
 };
 use crate::link_state::{self, LinkRegistry};
 use crate::node::ttl_deadline;
+use crate::nonce_cache::NonceTracker;
 
 /// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
 pub fn generate_random_hash() -> [u8; 10] {
@@ -312,6 +313,7 @@ pub fn handle_incoming_link_data(
     data: &DataPacket,
     registry: &mut LinkRegistry,
     store: Option<&min_store::Store>,
+    nonce_tracker: &mut NonceTracker,
     now_ms: i64,
     enforce_stamps: bool,
 ) {
@@ -335,6 +337,19 @@ pub fn handle_incoming_link_data(
             return;
         }
     };
+    // C-S3d (SEC-8): replay-проверка ДО decrypt. Nonce-id = последние 32B
+    // inner Token (HMAC-tag, уникален per (key, plaintext, iv)). Captured-
+    // replay даст байт-точный повтор → drop без раскрытия plaintext.
+    if inner.len() < 32 {
+        warn!("link data inner Token < 32B, drop");
+        return;
+    }
+    let mut nonce_id = [0u8; 32];
+    nonce_id.copy_from_slice(&inner[inner.len() - 32..]);
+    if !nonce_tracker.check(nonce_id, now_ms) {
+        warn!(link_id = %hex::encode(link_id), "replay detected on link-data, drop");
+        return;
+    }
     let plain = match token.decrypt(inner) {
         Ok(p) => p,
         Err(e) => {
