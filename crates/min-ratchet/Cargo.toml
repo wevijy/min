@@ -8,6 +8,9 @@ publish.workspace = true
 authors.workspace = true
 
 [dependencies]
+# A-S4a: identity-binding — Ed25519 signer для MLS BasicCredential берётся из
+# существующего min-identity (тот же ключ, что использует LXMF/sign).
+min-identity = { path = "../min-identity" }
 openmls = { workspace = true, features = ["openmls_rust_crypto"] }
 openmls_rust_crypto = { workspace = true }
 openmls_traits = { workspace = true }

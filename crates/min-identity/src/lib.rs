@@ -167,6 +167,12 @@ impl PrivateIdentity {
         let peer = PublicKey::from(*peer_pub);
         self.enc_secret.diffie_hellman(&peer).to_bytes()
     }
+
+    /// A-S4a: 32-байтовый seed Ed25519 ключа (для MLS BasicCredential
+    /// signer'а). Zeroizing — зануляется по drop.
+    pub fn sign_key_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.sign_key.to_bytes())
+    }
 }
 
 /// Публичная identity — то, что можно показывать другим участникам сети.
@@ -210,6 +216,13 @@ impl PublicIdentity {
     /// Сырые 32 байта X25519 публичного ключа.
     pub fn encryption_pub_bytes(&self) -> [u8; 32] {
         *self.encryption_pub.as_bytes()
+    }
+
+    /// A-S4a: сырые 32 байта Ed25519 публичного ключа. Совпадают со вторыми
+    /// 32B `public_bytes()`; экспортируются отдельно для identity-binding'а
+    /// MLS BasicCredential (`min-ratchet::Identity::from_min_identity`).
+    pub fn sign_pub_bytes(&self) -> [u8; 32] {
+        *self.verifying_key.as_bytes()
     }
 
     /// Identity hash = `SHA-256(X25519_pub || Ed25519_pub)[:16]`.

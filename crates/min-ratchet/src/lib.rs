@@ -93,6 +93,12 @@ impl ExternalPskHandle {
 
 impl Identity {
     /// Создаёт новую identity с произвольной меткой (попадёт в credential).
+    ///
+    /// **TEST/SCAFFOLD only.** Генерит свежий Ed25519 ⇒ MLS-credential НЕ
+    /// привязан к существующему `min-identity`. Для production используйте
+    /// [`Identity::from_min_identity`] — иначе wire-MITM не детектируется
+    /// (атакующий подменяет KeyPackage своим свежим Ed25519, lock-иконка
+    /// горит, безопасность=0).
     pub fn new(label: &[u8]) -> Result<Self, RatchetError> {
         let provider = OpenMlsRustCrypto::default();
         let credential: Credential = BasicCredential::new(label.to_vec()).into();
@@ -107,6 +113,50 @@ impl Identity {
             signer,
             credential_with_key,
         })
+    }
+
+    /// A-S4a: создаёт identity, переиспользуя Ed25519 из существующего
+    /// [`min_identity::PrivateIdentity`]. Это обязательная привязка для
+    /// production — без неё handshake MITM-able (см. docstring `new`).
+    ///
+    /// Внутренний `BasicCredential` хранит **байты Ed25519-pubkey** в
+    /// `serialized_content()` — те же байты, что попадают в `min-identity::
+    /// PublicIdentity::sign_pub`. Это инвариант, на котором держится
+    /// identity-binding: получатель сверяет KeyPackage.signature_key с
+    /// известным Ed25519 пира (announce/contact-book) — несовпадение =
+    /// отвергаем handshake.
+    pub fn from_min_identity(
+        identity: &min_identity::PrivateIdentity,
+    ) -> Result<Self, RatchetError> {
+        let sign_key_bytes = identity.sign_key_bytes();
+        let pub_key_bytes = identity.public().sign_pub_bytes().to_vec();
+
+        let provider = OpenMlsRustCrypto::default();
+        // BasicCredential = байты Ed25519-pubkey (инвариант идентификации).
+        let credential: Credential = BasicCredential::new(pub_key_bytes.clone()).into();
+        let signer = SignatureKeyPair::from_raw(
+            SignatureScheme::ED25519,
+            sign_key_bytes.to_vec(),
+            pub_key_bytes.clone(),
+        );
+        signer.store(provider.storage()).map_err(lib_err)?;
+        let credential_with_key = CredentialWithKey {
+            credential,
+            signature_key: pub_key_bytes.into(),
+        };
+        Ok(Self {
+            provider,
+            signer,
+            credential_with_key,
+        })
+    }
+
+    /// Возвращает байты Ed25519-pubkey, использованного в credential. Для
+    /// `from_min_identity` это совпадает с `PrivateIdentity::public().sign_pub`.
+    /// Используется для матчинга peer→session в A-S4c и для проверки
+    /// identity-binding на принимающей стороне.
+    pub fn credential_pubkey(&self) -> Vec<u8> {
+        self.signer.to_public_vec()
     }
 
     /// Регистрирует новый external PSK (например, hybrid-секрет PQXDH) в
