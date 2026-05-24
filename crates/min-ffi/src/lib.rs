@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use min_crypto::{at_rest, backup, recovery};
 use min_identity::storage::{save_identity, StorageError};
+use sha2::{Digest, Sha256};
 use min_identity::{mnemonic, Destination, PrivateIdentity, TRUNCATED_HASH_LEN};
 use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
@@ -45,8 +46,17 @@ uniffi::setup_scaffolding!();
 
 const IDENTITY_EXT: &str = "identity";
 /// IDEXPORT base-2: sealed-entropy файл (отдельный at-rest-домен) рядом
-/// с `<name>.identity` — позволяет повторно показать backup-мнемонику.
+/// с identity-файлом — позволяет повторно показать backup-мнемонику.
 const SEED_EXT: &str = "seed";
+/// SEC-13: per-install salt-файл `.identity_salt` в `config_dir`.
+/// Имена identity-файлов = `hex(sha256(salt||name)[..8]).identity` — `ls`
+/// каталога не раскрывает human-name. Salt не секрет (защищает только от
+/// rainbow-table без install-time access); живёт рядом с identity, на
+/// первом доступе создаётся атомарно. Pre-existing `{name}.identity` /
+/// `{name}.seed` мигрируются на первый load (rename → новое hash-имя).
+const IDENTITY_NAME_SALT_FILE: &str = ".identity_salt";
+const IDENTITY_NAME_SALT_LEN: usize = 16;
+const IDENTITY_NAME_HASH_BYTES: usize = 8;
 const MNEMONIC_AT_REST_DOMAIN: &[u8] = b"min-identity-mnemonic-at-rest-v1";
 /// SEC-1 HKDF domain-separation для identity-key envelope. Tier-2
 /// messages.db возьмёт другую строку → тот же device-DEK изолированно.
@@ -58,6 +68,88 @@ const EVENTS_BUFFER: usize = 256;
 /// Канал команд FFI → node_loop. `send_lxmf` использует `try_send` —
 /// при переполнении возвращает `FfiError::Transport`, caller дольжен retry.
 const COMMANDS_BUFFER: usize = 64;
+
+/// SEC-13: считать (или создать на лету при first-install) per-install
+/// salt из `<config_dir>/.identity_salt`. Salt не секрет — защищает только
+/// от rainbow-table при доступе к каталогу без install-time access.
+fn name_salt(config_dir: &std::path::Path) -> Result<[u8; IDENTITY_NAME_SALT_LEN], FfiError> {
+    let salt_path = config_dir.join(IDENTITY_NAME_SALT_FILE);
+    if let Ok(buf) = std::fs::read(&salt_path) {
+        if let Ok(arr) = <[u8; IDENTITY_NAME_SALT_LEN]>::try_from(buf.as_slice()) {
+            return Ok(arr);
+        }
+        // Битый/неверный размер — перегенерим (read-only fallback всё равно
+        // ничего полезного не даст: legacy fallback миграции тут не нужен,
+        // т.к. файл-маркер сам генерим мы).
+    }
+    use rand::RngCore;
+    let mut buf = [0u8; IDENTITY_NAME_SALT_LEN];
+    rand::rngs::OsRng.fill_bytes(&mut buf);
+    NodeApi::atomic_write_0600(&salt_path, &buf)?;
+    Ok(buf)
+}
+
+/// SEC-13: 16-hex-char стем = `hex(sha256(salt || name)[..8])`. 8 байт
+/// = 64 бит уникальности достаточно для каталога с few-of-identities
+/// (collision-resistance birthday ≈ 2³² — на устройство неактуально).
+fn hashed_stem(salt: &[u8], name: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(salt);
+    h.update(name.as_bytes());
+    let d = h.finalize();
+    hex::encode(&d[..IDENTITY_NAME_HASH_BYTES])
+}
+
+/// SEC-13: путь identity-файла под hashed-стем (после миграции legacy).
+fn identity_file_path(
+    config_dir: &std::path::Path,
+    name: &str,
+) -> Result<PathBuf, FfiError> {
+    validate_identity_name(name)?;
+    let salt = name_salt(config_dir)?;
+    Ok(config_dir.join(format!("{}.{}", hashed_stem(&salt, name), IDENTITY_EXT)))
+}
+
+/// SEC-13: путь sealed-entropy файла (SEED_EXT) под hashed-стем.
+fn seed_file_path(
+    config_dir: &std::path::Path,
+    name: &str,
+) -> Result<PathBuf, FfiError> {
+    validate_identity_name(name)?;
+    let salt = name_salt(config_dir)?;
+    Ok(config_dir.join(format!("{}.{}", hashed_stem(&salt, name), SEED_EXT)))
+}
+
+/// SEC-13: одноразовая миграция `{name}.identity`/`{name}.seed` → hashed.
+/// Атомарный rename (одна ФС → одна inode); если нового файла нет и
+/// legacy есть — переименовать. Безопасно при отсутствии legacy.
+fn migrate_legacy_pair_if_needed(
+    config_dir: &std::path::Path,
+    name: &str,
+) -> Result<(), FfiError> {
+    let io = |e: std::io::Error| FfiError::Io(e.to_string());
+    let new_id = identity_file_path(config_dir, name)?;
+    let new_seed = seed_file_path(config_dir, name)?;
+    let legacy_id = config_dir.join(format!("{name}.{IDENTITY_EXT}"));
+    let legacy_seed = config_dir.join(format!("{name}.{SEED_EXT}"));
+    if !new_id.exists() && legacy_id.exists() {
+        std::fs::rename(&legacy_id, &new_id).map_err(io)?;
+        tracing::info!(
+            from = %legacy_id.display(),
+            to = %new_id.display(),
+            "SEC-13: migrated legacy identity filename → hashed stem"
+        );
+    }
+    if !new_seed.exists() && legacy_seed.exists() {
+        std::fs::rename(&legacy_seed, &new_seed).map_err(io)?;
+        tracing::info!(
+            from = %legacy_seed.display(),
+            to = %new_seed.display(),
+            "SEC-13: migrated legacy seed filename → hashed stem"
+        );
+    }
+    Ok(())
+}
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -318,7 +410,10 @@ pub fn backup_export(
         .map_err(|_| FfiError::InvalidArgument("device DEK must be exactly 32 bytes".into()))?;
     let base = PathBuf::from(&config_dir);
 
-    let seed_path = base.join(format!("{name}.{SEED_EXT}"));
+    // SEC-13: hashed-stem path + миграция legacy `{name}.seed`/`.identity`
+    // если backup_export запущен впервые после апгрейда.
+    migrate_legacy_pair_if_needed(&base, &name)?;
+    let seed_path = seed_file_path(&base, &name)?;
     if !seed_path.exists() {
         return Err(FfiError::NotFound(format!(
             "{name}: no sealed seed — backup requires a model-A (mnemonic) identity"
@@ -391,21 +486,29 @@ pub fn backup_import_apply(
         .map_err(|_| FfiError::InvalidArgument("backup entropy must be 16 bytes".into()))?;
     let base = PathBuf::from(&config_dir);
 
-    let id_path = base.join(format!("{}.{}", content.name, IDENTITY_EXT));
+    // SEC-13: hashed-stem paths. На restore-сценарии legacy не должно быть
+    // (wipeIdentityFiles перед restore удаляет всё *.identity/*.seed); если
+    // вдруг есть (краш-после-decode) — миграция всё равно выполнится через
+    // identity_path() семантику. Здесь — прямой helper (нет &self).
+    migrate_legacy_pair_if_needed(&base, &content.name)?;
+    let id_path = identity_file_path(&base, &content.name)?;
     if id_path.exists() && !force {
         return Err(FfiError::AlreadyExists(id_path.display().to_string()));
     }
 
     // 1) messages.db verbatim. Пусто ⇒ пропускаем (Store::open создаст).
+    // Store-папка остаётся под human-name (`<name>/messages.db`) — leak
+    // того же уровня, что и `<name>.identity`, но Store API (Store::open
+    // через store_path) не имеет SEC-13 в скоупе этой итерации (carry).
     if !content.db.is_empty() {
         let db_path = base.join(&content.name).join("messages.db");
         NodeApi::atomic_write_0600(&db_path, &content.db)?;
     }
-    // 2) <name>.seed = entropy под backup-DEK (MNEMONIC_AT_REST_DOMAIN).
-    let seed_path = base.join(format!("{}.{}", content.name, SEED_EXT));
+    // 2) seed = entropy под backup-DEK (MNEMONIC_AT_REST_DOMAIN).
+    let seed_path = seed_file_path(&base, &content.name)?;
     let seed_blob = at_rest::seal(&entropy, &dek, MNEMONIC_AT_REST_DOMAIN);
     NodeApi::atomic_write_0600(&seed_path, &seed_blob)?;
-    // 3) <name>.identity ПОСЛЕДНИМ = commit-marker (re-derive из entropy,
+    // 3) identity ПОСЛЕДНИМ = commit-marker (re-derive из entropy,
     //    model-A; derive_seeds v1 ↔ BACKUP_BUNDLE_VER).
     let (sign_seed, enc_seed) = mnemonic::derive_seeds(&entropy);
     let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
@@ -1757,13 +1860,12 @@ impl NodeApi {
         })
     }
 
+    /// SEC-13: путь identity-файла под hashed-стем. Перед возвратом
+    /// выполняет idempotent миграцию legacy `{name}.identity`/`.seed`
+    /// (rename → hashed) — один раз на первый load после апгрейда.
     fn identity_path(&self, name: &str) -> Result<PathBuf, FfiError> {
-        if name.is_empty() || name.contains('/') || name.contains('\\') {
-            return Err(FfiError::InvalidArgument(format!(
-                "identity name must be non-empty and not contain path separators: {name:?}"
-            )));
-        }
-        Ok(self.config_dir.join(format!("{name}.{IDENTITY_EXT}")))
+        migrate_legacy_pair_if_needed(&self.config_dir, name)?;
+        identity_file_path(&self.config_dir, name)
     }
 
     /// SEC-1: атомарная запись `bytes` с правами 0600 — пишем в `<path>.tmp`
@@ -1859,15 +1961,12 @@ impl NodeApi {
         Ok(id)
     }
 
-    /// Путь sealed-entropy файла (`<name>.seed`). Та же валидация имени,
-    /// что `identity_path` (без path-сепараторов).
+    /// SEC-13: путь sealed-entropy файла под hashed-стем. Миграция
+    /// legacy `{name}.seed` идёт совместно с `.identity` (через
+    /// `migrate_legacy_pair_if_needed`); тут отдельный rename не нужен.
     fn seed_path(&self, name: &str) -> Result<PathBuf, FfiError> {
-        if name.is_empty() || name.contains('/') || name.contains('\\') {
-            return Err(FfiError::InvalidArgument(format!(
-                "identity name must be non-empty and not contain path separators: {name:?}"
-            )));
-        }
-        Ok(self.config_dir.join(format!("{name}.{SEED_EXT}")))
+        migrate_legacy_pair_if_needed(&self.config_dir, name)?;
+        seed_file_path(&self.config_dir, name)
     }
 
     /// Запечатать 128-бит entropy мнемоники под device-DEK (отдельный

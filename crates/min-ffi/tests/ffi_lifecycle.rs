@@ -1101,8 +1101,16 @@ fn outbox_replay_after_restart_resends_pending_row() {
     let (alice_dest, alice_pub) = decode_identity_info(&alice_info);
     let (bob_dest, bob_pub) = decode_identity_info(&bob_info);
 
-    // Bob: загружаем PrivateIdentity из <dir>/bob.identity, чтобы подписать LXMF.
-    let bob_id_path = dir_b.join("bob.identity");
+    // SEC-13: имя файла теперь = hex(sha256(salt||name)[..8]).identity —
+    // в каталоге одна identity, берём её через listing (без знания stem).
+    let bob_id_path = std::fs::read_dir(&dir_b)
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.path().extension().and_then(|s| s.to_str()) == Some("identity")
+        })
+        .expect("bob identity file present")
+        .path();
     let bob_priv = min_identity::storage::load_identity(&bob_id_path).unwrap();
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

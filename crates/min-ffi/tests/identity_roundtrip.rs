@@ -81,7 +81,11 @@ fn identity_load_missing_returns_not_found() {
 }
 
 #[test]
-fn identity_list_returns_sorted_names() {
+fn identity_list_returns_sorted_hashed_stems() {
+    // SEC-13: имена файлов теперь = hex(sha256(salt||name)[..8]). Тест
+    // подтверждает что list возвращает sorted hash-стемы (не human-name),
+    // и что non-identity файлы не попадают в выборку. Human-name → hash
+    // mapping (если/когда понадобится UI) = отдельная задача.
     let dir = temp_dir("list");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
 
@@ -91,7 +95,89 @@ fn identity_list_returns_sorted_names() {
     std::fs::write(dir.join("not-an-identity.txt"), b"noise").unwrap();
 
     let names = api.identity_list().unwrap();
-    assert_eq!(names, vec!["alice", "bob", "charlie"]);
+    assert_eq!(names.len(), 3);
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "identity_list must return sorted stems");
+    for n in &names {
+        assert_eq!(n.len(), 16, "stem must be 16 hex chars");
+        assert!(n.chars().all(|c| c.is_ascii_hexdigit()), "stem must be hex");
+    }
+    // Все имена различны (collision-resistance в этом каталоге).
+    let unique: std::collections::HashSet<_> = names.iter().collect();
+    assert_eq!(unique.len(), 3);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn legacy_named_identity_migrates_on_load() {
+    // SEC-13: pre-existing `{name}.identity` (legacy filename) на первом
+    // identity_load переименовывается атомарно в hashed-stem. Содержимое
+    // и hash идентичны (rename, не reseal).
+    use min_identity::PrivateIdentity;
+    use min_identity::storage::save_identity;
+
+    let dir = temp_dir("legacy-migrate");
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = "alice".to_string();
+    let legacy_path = dir.join(format!("{name}.identity"));
+    let id = PrivateIdentity::generate();
+    save_identity(&legacy_path, &id, false).unwrap();
+    let want_hash = id.hash();
+
+    // load через FFI триггерит миграцию (identity_path → migrate +
+    // hashed_stem).
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let info = api.identity_load(name.clone()).unwrap();
+    assert_eq!(info.identity_hash_hex, hex::encode(want_hash));
+
+    // Legacy путь больше не должен существовать; hashed — должен.
+    assert!(!legacy_path.exists(), "legacy filename must be renamed");
+    let any_identity: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.path().extension().and_then(|s| s.to_str()) == Some("identity")
+        })
+        .collect();
+    assert_eq!(any_identity.len(), 1);
+    let stem = any_identity[0]
+        .path()
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(stem.len(), 16);
+    assert!(stem.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_ne!(stem, name, "stem must differ from human name");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn install_salt_file_is_created_and_stable() {
+    // SEC-13: `.identity_salt` создаётся при первом identity_create и
+    // НЕ перегенерируется при повторных вызовах (иначе пути менялись бы
+    // и identity нельзя было бы найти).
+    let dir = temp_dir("salt-stable");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    api.identity_create("a".to_string(), false).unwrap();
+    let salt1 = std::fs::read(dir.join(".identity_salt")).unwrap();
+    assert_eq!(salt1.len(), 16);
+
+    api.identity_create("b".to_string(), false).unwrap();
+    let salt2 = std::fs::read(dir.join(".identity_salt")).unwrap();
+    assert_eq!(salt1, salt2, "salt must be stable across creates");
+
+    // Permissions: 0600.
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(dir.join(".identity_salt"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
 
     std::fs::remove_dir_all(&dir).ok();
 }
