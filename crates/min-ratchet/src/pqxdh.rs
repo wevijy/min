@@ -66,6 +66,14 @@ pub const MLKEM768_EK_LEN: usize = 1184;
 /// Длина ciphertext'а ML-KEM-768.
 pub const MLKEM768_CT_LEN: usize = 1088;
 
+/// A-S4b: wire-версия codec'а. Будущая замена primitive (например ML-KEM-1024)
+/// получит свой `0x02`; неизвестная версия = отвергаем.
+pub const PQXDH_WIRE_VERSION: u8 = 0x01;
+/// Длина сериализованного `InitiatorBundle`: 1B version + 32B X25519 + 1184B MLKEM EK.
+pub const PQXDH_BUNDLE_WIRE_LEN: usize = 1 + 32 + MLKEM768_EK_LEN;
+/// Длина сериализованного `ResponderResponse`: 1B version + 32B X25519 + 1088B MLKEM CT.
+pub const PQXDH_RESPONSE_WIRE_LEN: usize = 1 + 32 + MLKEM768_CT_LEN;
+
 type MlkemDk = mlk::DecapsulationKey;
 type MlkemEk = mlk::EncapsulationKey;
 type MlkemCt = Ciphertext<MlKem768>;
@@ -82,10 +90,86 @@ pub struct InitiatorBundle {
     pub mlkem_ek: [u8; MLKEM768_EK_LEN],
 }
 
+impl InitiatorBundle {
+    /// A-S4b: сериализация в фиксированный wire-формат
+    /// `[version(1) | x25519_pub(32) | mlkem_ek(1184)]`. Размер всегда
+    /// `PQXDH_BUNDLE_WIRE_LEN`, никаких length-полей.
+    pub fn to_wire_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(PQXDH_BUNDLE_WIRE_LEN);
+        out.push(PQXDH_WIRE_VERSION);
+        out.extend_from_slice(&self.x25519_pub);
+        out.extend_from_slice(&self.mlkem_ek);
+        out
+    }
+
+    /// A-S4b: десериализация. Отвергает неизвестную версию и любую длину
+    /// не равную `PQXDH_BUNDLE_WIRE_LEN`.
+    pub fn from_wire_bytes(buf: &[u8]) -> Result<Self, RatchetError> {
+        if buf.len() != PQXDH_BUNDLE_WIRE_LEN {
+            return Err(RatchetError::Codec(format!(
+                "InitiatorBundle: длина {} ≠ {}",
+                buf.len(),
+                PQXDH_BUNDLE_WIRE_LEN
+            )));
+        }
+        if buf[0] != PQXDH_WIRE_VERSION {
+            return Err(RatchetError::Codec(format!(
+                "InitiatorBundle: неизвестная wire-версия 0x{:02X}",
+                buf[0]
+            )));
+        }
+        let mut x25519_pub = [0u8; 32];
+        x25519_pub.copy_from_slice(&buf[1..33]);
+        let mut mlkem_ek = [0u8; MLKEM768_EK_LEN];
+        mlkem_ek.copy_from_slice(&buf[33..33 + MLKEM768_EK_LEN]);
+        Ok(Self {
+            x25519_pub,
+            mlkem_ek,
+        })
+    }
+}
+
 /// Ответ responder'а, передаётся обратно инициатору.
 pub struct ResponderResponse {
     pub x25519_pub: [u8; 32],
     pub mlkem_ct: [u8; MLKEM768_CT_LEN],
+}
+
+impl ResponderResponse {
+    /// A-S4b: сериализация в фиксированный wire-формат
+    /// `[version(1) | x25519_pub(32) | mlkem_ct(1088)]`.
+    pub fn to_wire_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(PQXDH_RESPONSE_WIRE_LEN);
+        out.push(PQXDH_WIRE_VERSION);
+        out.extend_from_slice(&self.x25519_pub);
+        out.extend_from_slice(&self.mlkem_ct);
+        out
+    }
+
+    /// A-S4b: десериализация. Отвергает неизвестную версию и неподходящую длину.
+    pub fn from_wire_bytes(buf: &[u8]) -> Result<Self, RatchetError> {
+        if buf.len() != PQXDH_RESPONSE_WIRE_LEN {
+            return Err(RatchetError::Codec(format!(
+                "ResponderResponse: длина {} ≠ {}",
+                buf.len(),
+                PQXDH_RESPONSE_WIRE_LEN
+            )));
+        }
+        if buf[0] != PQXDH_WIRE_VERSION {
+            return Err(RatchetError::Codec(format!(
+                "ResponderResponse: неизвестная wire-версия 0x{:02X}",
+                buf[0]
+            )));
+        }
+        let mut x25519_pub = [0u8; 32];
+        x25519_pub.copy_from_slice(&buf[1..33]);
+        let mut mlkem_ct = [0u8; MLKEM768_CT_LEN];
+        mlkem_ct.copy_from_slice(&buf[33..33 + MLKEM768_CT_LEN]);
+        Ok(Self {
+            x25519_pub,
+            mlkem_ct,
+        })
+    }
 }
 
 /// Шаг 1 (инициатор): генерирует эфемерные X25519/ML-KEM пары и публичные
@@ -204,6 +288,68 @@ mod tests {
             initiator_finish(eph, &response, b"context-B").expect("initiator finish");
         // Contexts mismatch ⇒ обе стороны получили разные HKDF-OKM.
         assert_ne!(resp_secret, init_secret);
+    }
+
+    #[test]
+    fn bundle_wire_roundtrip() {
+        // A-S4b: сериализация → десериализация → байт-в-байт.
+        let (_eph, bundle) = initiator_start();
+        let wire = bundle.to_wire_bytes();
+        assert_eq!(wire.len(), PQXDH_BUNDLE_WIRE_LEN);
+        assert_eq!(wire[0], PQXDH_WIRE_VERSION);
+        let decoded = InitiatorBundle::from_wire_bytes(&wire).expect("decode bundle");
+        assert_eq!(decoded.x25519_pub, bundle.x25519_pub);
+        assert_eq!(decoded.mlkem_ek, bundle.mlkem_ek);
+    }
+
+    #[test]
+    fn response_wire_roundtrip() {
+        let (_eph, bundle) = initiator_start();
+        let (_secret, response) = responder_complete(&bundle, b"ctx").expect("responder");
+        let wire = response.to_wire_bytes();
+        assert_eq!(wire.len(), PQXDH_RESPONSE_WIRE_LEN);
+        assert_eq!(wire[0], PQXDH_WIRE_VERSION);
+        let decoded = ResponderResponse::from_wire_bytes(&wire).expect("decode response");
+        assert_eq!(decoded.x25519_pub, response.x25519_pub);
+        assert_eq!(decoded.mlkem_ct, response.mlkem_ct);
+    }
+
+    #[test]
+    fn bundle_rejects_wrong_version() {
+        let (_eph, bundle) = initiator_start();
+        let mut wire = bundle.to_wire_bytes();
+        wire[0] = 0xFF;
+        assert!(InitiatorBundle::from_wire_bytes(&wire).is_err());
+    }
+
+    #[test]
+    fn bundle_rejects_truncated() {
+        let (_eph, bundle) = initiator_start();
+        let wire = bundle.to_wire_bytes();
+        assert!(InitiatorBundle::from_wire_bytes(&wire[..wire.len() - 1]).is_err());
+        assert!(InitiatorBundle::from_wire_bytes(&[]).is_err());
+    }
+
+    #[test]
+    fn full_handshake_via_wire_bytes() {
+        // Эмпирическое закрытие carry [A-S2-wire-bytes]: handshake-стороны
+        // могут обмениваться только wire-байтами и всё равно получают
+        // совпадающий 32-байтный hybrid-secret.
+        let (eph, bundle) = initiator_start();
+        let bundle_wire = bundle.to_wire_bytes();
+
+        // Передаём только байты — responder восстанавливает структуру и работает.
+        let bundle_decoded = InitiatorBundle::from_wire_bytes(&bundle_wire).expect("decode");
+        let (resp_secret, response) =
+            responder_complete(&bundle_decoded, b"wire-ctx").expect("responder");
+        let response_wire = response.to_wire_bytes();
+
+        // Инициатор получает только байты ответа.
+        let response_decoded = ResponderResponse::from_wire_bytes(&response_wire).expect("decode");
+        let init_secret =
+            initiator_finish(eph, &response_decoded, b"wire-ctx").expect("initiator finish");
+
+        assert_eq!(resp_secret, init_secret, "wire-handshake даёт тот же secret");
     }
 
     #[test]
