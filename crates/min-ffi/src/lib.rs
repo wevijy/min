@@ -467,6 +467,17 @@ pub struct HistoryItem {
     /// как прочитанные при первом открытии чата локально, без штатной
     /// `inbox.read` колонки в HistoryItem).
     pub read_at_ms: Option<i64>,
+    /// MSGR-REACT (v9): sender-set LXMF wire-timestamp (секунды, f64) —
+    /// identifier строки для wire-реакций. UI передаёт в `send_reaction`
+    /// как `target_ts_f64`. `None` = legacy/pre-v8 строка (нельзя
+    /// реагировать). Identical на обеих сторонах (см. MSGR-READ S2).
+    pub lxmf_timestamp_f64: Option<f64>,
+    /// MSGR-REACT (v9): emoji реакции ТЕКУЩЕГО устройства (моя). `None`
+    /// если я не реагировал/снял. UI рисует chip под бабблом.
+    pub reaction_mine_emoji: Option<String>,
+    /// MSGR-REACT (v9): emoji реакции peer'а. `None` если peer не
+    /// реагировал/снял. UI рисует chip под бабблом.
+    pub reaction_theirs_emoji: Option<String>,
 }
 
 /// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet и
@@ -941,6 +952,9 @@ impl NodeApi {
                     .reply_quote
                     .map(|q| String::from_utf8_lossy(&q).into_owned()),
                 read_at_ms: None,
+                lxmf_timestamp_f64: e.lxmf_timestamp_f64,
+                reaction_mine_emoji: e.reaction_mine_emoji,
+                reaction_theirs_emoji: e.reaction_theirs_emoji,
             });
         }
         for e in store
@@ -965,6 +979,9 @@ impl NodeApi {
                     .reply_quote
                     .map(|q| String::from_utf8_lossy(&q).into_owned()),
                 read_at_ms: e.read_at_ms,
+                lxmf_timestamp_f64: e.lxmf_timestamp_f64,
+                reaction_mine_emoji: e.reaction_mine_emoji,
+                reaction_theirs_emoji: e.reaction_theirs_emoji,
             });
         }
         items.sort_by_key(|i| i.timestamp_ms);
@@ -1531,6 +1548,38 @@ impl NodeApi {
             .try_send(CoreCommand::SendReadReceipt {
                 peer_hash,
                 read_to_f64,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// MSGR-REACT: отправить emoji-реакцию на сообщение peer'а или
+    /// своё собственное (self-react). `target_ts_f64` = `HistoryItem.
+    /// lxmf_timestamp_f64` целевой строки (UI берёт прямо из ChatMsg).
+    /// `emoji=""` ⇒ unreact (clear slot). node_loop делает local-echo
+    /// синхронно (UI обновляется через `ReactionApplied` событие сразу,
+    /// не ждёт delivery), затем HIT-only wire-send (no path ⇒ silent
+    /// drop). Команда async, статуса не возвращает (волатильная meta).
+    pub async fn send_reaction(
+        &self,
+        peer_hash_hex: String,
+        target_ts_f64: f64,
+        emoji: String,
+    ) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::SendReaction {
+                peer_hash,
+                target_ts_f64,
+                emoji,
             })
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => {
