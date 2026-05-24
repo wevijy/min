@@ -130,6 +130,16 @@ object MinIcons {
         verticalLineTo(6f); close()
     }
 
+    val Lock: ImageVector = stroke("lock") {
+        // padlock: тело (прямоугольник 5..19 ширина, 10..21 высота)
+        moveTo(5f, 10f); horizontalLineToRelative(14f); verticalLineToRelative(11f)
+        horizontalLineToRelative(-14f); close()
+        // дужка (semi-arc сверху)
+        moveTo(8f, 10f); verticalLineTo(7f)
+        arcToRelative(4f, 4f, 0f, true, true, 8f, 0f)
+        verticalLineTo(10f)
+    }
+
     val Info: ImageVector = stroke("info") {
         moveTo(21f, 12f)
         arcToRelative(9f, 9f, 0f, true, true, -18f, 0f)

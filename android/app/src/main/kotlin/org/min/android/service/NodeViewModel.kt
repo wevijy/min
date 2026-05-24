@@ -49,6 +49,18 @@ data class NodeUiState(
     // Connect/Disconnect: пир может отвалиться при живом loop'е (B4).
     val nodeRunning: Boolean = false,
     val error: String? = null,
+    /**
+     * A-S4d: dest_hex'и пиров, с которыми сейчас Established PQXDH→MLS
+     * secure session. UI рисует green shield для них; tap по серому shield
+     * у пира НЕ из этого set'а инициирует session. Carry: `secureFailures`
+     * (toast «MITM-reject» / «timeout») сейчас в `error`-поле общего state.
+     */
+    val secureSessions: Set<String> = emptySet(),
+    /**
+     * A-S4d: dest_hex'и с активной Pending-сессией (между EstablishSecureSession
+     * и SecureSessionEstablished/Failed). UI рисует «устанавливается…».
+     */
+    val securePending: Set<String> = emptySet(),
 )
 
 /**
@@ -263,6 +275,22 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 publish()
             }
+            is NodeEvent.SecureSessionEstablished -> {
+                _state.update {
+                    it.copy(
+                        secureSessions = it.secureSessions + ev.destHex,
+                        securePending = it.securePending - ev.destHex,
+                    )
+                }
+            }
+            is NodeEvent.SecureSessionFailed -> {
+                _state.update {
+                    it.copy(
+                        securePending = it.securePending - ev.destHex,
+                        error = "Secure session: ${ev.reason}",
+                    )
+                }
+            }
             else -> {}
         }
     }
@@ -343,6 +371,77 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 binder.nodeApi.sendLxmf(
                     sendId, peerHashHex, "", content, ttlSecs, quote, img, fls,
                 )
+            }
+                .onFailure { e ->
+                    markFailed(peerHashHex, sendId)
+                    _state.update { it.copy(error = e.message) }
+                }
+        }
+    }
+
+    /**
+     * A-S4d: инициировать PQXDH→MLS secure session к пиру. Идемпотентно
+     * (повторный вызов при уже Established или Pending = no-op в core).
+     * Завершение приходит через `SecureSessionEstablished` (зелёный shield)
+     * или `SecureSessionFailed` (toast через `state.error`).
+     */
+    fun establishSecure(peerHashHex: String) {
+        val binder = AppContainer.binder.value
+        if (binder == null) {
+            _state.update { it.copy(error = "Сервис подключается, повторите") }
+            return
+        }
+        if (state.value.secureSessions.contains(peerHashHex)) return
+        if (state.value.securePending.contains(peerHashHex)) return
+        _state.update { it.copy(securePending = it.securePending + peerHashHex) }
+        viewModelScope.launch {
+            runCatching { binder.nodeApi.establishSecureSession(peerHashHex) }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(
+                            securePending = it.securePending - peerHashHex,
+                            error = "Secure session: ${e.message}",
+                        )
+                    }
+                }
+        }
+    }
+
+    /**
+     * A-S4d: отправить LXMF поверх Established secure session (MLS-encrypt).
+     * Если session не Established ⇒ core эмитит SendReceipt.Failed
+     * (caller увидит как обычный fail через reduce). UX-инвариант: вызывать
+     * только когда state.secureSessions contains peerHashHex.
+     */
+    fun sendSecure(peerHashHex: String, content: String) {
+        if (content.isBlank()) return
+        val now = System.currentTimeMillis()
+        val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
+        val list = msgMap.getOrPut(peerHashHex) { mutableListOf() }
+        list.add(
+            ChatMsg(
+                id = sendId,
+                mine = true,
+                text = content,
+                timeMs = now,
+                sendId = sendId,
+                status = MsgStatus.SENDING,
+            ),
+        )
+        chatMap[peerHashHex] = ChatPreview(
+            peerHashHex, nameFor(peerHashHex), content, now,
+            chatMap[peerHashHex]?.unread ?: 0,
+        )
+        publish()
+        val binder = AppContainer.binder.value
+        if (binder == null) {
+            markFailed(peerHashHex, sendId)
+            _state.update { it.copy(error = "Сервис подключается, повторите") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                binder.nodeApi.sendLxmfSecure(sendId, peerHashHex, "", content)
             }
                 .onFailure { e ->
                     markFailed(peerHashHex, sendId)

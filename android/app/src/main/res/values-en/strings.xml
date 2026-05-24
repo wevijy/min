@@ -139,6 +139,8 @@
     <string name="chat_reply_cancel">Cancel reply</string>
     <string name="chat_reply_quoted">Quoted message</string>
     <string name="chat_image_attachment">Image attachment</string>
+    <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
+    <string name="chat_secure_session">Secure session</string>
     <string name="attach_image">Image</string>
     <string name="attach_file">File</string>
     <!-- MSGR-APPLOCK: lock screen (honest: PIN = deterrent over SEC-1,

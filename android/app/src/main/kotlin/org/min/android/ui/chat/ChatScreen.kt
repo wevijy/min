@@ -269,6 +269,30 @@ fun ChatScreen(
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
+            // A-S4d: Lock-icon = secure-session indicator.
+            // gray=Off, animated=Pending, green=Established. Tap @ gray →
+            // EstablishSecureSession; @ animated/green → no-op (carry:
+            // явный «disable secure» — [A-S4c2-multiple-secure-per-peer]).
+            val secureEstablished = ui.secureSessions.contains(peerHashHex)
+            val securePending = ui.securePending.contains(peerHashHex)
+            IconButton(
+                onClick = {
+                    if (!secureEstablished && !securePending) {
+                        nodeVm.establishSecure(peerHashHex)
+                    }
+                },
+                enabled = !securePending,
+            ) {
+                Icon(
+                    MinIcons.Lock,
+                    contentDescription = stringResource(R.string.chat_secure_session),
+                    tint = when {
+                        secureEstablished -> MaterialTheme.minColors.ok
+                        securePending -> MaterialTheme.minColors.text2
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                )
+            }
             Avatar(name = peerName, size = 32.dp)
         }
 
@@ -391,9 +415,18 @@ fun ChatScreen(
                 ),
             )
             val canSend = draft.isNotBlank()
+            // A-S4d: если есть Established secure session к этому пиру —
+            // шлём через `sendSecure` (MLS app-message); иначе обычный
+            // opportunistic путь. UX-инвариант: green-Lock в header виден
+            // юзеру = secure-режим явен.
+            val secureActive = ui.secureSessions.contains(peerHashHex)
             IconButton(
                 onClick = {
-                    nodeVm.send(peerHashHex, draft.trim(), pendingReply)
+                    if (secureActive) {
+                        nodeVm.sendSecure(peerHashHex, draft.trim())
+                    } else {
+                        nodeVm.send(peerHashHex, draft.trim(), pendingReply)
+                    }
                     draft = ""
                     pendingReply = null
                 },

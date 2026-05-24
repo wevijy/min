@@ -1359,6 +1359,60 @@ impl NodeApi {
         Ok(send_id)
     }
 
+    /// A-S4d: инициировать PQXDH→MLS secure session к пиру (HIT-only).
+    /// Kotlin вызывает по тапу на Shield-индикатор chat-header'а.
+    /// Idempotent: уже Established / Pending = no-op в core. Завершение
+    /// придёт через `NodeEvent::SecureSessionEstablished/Failed`.
+    pub async fn establish_secure_session(
+        &self,
+        dest_hash_hex: String,
+    ) -> Result<(), FfiError> {
+        let dest_hash = parse_dest_hash(&dest_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::EstablishSecureSession { dest_hash })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// A-S4d: отправить LXMF поверх Established secure session.
+    /// Strict-explicit: нет session ⇒ caller получит SendStatus::Failed
+    /// через `NodeEvent::SendReceipt` (НЕ молчаливый fallback).
+    pub async fn send_lxmf_secure(
+        &self,
+        send_id_hint: Option<String>,
+        recipient_hash_hex: String,
+        title: String,
+        content: String,
+    ) -> Result<String, FfiError> {
+        let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
+        let send_id = send_id_hint.unwrap_or_else(generate_send_id);
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::SendLxmfSecure {
+                send_id: send_id.clone(),
+                recipient_hash,
+                title: title.into_bytes(),
+                content: content.into_bytes(),
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(send_id)
+    }
+
     /// SEC-9: APPLOCK lock — обнулить DEK heap-копию И заблокировать
     /// живой `min_store::Store` в `node_loop`'е. Idempotent.
     /// Caller (Kotlin `AppContainer.lock`) должен ВСЕГДА звать этот метод,

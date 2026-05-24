@@ -142,6 +142,8 @@
     <string name="chat_reply_cancel">Отменить ответ</string>
     <string name="chat_reply_quoted">Цитируемое сообщение</string>
     <string name="chat_image_attachment">Изображение-вложение</string>
+    <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
+    <string name="chat_secure_session">Защищённая сессия</string>
     <string name="attach_image">Изображение</string>
     <string name="attach_file">Файл</string>
     <!-- MSGR-APPLOCK: экран-замок (honest: PIN — deterrent поверх SEC-1,
