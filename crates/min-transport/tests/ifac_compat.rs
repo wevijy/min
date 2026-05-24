@@ -4,8 +4,11 @@
 //! сгенерирован `tests/interop/gen_ifac_vectors.py` (TX/RX loops verbatim
 //! `RNS/Transport.py:1038-1075/1384-1420`, KDF `Reticulum.py:898-915`).
 //!
-//! Проектный wire red-line: self-consistent Rust-тесты НЕдостаточны — авторитет
-//! = что эмитит реальный python-rns. Урок SEC-2 применён на уровень выше.
+//! **C-S4 (2026-05-24, design-doc §CC-1): legacy-regression.** Тесты
+//! сохраняются как доказательство, что байт-точная RNS-совместимость когда-то
+//! была реализована корректно. Новый код Min'а НЕ держим byte-exact против
+//! python-rns: clean break зафиксирован в `plans/long-investment-design.md`
+//! CC-1; будущая bridge к чужим mesh-протоколам решается отдельно.
 
 use min_identity::PrivateIdentity;
 use min_transport::ifac::{
