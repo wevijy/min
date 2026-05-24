@@ -31,7 +31,7 @@ use crate::relay::{
     prepare_relayed_announce, prepare_relayed_data, prepare_relayed_path_request, TagCache,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
-use crate::sender::{build_datapacket_from_raw_lxmf, build_lxmf_datapacket};
+use crate::sender::build_lxmf_datapacket;
 
 /// Один waiter за path-разрешением: исходящий LXMF ждёт, пока разрешится
 /// общий destination. Plaintext title/content держим in-memory, payload
@@ -733,6 +733,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         &data, &me, &my_lxmf_dest.hash,
                                         my_propagation_dest.as_ref().map(|d| &d.hash),
                                         &path_table, Some(&store),
+                                        &mut nonce_tracker,
                                         config.propagation.enforce_stamps,
                                     );
                                     for p in outcome.proofs {
@@ -1319,11 +1320,33 @@ async fn drive_pending_path<T: Transport>(
             let node_pub = node_dest
                 .filter(|h| *h != dest)
                 .and_then(|h| path_table.get(&h).map(|e| (h, e.public_identity.clone())));
+            // C-S2 SEC-3: envelope шифруется к recipient_pub, не к ноде.
+            // Lookup: сначала path_table (быстрый), потом persistent known_dest
+            // (recipient мог announce'нуться раньше и path GC'нуться). Без
+            // recipient_pub → honest Failed{NoRecipientPub} вместо silent leak к ноде.
+            let recipient_pub = path_table
+                .get(&dest)
+                .map(|e| e.public_identity.clone())
+                .or_else(|| {
+                    store
+                        .known_dest_load_all()
+                        .ok()
+                        .and_then(|entries| {
+                            entries
+                                .into_iter()
+                                .find(|kd| kd.dest_hash == dest)
+                                .and_then(|kd| {
+                                    min_identity::PublicIdentity::from_bytes(&kd.identity_pub).ok()
+                                })
+                        })
+                });
 
             for waiter in resolve.waiters {
-                if let Some((node_hash, ref node_pk)) = node_pub {
+                if let (Some((node_hash, _)), Some(rp)) =
+                    (node_pub.as_ref().map(|(h, _)| (*h, ())), recipient_pub.as_ref())
+                {
                     let pushed = try_propagation_fallback(
-                        &waiter, dest, node_hash, node_pk,
+                        &waiter, dest, node_hash, rp,
                         me, &mut *store, transport, events_tx,
                     )
                     .await;
@@ -1358,19 +1381,18 @@ async fn drive_pending_path<T: Transport>(
     }
 }
 
-/// [ARCH-2] Propagation fallback: получатель `recipient` недостижим, но есть
-/// configured propagation-нода с известным path. Пересобираем оригинальный
-/// LXMF (подписан `me`, адресован `recipient`), пакуем в `0xC0`-batch,
-/// identity-шифруем к ключу ноды, шлём как обычный DataPacket на её
-/// `lxmf.propagation`-dest. `send_lxmf_now` эмитит `Sending` + пишет
-/// proof_index (Packet-PROOF от ноды = ack). Возвращает `true` если попытка
-/// сделана. Title теряется (как и в `resume_pending_send` — known limit).
+/// [ARCH-2] + **C-S2 SEC-3**: получатель `recipient` недостижим, есть
+/// configured propagation-нода. Sender шифрует LXMF в SEC-3 envelope
+/// **к recipient_pub** (не к pubkey ноды!) — нода видит только dest_hash
+/// для роутинга, opaque payload пересылает как есть. `send_lxmf_now`
+/// эмитит `Sending` + пишет proof_index (Packet-PROOF от ноды = ack).
+/// Возвращает `true` если попытка сделана.
 #[allow(clippy::too_many_arguments)]
 async fn try_propagation_fallback<T: Transport>(
     waiter: &PathWaiter,
     recipient: [u8; 16],
     node_dest: [u8; 16],
-    node_pub: &PublicIdentity,
+    recipient_pub: &PublicIdentity,
     me: &PrivateIdentity,
     store: &mut min_store::Store,
     transport: &T,
@@ -1388,18 +1410,21 @@ async fn try_propagation_fallback<T: Transport>(
         waiter.ttl_secs,
         waiter.reply_quote.as_deref(),
     );
-    let mut batch = vec![0xC0u8];
-    batch.extend_from_slice(&min_lxmf::encode_propagation_batch(ts, &[lxmf_raw]));
 
-    let (wire, packet_hash) =
-        match build_datapacket_from_raw_lxmf(node_pub, node_dest, &batch) {
-            Ok(t) => t,
-            Err(e) => {
-                warn!(error = %e, outbox_id = waiter.outbox_id,
-                    "propagation fallback: build failed");
-                return false;
-            }
-        };
+    // C-S2 envelope: encrypted_token = `0xC0||ver||dest_hash||eph_pub||Token`
+    // под per-recipient ephemeral X25519. Нода физически не может decrypt.
+    let envelope =
+        min_crypto::propagation::seal_envelope(recipient_pub, recipient, &lxmf_raw);
+    let packet = DataPacket::new(node_dest, envelope, min_packet::CONTEXT_NONE);
+    let wire = packet.to_bytes();
+    let packet_hash = match min_packet::compute_packet_hash(&wire) {
+        Some(h) => h,
+        None => {
+            warn!(outbox_id = waiter.outbox_id,
+                "propagation fallback: compute_packet_hash failed");
+            return false;
+        }
+    };
 
     if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &wire) {
         warn!(error = %e, outbox_id = waiter.outbox_id,
@@ -1575,13 +1600,16 @@ async fn resume_pending_send<T: Transport>(
 }
 
 /// Доставить очередённые propagation-сообщения получателю `dest_hash`
-/// (вызывается при его Announce, если узел — propagation-нода). MVP:
-/// Layer-3 re-encrypt оригинальных байт к ключу получателя + broadcast +
-/// оптимистичное удаление (`PROP-ACK-MVP` — без PROOF-ack; дубль при
-/// рестарте до ack терпим). Оригинальная подпись отправителя не трогается.
+/// (вызывается при его Announce, если узел — propagation-нода).
+///
+/// **C-S2 SEC-3**: `entry.payload` = opaque envelope, зашифрованный sender'ом
+/// напрямую к recipient_pub. Нода НЕ может decrypt — просто оборачивает
+/// envelope в DataPacket{dest=recipient, encrypted_token=envelope, CONTEXT_NONE}
+/// и broadcast'ит. Recipient откроет envelope сам. `PROP-ACK-MVP` без
+/// PROOF-ack оставлен — дубль при рестарте до delete терпим.
 async fn deliver_propagation_queue<T: Transport>(
     dest_hash: [u8; 16],
-    recipient_pub: &min_identity::PublicIdentity,
+    _recipient_pub: &min_identity::PublicIdentity,
     store: &mut min_store::Store,
     transport: &T,
 ) {
@@ -1599,21 +1627,17 @@ async fn deliver_propagation_queue<T: Transport>(
         "propagation delivery: recipient online, flushing queue"
     );
     for entry in queued {
-        match build_datapacket_from_raw_lxmf(recipient_pub, dest_hash, &entry.payload) {
-            Ok((wire, _packet_hash)) => {
-                let sent = transport.broadcast(wire).await;
-                tracing::debug!(
-                    tid = %hex::encode(&entry.transient_id),
-                    sent,
-                    "propagation delivery broadcast"
-                );
-                if let Err(e) = store.propagation_delete(&entry.transient_id) {
-                    warn!(error = %e, "propagation_delete after delivery failed");
-                }
-            }
-            Err(e) => {
-                warn!(error = %e, "propagation delivery build failed — skip");
-            }
+        let packet =
+            DataPacket::new(dest_hash, entry.payload.clone(), min_packet::CONTEXT_NONE);
+        let wire = packet.to_bytes();
+        let sent = transport.broadcast(wire).await;
+        tracing::debug!(
+            tid = %hex::encode(&entry.transient_id),
+            sent,
+            "propagation delivery broadcast (envelope pass-through)"
+        );
+        if let Err(e) = store.propagation_delete(&entry.transient_id) {
+            warn!(error = %e, "propagation_delete after delivery failed");
         }
     }
 }

@@ -444,10 +444,17 @@ async fn run_client(
             }
             Ok(Some(IncomingPacket::Data(data))) => {
                 // run_client не открывает Store — без inbox-write и без PROOF emit.
-                let _ =
-                    handle_incoming_data(
-                        &data, &me, &my_lxmf_dest.hash, None, &path_table, None, false,
-                    );
+                let mut tracker = min_node::nonce_cache::NonceTracker::new();
+                let _ = handle_incoming_data(
+                    &data,
+                    &me,
+                    &my_lxmf_dest.hash,
+                    None,
+                    &path_table,
+                    None,
+                    &mut tracker,
+                    false,
+                );
             }
             Ok(Some(IncomingPacket::LinkRequest(_))) => {
                 // run_client получает LR только если он сервер ответа — мы клиент, игнорируем.

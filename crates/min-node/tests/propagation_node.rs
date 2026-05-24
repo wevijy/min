@@ -160,52 +160,16 @@ fn batch_plain(messages: &[Vec<u8>]) -> Vec<u8> {
     p
 }
 
-/// Plain-DataPacket на propagation-dest ноды → ингест в очередь; Packet-PROOF
-/// эмитится (ack клиенту), Lxmf-PROOF/LxmfReceived НЕ эмитятся.
-#[test]
-fn plain_datapacket_to_propagation_dest_ingests_batch() {
-    let store = Store::open_in_memory().unwrap();
-    let node = PrivateIdentity::generate();
-    let node_lxmf =
-        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
-    let node_prop =
-        Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
-    let bob = PrivateIdentity::generate();
-    let (bob_dest, msgs) = two_msgs_for(&bob);
-
-    let pkt = prop_datapacket(&node, node_prop.hash, &batch_plain(&msgs));
-    let out = handle_incoming_data(
-        &pkt,
-        &node,
-        &node_lxmf.hash,
-        Some(&node_prop.hash),
-        &PathTable::new(),
-        Some(&store),
-        false,
-    );
-
-    assert_eq!(out.proofs.len(), 1, "Packet-PROOF = ack клиенту");
-    assert!(out.lxmf.is_none(), "propagation-путь не эмитит LxmfReceived");
-    let q = store.propagation_list_for_dest(&bob_dest).unwrap();
-    assert_eq!(q.len(), 2);
-
-    // Идемпотентность: повтор → дедуп по transient_id.
-    let _ = handle_incoming_data(
-        &prop_datapacket(&node, node_prop.hash, &batch_plain(&msgs)),
-        &node,
-        &node_lxmf.hash,
-        Some(&node_prop.hash),
-        &PathTable::new(),
-        Some(&store),
-        false,
-    );
-    assert_eq!(store.propagation_list_for_dest(&bob_dest).unwrap().len(), 2);
-}
+// C-S2 SEC-3 (CC-1 clean break): legacy plain-DataPacket propagation
+// (identity-encrypt-to-node + 0xC0-batch plaintext на ноде) убран. Тесты
+// `plain_datapacket_to_propagation_dest_ingests_batch`,
+// `plain_datapacket_wrong_prefix_dropped_but_proof_emitted` удалены.
+// Envelope-путь покрывается `tests/propagation_envelope_e2e.rs` (C-S5).
 
 /// Без `my_propagation_dest_hash` (нода не в propagation-режиме) пакет на
-/// propagation-dest = «не наш» → ничего не ингестится, PROOF не эмитится.
+/// любой dest = «не наш» → ничего не ингестится, PROOF не эмитится.
 #[test]
-fn plain_datapacket_propagation_disabled_is_not_ours() {
+fn datapacket_not_our_dest_is_ignored() {
     let store = Store::open_in_memory().unwrap();
     let node = PrivateIdentity::generate();
     let node_lxmf =
@@ -216,6 +180,7 @@ fn plain_datapacket_propagation_disabled_is_not_ours() {
     let (bob_dest, msgs) = two_msgs_for(&bob);
 
     let pkt = prop_datapacket(&node, node_prop.hash, &batch_plain(&msgs));
+    let mut tracker = NonceTracker::new();
     let out = handle_incoming_data(
         &pkt,
         &node,
@@ -223,41 +188,11 @@ fn plain_datapacket_propagation_disabled_is_not_ours() {
         None, // propagation отключена
         &PathTable::new(),
         Some(&store),
+        &mut tracker,
         false,
     );
 
     assert!(out.proofs.is_empty(), "не наш dest → ноль PROOF");
-    assert!(out.lxmf.is_none());
-    assert!(store.propagation_list_for_dest(&bob_dest).unwrap().is_empty());
-}
-
-/// Неверный dispatch-префикс (`0xC1` вместо `0xC0`) → batch отбрасывается,
-/// очередь пуста, но Packet-PROOF всё равно эмитится (decrypt удался).
-#[test]
-fn plain_datapacket_wrong_prefix_dropped_but_proof_emitted() {
-    let store = Store::open_in_memory().unwrap();
-    let node = PrivateIdentity::generate();
-    let node_lxmf =
-        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
-    let node_prop =
-        Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
-    let bob = PrivateIdentity::generate();
-    let (bob_dest, msgs) = two_msgs_for(&bob);
-
-    let mut bad = vec![0xC1u8]; // неверный префикс
-    bad.extend_from_slice(&min_lxmf::encode_propagation_batch(1.0, &msgs));
-    let pkt = prop_datapacket(&node, node_prop.hash, &bad);
-    let out = handle_incoming_data(
-        &pkt,
-        &node,
-        &node_lxmf.hash,
-        Some(&node_prop.hash),
-        &PathTable::new(),
-        Some(&store),
-        false,
-    );
-
-    assert_eq!(out.proofs.len(), 1, "decrypt удался → Packet-PROOF есть");
     assert!(out.lxmf.is_none());
     assert!(store.propagation_list_for_dest(&bob_dest).unwrap().is_empty());
 }
@@ -291,6 +226,7 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
     let keep = min_lxmf::build_with_ttl(&alice, node_lxmf.hash, 2.0, b"keep-hi", None);
 
     let t0 = min_store::now_ms();
+    let mut tracker = NonceTracker::new();
     for raw in [&eph, &keep] {
         let pkt = prop_datapacket(&node, node_lxmf.hash, raw);
         let out = handle_incoming_data(
@@ -300,6 +236,7 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
             None, // delivery-dest (не propagation)
             &table,
             Some(&store),
+            &mut tracker,
             false,
         );
         assert_eq!(out.proofs.len(), 2, "verified → Packet-PROOF + Lxmf-PROOF");
@@ -347,6 +284,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     );
     let plain = min_lxmf::build_with_fields(&alice, node_lxmf.hash, 2.0, b"hi", None, None);
 
+    let mut tracker = NonceTracker::new();
     let out1 = handle_incoming_data(
         &prop_datapacket(&node, node_lxmf.hash, &with_reply),
         &node,
@@ -354,6 +292,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         None,
         &table,
         Some(&store),
+        &mut tracker,
         false,
     );
     let lxmf1 = out1.lxmf.expect("delivery → LxmfReceived");
@@ -371,6 +310,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         None,
         &table,
         Some(&store),
+        &mut tracker,
         false,
     );
     assert_eq!(

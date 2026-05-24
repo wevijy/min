@@ -141,6 +141,7 @@ pub fn handle_incoming_announce(
 ///
 /// Возвращает PROOF-байты + опциональный `LxmfOutcome` (если payload оказался
 /// корректным LXMF-сообщением, не обязательно verified).
+#[allow(clippy::too_many_arguments)]
 pub fn handle_incoming_data(
     data: &DataPacket,
     me: &PrivateIdentity,
@@ -148,7 +149,8 @@ pub fn handle_incoming_data(
     my_propagation_dest_hash: Option<&[u8; 16]>,
     table: &PathTable,
     store: Option<&min_store::Store>,
-    enforce_stamps: bool,
+    nonce_tracker: &mut NonceTracker,
+    _enforce_stamps: bool,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
     let dest_is_delivery = data.destination_hash == *my_lxmf_dest_hash;
@@ -167,25 +169,70 @@ pub fn handle_incoming_data(
         }
     };
 
-    let plaintext = match min_crypto::decrypt(me, &data.encrypted_token) {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(error = %e, "не смогли расшифровать data к нашему destination");
+    // C-S2 SEC-3: encrypted_token первый байт == 0xC0 → SEC-3 envelope.
+    // Нода НЕ decrypt'ит (privacy инвариант), recipient open'ит envelope
+    // + replay-check по HMAC-tag (mirror C-S3d).
+    let is_envelope = data
+        .encrypted_token
+        .first()
+        .map(|&b| b == min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
+        .unwrap_or(false);
+
+    let plaintext = if is_envelope {
+        out.proofs.push(
+            min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
+                .to_bytes(),
+        );
+        if dest_is_propagation {
+            let Some(s) = store else {
+                warn!("propagation envelope без store — drop");
+                return out;
+            };
+            crate::propagation::ingest_propagation_envelope(
+                s,
+                &data.encrypted_token,
+                min_store::now_ms(),
+            );
             return out;
         }
+        // dest_is_delivery: recipient путь
+        let mut nonce_id = [0u8; 32];
+        let (_dh, pt) = match min_crypto::propagation::open_envelope(
+            me,
+            &data.encrypted_token,
+            Some(&mut nonce_id),
+        ) {
+            Ok(t) => t,
+            Err(e) => {
+                warn!(error = %e, "envelope open failed (delivery path)");
+                return out;
+            }
+        };
+        if !nonce_tracker.check(nonce_id, min_store::now_ms()) {
+            warn!("replay detected on envelope-delivery, drop");
+            return out;
+        }
+        pt
+    } else {
+        let pt = match min_crypto::decrypt(me, &data.encrypted_token) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!(error = %e, "не смогли расшифровать data к нашему destination");
+                return out;
+            }
+        };
+        out.proofs.push(
+            min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
+                .to_bytes(),
+        );
+        // Legacy direct-LXMF путь сохранён для прямого sender→recipient.
+        // Legacy propagation-batch (без envelope) убран под CC-1 clean break.
+        if dest_is_propagation {
+            warn!("legacy propagation batch (без envelope) — drop под CC-1");
+            return out;
+        }
+        pt
     };
-
-    out.proofs.push(
-        min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me).to_bytes(),
-    );
-
-    // [ARCH-2] Phase 3: DataPacket на propagation-dest — inner = 0xC0-batch,
-    // не одиночный LXMF. Ингестим в очередь, Packet-PROOF уже отправлен
-    // (= ack клиенту «принято нодой»), Lxmf-PROOF/LxmfReceived НЕ эмитим.
-    if dest_is_propagation {
-        handle_propagation_data(&plaintext, store, min_store::now_ms(), enforce_stamps);
-        return out;
-    }
 
     let lxmf = match min_lxmf::parse(&plaintext) {
         Ok(m) => m,

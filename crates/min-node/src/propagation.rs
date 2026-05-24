@@ -13,6 +13,40 @@
 
 use min_store::Store;
 
+/// C-S2 SEC-3: сохранить SEC-3 propagation envelope в очередь opaque
+/// (без decrypt'а). `tid` детерминирован = первые 16B SHA-256(envelope) →
+/// дубликаты (captured-replay) дедупятся на propagation-уровне.
+/// Возвращает `true` при insert, `false` при дубле.
+///
+/// Stamp-валидация **не делается** (нода не видит plaintext, advisor) —
+/// defer to recipient-side enforce_stamps.
+pub fn ingest_propagation_envelope(
+    store: &Store,
+    envelope_bytes: &[u8],
+    now_ms: i64,
+) -> bool {
+    use min_crypto::propagation::parse_envelope_outer;
+    use sha2::{Digest, Sha256};
+
+    let outer = match parse_envelope_outer(envelope_bytes) {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::warn!(error = ?e, "propagation envelope parse_outer failed");
+            return false;
+        }
+    };
+    let hash = Sha256::digest(envelope_bytes);
+    let mut tid = [0u8; 16];
+    tid.copy_from_slice(&hash[..16]);
+    match store.propagation_store(&tid, &outer.dest_hash, envelope_bytes, now_ms, None) {
+        Ok(stored) => stored,
+        Err(e) => {
+            tracing::warn!(error = %e, "propagation_store (envelope) failed");
+            false
+        }
+    }
+}
+
 /// Сохранить пачку сырых LXMF wire-сообщений в propagation-очередь.
 /// Неразбираемые сообщения пропускаются (warn). При `enforce_stamps`
 /// сообщения с невалидным stamp-PoW отбрасываются (SEC-2). Дубликаты

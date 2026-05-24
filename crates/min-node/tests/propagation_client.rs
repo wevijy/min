@@ -64,7 +64,23 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
     config.pathfinder.retries = 0;
     config.propagation.node_dest_hex = Some(hex::encode(node_prop.hash));
 
+    // C-S2 SEC-3: bob_pub известен sender'у через persistent `known_dest`
+    // (закэшированный announce из прошлой сессии), НО без active path
+    // (path_table пуст, GC после offline). Sender lookup в node.rs пробует
+    // path_table → миссит → fallback'ит на store.known_dest.
     let store = Store::open(&db, None).unwrap();
+    // last_seen_ms старше DEFAULT_PATH_TTL (7 дней) — warm_up_path_table
+    // НЕ загрузит этот entry в active path_table (stale), но `recipient_pub`-
+    // lookup в node.rs read'нет напрямую из persistent known_dest.
+    store
+        .known_dest_upsert(&min_store::known_dest::KnownDest {
+            dest_hash: bob_lxmf.hash,
+            identity_pub: bob.public().to_bytes().to_vec(),
+            next_hop: None,
+            hops: 0,
+            last_seen_ms: min_store::now_ms() - 8 * 24 * 60 * 60 * 1000,
+        })
+        .unwrap();
     let cancel = CancellationToken::new();
     let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
@@ -95,7 +111,8 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await;
 
-    // Отправляем bob'у — он НИКОГДА не анонсился → pathfinder MISS → exhaust.
+    // Отправляем bob'у — он НИКОГДА не анонсился в этой сессии (только
+    // persistent known_dest хранит его pubkey) → pathfinder MISS → exhaust.
     let send_id = "client-1".to_string();
     cmd_tx
         .send(NodeCommand::SendLxmf {
@@ -143,8 +160,9 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
 
-    // Outbox-payload должен быть DataPacket на node_prop.hash, расшифровываемый
-    // ключом ноды, с inner 0xC0-batch содержащим LXMF client→bob.
+    // C-S2 SEC-3: outbox payload — DataPacket{dest=node_prop} с envelope
+    // в encrypted_token. Нода физически НЕ может decrypt (privacy).
+    // Bob (recipient_priv) — может.
     let s2 = Store::open(&db, None).unwrap();
     let rows = s2.outbox_list(100).unwrap();
     let row = rows
@@ -152,24 +170,24 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
         .find(|r| r.send_id.as_deref() == Some(send_id.as_str()))
         .expect("outbox-строка для send_id");
     assert!(!row.payload.is_empty(), "payload перезаписан node-DataPacket'ом");
-    // row.dest_hash намеренно остаётся ОРИГИНАЛЬНЫМ получателем (bob) —
-    // историческая метка «для кого». Адресация на ноду живёт в payload'е
-    // (DataPacket.destination_hash). proof_index получает node_dest напрямую
-    // через send_lxmf_now (architect Risk #4; replay-restart нюанс →
-    // IMPROVEMENTS PROP-ACK-MVP).
     assert_eq!(row.dest_hash, bob_lxmf.hash, "dest_hash = оригинальный получатель");
 
     let dp = DataPacket::from_bytes(&row.payload).expect("DataPacket parse");
     assert_eq!(dp.destination_hash, node_prop.hash);
-    let plain = min_crypto::decrypt(&node, &dp.encrypted_token)
-        .expect("нода расшифровывает своим ключом");
-    assert_eq!(plain[0], 0xC0, "Min-internal-v1 propagation prefix");
-    let (_ts, msgs) = min_lxmf::parse_propagation_batch(&plain[1..]).unwrap();
-    assert_eq!(msgs.len(), 1);
-    let inner = min_lxmf::parse(&msgs[0]).unwrap();
+    // SEC-3 acceptance: нода НЕ может open envelope.
+    assert!(
+        min_crypto::propagation::open_envelope(&node, &dp.encrypted_token, None).is_err(),
+        "нода без recipient_priv физически не может decrypt envelope"
+    );
+    // Bob — может. И inner LXMF подписан клиентом.
+    let (got_dest, lxmf_raw) =
+        min_crypto::propagation::open_envelope(&bob, &dp.encrypted_token, None)
+            .expect("bob может decrypt envelope");
+    assert_eq!(got_dest, bob_lxmf.hash);
+    let inner = min_lxmf::parse(&lxmf_raw).unwrap();
     assert_eq!(inner.destination_hash, bob_lxmf.hash, "LXMF адресован bob");
     assert_eq!(inner.source_hash, client_pub.hash(), "подписан клиентом");
-    min_lxmf::verify(&inner, &client_pub, &msgs[0]).unwrap();
+    min_lxmf::verify(&inner, &client_pub, &lxmf_raw).unwrap();
     assert_eq!(inner.content, b"offline hi");
 
     std::fs::remove_dir_all(&dir).ok();
