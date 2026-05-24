@@ -131,7 +131,12 @@ fun ChatScreen(
     var attachMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(peerHashHex) { nodeVm.markRead(peerHashHex) }
+    LaunchedEffect(peerHashHex) {
+        nodeVm.markRead(peerHashHex)
+        // MSGR-READ: уведомить пира что мы прочитали его сообщения.
+        // FFI silent-дропает если NotRunning / no-path / пустой inbox.
+        nodeVm.markChatRead(peerHashHex)
+    }
     // Ключ — id последнего сообщения (стабильно): новый/изменившийся last →
     // скролл вниз. `messages.size` нестабилен (новый List-instance с тем же
     // размером ре-триггерил эффект и дёргал скролл).

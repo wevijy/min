@@ -227,14 +227,21 @@ fun Bubble(
                     style = MaterialTheme.typography.labelSmall,
                 )
                 if (mine) {
-                    val c = when (msg.status) {
-                        MsgStatus.DELIVERED -> MaterialTheme.minColors.ok
-                        MsgStatus.FAILED -> MaterialTheme.colorScheme.error
-                        MsgStatus.SENDING -> MaterialTheme.minColors.text2
+                    // MSGR-READ: blue ✓✓ для прочитанных (readAtMs != null);
+                    // зелёное = доставлено-но-не-прочитано (DELIVERED + null);
+                    // красное = FAILED; серое = SENDING.
+                    val c = when {
+                        msg.status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
+                        msg.status == MsgStatus.SENDING -> MaterialTheme.minColors.text2
+                        msg.readAtMs != null -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.minColors.ok
                     }
+                    val desc =
+                        if (msg.readAtMs != null) "READ"
+                        else msg.status.name
                     Icon(
                         MinIcons.Check2,
-                        contentDescription = msg.status.name,
+                        contentDescription = desc,
                         tint = c,
                         modifier = Modifier.size(13.dp),
                     )

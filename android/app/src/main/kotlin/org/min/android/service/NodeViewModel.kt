@@ -172,6 +172,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         verified = h.verified,
                         // MSGR-REPLY-persist (v7): цитата выживает рестарт UI.
                         replyQuote = h.replyQuote,
+                        // MSGR-READ (v8): «прочитано» переживает рестарт.
+                        readAtMs = h.readAtMs,
                     ),
                 )
                 val prev = chatMap[h.peerHashHex]
@@ -339,6 +341,25 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(sendProgress = it.sendProgress + (ev.sendId to ev.progress))
                 }
             }
+            is NodeEvent.ReadReceiptApplied -> {
+                // MSGR-READ: пир прочитал наши сообщения. Оптимистично
+                // помечаем все исходящие к пиру с readAtMs=null (только
+                // ещё не прочитанные; ✓✓ blue в Bubble). Точное cmp по
+                // lxmf_timestamp_f64 у нас нет в UI — store уже применил
+                // cursor истинно, мы лишь синхронизируем картинку.
+                if (ev.count == 0UL) return
+                val now = System.currentTimeMillis()
+                val list = msgMap[ev.peerHashHex] ?: return
+                var changed = false
+                for (i in list.indices) {
+                    val m = list[i]
+                    if (m.mine && m.readAtMs == null) {
+                        list[i] = m.copy(readAtMs = now)
+                        changed = true
+                    }
+                }
+                if (changed) publish()
+            }
             is NodeEvent.SecureSessionEstablished -> {
                 _state.update {
                     it.copy(
@@ -440,6 +461,21 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     markFailed(peerHashHex, sendId)
                     _state.update { it.copy(error = e.message) }
                 }
+        }
+    }
+
+    /**
+     * MSGR-READ: пользователь открыл чат с peer'ом → послать read-receipt.
+     * FFI сам достанет cursor (MAX lxmf_timestamp_f64 из inbox по peer'у)
+     * и пошлёт opportunistic empty-content LXMF. NotRunning / inbox пуст
+     * ⇒ silent no-op (UX не теряет).
+     */
+    fun markChatRead(peerHashHex: String) {
+        val binder = AppContainer.binder.value ?: return
+        val identity = getApplication<MinApp>().activeIdentity ?: return
+        viewModelScope.launch {
+            runCatching { binder.nodeApi.markChatRead(identity, peerHashHex) }
+            // Метаданное: ошибка отправки (NotRunning/no-path) — silent.
         }
     }
 

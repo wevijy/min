@@ -34,6 +34,11 @@ data class ChatMsg(
     // поддерживает список (R4b-wire).
     val fileName: String? = null,
     val fileBytes: ByteArray? = null,
+    // MSGR-READ (v8): wall-clock момент применения read-receipt'а
+    // (outbox.read_at_ms). `null` ⇒ ✓✓ серая «доставлено». Не-`null` ⇒
+    // ✓✓ blue «прочитано». Inbox-сообщения всегда null (не показывают
+    // receipt на стороне получателя).
+    val readAtMs: Long? = null,
 )
 
 /** Превью чата для списка. */

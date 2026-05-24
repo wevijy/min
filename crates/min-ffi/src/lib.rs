@@ -1461,6 +1461,42 @@ impl NodeApi {
         Ok(())
     }
 
+    /// MSGR-READ: high-level helper для UI «пользователь открыл чат с
+    /// peer'ом». Достаёт cursor (MAX lxmf_timestamp_f64 из inbox по
+    /// peer'у) и шлёт read-receipt. Inbox пуст ⇒ no-op (нечего «читать»).
+    /// Скрывает cursor-механику от Kotlin (UI просто говорит «открыл чат»).
+    pub async fn mark_chat_read(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+    ) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_copy())
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let cursor = store
+            .inbox_max_lxmf_timestamp(peer_hash)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let Some(read_to_f64) = cursor else {
+            return Ok(()); // пустой inbox от peer'а — нечего acknowledge'ить
+        };
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::SendReadReceipt {
+                peer_hash,
+                read_to_f64,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
     /// A-S4d: отправить LXMF поверх Established secure session.
     /// Strict-explicit: нет session ⇒ caller получит SendStatus::Failed
     /// через `NodeEvent::SendReceipt` (НЕ молчаливый fallback).
