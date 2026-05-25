@@ -72,6 +72,18 @@ const MIN_REACT_EMOJI_KEY: &str = "min:react_e";
 const MIN_CHANNEL_KEY: &str = "min:channel";
 /// 16 байт roster_id × 2 hex = 32 char. Hard cap при decode'е.
 pub const ROSTER_ID_HEX_LEN: usize = 32;
+/// MSGR-EDITDEL B2: target lxmf_timestamp редактируемого сообщения (f64,
+/// тот же primitive что MSGR-REACT/READ). Парный с [`MIN_EDIT_CONTENT_KEY`].
+const MIN_EDIT_TS_KEY: &str = "min:edit_t";
+/// Новый text (UTF-8, capped). Парный с [`MIN_EDIT_TS_KEY`]; форwarded-compat:
+/// одиночный ключ ⇒ edit_ref=None (atomic-pair, mirror REACT).
+const MIN_EDIT_CONTENT_KEY: &str = "min:edit_c";
+/// MSGR-EDITDEL B2: target lxmf_timestamp удаляемого сообщения (f64). Single
+/// ключ (не pair) — content нет, удалить тело по target_ts достаточно.
+const MIN_DELETE_TS_KEY: &str = "min:del_t";
+/// Cap edit-content на стороне decode (DoS-резист + UI sanity). 8 KiB —
+/// > обычного chat-bubble (~1 KiB UTF-8 кириллица), < полного LXMF body cap.
+pub const MAX_EDIT_CONTENT_BYTES: u64 = 8192;
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 const MAX_REPLY_CHARS: usize = 120;
@@ -98,6 +110,18 @@ const MAX_SKIP_DEPTH: u32 = 32;
 /// (`min:react_t` + `min:react_e`) присутствуют и target_ts конечен;
 /// иначе `None` в [`LxmfMessage.reaction`]. `emoji == ""` =
 /// семантический unreact (явное снятие).
+/// MSGR-EDITDEL B2: пара (target_ts, new_content) из `fields[0xFD]`
+/// (`min:edit_t`+`min:edit_c`). Atomic: оба ключа обязательны (forward-
+/// compat — одиночный ⇒ малформ ⇒ игнор).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditRef {
+    /// LXMF wire-timestamp редактируемого сообщения (отождествляет row
+    /// в inbox/outbox по `lxmf_timestamp_f64`). Конечен by construction.
+    pub target_ts: f64,
+    /// UTF-8 новый text, capped до [`MAX_EDIT_CONTENT_BYTES`].
+    pub new_content: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReactionRef {
     /// LXMF wire-timestamp того сообщения, на которое реагируют (f64
@@ -153,6 +177,16 @@ pub struct LxmfMessage {
     /// обычного direct-LXMF. Forward-compat: невалидный hex /
     /// нестандартная длина ⇒ `None` (поле молча игнорируется).
     pub channel_id: Option<String>,
+    /// MSGR-EDITDEL B2: edit-meta-msg (`min:edit_t`+`min:edit_c` pair).
+    /// `Some(EditRef)` + пустой content+title ⇒ author редактирует target.
+    /// node.rs apply'ит через `inbox_set_edit`/`outbox_set_edit` И НЕ
+    /// эмитит `LxmfReceived`. Unverified edit отвергается (`from_parsed`).
+    pub edit_ref: Option<EditRef>,
+    /// MSGR-EDITDEL B2: delete-meta-msg (`min:del_t` single). `Some(ts)` +
+    /// пустой content+title ⇒ author удаляет target. node.rs apply'ит
+    /// через `inbox_set_deleted`/`outbox_set_deleted`. Unverified delete
+    /// отвергается (`from_parsed`).
+    pub delete_target_ts: Option<f64>,
 }
 
 #[derive(Debug, Error)]
@@ -252,6 +286,8 @@ pub fn build_with_attachments(
         None,
         None,
         None,
+        None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -280,6 +316,63 @@ pub fn build_channel_post(
         None,
         None,
         Some(roster_id_hex),
+        None,
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// MSGR-EDITDEL B2: empty-meta-msg для редактирования сообщения с
+/// `target_ts` (wire-ts оригинала) на `new_content`. Title/content пустые;
+/// получатель смотрит `min:edit_t`+`min:edit_c` в `fields[0xFD]` и
+/// apply'ит к своему inbox-row (см. `inbox_set_edit`). SEC-5: unverified
+/// edit отвергается (`from_parsed` обнуляет `edit_ref`).
+pub fn build_edit_message(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    target_ts: f64,
+    new_content: &str,
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        Some((target_ts, new_content)),
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// MSGR-EDITDEL B2: empty-meta-msg для удаления сообщения с `target_ts`.
+/// `min:del_t` single (без content — для delete достаточно target_ts).
+/// Получатель apply'ит через `inbox_set_deleted`.
+pub fn build_delete_message(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    target_ts: f64,
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        Some(target_ts),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -304,6 +397,8 @@ pub fn build_read_receipt(
         None,
         &[],
         Some(read_to_f64),
+        None,
+        None,
         None,
         None,
     );
@@ -335,6 +430,8 @@ pub fn build_reaction(
         &[],
         None,
         Some((target_ts_f64, emoji)),
+        None,
+        None,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -406,6 +503,8 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         read_to: p.fields.read_to,
         reaction: p.fields.reaction,
         channel_id: p.fields.channel_id,
+        edit_ref: p.fields.edit_ref,
+        delete_target_ts: p.fields.delete_target_ts,
     })
 }
 
@@ -507,6 +606,8 @@ fn encode_payload(
     read_to: Option<f64>,
     reaction: Option<(f64, &str)>,
     channel_id_hex: Option<&str>,
+    edit_meta: Option<(f64, &str)>,
+    delete_target_ts: Option<f64>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -535,11 +636,25 @@ fn encode_payload(
     // ⇒ канал-метка дропается (forward-compat — НЕ обрываем encode).
     let channel: Option<&str> = channel_id_hex
         .filter(|s| s.len() == ROSTER_ID_HEX_LEN && s.chars().all(|c| c.is_ascii_hexdigit()));
+    // MSGR-EDITDEL: edit pair (target_ts finite + content within cap).
+    let edit: Option<(f64, &str)> = edit_meta.and_then(|(t, c)| {
+        if !t.is_finite() {
+            return None;
+        }
+        if (c.len() as u64) > MAX_EDIT_CONTENT_BYTES {
+            return None;
+        }
+        Some((t, c))
+    });
+    let edit_keys = if edit.is_some() { 2 } else { 0 };
+    let delete: Option<f64> = delete_target_ts.filter(|t| t.is_finite());
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
         + react_keys
-        + u32::from(channel.is_some());
+        + u32::from(channel.is_some())
+        + edit_keys
+        + u32::from(delete.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -601,6 +716,18 @@ fn encode_payload(
             rmp::encode::write_str(&mut buf, MIN_CHANNEL_KEY).expect("write min:channel key");
             rmp::encode::write_str(&mut buf, c).expect("write min:channel value");
         }
+        // MSGR-EDITDEL: edit pair (t→c) после channel; delete one — за edit.
+        // Все прежние комбинации без edit/delete остаются байт-идентичны.
+        if let Some((t, c)) = edit {
+            rmp::encode::write_str(&mut buf, MIN_EDIT_TS_KEY).expect("write min:edit_t key");
+            rmp::encode::write_f64(&mut buf, t).expect("write min:edit_t value");
+            rmp::encode::write_str(&mut buf, MIN_EDIT_CONTENT_KEY).expect("write min:edit_c key");
+            rmp::encode::write_str(&mut buf, c).expect("write min:edit_c value");
+        }
+        if let Some(t) = delete {
+            rmp::encode::write_str(&mut buf, MIN_DELETE_TS_KEY).expect("write min:del_t key");
+            rmp::encode::write_f64(&mut buf, t).expect("write min:del_t value");
+        }
     }
     buf
 }
@@ -615,6 +742,8 @@ struct MinFields {
     read_to: Option<f64>,
     reaction: Option<ReactionRef>,
     channel_id: Option<String>,
+    edit_ref: Option<EditRef>,
+    delete_target_ts: Option<f64>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -687,6 +816,8 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.read_to = m.read_to;
             out.reaction = m.reaction;
             out.channel_id = m.channel_id;
+            out.edit_ref = m.edit_ref;
+            out.delete_target_ts = m.delete_target_ts;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -749,6 +880,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
     let mut out = MinFields::default();
     let mut react_ts: Option<f64> = None;
     let mut react_emoji: Option<String> = None;
+    let mut edit_ts: Option<f64> = None;
+    let mut edit_content: Option<String> = None;
     let mut c = Cursor::new(bytes);
     let Ok(n) = rmp::decode::read_map_len(&mut c) else {
         return out;
@@ -780,6 +913,12 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             react_emoji = parse_capped_emoji(val);
         } else if key == MIN_CHANNEL_KEY.as_bytes() {
             out.channel_id = parse_channel_id_slice(val);
+        } else if key == MIN_EDIT_TS_KEY.as_bytes() {
+            edit_ts = parse_f64_slice(val).filter(|f| f.is_finite());
+        } else if key == MIN_EDIT_CONTENT_KEY.as_bytes() {
+            edit_content = parse_capped_edit_content(val);
+        } else if key == MIN_DELETE_TS_KEY.as_bytes() {
+            out.delete_target_ts = parse_f64_slice(val).filter(|f| f.is_finite());
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -787,7 +926,25 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
     if let (Some(t), Some(e)) = (react_ts, react_emoji) {
         out.reaction = Some(ReactionRef { target_ts: t, emoji: e });
     }
+    if let (Some(t), Some(c)) = (edit_ts, edit_content) {
+        out.edit_ref = Some(EditRef { target_ts: t, new_content: c });
+    }
     out
+}
+
+/// MSGR-EDITDEL: msgpack-str слайс → capped UTF-8 edit-content. Declared-
+/// span gate (+headroom) + raw-len gate (вход в [`MAX_EDIT_CONTENT_BYTES`]) +
+/// UTF-8 validity. Невалидный → `None` (forward-compat — поле дропается,
+/// edit-pair тогда невалиден атомарно).
+fn parse_capped_edit_content(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 > MAX_EDIT_CONTENT_BYTES + 8 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() as u64 > MAX_EDIT_CONTENT_BYTES {
+        return None;
+    }
+    String::from_utf8(raw).ok()
 }
 
 /// Извлечь `f64` из одного msgpack-маркера (`0xCB` = float64 BE). Любой
@@ -1527,6 +1684,104 @@ mod tests {
         assert_eq!(m.channel_id, None, "невалидный hex отбрасывается encoder'ом");
         // Wire НЕ содержит min:channel (поле полностью отсутствует).
         assert!(!w.windows(11).any(|w| w == b"min:channel"));
+    }
+
+    // --- MSGR-EDITDEL B2: edit/delete wire ---
+
+    #[test]
+    fn build_edit_message_roundtrips_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = make_dest(&PrivateIdentity::generate().public());
+        let target = 1_700_000_123.5;
+        let w = build_edit_message(&alice, bob_dest, 1.0, target, "исправлено");
+        let m = parse(&w).unwrap();
+        assert!(verify(&m, &alice.public(), &w).is_ok());
+        let e = m.edit_ref.expect("edit_ref present");
+        assert!((e.target_ts - target).abs() < 1e-9);
+        assert_eq!(e.new_content, "исправлено");
+        assert!(m.content.is_empty() && m.title.is_empty(), "meta-msg");
+        assert!(m.delete_target_ts.is_none(), "edit ≠ delete");
+        // Не задевает другие поля.
+        assert_eq!(m.ttl_secs, None);
+        assert_eq!(m.reply_quote, None);
+        assert_eq!(m.read_to, None);
+        assert!(m.reaction.is_none());
+        assert_eq!(m.channel_id, None);
+    }
+
+    #[test]
+    fn build_delete_message_roundtrips_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = make_dest(&PrivateIdentity::generate().public());
+        let target = 42.0;
+        let w = build_delete_message(&alice, bob_dest, 2.0, target);
+        let m = parse(&w).unwrap();
+        assert!(verify(&m, &alice.public(), &w).is_ok());
+        assert_eq!(m.delete_target_ts, Some(target));
+        assert!(m.edit_ref.is_none(), "delete ≠ edit (no pair)");
+        assert!(m.content.is_empty() && m.title.is_empty());
+    }
+
+    #[test]
+    fn build_without_edit_delete_is_byte_identical_to_pre_editdel() {
+        // Regression: edit_ref+delete_target=None → bytes без новых ключей.
+        let alice = PrivateIdentity::generate();
+        let bob_dest = make_dest(&PrivateIdentity::generate().public());
+        let plain = build(&alice, bob_dest, 1.0, b"hi");
+        assert!(!plain.windows(10).any(|w| w == b"min:edit_t" || w == b"min:edit_c" || w == b"min:del_t"));
+        let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
+        assert!(!with_ttl.windows(10).any(|w| w == b"min:edit_t"));
+        let react = build_reaction(&alice, bob_dest, 1.0, 5.0, "👍");
+        assert!(!react.windows(9).any(|w| w == b"min:del_t"));
+    }
+
+    #[test]
+    fn edit_pair_partial_keys_dropped_atomic() {
+        // Только min:edit_t без min:edit_c ⇒ edit_ref=None.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:edit_t").unwrap();
+        rmp::encode::write_f64(&mut f, 1.0).unwrap();
+        assert!(parse(&wire_with_fields(b"x", &f)).unwrap().edit_ref.is_none());
+
+        // Только min:edit_c — тоже невалидно.
+        let mut g = Vec::new();
+        rmp::encode::write_map_len(&mut g, 1).unwrap();
+        rmp::encode::write_uint(&mut g, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut g, 1).unwrap();
+        rmp::encode::write_str(&mut g, "min:edit_c").unwrap();
+        rmp::encode::write_str(&mut g, "orphan").unwrap();
+        assert!(parse(&wire_with_fields(b"x", &g)).unwrap().edit_ref.is_none());
+    }
+
+    #[test]
+    fn edit_oversized_content_dropped_at_decode() {
+        // 8193 байт > MAX_EDIT_CONTENT_BYTES=8192 ⇒ content=None ⇒ pair invalid.
+        let huge = "a".repeat((MAX_EDIT_CONTENT_BYTES + 1) as usize);
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 2).unwrap();
+        rmp::encode::write_str(&mut f, "min:edit_t").unwrap();
+        rmp::encode::write_f64(&mut f, 1.0).unwrap();
+        rmp::encode::write_str(&mut f, "min:edit_c").unwrap();
+        rmp::encode::write_str(&mut f, &huge).unwrap();
+        assert!(parse(&wire_with_fields(b"x", &f)).unwrap().edit_ref.is_none());
+    }
+
+    #[test]
+    fn delete_non_finite_ts_dropped() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut f = Vec::new();
+            rmp::encode::write_map_len(&mut f, 1).unwrap();
+            rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+            rmp::encode::write_map_len(&mut f, 1).unwrap();
+            rmp::encode::write_str(&mut f, "min:del_t").unwrap();
+            rmp::encode::write_f64(&mut f, bad).unwrap();
+            assert!(parse(&wire_with_fields(b"x", &f)).unwrap().delete_target_ts.is_none());
+        }
     }
 
     #[test]
