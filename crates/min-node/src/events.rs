@@ -4,7 +4,7 @@
 //! `NodeEvent` несёт сырые байты (`Vec<u8>`) — UTF-8 lossy decode делает caller
 //! (FFI слой при сериализации в Kotlin `String`).
 
-use min_lxmf::ReactionRef;
+use min_lxmf::{EditRef, ReactionRef};
 use min_packet::ProofKind;
 use min_store::ReactionSide;
 use min_transport::TransportAddr;
@@ -61,6 +61,27 @@ pub enum NodeEvent {
         source_hash: [u8; 16],
         timestamp: f64,
         content: Vec<u8>,
+    },
+    /// MSGR-EDITDEL B3: incoming edit применён к inbox-row (peer
+    /// редактирует своё ранее присланное сообщение). UI обновляет text
+    /// в Bubble + рисует «(ред.)» лейбл. `count` = число обновлённых
+    /// строк (0 = target_ts не нашли / LWW отсёк / deleted-state).
+    /// Unverified edit отвергнут на уровне `LxmfOutcome::from_parsed`
+    /// (этот event эмитится только после sender-verify).
+    EditApplied {
+        peer_hash: [u8; 16],
+        target_ts_f64: f64,
+        new_content: Vec<u8>,
+        edit_at_ms: i64,
+        count: u64,
+    },
+    /// MSGR-EDITDEL B3: incoming delete применён к inbox-row. UI заменяет
+    /// Bubble на placeholder «(удалено)». `count` 0 = LWW/missing.
+    DeleteApplied {
+        peer_hash: [u8; 16],
+        target_ts_f64: f64,
+        deleted_at_ms: i64,
+        count: u64,
     },
     /// Peer подключился к транспорту.
     PeerConnected { addr: PeerAddr },
@@ -301,6 +322,16 @@ pub struct LxmfOutcome {
     /// channel-меткa отвергается (`from_parsed` обнуляет — SEC-5
     /// ripple: forge-protection).
     pub channel_id: Option<String>,
+    /// MSGR-EDITDEL B3: edit-meta-msg pair (target_ts, new_content).
+    /// `Some(EditRef)` + пустой content+title ⇒ author редактирует свой
+    /// target. node.rs apply'ит через `inbox_set_edit` + эмитит
+    /// `EditApplied`. Unverified отвергается (`from_parsed` обнуляет —
+    /// SEC-5: атакер не может подменить text peer'а в нашем inbox).
+    pub edit_ref: Option<EditRef>,
+    /// MSGR-EDITDEL B3: delete-meta-msg (target_ts). `Some(ts)` + пустой
+    /// content+title ⇒ author удаляет свой target. node.rs apply'ит
+    /// `inbox_set_deleted` + эмитит `DeleteApplied`. Unverified отверг.
+    pub delete_target_ts: Option<f64>,
 }
 
 impl LxmfOutcome {
@@ -324,6 +355,8 @@ impl LxmfOutcome {
                 read_to: lxmf.read_to,
                 reaction: lxmf.reaction,
                 channel_id: lxmf.channel_id,
+                edit_ref: lxmf.edit_ref,
+                delete_target_ts: lxmf.delete_target_ts,
             }
         } else {
             Self {
@@ -338,6 +371,8 @@ impl LxmfOutcome {
                 read_to: None,
                 reaction: None,
                 channel_id: None,
+                edit_ref: None,
+                delete_target_ts: None,
             }
         }
     }

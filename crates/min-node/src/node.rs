@@ -188,6 +188,43 @@ fn emit_lxmf_or_apply_receipt(
             apply_incoming_reaction(tx, store, lxmf.source_hash, r);
             return;
         }
+        // MSGR-EDITDEL B3: peer-author редактирует своё ранее присланное.
+        // Apply к inbox (наш слепок их сообщения). SEC-5 fired: edit_ref
+        // обнулён на !verified в from_parsed → сюда дойдёт только verified.
+        if let Some(e) = lxmf.edit_ref {
+            let now = min_store::now_ms();
+            let bytes = e.new_content.as_bytes().to_vec();
+            match store.inbox_set_edit(lxmf.source_hash, e.target_ts, &bytes, now) {
+                Ok(count) => emit(
+                    tx,
+                    NodeEvent::EditApplied {
+                        peer_hash: lxmf.source_hash,
+                        target_ts_f64: e.target_ts,
+                        new_content: bytes,
+                        edit_at_ms: now,
+                        count,
+                    },
+                ),
+                Err(err) => warn!(error = %err, "inbox_set_edit failed (edit drop)"),
+            }
+            return;
+        }
+        if let Some(target_ts) = lxmf.delete_target_ts {
+            let now = min_store::now_ms();
+            match store.inbox_set_deleted(lxmf.source_hash, target_ts, now) {
+                Ok(count) => emit(
+                    tx,
+                    NodeEvent::DeleteApplied {
+                        peer_hash: lxmf.source_hash,
+                        target_ts_f64: target_ts,
+                        deleted_at_ms: now,
+                        count,
+                    },
+                ),
+                Err(err) => warn!(error = %err, "inbox_set_deleted failed (delete drop)"),
+            }
+            return;
+        }
     }
     // MSGR-CHANNEL C-S2: channel-post (min:channel set). Резолвим roster
     // в локальном store; sender-verification (source_hash == hash of
@@ -2598,6 +2635,8 @@ mod tests {
             read_to: None,
             reaction: None,
             channel_id: Some(roster_id_hex.to_string()),
+            edit_ref: None,
+            delete_target_ts: None,
         }
     }
 

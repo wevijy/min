@@ -934,6 +934,26 @@ pub enum NodeEvent {
         timestamp_unix: f64,
         content: String,
     },
+    /// MSGR-EDITDEL B3: peer редактирует своё сообщение к нам. UI обновляет
+    /// Bubble с `lxmf_timestamp_f64 == target_ts_f64` от `peer_hash_hex`:
+    /// заменить text на `new_content` + показать «(ред.)» лейбл.
+    /// `count`=0 ⇒ store не нашёл target (legacy/pre-v12 row).
+    EditApplied {
+        peer_hash_hex: String,
+        target_ts_f64: f64,
+        new_content: String,
+        edit_at_ms: i64,
+        count: u64,
+    },
+    /// MSGR-EDITDEL B3: peer удаляет своё сообщение к нам. UI заменяет
+    /// Bubble placeholder'ом «(удалено)»; original content всё ещё в
+    /// store (carry — tombstone-wipe возможен позже).
+    DeleteApplied {
+        peer_hash_hex: String,
+        target_ts_f64: f64,
+        deleted_at_ms: i64,
+        count: u64,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1051,6 +1071,30 @@ impl From<CoreEvent> for NodeEvent {
                 source_hash_hex: hex::encode(source_hash),
                 timestamp_unix: timestamp,
                 content: String::from_utf8_lossy(&content).into_owned(),
+            },
+            CoreEvent::EditApplied {
+                peer_hash,
+                target_ts_f64,
+                new_content,
+                edit_at_ms,
+                count,
+            } => NodeEvent::EditApplied {
+                peer_hash_hex: hex::encode(peer_hash),
+                target_ts_f64,
+                new_content: String::from_utf8_lossy(&new_content).into_owned(),
+                edit_at_ms,
+                count,
+            },
+            CoreEvent::DeleteApplied {
+                peer_hash,
+                target_ts_f64,
+                deleted_at_ms,
+                count,
+            } => NodeEvent::DeleteApplied {
+                peer_hash_hex: hex::encode(peer_hash),
+                target_ts_f64,
+                deleted_at_ms,
+                count,
             },
         }
     }
