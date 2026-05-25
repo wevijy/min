@@ -563,6 +563,39 @@ impl RatchetRegistry {
         })
     }
 
+    /// A-S1-persist S4: восстанавливает Established-сессию из ранее
+    /// persisted snapshot'а. Caller передаёт НОВЫЕ `link_id`/`link_key`
+    /// (старый Link мёртв после рестарта). На успех — `Entry::Established`
+    /// готова encrypt/decrypt с продолжением ratchet state.
+    ///
+    /// `persisted_version` — версия, прочитанная из store (caller передаёт
+    /// `row.version`). Дальнейшие persist'ы инкрементятся от неё.
+    pub fn restore_established(
+        &mut self,
+        peer_dest: [u8; 16],
+        snapshot_blob: &[u8],
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+        role: LinkRole,
+        persisted_version: u64,
+    ) -> Result<(), RatchetSessionError> {
+        let session = Session::from_snapshot(snapshot_blob).map_err(RatchetSessionError::from)?;
+        let peer_credential = session.other_member_credential().map_err(RatchetSessionError::from)?;
+        self.entries.insert(
+            peer_dest,
+            Entry::Established {
+                session,
+                link_id,
+                link_key,
+                peer_credential,
+                role,
+                persisted_version,
+            },
+        );
+        self.link_to_dest.insert(link_id, peer_dest);
+        Ok(())
+    }
+
     /// GC: возвращает `Vec<dest_hash>` Pending-сессий, чей `started_at`
     /// старше [`RATCHET_PENDING_TTL`]. Caller emit'ит `SecureSessionFailed`
     /// для каждого.
@@ -973,6 +1006,80 @@ mod tests {
         let row_a2 = store_a.mls_state_load(&bob_dest).unwrap().unwrap();
         assert_eq!(row_a2.version, 2, "encrypt должен инкрементить версию");
         assert_ne!(row_a2.blob, row_a.blob, "blob изменился после encrypt");
+    }
+
+    /// A-S1-persist S4: e2e restart-восстановление.
+    /// Alice/Bob handshake → exchange → snapshot Alice'а в store → drop
+    /// Alice's registry → restore из store → Alice продолжает encrypt/decrypt
+    /// с Bob'ом байт-в-байт.
+    #[test]
+    fn restart_recovery_continues_exchange() {
+        let (alice_pid, alice_dest, alice_pub) = make("lxmf");
+        let (bob_pid, bob_dest, bob_pub) = make("lxmf");
+        let link_id = [0xABu8; 16];
+        let link_key = [0xCDu8; 64];
+
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_a = min_store::Store::open_in_memory().unwrap();
+        let mut store_b = min_store::Store::open_in_memory().unwrap();
+
+        alice.start_initiator(bob_dest, &alice_pid).unwrap();
+        let acts = alice.on_link_established_as_initiator(bob_dest, link_id).unwrap();
+        let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else { unreachable!() };
+        let wire_bundle = wrap_for_ratchet(bundle, F_MLS_HANDSHAKE, &link_key);
+
+        let alice_lookup = move |dh: &[u8; 16]| if *dh == alice_dest { Some(alice_pub) } else { None };
+        let bob_lookup = move |dh: &[u8; 16]| if *dh == bob_dest { Some(bob_pub) } else { None };
+
+        let bob_acts = bob.on_link_message(link_id, link_key, &wire_bundle, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        let RatchetAction::SendOnLink { plain: rkp, .. } = &bob_acts[0] else { unreachable!() };
+        let wire_response = wrap_for_ratchet(rkp, F_MLS_HANDSHAKE, &link_key);
+
+        let alice_acts = alice.on_link_message(link_id, link_key, &wire_response, &alice_pid, bob_lookup, &mut store_a).unwrap();
+        let RatchetAction::SendOnLink { plain: welcome, .. } = &alice_acts[0] else { unreachable!() };
+        let wire_welcome = wrap_for_ratchet(welcome, F_MLS_HANDSHAKE, &link_key);
+        bob.on_link_message(link_id, link_key, &wire_welcome, &bob_pid, alice_lookup, &mut store_b).unwrap();
+
+        // Pre-restart exchange.
+        let RatchetAction::SendOnLink { plain: ct1, .. } =
+            alice.encrypt_app(&bob_dest, b"pre", &mut store_a).unwrap()
+        else { unreachable!() };
+        let wire_a1 = wrap_for_ratchet(&ct1, F_MLS_APP_MESSAGE, &link_key);
+        let bob_app = bob.on_link_message(link_id, link_key, &wire_a1, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        let RatchetAction::DecryptedApp { plaintext, .. } = &bob_app[0] else { unreachable!() };
+        assert_eq!(plaintext, b"pre");
+
+        // === RESTART Alice ===
+        let row = store_a.mls_state_load(&bob_dest).unwrap().expect("alice persisted");
+        drop(alice); // Эмулирует cold-start: registry уничтожена.
+
+        let mut alice_resumed = RatchetRegistry::new(alice_dest);
+        alice_resumed
+            .restore_established(bob_dest, &row.blob, link_id, link_key, LinkRole::Initiator, row.version)
+            .expect("restore");
+
+        // Post-restart: Alice encrypt → Bob decrypts.
+        let RatchetAction::SendOnLink { plain: ct2, .. } =
+            alice_resumed.encrypt_app(&bob_dest, b"post-restart", &mut store_a).unwrap()
+        else { unreachable!() };
+        let wire_a2 = wrap_for_ratchet(&ct2, F_MLS_APP_MESSAGE, &link_key);
+        let bob_app2 = bob.on_link_message(link_id, link_key, &wire_a2, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        let RatchetAction::DecryptedApp { plaintext, .. } = &bob_app2[0] else { unreachable!() };
+        assert_eq!(plaintext, b"post-restart");
+
+        // Bob → Alice также работает (decrypt restored session).
+        let RatchetAction::SendOnLink { plain: ct3, .. } =
+            bob.encrypt_app(&alice_dest, b"bob-msg", &mut store_b).unwrap()
+        else { unreachable!() };
+        let wire_b1 = wrap_for_ratchet(&ct3, F_MLS_APP_MESSAGE, &link_key);
+        let alice_app = alice_resumed.on_link_message(link_id, link_key, &wire_b1, &alice_pid, bob_lookup, &mut store_a).unwrap();
+        let RatchetAction::DecryptedApp { plaintext, .. } = &alice_app[0] else { unreachable!() };
+        assert_eq!(plaintext, b"bob-msg");
+
+        // Версия в store монотонно растёт.
+        let row_final = store_a.mls_state_load(&bob_dest).unwrap().unwrap();
+        assert!(row_final.version > row.version, "version should grow after post-restart ops");
     }
 
     #[test]
