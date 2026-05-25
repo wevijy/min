@@ -13,3 +13,4 @@ thiserror = { workspace = true }
 rand = { workspace = true }
 min-crypto = { path = "../min-crypto" } # SEC-1 Tier-2: at-rest BLOB envelope (no cycle: min-store ∉ deps of min-crypto/min-identity)
 zeroize = { workspace = true }  # SEC-4/SEC-9: zeroize-on-drop device-DEK in Store
+sha2 = { workspace = true }  # ROSTER R-S1: roster_id = sha256(owner_pubkey||created_at)[..16]
