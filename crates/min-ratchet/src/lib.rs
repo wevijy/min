@@ -318,6 +318,42 @@ impl Session {
         Ok(Self { identity, group })
     }
 
+    /// A-S1-persistence-shim: self-contained snapshot Session'а
+    /// (`identity_state` + `group_id` в одном blob'е). Caller передаёт
+    /// результат в Tier-2 sealed slot без знания внутреннего формата.
+    /// Magic = `b"mls-sess-v1\0"`.
+    pub fn snapshot(&self) -> Result<Vec<u8>, RatchetError> {
+        let gid = self.group.group_id().as_slice();
+        let identity_bytes = self.identity.serialize_state()?;
+        let gid_len = u32::try_from(gid.len()).map_err(|_| codec_err("group_id > u32"))?;
+        let mut out = Vec::with_capacity(state::SESSION_MAGIC.len() + 4 + gid.len() + identity_bytes.len());
+        out.extend_from_slice(state::SESSION_MAGIC);
+        out.extend_from_slice(&gid_len.to_be_bytes());
+        out.extend_from_slice(gid);
+        out.extend_from_slice(&identity_bytes);
+        Ok(out)
+    }
+
+    /// A-S1-persistence-shim: восстанавливает Session из self-contained
+    /// snapshot'а ([`Session::snapshot`]). Magic mismatch / truncated → Err.
+    pub fn from_snapshot(bytes: &[u8]) -> Result<Self, RatchetError> {
+        if bytes.len() < state::SESSION_MAGIC.len() + 4 {
+            return Err(codec_err("session-snapshot: truncated header"));
+        }
+        let (magic, rest) = bytes.split_at(state::SESSION_MAGIC.len());
+        if magic != state::SESSION_MAGIC {
+            return Err(codec_err("session-snapshot: magic mismatch"));
+        }
+        let (gid_len_bytes, rest) = rest.split_at(4);
+        let gid_len = u32::from_be_bytes([gid_len_bytes[0], gid_len_bytes[1], gid_len_bytes[2], gid_len_bytes[3]]) as usize;
+        if rest.len() < gid_len {
+            return Err(codec_err("session-snapshot: truncated group_id"));
+        }
+        let (group_id, identity_bytes) = rest.split_at(gid_len);
+        let identity = Identity::restore_state(identity_bytes)?;
+        Session::reload(identity, group_id)
+    }
+
     /// Присоединяется к группе по полученному `Welcome`-сообщению.
     pub fn join_from_welcome(
         identity: Identity,

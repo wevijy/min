@@ -66,6 +66,45 @@ fn corrupted_magic_rejected() {
     assert!(err.is_err(), "ожидался Err при искажённом magic");
 }
 
+/// Session::snapshot self-contained: blob содержит group_id + identity-state
+/// → можно восстановить только из bytes (без external group_id).
+#[test]
+fn session_self_contained_snapshot_roundtrip() {
+    let alice = Identity::new(b"alice").expect("alice");
+    let bob = Identity::new(b"bob").expect("bob");
+    let bob_kp = bob.keypackage().expect("kp");
+
+    let mut alice_session = Session::create_group(alice).expect("create");
+    let artifacts = alice_session.add_member(&bob_kp).expect("add");
+    let mut bob_session =
+        Session::join_from_welcome(bob, &artifacts.welcome).expect("join");
+
+    let ct1 = alice_session.encrypt(b"pre-snap").expect("enc");
+    assert_eq!(bob_session.decrypt(&ct1).unwrap(), b"pre-snap");
+
+    // Self-contained snapshot — без отдельного group_id.
+    let blob = alice_session.snapshot().expect("snapshot");
+    drop(alice_session);
+
+    let mut alice_resumed = Session::from_snapshot(&blob).expect("restore");
+    let ct2 = alice_resumed.encrypt(b"post-snap").expect("enc-2");
+    assert_eq!(bob_session.decrypt(&ct2).unwrap(), b"post-snap");
+}
+
+/// Session-snapshot magic mismatch → Err.
+#[test]
+fn session_snapshot_magic_mismatch_rejected() {
+    let alice = Identity::new(b"alice").unwrap();
+    let bob = Identity::new(b"bob").unwrap();
+    let bob_kp = bob.keypackage().unwrap();
+    let mut sess = Session::create_group(alice).unwrap();
+    sess.add_member(&bob_kp).unwrap();
+
+    let mut blob = sess.snapshot().unwrap();
+    blob[0] ^= 0xff;
+    assert!(Session::from_snapshot(&blob).is_err());
+}
+
 /// Truncated blob → graceful Err (не panic при read_exact).
 #[test]
 fn truncated_blob_rejected() {

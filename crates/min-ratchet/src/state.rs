@@ -28,6 +28,9 @@ use crate::{codec_err, RatchetError};
 
 pub(crate) const MAGIC: &[u8; 12] = b"mls-snap-v1\0";
 
+/// Magic для self-contained Session snapshot (включает group_id + identity-state).
+pub(crate) const SESSION_MAGIC: &[u8; 12] = b"mls-sess-v1\0";
+
 /// Структура snapshot'а — внутренний контейнер между Identity и codec'ом.
 pub(crate) struct Snapshot {
     pub label: Vec<u8>,

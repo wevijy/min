@@ -158,6 +158,11 @@ enum Entry {
         /// Какая сторона мы. Carry: возможный UI-нюанс A-S4d.
         #[allow(dead_code)]
         role: LinkRole,
+        /// A-S1-persist S3: monotonic version, известная store'у. На каждую
+        /// state-mutating операцию registry зовёт `mls_state_save_cas` с
+        /// `expected=persisted_version`; на успех — увеличивает.
+        /// 0 = ещё не персистилось (после restore — > 0).
+        persisted_version: u64,
     },
 }
 
@@ -264,21 +269,55 @@ impl RatchetRegistry {
         wrapped: &[u8],
         me: &PrivateIdentity,
         peer_pub_lookup: impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
+        store: &mut min_store::Store,
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         let (flags, plain) = unwrap_ratchet(wrapped, &link_key)?;
         if plain.is_empty() {
             return Err(RatchetSessionError::Wrap("ratchet plain пуст".into()));
         }
         if flags & F_MLS_HANDSHAKE != 0 {
-            self.dispatch_handshake(link_id, link_key, &plain, me, &peer_pub_lookup)
+            self.dispatch_handshake(link_id, link_key, &plain, me, &peer_pub_lookup, store)
         } else if flags & F_MLS_APP_MESSAGE != 0 {
-            self.dispatch_app(link_id, &plain)
+            self.dispatch_app(link_id, &plain, store)
         } else {
             Err(RatchetSessionError::Wrap(format!(
                 "wrapper flags 0x{:02X} без MLS-флага",
                 flags
             )))
         }
+    }
+
+    /// A-S1-persist S3: snapshot Established-сессии в store. CAS-save с
+    /// expected=persisted_version → защита от rollback. На успех обновляет
+    /// persisted_version. Save fail → propagated up; caller возвращает
+    /// Err и НЕ broadcast'ит action (save-before-send invariant).
+    fn persist_after_op(
+        &mut self,
+        peer_dest: &[u8; 16],
+        store: &mut min_store::Store,
+    ) -> Result<(), RatchetSessionError> {
+        let entry = self.entries.get_mut(peer_dest).ok_or_else(|| {
+            RatchetSessionError::Registry(format!(
+                "persist_after_op: no entry for {}",
+                hex::encode(peer_dest)
+            ))
+        })?;
+        let Entry::Established {
+            session,
+            persisted_version,
+            ..
+        } = entry
+        else {
+            return Err(RatchetSessionError::Registry(
+                "persist_after_op: not Established".into(),
+            ));
+        };
+        let blob = session.snapshot().map_err(RatchetSessionError::from)?;
+        let new_version = store
+            .mls_state_save_cas(peer_dest, &blob, *persisted_version)
+            .map_err(|e| RatchetSessionError::Registry(format!("mls_state_save_cas: {e}")))?;
+        *persisted_version = new_version;
+        Ok(())
     }
 
     fn dispatch_handshake(
@@ -288,6 +327,7 @@ impl RatchetRegistry {
         plain: &[u8],
         me: &PrivateIdentity,
         peer_pub_lookup: &impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
+        store: &mut min_store::Store,
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         let subtype = plain[0];
         match subtype {
@@ -369,8 +409,13 @@ impl RatchetRegistry {
                                 link_key,
                                 peer_credential: peer_cred,
                                 role: LinkRole::Initiator,
+                                persisted_version: 0,
                             },
                         );
+                        // A-S1-persist S3: save-before-emit. Сначала snapshot
+                        // в store, потом возвращаем actions caller'у (только
+                        // тогда WELCOME уйдёт на wire).
+                        self.persist_after_op(&peer_dest, store)?;
                         Ok(vec![
                             RatchetAction::SendOnLink {
                                 link_id,
@@ -427,8 +472,10 @@ impl RatchetRegistry {
                                 link_key: lkey,
                                 peer_credential: peer_cred,
                                 role: LinkRole::Responder,
+                                persisted_version: 0,
                             },
                         );
+                        self.persist_after_op(&peer_dest, store)?;
                         Ok(vec![RatchetAction::Established {
                             dest_hash: peer_dest,
                             role: LinkRole::Responder,
@@ -454,6 +501,7 @@ impl RatchetRegistry {
         &mut self,
         link_id: [u8; 16],
         plain: &[u8],
+        store: &mut min_store::Store,
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         let peer_dest = *self.link_to_dest.get(&link_id).ok_or_else(|| {
             RatchetSessionError::Registry(format!(
@@ -470,6 +518,10 @@ impl RatchetRegistry {
             ));
         };
         let pt = session.decrypt(plain)?;
+        // A-S1-persist S3: ratchet продвинут — persist ДО возврата plaintext
+        // caller'у (caller'ы пишут в inbox/UI; если crash после decrypt+UI
+        // но до persist, restart перепрожуёт ratchet старой эпохой → fail).
+        self.persist_after_op(&peer_dest, store)?;
         Ok(vec![RatchetAction::DecryptedApp {
             dest_hash: peer_dest,
             plaintext: pt,
@@ -482,6 +534,7 @@ impl RatchetRegistry {
         &mut self,
         peer_dest: &[u8; 16],
         plaintext: &[u8],
+        store: &mut min_store::Store,
     ) -> Result<RatchetAction, RatchetSessionError> {
         let entry = self.entries.get_mut(peer_dest).ok_or_else(|| {
             RatchetSessionError::Registry(format!(
@@ -498,8 +551,13 @@ impl RatchetRegistry {
             ));
         };
         let ct = session.encrypt(plaintext)?;
+        let link_id_copy = *link_id;
+        // A-S1-persist S3: save-before-send. Если store отвергает (rollback
+        // detected либо locked), ciphertext не уйдёт на wire — caller-fail-
+        // close, retransmit покроет (LXMF stamps / Resource retry).
+        self.persist_after_op(peer_dest, store)?;
         Ok(RatchetAction::SendOnLink {
-            link_id: *link_id,
+            link_id: link_id_copy,
             wrapper_flags: F_MLS_APP_MESSAGE,
             plain: ct,
         })
@@ -591,6 +649,8 @@ mod tests {
 
         let mut alice = RatchetRegistry::new(alice_dest);
         let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_a = min_store::Store::open_in_memory().expect("store-a");
+        let mut store_b = min_store::Store::open_in_memory().expect("store-b");
 
         // Alice: start + on_link_established.
         alice.start_initiator(bob_dest, &alice_pid).expect("start");
@@ -619,7 +679,7 @@ mod tests {
             }
         };
         let bob_acts = bob
-            .on_link_message(link_id, link_key, &wire_bundle, &bob_pid, alice_lookup)
+            .on_link_message(link_id, link_key, &wire_bundle, &bob_pid, alice_lookup, &mut store_b)
             .expect("bob on_link_message");
         let RatchetAction::SendOnLink {
             plain: response_kp,
@@ -639,7 +699,7 @@ mod tests {
             }
         };
         let alice_acts = alice
-            .on_link_message(link_id, link_key, &wire_response, &alice_pid, bob_lookup)
+            .on_link_message(link_id, link_key, &wire_response, &alice_pid, bob_lookup, &mut store_a)
             .expect("alice on_link_message");
         // Должны быть 2 action: SendOnLink(WELCOME) + Established.
         assert!(matches!(alice_acts[0], RatchetAction::SendOnLink { .. }));
@@ -661,7 +721,7 @@ mod tests {
 
         // Bob:
         let bob_acts2 = bob
-            .on_link_message(link_id, link_key, &wire_welcome, &bob_pid, alice_lookup)
+            .on_link_message(link_id, link_key, &wire_welcome, &bob_pid, alice_lookup, &mut store_b)
             .expect("bob on_welcome");
         assert!(matches!(
             bob_acts2[0],
@@ -680,14 +740,14 @@ mod tests {
             plain: app_ct,
             wrapper_flags: app_flags,
             ..
-        } = alice.encrypt_app(&bob_dest, b"hello").expect("alice encrypt")
+        } = alice.encrypt_app(&bob_dest, b"hello", &mut store_a).expect("alice encrypt")
         else {
             panic!()
         };
         assert_eq!(app_flags, F_MLS_APP_MESSAGE);
         let wire_app = wrap_for_ratchet(&app_ct, app_flags, &link_key);
         let bob_app = bob
-            .on_link_message(link_id, link_key, &wire_app, &bob_pid, alice_lookup)
+            .on_link_message(link_id, link_key, &wire_app, &bob_pid, alice_lookup, &mut store_b)
             .expect("bob app");
         let RatchetAction::DecryptedApp {
             dest_hash,
@@ -711,6 +771,8 @@ mod tests {
 
         let mut alice = RatchetRegistry::new(alice_dest);
         let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_a = min_store::Store::open_in_memory().expect("store-a");
+        let mut store_b = min_store::Store::open_in_memory().expect("store-b");
         alice.start_initiator(bob_dest, &alice_pid).expect("start");
         let acts = alice
             .on_link_established_as_initiator(bob_dest, link_id)
@@ -743,6 +805,7 @@ mod tests {
                 &wire_bundle,
                 &bob_pid,
                 alice_lookup_true,
+                &mut store_b,
             )
             .expect("bob");
         let RatchetAction::SendOnLink {
@@ -760,6 +823,7 @@ mod tests {
                 &wire_response,
                 &alice_pid,
                 alice_lookup_attacker,
+                &mut store_a,
             )
             .expect("alice");
         // Должен быть Failed, не Established.
@@ -798,6 +862,8 @@ mod tests {
         }
         let mut low = RatchetRegistry::new(dest_a);
         let mut high = RatchetRegistry::new(dest_b);
+        let mut store_low = min_store::Store::open_in_memory().expect("store-low");
+        let mut store_high = min_store::Store::open_in_memory().expect("store-high");
         low.start_initiator(dest_b, &pid_a).expect("low start");
         high.start_initiator(dest_a, &pid_b).expect("high start");
 
@@ -821,7 +887,7 @@ mod tests {
         let high_bundle_plain = high_init_only.start().expect("hb start");
         let wire = wrap_for_ratchet(&high_bundle_plain, F_MLS_HANDSHAKE, &link_key);
         let acts = low
-            .on_link_message(link_id, link_key, &wire, &pid_a, |_| Some([0u8; 32]))
+            .on_link_message(link_id, link_key, &wire, &pid_a, |_| Some([0u8; 32]), &mut store_low)
             .expect("low recv");
         assert!(
             acts.is_empty(),
@@ -838,7 +904,7 @@ mod tests {
         let wire2 = wrap_for_ratchet(&low_bundle_plain, F_MLS_HANDSHAKE, &link_key);
         let link_id_b = [0xCCu8; 16];
         let acts2 = high
-            .on_link_message(link_id_b, link_key, &wire2, &pid_b, |_| Some([0u8; 32]))
+            .on_link_message(link_id_b, link_key, &wire2, &pid_b, |_| Some([0u8; 32]), &mut store_high)
             .expect("high recv");
         assert!(
             acts2
@@ -850,6 +916,65 @@ mod tests {
     }
 
     /// `gc_expired` снимает Pending старше TTL.
+    /// A-S1-persist S3: после каждой MLS state-mutating операции store
+    /// содержит обновлённую (sealed) snapshot row с инкрементированной
+    /// version. Save-before-send гарантирует: action возвращается caller'у
+    /// ТОЛЬКО когда blob записан.
+    #[test]
+    fn persist_after_each_state_mutation() {
+        let (alice_pid, alice_dest, alice_pub) = make("lxmf");
+        let (bob_pid, bob_dest, bob_pub) = make("lxmf");
+        let link_id = [0xABu8; 16];
+        let link_key = [0xCDu8; 64];
+
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_a = min_store::Store::open_in_memory().expect("store-a");
+        let mut store_b = min_store::Store::open_in_memory().expect("store-b");
+
+        // Polnyy handshake.
+        alice.start_initiator(bob_dest, &alice_pid).unwrap();
+        let acts = alice.on_link_established_as_initiator(bob_dest, link_id).unwrap();
+        let RatchetAction::SendOnLink { plain: bundle_req, .. } = &acts[0] else { unreachable!() };
+        let wire_bundle = wrap_for_ratchet(bundle_req, F_MLS_HANDSHAKE, &link_key);
+
+        let alice_lookup = move |dh: &[u8; 16]| if *dh == alice_dest { Some(alice_pub) } else { None };
+        let bob_lookup = move |dh: &[u8; 16]| if *dh == bob_dest { Some(bob_pub) } else { None };
+
+        // До handshake — store пуст.
+        assert!(store_a.mls_state_load(&bob_dest).unwrap().is_none());
+        assert!(store_b.mls_state_load(&alice_dest).unwrap().is_none());
+
+        let bob_acts = bob.on_link_message(link_id, link_key, &wire_bundle, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        // Bob ещё PendingResponder — store пуст у bob'а.
+        assert!(store_b.mls_state_load(&alice_dest).unwrap().is_none(),
+            "bob persist должен случиться ТОЛЬКО при transition в Established");
+
+        let RatchetAction::SendOnLink { plain: response_kp, .. } = &bob_acts[0] else { unreachable!() };
+        let wire_response = wrap_for_ratchet(response_kp, F_MLS_HANDSHAKE, &link_key);
+
+        let alice_acts = alice.on_link_message(link_id, link_key, &wire_response, &alice_pid, bob_lookup, &mut store_a).unwrap();
+        // Alice → Established. Persist должен случиться.
+        let row_a = store_a.mls_state_load(&bob_dest).unwrap().expect("alice persist after Established");
+        assert_eq!(row_a.version, 1);
+        assert!(!row_a.blob.is_empty());
+
+        let RatchetAction::SendOnLink { plain: welcome_plain, .. } = &alice_acts[0] else { unreachable!() };
+        let wire_welcome = wrap_for_ratchet(welcome_plain, F_MLS_HANDSHAKE, &link_key);
+
+        bob.on_link_message(link_id, link_key, &wire_welcome, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        // Bob → Established. Persist.
+        let row_b = store_b.mls_state_load(&alice_dest).unwrap().expect("bob persist after Established");
+        assert_eq!(row_b.version, 1);
+
+        // encrypt_app → version++. Store ГАРАНТИРОВАННО ОБНОВЛЁН ДО действия —
+        // если бы persist не случился, action не вернулся бы caller'у.
+        let _ = alice.encrypt_app(&bob_dest, b"hi", &mut store_a).unwrap();
+        let row_a2 = store_a.mls_state_load(&bob_dest).unwrap().unwrap();
+        assert_eq!(row_a2.version, 2, "encrypt должен инкрементить версию");
+        assert_ne!(row_a2.blob, row_a.blob, "blob изменился после encrypt");
+    }
+
     #[test]
     fn gc_expired_removes_old_pending() {
         let (alice_pid, alice_dest, _) = make("lxmf");

@@ -963,7 +963,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             };
                                             match ratchet_registry.on_link_message(
                                                 link_id, dk, &data.encrypted_token,
-                                                &me, peer_lookup,
+                                                &me, peer_lookup, &mut store,
                                             ) {
                                                 Ok(actions) => {
                                                     link_registry.note_inbound(
@@ -1902,7 +1902,7 @@ async fn handle_command<T: Transport>(
                 .unwrap_or(0.0);
             let lxmf_wire =
                 min_lxmf::build_with_ttl(me, recipient_hash, timestamp, &content, None);
-            let action = match ratchet_registry.encrypt_app(&recipient_hash, &lxmf_wire) {
+            let action = match ratchet_registry.encrypt_app(&recipient_hash, &lxmf_wire, store) {
                 Ok(a) => a,
                 Err(e) => {
                     emit(
