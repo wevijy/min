@@ -48,6 +48,12 @@ pub struct RouterOut {
     /// если данная маршрутизация продвинула отправку. None — прогресс
     /// не изменился (ничего не posted).
     pub outgoing_progress: Option<(Vec<u8>, f32)>,
+    /// MSGR-ATTACH-progress-rx: текущий прогресс receiver'а (rhash, [0.0..1.0])
+    /// если данный пакет продвинул приём. None — ничего не продвинулось
+    /// (чужой part / уже Complete / corrupt). Ключ = rhash, потому что
+    /// у receiver'а нет send_id (его присвоил отправитель); UI рисует
+    /// placeholder per-rhash и удаляет на LxmfReceived completion.
+    pub incoming_progress: Option<(Vec<u8>, f32)>,
 }
 
 /// Per-Link Resource-состояние. `outgoing`/`incoming` keyed by
@@ -171,7 +177,12 @@ impl ResourceLinkState {
         for (rh, rx) in self.incoming.iter_mut() {
             let before = rx.progress();
             let outcome = rx.on_part(part);
-            if rx.progress() > before {
+            let after = rx.progress();
+            if after > before {
+                // MSGR-ATTACH-progress-rx: тик прогресса (rhash, [0.0..1.0]).
+                // UI рисует placeholder per-rhash, удаляет на LxmfReceived
+                // (completed_lxmf через completion-arm).
+                out.incoming_progress = Some((rh.clone(), after as f32));
                 owner = Some((rh.clone(), outcome));
                 break;
             }
@@ -268,6 +279,10 @@ pub struct ResourceRouteOutcome {
     /// данный пакет продвинул отправку. None — прогресс не изменился.
     /// Маппинг rhash→send_id через `outgoing_ids` (single source).
     pub progress: Option<(String, f32)>,
+    /// MSGR-ATTACH-progress-rx: `(rhash_hex, progress [0.0..1.0])` если
+    /// этот пакет продвинул приём. У receiver'а нет send_id (его присвоил
+    /// отправитель); UI использует rhash_hex как ключ placeholder'а.
+    pub incoming_progress: Option<(String, f32)>,
 }
 
 /// R4b-integ production-обёртка над proven [`ResourceLinkState`]:
@@ -340,6 +355,13 @@ impl ResourceLinkContext {
             if let Some((send_id, _)) = self.outgoing_ids.get(&rh) {
                 out.progress = Some((send_id.clone(), p));
             }
+        }
+        // MSGR-ATTACH-progress-rx: у receiver'а нет mapping в send_id'ы
+        // (это insertion-property отправителя); ключ = hex(rhash) сам по
+        // себе. UI создаёт placeholder при первом ResourceReceiveProgress,
+        // удаляет при LxmfReceived (когда payload собрался и распарсился).
+        if let Some((rh, p)) = r.incoming_progress {
+            out.incoming_progress = Some((hex::encode(&rh), p));
         }
         out
     }

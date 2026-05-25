@@ -898,9 +898,17 @@ pub enum NodeEvent {
     /// MSGR-ATTACH-progress: прогресс отправки крупного вложения
     /// (Resource-over-Link, sender-side). `progress ∈ [0.0..1.0]`. UI
     /// показывает LinearProgressIndicator в Bubble отправителя.
-    /// Recipient-side progress = carry (другой ID-mapping).
     ResourceSendProgress {
         send_id: String,
+        progress: f32,
+    },
+    /// MSGR-ATTACH-progress-rx: прогресс ПРИЁМА крупного вложения
+    /// (Resource-over-Link, recipient-side). `progress ∈ [0.0..1.0]`.
+    /// У receiver'а нет send_id, ключ = `rhash_hex` (32 hex chars).
+    /// UI рисует placeholder при первом событии, удаляет при следующем
+    /// LxmfReceived от того же source (когда payload собрался).
+    ResourceReceiveProgress {
+        rhash_hex: String,
         progress: f32,
     },
     /// MSGR-READ: incoming read-receipt применён — UI должен пометить
@@ -1075,6 +1083,9 @@ impl From<CoreEvent> for NodeEvent {
             }
             CoreEvent::ResourceSendProgress { send_id, progress } => {
                 NodeEvent::ResourceSendProgress { send_id, progress }
+            }
+            CoreEvent::ResourceReceiveProgress { rhash_hex, progress } => {
+                NodeEvent::ResourceReceiveProgress { rhash_hex, progress }
             }
             CoreEvent::ReadReceiptApplied {
                 peer_hash,

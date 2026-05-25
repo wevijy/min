@@ -90,6 +90,16 @@ data class NodeUiState(
      */
     val sendProgress: Map<String, Float> = emptyMap(),
     /**
+     * MSGR-ATTACH-progress-rx: rhash_hex → прогресс [0.0..1.0] для
+     * крупных ВХОДЯЩИХ вложений (Resource-over-Link, receiver-side).
+     * У получателя нет send_id отправителя — ключ = hex(resource_hash).
+     * Reducer аппендит на ResourceReceiveProgress; очищает ту же запись
+     * на следующем LxmfReceived (когда payload собрался и распарсился).
+     * Live indicator (footer-pill в ChatList / status-line при открытом
+     * чате) opt-in: данные доступны, UI-binding = carry если потребуется.
+     */
+    val receiveProgress: Map<String, Float> = emptyMap(),
+    /**
      * MSGR-BLOCK: dest_hex'и заблокированных контактов. UI ChatList
      * фильтрует превью + reducer LxmfReceived пропускает входящие
      * (decrypt всё ещё произошёл — protocol-level не обходим).
@@ -407,6 +417,21 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.ResourceSendProgress -> {
                 _state.update {
                     it.copy(sendProgress = it.sendProgress + (ev.sendId to ev.progress))
+                }
+            }
+            is NodeEvent.ResourceReceiveProgress -> {
+                // MSGR-ATTACH-progress-rx: progress >= 1.0 → следующее
+                // событие LxmfReceived принесёт payload, placeholder уже
+                // больше не нужен. Clear ту же запись (mirror Delivered
+                // для sender-side). Иначе апдейт прогресса.
+                _state.update {
+                    val cur = it.receiveProgress
+                    val next = if (ev.progress >= 1.0f) {
+                        cur - ev.rhashHex
+                    } else {
+                        cur + (ev.rhashHex to ev.progress)
+                    }
+                    it.copy(receiveProgress = next)
                 }
             }
             is NodeEvent.OutboxLxmfTimestampSet -> {

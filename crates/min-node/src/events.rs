@@ -123,10 +123,19 @@ pub enum NodeEvent {
     /// Resource-over-Link (sender-side). `progress ∈ [0.0..1.0]`. Эмитится
     /// после каждого REQ-батча (~30+ part'ов = 1 событие). UI показывает
     /// `LinearProgressIndicator` в Bubble отправителя. **Sender-side only;**
-    /// recipient-side progress = carry `[MSGR-ATTACH-progress-rx]` (нужен
-    /// другой ID-mapping, у получателя только rhash).
+    /// recipient-side progress — `ResourceReceiveProgress` ниже.
     ResourceSendProgress {
         send_id: String,
+        progress: f32,
+    },
+    /// MSGR-ATTACH-progress-rx: прогресс ПРИЁМА крупного вложения через
+    /// Resource-over-Link (recipient-side). `progress ∈ [0.0..1.0]`.
+    /// Эмитится после каждого продвигающего part'а. У receiver'а нет
+    /// send_id (его присвоил отправитель), ключ = `rhash_hex`
+    /// (32 байта hex). UI рисует placeholder при первом событии,
+    /// удаляет когда LxmfReceived с completed payload приходит.
+    ResourceReceiveProgress {
+        rhash_hex: String,
         progress: f32,
     },
     /// MSGR-READ: incoming read-receipt применён — UI должен пометить

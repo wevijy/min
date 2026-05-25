@@ -1252,6 +1252,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     send_id: sid, progress: p,
                                                 });
                                         }
+                                        // MSGR-ATTACH-progress-rx: эмит после каждого
+                                        // продвигающего part'а. UI ключует placeholder
+                                        // по rhash_hex.
+                                        if let Some((rh, p)) = r.incoming_progress {
+                                            emit(&events_tx,
+                                                NodeEvent::ResourceReceiveProgress {
+                                                    rhash_hex: rh, progress: p,
+                                                });
+                                        }
                                     } else {
                                         handle_incoming_link_data(
                                             &data, &mut link_registry,
