@@ -49,6 +49,19 @@ pub enum NodeEvent {
         /// `[(filename, bytes), …]` (LXMF FIELD_FILE_ATTACHMENTS).
         files: Vec<(String, Vec<u8>)>,
     },
+    /// MSGR-CHANNEL C-S2: принят channel-post (`fields[0xFD]["min:channel"]`
+    /// присутствовал И прошёл sender-verification: `source_hash ==
+    /// hash(roster.owner_identity)`). UI рисует post в roster-view
+    /// (НЕ в DM-thread). Unverified channel-метки отвергаются (SEC-5
+    /// ripple через `LxmfOutcome::from_parsed`). Forge-protection:
+    /// атакер не может выдать DM с `min:channel=<id>` за owner-post —
+    /// его sig не пройдёт Ed25519-проверку через owner_identity.
+    ChannelPostReceived {
+        roster_id_hex: String,
+        source_hash: [u8; 16],
+        timestamp: f64,
+        content: Vec<u8>,
+    },
     /// Peer подключился к транспорту.
     PeerConnected { addr: PeerAddr },
     /// Peer отвалился.
@@ -281,6 +294,13 @@ pub struct LxmfOutcome {
     /// `LxmfReceived`. Unverified реакции отвергаются (`from_parsed`
     /// обнуляет — защита от спуфа, SEC-5 ripple).
     pub reaction: Option<ReactionRef>,
+    /// MSGR-CHANNEL C-S2: `Some(roster_id_hex)` ⇒ это fan-out копия
+    /// channel-post'а. node.rs резолвит roster в store, валидирует
+    /// `source_hash == hash(roster.owner_identity)` и эмитит
+    /// `ChannelPostReceived` вместо `LxmfReceived`. Unverified
+    /// channel-меткa отвергается (`from_parsed` обнуляет — SEC-5
+    /// ripple: forge-protection).
+    pub channel_id: Option<String>,
 }
 
 impl LxmfOutcome {
@@ -303,6 +323,7 @@ impl LxmfOutcome {
                 files: lxmf.files,
                 read_to: lxmf.read_to,
                 reaction: lxmf.reaction,
+                channel_id: lxmf.channel_id,
             }
         } else {
             Self {
@@ -316,6 +337,7 @@ impl LxmfOutcome {
                 files: Vec::new(),
                 read_to: None,
                 reaction: None,
+                channel_id: None,
             }
         }
     }

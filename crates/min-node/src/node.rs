@@ -189,6 +189,53 @@ fn emit_lxmf_or_apply_receipt(
             return;
         }
     }
+    // MSGR-CHANNEL C-S2: channel-post (min:channel set). Резолвим roster
+    // в локальном store; sender-verification (source_hash == hash of
+    // roster.owner_identity) защищает от forge — атакер не может выдать
+    // свой DM за owner-post под тегом roster_id. Незнакомый roster /
+    // невладельческий sender ⇒ silent drop (НЕ эмитим — UI не видит
+    // мусора). Verified-флаг УЖЕ обеспечен SEC-5 from_parsed (unverified
+    // ⇒ channel_id обнулён).
+    if let Some(roster_id_hex) = lxmf.channel_id.as_deref() {
+        if let Some(roster_id) = parse_roster_id_hex_node(roster_id_hex) {
+            match store.roster_get(&roster_id) {
+                Ok(Some(row)) => {
+                    if let Ok(owner_pub) =
+                        min_identity::PublicIdentity::from_bytes(&row.owner_identity)
+                    {
+                        if owner_pub.hash() == lxmf.source_hash {
+                            emit(
+                                tx,
+                                NodeEvent::ChannelPostReceived {
+                                    roster_id_hex: roster_id_hex.to_string(),
+                                    source_hash: lxmf.source_hash,
+                                    timestamp: lxmf.timestamp,
+                                    content: lxmf.content,
+                                },
+                            );
+                            return;
+                        }
+                        warn!(
+                            roster = %roster_id_hex,
+                            "channel-post sender ≠ owner — forge drop"
+                        );
+                    } else {
+                        warn!(roster = %roster_id_hex, "roster.owner_identity corrupt — drop");
+                    }
+                }
+                Ok(None) => {
+                    // Roster не подписан локально: silent drop (fan-out копия
+                    // к не-нашей identity / устаревший roster).
+                }
+                Err(e) => warn!(error = %e, "roster_get failed (channel-post drop)"),
+            }
+            return; // channel-метка стояла → НЕ падать через как обычный LxmfReceived
+        }
+        // Невалидный roster_id_hex (encode-side фильтр обычно гонит, но
+        // forward-compat: drop вместо emit-as-DM).
+        warn!(roster = %roster_id_hex, "channel_id invalid hex — drop");
+        return;
+    }
     emit(
         tx,
         NodeEvent::LxmfReceived {
@@ -202,6 +249,20 @@ fn emit_lxmf_or_apply_receipt(
             files: lxmf.files,
         },
     );
+}
+
+/// MSGR-CHANNEL C-S2 helper: hex → 16B roster_id. Возврат `None` =
+/// невалидный (drop). Сама `parse_roster_id_hex` живёт в min-ffi, тут
+/// дублируется sync без alloc для node-loop hot path.
+fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
+    if s.len() != 32 {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for i in 0..16 {
+        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 /// MSGR-REACT: применить incoming reaction (side=Theirs) к store. Target
@@ -2486,5 +2547,106 @@ mod tests {
         // Some(0) = «сжечь сразу»: дедлайн == now → sweep (строгий `<`)
         // удалит на следующем тике после now. Граничный, но валидный.
         assert_eq!(ttl_deadline(5_000, Some(0)), Some(5_000));
+    }
+
+    // MSGR-CHANNEL C-S2 — channel-post dispatcher unit tests.
+    // emit_lxmf_or_apply_receipt — private, поэтому тесты сидят рядом
+    // (тот же crate). Тест прокачивает только sender-verify ветку
+    // (drain rx — ChannelPostReceived должен прийти; forged sender →
+    // ничего; unknown roster → ничего).
+
+    use super::emit_lxmf_or_apply_receipt;
+    use crate::events::LxmfOutcome;
+    use crate::NodeEvent;
+    use min_identity::PrivateIdentity;
+    use min_store::roster::RosterPolicy;
+    use tokio::sync::mpsc;
+
+    fn fake_outcome_channel(
+        source_hash: [u8; 16],
+        roster_id_hex: &str,
+        content: &[u8],
+    ) -> LxmfOutcome {
+        LxmfOutcome {
+            source_hash,
+            timestamp: 1.0,
+            title: Vec::new(),
+            content: content.to_vec(),
+            verified: true,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+            read_to: None,
+            reaction: None,
+            channel_id: Some(roster_id_hex.to_string()),
+        }
+    }
+
+    #[test]
+    fn channel_post_with_valid_owner_sender_emits_event() {
+        let owner = PrivateIdentity::generate();
+        let owner_id = owner.public().to_bytes();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner_id, "test", RosterPolicy::Channel, 1_000)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let outcome = fake_outcome_channel(owner.public().hash(), &rid_hex, b"hello");
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, outcome);
+        let ev = rx.try_recv().expect("должно прийти событие");
+        match ev {
+            NodeEvent::ChannelPostReceived {
+                roster_id_hex,
+                source_hash,
+                content,
+                ..
+            } => {
+                assert_eq!(roster_id_hex, rid_hex);
+                assert_eq!(source_hash, owner.public().hash());
+                assert_eq!(content, b"hello");
+            }
+            other => panic!("ожидали ChannelPostReceived, получили {other:?}"),
+        }
+        assert!(rx.try_recv().is_err(), "должно быть ровно одно событие");
+    }
+
+    #[test]
+    fn channel_post_with_forged_sender_silently_dropped() {
+        let owner = PrivateIdentity::generate();
+        let owner_id = owner.public().to_bytes();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner_id, "t", RosterPolicy::Channel, 1)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        let attacker = PrivateIdentity::generate();
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        // attacker.hash != owner.hash, но channel_id корректен — forge.
+        let outcome = fake_outcome_channel(attacker.public().hash(), &rid_hex, b"evil");
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, outcome);
+        assert!(
+            rx.try_recv().is_err(),
+            "forged sender ⇒ silent drop, НЕ ChannelPostReceived и НЕ LxmfReceived"
+        );
+    }
+
+    #[test]
+    fn channel_post_for_unknown_roster_silently_dropped() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        // Roster в store нет.
+        let outcome = fake_outcome_channel([7u8; 16], "00".repeat(16).as_str(), b"x");
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, outcome);
+        assert!(rx.try_recv().is_err(), "неизвестный roster ⇒ silent drop");
+    }
+
+    #[test]
+    fn channel_post_with_invalid_hex_silently_dropped() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let outcome = fake_outcome_channel([7u8; 16], "not-hex-32-char-zzzzzzzzzzzzzzz", b"x");
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, outcome);
+        assert!(rx.try_recv().is_err());
     }
 }

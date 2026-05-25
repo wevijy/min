@@ -911,6 +911,19 @@ pub enum NodeEvent {
         side: ReactionSide,
         count: u64,
     },
+    /// MSGR-CHANNEL C-S2: принят channel-post. `source_hash_hex` =
+    /// dest-hash owner'а (verified sender == roster.owner_identity на
+    /// Rust-стороне). UI рисует пост в roster-view (НЕ в DM). Empty
+    /// content = legal post (Telegram-стиль: один эмодзи может быть
+    /// «фото»+caption-only — пока не поддерживаем). content = UTF-8
+    /// текст; стрипнутые из verified=false помещаются СЮДА не попадают
+    /// (LxmfOutcome::from_parsed обнуляет channel_id для !verified).
+    ChannelPostReceived {
+        roster_id_hex: String,
+        source_hash_hex: String,
+        timestamp_unix: f64,
+        content: String,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1018,6 +1031,17 @@ impl From<CoreEvent> for NodeEvent {
             CoreEvent::OutboxLxmfTimestampSet { send_id, ts_f64 } => {
                 NodeEvent::OutboxLxmfTimestampSet { send_id, ts_f64 }
             }
+            CoreEvent::ChannelPostReceived {
+                roster_id_hex,
+                source_hash,
+                timestamp,
+                content,
+            } => NodeEvent::ChannelPostReceived {
+                roster_id_hex,
+                source_hash_hex: hex::encode(source_hash),
+                timestamp_unix: timestamp,
+                content: String::from_utf8_lossy(&content).into_owned(),
+            },
         }
     }
 }
