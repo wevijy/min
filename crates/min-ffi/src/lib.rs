@@ -964,6 +964,9 @@ pub enum NodeEvent {
         deleted_at_ms: i64,
         count: u64,
     },
+    /// MSGR-TYPING: peer прислал typing-marker. UI показывает «X печатает…»
+    /// 8 секунд; каждый новый event продлевает таймер. Verified-only.
+    TypingReceived { peer_hash_hex: String },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1107,6 +1110,9 @@ impl From<CoreEvent> for NodeEvent {
                 target_ts_f64,
                 deleted_at_ms,
                 count,
+            },
+            CoreEvent::TypingReceived { peer_hash } => NodeEvent::TypingReceived {
+                peer_hash_hex: hex::encode(peer_hash),
             },
         }
     }
@@ -2345,6 +2351,25 @@ impl NodeApi {
                 target_ts_f64,
                 emoji,
             })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// MSGR-TYPING (meta-LXMF): пнуть пиру typing-marker. Send-side
+    /// debounce ≥5s между отправками контролируется UI (Android-стороной);
+    /// здесь fire-and-forget HIT-only. Receiver видит → 8s indicator.
+    pub async fn send_typing(&self, peer_hash_hex: String) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::SendTyping { peer_hash })
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => {
                     FfiError::Transport("command buffer full".to_string())

@@ -163,6 +163,10 @@ pub enum NodeEvent {
         side: ReactionSide,
         count: u64,
     },
+    /// MSGR-TYPING (meta-LXMF): peer прислал typing-marker. UI должен
+    /// показать «X печатает…» на 8 секунд (debounce); каждый новый
+    /// TypingReceived продлевает таймер. Verified-only (SEC-5 strip).
+    TypingReceived { peer_hash: [u8; 16] },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -288,6 +292,13 @@ pub enum NodeCommand {
         target_ts_f64: f64,
         emoji: String,
     },
+    /// MSGR-TYPING (meta-LXMF): пнуть пиру typing-marker. Send-side debounce
+    /// (≥5s между отправками) делается на Android-стороне; здесь fire-and-
+    /// forget HIT-only — typing волатильный, в propagation не сваливаем.
+    /// Receiver видит → 8s indicator.
+    SendTyping {
+        peer_hash: [u8; 16],
+    },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был
@@ -361,6 +372,11 @@ pub struct LxmfOutcome {
     /// MSGR-GROUP G-S1: оригинальный автор group-поста (если был
     /// owner-relay). SEC-5: обнуляется на !verified.
     pub relayed_from: Option<String>,
+    /// MSGR-TYPING (meta-LXMF): `true` ⇒ это typing-marker (sender печатает).
+    /// node.rs эмитит `TypingReceived` event, НЕ inbox_insert. SEC-5:
+    /// обнуляется на !verified (атакующий не может подделать typing-индикацию
+    /// от контакта).
+    pub typing: bool,
 }
 
 impl LxmfOutcome {
@@ -387,6 +403,7 @@ impl LxmfOutcome {
                 edit_ref: lxmf.edit_ref,
                 delete_target_ts: lxmf.delete_target_ts,
                 relayed_from: lxmf.relayed_from,
+                typing: lxmf.typing,
             }
         } else {
             Self {
@@ -404,6 +421,7 @@ impl LxmfOutcome {
                 edit_ref: None,
                 delete_target_ts: None,
                 relayed_from: None,
+                typing: false,
             }
         }
     }

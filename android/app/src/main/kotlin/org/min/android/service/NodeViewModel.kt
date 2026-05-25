@@ -102,6 +102,13 @@ data class NodeUiState(
      * до R-S4 carry). Channel-view экран читает по rosterIdHex.
      */
     val channelPosts: Map<String, List<ChannelPost>> = emptyMap(),
+    /**
+     * MSGR-TYPING: peer_hash_hex'и пиров, чей typing-индикатор сейчас
+     * виден. Reducer TypingReceived добавляет + scheduled remove через
+     * [TYPING_VISIBLE_MS]. ChatScreen показывает «X печатает…» если
+     * peer в этом set'е.
+     */
+    val typingPeers: Set<String> = emptySet(),
 )
 
 /**
@@ -123,6 +130,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val nearbyMap = linkedMapOf<String, NearbyPeer>()
     private val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
     private val chatMap = linkedMapOf<String, ChatPreview>()
+    // MSGR-TYPING: per-peer absolute deadline для скрытия индикатора.
+    // Если поступает новый TypingReceived — продлеваем; scheduled lambda
+    // снимает peer из typingPeers только если deadline не сдвинулся.
+    private val typingExpiresAtMs = mutableMapOf<String, Long>()
+    // MSGR-TYPING: per-peer last-send-time для send-side debounce.
+    private val lastTypingSentMs = mutableMapOf<String, Long>()
     private var multicastLock: WifiManager.MulticastLock? = null
 
     // UX-B: персистентная адресная книга (alias по dest-hash). Тот же
@@ -486,6 +499,24 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 list[i] = list[i].copy(deletedAtMs = ev.deletedAtMs)
                 publish()
             }
+            is NodeEvent.TypingReceived -> {
+                // MSGR-TYPING: показываем «X печатает…» 8 секунд; новый
+                // event продлевает таймер. State: typingPeers Set<String>.
+                _state.update { st ->
+                    st.copy(typingPeers = st.typingPeers + ev.peerHashHex)
+                }
+                val peer = ev.peerHashHex
+                val expireAt = System.currentTimeMillis() + TYPING_VISIBLE_MS
+                typingExpiresAtMs[peer] = expireAt
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(TYPING_VISIBLE_MS)
+                    // Если за время delay не пришёл новый typing-marker — скрыть.
+                    if ((typingExpiresAtMs[peer] ?: 0) <= System.currentTimeMillis()) {
+                        _state.update { st -> st.copy(typingPeers = st.typingPeers - peer) }
+                        typingExpiresAtMs.remove(peer)
+                    }
+                }
+            }
             is NodeEvent.ChannelPostReceived -> {
                 // UI-3: append к posts для этого roster'а. Sender-verify
                 // уже сделан Rust-стороной (forge защищён). live-only;
@@ -534,6 +565,24 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 nodeApi.sendEdit(peerHashHex, lxmfTimestampF64, newContent)
             }.onFailure { Timber.w(it, "sendEdit failed") }
+        }
+    }
+
+    /**
+     * MSGR-TYPING: пнуть пиру typing-marker с send-side debounce.
+     * Вызывается из ChatScreen на каждый onValueChange(draft); отправит
+     * marker не чаще [TYPING_SEND_DEBOUNCE_MS]. fire-and-forget; failure
+     * silently dropped (NotRunning / no-path = typing невидим).
+     */
+    fun sendTyping(peerHashHex: String) {
+        val now = System.currentTimeMillis()
+        val last = lastTypingSentMs[peerHashHex] ?: 0L
+        if (now - last < TYPING_SEND_DEBOUNCE_MS) return
+        lastTypingSentMs[peerHashHex] = now
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { nodeApi.sendTyping(peerHashHex) }
+                .onFailure { Timber.w(it, "sendTyping failed") }
         }
     }
 
@@ -1009,6 +1058,15 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // в одной точке (send) → локальный пузырь == wire == пузырь
         // получателя (честная симметрия, как E3 honest-boundary).
         const val MAX_REPLY_CHARS = 120
+
+        // MSGR-TYPING:
+        // - Send-side debounce: не чаще одного marker'а в 5 секунд per peer
+        //   (пользователь печатает = много keystrokes; wire — мало).
+        // - Receive-side visibility: индикатор «X печатает…» виден 8 сек
+        //   после последнего marker'а (>5s send-interval ⇒ запас 3s на
+        //   сетевую задержку, чтобы не моргать).
+        const val TYPING_SEND_DEBOUNCE_MS = 5_000L
+        const val TYPING_VISIBLE_MS = 8_000L
     }
 }
 

@@ -119,6 +119,8 @@
     <!-- chat -->
     <string name="chat_input">Message</string>
     <string name="chat_conn_online">Online</string>
+    <!-- MSGR-TYPING: typing indicator (replaces conn-status while peer actively typing). -->
+    <string name="chat_typing">typing…</string>
     <string name="chat_conn_connecting">Connecting…</string>
     <string name="chat_conn_offline">Offline · connect a node</string>
     <string name="chat_send_hint">Will be sent over local mesh</string>

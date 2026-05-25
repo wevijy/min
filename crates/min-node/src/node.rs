@@ -225,6 +225,12 @@ fn emit_lxmf_or_apply_receipt(
             }
             return;
         }
+        // MSGR-TYPING: meta-marker — fire event, не пишем в store. SEC-5
+        // обеспечивает что unverified-typing обнулён до сюда.
+        if lxmf.typing {
+            emit(tx, NodeEvent::TypingReceived { peer_hash: lxmf.source_hash });
+            return;
+        }
     }
     // MSGR-CHANNEL C-S2: channel-post (min:channel set). Резолвим roster
     // в локальном store; sender-verification (source_hash == hash of
@@ -2076,6 +2082,34 @@ async fn handle_command<T: Transport>(
                 "SendReaction: sent opportunistic",
             );
         }
+        NodeCommand::SendTyping { peer_hash } => {
+            // MSGR-TYPING: meta-LXMF опт-индикатор. Send-side debounce ≥5s
+            // делается на UI-стороне; здесь HIT-only opportunistic — typing
+            // волатильный, в propagation не сваливаем. НЕ инсёртим в outbox.
+            let path_entry = match path_table.get(&peer_hash) {
+                Some(p) => p,
+                None => {
+                    tracing::debug!(
+                        peer = %hex::encode(peer_hash),
+                        "SendTyping: no path — silent drop",
+                    );
+                    return;
+                }
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let signed_lxmf = min_lxmf::build_typing(me, peer_hash, now_f64);
+            let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
+            let pkt = DataPacket::new(peer_hash, envelope, min_packet::CONTEXT_NONE);
+            transport.broadcast(pkt.to_bytes()).await;
+            tracing::debug!(
+                peer = %hex::encode(peer_hash),
+                "SendTyping: sent opportunistic",
+            );
+        }
     }
 }
 
@@ -2918,6 +2952,7 @@ mod tests {
             edit_ref: None,
             delete_target_ts: None,
             relayed_from: None,
+            typing: false,
         }
     }
 

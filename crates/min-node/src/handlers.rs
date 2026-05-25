@@ -287,7 +287,8 @@ pub fn handle_incoming_data(
             && (lxmf.read_to.is_some()
                 || lxmf.reaction.is_some()
                 || lxmf.edit_ref.is_some()
-                || lxmf.delete_target_ts.is_some());
+                || lxmf.delete_target_ts.is_some()
+                || lxmf.typing);
         let is_channel_post = lxmf.channel_id.is_some();
         if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
@@ -370,7 +371,8 @@ pub fn ingest_link_lxmf(
             && (lxmf.read_to.is_some()
                 || lxmf.reaction.is_some()
                 || lxmf.edit_ref.is_some()
-                || lxmf.delete_target_ts.is_some());
+                || lxmf.delete_target_ts.is_some()
+                || lxmf.typing);
         let is_channel_post = lxmf.channel_id.is_some();
         if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {

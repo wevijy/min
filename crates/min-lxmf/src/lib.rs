@@ -91,6 +91,12 @@ pub const MAX_EDIT_CONTENT_BYTES: u64 = 8192;
 const MIN_REL_FROM_KEY: &str = "min:rel_from";
 /// 32 байта Ed25519 pubkey × 2 hex = 64 char. Hard cap при decode.
 pub const REL_FROM_HEX_LEN: usize = 64;
+/// MSGR-TYPING (meta-LXMF carry): boolean-marker «отправитель сейчас
+/// печатает». Receiver видит → emit `TypingReceived` event, НЕ
+/// inbox-insert (transient meta-msg, как read_to/react/edit/delete).
+/// Send-side throttled (Android: ≥5s между отправками); receive-side
+/// indicator visible 8s после последнего typing event.
+const MIN_TYPING_KEY: &str = "min:typing";
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 const MAX_REPLY_CHARS: usize = 120;
@@ -200,6 +206,11 @@ pub struct LxmfMessage {
     /// должен быть owner roster'а); rel_from — дополнительная атрибуция.
     /// `None` для каналов (policy=Channel) и для прямых owner-постов.
     pub relayed_from: Option<String>,
+    /// MSGR-TYPING (meta-LXMF): `true` ⇒ это typing-marker (sender печатает).
+    /// `false` (по умолчанию) для обычных сообщений. Receiver emit'ит
+    /// `TypingReceived`, НЕ inbox_insert (transient). Forward-compat:
+    /// если поля нет / не bool ⇒ `false`.
+    pub typing: bool,
 }
 
 #[derive(Debug, Error)]
@@ -302,6 +313,7 @@ pub fn build_with_attachments(
         None,
         None,
         None,
+        false,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -333,6 +345,7 @@ pub fn build_channel_post(
         None,
         None,
         None,
+        false,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -363,6 +376,7 @@ pub fn build_channel_post_relayed(
         None,
         None,
         Some(relayed_from_hex),
+        false,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -393,6 +407,7 @@ pub fn build_edit_message(
         Some((target_ts, new_content)),
         None,
         None,
+        false,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -420,6 +435,7 @@ pub fn build_delete_message(
         None,
         Some(target_ts),
         None,
+        false,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -449,6 +465,7 @@ pub fn build_read_receipt(
         None,
         None,
         None,
+        false,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -482,6 +499,35 @@ pub fn build_reaction(
         None,
         None,
         None,
+        false,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// MSGR-TYPING (meta-LXMF carry): «пустой» LXMF с marker'ом
+/// `fields[0xFD]={"min:typing": true}`. Title/content пустые. Send-side
+/// throttled (UI debounce — ≥5s между отправками); receive-side
+/// indicator visible 8s после последнего typing event.
+pub fn build_typing(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        true,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -555,6 +601,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         edit_ref: p.fields.edit_ref,
         delete_target_ts: p.fields.delete_target_ts,
         relayed_from: p.fields.relayed_from,
+        typing: p.fields.typing,
     })
 }
 
@@ -659,6 +706,7 @@ fn encode_payload(
     edit_meta: Option<(f64, &str)>,
     delete_target_ts: Option<f64>,
     relayed_from_hex: Option<&str>,
+    typing: bool,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -709,7 +757,8 @@ fn encode_payload(
         + u32::from(channel.is_some())
         + edit_keys
         + u32::from(delete.is_some())
-        + u32::from(rel_from.is_some());
+        + u32::from(rel_from.is_some())
+        + u32::from(typing);
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -789,6 +838,12 @@ fn encode_payload(
             rmp::encode::write_str(&mut buf, MIN_REL_FROM_KEY).expect("write min:rel_from key");
             rmp::encode::write_str(&mut buf, r).expect("write min:rel_from value");
         }
+        // MSGR-TYPING (meta-LXMF, 8-й min:-key): boolean true. Без typing
+        // ключ отсутствует → wire байт-идентичен прежнему (regression-safe).
+        if typing {
+            rmp::encode::write_str(&mut buf, MIN_TYPING_KEY).expect("write min:typing key");
+            rmp::encode::write_bool(&mut buf, true).expect("write min:typing value");
+        }
     }
     buf
 }
@@ -806,6 +861,7 @@ struct MinFields {
     edit_ref: Option<EditRef>,
     delete_target_ts: Option<f64>,
     relayed_from: Option<String>,
+    typing: bool,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -984,6 +1040,11 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.delete_target_ts = parse_f64_slice(val).filter(|f| f.is_finite());
         } else if key == MIN_REL_FROM_KEY.as_bytes() {
             out.relayed_from = parse_rel_from_slice(val);
+        } else if key == MIN_TYPING_KEY.as_bytes() {
+            // MSGR-TYPING: ожидаем boolean true. Любой другой тип/значение
+            // ⇒ typing=false (forward-compat: чужой клиент с min:typing=str
+            // не считается typing-marker'ом).
+            out.typing = parse_bool_slice(val).unwrap_or(false);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -1027,6 +1088,13 @@ fn parse_capped_edit_content(bytes: &[u8]) -> Option<String> {
         return None;
     }
     String::from_utf8(raw).ok()
+}
+
+/// MSGR-TYPING: msgpack-bool слайс → Some(true)/Some(false). Любой другой
+/// маркер ⇒ None (forward-compat). `read_bool` принимает оба `c2/c3` маркера.
+fn parse_bool_slice(bytes: &[u8]) -> Option<bool> {
+    let mut c = Cursor::new(bytes);
+    rmp::decode::read_bool(&mut c).ok()
 }
 
 /// Извлечь `f64` из одного msgpack-маркера (`0xCB` = float64 BE). Любой

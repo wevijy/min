@@ -181,21 +181,33 @@ fun ChatScreen(
                     }
                 }
                 val conn = connStatusOf(ui.peers.size, ui.nodeRunning)
-                Text(
-                    stringResource(
-                        when (conn) {
-                            ConnStatus.CONNECTED -> R.string.chat_conn_online
-                            ConnStatus.CONNECTING -> R.string.chat_conn_connecting
-                            ConnStatus.OFFLINE -> R.string.chat_conn_offline
+                // MSGR-TYPING: индикатор "X печатает…" вместо conn-статуса
+                // когда peer активно набирает (8s visibility). Заменяет
+                // строку, чтобы не плодить три line в header'е.
+                val isPeerTyping = peerHashHex in ui.typingPeers
+                if (isPeerTyping) {
+                    Text(
+                        text = stringResource(R.string.chat_typing),
+                        color = MaterialTheme.minColors.ok,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                } else {
+                    Text(
+                        stringResource(
+                            when (conn) {
+                                ConnStatus.CONNECTED -> R.string.chat_conn_online
+                                ConnStatus.CONNECTING -> R.string.chat_conn_connecting
+                                ConnStatus.OFFLINE -> R.string.chat_conn_offline
+                            },
+                        ),
+                        color = when (conn) {
+                            ConnStatus.CONNECTED -> MaterialTheme.minColors.ok
+                            ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
+                            ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
                         },
-                    ),
-                    color = when (conn) {
-                        ConnStatus.CONNECTED -> MaterialTheme.minColors.ok
-                        ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
-                        ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                )
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             }
             Box {
                 val ttlActive = ttlSel != null
@@ -435,7 +447,12 @@ fun ChatScreen(
             }
             TextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = {
+                    draft = it
+                    // MSGR-TYPING: пнуть marker (debounced в ViewModel).
+                    // Только при непустом draft — пустое = «стёр», не печатает.
+                    if (it.isNotEmpty()) nodeVm.sendTyping(peerHashHex)
+                },
                 modifier = Modifier.weight(1f),
                 placeholder = { Text(stringResource(R.string.chat_input)) },
                 maxLines = 4,
