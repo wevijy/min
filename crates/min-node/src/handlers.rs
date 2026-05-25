@@ -277,10 +277,16 @@ pub fn handle_incoming_data(
         // min:read_to, либо min:react_*) НЕ попадают в inbox — node.rs
         // применит к outbox/inbox через свой dispatcher. PROOF выше уже
         // отправлен (let sender knows we got it).
+        // MSGR-CHANNEL C-S2: channel-post (`min:channel` set) — тоже НЕ
+        // в inbox (это roster-history, не DM-thread). Иначе subscriber
+        // получил бы И ChannelPostReceived И LxmfReceived с тем же
+        // контентом — duplicate display. Persist channel-post = carry
+        // (отдельная таблица roster_posts; UI пока live-only).
         let is_meta_msg = lxmf.content.is_empty()
             && lxmf.title.is_empty()
             && (lxmf.read_to.is_some() || lxmf.reaction.is_some());
-        if !is_meta_msg {
+        let is_channel_post = lxmf.channel_id.is_some();
+        if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
                 let title: Option<&[u8]> = if lxmf.title.is_empty() {
                     None
@@ -354,10 +360,13 @@ pub fn ingest_link_lxmf(
     if verified {
         // MSGR-READ/REACT: meta-сообщения НЕ попадают в inbox (см.
         // handle_incoming_data — тот же скип-критерий).
+        // MSGR-CHANNEL C-S2: channel-post тоже НЕ в inbox (roster-история,
+        // не DM-thread). Persist channel-post = carry.
         let is_meta_msg = lxmf.content.is_empty()
             && lxmf.title.is_empty()
             && (lxmf.read_to.is_some() || lxmf.reaction.is_some());
-        if !is_meta_msg {
+        let is_channel_post = lxmf.channel_id.is_some();
+        if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
                 let title: Option<&[u8]> = if lxmf.title.is_empty() {
                     None
@@ -703,5 +712,134 @@ pub fn handle_incoming_proof(
             tracing::warn!(error = %e, outbox_id, "outbox_mark_delivered failed");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod channel_post_tests {
+    //! MSGR-CHANNEL C-S2 — регрессия: channel-post НЕ должен попадать в
+    //! inbox subscriber'а (это roster-история, не DM). До фикса handlers.rs
+    //! is_meta_msg-чека был дубликат: ChannelPostReceived эмитился +
+    //! inbox_insert тоже срабатывал ⇒ subscriber видел пост И в roster-view,
+    //! И в DM-thread с owner'ом.
+    use super::*;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_packet::AnnouncePacket;
+    use min_store::roster::RosterPolicy;
+
+    fn make_announce(me: &PrivateIdentity) -> AnnouncePacket {
+        let dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        AnnouncePacket {
+            destination_hash: dest.hash,
+            public_key: me.public().to_bytes(),
+            name_hash: [0u8; 10],
+            random_hash: [0u8; 10],
+            signature: [0u8; 64],
+            app_data: Vec::new(),
+            hops: 0,
+            transport_id: None,
+            is_path_response: false,
+        }
+    }
+
+    #[test]
+    fn channel_post_does_not_get_inserted_into_inbox() {
+        let alice = PrivateIdentity::generate(); // owner
+        let bob = PrivateIdentity::generate(); // subscriber
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        // Bob's store: roster owned by Alice (subscribed).
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&alice.public().to_bytes(), "ch", RosterPolicy::Channel, 1)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+
+        // Bob's PathTable знает Alice (нужен для verify-ветки).
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        // Alice кодирует channel-post → Bob (DataPacket).
+        let (wire, _hash) = crate::sender::build_lxmf_channel_datapacket(
+            &alice,
+            &bob.public(),
+            bob_lxmf.hash,
+            b"hello channel",
+            1.0,
+            &rid_hex,
+        )
+        .unwrap();
+        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+
+        let mut nonce_tracker = NonceTracker::new();
+        let outcome = handle_incoming_data(
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            &mut nonce_tracker,
+            false,
+        );
+
+        // outcome.lxmf.channel_id == Some — это channel-post.
+        let lxmf = outcome.lxmf.expect("lxmf разобран");
+        assert_eq!(
+            lxmf.channel_id.as_deref(),
+            Some(rid_hex.as_str()),
+            "channel_id должен сохраниться (sender-verify применит на emit)"
+        );
+        assert!(lxmf.verified, "Alice known via PathTable → verified");
+
+        // Главный инвариант: inbox пуст (channel-post НЕ как DM).
+        let inbox = store.inbox_list(10).unwrap();
+        assert!(
+            inbox.is_empty(),
+            "channel-post НЕ должен попадать в inbox; got {} строк",
+            inbox.len()
+        );
+    }
+
+    #[test]
+    fn regular_dm_still_inserted_after_fix() {
+        // Регрессия другой стороны: фикс is_channel_post НЕ ломает обычный
+        // путь — DM без channel_id всё ещё пишется в inbox.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        let (wire, _) = crate::sender::build_lxmf_datapacket(
+            &alice,
+            &bob.public(),
+            bob_lxmf.hash,
+            b"",
+            b"normal dm",
+            1.0,
+            None,
+            None,
+        )
+        .unwrap();
+        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+        let mut nonce_tracker = NonceTracker::new();
+        handle_incoming_data(
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            &mut nonce_tracker,
+            false,
+        );
+        let inbox = store.inbox_list(10).unwrap();
+        assert_eq!(inbox.len(), 1, "обычный DM попадает в inbox");
+        assert_eq!(inbox[0].content, b"normal dm");
     }
 }
