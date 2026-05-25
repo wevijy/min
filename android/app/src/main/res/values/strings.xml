@@ -267,4 +267,16 @@
     <string name="rosters_invite_error">Не удалось получить приглашение</string>
     <string name="rosters_invite_hint">Покажите QR — собеседник отсканирует и присоединится.</string>
     <string name="rosters_cancel">Отмена</string>
+    <!-- UI-2: scan invite + member-list + delete -->
+    <string name="rosters_scan">Принять приглашение</string>
+    <string name="rosters_scan_prompt">Наведите камеру на QR приглашения</string>
+    <string name="rosters_scan_invalid">Это не приглашение в канал/группу</string>
+    <string name="rosters_members_title">Участники</string>
+    <string name="rosters_members_loading">Загрузка участников…</string>
+    <string name="rosters_members_empty">Участников пока нет</string>
+    <string name="rosters_share_invite">Показать QR-приглашение</string>
+    <string name="rosters_delete">Удалить</string>
+    <string name="rosters_role_owner_short">[В]</string>
+    <string name="rosters_role_admin_short">[А]</string>
+    <string name="rosters_role_member_short">[У]</string>
 </resources>
