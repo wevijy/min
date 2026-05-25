@@ -22,6 +22,7 @@ pub mod editdel;
 pub mod ephemeral;
 pub mod inbox;
 pub mod known_dest;
+pub mod mls_state;
 pub mod nonce_journal;
 pub mod outbox;
 pub mod proof;
@@ -44,6 +45,11 @@ pub enum StoreError {
     /// потерю (LXMF stamps, propagation re-pull). Reactive caller: warn+drop.
     #[error("store locked (DEK cleared by APPLOCK)")]
     Locked,
+    /// A-S1-persist S2: CAS-save отвергнут — на диске уже более новый version,
+    /// либо expected mismatch. Indicates либо rollback-attempt, либо race
+    /// между concurrent save'ами. Caller обязан перечитать актуальный state.
+    #[error("mls-state rollback (stored version {stored}, expected {expected})")]
+    RollbackDetected { stored: u64, expected: u64 },
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -259,6 +265,10 @@ impl Store {
             tx.execute_batch(include_str!("migrations/0012_edit_delete.sql"))?;
             tx.execute("INSERT INTO schema_version (version) VALUES (12)", [])?;
         }
+        if current < 13 {
+            tx.execute_batch(include_str!("migrations/0013_mls_state.sql"))?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (13)", [])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -382,7 +392,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 12);
+        assert_eq!(v, 13);
     }
 
     #[test]
@@ -428,7 +438,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 12);
+        assert_eq!(v, 13);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -462,7 +472,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 12);
+        assert_eq!(v, 13);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
@@ -505,7 +515,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 12);
+        assert_eq!(v, 13);
         // Колонки content/title существуют и NULL для legacy строки.
         let content: Option<Vec<u8>> = s
             .conn
@@ -562,7 +572,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 12);
+        assert_eq!(v, 13);
         // Старые данные v3 выжили.
         let payload: Vec<u8> = s
             .conn
@@ -627,7 +637,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 12);
+        assert_eq!(v, 13);
         // Старые v4-строки выжили.
         let payload: Vec<u8> = s
             .conn
