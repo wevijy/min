@@ -35,6 +35,22 @@ import uniffi.min_ffi.SendStatus
 @Immutable
 data class NearbyPeer(val hashHex: String, val name: String)
 
+/**
+ * MSGR-CHANNEL C-S2 / UI-3: один полученный channel-post. Live-only
+ * (cross-restart persistence = carry UI-4 / R-S4). `sourceHashHex` —
+ * dest_hash owner'а (verified Rust-стороной — sender == roster.owner
+ * через `emit_lxmf_or_apply_receipt`). `timeMs` — wallclock приёма
+ * (System.currentTimeMillis), `timestampUnix` — wire-ts отправителя.
+ */
+data class ChannelPost(
+    val id: String,
+    val rosterIdHex: String,
+    val sourceHashHex: String,
+    val timestampUnix: Double,
+    val content: String,
+    val timeMs: Long,
+)
+
 data class NodeUiState(
     val running: Boolean = false,
     val peers: Set<String> = emptySet(),
@@ -76,6 +92,12 @@ data class NodeUiState(
      * Persisted в sealed-prefs ([ContactStore.isBlocked]).
      */
     val blocked: Set<String> = emptySet(),
+    /**
+     * MSGR-CHANNEL UI-3: map roster_id_hex → posts (oldest-first).
+     * Reducer ChannelPostReceived аппендит; live-only (нет persistence
+     * до R-S4 carry). Channel-view экран читает по rosterIdHex.
+     */
+    val channelPosts: Map<String, List<ChannelPost>> = emptyMap(),
 )
 
 /**
@@ -428,7 +450,60 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
+            is NodeEvent.ChannelPostReceived -> {
+                // UI-3: append к posts для этого roster'а. Sender-verify
+                // уже сделан Rust-стороной (forge защищён). live-only;
+                // R-S4 carry — schema v11 roster_posts.
+                _state.update { st ->
+                    val cur = st.channelPosts[ev.rosterIdHex] ?: emptyList()
+                    val post = ChannelPost(
+                        id = "cp-${ev.timestampUnix}-${ev.sourceHashHex.take(8)}-${cur.size}",
+                        rosterIdHex = ev.rosterIdHex,
+                        sourceHashHex = ev.sourceHashHex,
+                        timestampUnix = ev.timestampUnix,
+                        content = ev.content,
+                        timeMs = System.currentTimeMillis(),
+                    )
+                    st.copy(
+                        channelPosts = st.channelPosts + (ev.rosterIdHex to (cur + post)),
+                    )
+                }
+            }
             else -> {}
+        }
+    }
+
+    /**
+     * UI-3: запостить в канал/группу (owner-only — Rust перепроверит).
+     * Live-эхо: оптимистичный append в channelPosts ДО ответа Rust
+     * (owner-flow: успешный fan-out обычно через 100мс; пользователь
+     * видит свой пост мгновенно, как Telegram).
+     */
+    fun postChannel(rosterIdHex: String, content: String) {
+        if (content.isBlank()) return
+        val identity = getApplication<MinApp>().activeIdentity ?: return
+        val nodeApi = getApplication<MinApp>().nodeApi
+        val now = System.currentTimeMillis()
+        // Local-echo: используем плейсхолдер для sourceHash до получения
+        // реального события (которое НЕ пройдёт fan-out себе — owner НЕ
+        // в recipient-list). Простая UX: показать сразу.
+        _state.update { st ->
+            val cur = st.channelPosts[rosterIdHex] ?: emptyList()
+            st.copy(
+                channelPosts = st.channelPosts + (rosterIdHex to (cur + ChannelPost(
+                    id = "cp-mine-$now-${cur.size}",
+                    rosterIdHex = rosterIdHex,
+                    sourceHashHex = "",
+                    timestampUnix = (now / 1000.0),
+                    content = content,
+                    timeMs = now,
+                ))),
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.rosterPost(identity, rosterIdHex, content)
+            }.onFailure { Timber.w(it, "rosterPost failed") }
         }
     }
 

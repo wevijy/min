@@ -279,4 +279,11 @@
     <string name="rosters_role_owner_short">[В]</string>
     <string name="rosters_role_admin_short">[А]</string>
     <string name="rosters_role_member_short">[У]</string>
+    <!-- UI-3: roster-view (channel feed + composer + menu) -->
+    <string name="rosters_view_menu">Меню канала</string>
+    <string name="rosters_posts_empty">Постов пока нет.</string>
+    <string name="rosters_post_hint">Сообщение в канал…</string>
+    <string name="rosters_post_send">Опубликовать</string>
+    <string name="rosters_delete_title">Удалить?</string>
+    <string name="rosters_delete_confirm">Удалить «%1$s»? Это снимет всех участников.</string>
 </resources>

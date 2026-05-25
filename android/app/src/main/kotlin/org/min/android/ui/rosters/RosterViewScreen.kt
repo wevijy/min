@@ -1,0 +1,374 @@
+package org.min.android.ui.rosters
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.min.android.MinApp
+import org.min.android.R
+import org.min.android.service.ChannelPost
+import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.QrImage
+import org.min.android.ui.components.ScreenHeader
+import uniffi.min_ffi.FfiRosterRole
+import uniffi.min_ffi.RosterMemberInfo
+
+/**
+ * UI-3 (CHANNEL/GROUP roster track) — view roster'а: feed posts +
+ * композер (owner-only). Live posts из [NodeViewModel.state.channelPosts]
+ * (live-only; persistence carry R-S4). 3-dot menu в header → members /
+ * invite-QR (owner) / delete (owner).
+ */
+@Composable
+fun RosterViewScreen(
+    rosterIdHex: String,
+    rosterName: String,
+    nodeVm: NodeViewModel,
+    onBack: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val app = remember { MinApp.from(ctx) }
+    val activeIdentity = app.activeIdentity ?: ""
+    val scope = rememberCoroutineScope()
+    val state by nodeVm.state.collectAsState()
+
+    // Узнаём свою роль через store (один shot при mount; UI-1 уже её знает
+    // но мы получаем экран по голым route-параметрам, identity не дрейфит).
+    var myRole by remember { mutableStateOf<FfiRosterRole?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var showMenu by remember { mutableStateOf(false) }
+    var showMembers by remember { mutableStateOf(false) }
+    var showInvite by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(rosterIdHex, activeIdentity) {
+        if (activeIdentity.isEmpty()) return@LaunchedEffect
+        try {
+            val list = withContext(Dispatchers.IO) {
+                app.nodeApi.rosterList(activeIdentity)
+            }
+            myRole = list.firstOrNull { it.rosterIdHex == rosterIdHex }?.myRole
+        } catch (t: Throwable) {
+            loadError = t.message
+        }
+    }
+
+    val posts = state.channelPosts[rosterIdHex].orEmpty()
+    val listState = rememberLazyListState()
+    LaunchedEffect(posts.size) {
+        // Авто-скролл к свежему посту (mirror chat behaviour).
+        if (posts.isNotEmpty()) listState.animateScrollToItem(posts.size - 1)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        ScreenHeader(
+            title = rosterName,
+            onBack = onBack,
+            right = {
+                IconButton(onClick = { showMenu = true }) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = stringResource(R.string.rosters_view_menu),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.rosters_members_title)) },
+                        onClick = { showMenu = false; showMembers = true },
+                    )
+                    if (myRole == FfiRosterRole.OWNER) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.rosters_share_invite)) },
+                            onClick = { showMenu = false; showInvite = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.rosters_delete)) },
+                            onClick = { showMenu = false; showDeleteConfirm = true },
+                        )
+                    }
+                }
+            },
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            if (loadError != null) {
+                Text(
+                    text = loadError ?: "",
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(16.dp),
+                )
+            } else if (posts.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.rosters_posts_empty),
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(16.dp),
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(8.dp),
+                ) {
+                    items(posts, key = { it.id }) { p ->
+                        PostBubble(p, mine = p.sourceHashHex.isEmpty())
+                    }
+                }
+            }
+        }
+        if (myRole == FfiRosterRole.OWNER) {
+            Composer(onSend = { text -> nodeVm.postChannel(rosterIdHex, text) })
+        }
+    }
+
+    if (showMembers) {
+        MembersDialog(
+            rosterIdHex = rosterIdHex,
+            membersProvider = {
+                withContext(Dispatchers.IO) {
+                    app.nodeApi.rosterMembers(activeIdentity, rosterIdHex)
+                }
+            },
+            onDismiss = { showMembers = false },
+        )
+    }
+
+    if (showInvite) {
+        InviteDialog(
+            rosterName = rosterName,
+            inviteProvider = {
+                val bytes = withContext(Dispatchers.IO) {
+                    app.nodeApi.rosterShare(activeIdentity, rosterIdHex)
+                }
+                bytes.joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+            },
+            onDismiss = { showInvite = false },
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text(stringResource(R.string.rosters_delete_title)) },
+            text = { Text(stringResource(R.string.rosters_delete_confirm, rosterName)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                app.nodeApi.rosterDelete(activeIdentity, rosterIdHex)
+                            }
+                            showDeleteConfirm = false
+                            onBack()
+                        } catch (t: Throwable) {
+                            loadError = t.message
+                            showDeleteConfirm = false
+                        }
+                    }
+                }) {
+                    Text(
+                        stringResource(R.string.rosters_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(stringResource(R.string.rosters_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun PostBubble(post: ChannelPost, mine: Boolean) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+    ) {
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (mine) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    else MaterialTheme.colorScheme.surface,
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = post.content,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Composer(onSend: (String) -> Unit) {
+    var draft by remember { mutableStateOf("") }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            modifier = Modifier.weight(1f),
+            placeholder = { Text(stringResource(R.string.rosters_post_hint)) },
+        )
+        Spacer(modifier = Modifier.size(8.dp))
+        IconButton(
+            onClick = {
+                if (draft.isNotBlank()) {
+                    onSend(draft.trim())
+                    draft = ""
+                }
+            },
+            enabled = draft.isNotBlank(),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.Send,
+                contentDescription = stringResource(R.string.rosters_post_send),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MembersDialog(
+    rosterIdHex: String,
+    membersProvider: suspend () -> List<RosterMemberInfo>,
+    onDismiss: () -> Unit,
+) {
+    var members by remember(rosterIdHex) { mutableStateOf<List<RosterMemberInfo>?>(null) }
+    var err by remember(rosterIdHex) { mutableStateOf<String?>(null) }
+    LaunchedEffect(rosterIdHex) {
+        try { members = membersProvider() } catch (t: Throwable) { err = t.message }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.rosters_members_title)) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                when {
+                    err != null -> Text(err ?: "", color = MaterialTheme.colorScheme.error)
+                    members == null -> Text(stringResource(R.string.rosters_members_loading))
+                    members!!.isEmpty() -> Text(stringResource(R.string.rosters_members_empty))
+                    else -> members!!.forEach { mem ->
+                        Text(
+                            text = "${roleLabel(mem.role)} ${mem.memberIdentityHex.take(16)}…",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodySmall
+                                .copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        },
+    )
+}
+
+@Composable
+private fun roleLabel(role: FfiRosterRole): String = stringResource(
+    when (role) {
+        FfiRosterRole.OWNER -> R.string.rosters_role_owner_short
+        FfiRosterRole.ADMIN -> R.string.rosters_role_admin_short
+        FfiRosterRole.MEMBER -> R.string.rosters_role_member_short
+    },
+)
+
+@Composable
+private fun InviteDialog(
+    rosterName: String,
+    inviteProvider: suspend () -> String,
+    onDismiss: () -> Unit,
+) {
+    var inviteHex by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        try { inviteHex = inviteProvider() } catch (t: Throwable) { inviteHex = "" }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(rosterName) },
+        text = {
+            val hex = inviteHex
+            when {
+                hex == null -> Text(stringResource(R.string.rosters_invite_loading))
+                hex.isEmpty() -> Text(stringResource(R.string.rosters_invite_error))
+                else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    QrImage(
+                        content = "minroster:$hex",
+                        sizePx = 640,
+                        modifier = Modifier.size(280.dp).background(Color.White),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.rosters_invite_hint),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        },
+    )
+}

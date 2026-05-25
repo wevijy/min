@@ -23,6 +23,7 @@ import org.min.android.ui.onboarding.OnboardingScreen
 import org.min.android.ui.applock.AppLockSettingsScreen
 import org.min.android.ui.backup.BackupSettingsScreen
 import org.min.android.ui.recovery.RecoverySettingsScreen
+import org.min.android.ui.rosters.RosterViewScreen
 import org.min.android.ui.rosters.RostersScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
@@ -37,6 +38,7 @@ object Routes {
     const val RECOVERY = "recovery" // IDEXPORT #1: set/change pass + logout
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
     const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: каналы/группы
+    const val ROSTER_VIEW = "roster_view" // UI-3: roster_view/{id}/{name}
     const val CHAT = "chat" // chat/{hash}/{name}
     const val VERIFY = "verify" // verify/{hash}/{name}
 }
@@ -126,7 +128,24 @@ fun MinNavGraph(
             BackupSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.ROSTERS) {
-            RostersScreen(onBack = { navController.popBackStack() })
+            RostersScreen(
+                onBack = { navController.popBackStack() },
+                onOpenRoster = { id, name ->
+                    navController.navigate("${Routes.ROSTER_VIEW}/$id/${Uri.encode(name)}")
+                },
+            )
+        }
+        composable("${Routes.ROSTER_VIEW}/{id}/{name}") { entry ->
+            val activity = LocalContext.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            val id = entry.arguments?.getString("id").orEmpty()
+            val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
+            RosterViewScreen(
+                rosterIdHex = id,
+                rosterName = name,
+                nodeVm = nodeVm,
+                onBack = { navController.popBackStack() },
+            )
         }
         composable(Routes.NET) {
             val activity = LocalContext.current as ComponentActivity

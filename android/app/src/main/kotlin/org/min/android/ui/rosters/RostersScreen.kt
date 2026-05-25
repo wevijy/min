@@ -15,10 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
@@ -40,10 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -53,25 +49,22 @@ import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
-import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import uniffi.min_ffi.FfiRosterPolicy
 import uniffi.min_ffi.FfiRosterRole
 import uniffi.min_ffi.RosterInfo
-import uniffi.min_ffi.RosterMemberInfo
 
 /**
- * UI-1/UI-2 (CHANNEL/GROUP roster track) — список owned+joined roster'ов,
- * создание, скан invite-QR (accept), список members.
- *
- * Все API-вызовы (NodeApi.roster_*) — sync на Dispatchers.IO; FFI-фейл
- * показывается inline. Постинг и MLS-wiring = UI-3 / G-S1.
- *
- * QR-схема: `minroster:<hex(invite_bytes)>` — owner делится через
- * RosterDetailDialog; subscriber сканирует через ScreenHeader right-action.
+ * UI-1/UI-2 (CHANNEL/GROUP roster track) — список owned+joined roster'ов
+ * + создание + скан invite-QR (accept). Тап по строке → [RosterViewScreen]
+ * (UI-3, feed + composer); members/invite/delete доступны там через
+ * 3-dot menu в header.
  */
 @Composable
-fun RostersScreen(onBack: () -> Unit) {
+fun RostersScreen(
+    onBack: () -> Unit,
+    onOpenRoster: (rosterIdHex: String, rosterName: String) -> Unit,
+) {
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
     val activeIdentity = app.activeIdentity ?: ""
@@ -80,8 +73,6 @@ fun RostersScreen(onBack: () -> Unit) {
     var rosters by remember { mutableStateOf<List<RosterInfo>>(emptyList()) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
-    var showDetailFor by remember { mutableStateOf<RosterInfo?>(null) }
-    var showInviteFor by remember { mutableStateOf<RosterInfo?>(null) }
 
     fun reload() {
         if (activeIdentity.isEmpty()) return
@@ -166,7 +157,7 @@ fun RostersScreen(onBack: () -> Unit) {
                 else -> {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(rosters, key = { it.rosterIdHex }) { r ->
-                            RosterRow(r, onClick = { showDetailFor = r })
+                            RosterRow(r, onClick = { onOpenRoster(r.rosterIdHex, r.name) })
                         }
                     }
                 }
@@ -193,16 +184,10 @@ fun RostersScreen(onBack: () -> Unit) {
                         }
                         showCreate = false
                         reload()
-                        // Owner только что создал — сразу показать invite-QR.
-                        showInviteFor = RosterInfo(
-                            rosterIdHex = created.rosterIdHex,
-                            ownerIdentityHex = "",
-                            name = name,
-                            policy = policy,
-                            myRole = FfiRosterRole.OWNER,
-                            createdAtMs = 0,
-                            joinedAtMs = 0,
-                        )
+                        // Сразу открыть view — owner может через menu → Show
+                        // invite поделиться. Прыжок в view = ожидаемый UX
+                        // (создал → видишь свой канал).
+                        onOpenRoster(created.rosterIdHex, name)
                     } catch (t: Throwable) {
                         loadError = t.message
                         showCreate = false
@@ -211,55 +196,10 @@ fun RostersScreen(onBack: () -> Unit) {
             },
         )
     }
-
-    showDetailFor?.let { r ->
-        RosterDetailDialog(
-            roster = r,
-            membersProvider = {
-                withContext(Dispatchers.IO) {
-                    app.nodeApi.rosterMembers(activeIdentity, r.rosterIdHex)
-                }
-            },
-            onShowInvite = {
-                showInviteFor = r
-                showDetailFor = null
-            },
-            onDelete = {
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            app.nodeApi.rosterDelete(activeIdentity, r.rosterIdHex)
-                        }
-                        showDetailFor = null
-                        reload()
-                    } catch (t: Throwable) {
-                        loadError = t.message
-                    }
-                }
-            },
-            onDismiss = { showDetailFor = null },
-        )
-    }
-
-    showInviteFor?.let { r ->
-        InviteQrDialog(
-            roster = r,
-            onDismiss = { showInviteFor = null },
-            inviteHexProvider = { rosterIdHex ->
-                val bytes = withContext(Dispatchers.IO) {
-                    app.nodeApi.rosterShare(activeIdentity, rosterIdHex)
-                }
-                bytes.joinToString(separator = "") { byte ->
-                    "%02x".format(byte.toInt() and 0xFF)
-                }
-            },
-        )
-    }
 }
 
 /**
  * Парсить `minroster:<hex>` → ByteArray. `null` если префикс/hex невалиден.
- * Mirror [ContactUri.parse] паттерна, но для invite-blob (no name/hash).
  */
 internal fun parseRosterUri(scanned: String): ByteArray? {
     val prefix = "minroster:"
@@ -386,127 +326,4 @@ private fun PolicyRadio(selected: Boolean, onSelect: () -> Unit, label: String) 
         RadioButton(selected = selected, onClick = onSelect)
         Text(label, color = MaterialTheme.colorScheme.onSurface)
     }
-}
-
-@Composable
-private fun RosterDetailDialog(
-    roster: RosterInfo,
-    membersProvider: suspend () -> List<RosterMemberInfo>,
-    onShowInvite: () -> Unit,
-    onDelete: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var members by remember(roster.rosterIdHex) { mutableStateOf<List<RosterMemberInfo>?>(null) }
-    var memberError by remember(roster.rosterIdHex) { mutableStateOf<String?>(null) }
-    LaunchedEffect(roster.rosterIdHex) {
-        try {
-            members = membersProvider()
-        } catch (t: Throwable) {
-            memberError = t.message
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(roster.name) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    text = stringResource(R.string.rosters_members_title),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                val m = members
-                if (memberError != null) {
-                    Text(memberError ?: "", color = MaterialTheme.colorScheme.error)
-                } else if (m == null) {
-                    Text(stringResource(R.string.rosters_members_loading))
-                } else if (m.isEmpty()) {
-                    Text(stringResource(R.string.rosters_members_empty))
-                } else {
-                    m.forEach { mem ->
-                        Text(
-                            text = "${roleShort(mem.role)} ${mem.memberIdentityHex.take(16)}…",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.padding(vertical = 2.dp),
-                        )
-                    }
-                }
-                if (roster.myRole == FfiRosterRole.OWNER) {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    TextButton(onClick = onShowInvite) {
-                        Text(stringResource(R.string.rosters_share_invite))
-                    }
-                    TextButton(onClick = onDelete) {
-                        Text(
-                            stringResource(R.string.rosters_delete),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.close))
-            }
-        },
-    )
-}
-
-@Composable
-private fun roleShort(role: FfiRosterRole): String = stringResource(
-    when (role) {
-        FfiRosterRole.OWNER -> R.string.rosters_role_owner_short
-        FfiRosterRole.ADMIN -> R.string.rosters_role_admin_short
-        FfiRosterRole.MEMBER -> R.string.rosters_role_member_short
-    },
-)
-
-@Composable
-private fun InviteQrDialog(
-    roster: RosterInfo,
-    onDismiss: () -> Unit,
-    inviteHexProvider: suspend (String) -> String,
-) {
-    var inviteHex by remember(roster.rosterIdHex) { mutableStateOf<String?>(null) }
-    LaunchedEffect(roster.rosterIdHex) {
-        try {
-            inviteHex = inviteHexProvider(roster.rosterIdHex)
-        } catch (t: Throwable) {
-            inviteHex = ""
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(roster.name) },
-        text = {
-            val hex = inviteHex
-            if (hex == null) {
-                Text(stringResource(R.string.rosters_invite_loading))
-            } else if (hex.isEmpty()) {
-                Text(stringResource(R.string.rosters_invite_error))
-            } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    QrImage(
-                        content = "minroster:$hex",
-                        sizePx = 640,
-                        modifier = Modifier.size(280.dp).background(Color.White),
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.rosters_invite_hint),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.close))
-            }
-        },
-    )
 }

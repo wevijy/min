@@ -276,4 +276,11 @@
     <string name="rosters_role_owner_short">[O]</string>
     <string name="rosters_role_admin_short">[A]</string>
     <string name="rosters_role_member_short">[M]</string>
+    <!-- UI-3: roster-view (channel feed + composer + menu) -->
+    <string name="rosters_view_menu">Channel menu</string>
+    <string name="rosters_posts_empty">No posts yet.</string>
+    <string name="rosters_post_hint">Post to channel…</string>
+    <string name="rosters_post_send">Send</string>
+    <string name="rosters_delete_title">Delete?</string>
+    <string name="rosters_delete_confirm">Delete \"%1$s\"? This removes all members.</string>
 </resources>
