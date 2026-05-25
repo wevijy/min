@@ -1718,6 +1718,43 @@ async fn handle_command<T: Transport>(
                 status: SendStatus::Resolving,
             });
         }
+        NodeCommand::SendEdit {
+            send_id,
+            recipient_hash,
+            target_ts_f64,
+            new_content,
+        } => {
+            handle_send_edit_or_delete(
+                send_id,
+                recipient_hash,
+                target_ts_f64,
+                Some(new_content),
+                me,
+                path_table,
+                store,
+                transport,
+                events_tx,
+            )
+            .await;
+        }
+        NodeCommand::SendDelete {
+            send_id,
+            recipient_hash,
+            target_ts_f64,
+        } => {
+            handle_send_edit_or_delete(
+                send_id,
+                recipient_hash,
+                target_ts_f64,
+                None,
+                me,
+                path_table,
+                store,
+                transport,
+                events_tx,
+            )
+            .await;
+        }
         NodeCommand::DekLock => {
             // SEC-9: APPLOCK lock — обнулить DEK в живом Store, чтобы
             // reactive путь не писал plaintext на диск (Err(Locked) → drop).
@@ -2434,6 +2471,97 @@ async fn send_lxmf_now<T: Transport>(
         receivers,
         packet_hash = %hex::encode(packet_hash),
         "LXMF send broadcast"
+    );
+    emit(events_tx, NodeEvent::SendReceipt {
+        send_id,
+        status: SendStatus::Sending,
+    });
+}
+
+/// MSGR-EDITDEL B4: общий обработчик SendEdit/SendDelete. `new_content=Some`
+/// ⇒ edit, `None` ⇒ delete. HIT-only first cut: при path-miss эмитим
+/// SendStatus::Failed(reason="no path"). Параллельно apply'им к нашему
+/// outbox-row через `outbox_set_edit`/`outbox_set_deleted` — owner-side
+/// зеркало того, что recipient получит через B3 dispatcher.
+#[allow(clippy::too_many_arguments)]
+async fn handle_send_edit_or_delete<T: Transport>(
+    send_id: String,
+    recipient_hash: [u8; 16],
+    target_ts_f64: f64,
+    new_content: Option<String>,
+    me: &PrivateIdentity,
+    path_table: &PathTable,
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+) {
+    let now_ms = min_store::now_ms();
+    // Self-apply к нашему outbox первым (UX: пользователь видит «(ред.)»
+    // мгновенно, даже если path-miss — это его собственное намерение).
+    if let Some(text) = new_content.as_deref() {
+        if let Err(e) =
+            store.outbox_set_edit(recipient_hash, target_ts_f64, text.as_bytes(), now_ms)
+        {
+            warn!(error = %e, "outbox_set_edit self-apply failed");
+        }
+    } else if let Err(e) = store.outbox_set_deleted(recipient_hash, target_ts_f64, now_ms) {
+        warn!(error = %e, "outbox_set_deleted self-apply failed");
+    }
+
+    let Some(path_entry) = path_table.get(&recipient_hash) else {
+        warn!(
+            send_id = %send_id,
+            dest = %hex::encode(recipient_hash),
+            "edit/delete: no path — MISS resume = carry"
+        );
+        emit(events_tx, NodeEvent::SendReceipt {
+            send_id,
+            status: SendStatus::Failed { reason: "no path".into() },
+        });
+        return;
+    };
+    let recipient_pub = path_entry.public_identity.clone();
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+
+    let built = if let Some(text) = new_content.as_deref() {
+        crate::sender::build_lxmf_edit_datapacket(
+            me,
+            &recipient_pub,
+            recipient_hash,
+            timestamp,
+            target_ts_f64,
+            text,
+        )
+    } else {
+        crate::sender::build_lxmf_delete_datapacket(
+            me,
+            &recipient_pub,
+            recipient_hash,
+            timestamp,
+            target_ts_f64,
+        )
+    };
+
+    let (wire, _packet_hash) = match built {
+        Ok(t) => t,
+        Err(e) => {
+            warn!(error = ?e, "edit/delete builder failed");
+            emit(events_tx, NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed { reason: format!("{e:?}") },
+            });
+            return;
+        }
+    };
+    let receivers = transport.broadcast(wire).await;
+    tracing::info!(
+        send_id = %send_id,
+        receivers,
+        kind = if new_content.is_some() { "edit" } else { "delete" },
+        "edit/delete broadcast"
     );
     emit(events_tx, NodeEvent::SendReceipt {
         send_id,

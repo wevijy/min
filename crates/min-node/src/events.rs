@@ -211,6 +211,23 @@ pub enum NodeCommand {
         /// `None` = обычный direct-LXMF.
         channel_id_hex: Option<String>,
     },
+    /// MSGR-EDITDEL B4: отправить edit-meta-msg peer'у (`target_ts` ⇒ wire-ts
+    /// нашего outbox-row; recipient apply'ит к своему inbox через B3
+    /// dispatcher). Параллельно ставим edit_content+edit_at_ms на наш
+    /// outbox (свою копию). `send_id` коррелирует с SendReceipt.
+    SendEdit {
+        send_id: String,
+        recipient_hash: [u8; 16],
+        target_ts_f64: f64,
+        new_content: String,
+    },
+    /// MSGR-EDITDEL B4: отправить delete-meta-msg peer'у. Параллельно
+    /// ставим deleted_at_ms на наш outbox-row.
+    SendDelete {
+        send_id: String,
+        recipient_hash: [u8; 16],
+        target_ts_f64: f64,
+    },
     /// SEC-9: APPLOCK lock → обнулить `Store.dek` в живом `node_loop`'е.
     /// Reactive путь (`handle_incoming_data → inbox_insert`) после этого
     /// получит `Err(Locked)` и warn+drop — higher-layer LXMF stamps /

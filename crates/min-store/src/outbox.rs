@@ -92,6 +92,13 @@ pub struct OutboxEntry {
     /// `None` = peer не реагировал/снял.
     pub reaction_theirs_emoji: Option<String>,
     pub reaction_theirs_at_ms: Option<i64>,
+    /// MSGR-EDITDEL (v12): новый text если автор (мы) редактировал своё
+    /// сообщение. Sealed под device-DEK. UI показывает в Bubble + лейбл.
+    pub edit_content: Option<Vec<u8>>,
+    pub edit_at_ms: Option<i64>,
+    /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ это сообщение удалено автором.
+    /// UI рисует placeholder; original `content` сохраняется до tombstone-wipe.
+    pub deleted_at_ms: Option<i64>,
 }
 
 impl Store {
@@ -152,7 +159,7 @@ impl Store {
     pub fn outbox_get_by_send_id(&self, send_id: &str) -> Result<Option<OutboxEntry>> {
         let raw = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms \
                  FROM outbox WHERE send_id = ?1",
                 params![send_id],
                 row_to_raw,
@@ -320,7 +327,7 @@ impl Store {
     ) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC, id ASC \
@@ -363,7 +370,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let raws: Vec<RawOutbox> = {
             let mut stmt = tx.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC \
@@ -436,6 +443,12 @@ impl Store {
                 reaction_mine_at_ms: raw.reaction_mine_at_ms,
                 reaction_theirs_emoji: raw.reaction_theirs_emoji,
                 reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
+                // MSGR-EDITDEL (v12): outbox_claim_due — pending → in-flight
+                // path, edit/deleted state не релевантен (отправляем оригинал).
+                // Carrying through для consistent OutboxEntry shape.
+                edit_content: None,
+                edit_at_ms: raw.edit_at_ms,
+                deleted_at_ms: raw.deleted_at_ms,
             });
         }
         tx.commit()?;
@@ -506,7 +519,7 @@ impl Store {
     pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
         let raw = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms \
                  FROM outbox WHERE id = ?1",
                 params![id],
                 row_to_raw,
@@ -523,7 +536,7 @@ impl Store {
         // корректно исключает legacy <v3 (там content реально NULL).
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms \
                  FROM outbox \
                  WHERE content IS NOT NULL \
                  ORDER BY created_at_ms ASC, id ASC \
@@ -565,6 +578,15 @@ impl Store {
             }
             None => (None, false),
         };
+        // MSGR-EDITDEL (v12): edit_content sealed под тем же DEK; legacy
+        // (pre-v12) → NULL, distillation тривиальна.
+        let edit_content = match &raw.edit_content {
+            Some(eb) => {
+                let (p, _) = self.open_col(eb)?;
+                Some(p)
+            }
+            None => None,
+        };
         Ok((
             OutboxEntry {
                 id: raw.id,
@@ -585,6 +607,9 @@ impl Store {
                 reaction_mine_at_ms: raw.reaction_mine_at_ms,
                 reaction_theirs_emoji: raw.reaction_theirs_emoji,
                 reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
+                edit_content,
+                edit_at_ms: raw.edit_at_ms,
+                deleted_at_ms: raw.deleted_at_ms,
             },
             pl || cl || tl || ql,
         ))
@@ -653,6 +678,9 @@ struct RawOutbox {
     reaction_mine_at_ms: Option<i64>,
     reaction_theirs_emoji: Option<String>,
     reaction_theirs_at_ms: Option<i64>,
+    edit_content: Option<Vec<u8>>,
+    edit_at_ms: Option<i64>,
+    deleted_at_ms: Option<i64>,
 }
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -691,6 +719,9 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         reaction_mine_at_ms: row.get(15)?,
         reaction_theirs_emoji: row.get(16)?,
         reaction_theirs_at_ms: row.get(17)?,
+        edit_content: row.get(18)?,
+        edit_at_ms: row.get(19)?,
+        deleted_at_ms: row.get(20)?,
     })
 }
 

@@ -682,6 +682,12 @@ pub struct HistoryItem {
     /// MSGR-REACT (v9): emoji реакции peer'а. `None` если peer не
     /// реагировал/снял. UI рисует chip под бабблом.
     pub reaction_theirs_emoji: Option<String>,
+    /// MSGR-EDITDEL (v12): новый text после edit (UTF-8). UI заменяет
+    /// `text` в Bubble + рисует «(ред.)» лейбл. `None` = не редактировалось.
+    pub edit_content: Option<String>,
+    pub edit_at_ms: Option<i64>,
+    /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ удалено, UI placeholder.
+    pub deleted_at_ms: Option<i64>,
 }
 
 /// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet и
@@ -1575,6 +1581,11 @@ impl NodeApi {
                 lxmf_timestamp_f64: e.lxmf_timestamp_f64,
                 reaction_mine_emoji: e.reaction_mine_emoji,
                 reaction_theirs_emoji: e.reaction_theirs_emoji,
+                edit_content: e
+                    .edit_content
+                    .map(|c| String::from_utf8_lossy(&c).into_owned()),
+                edit_at_ms: e.edit_at_ms,
+                deleted_at_ms: e.deleted_at_ms,
             });
         }
         for e in store
@@ -1602,6 +1613,11 @@ impl NodeApi {
                 lxmf_timestamp_f64: e.lxmf_timestamp_f64,
                 reaction_mine_emoji: e.reaction_mine_emoji,
                 reaction_theirs_emoji: e.reaction_theirs_emoji,
+                edit_content: e
+                    .edit_content
+                    .map(|c| String::from_utf8_lossy(&c).into_owned()),
+                edit_at_ms: e.edit_at_ms,
+                deleted_at_ms: e.deleted_at_ms,
             });
         }
         items.sort_by_key(|i| i.timestamp_ms);
@@ -2086,6 +2102,64 @@ impl NodeApi {
             }
             mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
         })?;
+        Ok(send_id)
+    }
+
+    /// MSGR-EDITDEL B4: запросить edit нашего outbox-row + отправить
+    /// meta-msg peer'у. `target_ts_f64` идентифицирует строку (то же
+    /// что `HistoryItem.lxmf_timestamp_f64`). Recipient apply'ит к
+    /// своему inbox через B3 dispatcher. Возврат — send_id (для
+    /// корреляции с SendReceipt).
+    pub async fn send_edit(
+        &self,
+        peer_hash_hex: String,
+        target_ts_f64: f64,
+        new_content: String,
+    ) -> Result<String, FfiError> {
+        let recipient_hash = parse_dest_hash(&peer_hash_hex)?;
+        let send_id = generate_send_id();
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::SendEdit {
+                send_id: send_id.clone(),
+                recipient_hash,
+                target_ts_f64,
+                new_content,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".into())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(send_id)
+    }
+
+    /// MSGR-EDITDEL B4: delete нашего outbox-row + meta-msg peer'у.
+    pub async fn send_delete(
+        &self,
+        peer_hash_hex: String,
+        target_ts_f64: f64,
+    ) -> Result<String, FfiError> {
+        let recipient_hash = parse_dest_hash(&peer_hash_hex)?;
+        let send_id = generate_send_id();
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::SendDelete {
+                send_id: send_id.clone(),
+                recipient_hash,
+                target_ts_f64,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".into())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
         Ok(send_id)
     }
 

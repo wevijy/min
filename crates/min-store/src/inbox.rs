@@ -30,6 +30,15 @@ pub struct InboxEntry {
     /// тривиальный случай.
     pub reaction_theirs_emoji: Option<String>,
     pub reaction_theirs_at_ms: Option<i64>,
+    /// MSGR-EDITDEL (v12): новый text если author редактировал. UI:
+    /// при наличии — заменить отображение + лейбл «(ред.)». `None` —
+    /// оригинал. Sealed под device-DEK (Tier-2).
+    pub edit_content: Option<Vec<u8>>,
+    pub edit_at_ms: Option<i64>,
+    /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ удалено; UI рисует placeholder
+    /// «(удалено)». Original `content` сохраняется (carry — tombstone
+    /// wipe возможен позже).
+    pub deleted_at_ms: Option<i64>,
 }
 
 /// Сырая строка как лежит в БД (BLOB'ы ещё sealed/legacy, не распечатаны).
@@ -46,6 +55,9 @@ struct RawInbox {
     reaction_mine_at_ms: Option<i64>,
     reaction_theirs_emoji: Option<String>,
     reaction_theirs_at_ms: Option<i64>,
+    edit_content: Option<Vec<u8>>,
+    edit_at_ms: Option<i64>,
+    deleted_at_ms: Option<i64>,
 }
 
 impl Store {
@@ -82,7 +94,8 @@ impl Store {
         let raw: Vec<RawInbox> = {
             let mut stmt = self.conn.prepare(
                 "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
-                        reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms \
+                        reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, \
+                        edit_content, edit_at_ms, deleted_at_ms \
                  FROM inbox ORDER BY received_at_ms DESC LIMIT ?1",
             )?;
             let rows = stmt
@@ -108,6 +121,9 @@ impl Store {
                         reaction_mine_at_ms: row.get(9)?,
                         reaction_theirs_emoji: row.get(10)?,
                         reaction_theirs_at_ms: row.get(11)?,
+                        edit_content: row.get(12)?,
+                        edit_at_ms: row.get(13)?,
+                        deleted_at_ms: row.get(14)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -146,6 +162,16 @@ impl Store {
                     params![st, sc, sq, r.id],
                 )?;
             }
+            // MSGR-EDITDEL (v12): edit_content sealed под тем же DEK что и
+            // content/title. Unsealing идемпотентен; legacy migrate уже выше
+            // не задействован — edit_content в pre-v12 БД отсутствует.
+            let edit_content = match &r.edit_content {
+                Some(eb) => {
+                    let (p, _) = self.open_col(eb)?;
+                    Some(p)
+                }
+                None => None,
+            };
             out.push(InboxEntry {
                 id: r.id,
                 from_hash: r.from_hash,
@@ -159,6 +185,9 @@ impl Store {
                 reaction_mine_at_ms: r.reaction_mine_at_ms,
                 reaction_theirs_emoji: r.reaction_theirs_emoji,
                 reaction_theirs_at_ms: r.reaction_theirs_at_ms,
+                edit_content,
+                edit_at_ms: r.edit_at_ms,
+                deleted_at_ms: r.deleted_at_ms,
             });
         }
         Ok(out)

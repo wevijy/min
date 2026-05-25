@@ -114,6 +114,41 @@ pub fn build_lxmf_channel_datapacket(
     Ok((wire, packet_hash))
 }
 
+/// MSGR-EDITDEL B4: построить edit-meta-msg DataPacket к получателю.
+/// Тонкая обёртка над [`min_lxmf::build_edit_message`] + Layer-3 шифрование.
+pub fn build_lxmf_edit_datapacket(
+    me: &PrivateIdentity,
+    recipient_pub: &PublicIdentity,
+    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    timestamp: f64,
+    target_ts: f64,
+    new_content: &str,
+) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
+    let lxmf_bytes =
+        min_lxmf::build_edit_message(me, dest_hash, timestamp, target_ts, new_content);
+    let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
+    let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
+    let wire = packet.to_bytes();
+    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
+    Ok((wire, packet_hash))
+}
+
+/// MSGR-EDITDEL B4: построить delete-meta-msg DataPacket к получателю.
+pub fn build_lxmf_delete_datapacket(
+    me: &PrivateIdentity,
+    recipient_pub: &PublicIdentity,
+    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    timestamp: f64,
+    target_ts: f64,
+) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
+    let lxmf_bytes = min_lxmf::build_delete_message(me, dest_hash, timestamp, target_ts);
+    let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
+    let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
+    let wire = packet.to_bytes();
+    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
+    Ok((wire, packet_hash))
+}
+
 /// Обернуть УЖЕ готовые LXMF wire-байты (оригинальная подпись отправителя
 /// сохранена) в зашифрованный DataPacket для propagation-доставки получателю
 /// (Шаг 4.5 Phase 2b-3). В отличие от [`build_lxmf_datapacket`] НЕ строит и
