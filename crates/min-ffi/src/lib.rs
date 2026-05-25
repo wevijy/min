@@ -221,8 +221,12 @@ impl From<recovery::RecoveryError> for FfiError {
 /// FFI-функция (чистая крипта, без `NodeApi`-стейта).
 #[uniffi::export]
 pub fn recovery_wrap_dek(dek: Vec<u8>, password: String) -> Result<Vec<u8>, FfiError> {
+    // SEC-4-cleanup #2: обнуляем входной DEK-буфер при drop (Vec heap
+    // переживёт scope иначе — security-critical для plaintext DEK на FFI-границе).
+    let dek = Zeroizing::new(dek);
     let key = <[u8; 32]>::try_from(dek.as_slice())
         .map_err(|_| FfiError::InvalidArgument("DEK must be exactly 32 bytes".into()))?;
+    let key = Zeroizing::new(key);
     recovery::wrap(&key, &password).map_err(FfiError::from)
 }
 
@@ -493,8 +497,12 @@ pub fn backup_export(
 ) -> Result<Vec<u8>, FfiError> {
     validate_identity_name(&name)?;
     ensure_strong_backup_passphrase(&passphrase)?;
+    // SEC-4-cleanup #2: оборачиваем FFI-input DEK в Zeroizing — Vec heap
+    // обнулится при drop (FFI-border plaintext leak otherwise).
+    let device_dek = Zeroizing::new(device_dek);
     let dek = <[u8; 32]>::try_from(device_dek.as_slice())
         .map_err(|_| FfiError::InvalidArgument("device DEK must be exactly 32 bytes".into()))?;
+    let dek = Zeroizing::new(dek);
     let base = PathBuf::from(&config_dir);
 
     // SEC-13: hashed-stem path + миграция legacy `{name}.seed`/`.identity`
@@ -2444,6 +2452,9 @@ impl NodeApi {
     /// Caller передаёт DEK байтами (Kotlin re-unseal'ит из Keystore). Длина
     /// ровно 32 = AES-256 (red-line); иной размер → Err.
     pub async fn unlock_dek(&self, dek: Vec<u8>) -> Result<(), FfiError> {
+        // SEC-4-cleanup #2: обернуть FFI-input в Zeroizing, чтобы Vec
+        // heap-buffer был zeroize'д при drop (FFI-border plaintext DEK).
+        let dek = Zeroizing::new(dek);
         let dek_arr = <[u8; 32]>::try_from(dek.as_slice())
             .map_err(|_| FfiError::InvalidArgument("SEC-9 DEK must be exactly 32 bytes".into()))?;
         // Сначала восстанавливаем FFI-side копию (sync), чтобы dek_copy()
