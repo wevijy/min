@@ -27,6 +27,8 @@ use min_crypto::{at_rest, backup, recovery};
 use min_identity::storage::{save_identity, StorageError};
 use sha2::{Digest, Sha256};
 use min_identity::{mnemonic, Destination, PrivateIdentity, TRUNCATED_HASH_LEN};
+use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
+use min_store::roster_invite;
 use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
     SendStatus as CoreSendStatus,
@@ -769,6 +771,53 @@ pub struct BleOutboundChunk {
     pub chunk: Vec<u8>,
 }
 
+// ──────────────── ROSTER R-S3: FFI-shapes (MSGR-CHANNEL/GROUP) ────────────────
+
+/// Mirror `min_store::roster::RosterPolicy` для UniFFI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRosterPolicy {
+    Channel,
+    Group,
+}
+
+/// Mirror `min_store::roster::RosterRole` для UniFFI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRosterRole {
+    Owner,
+    Admin,
+    Member,
+}
+
+/// Возврат `roster_create` — id + invite-blob (caller-стороне сразу есть что
+/// отдать в QR-share, без отдельного `roster_share` вызова).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RosterCreatedInfo {
+    pub roster_id_hex: String,
+    pub invite_bytes: Vec<u8>,
+}
+
+/// Запись roster'а для FFI/UI.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RosterInfo {
+    pub roster_id_hex: String,
+    /// Hex 128-символов (64B X25519 || Ed25519).
+    pub owner_identity_hex: String,
+    pub name: String,
+    pub policy: FfiRosterPolicy,
+    pub my_role: FfiRosterRole,
+    pub created_at_ms: i64,
+    pub joined_at_ms: i64,
+}
+
+/// Запись участника roster'а.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RosterMemberInfo {
+    /// Hex 128-символов (64B PublicIdentity).
+    pub member_identity_hex: String,
+    pub role: FfiRosterRole,
+    pub added_at_ms: i64,
+}
+
 /// FFI-уровневое событие. Аналог `min_node::NodeEvent` с UTF-8 lossy
 /// decoded строками вместо `Vec<u8>` (Kotlin work с `String` приятнее).
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -1143,6 +1192,168 @@ impl NodeApi {
         }
         names.sort();
         Ok(names)
+    }
+
+    // ──────────────── ROSTER R-S3 — owner-managed channels/groups ────────────
+
+    /// Создать новый roster (owner = текущая identity). Возвращает hex id
+    /// и invite-blob (caller → QR / share-button). `name` записывается
+    /// sealed под Tier-2 DEK (если задан).
+    pub fn roster_create(
+        &self,
+        identity: String,
+        name: String,
+        policy: FfiRosterPolicy,
+    ) -> Result<RosterCreatedInfo, FfiError> {
+        let priv_id = self.read_identity(&self.identity_path(&identity)?)?;
+        let owner_id = priv_id.public().to_bytes();
+        let now_ms = current_time_ms();
+        let store = self.open_store(&identity)?;
+        let rust_policy = ffi_policy_to_rust(policy);
+        let roster_id = store
+            .roster_create(&owner_id, &name, rust_policy, now_ms)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let invite = roster_invite::sign_invite(&priv_id, &name, rust_policy, now_ms)
+            .map_err(|e| FfiError::InvalidArgument(format!("invite encode: {e}")))?;
+        Ok(RosterCreatedInfo {
+            roster_id_hex: hex::encode(roster_id),
+            invite_bytes: invite,
+        })
+    }
+
+    /// Принять invite (subscribe-side): валидирует sig владельца, сохраняет
+    /// roster локально как `my_role=member`. НЕ шлёт join-request владельцу
+    /// (для C-S1 owner добавляет членов вручную; join-request — отдельный
+    /// слайс, если понадобится).
+    pub fn roster_accept(
+        &self,
+        identity: String,
+        invite_bytes: Vec<u8>,
+    ) -> Result<RosterInfo, FfiError> {
+        let invite = roster_invite::parse_invite(&invite_bytes)
+            .map_err(|e| FfiError::InvalidArgument(format!("invite parse: {e}")))?;
+        let store = self.open_store(&identity)?;
+        let now_ms = current_time_ms();
+        store
+            .roster_join(
+                invite.roster_id,
+                &invite.owner_identity,
+                &invite.name,
+                invite.policy,
+                invite.created_at_ms,
+                now_ms,
+            )
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let row = store
+            .roster_get(&invite.roster_id)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+            .ok_or_else(|| FfiError::Store("roster vanished after insert".into()))?;
+        Ok(row_to_info(&row))
+    }
+
+    /// Все roster'ы текущей identity (owned + joined), DESC по `joined_at_ms`.
+    pub fn roster_list(&self, identity: String) -> Result<Vec<RosterInfo>, FfiError> {
+        let store = self.open_store(&identity)?;
+        let rows = store
+            .roster_list()
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(rows.iter().map(row_to_info).collect())
+    }
+
+    /// Члены roster'а; владельцу нужен для fan-out (C-S1), member'у — для UI.
+    pub fn roster_members(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+    ) -> Result<Vec<RosterMemberInfo>, FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        let store = self.open_store(&identity)?;
+        let members = store
+            .roster_list_members(&rid)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(members
+            .into_iter()
+            .map(|m| RosterMemberInfo {
+                member_identity_hex: hex::encode(m.member_identity),
+                role: role_to_ffi(m.role),
+                added_at_ms: m.added_at_ms,
+            })
+            .collect())
+    }
+
+    /// Добавить участника (owner/admin only — permission проверяет UI;
+    /// сам Rust не знает кто сейчас юзер). Дубликат `(roster, member)`
+    /// silently ignored (idempotent через INSERT OR IGNORE).
+    pub fn roster_add_member(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+        member_identity_hex: String,
+        role: FfiRosterRole,
+    ) -> Result<(), FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        let mid = parse_member_identity_hex(&member_identity_hex)?;
+        let store = self.open_store(&identity)?;
+        store
+            .roster_add_member(&rid, &mid, ffi_role_to_rust(role), current_time_ms())
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Снять участника.
+    pub fn roster_remove_member(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+        member_identity_hex: String,
+    ) -> Result<(), FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        let mid = parse_member_identity_hex(&member_identity_hex)?;
+        let store = self.open_store(&identity)?;
+        store
+            .roster_remove_member(&rid, &mid)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Удалить roster (каскадно снимает member'ов). Owner-driven: для канала =
+    /// «закрыть»; для группы UI должен сначала уведомить members.
+    pub fn roster_delete(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+    ) -> Result<(), FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        let store = self.open_store(&identity)?;
+        store
+            .roster_delete(&rid)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Сгенерировать свежий invite-blob для уже-owned roster'а (для повторной
+    /// раздачи). Требует, чтобы текущая identity была owner'ом — иначе
+    /// `InvalidArgument`.
+    pub fn roster_share(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+    ) -> Result<Vec<u8>, FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        let priv_id = self.read_identity(&self.identity_path(&identity)?)?;
+        let owner_id = priv_id.public().to_bytes();
+        let store = self.open_store(&identity)?;
+        let row = store
+            .roster_get(&rid)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+            .ok_or_else(|| FfiError::NotFound(format!("roster {roster_id_hex}")))?;
+        if row.owner_identity != owner_id {
+            return Err(FfiError::InvalidArgument(
+                "only roster owner can issue invites".into(),
+            ));
+        }
+        roster_invite::sign_invite(&priv_id, &row.name, row.policy, row.created_at_ms)
+            .map_err(|e| FfiError::InvalidArgument(format!("invite encode: {e}")))
     }
 
     /// Перестроить историю чатов из on-device `messages.db`. Node loop НЕ
@@ -2105,6 +2316,15 @@ impl NodeApi {
         Ok(dir.join("messages.db"))
     }
 
+    /// ROSTER R-S3 — открыть `messages.db` под текущей identity с device-DEK
+    /// (если задан). Используется FFI-методами roster_*; node_loop держит
+    /// собственный Store внутри `min_node::NodeContext`.
+    fn open_store(&self, identity: &str) -> Result<min_store::Store, FfiError> {
+        let path = self.store_path(identity)?;
+        min_store::Store::open(&path, self.dek_copy())
+            .map_err(|e| FfiError::Store(e.to_string()))
+    }
+
     /// Загрузить `config.toml` из `<config_dir>/config.toml`. Отсутствие
     /// файла → default (silent). Ошибка парсинга → warn + default, чтобы
     /// бытовая опечатка не блокировала запуск узла.
@@ -2224,6 +2444,78 @@ fn generate_send_id() -> String {
     let mut rnd = [0u8; 6];
     rand::thread_rng().fill_bytes(&mut rnd);
     format!("snd-{unix_ms}-{}", hex::encode(rnd))
+}
+
+/// Wall-clock unix-ms (для timestamp'ов roster/member). Single source of truth
+/// для ROSTER R-S3: clamp на 0 при невозможном backdrift (UNIX_EPOCH в будущем).
+fn current_time_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+// ROSTER R-S3 conversion helpers — UniFFI shapes ↔ min-store shapes.
+
+fn ffi_policy_to_rust(p: FfiRosterPolicy) -> RosterPolicy {
+    match p {
+        FfiRosterPolicy::Channel => RosterPolicy::Channel,
+        FfiRosterPolicy::Group => RosterPolicy::Group,
+    }
+}
+fn policy_to_ffi(p: RosterPolicy) -> FfiRosterPolicy {
+    match p {
+        RosterPolicy::Channel => FfiRosterPolicy::Channel,
+        RosterPolicy::Group => FfiRosterPolicy::Group,
+    }
+}
+fn ffi_role_to_rust(r: FfiRosterRole) -> RosterRole {
+    match r {
+        FfiRosterRole::Owner => RosterRole::Owner,
+        FfiRosterRole::Admin => RosterRole::Admin,
+        FfiRosterRole::Member => RosterRole::Member,
+    }
+}
+fn role_to_ffi(r: RosterRole) -> FfiRosterRole {
+    match r {
+        RosterRole::Owner => FfiRosterRole::Owner,
+        RosterRole::Admin => FfiRosterRole::Admin,
+        RosterRole::Member => FfiRosterRole::Member,
+    }
+}
+
+fn row_to_info(r: &RosterRow) -> RosterInfo {
+    RosterInfo {
+        roster_id_hex: hex::encode(r.roster_id),
+        owner_identity_hex: hex::encode(r.owner_identity),
+        name: r.name.clone(),
+        policy: policy_to_ffi(r.policy),
+        my_role: role_to_ffi(r.my_role),
+        created_at_ms: r.created_at_ms,
+        joined_at_ms: r.joined_at_ms,
+    }
+}
+
+fn parse_roster_id_hex(s: &str) -> Result<[u8; 16], FfiError> {
+    let v = hex::decode(s)
+        .map_err(|e| FfiError::InvalidArgument(format!("roster_id_hex: {e}")))?;
+    <[u8; 16]>::try_from(v.as_slice()).map_err(|_| {
+        FfiError::InvalidArgument(format!(
+            "roster_id_hex: expected 16 bytes, got {}",
+            v.len()
+        ))
+    })
+}
+
+fn parse_member_identity_hex(s: &str) -> Result<[u8; 64], FfiError> {
+    let v = hex::decode(s)
+        .map_err(|e| FfiError::InvalidArgument(format!("member_identity_hex: {e}")))?;
+    <[u8; 64]>::try_from(v.as_slice()).map_err(|_| {
+        FfiError::InvalidArgument(format!(
+            "member_identity_hex: expected 64 bytes, got {}",
+            v.len()
+        ))
+    })
 }
 
 fn build_identity_info(
