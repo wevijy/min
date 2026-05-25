@@ -23,6 +23,7 @@ import org.min.android.ui.onboarding.OnboardingScreen
 import org.min.android.ui.applock.AppLockSettingsScreen
 import org.min.android.ui.backup.BackupSettingsScreen
 import org.min.android.ui.recovery.RecoverySettingsScreen
+import org.min.android.ui.rosters.RostersScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
 import org.min.android.ui.verify.VerifyScreen
@@ -35,6 +36,7 @@ object Routes {
     const val APPLOCK = "applock"
     const val RECOVERY = "recovery" // IDEXPORT #1: set/change pass + logout
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
+    const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: каналы/группы
     const val CHAT = "chat" // chat/{hash}/{name}
     const val VERIFY = "verify" // verify/{hash}/{name}
 }
@@ -107,6 +109,7 @@ fun MinNavGraph(
                     onOpenAppLock = { navController.navigate(Routes.APPLOCK) },
                     onOpenRecovery = { navController.navigate(Routes.RECOVERY) },
                     onOpenBackup = { navController.navigate(Routes.BACKUP) },
+                    onOpenRosters = { navController.navigate(Routes.ROSTERS) },
                 )
             }
         }
@@ -121,6 +124,9 @@ fun MinNavGraph(
         }
         composable(Routes.BACKUP) {
             BackupSettingsScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.ROSTERS) {
+            RostersScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.NET) {
             val activity = LocalContext.current as ComponentActivity

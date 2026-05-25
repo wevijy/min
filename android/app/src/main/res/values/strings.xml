@@ -250,4 +250,21 @@
     <string name="backup_wipe_confirm">Стереть и восстановить</string>
     <string name="backup_restored">Аккаунт восстановлен</string>
     <string name="backup_restore_fail">Не удалось восстановить из копии</string>
+    <!-- MSGR-CHANNEL/GROUP UI-1: roster список + создание + invite-QR -->
+    <string name="s_rosters">Каналы и группы</string>
+    <string name="s_rosters_sub">Создавать и подписываться через QR</string>
+    <string name="rosters_title">Каналы и группы</string>
+    <string name="rosters_empty">Пока ни одного. Создайте свой или примите приглашение.</string>
+    <string name="rosters_create">Создать</string>
+    <string name="rosters_create_title">Новый канал или группа</string>
+    <string name="rosters_name_label">Название</string>
+    <string name="rosters_policy_channel">Канал (только владелец постит)</string>
+    <string name="rosters_policy_group">Группа (все участники постят)</string>
+    <string name="rosters_role_owner">Владелец</string>
+    <string name="rosters_role_admin">Админ</string>
+    <string name="rosters_role_member">Участник</string>
+    <string name="rosters_invite_loading">Готовим QR…</string>
+    <string name="rosters_invite_error">Не удалось получить приглашение</string>
+    <string name="rosters_invite_hint">Покажите QR — собеседник отсканирует и присоединится.</string>
+    <string name="rosters_cancel">Отмена</string>
 </resources>
