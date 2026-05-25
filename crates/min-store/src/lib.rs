@@ -27,6 +27,7 @@ pub mod proof;
 pub mod propagation;
 pub mod retry;
 pub mod roster;
+pub mod roster_invite;
 
 #[derive(Debug, Error)]
 pub enum StoreError {

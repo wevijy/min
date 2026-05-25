@@ -1667,7 +1667,9 @@ dependencies = [
 name = "min-store"
 version = "0.0.1"
 dependencies = [
+ "hex",
  "min-crypto",
+ "min-identity",
  "rand 0.8.6",
  "rusqlite",
  "sha2",
