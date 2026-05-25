@@ -149,6 +149,48 @@ pub fn build_lxmf_delete_datapacket(
     Ok((wire, packet_hash))
 }
 
+/// GROUP-leave-wire S2: построить roster-leave meta-msg к owner'у roster'а R.
+/// Тонкая обёртка над [`min_lxmf::build_roster_leave`] + Layer-3 шифрование.
+pub fn build_lxmf_roster_leave_datapacket(
+    me: &PrivateIdentity,
+    recipient_pub: &PublicIdentity,
+    owner_hash: [u8; TRUNCATED_HASH_LEN],
+    timestamp: f64,
+    roster_id_hex: &str,
+) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
+    let lxmf_bytes =
+        min_lxmf::build_roster_leave(me, owner_hash, timestamp, roster_id_hex);
+    let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
+    let packet = DataPacket::new(owner_hash, envelope, CONTEXT_NONE);
+    let wire = packet.to_bytes();
+    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
+    Ok((wire, packet_hash))
+}
+
+/// GROUP-remove-wire S2: построить roster-remove meta-msg к исключённому
+/// member'у. Тонкая обёртка над [`min_lxmf::build_roster_remove`] + Layer-3.
+pub fn build_lxmf_roster_remove_datapacket(
+    me: &PrivateIdentity,
+    recipient_pub: &PublicIdentity,
+    member_hash: [u8; TRUNCATED_HASH_LEN],
+    timestamp: f64,
+    roster_id_hex: &str,
+    member_identity_hex: &str,
+) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
+    let lxmf_bytes = min_lxmf::build_roster_remove(
+        me,
+        member_hash,
+        timestamp,
+        roster_id_hex,
+        member_identity_hex,
+    );
+    let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
+    let packet = DataPacket::new(member_hash, envelope, CONTEXT_NONE);
+    let wire = packet.to_bytes();
+    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
+    Ok((wire, packet_hash))
+}
+
 /// Обернуть УЖЕ готовые LXMF wire-байты (оригинальная подпись отправителя
 /// сохранена) в зашифрованный DataPacket для propagation-доставки получателю
 /// (Шаг 4.5 Phase 2b-3). В отличие от [`build_lxmf_datapacket`] НЕ строит и

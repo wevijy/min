@@ -165,6 +165,7 @@ pub struct NodeContext {
 fn emit_lxmf_or_apply_receipt(
     tx: &Option<mpsc::Sender<NodeEvent>>,
     store: &min_store::Store,
+    me: &PrivateIdentity,
     lxmf: crate::events::LxmfOutcome,
 ) {
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
@@ -229,6 +230,21 @@ fn emit_lxmf_or_apply_receipt(
         // обеспечивает что unverified-typing обнулён до сюда.
         if lxmf.typing {
             emit(tx, NodeEvent::TypingReceived { peer_hash: lxmf.source_hash });
+            return;
+        }
+        // GROUP-leave-wire S2: member выходит из roster. Я-owner-R?
+        // sender — реальный member R? Если да → roster_remove_member +
+        // RosterMemberLeft. Mirror C-S2 forge-protection: mismatch/unknown
+        // → silent drop (атакер не получит UI-event, не пошевелит state).
+        if let Some(roster_id_hex) = lxmf.roster_leave.as_deref() {
+            apply_incoming_roster_leave(tx, store, me, lxmf.source_hash, roster_id_hex);
+            return;
+        }
+        // GROUP-remove-wire S2: owner R исключил member. sender == owner?
+        // Если member == me → roster_delete + RosterRemovedSelf; иначе →
+        // roster_remove_member + RosterMemberRemoved. Forge → silent drop.
+        if let Some(rr) = lxmf.roster_remove.as_ref() {
+            apply_incoming_roster_remove(tx, store, me, lxmf.source_hash, rr);
             return;
         }
     }
@@ -396,6 +412,135 @@ fn apply_incoming_reaction(
         Ok(n) => try_apply("inbox", n),
         Err(e) => warn!(error = %e, "inbox_set_reaction failed (incoming react drop)"),
     }
+}
+
+/// GROUP-leave-wire S2: применить incoming roster-leave. Mirror C-S2
+/// forge-protection — silent drop при любом mismatch (атакер не получит
+/// UI-event и не пошевелит state). Я-owner-R и sender — реальный member
+/// R → roster_remove_member + RosterMemberLeft.
+fn apply_incoming_roster_leave(
+    tx: &Option<mpsc::Sender<NodeEvent>>,
+    store: &min_store::Store,
+    me: &PrivateIdentity,
+    source_hash: [u8; 16],
+    roster_id_hex: &str,
+) {
+    let Some(roster_id) = parse_roster_id_hex_node(roster_id_hex) else {
+        return;
+    };
+    let row = match store.roster_get(&roster_id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, "roster_get failed (rost_leave drop)");
+            return;
+        }
+    };
+    // Я-owner-R? Если roster есть локально, но я не owner — silent drop
+    // (я просто член; leave должен идти owner'у, не member'у).
+    if row.owner_identity != me.public().to_bytes() {
+        return;
+    }
+    // sender — реальный member R? Сравниваем 16B-hash через PublicIdentity.
+    let members = match store.roster_list_members(&roster_id) {
+        Ok(m) => m,
+        Err(e) => {
+            warn!(error = %e, "roster_list_members failed (rost_leave drop)");
+            return;
+        }
+    };
+    let matched = members.into_iter().find_map(|m| {
+        let pk = min_identity::PublicIdentity::from_bytes(&m.member_identity).ok()?;
+        (pk.hash() == source_hash).then_some(m.member_identity)
+    });
+    let Some(member_identity) = matched else {
+        return;
+    };
+    if let Err(e) = store.roster_remove_member(&roster_id, &member_identity) {
+        warn!(error = %e, "roster_remove_member failed (rost_leave drop)");
+        return;
+    }
+    emit(
+        tx,
+        NodeEvent::RosterMemberLeft {
+            roster_id_hex: roster_id_hex.to_string(),
+            member_source_hash: source_hash,
+        },
+    );
+}
+
+/// GROUP-remove-wire S2: применить incoming roster-remove. Mirror C-S2
+/// forge-protection. sender == hash(owner) — обязательно. Если member ==
+/// me (по 64B pubkey, НЕ 16B hash — collision risk) → roster_delete +
+/// RosterRemovedSelf; иначе → roster_remove_member + RosterMemberRemoved.
+fn apply_incoming_roster_remove(
+    tx: &Option<mpsc::Sender<NodeEvent>>,
+    store: &min_store::Store,
+    me: &PrivateIdentity,
+    source_hash: [u8; 16],
+    rr: &min_lxmf::RosterRemoveRef,
+) {
+    let Some(roster_id) = parse_roster_id_hex_node(&rr.roster_id_hex) else {
+        return;
+    };
+    let row = match store.roster_get(&roster_id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, "roster_get failed (rost_remove drop)");
+            return;
+        }
+    };
+    let owner_pub = match min_identity::PublicIdentity::from_bytes(&row.owner_identity) {
+        Ok(p) => p,
+        Err(_) => {
+            warn!("roster.owner_identity corrupt (rost_remove drop)");
+            return;
+        }
+    };
+    if owner_pub.hash() != source_hash {
+        return;
+    }
+    let Some(member_identity) = parse_member_identity_hex(&rr.member_identity_hex) else {
+        return;
+    };
+    if member_identity == me.public().to_bytes() {
+        if let Err(e) = store.roster_delete(&roster_id) {
+            warn!(error = %e, "roster_delete self failed (rost_remove drop)");
+            return;
+        }
+        emit(
+            tx,
+            NodeEvent::RosterRemovedSelf {
+                roster_id_hex: rr.roster_id_hex.clone(),
+            },
+        );
+    } else {
+        if let Err(e) = store.roster_remove_member(&roster_id, &member_identity) {
+            warn!(error = %e, "roster_remove_member failed (rost_remove drop)");
+            return;
+        }
+        emit(
+            tx,
+            NodeEvent::RosterMemberRemoved {
+                roster_id_hex: rr.roster_id_hex.clone(),
+                member_identity_hex: rr.member_identity_hex.clone(),
+            },
+        );
+    }
+}
+
+/// GROUP-remove-wire helper: hex(64B pubkey) → 64B. Возврат `None` =
+/// невалидный (drop). Длина = 128 hex chars (mirror MEMBER_IDENTITY_HEX_LEN).
+fn parse_member_identity_hex(s: &str) -> Option<[u8; 64]> {
+    if s.len() != 128 {
+        return None;
+    }
+    let mut out = [0u8; 64];
+    for i in 0..64 {
+        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 /// Push event в `events_tx`, если он есть. Overflow логируется warn'ом,
@@ -1024,7 +1169,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             &lxmf, &store, &me,
                                                                         );
                                                                     emit_lxmf_or_apply_receipt(
-                                                                        &events_tx, &store, lxmf,
+                                                                        &events_tx, &store, &me,
+                                                                        lxmf,
                                                                     );
                                                                     broadcast_relay_packets(
                                                                         relay_pkts, &transport,
@@ -1073,7 +1219,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 let relay_pkts =
                                                     prepare_relay_packets(&lxmf, &store, &me);
                                                 emit_lxmf_or_apply_receipt(
-                                                    &events_tx, &store, lxmf,
+                                                    &events_tx, &store, &me, lxmf,
                                                 );
                                                 broadcast_relay_packets(
                                                     relay_pkts, &transport,
@@ -1131,7 +1277,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     if let Some(lxmf) = outcome.lxmf {
                                         let relay_pkts =
                                             prepare_relay_packets(&lxmf, &store, &me);
-                                        emit_lxmf_or_apply_receipt(&events_tx, &store, lxmf);
+                                        emit_lxmf_or_apply_receipt(&events_tx, &store, &me, lxmf);
                                         broadcast_relay_packets(relay_pkts, &transport).await;
                                     }
                                 }
@@ -2110,6 +2256,82 @@ async fn handle_command<T: Transport>(
                 "SendTyping: sent opportunistic",
             );
         }
+        NodeCommand::SendRosterLeave { owner_hash, roster_id_hex } => {
+            // GROUP-leave-wire S2: HIT-only opportunistic; Android уже
+            // выполнил roster_delete локально, здесь только wire-нотификация
+            // owner'а. Path-miss → silent drop (volatile membership-sync).
+            let Some(path_entry) = path_table.get(&owner_hash) else {
+                tracing::debug!(
+                    owner = %hex::encode(owner_hash),
+                    roster = %roster_id_hex,
+                    "SendRosterLeave: no path — silent drop",
+                );
+                return;
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            match crate::sender::build_lxmf_roster_leave_datapacket(
+                me,
+                &recipient_pub,
+                owner_hash,
+                timestamp,
+                &roster_id_hex,
+            ) {
+                Ok((wire, _)) => {
+                    transport.broadcast(wire).await;
+                    tracing::debug!(
+                        owner = %hex::encode(owner_hash),
+                        roster = %roster_id_hex,
+                        "SendRosterLeave: sent opportunistic",
+                    );
+                }
+                Err(e) => warn!(error = ?e, "SendRosterLeave builder failed"),
+            }
+        }
+        NodeCommand::SendRosterRemove {
+            member_hash,
+            roster_id_hex,
+            member_identity_hex,
+        } => {
+            // GROUP-remove-wire S2: HIT-only; owner уже вызвал
+            // roster_remove_member локально, здесь только wire-нотификация
+            // исключённому member'у (его UI закроет roster). Scope-cut:
+            // notification остальных members = carry [GROUP-remove-wire-fanout].
+            let Some(path_entry) = path_table.get(&member_hash) else {
+                tracing::debug!(
+                    member = %hex::encode(member_hash),
+                    roster = %roster_id_hex,
+                    "SendRosterRemove: no path — silent drop",
+                );
+                return;
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            match crate::sender::build_lxmf_roster_remove_datapacket(
+                me,
+                &recipient_pub,
+                member_hash,
+                timestamp,
+                &roster_id_hex,
+                &member_identity_hex,
+            ) {
+                Ok((wire, _)) => {
+                    transport.broadcast(wire).await;
+                    tracing::debug!(
+                        member = %hex::encode(member_hash),
+                        roster = %roster_id_hex,
+                        "SendRosterRemove: sent opportunistic",
+                    );
+                }
+                Err(e) => warn!(error = ?e, "SendRosterRemove builder failed"),
+            }
+        }
     }
 }
 
@@ -2953,12 +3175,72 @@ mod tests {
             delete_target_ts: None,
             relayed_from: None,
             typing: false,
+            roster_leave: None,
+            roster_remove: None,
+        }
+    }
+
+    /// GROUP-leave-wire S2: empty-meta outcome.
+    fn fake_outcome_roster_leave(
+        source_hash: [u8; 16],
+        roster_id_hex: &str,
+        verified: bool,
+    ) -> LxmfOutcome {
+        LxmfOutcome {
+            source_hash,
+            timestamp: 1.0,
+            title: Vec::new(),
+            content: Vec::new(),
+            verified,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+            read_to: None,
+            reaction: None,
+            channel_id: None,
+            edit_ref: None,
+            delete_target_ts: None,
+            relayed_from: None,
+            typing: false,
+            roster_leave: Some(roster_id_hex.to_string()),
+            roster_remove: None,
+        }
+    }
+
+    /// GROUP-remove-wire S2: empty-meta outcome.
+    fn fake_outcome_roster_remove(
+        source_hash: [u8; 16],
+        roster_id_hex: &str,
+        member_identity_hex: &str,
+    ) -> LxmfOutcome {
+        LxmfOutcome {
+            source_hash,
+            timestamp: 1.0,
+            title: Vec::new(),
+            content: Vec::new(),
+            verified: true,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+            read_to: None,
+            reaction: None,
+            channel_id: None,
+            edit_ref: None,
+            delete_target_ts: None,
+            relayed_from: None,
+            typing: false,
+            roster_leave: None,
+            roster_remove: Some(min_lxmf::RosterRemoveRef {
+                roster_id_hex: roster_id_hex.to_string(),
+                member_identity_hex: member_identity_hex.to_string(),
+            }),
         }
     }
 
     #[test]
     fn channel_post_with_valid_owner_sender_emits_event() {
         let owner = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
         let owner_id = owner.public().to_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
@@ -2967,7 +3249,7 @@ mod tests {
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_channel(owner.public().hash(), &rid_hex, b"hello");
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, outcome);
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
         let ev = rx.try_recv().expect("должно прийти событие");
         match ev {
             NodeEvent::ChannelPostReceived {
@@ -2988,6 +3270,7 @@ mod tests {
     #[test]
     fn channel_post_with_forged_sender_silently_dropped() {
         let owner = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
         let owner_id = owner.public().to_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
@@ -2998,7 +3281,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // attacker.hash != owner.hash, но channel_id корректен — forge.
         let outcome = fake_outcome_channel(attacker.public().hash(), &rid_hex, b"evil");
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, outcome);
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
         assert!(
             rx.try_recv().is_err(),
             "forged sender ⇒ silent drop, НЕ ChannelPostReceived и НЕ LxmfReceived"
@@ -3007,20 +3290,197 @@ mod tests {
 
     #[test]
     fn channel_post_for_unknown_roster_silently_dropped() {
+        let me = PrivateIdentity::generate();
         let store = min_store::Store::open_in_memory().unwrap();
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // Roster в store нет.
         let outcome = fake_outcome_channel([7u8; 16], "00".repeat(16).as_str(), b"x");
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, outcome);
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
         assert!(rx.try_recv().is_err(), "неизвестный roster ⇒ silent drop");
     }
 
     #[test]
     fn channel_post_with_invalid_hex_silently_dropped() {
+        let me = PrivateIdentity::generate();
         let store = min_store::Store::open_in_memory().unwrap();
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_channel([7u8; 16], "not-hex-32-char-zzzzzzzzzzzzzzz", b"x");
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, outcome);
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
         assert!(rx.try_recv().is_err());
+    }
+
+    // ---------------- GROUP-leave-wire / GROUP-remove-wire S2 ----------------
+
+    /// owner получает leave от member'а — member пропадает из roster_members.
+    #[test]
+    fn roster_leave_owner_removes_member_emits_left() {
+        let owner = PrivateIdentity::generate();
+        let member = PrivateIdentity::generate();
+        let owner_id = owner.public().to_bytes();
+        let member_id = member.public().to_bytes();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)
+            .unwrap();
+        store
+            .roster_add_member(&rid, &member_id, min_store::roster::RosterRole::Member, 1_000)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let outcome = fake_outcome_roster_leave(member.public().hash(), &rid_hex, true);
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, &owner, outcome);
+        match rx.try_recv().expect("должно прийти событие") {
+            NodeEvent::RosterMemberLeft { roster_id_hex, member_source_hash } => {
+                assert_eq!(roster_id_hex, rid_hex);
+                assert_eq!(member_source_hash, member.public().hash());
+            }
+            other => panic!("ожидали RosterMemberLeft, получили {other:?}"),
+        }
+        let members = store.roster_list_members(&rid).unwrap();
+        // Только owner остался (он автодобавлен в roster_create).
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].member_identity, owner_id);
+    }
+
+    /// SEC-5: from_parsed обнуляет roster_leave/roster_remove при !verified
+    /// (атакер не может выгнать member'а из чужой группы / не может
+    /// фальсифицировать remove от имени owner'а). Тест построен на реальном
+    /// build_roster_leave/build_roster_remove → parse round-trip, чтобы не
+    /// конструировать LxmfMessage руками (часть полей приватны).
+    #[test]
+    fn from_parsed_strips_roster_meta_on_unverified() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [0xAAu8; 16];
+        let rid_hex = "aa".repeat(16);
+        // roster_leave round-trip
+        let wire = min_lxmf::build_roster_leave(&alice, bob_dest, 1.0, &rid_hex);
+        let parsed = min_lxmf::parse(&wire).expect("parse roster_leave");
+        let stripped = LxmfOutcome::from_parsed(parsed.clone(), false);
+        assert!(stripped.roster_leave.is_none(), "SEC-5: roster_leave обнулён");
+        let kept = LxmfOutcome::from_parsed(parsed, true);
+        assert_eq!(kept.roster_leave.as_deref(), Some(rid_hex.as_str()));
+        // roster_remove round-trip
+        let mid_hex = "cc".repeat(64);
+        let wire2 = min_lxmf::build_roster_remove(&alice, bob_dest, 1.0, &rid_hex, &mid_hex);
+        let parsed2 = min_lxmf::parse(&wire2).expect("parse roster_remove");
+        let stripped2 = LxmfOutcome::from_parsed(parsed2.clone(), false);
+        assert!(stripped2.roster_remove.is_none(), "SEC-5: roster_remove обнулён");
+        let kept2 = LxmfOutcome::from_parsed(parsed2, true);
+        let rr = kept2.roster_remove.expect("verified ветка пробрасывает");
+        assert_eq!(rr.roster_id_hex, rid_hex);
+        assert_eq!(rr.member_identity_hex, mid_hex);
+    }
+
+    /// sender_hash не matches ни одного member → silent drop (forge-protection).
+    #[test]
+    fn roster_leave_forged_sender_not_member_silent_drop() {
+        let owner = PrivateIdentity::generate();
+        let attacker = PrivateIdentity::generate();
+        let owner_id = owner.public().to_bytes();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let outcome = fake_outcome_roster_leave(attacker.public().hash(), &rid_hex, true);
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, &owner, outcome);
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// member_identity == me → roster_delete + RosterRemovedSelf.
+    #[test]
+    fn roster_remove_self_emits_removed_self() {
+        let owner = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let owner_id = owner.public().to_bytes();
+        let me_id = me.public().to_bytes();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)
+            .unwrap();
+        store
+            .roster_add_member(&rid, &me_id, min_store::roster::RosterRole::Member, 1_000)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        let me_id_hex = hex::encode(me_id);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let outcome = fake_outcome_roster_remove(owner.public().hash(), &rid_hex, &me_id_hex);
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
+        match rx.try_recv().expect("должно прийти событие") {
+            NodeEvent::RosterRemovedSelf { roster_id_hex } => {
+                assert_eq!(roster_id_hex, rid_hex);
+            }
+            other => panic!("ожидали RosterRemovedSelf, получили {other:?}"),
+        }
+        // Roster удалён локально (cascade snimet members через FK).
+        assert!(store.roster_get(&rid).unwrap().is_none());
+    }
+
+    /// Другой member удалён → roster_remove_member + RosterMemberRemoved.
+    #[test]
+    fn roster_remove_other_emits_removed() {
+        let owner = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let owner_id = owner.public().to_bytes();
+        let me_id = me.public().to_bytes();
+        let bob_id = bob.public().to_bytes();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)
+            .unwrap();
+        store
+            .roster_add_member(&rid, &me_id, min_store::roster::RosterRole::Member, 1_000)
+            .unwrap();
+        store
+            .roster_add_member(&rid, &bob_id, min_store::roster::RosterRole::Member, 1_000)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        let bob_id_hex = hex::encode(bob_id);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let outcome = fake_outcome_roster_remove(owner.public().hash(), &rid_hex, &bob_id_hex);
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
+        match rx.try_recv().expect("должно прийти событие") {
+            NodeEvent::RosterMemberRemoved {
+                roster_id_hex,
+                member_identity_hex,
+            } => {
+                assert_eq!(roster_id_hex, rid_hex);
+                assert_eq!(member_identity_hex, bob_id_hex);
+            }
+            other => panic!("ожидали RosterMemberRemoved, получили {other:?}"),
+        }
+        // Roster жив, но Bob убран; me + owner остались.
+        let members = store.roster_list_members(&rid).unwrap();
+        assert_eq!(members.len(), 2);
+        assert!(members.iter().all(|m| m.member_identity != bob_id));
+    }
+
+    /// sender_hash ≠ hash(owner) → silent drop (forge).
+    #[test]
+    fn roster_remove_forged_owner_silent_drop() {
+        let owner = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let attacker = PrivateIdentity::generate();
+        let owner_id = owner.public().to_bytes();
+        let me_id = me.public().to_bytes();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)
+            .unwrap();
+        store
+            .roster_add_member(&rid, &me_id, min_store::roster::RosterRole::Member, 1_000)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        let me_id_hex = hex::encode(me_id);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        // attacker.hash != owner.hash → silent drop.
+        let outcome = fake_outcome_roster_remove(attacker.public().hash(), &rid_hex, &me_id_hex);
+        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
+        assert!(rx.try_recv().is_err());
+        // Roster и me целы.
+        assert!(store.roster_get(&rid).unwrap().is_some());
+        assert_eq!(store.roster_list_members(&rid).unwrap().len(), 2);
     }
 }

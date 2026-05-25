@@ -4,7 +4,7 @@
 //! `NodeEvent` несёт сырые байты (`Vec<u8>`) — UTF-8 lossy decode делает caller
 //! (FFI слой при сериализации в Kotlin `String`).
 
-use min_lxmf::{EditRef, ReactionRef};
+use min_lxmf::{EditRef, ReactionRef, RosterRemoveRef};
 use min_packet::ProofKind;
 use min_store::ReactionSide;
 use min_transport::TransportAddr;
@@ -167,6 +167,30 @@ pub enum NodeEvent {
     /// показать «X печатает…» на 8 секунд (debounce); каждый новый
     /// TypingReceived продлевает таймер. Verified-only (SEC-5 strip).
     TypingReceived { peer_hash: [u8; 16] },
+    /// GROUP-leave-wire: owner получил от member'а сигнал «я выхожу из
+    /// roster R». Sender верифицирован: `member_source_hash` совпадает с
+    /// `hash(member_identity)` одного из `roster_list_members(R)`. node.rs
+    /// уже выполнил `roster_remove_member`. UI обновляет список members.
+    RosterMemberLeft {
+        roster_id_hex: String,
+        member_source_hash: [u8; 16],
+    },
+    /// GROUP-remove-wire: owner roster'а R удалил member M. Этот event
+    /// эмитится у member'а **который НЕ был удалён** (другой участник
+    /// группы). Sender верифицирован как owner. node.rs уже выполнил
+    /// `roster_remove_member`. UI обновляет список. Scope-cut: в S2
+    /// рассылка идёт только удалённому member'у (см. RosterRemovedSelf);
+    /// notification остальных = carry [GROUP-remove-wire-fanout].
+    RosterMemberRemoved {
+        roster_id_hex: String,
+        member_identity_hex: String,
+    },
+    /// GROUP-remove-wire: меня удалили из roster R. node.rs выполнил
+    /// `roster_delete(R)` локально. UI закрывает RosterViewScreen и
+    /// скрывает roster из списка. Sender верифицирован как owner.
+    RosterRemovedSelf {
+        roster_id_hex: String,
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -299,6 +323,25 @@ pub enum NodeCommand {
     SendTyping {
         peer_hash: [u8; 16],
     },
+    /// GROUP-leave-wire: послать owner'у сигнал «я выхожу из roster R».
+    /// Caller (Android) уже выполнил локально `roster_delete(R)` — node.rs
+    /// здесь ТОЛЬКО строит meta-LXMF и broadcast'ит, без self-mutation.
+    /// HIT-only (mirror SendReadReceipt) — volatile membership-sync, в
+    /// propagation не сваливаем; path-miss → silent drop.
+    SendRosterLeave {
+        owner_hash: [u8; 16],
+        roster_id_hex: String,
+    },
+    /// GROUP-remove-wire: owner посылает удалённому member'у сигнал
+    /// «ты исключён из roster R». Caller (Android) уже выполнил
+    /// `roster_remove_member` локально. Scope-cut: в S2 рассылка только
+    /// удалённому member'у; уведомление остальных members = carry
+    /// [GROUP-remove-wire-fanout]. HIT-only.
+    SendRosterRemove {
+        member_hash: [u8; 16],
+        roster_id_hex: String,
+        member_identity_hex: String,
+    },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был
@@ -377,6 +420,18 @@ pub struct LxmfOutcome {
     /// обнуляется на !verified (атакующий не может подделать typing-индикацию
     /// от контакта).
     pub typing: bool,
+    /// GROUP-leave-wire: roster_id_hex (`min:rost_leave`), member выходит из
+    /// roster R. node.rs резолвит R локально, проверяет я-owner, проверяет
+    /// sender_hash matches один из member-identities, мутирует
+    /// `roster_remove_member`, эмитит `RosterMemberLeft`. SEC-5: обнуляется
+    /// на !verified (атакующий не может выгнать member'а из чужой группы).
+    pub roster_leave: Option<String>,
+    /// GROUP-remove-wire: пара `(roster_id_hex, member_identity_hex)`
+    /// (`min:rost_rem_r/_m`), owner R исключает member M. node.rs резолвит
+    /// R, проверяет sender_hash == hash(owner_identity), и либо
+    /// `roster_delete(R)` (если M == me, эмитит RosterRemovedSelf), либо
+    /// `roster_remove_member` (эмитит RosterMemberRemoved). SEC-5 strip.
+    pub roster_remove: Option<RosterRemoveRef>,
 }
 
 impl LxmfOutcome {
@@ -404,6 +459,8 @@ impl LxmfOutcome {
                 delete_target_ts: lxmf.delete_target_ts,
                 relayed_from: lxmf.relayed_from,
                 typing: lxmf.typing,
+                roster_leave: lxmf.roster_leave,
+                roster_remove: lxmf.roster_remove,
             }
         } else {
             Self {
@@ -422,6 +479,8 @@ impl LxmfOutcome {
                 delete_target_ts: None,
                 relayed_from: None,
                 typing: false,
+                roster_leave: None,
+                roster_remove: None,
             }
         }
     }

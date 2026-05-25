@@ -975,6 +975,25 @@ pub enum NodeEvent {
     /// MSGR-TYPING: peer прислал typing-marker. UI показывает «X печатает…»
     /// 8 секунд; каждый новый event продлевает таймер. Verified-only.
     TypingReceived { peer_hash_hex: String },
+    /// GROUP-leave-wire S2: owner получил от member'а сигнал «я выхожу».
+    /// node.rs уже выполнил `roster_remove_member`. UI обновляет список.
+    /// `member_source_hash_hex` = truncated 16B dest_hash отправителя.
+    RosterMemberLeft {
+        roster_id_hex: String,
+        member_source_hash_hex: String,
+    },
+    /// GROUP-remove-wire S2: owner roster'а удалил member M; этот event
+    /// эмитится у member'а **не равного M** (другой участник). node.rs уже
+    /// выполнил `roster_remove_member`. UI обновляет список members.
+    /// `member_identity_hex` = 64B pubkey исключённого (128 hex char).
+    RosterMemberRemoved {
+        roster_id_hex: String,
+        member_identity_hex: String,
+    },
+    /// GROUP-remove-wire S2: меня удалили из roster R. node.rs выполнил
+    /// `roster_delete(R)` локально. UI закрывает RosterViewScreen и
+    /// скрывает roster из списка.
+    RosterRemovedSelf { roster_id_hex: String },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1122,6 +1141,23 @@ impl From<CoreEvent> for NodeEvent {
             CoreEvent::TypingReceived { peer_hash } => NodeEvent::TypingReceived {
                 peer_hash_hex: hex::encode(peer_hash),
             },
+            CoreEvent::RosterMemberLeft {
+                roster_id_hex,
+                member_source_hash,
+            } => NodeEvent::RosterMemberLeft {
+                roster_id_hex,
+                member_source_hash_hex: hex::encode(member_source_hash),
+            },
+            CoreEvent::RosterMemberRemoved {
+                roster_id_hex,
+                member_identity_hex,
+            } => NodeEvent::RosterMemberRemoved {
+                roster_id_hex,
+                member_identity_hex,
+            },
+            CoreEvent::RosterRemovedSelf { roster_id_hex } => {
+                NodeEvent::RosterRemovedSelf { roster_id_hex }
+            }
         }
     }
 }
@@ -2378,6 +2414,57 @@ impl NodeApi {
         state
             .commands_tx
             .try_send(CoreCommand::SendTyping { peer_hash })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// GROUP-leave-wire S2: послать owner'у roster'а R сигнал «я выхожу».
+    /// Caller (Android) уже выполнил локально `roster_delete(R)`; здесь
+    /// только wire-нотификация. HIT-only opportunistic; path-miss → silent.
+    pub async fn send_roster_leave(
+        &self,
+        owner_hash_hex: String,
+        roster_id_hex: String,
+    ) -> Result<(), FfiError> {
+        let owner_hash = parse_dest_hash(&owner_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::SendRosterLeave { owner_hash, roster_id_hex })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// GROUP-remove-wire S2: owner посылает исключённому member'у сигнал
+    /// «ты удалён из roster R». Caller (Android) уже выполнил локально
+    /// `roster_remove_member`. HIT-only; path-miss → silent.
+    pub async fn send_roster_remove(
+        &self,
+        member_hash_hex: String,
+        roster_id_hex: String,
+        member_identity_hex: String,
+    ) -> Result<(), FfiError> {
+        let member_hash = parse_dest_hash(&member_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::SendRosterRemove {
+                member_hash,
+                roster_id_hex,
+                member_identity_hex,
+            })
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => {
                     FfiError::Transport("command buffer full".to_string())
