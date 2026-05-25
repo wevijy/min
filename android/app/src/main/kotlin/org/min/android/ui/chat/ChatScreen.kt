@@ -83,6 +83,9 @@ fun ChatScreen(
     // MSGR-REPLY R3: цитируемое сообщение (transient, per-chat —
     // как ttlSel; сброс при смене чата ключом peerHashHex).
     var pendingReply by remember(peerHashHex) { mutableStateOf<String?>(null) }
+    // MSGR-EDITDEL B5: state для EditDialog (open при tap «Изменить»
+    // в Bubble menu; closed после save/cancel).
+    var editingMsg by remember(peerHashHex) { mutableStateOf<ChatMsg?>(null) }
     // MSGR-ATTACH R4c (P1): системный photo-picker (без runtime-
     // permission). Выбор → читаем байты + mime → отправляем как
     // FIELD_IMAGE (малое opportunistic; большое → честный FAILED,
@@ -330,6 +333,14 @@ fun ChatScreen(
                         onReact = msg.lxmfTimestampF64?.let { ts ->
                             { emoji -> nodeVm.react(peerHashHex, ts, emoji) }
                         },
+                        // MSGR-EDITDEL B5: Edit/Delete доступны только
+                        // для моих own messages с wire-ts (mirror REACT).
+                        onEdit = if (msg.mine && msg.lxmfTimestampF64 != null) {
+                            { editingMsg = msg }
+                        } else null,
+                        onDelete = if (msg.mine && msg.lxmfTimestampF64 != null) {
+                            { nodeVm.sendDeleteMessage(peerHashHex, msg.lxmfTimestampF64) }
+                        } else null,
                     )
                 }
             }
@@ -465,6 +476,38 @@ fun ChatScreen(
                     )
                 }
             }
+        }
+
+        // MSGR-EDITDEL B5: Edit-диалог (открывается из Bubble long-press →
+        // «Изменить»). Pre-fill текущим editContent ?: text; save → sendEdit.
+        editingMsg?.let { m ->
+            var text by remember(m.id) { mutableStateOf(m.editContent ?: m.text) }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { editingMsg = null },
+                title = { Text(stringResource(R.string.chat_edit_title)) },
+                text = {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = text,
+                        onValueChange = { v: String -> text = v.take(8192) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            nodeVm.sendEdit(peerHashHex, m.lxmfTimestampF64, text.trim())
+                            editingMsg = null
+                        },
+                        enabled = text.trim().isNotEmpty()
+                            && text.trim() != (m.editContent ?: m.text),
+                    ) { Text(stringResource(R.string.chat_edit_save)) }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { editingMsg = null }) {
+                        Text(stringResource(R.string.rosters_cancel))
+                    }
+                },
+            )
         }
     }
 }

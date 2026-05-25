@@ -283,4 +283,11 @@
     <string name="rosters_post_send">Send</string>
     <string name="rosters_delete_title">Delete?</string>
     <string name="rosters_delete_confirm">Delete \"%1$s\"? This removes all members.</string>
+    <!-- MSGR-EDITDEL B5: Edit/Delete UI in chat -->
+    <string name="chat_edit">Edit</string>
+    <string name="chat_delete">Delete</string>
+    <string name="chat_edit_title">Edit message</string>
+    <string name="chat_edit_save">Save</string>
+    <string name="chat_msg_edited">(edited)</string>
+    <string name="chat_msg_deleted">Message deleted</string>
 </resources>

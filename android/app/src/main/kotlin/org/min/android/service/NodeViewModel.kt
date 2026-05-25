@@ -202,6 +202,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         lxmfTimestampF64 = h.lxmfTimestampF64,
                         reactionMineEmoji = h.reactionMineEmoji,
                         reactionTheirsEmoji = h.reactionTheirsEmoji,
+                        // MSGR-EDITDEL (v12): edit/delete переживают рестарт.
+                        editContent = h.editContent,
+                        editAtMs = h.editAtMs,
+                        deletedAtMs = h.deletedAtMs,
                     ),
                 )
                 val prev = chatMap[h.peerHashHex]
@@ -450,6 +454,34 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
+            is NodeEvent.EditApplied -> {
+                // MSGR-EDITDEL: peer редактирует своё ранее присланное → находим
+                // ChatMsg по lxmf_timestamp_f64 == target_ts (тот же primitive
+                // что REACT), копируем editContent + editAtMs.
+                val list = msgMap[ev.peerHashHex] ?: return
+                val target = ev.targetTsF64
+                val i = list.indexOfFirst { m ->
+                    m.lxmfTimestampF64 != null
+                        && kotlin.math.abs(m.lxmfTimestampF64 - target) < 1e-9
+                }
+                if (i < 0) return
+                list[i] = list[i].copy(
+                    editContent = ev.newContent,
+                    editAtMs = ev.editAtMs,
+                )
+                publish()
+            }
+            is NodeEvent.DeleteApplied -> {
+                val list = msgMap[ev.peerHashHex] ?: return
+                val target = ev.targetTsF64
+                val i = list.indexOfFirst { m ->
+                    m.lxmfTimestampF64 != null
+                        && kotlin.math.abs(m.lxmfTimestampF64 - target) < 1e-9
+                }
+                if (i < 0) return
+                list[i] = list[i].copy(deletedAtMs = ev.deletedAtMs)
+                publish()
+            }
             is NodeEvent.ChannelPostReceived -> {
                 // UI-3: append к posts для этого roster'а. Sender-verify
                 // уже сделан Rust-стороной (forge защищён). live-only;
@@ -470,6 +502,54 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             else -> {}
+        }
+    }
+
+    /**
+     * MSGR-EDITDEL B5: запросить edit нашего исходящего сообщения.
+     * Local-echo apply'ит editContent/editAtMs в msgMap СРАЗУ (как Telegram —
+     * мгновенный визуальный отклик), Rust фоном делает self-apply outbox
+     * + fan-out meta-msg peer'у. `lxmfTimestampF64` — identifier из
+     * ChatMsg; null ⇒ legacy/pre-v8 строка, ничего не делаем.
+     */
+    fun sendEdit(peerHashHex: String, lxmfTimestampF64: Double?, newContent: String) {
+        if (lxmfTimestampF64 == null || newContent.isBlank()) return
+        val nodeApi = getApplication<MinApp>().nodeApi
+        val list = msgMap[peerHashHex] ?: return
+        val now = System.currentTimeMillis()
+        val i = list.indexOfFirst { m ->
+            m.lxmfTimestampF64 != null
+                && kotlin.math.abs(m.lxmfTimestampF64 - lxmfTimestampF64) < 1e-9
+        }
+        if (i >= 0) {
+            list[i] = list[i].copy(editContent = newContent, editAtMs = now)
+            publish()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.sendEdit(peerHashHex, lxmfTimestampF64, newContent)
+            }.onFailure { Timber.w(it, "sendEdit failed") }
+        }
+    }
+
+    /** MSGR-EDITDEL B5: запросить delete нашего исходящего сообщения. */
+    fun sendDeleteMessage(peerHashHex: String, lxmfTimestampF64: Double?) {
+        if (lxmfTimestampF64 == null) return
+        val nodeApi = getApplication<MinApp>().nodeApi
+        val list = msgMap[peerHashHex] ?: return
+        val now = System.currentTimeMillis()
+        val i = list.indexOfFirst { m ->
+            m.lxmfTimestampF64 != null
+                && kotlin.math.abs(m.lxmfTimestampF64 - lxmfTimestampF64) < 1e-9
+        }
+        if (i >= 0) {
+            list[i] = list[i].copy(deletedAtMs = now)
+            publish()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.sendDelete(peerHashHex, lxmfTimestampF64)
+            }.onFailure { Timber.w(it, "sendDelete failed") }
         }
     }
 

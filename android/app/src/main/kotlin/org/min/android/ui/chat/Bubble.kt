@@ -68,6 +68,12 @@ fun Bubble(
     // mine-реакцию). `null` ⇒ menu-item скрыт (msg.lxmfTimestampF64 ==
     // null, legacy/pre-v8 — нечем target'нуть wire).
     onReact: ((String) -> Unit)? = null,
+    // MSGR-EDITDEL B5: callback на «Изменить» — открыть EditDialog
+    // с текущим текстом. `null` ⇒ item скрыт (показываем только для
+    // own messages с lxmf_timestamp_f64).
+    onEdit: (() -> Unit)? = null,
+    // MSGR-EDITDEL B5: callback на «Удалить» (после confirm).
+    onDelete: (() -> Unit)? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED
@@ -96,8 +102,10 @@ fun Bubble(
                 .fillMaxWidth(0.78f)
                 .background(bg, shape)
                 .combinedClickable(
-                    enabled = canRetry || onReply != null || onReact != null,
-                    onLongClick = if (onReply != null || onReact != null) {
+                    enabled = canRetry || onReply != null || onReact != null
+                        || onEdit != null || onDelete != null,
+                    onLongClick = if (onReply != null || onReact != null
+                        || onEdit != null || onDelete != null) {
                         { menuOpen = true }
                     } else {
                         null
@@ -185,12 +193,34 @@ fun Bubble(
                         )
                     }
                 }
-                if (msg.text.isNotBlank()) {
+                // MSGR-EDITDEL (v12): deleted → placeholder (priority over
+                // text + editContent); edited → editContent + лейбл; иначе
+                // оригинал. Original `content` сохраняется в БД до tombstone.
+                if (msg.deletedAtMs != null) {
                     Text(
-                        text = msg.text,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.bodyLarge,
+                        text = stringResource(R.string.chat_msg_deleted),
+                        color = MaterialTheme.minColors.text2,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        ),
                     )
+                } else {
+                    val displayed = msg.editContent ?: msg.text
+                    if (displayed.isNotBlank()) {
+                        Text(
+                            text = displayed,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+                    if (msg.editContent != null) {
+                        Text(
+                            text = stringResource(R.string.chat_msg_edited),
+                            color = MaterialTheme.minColors.text2,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                 }
                 // MSGR-ATTACH-progress: видим только пока progress в (0..1).
                 if (mine && progress != null && progress in 0f..1f) {
@@ -262,6 +292,31 @@ fun Bubble(
                         onReply?.invoke()
                     },
                 )
+                // MSGR-EDITDEL B5: Edit/Delete только для own messages с
+                // лежачим в БД (deletedAtMs == null), у которых есть wire-ts.
+                if (onEdit != null && msg.deletedAtMs == null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_edit)) },
+                        onClick = {
+                            menuOpen = false
+                            onEdit.invoke()
+                        },
+                    )
+                }
+                if (onDelete != null && msg.deletedAtMs == null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(R.string.chat_delete),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onDelete.invoke()
+                        },
+                    )
+                }
                 // MSGR-REACT (v9): emoji-picker как inline row из 8
                 // Telegram-default emoji. msg.lxmfTimestampF64==null
                 // (legacy/pre-v8) ⇒ onReact==null ⇒ скрываем item.

@@ -49,6 +49,12 @@ data class ChatMsg(
     val reactionMineEmoji: String? = null,
     // MSGR-REACT (v9): emoji реакции peer'а. `null` = peer не реагировал.
     val reactionTheirsEmoji: String? = null,
+    // MSGR-EDITDEL (v12): новый text после редактирования (если было).
+    // UI рисует editContent в Bubble + лейбл «(ред.)». `null` ⇒ оригинал.
+    val editContent: String? = null,
+    val editAtMs: Long? = null,
+    // MSGR-EDITDEL (v12): `!= null` ⇒ автор удалил; Bubble placeholder.
+    val deletedAtMs: Long? = null,
 )
 
 /** Превью чата для списка. */
