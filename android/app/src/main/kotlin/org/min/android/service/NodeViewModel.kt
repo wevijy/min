@@ -109,6 +109,20 @@ data class NodeUiState(
      * peer в этом set'е.
      */
     val typingPeers: Set<String> = emptySet(),
+    /**
+     * GROUP-leave-wire/GROUP-remove-wire S3: монотонный счётчик инкрементов
+     * на любое incoming roster-membership-change событие. RosterViewScreen /
+     * MembersDialog подписываются на этот tick для повторного
+     * `rosterList` / `rosterMembers` (cheap re-read store).
+     */
+    val rostersChangedTick: Int = 0,
+    /**
+     * GROUP-remove-wire S3: roster_id_hex'и из которых меня удалили
+     * (RosterRemovedSelf). RosterViewScreen pop'ит self если открыт
+     * с rosterIdHex ∈ этого set'а; список самих rosters перестраивается
+     * UI по rostersChangedTick.
+     */
+    val rostersRemovedSelf: Set<String> = emptySet(),
 )
 
 /**
@@ -537,6 +551,29 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
+            is NodeEvent.RosterMemberLeft -> {
+                // GROUP-leave-wire S3: owner получил уведомление member ушёл.
+                // Rust уже выполнил roster_remove_member; UI просто bumps
+                // tick'ом чтобы пере-прочитать rosterMembers если открыт.
+                _state.update { st -> st.copy(rostersChangedTick = st.rostersChangedTick + 1) }
+            }
+            is NodeEvent.RosterMemberRemoved -> {
+                // GROUP-remove-wire S3: я-другой-member, owner удалил кого-то.
+                // Rust выполнил roster_remove_member. UI bumps tick.
+                _state.update { st -> st.copy(rostersChangedTick = st.rostersChangedTick + 1) }
+            }
+            is NodeEvent.RosterRemovedSelf -> {
+                // GROUP-remove-wire S3: меня удалили из roster. Rust выполнил
+                // roster_delete локально. UI должен pop'ить экран если он
+                // открыт с этим rosterIdHex; список rosters перерисуется
+                // по tick'у.
+                _state.update { st ->
+                    st.copy(
+                        rostersChangedTick = st.rostersChangedTick + 1,
+                        rostersRemovedSelf = st.rostersRemovedSelf + ev.rosterIdHex,
+                    )
+                }
+            }
             else -> {}
         }
     }
@@ -583,6 +620,38 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { nodeApi.sendTyping(peerHashHex) }
                 .onFailure { Timber.w(it, "sendTyping failed") }
+        }
+    }
+
+    /**
+     * GROUP-leave-wire S3: послать owner'у roster'а R сигнал «я выхожу»
+     * ПЕРЕД локальным roster_delete. fire-and-forget; failure silently
+     * dropped (HIT-only opportunistic — owner может пропустить, но это
+     * volatile membership-sync, не critical-path).
+     */
+    fun sendRosterLeave(ownerHashHex: String, rosterIdHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { nodeApi.sendRosterLeave(ownerHashHex, rosterIdHex) }
+                .onFailure { Timber.w(it, "sendRosterLeave failed") }
+        }
+    }
+
+    /**
+     * GROUP-remove-wire S3: owner посылает исключённому member'у сигнал
+     * «ты удалён из roster R» ПОСЛЕ локального roster_remove_member.
+     * HIT-only; carry [GROUP-remove-wire-fanout] для уведомления остальных.
+     */
+    fun sendRosterRemove(
+        memberHashHex: String,
+        rosterIdHex: String,
+        memberIdentityHex: String,
+    ) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.sendRosterRemove(memberHashHex, rosterIdHex, memberIdentityHex)
+            }.onFailure { Timber.w(it, "sendRosterRemove failed") }
         }
     }
 

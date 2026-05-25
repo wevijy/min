@@ -78,25 +78,35 @@ fun RosterViewScreen(
     // Узнаём свою роль через store (один shot при mount; UI-1 уже её знает
     // но мы получаем экран по голым route-параметрам, identity не дрейфит).
     var myRole by remember { mutableStateOf<FfiRosterRole?>(null) }
+    // GROUP-leave-wire S3: owner_identity_hex roster'а — нужен для
+    // sendRosterLeave(ownerHash). Резолвим owner_hash через SHA-256[..16]
+    // pubkey (pubkeyHexToDestHashHex).
+    var ownerIdentityHex by remember { mutableStateOf<String?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
     var showInvite by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    LaunchedEffect(rosterIdHex, activeIdentity) {
+    LaunchedEffect(rosterIdHex, activeIdentity, state.rostersChangedTick) {
         if (activeIdentity.isEmpty()) return@LaunchedEffect
         try {
             val list = withContext(Dispatchers.IO) {
                 app.nodeApi.rosterList(activeIdentity)
             }
-            myRole = list.firstOrNull { it.rosterIdHex == rosterIdHex }?.myRole
+            val row = list.firstOrNull { it.rosterIdHex == rosterIdHex }
+            myRole = row?.myRole
+            ownerIdentityHex = row?.ownerIdentityHex
         } catch (t: Throwable) {
             loadError = t.message
         }
         // UI-4 / R-S4: hydrate posts из БД (sender-verified C-S2 history).
         // Live ChannelPostReceived продолжит аппендиться поверх.
         nodeVm.loadRosterPosts(rosterIdHex)
+    }
+    // GROUP-remove-wire S3: меня удалили — экран pop'ится автоматически.
+    LaunchedEffect(state.rostersRemovedSelf) {
+        if (rosterIdHex in state.rostersRemovedSelf) onBack()
     }
 
     val posts = state.channelPosts[rosterIdHex].orEmpty()
@@ -209,6 +219,13 @@ fun RosterViewScreen(
                                 activeIdentity, rosterIdHex, memberHex,
                             )
                         }
+                        // GROUP-remove-wire S3: уведомить removed-member'а
+                        // wire-сигналом (он pop'ит свой RosterViewScreen).
+                        // HIT-only — если path неизвестен, peer пропустит,
+                        // но это volatile membership-sync (carry).
+                        pubkeyHexToDestHashHex(memberHex)?.let { memberDest ->
+                            nodeVm.sendRosterRemove(memberDest, rosterIdHex, memberHex)
+                        }
                     } catch (t: Throwable) {
                         loadError = t.message
                     }
@@ -240,6 +257,17 @@ fun RosterViewScreen(
                 TextButton(onClick = {
                     scope.launch {
                         try {
+                            // GROUP-leave-wire S3: member выходит ⇒ ПЕРЕД
+                            // локальным удалением сигналим owner'у, чтобы
+                            // он снял нас из своих rosters. Owner-side
+                            // delete не требует wire (своё локальное).
+                            if (myRole != FfiRosterRole.OWNER) {
+                                ownerIdentityHex?.let { ohx ->
+                                    pubkeyHexToDestHashHex(ohx)?.let { ownerDest ->
+                                        nodeVm.sendRosterLeave(ownerDest, rosterIdHex)
+                                    }
+                                }
+                            }
                             withContext(Dispatchers.IO) {
                                 app.nodeApi.rosterDelete(activeIdentity, rosterIdHex)
                             }
