@@ -156,6 +156,7 @@ async fn lxmf_over_ble_2node_mock_pair() {
             reply_quote: None,
             image: None,
             files: Vec::new(),
+            channel_id_hex: None,
         })
         .await
         .unwrap();

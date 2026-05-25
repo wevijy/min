@@ -1286,9 +1286,13 @@ async fn handle_command<T: Transport>(
             reply_quote,
             image,
             files,
+            channel_id_hex,
         } => {
             let now_ms = min_store::now_ms();
             let has_attach = image.is_some() || !files.is_empty();
+            // MSGR-CHANNEL C-S1: channel-post — отдельный builder (без attach
+            // поддержки в первом slice). Вариант attach+channel = carry.
+            let is_channel_post = channel_id_hex.is_some() && !has_attach;
 
             // --- HIT: путь известен — отправляем сразу. ---
             if let Some(path_entry) = path_table.get(&recipient_hash) {
@@ -1304,7 +1308,18 @@ async fn handle_command<T: Transport>(
                 // (Resource-over-Link протокол доказан 2-node e2e,
                 // production node_loop-driving = carry R4b-integ; НЕ
                 // молча шлём обрезанное). Без вложений — путь не тронут.
-                let built = if has_attach {
+                let built = if is_channel_post {
+                    crate::sender::build_lxmf_channel_datapacket(
+                        me,
+                        &recipient_pub,
+                        recipient_hash,
+                        &content,
+                        timestamp,
+                        channel_id_hex
+                            .as_deref()
+                            .expect("is_channel_post ⇒ channel_id_hex Some"),
+                    )
+                } else if has_attach {
                     crate::sender::build_lxmf_datapacket_with_attachments(
                         me,
                         &recipient_pub,

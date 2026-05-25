@@ -232,6 +232,101 @@ fn delete_cascades_members() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[tokio::test]
+async fn post_by_non_owner_rejected_before_state_lock() {
+    // Permission-gate (Rust-side) фикс'ит C-S1 owner-only: даже без
+    // running node вызов от member'а валится на InvalidArgument
+    // (НЕ NotRunning) — гейт раньше state.lock().
+    let dir = temp_dir("post-perm");
+    let dek = vec![0xCCu8; 32];
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    api.identity_create("alice".into(), false, false).unwrap();
+    api.identity_create("bob".into(), false, false).unwrap();
+
+    let created = api
+        .roster_create("alice".into(), "ch".into(), FfiRosterPolicy::Channel)
+        .unwrap();
+    // Bob accept'нул → my_role=Member.
+    api.roster_accept("bob".into(), created.invite_bytes.clone())
+        .unwrap();
+
+    let err = api
+        .roster_post("bob".into(), created.roster_id_hex.clone(), "msg".into())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, FfiError::InvalidArgument(_)),
+        "member-как-poster ⇒ InvalidArgument, got {err:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn post_on_unknown_roster_returns_not_found() {
+    let dir = temp_dir("post-404");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0xDDu8; 32]));
+    api.identity_create("alice".into(), false, false).unwrap();
+    let err = api
+        .roster_post("alice".into(), "00".repeat(16), "x".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, FfiError::NotFound(_)), "got {err:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn post_by_owner_with_no_members_returns_empty_send_ids() {
+    // Channel без подписчиков: fan-out пуст; даже без running-node это
+    // НЕ доходит до state.lock (loop по members сразу пуст ⇒ Ok(vec![])).
+    let dir = temp_dir("post-empty");
+    let dek = vec![0xEEu8; 32];
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    api.identity_create("alice".into(), false, false).unwrap();
+    let created = api
+        .roster_create("alice".into(), "solo".into(), FfiRosterPolicy::Channel)
+        .unwrap();
+    // Никого не добавляли → только owner в members. fan-out исключает owner.
+    let send_ids = api
+        .roster_post("alice".into(), created.roster_id_hex.clone(), "into-void".into())
+        .await
+        .unwrap();
+    assert!(send_ids.is_empty(), "fan-out с 0 member ≠ owner ⇒ пусто");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn post_by_owner_with_members_but_node_off_returns_not_running() {
+    // Permission gate пройден (owner), members есть, но node не запущен
+    // ⇒ try_send падает Closed → mapped в NotRunning. Доказывает что мы
+    // ДОШЛИ до wire-fan-out (не отрезаны permission-гейтом).
+    let dir = temp_dir("post-notrun");
+    let dek = vec![0xFFu8; 32];
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    api.identity_create("alice".into(), false, false).unwrap();
+    api.identity_create("bob".into(), false, false).unwrap();
+
+    let created = api
+        .roster_create("alice".into(), "x".into(), FfiRosterPolicy::Channel)
+        .unwrap();
+    let bob = api.identity_load("bob".into()).unwrap();
+    api.roster_add_member(
+        "alice".into(),
+        created.roster_id_hex.clone(),
+        bob.public_key_hex,
+        FfiRosterRole::Member,
+    )
+    .unwrap();
+
+    let err = api
+        .roster_post("alice".into(), created.roster_id_hex, "msg".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, FfiError::NotRunning), "got {err:?}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn bad_roster_id_hex_returns_invalid_argument() {
     let dir = temp_dir("badhex");

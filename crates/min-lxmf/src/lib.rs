@@ -63,6 +63,15 @@ const MIN_REACT_TS_KEY: &str = "min:react_t";
 /// получатель различает «нет реакции» (нет ключей) vs «снята явно»
 /// (`""`).
 const MIN_REACT_EMOJI_KEY: &str = "min:react_e";
+/// MSGR-CHANNEL C-S1: ключ roster_id_hex в `fields[0xFD]`. Каждая
+/// fan-out копия channel-post'а несёт этот тег; получатель резолвит
+/// roster в локальной БД, валидирует source==owner, эмитит
+/// `ChannelPostReceived`. Значение всегда hex длиной `ROSTER_ID_HEX_LEN`
+/// (16-байт truncated hash → 32 hex). Forward-compat: незнакомые длины/
+/// типы молча игнорятся (как у других min:-полей).
+const MIN_CHANNEL_KEY: &str = "min:channel";
+/// 16 байт roster_id × 2 hex = 32 char. Hard cap при decode'е.
+pub const ROSTER_ID_HEX_LEN: usize = 32;
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 const MAX_REPLY_CHARS: usize = 120;
@@ -137,6 +146,13 @@ pub struct LxmfMessage {
     /// отсутствует / target_ts невалиден (forward-compat: parse не
     /// падает на чужих/битых полях).
     pub reaction: Option<ReactionRef>,
+    /// MSGR-CHANNEL C-S1: `Some(roster_id_hex)` ⇒ это fan-out копия
+    /// channel-post'а из roster'а `roster_id_hex`. Получатель смотрит
+    /// roster, валидирует source_hash == owner.dest_hash и эмитит
+    /// `ChannelPostReceived` вместо `LxmfReceived` (C-S2). `None` для
+    /// обычного direct-LXMF. Forward-compat: невалидный hex /
+    /// нестандартная длина ⇒ `None` (поле молча игнорируется).
+    pub channel_id: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -235,6 +251,35 @@ pub fn build_with_attachments(
         files,
         None,
         None,
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// MSGR-CHANNEL C-S1: построить один fan-out LXMF channel-post.
+/// Caller (`roster_post` в min-ffi) делает по одному вызову на member ≠ owner;
+/// `recipient_hash` — `Destination::single_input(member_identity, LXMF_APP,
+/// LXMF_ASPECTS).hash()` каждого получателя; `roster_id_hex` едет в
+/// `fields[0xFD]["min:channel"]`. Sender — личная identity (sign owner-only
+/// каналом). На приёмнике C-S2 проверяет sender == roster.owner.
+pub fn build_channel_post(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    content: &[u8],
+    roster_id_hex: &str,
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        content,
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        Some(roster_id_hex),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -259,6 +304,7 @@ pub fn build_read_receipt(
         None,
         &[],
         Some(read_to_f64),
+        None,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -289,6 +335,7 @@ pub fn build_reaction(
         &[],
         None,
         Some((target_ts_f64, emoji)),
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -358,6 +405,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         files: p.fields.files,
         read_to: p.fields.read_to,
         reaction: p.fields.reaction,
+        channel_id: p.fields.channel_id,
     })
 }
 
@@ -458,6 +506,7 @@ fn encode_payload(
     files: &[(String, Vec<u8>)],
     read_to: Option<f64>,
     reaction: Option<(f64, &str)>,
+    channel_id_hex: Option<&str>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -482,10 +531,15 @@ fn encode_payload(
 
     // 2 ключа на одну реакцию (atomic pair): react_t + react_e.
     let react_keys = if react.is_some() { 2 } else { 0 };
+    // MSGR-CHANNEL: cap'аем длину до ROSTER_ID_HEX_LEN; не-hex символ
+    // ⇒ канал-метка дропается (forward-compat — НЕ обрываем encode).
+    let channel: Option<&str> = channel_id_hex
+        .filter(|s| s.len() == ROSTER_ID_HEX_LEN && s.chars().all(|c| c.is_ascii_hexdigit()));
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
-        + react_keys;
+        + react_keys
+        + u32::from(channel.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -541,6 +595,12 @@ fn encode_payload(
             rmp::encode::write_str(&mut buf, MIN_REACT_EMOJI_KEY).expect("write min:react_e key");
             rmp::encode::write_str(&mut buf, re).expect("write react_e value");
         }
+        // MSGR-CHANNEL: min:channel в конце meta-map ⇒ комбинации без него
+        // байт-идентичны прежнему wire (regression-safe).
+        if let Some(c) = channel {
+            rmp::encode::write_str(&mut buf, MIN_CHANNEL_KEY).expect("write min:channel key");
+            rmp::encode::write_str(&mut buf, c).expect("write min:channel value");
+        }
     }
     buf
 }
@@ -554,6 +614,7 @@ struct MinFields {
     files: Vec<(String, Vec<u8>)>,
     read_to: Option<f64>,
     reaction: Option<ReactionRef>,
+    channel_id: Option<String>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -625,6 +686,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.reply_quote = m.reply_quote;
             out.read_to = m.read_to;
             out.reaction = m.reaction;
+            out.channel_id = m.channel_id;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -716,6 +778,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             react_ts = parse_f64_slice(val).filter(|f| f.is_finite());
         } else if key == MIN_REACT_EMOJI_KEY.as_bytes() {
             react_emoji = parse_capped_emoji(val);
+        } else if key == MIN_CHANNEL_KEY.as_bytes() {
+            out.channel_id = parse_channel_id_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -736,6 +800,26 @@ fn parse_f64_slice(bytes: &[u8]) -> Option<f64> {
 /// msgpack-int слайс → `u64` (изолированно; не-int ⇒ `None`).
 fn parse_uint_slice(bytes: &[u8]) -> Option<u64> {
     rmp::decode::read_int::<u64, _>(&mut Cursor::new(bytes)).ok()
+}
+
+/// MSGR-CHANNEL: msgpack-str/bin слайс → roster_id_hex. Принимаем
+/// **строго** [`ROSTER_ID_HEX_LEN`] ASCII-hex символов (длина+алфавит =
+/// гарантия что C-S2 может `hex::decode` без второй проверки). Иначе
+/// `None` (forward-compat молчаливое отбрасывание).
+fn parse_channel_id_slice(bytes: &[u8]) -> Option<String> {
+    // declared span sanity (24B msgpack str header + 32 char + headroom)
+    if bytes.len() as u64 > 64 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() != ROSTER_ID_HEX_LEN {
+        return None;
+    }
+    let s = String::from_utf8(raw).ok()?;
+    if !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(s)
 }
 
 /// MSGR-REACT: msgpack-str слайс → capped UTF-8 emoji. Отличия от
@@ -1373,5 +1457,95 @@ mod tests {
         assert!(!with_ttl.windows(12).any(|w| w == b"min:react_t" || w == b"min:react_e"));
         let receipt = build_read_receipt(&alice, bob_dest, 1.0, 42.0);
         assert!(!receipt.windows(12).any(|w| w == b"min:react_t" || w == b"min:react_e"));
+    }
+
+    // --- MSGR-CHANNEL C-S1: min:channel wire-extension ---
+
+    #[test]
+    fn build_channel_post_roundtrips_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = make_dest(&PrivateIdentity::generate().public());
+        let roster_id_hex = "aabbccddeeff00112233445566778899";
+        let w = build_channel_post(&alice, bob_dest, 1.0, b"hello channel", roster_id_hex);
+        let m = parse(&w).unwrap();
+        assert!(verify(&m, &alice.public(), &w).is_ok());
+        assert_eq!(m.channel_id.as_deref(), Some(roster_id_hex));
+        assert_eq!(m.content, b"hello channel");
+        // Не задевает другие поля.
+        assert_eq!(m.ttl_secs, None);
+        assert_eq!(m.reply_quote, None);
+        assert_eq!(m.read_to, None);
+        assert!(m.reaction.is_none());
+    }
+
+    #[test]
+    fn build_without_channel_id_is_byte_identical_to_pre_channel() {
+        // Regression: channel=None путь — bytes без min:channel ключа.
+        let alice = PrivateIdentity::generate();
+        let bob_dest = make_dest(&PrivateIdentity::generate().public());
+        let plain = build(&alice, bob_dest, 1.0, b"hi");
+        assert!(!plain.windows(11).any(|w| w == b"min:channel"));
+        let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
+        assert!(!with_ttl.windows(11).any(|w| w == b"min:channel"));
+        let receipt = build_read_receipt(&alice, bob_dest, 1.0, 42.0);
+        assert!(!receipt.windows(11).any(|w| w == b"min:channel"));
+        let react = build_reaction(&alice, bob_dest, 1.0, 5.0, "👍");
+        assert!(!react.windows(11).any(|w| w == b"min:channel"));
+    }
+
+    #[test]
+    fn channel_id_invalid_length_dropped_at_decode() {
+        // Слишком короткий hex — decoder возвращает channel_id=None.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:channel").unwrap();
+        rmp::encode::write_str(&mut f, "abc123").unwrap(); // 6 chars
+        assert_eq!(parse(&wire_with_fields(b"x", &f)).unwrap().channel_id, None);
+    }
+
+    #[test]
+    fn channel_id_non_hex_chars_dropped_at_decode() {
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:channel").unwrap();
+        rmp::encode::write_str(&mut f, "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ").unwrap(); // 32 не-hex
+        assert_eq!(parse(&wire_with_fields(b"x", &f)).unwrap().channel_id, None);
+    }
+
+    #[test]
+    fn channel_id_invalid_input_to_encode_drops_silently() {
+        // sender передал bad hex → encoder dropнул поле (НЕ panic'нет).
+        let alice = PrivateIdentity::generate();
+        let bob_dest = make_dest(&PrivateIdentity::generate().public());
+        let bad = "not-hex-at-all-1234567890123456"; // 32 char но не hex
+        let w = build_channel_post(&alice, bob_dest, 1.0, b"x", bad);
+        let m = parse(&w).unwrap();
+        assert_eq!(m.channel_id, None, "невалидный hex отбрасывается encoder'ом");
+        // Wire НЕ содержит min:channel (поле полностью отсутствует).
+        assert!(!w.windows(11).any(|w| w == b"min:channel"));
+    }
+
+    #[test]
+    fn channel_id_decoded_alongside_other_min_fields_any_order() {
+        let rid = "0123456789abcdef0123456789abcdef";
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 3).unwrap();
+        // Произвольный порядок: channel перед ttl и reply.
+        rmp::encode::write_str(&mut f, "min:channel").unwrap();
+        rmp::encode::write_str(&mut f, rid).unwrap();
+        rmp::encode::write_str(&mut f, "min:ttl_s").unwrap();
+        rmp::encode::write_uint(&mut f, 60).unwrap();
+        rmp::encode::write_str(&mut f, "min:reply").unwrap();
+        rmp::encode::write_str(&mut f, "q").unwrap();
+        let m = parse(&wire_with_fields(b"x", &f)).unwrap();
+        assert_eq!(m.channel_id.as_deref(), Some(rid));
+        assert_eq!(m.ttl_secs, Some(60));
+        assert_eq!(m.reply_quote.as_deref(), Some("q"));
     }
 }

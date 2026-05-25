@@ -26,7 +26,7 @@ use std::sync::Arc;
 use min_crypto::{at_rest, backup, recovery};
 use min_identity::storage::{save_identity, StorageError};
 use sha2::{Digest, Sha256};
-use min_identity::{mnemonic, Destination, PrivateIdentity, TRUNCATED_HASH_LEN};
+use min_identity::{mnemonic, Destination, PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
 use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
 use min_store::roster_invite;
 use min_node::events::{
@@ -1331,6 +1331,82 @@ impl NodeApi {
         Ok(())
     }
 
+    /// MSGR-CHANNEL C-S1: запостить в roster от имени owner'а. Fan-out:
+    /// по одному LXMF на каждого member'а ≠ owner; каждая копия несёт
+    /// `fields[0xFD]["min:channel"]=roster_id_hex` (C-S2 на приёмнике
+    /// валидирует sender == owner и эмитит `ChannelPostReceived`).
+    ///
+    /// Permission-gate (Rust-side, НЕ только UI): `my_role == Owner`,
+    /// иначе `InvalidArgument`. Group-policy (members_can_post) =
+    /// будущий G-S1; в C-S1 канал = owner-only.
+    ///
+    /// Возвращает `Vec<send_id>` — по одному send_id на отправку (caller
+    /// может коррелировать с `SendReceipt` событиями). Empty roster
+    /// (только owner, без members) ⇒ Ok(empty).
+    pub async fn roster_post(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+        content: String,
+    ) -> Result<Vec<String>, FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        let priv_id = self.read_identity(&self.identity_path(&identity)?)?;
+        let owner_id = priv_id.public().to_bytes();
+        let store = self.open_store(&identity)?;
+        let row = store
+            .roster_get(&rid)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+            .ok_or_else(|| FfiError::NotFound(format!("roster {roster_id_hex}")))?;
+        if row.my_role != RosterRole::Owner || row.owner_identity != owner_id {
+            return Err(FfiError::InvalidArgument(
+                "only roster owner can post (C-S1)".into(),
+            ));
+        }
+        let members = store
+            .roster_list_members(&rid)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        // Без members ≠ owner ⇒ нечего слать; node даже не обязан быть запущен
+        // (важно для UX «empty channel ничего не падает»).
+        let recipients: Vec<_> = members
+            .into_iter()
+            .filter(|m| m.member_identity != owner_id)
+            .collect();
+        if recipients.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        let aspect_refs: Vec<&str> = LXMF_ASPECTS.to_vec();
+        let mut send_ids = Vec::new();
+        for member in recipients {
+            let member_pub = PublicIdentity::from_bytes(&member.member_identity)
+                .map_err(|e| FfiError::Identity(format!("member identity: {e}")))?;
+            let dest = Destination::single_input(&member_pub, LXMF_APP, &aspect_refs)
+                .map_err(|e| FfiError::Identity(format!("dest: {e}")))?;
+            let send_id = generate_send_id();
+            let cmd = CoreCommand::SendLxmf {
+                send_id: send_id.clone(),
+                recipient_hash: dest.hash,
+                title: Vec::new(),
+                content: content.clone().into_bytes(),
+                ttl_secs: None,
+                reply_quote: None,
+                image: None,
+                files: Vec::new(),
+                channel_id_hex: Some(roster_id_hex.clone()),
+            };
+            state.commands_tx.try_send(cmd).map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".into())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+            send_ids.push(send_id);
+        }
+        Ok(send_ids)
+    }
+
     /// Сгенерировать свежий invite-blob для уже-owned roster'а (для повторной
     /// раздачи). Требует, чтобы текущая identity была owner'ом — иначе
     /// `InvalidArgument`.
@@ -1898,6 +1974,7 @@ impl NodeApi {
             reply_quote,
             image: image.map(|a| (a.name, a.bytes)),
             files: files.into_iter().map(|a| (a.name, a.bytes)).collect(),
+            channel_id_hex: None,
         };
         state.commands_tx.try_send(cmd).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {

@@ -90,6 +90,30 @@ pub fn build_lxmf_datapacket_with_attachments(
     Ok((wire, packet_hash))
 }
 
+/// MSGR-CHANNEL C-S1: построить один fan-out channel-post DataPacket.
+/// Тонкая обёртка над [`min_lxmf::build_channel_post`] + Layer-3 шифрование
+/// к получателю. Caller (`roster_post` в min-ffi) делает по одному
+/// call'у на каждого member ≠ owner; `roster_id_hex` едет в LXMF
+/// `fields[0xFD]["min:channel"]` (получатель резолвит roster + валидирует
+/// source == owner в C-S2). Отдельный builder (а не extension существующих)
+/// — channel-post в первом слайсе НЕ совмещается с attach (carry).
+pub fn build_lxmf_channel_datapacket(
+    me: &PrivateIdentity,
+    recipient_pub: &PublicIdentity,
+    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    content: &[u8],
+    timestamp: f64,
+    roster_id_hex: &str,
+) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
+    let lxmf_bytes =
+        min_lxmf::build_channel_post(me, dest_hash, timestamp, content, roster_id_hex);
+    let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
+    let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
+    let wire = packet.to_bytes();
+    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
+    Ok((wire, packet_hash))
+}
+
 /// Обернуть УЖЕ готовые LXMF wire-байты (оригинальная подпись отправителя
 /// сохранена) в зашифрованный DataPacket для propagation-доставки получателю
 /// (Шаг 4.5 Phase 2b-3). В отличие от [`build_lxmf_datapacket`] НЕ строит и

@@ -169,6 +169,13 @@ pub enum NodeCommand {
         /// MSGR-FILE R4b: файлы `[(filename, bytes), …]` →
         /// `fields[0x05]`.
         files: Vec<(String, Vec<u8>)>,
+        /// MSGR-CHANNEL C-S1: `Some(roster_id_hex)` — этот SendLxmf
+        /// есть один fan-out копии channel-post'а (одна на member).
+        /// Едет в LXMF `fields[0xFD]["min:channel"]` = roster_id_hex.
+        /// Получатель смотрит roster_id, валидирует sender == owner и
+        /// эмитит `ChannelPostReceived` вместо `LxmfReceived` (C-S2).
+        /// `None` = обычный direct-LXMF.
+        channel_id_hex: Option<String>,
     },
     /// SEC-9: APPLOCK lock → обнулить `Store.dek` в живом `node_loop`'е.
     /// Reactive путь (`handle_incoming_data → inbox_insert`) после этого
