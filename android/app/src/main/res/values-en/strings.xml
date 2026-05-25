@@ -273,6 +273,8 @@
     <string name="rosters_members_empty">No members yet</string>
     <string name="rosters_share_invite">Show invite QR</string>
     <string name="rosters_delete">Delete</string>
+    <string name="rosters_leave">Leave group</string>
+    <string name="rosters_member_remove">Remove</string>
     <string name="rosters_role_owner_short">[O]</string>
     <string name="rosters_role_admin_short">[A]</string>
     <string name="rosters_role_member_short">[M]</string>

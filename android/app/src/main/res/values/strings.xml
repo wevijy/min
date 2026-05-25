@@ -276,6 +276,8 @@
     <string name="rosters_members_empty">Участников пока нет</string>
     <string name="rosters_share_invite">Показать QR-приглашение</string>
     <string name="rosters_delete">Удалить</string>
+    <string name="rosters_leave">Покинуть группу</string>
+    <string name="rosters_member_remove">Удалить</string>
     <string name="rosters_role_owner_short">[В]</string>
     <string name="rosters_role_admin_short">[А]</string>
     <string name="rosters_role_member_short">[У]</string>

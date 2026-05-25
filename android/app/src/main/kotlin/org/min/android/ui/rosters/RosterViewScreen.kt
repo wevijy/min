@@ -136,6 +136,21 @@ fun RosterViewScreen(
                             text = { Text(stringResource(R.string.rosters_delete)) },
                             onClick = { showMenu = false; showDeleteConfirm = true },
                         )
+                    } else if (myRole != null) {
+                        // G-S2: member-side «выйти» — удаляет roster
+                        // локально (owner всё ещё видит member в своём
+                        // списке, в перспективе propagate-уведомления =
+                        // carry). roster_delete уже корректно работает
+                        // member-side через FK CASCADE.
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(R.string.rosters_leave),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            },
+                            onClick = { showMenu = false; showDeleteConfirm = true },
+                        )
                     }
                 }
             },
@@ -180,6 +195,23 @@ fun RosterViewScreen(
             membersProvider = {
                 withContext(Dispatchers.IO) {
                     app.nodeApi.rosterMembers(activeIdentity, rosterIdHex)
+                }
+            },
+            // G-S2: только owner может remove'ить members (UI-gate; Rust
+            // не enforce'ит — для full enforcement нужно wire-сигналом
+            // удаления уведомить removed-peer'а, что carry).
+            canRemove = (myRole == FfiRosterRole.OWNER),
+            onRemove = { memberHex ->
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            app.nodeApi.rosterRemoveMember(
+                                activeIdentity, rosterIdHex, memberHex,
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        loadError = t.message
+                    }
                 }
             },
             onDismiss = { showMembers = false },
@@ -309,11 +341,14 @@ private fun Composer(onSend: (String) -> Unit) {
 private fun MembersDialog(
     rosterIdHex: String,
     membersProvider: suspend () -> List<RosterMemberInfo>,
+    canRemove: Boolean,
+    onRemove: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var members by remember(rosterIdHex) { mutableStateOf<List<RosterMemberInfo>?>(null) }
     var err by remember(rosterIdHex) { mutableStateOf<String?>(null) }
-    LaunchedEffect(rosterIdHex) {
+    var refreshTick by remember(rosterIdHex) { mutableStateOf(0) }
+    LaunchedEffect(rosterIdHex, refreshTick) {
         try { members = membersProvider() } catch (t: Throwable) { err = t.message }
     }
     AlertDialog(
@@ -326,13 +361,33 @@ private fun MembersDialog(
                     members == null -> Text(stringResource(R.string.rosters_members_loading))
                     members!!.isEmpty() -> Text(stringResource(R.string.rosters_members_empty))
                     else -> members!!.forEach { mem ->
-                        Text(
-                            text = "${roleLabel(mem.role)} ${mem.memberIdentityHex.take(16)}…",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.bodySmall
-                                .copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.padding(vertical = 2.dp),
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${roleLabel(mem.role)} ${mem.memberIdentityHex.take(16)}…",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodySmall
+                                    .copy(fontFamily = FontFamily.Monospace),
+                                modifier = Modifier.weight(1f),
+                            )
+                            // G-S2: owner может remove'ить любого кроме self
+                            // (роль Owner на себе — нельзя выкинуть себя через
+                            // remove, для этого Delete group).
+                            if (canRemove && mem.role != FfiRosterRole.OWNER) {
+                                TextButton(onClick = {
+                                    onRemove(mem.memberIdentityHex)
+                                    refreshTick += 1
+                                }) {
+                                    Text(
+                                        stringResource(R.string.rosters_member_remove),
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
