@@ -204,6 +204,25 @@ fn emit_lxmf_or_apply_receipt(
                         min_identity::PublicIdentity::from_bytes(&row.owner_identity)
                     {
                         if owner_pub.hash() == lxmf.source_hash {
+                            // R-S4 persistence: пишем В roster_posts ДО emit.
+                            // INSERT OR IGNORE снимает дубликаты при fan-out
+                            // по нескольким путям. ts_unix → SystemTime::now
+                            // (приближение `received_at_ms`); ts_f64 = wire-
+                            // timestamp (для UI sort и dedup).
+                            let now_ms = min_store::now_ms();
+                            if let Err(e) = store.roster_post_insert(
+                                &roster_id,
+                                &lxmf.source_hash,
+                                &lxmf.content,
+                                lxmf.timestamp,
+                                now_ms,
+                            ) {
+                                warn!(
+                                    error = %e,
+                                    roster = %roster_id_hex,
+                                    "roster_post_insert failed (post still emit'нется)"
+                                );
+                            }
                             emit(
                                 tx,
                                 NodeEvent::ChannelPostReceived {

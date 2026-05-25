@@ -13,10 +13,22 @@
 //! Role/policy maps в SQL через явный match (`as_sql`/`from_sql`) — injection
 //! невозможен; CHECK в schema = second-line defence.
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
 
 use crate::{open_with, seal_with, Result, Store, StoreError};
+
+/// Запись одного channel-поста (R-S4 persisted). НЕ `Eq` — содержит f64
+/// (`lxmf_timestamp_f64`); `PartialEq` достаточно для тестов и UI.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RosterPostRow {
+    pub id: i64,
+    pub roster_id: [u8; 16],
+    pub source_hash: [u8; 16],
+    pub content: Vec<u8>,
+    pub lxmf_timestamp_f64: f64,
+    pub received_at_ms: i64,
+}
 
 /// Что может делать roster: канал (broadcast) vs группа (peer-to-peer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +306,99 @@ impl Store {
         Ok(n as u64)
     }
 
+    /// ROSTER R-S4: вставить полученный channel-post (sender-verified C-S2).
+    /// `INSERT OR IGNORE` через `UNIQUE(roster_id, source_hash, lxmf_ts)` —
+    /// дубликат (fan-out по двум путям) silently no-op. `content` sealed
+    /// под device-DEK если есть. Возврат — id строки (0 при ignored).
+    pub fn roster_post_insert(
+        &self,
+        roster_id: &[u8; 16],
+        source_hash: &[u8; 16],
+        content: &[u8],
+        lxmf_timestamp_f64: f64,
+        received_at_ms: i64,
+    ) -> Result<i64> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let sealed = seal_with(self.dek.as_deref(), content);
+        let changes = self.conn.execute(
+            "INSERT OR IGNORE INTO roster_posts \
+             (roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                &roster_id[..],
+                &source_hash[..],
+                &sealed,
+                lxmf_timestamp_f64,
+                received_at_ms,
+            ],
+        )?;
+        if changes == 0 {
+            return Ok(0);
+        }
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Загрузить N последних постов roster'а (oldest-first для UI feed:
+    /// limit применяется к последним по lxmf_timestamp, потом разворот).
+    pub fn roster_posts_list(
+        &self,
+        roster_id: &[u8; 16],
+        limit: usize,
+    ) -> Result<Vec<RosterPostRow>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id, source_hash, content, lxmf_timestamp_f64, received_at_ms \
+             FROM roster_posts WHERE roster_id = ?1 \
+             ORDER BY lxmf_timestamp_f64 DESC LIMIT ?2",
+        )?;
+        let dek_ref = self.dek.as_deref();
+        let rows = stmt
+            .query_map(params![&roster_id[..], limit as i64], |r| {
+                let id: i64 = r.get(0)?;
+                let sh: Vec<u8> = r.get(1)?;
+                let sealed: Vec<u8> = r.get(2)?;
+                let ts: f64 = r.get(3)?;
+                let ra: i64 = r.get(4)?;
+                Ok((id, sh, sealed, ts, ra))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, sh, sealed, ts, ra) in rows {
+            let (plain, _) = open_with(dek_ref, &sealed)?;
+            out.push(RosterPostRow {
+                id,
+                roster_id: *roster_id,
+                source_hash: bytes_to_array16(&sh)?,
+                content: plain,
+                lxmf_timestamp_f64: ts,
+                received_at_ms: ra,
+            });
+        }
+        // ORDER BY DESC + LIMIT даёт N последних; разворот в ASC для UI.
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Подсчёт постов roster'а (для UI badge / debug).
+    pub fn roster_posts_count(&self, roster_id: &[u8; 16]) -> Result<i64> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM roster_posts WHERE roster_id = ?1",
+                params![&roster_id[..]],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|c| c.unwrap_or(0))
+            .map_err(Into::into)
+    }
+
     /// Все члены roster'а, отсортированы по `added_at_ms` asc (owner первый).
     pub fn roster_list_members(&self, roster_id: &[u8; 16]) -> Result<Vec<MemberRow>> {
         let mut stmt = self.conn.prepare(
@@ -497,6 +602,111 @@ mod tests {
         assert!(matches!(e, StoreError::Locked));
         let e2 = s.roster_list().unwrap_err();
         assert!(matches!(e2, StoreError::Locked));
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // ROSTER R-S4: channel-post persistence.
+
+    #[test]
+    fn roster_post_insert_and_list_roundtrips_in_order() {
+        let s = Store::open_in_memory().unwrap();
+        let owner = ident(0x44);
+        let rid = s
+            .roster_create(&owner, "ch", RosterPolicy::Channel, 1)
+            .unwrap();
+        let src = [0x55u8; 16];
+        let id1 = s
+            .roster_post_insert(&rid, &src, b"first", 100.0, 1000)
+            .unwrap();
+        let id2 = s
+            .roster_post_insert(&rid, &src, b"second", 200.0, 2000)
+            .unwrap();
+        assert!(id1 > 0 && id2 > id1, "incremental ids");
+        let posts = s.roster_posts_list(&rid, 50).unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].content, b"first", "ASC по wire-ts (oldest-first)");
+        assert_eq!(posts[1].content, b"second");
+    }
+
+    #[test]
+    fn roster_post_dedup_via_unique_constraint() {
+        let s = Store::open_in_memory().unwrap();
+        let owner = ident(0x55);
+        let rid = s
+            .roster_create(&owner, "g", RosterPolicy::Group, 1)
+            .unwrap();
+        let src = [0x66u8; 16];
+        let id1 = s
+            .roster_post_insert(&rid, &src, b"x", 50.0, 100)
+            .unwrap();
+        assert!(id1 > 0);
+        // Тот же (roster, source, lxmf_ts) — fan-out по двум путям ⇒
+        // INSERT OR IGNORE silently no-op (id=0).
+        let id2 = s
+            .roster_post_insert(&rid, &src, b"x", 50.0, 200)
+            .unwrap();
+        assert_eq!(id2, 0, "dedup сработал");
+        assert_eq!(s.roster_posts_count(&rid).unwrap(), 1);
+    }
+
+    #[test]
+    fn roster_posts_limit_keeps_latest() {
+        let s = Store::open_in_memory().unwrap();
+        let owner = ident(0x66);
+        let rid = s
+            .roster_create(&owner, "g", RosterPolicy::Group, 1)
+            .unwrap();
+        for i in 1..=5 {
+            s.roster_post_insert(
+                &rid,
+                &[i as u8; 16],
+                format!("p{i}").as_bytes(),
+                i as f64,
+                i as i64 * 100,
+            )
+            .unwrap();
+        }
+        let posts = s.roster_posts_list(&rid, 3).unwrap();
+        assert_eq!(posts.len(), 3, "limit=3 даёт 3 самых свежих");
+        // ASC порядок после reverse: [p3, p4, p5].
+        assert_eq!(posts[0].content, b"p3");
+        assert_eq!(posts[2].content, b"p5");
+    }
+
+    #[test]
+    fn roster_delete_cascades_posts() {
+        let s = Store::open_in_memory().unwrap();
+        let owner = ident(0x77);
+        let rid = s
+            .roster_create(&owner, "g", RosterPolicy::Channel, 1)
+            .unwrap();
+        s.roster_post_insert(&rid, &[1u8; 16], b"x", 1.0, 1).unwrap();
+        s.roster_post_insert(&rid, &[2u8; 16], b"y", 2.0, 2).unwrap();
+        s.roster_delete(&rid).unwrap();
+        assert_eq!(s.roster_posts_count(&rid).unwrap(), 0, "FK CASCADE снёс посты");
+    }
+
+    #[test]
+    fn roster_post_content_sealed_under_dek() {
+        let path = std::env::temp_dir().join(format!(
+            "min-store-rp-seal-{}-{}.db",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let s = Store::open(&path, Some(dek())).unwrap();
+        let owner = ident(0x88);
+        let rid = s
+            .roster_create(&owner, "c", RosterPolicy::Channel, 1)
+            .unwrap();
+        s.roster_post_insert(&rid, &[1u8; 16], "секрет".as_bytes(), 1.0, 1).unwrap();
+        let raw: Vec<u8> = s
+            .conn
+            .query_row("SELECT content FROM roster_posts LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(min_crypto::at_rest::is_sealed(&raw), "должно быть sealed");
+        let plain = s.roster_posts_list(&rid, 10).unwrap();
+        assert_eq!(plain[0].content, "секрет".as_bytes());
         drop(s);
         let _ = std::fs::remove_file(&path);
     }

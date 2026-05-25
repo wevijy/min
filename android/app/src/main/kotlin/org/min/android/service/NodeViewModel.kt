@@ -474,6 +474,36 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * UI-4 / R-S4: hydrate channel-posts из `roster_posts` БД при открытии
+     * экрана RosterViewScreen. Идемпотент: повторный вызов перезаписывает
+     * map-entry (не дублирует) — порядок ASC уже отсортирован Rust-стороной.
+     * Live posts продолжают аппендиться через `reduce(ChannelPostReceived)`.
+     */
+    fun loadRosterPosts(rosterIdHex: String) {
+        val identity = getApplication<MinApp>().activeIdentity ?: return
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = runCatching {
+                nodeApi.rosterPosts(identity, rosterIdHex, ROSTER_POSTS_LIMIT.toUInt())
+            }.onFailure { Timber.w(it, "roster_posts load failed") }
+                .getOrNull() ?: return@launch
+            val mapped = items.mapIndexed { i, p ->
+                ChannelPost(
+                    id = "cp-hist-${p.lxmfTimestampF64}-${p.sourceHashHex.take(8)}-$i",
+                    rosterIdHex = p.rosterIdHex,
+                    sourceHashHex = p.sourceHashHex,
+                    timestampUnix = p.lxmfTimestampF64,
+                    content = p.content,
+                    timeMs = p.receivedAtMs,
+                )
+            }
+            _state.update { st ->
+                st.copy(channelPosts = st.channelPosts + (rosterIdHex to mapped))
+            }
+        }
+    }
+
+    /**
      * UI-3: запостить в канал/группу (owner-only — Rust перепроверит).
      * Live-эхо: оптимистичный append в channelPosts ДО ответа Rust
      * (owner-flow: успешный fan-out обычно через 100мс; пользователь
@@ -882,6 +912,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val ASPECT = "delivery"
         const val HISTORY_LIMIT = 500u
+        // UI-4 / R-S4: cap на single-roster history hydrate (zip с RAM
+        // буфером ChannelPost; больше — пользователь scroll'ит вниз).
+        const val ROSTER_POSTS_LIMIT = 200
 
         // MSGR-REPLY R3: зеркало Rust `MAX_REPLY_CHARS` (min-lxmf
         // encode_payload — `s.chars().take(120)`, char-safe). Усечение

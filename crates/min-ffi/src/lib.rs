@@ -818,6 +818,16 @@ pub struct RosterMemberInfo {
     pub added_at_ms: i64,
 }
 
+/// R-S4: один persisted channel-post (history hydrate для UI-4).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ChannelPostInfo {
+    pub roster_id_hex: String,
+    pub source_hash_hex: String,
+    pub content: String,
+    pub lxmf_timestamp_f64: f64,
+    pub received_at_ms: i64,
+}
+
 /// FFI-уровневое событие. Аналог `min_node::NodeEvent` с UTF-8 lossy
 /// decoded строками вместо `Vec<u8>` (Kotlin work с `String` приятнее).
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -1429,6 +1439,32 @@ impl NodeApi {
             send_ids.push(send_id);
         }
         Ok(send_ids)
+    }
+
+    /// R-S4: history-load постов roster'а. Sender-verified строки из
+    /// `roster_posts` (sealed `content`); UI вызывает на mount экрана
+    /// RosterViewScreen чтобы переживать рестарт.
+    pub fn roster_posts(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+        limit: u32,
+    ) -> Result<Vec<ChannelPostInfo>, FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        let store = self.open_store(&identity)?;
+        let rows = store
+            .roster_posts_list(&rid, limit as usize)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| ChannelPostInfo {
+                roster_id_hex: hex::encode(r.roster_id),
+                source_hash_hex: hex::encode(r.source_hash),
+                content: String::from_utf8_lossy(&r.content).into_owned(),
+                lxmf_timestamp_f64: r.lxmf_timestamp_f64,
+                received_at_ms: r.received_at_ms,
+            })
+            .collect())
     }
 
     /// Сгенерировать свежий invite-blob для уже-owned roster'а (для повторной

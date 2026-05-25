@@ -94,6 +94,9 @@ fun RosterViewScreen(
         } catch (t: Throwable) {
             loadError = t.message
         }
+        // UI-4 / R-S4: hydrate posts из БД (sender-verified C-S2 history).
+        // Live ChannelPostReceived продолжит аппендиться поверх.
+        nodeVm.loadRosterPosts(rosterIdHex)
     }
 
     val posts = state.channelPosts[rosterIdHex].orEmpty()
