@@ -56,6 +56,8 @@ fun OnboardingScreen(
     val ui by vm.state.collectAsState()
     var step by rememberSaveable { mutableIntStateOf(0) }
     var name by rememberSaveable { mutableStateOf("") }
+    // SEC-17 UI: opt-in toggle для 24-слов backup-фразы.
+    var highSecurity by rememberSaveable { mutableStateOf(false) }
 
     // M4: свежесозданная identity (есть мнемоника) → обязательный backup-step
     // (step 1) ДО экрана «готово». Повторный вход (мнемоники нет) → сразу step 2.
@@ -75,7 +77,12 @@ fun OnboardingScreen(
             contentAlignment = Alignment.Center,
         ) {
             when (step) {
-                0 -> Step0(name = name, onName = { name = it })
+                0 -> Step0(
+                    name = name,
+                    onName = { name = it },
+                    highSecurity = highSecurity,
+                    onHighSecurity = { highSecurity = it },
+                )
                 1 -> StepBackup(phrase = ui.mnemonic.orEmpty())
                 2 -> Step1()
                 else -> Step2()
@@ -108,7 +115,7 @@ fun OnboardingScreen(
                     } else {
                         PillButton(
                             text = stringResource(R.string.onb_start),
-                            onClick = { vm.complete(name.trim()) },
+                            onClick = { vm.complete(name.trim(), highSecurity) },
                             modifier = Modifier.fillMaxWidth(),
                             primary = true,
                             enabled = name.isNotBlank(),
@@ -172,7 +179,12 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun Step0(name: String, onName: (String) -> Unit) {
+private fun Step0(
+    name: String,
+    onName: (String) -> Unit,
+    highSecurity: Boolean,
+    onHighSecurity: (Boolean) -> Unit,
+) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -201,13 +213,36 @@ private fun Step0(name: String, onName: (String) -> Unit) {
             label = { Text(stringResource(R.string.onb_name_label)) },
             placeholder = { Text(stringResource(R.string.onb_name_hint)) },
         )
+        Spacer(Modifier.height(16.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.onb_hs_label),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = stringResource(R.string.onb_hs_hint),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            androidx.compose.material3.Switch(
+                checked = highSecurity,
+                onCheckedChange = onHighSecurity,
+            )
+        }
     }
 }
 
-/** M4: обязательный показ 12-словной backup-фразы сразу после создания. */
+/** M4 / SEC-17 UI: показ backup-фразы (12 либо 24 слов) после создания. */
 @Composable
 private fun StepBackup(phrase: String) {
     val words = phrase.split(" ").filter { it.isNotBlank() }
+    val half = (words.size + 1) / 2
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -233,14 +268,16 @@ private fun StepBackup(phrase: String) {
                 .padding(16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            listOf(words.take(6), words.drop(6)).forEachIndexed { col, group ->
+            listOf(words.take(half), words.drop(half)).forEachIndexed { col, group ->
                 Column(modifier = Modifier.weight(1f)) {
                     group.forEachIndexed { i, w ->
                         Text(
-                            text = "${col * 6 + i + 1}. $w",
+                            text = "${col * half + i + 1}. $w",
                             color = MaterialTheme.colorScheme.onSurface,
                             fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodyLarge,
+                            // SEC-17 UI: 24 слов = чуть меньший size чтобы влезло без скролла.
+                            style = if (words.size > 12) MaterialTheme.typography.bodyMedium
+                                    else MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.padding(vertical = 3.dp),
                         )
                     }

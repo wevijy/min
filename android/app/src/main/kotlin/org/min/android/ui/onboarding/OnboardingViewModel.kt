@@ -33,13 +33,16 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(OnboardingState())
     val state: StateFlow<OnboardingState> = _state.asStateFlow()
 
-    fun complete(name: String) {
+    fun complete(name: String, highSecurity: Boolean = false) {
         if (_state.value.creating) return
         val app = getApplication<MinApp>()
         _state.update { it.copy(creating = true, error = null) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { app.nodeApi.identityCreate(name, false, false) }
+                // SEC-17 UI: highSecurity=true → 256-бит entropy (24 слова BIP39).
+                // Если identity с этим name уже существует — fallback на load
+                // (повторный вход в онбординг), флаг игнорируется.
+                runCatching { app.nodeApi.identityCreate(name, false, highSecurity) }
                     .recoverCatching { app.nodeApi.identityLoad(name) }
             }
             result.fold(

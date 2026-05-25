@@ -18,8 +18,11 @@
     <string name="onb_scan_qr">Scan a QR</string>
     <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
     <string name="onb_backup_title">Your backup phrase</string>
-    <string name="onb_backup_hint">These 12 words are the only way to recover your account. Write them down offline, in order, and keep them safe.</string>
+    <string name="onb_backup_hint">This is the only way to recover your account. Write the words down offline, in order, and keep them safe.</string>
     <string name="onb_backup_saved">I wrote it down</string>
+    <!-- SEC-17 UI: opt-in 24-word high-security identity -->
+    <string name="onb_hs_label">High security (24 words)</string>
+    <string name="onb_hs_hint">256-bit entropy for backup phrase. Slightly longer to memorize; keys and address identical to standard mode.</string>
 
     <!-- identity -->
     <string name="id_title">Account &amp; identity</string>

@@ -18,8 +18,11 @@
     <string name="onb_scan_qr">Сканировать чужой QR</string>
     <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
     <string name="onb_backup_title">Ваша backup-фраза</string>
-    <string name="onb_backup_hint">12 слов — единственный способ восстановить аккаунт. Запишите их офлайн по порядку и храните в надёжном месте.</string>
+    <string name="onb_backup_hint">Это единственный способ восстановить аккаунт. Запишите слова офлайн по порядку и храните в надёжном месте.</string>
     <string name="onb_backup_saved">Я записал</string>
+    <!-- SEC-17 UI: opt-in 24-слов high-security identity -->
+    <string name="onb_hs_label">Повышенная безопасность (24 слова)</string>
+    <string name="onb_hs_hint">256-бит entropy для backup-фразы. Чуть длиннее запоминать; ключи и адрес идентичны обычному режиму.</string>
 
     <!-- identity -->
     <string name="id_title">Аккаунт и идентификатор</string>

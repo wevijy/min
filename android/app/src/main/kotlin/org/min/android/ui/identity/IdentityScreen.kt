@@ -237,6 +237,7 @@ private fun MnemonicDialog(
     onDismiss: () -> Unit,
 ) {
     val words = phrase.split(" ").filter { it.isNotBlank() }
+    val half = (words.size + 1) / 2
     Dialog(onDismissRequest = onDismiss) {
         androidx.compose.material3.Surface(
             shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
@@ -253,14 +254,16 @@ private fun MnemonicDialog(
                 )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    listOf(words.take(6), words.drop(6)).forEachIndexed { col, group ->
+                    listOf(words.take(half), words.drop(half)).forEachIndexed { col, group ->
                         Column {
                             group.forEachIndexed { i, w ->
                                 Text(
-                                    text = "${col * 6 + i + 1}. $w",
+                                    text = "${col * half + i + 1}. $w",
                                     color = MaterialTheme.colorScheme.onSurface,
                                     fontFamily = FontFamily.Monospace,
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    // SEC-17 UI: 24-слов фраза = меньший размер чтобы влезло.
+                                    style = if (words.size > 12) MaterialTheme.typography.bodyMedium
+                                            else MaterialTheme.typography.bodyLarge,
                                     modifier = Modifier.padding(vertical = 3.dp),
                                 )
                             }
