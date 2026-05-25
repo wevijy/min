@@ -22,6 +22,7 @@ import org.min.android.ui.nearby.NearbyScreen
 import org.min.android.ui.onboarding.OnboardingScreen
 import org.min.android.ui.applock.AppLockSettingsScreen
 import org.min.android.ui.backup.BackupSettingsScreen
+import org.min.android.ui.blocked.BlockedContactsScreen
 import org.min.android.ui.recovery.RecoverySettingsScreen
 import org.min.android.ui.rosters.RosterViewScreen
 import org.min.android.ui.rosters.RostersScreen
@@ -39,6 +40,7 @@ object Routes {
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
     const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: каналы/группы
     const val ROSTER_VIEW = "roster_view" // UI-3: roster_view/{id}/{name}
+    const val BLOCKED = "blocked" // MSGR-BLOCK-unblock-ui: список заблокированных
     const val CHAT = "chat" // chat/{hash}/{name}
     const val VERIFY = "verify" // verify/{hash}/{name}
 }
@@ -112,6 +114,7 @@ fun MinNavGraph(
                     onOpenRecovery = { navController.navigate(Routes.RECOVERY) },
                     onOpenBackup = { navController.navigate(Routes.BACKUP) },
                     onOpenRosters = { navController.navigate(Routes.ROSTERS) },
+                    onOpenBlocked = { navController.navigate(Routes.BLOCKED) },
                 )
             }
         }
@@ -126,6 +129,9 @@ fun MinNavGraph(
         }
         composable(Routes.BACKUP) {
             BackupSettingsScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.BLOCKED) {
+            BlockedContactsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.ROSTERS) {
             RostersScreen(

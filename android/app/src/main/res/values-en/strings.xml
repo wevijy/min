@@ -306,4 +306,10 @@
     <string name="chat_edit_save">Save</string>
     <string name="chat_msg_edited">(edited)</string>
     <string name="chat_msg_deleted">Message deleted</string>
+    <!-- MSGR-BLOCK-unblock-ui: Settings entry-point to unblock contacts -->
+    <string name="s_blocked">Blocked contacts</string>
+    <string name="s_blocked_sub">Remove blocks</string>
+    <string name="blocked_title">Blocked</string>
+    <string name="blocked_empty">No blocked contacts.</string>
+    <string name="blocked_unblock">Unblock</string>
 </resources>
