@@ -130,11 +130,10 @@ A-S3 (MLS group ratchet N>2 members) ✅ ЗАКРЫТ `75e3f9a` 2026-05-24. Goal
 | **A-S4-group-wire-primitive** | `min:mls_welcome`/`min:mls_commit`/`min:mls_keypackage` wire-codec в min-lxmf (golden vs python-LXMF, SEC-5 strip). Orchestration НЕ делается — 4 decisions блокируют design (см. MSGR-GROUP-FS) | A-S4 carry | ~4-5 commits primitive-only |
 | **A-S4c2-link-reuse / A-S4c2-multiple-secure-per-peer** | Multi-device + Link-reuse оптимизация (handshake-state-recovery) | A-S4c2 carry | средний slice |
 | **A-S4c2-miss-resume** | EstablishSecureSession MISS → path-request → resume handshake | A-S4c2 carry | mirror R4b-MISS |
-| **A-S4-group-wire** | N>2 distribution для Add/Remove commits (multi-recipient mesh) | A-S3/A-S4 carry | блокер MSGR-GROUP с FS |
 | **A-S2-LoRa-fallback** | Capability advertisement в identity (anti-downgrade в discovery) | A-S2 carry | теоретический, важен при mixed-version |
 | **R4b-integ-link-reuse / R4b-integ-restart** | Resource Link-reuse + mid-Resource рестарт-recovery | R4b carry | оптимизация |
 | **SEC-9-dispatch-race** | ProcessLifecycleOwner ON_STOP fire-and-forget ms-окно (Drop всё равно zeroize'ит) | SEC-9 carry | низкий риск |
-| **S3c (real LinkChannelOutlet)** | `CHANNEL_CONTEXT`-arm — разблокирует MSGR-TYPING + group-channel UX | Channel S3c gate | advisor + 3-5 дней |
+| **S3c (real LinkChannelOutlet)** | `CHANNEL_CONTEXT`-arm — session-channel TYPING (текущий = meta-LXMF ✅) + session-channel post-channel | advisor + 3-5 дней |
 
 ## Honest-boundary on-device smoke (нужны 2 физ-устройства)
 
