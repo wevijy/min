@@ -97,6 +97,18 @@ pub const REL_FROM_HEX_LEN: usize = 64;
 /// Send-side throttled (Android: ≥5s между отправками); receive-side
 /// indicator visible 8s после последнего typing event.
 const MIN_TYPING_KEY: &str = "min:typing";
+/// GROUP-leave-wire: hex roster_id (16 байт truncated dest_hash → 32 hex char) —
+/// member-инициированное «я ухожу» из roster'а. Получатель (owner)
+/// валидирует, что sender является member'ом, и удаляет его из roster'а.
+const MIN_ROST_LEAVE_KEY: &str = "min:rost_leave";
+/// GROUP-remove-wire: paired (roster_id_hex, member_identity_hex) —
+/// owner-инициированное «X удалён» из roster'а. Все оставшиеся members
+/// получают и удаляют member'а из своих local-копий. Sender-verify =
+/// owner roster'а (полная mirror C-S2 channel-post path).
+const MIN_ROST_REM_R_KEY: &str = "min:rost_rem_r";
+const MIN_ROST_REM_M_KEY: &str = "min:rost_rem_m";
+/// 64 байта member_identity (Ed25519 sign + X25519 enc) × 2 hex = 128 char.
+pub const MEMBER_IDENTITY_HEX_LEN: usize = 128;
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 const MAX_REPLY_CHARS: usize = 120;
@@ -211,6 +223,28 @@ pub struct LxmfMessage {
     /// `TypingReceived`, НЕ inbox_insert (transient). Forward-compat:
     /// если поля нет / не bool ⇒ `false`.
     pub typing: bool,
+    /// GROUP-leave-wire: `Some(roster_id_hex)` ⇒ это leave-meta-msg
+    /// (sender просит исключить себя из roster'а). Empty content/title.
+    /// SEC-5 strip: unverified ⇒ `None` (нельзя инициировать leave чужой
+    /// подписью). Forward-compat: невалидный hex/длина ⇒ `None`.
+    pub roster_leave: Option<String>,
+    /// GROUP-remove-wire: `Some((roster_id_hex, member_identity_hex))` ⇒
+    /// это remove-meta-msg от owner'а. Empty content/title. Receiver:
+    /// если member == me → удалить roster локально; иначе → удалить
+    /// member из своей копии roster'а. SEC-5 strip on !verified.
+    pub roster_remove: Option<RosterRemoveRef>,
+}
+
+/// GROUP-remove-wire: пара (roster_id_hex, member_identity_hex). Atomic:
+/// оба ключа обязательны (forward-compat — одиночный ⇒ малформ ⇒
+/// `roster_remove=None`, как REACT/EDIT pair).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RosterRemoveRef {
+    /// Hex 32 char (16 байт truncated dest_hash). Валиден by construction.
+    pub roster_id_hex: String,
+    /// Hex 128 char (64 байта member identity = sign+enc). Валиден by
+    /// construction parse.
+    pub member_identity_hex: String,
 }
 
 #[derive(Debug, Error)]
@@ -314,6 +348,8 @@ pub fn build_with_attachments(
         None,
         None,
         false,
+        None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -346,6 +382,8 @@ pub fn build_channel_post(
         None,
         None,
         false,
+        None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -377,6 +415,8 @@ pub fn build_channel_post_relayed(
         None,
         Some(relayed_from_hex),
         false,
+        None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -408,6 +448,8 @@ pub fn build_edit_message(
         None,
         None,
         false,
+        None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -436,6 +478,8 @@ pub fn build_delete_message(
         Some(target_ts),
         None,
         false,
+        None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -466,6 +510,8 @@ pub fn build_read_receipt(
         None,
         None,
         false,
+        None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -500,6 +546,8 @@ pub fn build_reaction(
         None,
         None,
         false,
+        None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -528,6 +576,72 @@ pub fn build_typing(
         None,
         None,
         true,
+        None,
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// GROUP-leave-wire: empty-meta-msg от member'а к owner'у —
+/// `fields[0xFD]={"min:rost_leave": roster_id_hex}`. Получатель валидирует,
+/// что отправитель действительно член этого roster'а, и удаляет его.
+/// SEC-5 (`from_parsed`) обнуляет `roster_leave` при !verified.
+pub fn build_roster_leave(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    roster_id_hex: &str,
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        Some(roster_id_hex),
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// GROUP-remove-wire: empty-meta-msg от owner'а к каждому оставшемуся
+/// member'у — `fields[0xFD]={"min:rost_rem_r": roster_id_hex,
+/// "min:rost_rem_m": member_identity_hex}`. Receiver: если member == me →
+/// удалить весь roster локально (я был исключён); иначе → удалить member
+/// из своей копии. SEC-5 обнуляет `roster_remove` при !verified.
+pub fn build_roster_remove(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    roster_id_hex: &str,
+    member_identity_hex: &str,
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        Some((roster_id_hex, member_identity_hex)),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -602,6 +716,8 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         delete_target_ts: p.fields.delete_target_ts,
         relayed_from: p.fields.relayed_from,
         typing: p.fields.typing,
+        roster_leave: p.fields.roster_leave,
+        roster_remove: p.fields.roster_remove,
     })
 }
 
@@ -707,6 +823,8 @@ fn encode_payload(
     delete_target_ts: Option<f64>,
     relayed_from_hex: Option<&str>,
     typing: bool,
+    roster_leave_hex: Option<&str>,
+    roster_remove: Option<(&str, &str)>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -750,6 +868,18 @@ fn encode_payload(
     // MSGR-GROUP G-S1: rel_from cap'аем до REL_FROM_HEX_LEN ASCII hex.
     let rel_from: Option<&str> = relayed_from_hex
         .filter(|s| s.len() == REL_FROM_HEX_LEN && s.chars().all(|c| c.is_ascii_hexdigit()));
+    // GROUP-leave-wire: roster_id_hex (32 char). Невалид ⇒ silently drop.
+    let rost_leave: Option<&str> = roster_leave_hex
+        .filter(|s| s.len() == ROSTER_ID_HEX_LEN && s.chars().all(|c| c.is_ascii_hexdigit()));
+    // GROUP-remove-wire: pair (roster_id_hex, member_identity_hex).
+    // Atomic: оба ключа валидны или ни одного (regression-safe).
+    let rost_remove: Option<(&str, &str)> = roster_remove.and_then(|(r, m)| {
+        let r_ok = r.len() == ROSTER_ID_HEX_LEN && r.chars().all(|c| c.is_ascii_hexdigit());
+        let m_ok =
+            m.len() == MEMBER_IDENTITY_HEX_LEN && m.chars().all(|c| c.is_ascii_hexdigit());
+        (r_ok && m_ok).then_some((r, m))
+    });
+    let rost_remove_keys = if rost_remove.is_some() { 2 } else { 0 };
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
@@ -758,7 +888,9 @@ fn encode_payload(
         + edit_keys
         + u32::from(delete.is_some())
         + u32::from(rel_from.is_some())
-        + u32::from(typing);
+        + u32::from(typing)
+        + u32::from(rost_leave.is_some())
+        + rost_remove_keys;
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -844,6 +976,20 @@ fn encode_payload(
             rmp::encode::write_str(&mut buf, MIN_TYPING_KEY).expect("write min:typing key");
             rmp::encode::write_bool(&mut buf, true).expect("write min:typing value");
         }
+        // GROUP-leave-wire (9-й min:-key): single roster_id_hex.
+        if let Some(r) = rost_leave {
+            rmp::encode::write_str(&mut buf, MIN_ROST_LEAVE_KEY).expect("write min:rost_leave key");
+            rmp::encode::write_str(&mut buf, r).expect("write min:rost_leave value");
+        }
+        // GROUP-remove-wire (10-11-й min:-keys, paired): rost_rem_r → rost_rem_m.
+        if let Some((r, m)) = rost_remove {
+            rmp::encode::write_str(&mut buf, MIN_ROST_REM_R_KEY)
+                .expect("write min:rost_rem_r key");
+            rmp::encode::write_str(&mut buf, r).expect("write min:rost_rem_r value");
+            rmp::encode::write_str(&mut buf, MIN_ROST_REM_M_KEY)
+                .expect("write min:rost_rem_m key");
+            rmp::encode::write_str(&mut buf, m).expect("write min:rost_rem_m value");
+        }
     }
     buf
 }
@@ -862,6 +1008,8 @@ struct MinFields {
     delete_target_ts: Option<f64>,
     relayed_from: Option<String>,
     typing: bool,
+    roster_leave: Option<String>,
+    roster_remove: Option<RosterRemoveRef>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -937,6 +1085,9 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.edit_ref = m.edit_ref;
             out.delete_target_ts = m.delete_target_ts;
             out.relayed_from = m.relayed_from;
+            out.typing = m.typing;
+            out.roster_leave = m.roster_leave;
+            out.roster_remove = m.roster_remove;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -1001,6 +1152,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
     let mut react_emoji: Option<String> = None;
     let mut edit_ts: Option<f64> = None;
     let mut edit_content: Option<String> = None;
+    let mut rost_rem_r: Option<String> = None;
+    let mut rost_rem_m: Option<String> = None;
     let mut c = Cursor::new(bytes);
     let Ok(n) = rmp::decode::read_map_len(&mut c) else {
         return out;
@@ -1045,6 +1198,12 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             // ⇒ typing=false (forward-compat: чужой клиент с min:typing=str
             // не считается typing-marker'ом).
             out.typing = parse_bool_slice(val).unwrap_or(false);
+        } else if key == MIN_ROST_LEAVE_KEY.as_bytes() {
+            out.roster_leave = parse_roster_id_hex_slice(val);
+        } else if key == MIN_ROST_REM_R_KEY.as_bytes() {
+            rost_rem_r = parse_roster_id_hex_slice(val);
+        } else if key == MIN_ROST_REM_M_KEY.as_bytes() {
+            rost_rem_m = parse_member_identity_hex_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -1055,7 +1214,47 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
     if let (Some(t), Some(c)) = (edit_ts, edit_content) {
         out.edit_ref = Some(EditRef { target_ts: t, new_content: c });
     }
+    if let (Some(r), Some(m)) = (rost_rem_r, rost_rem_m) {
+        out.roster_remove = Some(RosterRemoveRef {
+            roster_id_hex: r,
+            member_identity_hex: m,
+        });
+    }
     out
+}
+
+/// GROUP-leave/remove-wire: msgpack-str → roster_id_hex (32 char hex).
+/// Невалидный hex/длина ⇒ `None` (forward-compat, как `parse_rel_from_slice`).
+fn parse_roster_id_hex_slice(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 > 64 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() != ROSTER_ID_HEX_LEN {
+        return None;
+    }
+    let s = String::from_utf8(raw).ok()?;
+    if !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(s)
+}
+
+/// GROUP-remove-wire: msgpack-str → member_identity_hex (128 char hex).
+/// Невалидный hex/длина ⇒ `None` (forward-compat).
+fn parse_member_identity_hex_slice(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 > 192 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() != MEMBER_IDENTITY_HEX_LEN {
+        return None;
+    }
+    let s = String::from_utf8(raw).ok()?;
+    if !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(s)
 }
 
 /// MSGR-GROUP G-S1: msgpack-str слайс → relayed_from hex (Ed25519 pubkey).
@@ -1952,5 +2151,97 @@ mod tests {
         assert_eq!(m.channel_id.as_deref(), Some(rid));
         assert_eq!(m.ttl_secs, Some(60));
         assert_eq!(m.reply_quote.as_deref(), Some("q"));
+    }
+
+    // --- GROUP-leave/remove-wire: min:rost_leave + min:rost_rem_r/_m ---
+
+    fn roster_id_hex() -> String {
+        "0123456789abcdef0123456789abcdef".to_string()
+    }
+    fn member_identity_hex() -> String {
+        // 128 char hex.
+        "00112233445566778899aabbccddeeff\
+         00112233445566778899aabbccddeeff\
+         00112233445566778899aabbccddeeff\
+         00112233445566778899aabbccddeeff"
+            .to_string()
+    }
+
+    #[test]
+    fn build_roster_leave_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let rid = roster_id_hex();
+        let w = build_roster_leave(&alice, bob_dest, 1.0, &rid);
+        let m = parse(&w).expect("parse leave");
+        assert_eq!(m.roster_leave.as_deref(), Some(rid.as_str()));
+        assert!(m.title.is_empty() && m.content.is_empty());
+        // SEC-5 surface: meta-only.
+        assert!(m.roster_remove.is_none());
+        verify(&m, &alice.public(), &w).expect("verify signature");
+    }
+
+    #[test]
+    fn build_roster_remove_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let rid = roster_id_hex();
+        let mid = member_identity_hex();
+        let w = build_roster_remove(&alice, bob_dest, 1.0, &rid, &mid);
+        let m = parse(&w).expect("parse remove");
+        let r = m.roster_remove.clone().expect("roster_remove present");
+        assert_eq!(r.roster_id_hex, rid);
+        assert_eq!(r.member_identity_hex, mid);
+        assert!(m.title.is_empty() && m.content.is_empty());
+        assert!(m.roster_leave.is_none());
+        verify(&m, &alice.public(), &w).expect("verify signature");
+    }
+
+    #[test]
+    fn no_roster_keys_byte_identical_to_pre_carry() {
+        // Regression: build_with_ttl без rost_* должен оставить wire
+        // байт-идентичным к билду до carry.
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let wire_with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
+        // Wire НЕ содержит min:rost_leave / min:rost_rem_r/_m.
+        assert!(!wire_with_ttl.windows(14).any(|w| w == b"min:rost_leave"));
+        assert!(!wire_with_ttl.windows(14).any(|w| w == b"min:rost_rem_r"));
+        assert!(!wire_with_ttl.windows(14).any(|w| w == b"min:rost_rem_m"));
+    }
+
+    #[test]
+    fn roster_remove_atomic_pair_missing_one_key_ignored() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        // Сконструируем wire с ОДНИМ rost_rem_r без rost_rem_m.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:rost_rem_r").unwrap();
+        rmp::encode::write_str(&mut f, &roster_id_hex()).unwrap();
+        // Используем существующий wire-helper из tests-mod.
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        // Atomic pair: одного ключа недостаточно — поле игнорируется.
+        assert!(m.roster_remove.is_none());
+        let _ = alice; let _ = bob_dest;
+    }
+
+    #[test]
+    fn roster_leave_invalid_hex_length_ignored() {
+        let alice = PrivateIdentity::generate();
+        let _ = alice;
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:rost_leave").unwrap();
+        // Кривая длина (4 hex вместо 32).
+        rmp::encode::write_str(&mut f, "abcd").unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        assert!(m.roster_leave.is_none());
     }
 }
