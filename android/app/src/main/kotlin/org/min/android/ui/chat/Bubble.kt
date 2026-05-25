@@ -167,30 +167,46 @@ fun Bubble(
                     }
                 }
                 // MSGR-FILE R4d (P2): file-chip (icon + имя + размер).
+                // MSGR-VOICE: для .m4a/.opus/.ogg расширений — chip-плеер
+                // вместо обычного file-chip'а (одна кнопка ▶/⏸).
                 msg.fileName?.let { fname ->
+                    val isVoice = fname.endsWith(".m4a", true)
+                        || fname.endsWith(".opus", true)
+                        || fname.endsWith(".ogg", true)
                     val kb = ((msg.fileBytes?.size ?: 0) + 1023) / 1024
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .padding(bottom = if (msg.text.isBlank()) 0.dp else 6.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.minColors.surface2)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
-                        Icon(
-                            MinIcons.Paperclip,
-                            null,
-                            tint = MaterialTheme.minColors.text2,
-                            modifier = Modifier.size(18.dp),
+                    if (isVoice && msg.fileBytes != null) {
+                        VoicePlayerChip(
+                            filename = fname,
+                            bytes = msg.fileBytes,
+                            sizeKb = kb,
+                            modifier = Modifier.padding(
+                                bottom = if (msg.text.isBlank()) 0.dp else 6.dp,
+                            ),
                         )
-                        Text(
-                            text = "$fname  ·  $kb KB",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 8.dp),
-                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(bottom = if (msg.text.isBlank()) 0.dp else 6.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.minColors.surface2)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                MinIcons.Paperclip,
+                                null,
+                                tint = MaterialTheme.minColors.text2,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "$fname  ·  $kb KB",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
                     }
                 }
                 // MSGR-EDITDEL (v12): deleted → placeholder (priority over

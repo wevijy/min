@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- MSGR-VOICE: voice-notes через MediaRecorder (AAC/M4A поверх R4d). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Шаг 6 S4: BLE-транспорт. API31+ runtime-права (neverForLocation —
          мы не выводим местоположение из BLE-скана). -->

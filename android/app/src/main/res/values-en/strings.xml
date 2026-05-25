@@ -147,6 +147,15 @@
     <string name="chat_secure_session">Secure session</string>
     <string name="attach_image">Image</string>
     <string name="attach_file">File</string>
+    <!-- MSGR-VOICE: voice-notes -->
+    <string name="attach_voice">Voice</string>
+    <string name="voice_record_title">Recording voice note</string>
+    <string name="voice_record_starting">Preparing…</string>
+    <string name="voice_record_hint">Tap «Send» when you\'re done.</string>
+    <string name="voice_record_send">Send</string>
+    <string name="voice_record_perm_denied">Microphone unavailable — grant access in settings.</string>
+    <string name="voice_play">Play</string>
+    <string name="voice_pause">Pause</string>
     <!-- MSGR-APPLOCK: lock screen (honest: PIN = deterrent over SEC-1,
          no recovery; reset removes the lock, messages stay intact) -->
     <string name="applock_enter_pin">Enter PIN</string>

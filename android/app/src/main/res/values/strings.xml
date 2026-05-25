@@ -150,6 +150,15 @@
     <string name="chat_secure_session">Защищённая сессия</string>
     <string name="attach_image">Изображение</string>
     <string name="attach_file">Файл</string>
+    <!-- MSGR-VOICE: voice-notes -->
+    <string name="attach_voice">Голосовое</string>
+    <string name="voice_record_title">Запись голосового</string>
+    <string name="voice_record_starting">Подготовка…</string>
+    <string name="voice_record_hint">Нажмите «Отправить» когда закончите.</string>
+    <string name="voice_record_send">Отправить</string>
+    <string name="voice_record_perm_denied">Микрофон недоступен — разрешите доступ в настройках.</string>
+    <string name="voice_play">Воспроизвести</string>
+    <string name="voice_pause">Пауза</string>
     <!-- MSGR-APPLOCK: экран-замок (honest: PIN — deterrent поверх SEC-1,
          recovery нет; сброс снимает замок, сообщения целы) -->
     <string name="applock_enter_pin">Введите PIN</string>

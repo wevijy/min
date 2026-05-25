@@ -1,0 +1,125 @@
+package org.min.android.ui.chat
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import org.min.android.R
+
+/**
+ * MSGR-VOICE: модальный диалог записи voice-note.
+ *
+ * Lifecycle:
+ *  1. dialog появляется → запрос RECORD_AUDIO permission (если не выдан).
+ *  2. На grant → автоматически запускается запись (VoiceRecorder.start).
+ *  3. UI показывает текущую длительность; кнопка «Стоп» останавливает
+ *     и вызывает [onSend] с (filename, bytes).
+ *  4. Dismiss / «Отмена» → recorder.cancel(), файл удаляется.
+ */
+@Composable
+fun VoiceRecordDialog(
+    onSend: (String, ByteArray) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val recorder = remember { VoiceRecorder(ctx) }
+    var recording by remember { mutableStateOf(false) }
+    var permissionDenied by remember { mutableStateOf(false) }
+    var elapsedMs by remember { mutableLongStateOf(0L) }
+
+    val askPerm = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            recorder.start().onSuccess { recording = true }
+        } else {
+            permissionDenied = true
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val granted = ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            recorder.start().onSuccess { recording = true }
+        } else {
+            askPerm.launch(android.Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(recording) {
+        while (recording) {
+            delay(100)
+            elapsedMs += 100
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { recorder.cancel() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.voice_record_title)) },
+        text = {
+            Column {
+                Text(
+                    if (permissionDenied) stringResource(R.string.voice_record_perm_denied)
+                    else if (recording) formatElapsed(elapsedMs)
+                    else stringResource(R.string.voice_record_starting),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.voice_record_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val payload = recorder.stop()
+                    if (payload != null) onSend(payload.first, payload.second)
+                    onDismiss()
+                },
+                enabled = recording,
+            ) { Text(stringResource(R.string.voice_record_send)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        },
+    )
+}
+
+private fun formatElapsed(ms: Long): String {
+    val totalSec = ms / 1000
+    val m = totalSec / 60
+    val s = totalSec % 60
+    return "%d:%02d".format(m, s)
+}

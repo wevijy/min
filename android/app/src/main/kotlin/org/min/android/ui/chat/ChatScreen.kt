@@ -132,6 +132,7 @@ fun ChatScreen(
         }
     }
     var attachMenu by remember { mutableStateOf(false) }
+    var showVoiceDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(peerHashHex) {
@@ -423,6 +424,13 @@ fun ChatScreen(
                             pickFile.launch("*/*")
                         },
                     )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.attach_voice)) },
+                        onClick = {
+                            attachMenu = false
+                            showVoiceDialog = true
+                        },
+                    )
                 }
             }
             TextField(
@@ -507,6 +515,19 @@ fun ChatScreen(
                         Text(stringResource(R.string.rosters_cancel))
                     }
                 },
+            )
+        }
+
+        // MSGR-VOICE: модальный recorder. На «Отправить» — sendLxmf с .m4a
+        // вложением через R4d attach-base (filename voice_<ts>.m4a).
+        if (showVoiceDialog) {
+            VoiceRecordDialog(
+                onSend = { filename, bytes ->
+                    nodeVm.send(peerHashHex, draft.trim(), pendingReply, file = filename to bytes)
+                    draft = ""
+                    pendingReply = null
+                },
+                onDismiss = { showVoiceDialog = false },
             )
         }
     }
