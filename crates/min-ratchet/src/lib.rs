@@ -27,7 +27,9 @@
 pub mod handshake;
 pub mod pqxdh;
 
-use openmls::group::{MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedWelcome};
+mod state;
+
+use openmls::group::{GroupId, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedWelcome};
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, KeyPackage, KeyPackageIn,
     LeafNodeIndex, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent,
@@ -160,6 +162,61 @@ impl Identity {
         self.signer.to_public_vec()
     }
 
+    /// A-S1-persistence-shim: сериализует MLS-state (credential label +
+    /// signer pubkey + storage map) в opaque-bytes. Caller обязан передать
+    /// результат в Tier-2 sealed slot + monotonic version counter (см.
+    /// min-store `mls_state`). Magic = `b"mls-snap-v1\0"`.
+    pub fn serialize_state(&self) -> Result<Vec<u8>, RatchetError> {
+        let label = self
+            .credential_with_key
+            .credential
+            .serialized_content()
+            .to_vec();
+        let pub_key = self.signer.to_public_vec();
+        let map = self
+            .provider
+            .storage()
+            .values
+            .read()
+            .map_err(|_| lib_err("storage RwLock poisoned"))?
+            .clone();
+        let snap = state::Snapshot {
+            label,
+            pub_key,
+            map,
+        };
+        state::encode(&snap)
+    }
+
+    /// A-S1-persistence-shim: восстанавливает Identity из snapshot-bytes.
+    /// Magic mismatch / truncated / trailing bytes → `RatchetError::Codec`.
+    /// Signer читается из восстановленного storage по pubkey — приватный
+    /// материал НЕ хранится отдельно в snapshot.
+    pub fn restore_state(bytes: &[u8]) -> Result<Self, RatchetError> {
+        let snap = state::decode(bytes)?;
+        let provider = OpenMlsRustCrypto::default();
+        {
+            let mut values = provider
+                .storage()
+                .values
+                .write()
+                .map_err(|_| lib_err("storage RwLock poisoned"))?;
+            *values = snap.map;
+        }
+        let signer = SignatureKeyPair::read(provider.storage(), &snap.pub_key, SignatureScheme::ED25519)
+            .ok_or_else(|| lib_err("snapshot: signer pubkey не найден в восстановленном storage"))?;
+        let credential: Credential = BasicCredential::new(snap.label.clone()).into();
+        let credential_with_key = CredentialWithKey {
+            credential,
+            signature_key: snap.pub_key.into(),
+        };
+        Ok(Self {
+            provider,
+            signer,
+            credential_with_key,
+        })
+    }
+
     /// Регистрирует новый external PSK (например, hybrid-секрет PQXDH) в
     /// provider'е identity. `psk_id_bytes` — публичный идентификатор (попадёт
     /// в wire); `psk_secret` — общий секретный материал, который ДОЛЖЕН быть
@@ -233,6 +290,31 @@ impl Session {
             identity.credential_with_key.clone(),
         )
         .map_err(lib_err)?;
+        Ok(Self { identity, group })
+    }
+
+    /// A-S1-persistence-shim: байты `GroupId` (opaque). Передаются в S2
+    /// upsert рядом с blob — на restore caller знает, какую группу грузить
+    /// из восстановленного storage.
+    pub fn group_id_bytes(&self) -> Vec<u8> {
+        self.group.group_id().as_slice().to_vec()
+    }
+
+    /// A-S1-persistence-shim: snapshot identity-state. Прокси к
+    /// [`Identity::serialize_state`] — Session-API не выставляет Identity
+    /// наружу, поэтому caller получает snapshot через session.
+    pub fn identity_state(&self) -> Result<Vec<u8>, RatchetError> {
+        self.identity.serialize_state()
+    }
+
+    /// A-S1-persistence-shim: восстанавливает Session, грузя MlsGroup из
+    /// `identity.provider.storage` по `group_id_bytes`. `identity` обязан
+    /// быть восстановлен через [`Identity::restore_state`] до этого вызова.
+    pub fn reload(identity: Identity, group_id_bytes: &[u8]) -> Result<Self, RatchetError> {
+        let gid = GroupId::from_slice(group_id_bytes);
+        let group = MlsGroup::load(identity.provider.storage(), &gid)
+            .map_err(lib_err)?
+            .ok_or_else(|| lib_err("reload: MlsGroup не найдена в восстановленном storage"))?;
         Ok(Self { identity, group })
     }
 
