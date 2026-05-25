@@ -125,6 +125,7 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
             image: None,
             files: Vec::new(),
             channel_id_hex: None,
+            rel_from_hex: None,
         })
         .await
         .unwrap();
@@ -250,6 +251,7 @@ async fn nopath_without_configured_node_still_fails() {
             image: None,
             files: Vec::new(),
             channel_id_hex: None,
+            rel_from_hex: None,
         })
         .await
         .unwrap();

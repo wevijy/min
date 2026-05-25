@@ -168,6 +168,7 @@ async fn lxmf_relays_ble_to_wifi_via_dual_transport_node() {
             image: None,
             files: Vec::new(),
             channel_id_hex: None,
+            rel_from_hex: None,
         })
         .await
         .unwrap();

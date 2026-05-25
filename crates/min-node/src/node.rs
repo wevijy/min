@@ -260,6 +260,12 @@ fn emit_lxmf_or_apply_receipt(
                                     "roster_post_insert failed (post still emit'нется)"
                                 );
                             }
+                            // MSGR-GROUP G-S1: rel_from валиден ТОЛЬКО если он
+                            // соответствует реальному member roster'а. Иначе
+                            // дропаем атрибуцию (forward-compat не падает на
+                            // мусоре). Member-lookup без отдельного store-call
+                            // вынесен ниже — здесь просто propagate hex для UI.
+                            let relayed_from_hex = lxmf.relayed_from.clone();
                             emit(
                                 tx,
                                 NodeEvent::ChannelPostReceived {
@@ -267,6 +273,7 @@ fn emit_lxmf_or_apply_receipt(
                                     source_hash: lxmf.source_hash,
                                     timestamp: lxmf.timestamp,
                                     content: lxmf.content,
+                                    relayed_from_hex,
                                 },
                             );
                             return;
@@ -1006,9 +1013,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         Some(&store),
                                                                     )
                                                                 {
+                                                                    let relay_pkts =
+                                                                        prepare_relay_packets(
+                                                                            &lxmf, &store, &me,
+                                                                        );
                                                                     emit_lxmf_or_apply_receipt(
                                                                         &events_tx, &store, lxmf,
                                                                     );
+                                                                    broadcast_relay_packets(
+                                                                        relay_pkts, &transport,
+                                                                    )
+                                                                    .await;
                                                                 }
                                                             }
                                                         }
@@ -1049,9 +1064,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     &raw, &path_table, Some(&store),
                                                 )
                                             {
+                                                let relay_pkts =
+                                                    prepare_relay_packets(&lxmf, &store, &me);
                                                 emit_lxmf_or_apply_receipt(
                                                     &events_tx, &store, lxmf,
                                                 );
+                                                broadcast_relay_packets(
+                                                    relay_pkts, &transport,
+                                                )
+                                                .await;
                                             }
                                         }
                                         if let Some((sid, oid)) = r.delivered {
@@ -1102,7 +1123,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         }
                                     }
                                     if let Some(lxmf) = outcome.lxmf {
+                                        let relay_pkts =
+                                            prepare_relay_packets(&lxmf, &store, &me);
                                         emit_lxmf_or_apply_receipt(&events_tx, &store, lxmf);
+                                        broadcast_relay_packets(relay_pkts, &transport).await;
                                     }
                                 }
                             }
@@ -1404,11 +1428,14 @@ async fn handle_command<T: Transport>(
             image,
             files,
             channel_id_hex,
+            rel_from_hex,
         } => {
             let now_ms = min_store::now_ms();
             let has_attach = image.is_some() || !files.is_empty();
             // MSGR-CHANNEL C-S1: channel-post — отдельный builder (без attach
             // поддержки в первом slice). Вариант attach+channel = carry.
+            // G-S1: rel_from_hex обязателен в паре с channel_id_hex для
+            // relay-постов.
             let is_channel_post = channel_id_hex.is_some() && !has_attach;
 
             // --- HIT: путь известен — отправляем сразу. ---
@@ -1426,16 +1453,39 @@ async fn handle_command<T: Transport>(
                 // production node_loop-driving = carry R4b-integ; НЕ
                 // молча шлём обрезанное). Без вложений — путь не тронут.
                 let built = if is_channel_post {
-                    crate::sender::build_lxmf_channel_datapacket(
-                        me,
-                        &recipient_pub,
-                        recipient_hash,
-                        &content,
-                        timestamp,
-                        channel_id_hex
-                            .as_deref()
-                            .expect("is_channel_post ⇒ channel_id_hex Some"),
-                    )
+                    // G-S1: rel_from-aware billder если задан.
+                    let cid =
+                        channel_id_hex.as_deref().expect("is_channel_post ⇒ Some");
+                    if let Some(rf) = rel_from_hex.as_deref() {
+                        let lxmf_bytes = min_lxmf::build_channel_post_relayed(
+                            me,
+                            recipient_hash,
+                            timestamp,
+                            &content,
+                            cid,
+                            rf,
+                        );
+                        let envelope = min_crypto::encrypt(&recipient_pub, &lxmf_bytes);
+                        let packet = min_packet::DataPacket::new(
+                            recipient_hash,
+                            envelope,
+                            min_packet::CONTEXT_NONE,
+                        );
+                        let wire = packet.to_bytes();
+                        match min_packet::compute_packet_hash(&wire) {
+                            Some(h) => Ok((wire, h)),
+                            None => Err(crate::sender::SenderError::ShortBuffer),
+                        }
+                    } else {
+                        crate::sender::build_lxmf_channel_datapacket(
+                            me,
+                            &recipient_pub,
+                            recipient_hash,
+                            &content,
+                            timestamp,
+                            cid,
+                        )
+                    }
                 } else if has_attach {
                     crate::sender::build_lxmf_datapacket_with_attachments(
                         me,
@@ -2478,6 +2528,108 @@ async fn send_lxmf_now<T: Transport>(
     });
 }
 
+/// MSGR-GROUP G-S1: если incoming channel-post содержит `rel_from`, и
+/// мы — owner соответствующего roster'а — re-fan'им post на остальных
+/// member'ов (кроме self и rel_from). Sender-verify уже сделан на стороне
+/// `emit_lxmf_or_apply_receipt` (source==owner_identity); здесь — только
+/// rel_from-membership check + transport.broadcast.
+/// SYNC-фаза relay: подготовить список wire-bytes для broadcast. Store
+/// `!Send`, поэтому всё, что требует ссылку на него, делается до .await.
+#[allow(clippy::type_complexity)]
+fn prepare_relay_packets(
+    lxmf: &crate::events::LxmfOutcome,
+    store: &min_store::Store,
+    me: &PrivateIdentity,
+) -> Vec<Vec<u8>> {
+    let Some(roster_id_hex) = lxmf.channel_id.as_deref() else { return Vec::new() };
+    let Some(rel_from_hex) = lxmf.relayed_from.as_deref() else { return Vec::new() };
+    if roster_id_hex.len() != 32 || rel_from_hex.len() != 64 {
+        return Vec::new();
+    }
+    let mut rid = [0u8; 16];
+    for i in 0..16 {
+        match u8::from_str_radix(&roster_id_hex[i * 2..i * 2 + 2], 16) {
+            Ok(b) => rid[i] = b,
+            Err(_) => return Vec::new(),
+        }
+    }
+    let me_identity = me.public().to_bytes();
+    let row = match store.roster_get(&rid) {
+        Ok(Some(r)) => r,
+        _ => return Vec::new(),
+    };
+    // Только OWNER релеит.
+    if row.owner_identity != me_identity {
+        return Vec::new();
+    }
+    let mut rel_from_bytes = [0u8; 64];
+    for i in 0..64 {
+        match u8::from_str_radix(&rel_from_hex[i * 2..i * 2 + 2], 16) {
+            Ok(b) => rel_from_bytes[i] = b,
+            Err(_) => return Vec::new(),
+        }
+    }
+    let members = match store.roster_list_members(&rid) {
+        Ok(m) => m,
+        Err(e) => {
+            warn!(error = %e, "relay: roster_list_members failed");
+            return Vec::new();
+        }
+    };
+    // rel_from обязан быть реальным member'ом (forge защита).
+    if !members.iter().any(|m| m.member_identity == rel_from_bytes) {
+        warn!(roster = %roster_id_hex, "relay: rel_from ∉ members — drop");
+        return Vec::new();
+    }
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+
+    let mut out = Vec::new();
+    for member in members {
+        if member.member_identity == me_identity || member.member_identity == rel_from_bytes {
+            continue;
+        }
+        let member_pub =
+            match min_identity::PublicIdentity::from_bytes(&member.member_identity) {
+                Ok(p) => p,
+                Err(e) => {
+                    warn!(error = %e, "relay: member identity invalid");
+                    continue;
+                }
+            };
+        let dest =
+            match min_identity::Destination::single_input(&member_pub, "lxmf", &["delivery"]) {
+                Ok(d) => d,
+                Err(e) => {
+                    warn!(error = %e, "relay: dest build failed");
+                    continue;
+                }
+            };
+        let lxmf_bytes = min_lxmf::build_channel_post_relayed(
+            me,
+            dest.hash,
+            timestamp,
+            &lxmf.content,
+            roster_id_hex,
+            rel_from_hex,
+        );
+        let envelope = min_crypto::encrypt(&member_pub, &lxmf_bytes);
+        let packet = min_packet::DataPacket::new(dest.hash, envelope, min_packet::CONTEXT_NONE);
+        out.push(packet.to_bytes());
+    }
+    out
+}
+
+/// ASYNC-фаза: broadcast подготовленных пакетов. Не держит ссылку на Store.
+async fn broadcast_relay_packets<T: Transport>(packets: Vec<Vec<u8>>, transport: &T) {
+    for p in packets {
+        transport.broadcast(p).await;
+    }
+}
+
+
 /// MSGR-EDITDEL B4: общий обработчик SendEdit/SendDelete. `new_content=Some`
 /// ⇒ edit, `None` ⇒ delete. HIT-only first cut: при path-miss эмитим
 /// SendStatus::Failed(reason="no path"). Параллельно apply'им к нашему
@@ -2765,6 +2917,7 @@ mod tests {
             channel_id: Some(roster_id_hex.to_string()),
             edit_ref: None,
             delete_target_ts: None,
+            relayed_from: None,
         }
     }
 

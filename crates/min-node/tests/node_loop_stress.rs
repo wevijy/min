@@ -121,6 +121,7 @@ fn send_lxmf_cmd(tag: u8) -> NodeCommand {
         image: None,
         files: Vec::new(),
             channel_id_hex: None,
+            rel_from_hex: None,
     }
 }
 

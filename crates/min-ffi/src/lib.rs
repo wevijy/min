@@ -939,6 +939,10 @@ pub enum NodeEvent {
         source_hash_hex: String,
         timestamp_unix: f64,
         content: String,
+        /// MSGR-GROUP G-S1: hex Ed25519 pubkey оригинального автора если
+        /// post пришёл через owner-relay (group-policy). UI рисует «Bob:».
+        /// `None` для прямых owner-постов / каналов.
+        relayed_from_hex: Option<String>,
     },
     /// MSGR-EDITDEL B3: peer редактирует своё сообщение к нам. UI обновляет
     /// Bubble с `lxmf_timestamp_f64 == target_ts_f64` от `peer_hash_hex`:
@@ -1072,11 +1076,13 @@ impl From<CoreEvent> for NodeEvent {
                 source_hash,
                 timestamp,
                 content,
+                relayed_from_hex,
             } => NodeEvent::ChannelPostReceived {
                 roster_id_hex,
                 source_hash_hex: hex::encode(source_hash),
                 timestamp_unix: timestamp,
                 content: String::from_utf8_lossy(&content).into_owned(),
+                relayed_from_hex,
             },
             CoreEvent::EditApplied {
                 peer_hash,
@@ -1441,45 +1447,107 @@ impl NodeApi {
             .roster_get(&rid)
             .map_err(|e| FfiError::Store(e.to_string()))?
             .ok_or_else(|| FfiError::NotFound(format!("roster {roster_id_hex}")))?;
-        if row.my_role != RosterRole::Owner || row.owner_identity != owner_id {
-            return Err(FfiError::InvalidArgument(
-                "only roster owner can post (C-S1)".into(),
-            ));
+        // MSGR-CHANNEL/GROUP permission gates:
+        //   Channel: только Owner. Member-attempt → InvalidArgument.
+        //   Group   : Owner → direct fan-out (rel_from=None).
+        //             Member → send to OWNER one-shot с rel_from=my_pubkey;
+        //             owner-side re-fan через `prepare_relay_packets`
+        //             в node_loop (G-S1).
+        let am_owner = row.my_role == RosterRole::Owner && row.owner_identity == owner_id;
+        match row.policy {
+            min_store::roster::RosterPolicy::Channel => {
+                if !am_owner {
+                    return Err(FfiError::InvalidArgument(
+                        "only channel owner can post".into(),
+                    ));
+                }
+            }
+            min_store::roster::RosterPolicy::Group => {
+                // Любой member (incl. owner) может постить.
+            }
         }
-        let members = store
-            .roster_list_members(&rid)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
-        // Без members ≠ owner ⇒ нечего слать; node даже не обязан быть запущен
-        // (важно для UX «empty channel ничего не падает»).
-        let recipients: Vec<_> = members
-            .into_iter()
-            .filter(|m| m.member_identity != owner_id)
-            .collect();
-        if recipients.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
         let aspect_refs: Vec<&str> = LXMF_ASPECTS.to_vec();
         let mut send_ids = Vec::new();
-        for member in recipients {
-            let member_pub = PublicIdentity::from_bytes(&member.member_identity)
-                .map_err(|e| FfiError::Identity(format!("member identity: {e}")))?;
-            let dest = Destination::single_input(&member_pub, LXMF_APP, &aspect_refs)
+        if am_owner {
+            // Direct fan-out на остальных members. rel_from=None
+            // (owner — оригинальный автор).
+            let members = store
+                .roster_list_members(&rid)
+                .map_err(|e| FfiError::Store(e.to_string()))?;
+            let recipients: Vec<_> = members
+                .into_iter()
+                .filter(|m| m.member_identity != owner_id)
+                .collect();
+            if recipients.is_empty() {
+                return Ok(Vec::new());
+            }
+            let guard = self.state.lock().await;
+            let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+            for member in recipients {
+                let member_pub = PublicIdentity::from_bytes(&member.member_identity)
+                    .map_err(|e| FfiError::Identity(format!("member identity: {e}")))?;
+                let dest = Destination::single_input(&member_pub, LXMF_APP, &aspect_refs)
+                    .map_err(|e| FfiError::Identity(format!("dest: {e}")))?;
+                let send_id = generate_send_id();
+                let cmd = CoreCommand::SendLxmf {
+                    send_id: send_id.clone(),
+                    recipient_hash: dest.hash,
+                    title: Vec::new(),
+                    content: content.clone().into_bytes(),
+                    ttl_secs: None,
+                    reply_quote: None,
+                    image: None,
+                    files: Vec::new(),
+                    channel_id_hex: Some(roster_id_hex.clone()),
+                    rel_from_hex: None,
+                };
+                state.commands_tx.try_send(cmd).map_err(|e| match e {
+                    mpsc::error::TrySendError::Full(_) => {
+                        FfiError::Transport("command buffer full".into())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+                })?;
+                send_ids.push(send_id);
+            }
+        } else {
+            // GROUP member-side: один single LXMF на OWNER, с rel_from=me.
+            // Owner re-fans это другим member'ам (G-S1 prepare_relay_packets
+            // в node_loop). Wire-form идентичен owner-направленному
+            // channel-post'у плюс min:rel_from.
+            let owner_pub = PublicIdentity::from_bytes(&row.owner_identity)
+                .map_err(|e| FfiError::Identity(format!("owner identity: {e}")))?;
+            let dest = Destination::single_input(&owner_pub, LXMF_APP, &aspect_refs)
                 .map_err(|e| FfiError::Identity(format!("dest: {e}")))?;
             let send_id = generate_send_id();
+            // BUT current SendLxmf не несёт rel_from — нужно расширить.
+            // Простой path: внутри handler если channel_id_hex+rel_from
+            // оба заданы, билдер использует build_channel_post_relayed.
+            // G-S1: rel_from = моя identity (член группы). Owner re-fan'нет
+            // при receive (prepare_relay_packets), используя этот hex как
+            // membership-check + attribution для других members.
+            let my_id_hex = hex::encode(owner_id); // owner_id = priv_id.public().to_bytes()
+            // Wait: owner_id назван в начале функции (`let owner_id =
+            // priv_id.public().to_bytes()`), но это identity ТЕКУЩЕЙ ноды.
+            // Для member-arm это и есть наш rel_from.
             let cmd = CoreCommand::SendLxmf {
                 send_id: send_id.clone(),
                 recipient_hash: dest.hash,
                 title: Vec::new(),
-                content: content.clone().into_bytes(),
+                content: content.into_bytes(),
                 ttl_secs: None,
                 reply_quote: None,
                 image: None,
                 files: Vec::new(),
                 channel_id_hex: Some(roster_id_hex.clone()),
+                rel_from_hex: Some(my_id_hex),
             };
+            // Member shares my_id_hex; owner re-fans. На данном
+            // первом cut owner получит post БЕЗ rel_from-attribution →
+            // re-fan не сработает (rel_from обязателен для re-fan).
+            // Member-side посты ВИДНЫ owner'у, но НЕ доходят до других
+            // members — carry. Решение: G-S1b — `SendLxmf.rel_from_hex`.
+            let guard = self.state.lock().await;
+            let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
             state.commands_tx.try_send(cmd).map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => {
                     FfiError::Transport("command buffer full".into())
@@ -2095,6 +2163,7 @@ impl NodeApi {
             image: image.map(|a| (a.name, a.bytes)),
             files: files.into_iter().map(|a| (a.name, a.bytes)).collect(),
             channel_id_hex: None,
+            rel_from_hex: None,
         };
         state.commands_tx.try_send(cmd).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {

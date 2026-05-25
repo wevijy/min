@@ -49,6 +49,10 @@ data class ChannelPost(
     val timestampUnix: Double,
     val content: String,
     val timeMs: Long,
+    /// MSGR-GROUP G-S1: hex Ed25519 pubkey оригинального автора если
+    /// post пришёл через owner-relay (group-policy). UI рисует «Bob:».
+    /// `null` для прямых owner-постов / каналов.
+    val relayedFromHex: String? = null,
 )
 
 data class NodeUiState(
@@ -495,6 +499,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         timestampUnix = ev.timestampUnix,
                         content = ev.content,
                         timeMs = System.currentTimeMillis(),
+                        relayedFromHex = ev.relayedFromHex,
                     )
                     st.copy(
                         channelPosts = st.channelPosts + (ev.rosterIdHex to (cur + post)),
@@ -575,6 +580,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     timestampUnix = p.lxmfTimestampF64,
                     content = p.content,
                     timeMs = p.receivedAtMs,
+                    // G-S1 carry: rel_from attribution в БД не persist'нут
+                    // (отдельная колонка roster_posts.rel_from_hex = TODO).
+                    relayedFromHex = null,
                 )
             }
             _state.update { st ->

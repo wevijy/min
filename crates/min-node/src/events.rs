@@ -61,6 +61,10 @@ pub enum NodeEvent {
         source_hash: [u8; 16],
         timestamp: f64,
         content: Vec<u8>,
+        /// MSGR-GROUP G-S1: hex Ed25519 pubkey оригинального автора если
+        /// post пришёл через owner-relay (member → owner → re-fan). UI
+        /// рисует «Bob: hello». `None` для прямых owner-постов / channels.
+        relayed_from_hex: Option<String>,
     },
     /// MSGR-EDITDEL B3: incoming edit применён к inbox-row (peer
     /// редактирует своё ранее присланное сообщение). UI обновляет text
@@ -210,6 +214,11 @@ pub enum NodeCommand {
         /// эмитит `ChannelPostReceived` вместо `LxmfReceived` (C-S2).
         /// `None` = обычный direct-LXMF.
         channel_id_hex: Option<String>,
+        /// MSGR-GROUP G-S1: `Some(hex)` — group-policy member→owner relay
+        /// (member отправляет свой post owner'у с rel_from=me; owner
+        /// re-fans остальным). Парный с `channel_id_hex` (без `min:channel`
+        /// rel_from игнорируется на приёме). `None` для direct-постов.
+        rel_from_hex: Option<String>,
     },
     /// MSGR-EDITDEL B4: отправить edit-meta-msg peer'у (`target_ts` ⇒ wire-ts
     /// нашего outbox-row; recipient apply'ит к своему inbox через B3
@@ -349,6 +358,9 @@ pub struct LxmfOutcome {
     /// content+title ⇒ author удаляет свой target. node.rs apply'ит
     /// `inbox_set_deleted` + эмитит `DeleteApplied`. Unverified отверг.
     pub delete_target_ts: Option<f64>,
+    /// MSGR-GROUP G-S1: оригинальный автор group-поста (если был
+    /// owner-relay). SEC-5: обнуляется на !verified.
+    pub relayed_from: Option<String>,
 }
 
 impl LxmfOutcome {
@@ -374,6 +386,7 @@ impl LxmfOutcome {
                 channel_id: lxmf.channel_id,
                 edit_ref: lxmf.edit_ref,
                 delete_target_ts: lxmf.delete_target_ts,
+                relayed_from: lxmf.relayed_from,
             }
         } else {
             Self {
@@ -390,6 +403,7 @@ impl LxmfOutcome {
                 channel_id: None,
                 edit_ref: None,
                 delete_target_ts: None,
+                relayed_from: None,
             }
         }
     }

@@ -84,6 +84,13 @@ const MIN_DELETE_TS_KEY: &str = "min:del_t";
 /// Cap edit-content на стороне decode (DoS-резист + UI sanity). 8 KiB —
 /// > обычного chat-bubble (~1 KiB UTF-8 кириллица), < полного LXMF body cap.
 pub const MAX_EDIT_CONTENT_BYTES: u64 = 8192;
+/// MSGR-GROUP G-S1 owner-relay: ASCII hex 32-байт Ed25519 pubkey
+/// оригинального автора (для group-policy постов, идущих через owner-
+/// relay). Decode требует точную длину 64 chars + all-hex. Парный с
+/// `min:channel` — без channel-метки rel_from игнорируется.
+const MIN_REL_FROM_KEY: &str = "min:rel_from";
+/// 32 байта Ed25519 pubkey × 2 hex = 64 char. Hard cap при decode.
+pub const REL_FROM_HEX_LEN: usize = 64;
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 const MAX_REPLY_CHARS: usize = 120;
@@ -187,6 +194,12 @@ pub struct LxmfMessage {
     /// через `inbox_set_deleted`/`outbox_set_deleted`. Unverified delete
     /// отвергается (`from_parsed`).
     pub delete_target_ts: Option<f64>,
+    /// MSGR-GROUP G-S1: hex Ed25519 pubkey оригинального автора (если
+    /// post пришёл через owner-relay). UI рисует «Bob: hello» в
+    /// roster-view. Sender-verify не ослабляется (source все равно
+    /// должен быть owner roster'а); rel_from — дополнительная атрибуция.
+    /// `None` для каналов (policy=Channel) и для прямых owner-постов.
+    pub relayed_from: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -288,6 +301,7 @@ pub fn build_with_attachments(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -318,6 +332,37 @@ pub fn build_channel_post(
         Some(roster_id_hex),
         None,
         None,
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// MSGR-GROUP G-S1: расширение `build_channel_post` с rel_from-атрибуцией.
+/// Используется (a) member'ом — для отправки группового поста OWNER'у с
+/// `rel_from=me`; (b) owner'ом — для re-fan-out: вписывает оригинального
+/// автора (`rel_from=member_pub_hex`). UI на приёме рисует «Bob: hello».
+pub fn build_channel_post_relayed(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    content: &[u8],
+    roster_id_hex: &str,
+    relayed_from_hex: &str,
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        content,
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        Some(roster_id_hex),
+        None,
+        None,
+        Some(relayed_from_hex),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -347,6 +392,7 @@ pub fn build_edit_message(
         None,
         Some((target_ts, new_content)),
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -373,6 +419,7 @@ pub fn build_delete_message(
         None,
         None,
         Some(target_ts),
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -397,6 +444,7 @@ pub fn build_read_receipt(
         None,
         &[],
         Some(read_to_f64),
+        None,
         None,
         None,
         None,
@@ -430,6 +478,7 @@ pub fn build_reaction(
         &[],
         None,
         Some((target_ts_f64, emoji)),
+        None,
         None,
         None,
         None,
@@ -505,6 +554,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         channel_id: p.fields.channel_id,
         edit_ref: p.fields.edit_ref,
         delete_target_ts: p.fields.delete_target_ts,
+        relayed_from: p.fields.relayed_from,
     })
 }
 
@@ -608,6 +658,7 @@ fn encode_payload(
     channel_id_hex: Option<&str>,
     edit_meta: Option<(f64, &str)>,
     delete_target_ts: Option<f64>,
+    relayed_from_hex: Option<&str>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -648,13 +699,17 @@ fn encode_payload(
     });
     let edit_keys = if edit.is_some() { 2 } else { 0 };
     let delete: Option<f64> = delete_target_ts.filter(|t| t.is_finite());
+    // MSGR-GROUP G-S1: rel_from cap'аем до REL_FROM_HEX_LEN ASCII hex.
+    let rel_from: Option<&str> = relayed_from_hex
+        .filter(|s| s.len() == REL_FROM_HEX_LEN && s.chars().all(|c| c.is_ascii_hexdigit()));
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
         + react_keys
         + u32::from(channel.is_some())
         + edit_keys
-        + u32::from(delete.is_some());
+        + u32::from(delete.is_some())
+        + u32::from(rel_from.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -728,6 +783,12 @@ fn encode_payload(
             rmp::encode::write_str(&mut buf, MIN_DELETE_TS_KEY).expect("write min:del_t key");
             rmp::encode::write_f64(&mut buf, t).expect("write min:del_t value");
         }
+        // MSGR-GROUP G-S1: rel_from в конце meta-map ⇒ комбинации без него
+        // байт-идентичны прежнему wire (regression-safe — 7-й min:-key).
+        if let Some(r) = rel_from {
+            rmp::encode::write_str(&mut buf, MIN_REL_FROM_KEY).expect("write min:rel_from key");
+            rmp::encode::write_str(&mut buf, r).expect("write min:rel_from value");
+        }
     }
     buf
 }
@@ -744,6 +805,7 @@ struct MinFields {
     channel_id: Option<String>,
     edit_ref: Option<EditRef>,
     delete_target_ts: Option<f64>,
+    relayed_from: Option<String>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -818,6 +880,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.channel_id = m.channel_id;
             out.edit_ref = m.edit_ref;
             out.delete_target_ts = m.delete_target_ts;
+            out.relayed_from = m.relayed_from;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -919,6 +982,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             edit_content = parse_capped_edit_content(val);
         } else if key == MIN_DELETE_TS_KEY.as_bytes() {
             out.delete_target_ts = parse_f64_slice(val).filter(|f| f.is_finite());
+        } else if key == MIN_REL_FROM_KEY.as_bytes() {
+            out.relayed_from = parse_rel_from_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -930,6 +995,23 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
         out.edit_ref = Some(EditRef { target_ts: t, new_content: c });
     }
     out
+}
+
+/// MSGR-GROUP G-S1: msgpack-str слайс → relayed_from hex (Ed25519 pubkey).
+/// Принимаем строго [`REL_FROM_HEX_LEN`] ASCII-hex символов.
+fn parse_rel_from_slice(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 > 96 {
+        return None; // declared-span sanity
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() != REL_FROM_HEX_LEN {
+        return None;
+    }
+    let s = String::from_utf8(raw).ok()?;
+    if !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(s)
 }
 
 /// MSGR-EDITDEL: msgpack-str слайс → capped UTF-8 edit-content. Declared-

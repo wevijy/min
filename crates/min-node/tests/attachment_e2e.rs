@@ -183,6 +183,7 @@ async fn large_attachment_resource_over_link_2node_loopback() {
             image: Some(("png".to_string(), img.clone())),
             files: Vec::new(),
             channel_id_hex: None,
+            rel_from_hex: None,
         })
         .await
         .unwrap();

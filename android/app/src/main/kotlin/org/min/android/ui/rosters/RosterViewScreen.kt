@@ -164,7 +164,12 @@ fun RosterViewScreen(
                 }
             }
         }
-        if (myRole == FfiRosterRole.OWNER) {
+        // G-S1: composer показываем owner'у всегда + member'у в GROUP.
+        // Policy retrieve один раз через rosterList выше (myRole сейчас
+        // содержит только роль; нужна также policy для filter). Простой
+        // путь: composer показываем если my_role != null (любой member или
+        // owner). Permission gate в Rust окончательный.
+        if (myRole != null) {
             Composer(onSend = { text -> nodeVm.postChannel(rosterIdHex, text) })
         }
     }
@@ -246,6 +251,16 @@ private fun PostBubble(post: ChannelPost, mine: Boolean) {
                 )
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
+            // G-S1 attribution: «Bob:» если post пришёл через owner-relay.
+            // hex pubkey не human-readable → take(8) — компактный bytes
+            // префикс. Будущее: lookup nickname в адресной книге.
+            post.relayedFromHex?.let { hex ->
+                Text(
+                    text = "${hex.take(8)}…",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
             Text(
                 text = post.content,
                 color = MaterialTheme.colorScheme.onSurface,
