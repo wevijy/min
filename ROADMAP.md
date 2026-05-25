@@ -37,9 +37,16 @@ Min не использует ни одной зависимости от Beecha
 | **MSGR-REPLY** | R1+R2+R3 — quoted-цитаты (LXMF-wire `min:reply` + Compose long-press→DropdownMenu + bubble quoted-блок) | ✅ on-device verified |
 | **MSGR-ATTACH / MSGR-FILE** | R4c image-picker + R4d file-picker (LXMF `FIELD_IMAGE 0x06` / `FIELD_FILE_ATTACHMENTS 0x05` byte-exact) | ✅ on-device verified |
 | **MSGR-APPLOCK** | A1+A2+A3+A4 — PBKDF2 PIN + AppLockVault Keystore + LockGateScreen + BiometricPrompt + ProcessLifecycleOwner relock | ✅ on-device verified |
-| **MSGR-SCRSEC / MSGR-VERIFY / MSGR-NOTIFY N2** | FLAG_SECURE + Safety-Number + system-lockscreen redaction | ✅ |
-| **IDEXPORT** | base + #1 recovery-password + #3 OR-gate backup envelope (passphrase ИЛИ мнемоника) | ✅✅ (#2 social = отдельный design) |
-| **Sec batches** | SEC-4/5/7/10/11/14 (zeroize, unverified-strip, debug-logs, per-source RL, AES-256 type-split, propagation-payload Tier-2) | ✅ workspace-gate каждый |
+| **MSGR-SCRSEC / MSGR-VERIFY / MSGR-NOTIFY N1/N2/N3** | FLAG_SECURE + Safety-Number + system-lockscreen redaction + deep-link тап + per-sender MessagingStyle | ✅ |
+| **IDEXPORT** | base + #1 recovery-password + #3 OR-gate backup envelope (passphrase ИЛИ мнемоника) + share-file SAF/ACTION_SEND | ✅✅ (#2 social = отдельный design) |
+| **MSGR-READ / MSGR-REACT / MSGR-BLOCK** | LXMF `fields[0xFD]` meta-msg dispatcher: read-receipt blue ✓✓, reactions emoji-picker+chips, block-list | ✅ on-device verified |
+| **MSGR-CHANNEL (roster policy=channel)** | R-S1..R-S4 roster primitive (sealed name+members) + C-S1 owner-only fan-out + C-S2 sender-verify + UI-1..UI-4 (list/scan/feed/persist v11) | ✅ end-to-end |
+| **MSGR-GROUP (roster policy=group)** | G-S1 owner-relay (`min:rel_from` wire + forge-protection) + G-S2 leave/remove UI | ✅ end-to-end |
+| **Batch A — MSGR-EDITDEL** | B1 schema v12 LWW + B2 wire `min:edit_t/_c` + `min:del_t` + B3 dispatcher + B4 FFI + B5 long-press UI | ✅ end-to-end |
+| **Batch B — Android refinements** | MSGR-NOTIFY N2/N3 + SEC-13 hashed identity filename + SEC-17 24-word high-security (Rust+UI) + MSGR-IDEXPORT share-file | ✅ |
+| **A-S1-persist (MLS-state survives restart)** | S1 codec + S2 mls_state table CAS-versioned + S3 save-before-send invariant + S4 restart-recovery API | ✅ workspace+clippy 0w |
+| **MSGR-VOICE / MSGR-TYPING** | Opus voice-notes (MediaRecorder M4A/AAC + chip-player) + typing-indicator (meta-LXMF throttled 5s debounce, 8s visibility) | ✅ |
+| **Sec batches** | SEC-4/5/7/10/11/13/14/17 (zeroize, unverified-strip, debug-logs, per-source RL, AES-256 type-split, propagation-payload Tier-2, filename-redact, opt-in 24-word incl. Android UI) | ✅ workspace-gate каждый |
 
 ## Шаги — остаток (порядок по зависимостям)
 
@@ -47,50 +54,44 @@ Min не использует ни одной зависимости от Beecha
 |---|---|---|---|
 | **5.5** | Usability closure: UX-D richer relayed-status, contact delete/edit-UI, `min://`-URI-paste (R1) | 🔄 carry из 5.x | 2-4 дня |
 | **6.5** | G8 `request()`/RESPONSE (+ G7 `identify()`) — закрывает `PROP-WIRE-COMPAT`, interop с Sideband/Columba propagation-нодами (R5) | ⬜ | 1 неделя |
-| **S3c** | Real `LinkChannelOutlet` + `CHANNEL_CONTEXT`-arm; **разблокирует** MSGR-TYPING + group-channel UX (требует advisor — multi-crate coupling min-node↔min-channel) | ⬜ gated | 3-5 дней |
-| **MSGR P2** | READ ✅ / REACT ✅ / BLOCK ✅ — closed 2026-05-24/25. EDITDEL → Batch A (planned). PROFILE → Cluster C (груминг). SEARCH/VOICE → defer / post-Channel | 🔄 LXMF `fields[0xFD]` инфра ✅; meta-dispatcher разделяемый | EDITDEL: 5-7 коммитов |
-| **MSGR-GROUP** | Групповые чаты с admin/invite/member-mgmt UI (крипто-ядро S-GRP1 ✅ + RATCHET-1 ✅) | ⬜ нужен `[A-S4-group-wire]` carry | 1-2 недели |
-| **MSGR-MULTIDEV** | Linked devices — нужен `[A-S4c2-multiple-secure-per-peer]` carry + identity-handoff design | ⬜ дизайн-фаза | — |
+| **S3c** | Real `LinkChannelOutlet` + `CHANNEL_CONTEXT`-arm; разблокирует session-channel TYPING (текущий = meta-LXMF ✅) + session-channel post-channel поверх Link | ⬜ advisor-gated | 3-5 дней |
+| **MSGR-GROUP с FS (A-S4-group-wire)** | Forward-secrecy upgrade GROUP поверх MLS (A-S3 ✅, текущий GROUP = owner-relay ✅). 4 decisions: roster↔MLS-group mapping, KeyPackage publication, Welcome bootstrap, fan-out шов | ⬜ design + user-input | 1-2 недели |
+| **MSGR-PROFILE** | Avatar/status broadcast (Cluster C — нужен груминг wire-shape: AnnounceReceived app_data vs новый ProfilePacket) | ⬜ груминг | — |
+| **MSGR-SEARCH** | Локальный full-text по inbox/outbox (Tier-2 sealed → нужен dec-on-query путь) | ⬜ design | средний |
+| **MSGR-MULTIDEV** | Linked devices live-sync — нужен `[A-S4c2-multiple-secure-per-peer]` carry + sync-protocol (Signal pairing / Matrix cross-signing) | ⬜ дизайн-фаза | — |
 | **v0.3+** | rnsd-style standalone daemon, I2PInterface, UDPInterface, RNode/LoRa, Tauri 2 Desktop, iOS | ⬜ позднее | — |
 
 > Feasibility-заметки по группам/каналам → `plans/groups-and-channels-feasibility.md`.
 > META-SPAM-MVP дизайн → `plans/meta-spam-defense-design.md` (ждёт Q1-Q4 decisions).
 > Long-investment-design (A/B/C-tracks) → `plans/long-investment-design.md` (A-track ✅ закрыт; B/C — см. ниже).
 
-## Согласованные batches (план execution 2026-05-25)
+## Согласованные batches (execution 2026-05-25)
 
-Раздел фиксирует план обсуждённый в groom-сессии 2026-05-25 после
-закрытия MSGR-REACT (5-слайс + fresh-outbox-ts fix). Полные wire-shape /
-store-schema / UX-decisions раскрываются per-slice как обычно.
+Раздел фиксирует план обсуждённый в groom-сессии 2026-05-25.
 
-### Batch B — Android-only refinements (next; ждёт user-целей перед стартом)
-- **MSGR-NOTIFY N2** — deep-link тап нотификации → MainActivity intent-extra → nav в конкретный чат
-- **MSGR-NOTIFY N3** — per-sender MessagingStyle + имя контакта (reuse ContactStore)
-- **SEC-13 (notif-scope)** — filename redaction в notification body (паттерн как MSGR-NOTIFY-lock-redaction / MSGR-SCRSEC)
-- **SEC-17** — 24-word passphrase backup UX (Argon2id-инфра ✅ из IDEXPORT #3; нужен Android-UX-слой; FFI reconnaissance в первом коммите)
-- **MSGR-IDEXPORT share-file UX** — SAF/ACTION_SEND кнопка в IdentityScreen (carry из IMPROVEMENTS:2090)
+### Batch B ✅ ЗАКРЫТ 2026-05-25
+- **MSGR-NOTIFY N2** ✅ deep-link тап (`7529df3`)
+- **MSGR-NOTIFY N3** ✅ per-sender MessagingStyle + имя контакта
+- **SEC-13** ✅ hashed identity filename + legacy migration (`46a0bc7`)
+- **SEC-17** ✅ Rust ЗАКРЫТ — opt-in 24-word high-security identity (`b5a2393`); Android UI = carry
+- **MSGR-IDEXPORT share-file** ✅ FileProvider + ACTION_SEND (`12550a0`)
+- Pin-коммит: `47bc5b4`
 
-Размер: ~5-8 коммитов одной волной. Без user-input (после установки целей в groom-сессии).
+### Batch A — MSGR-EDITDEL ✅ ЗАКРЫТ 2026-05-25
+- B1 schema v12 + LWW (`2bb1833`) → B2 wire `min:edit_t/_c` pair + `min:del_t` (`1a81bfb`) → B3 dispatcher (`3718c8c`) → B4 FFI send_edit/_delete + history hydrate (`05d2a27`) → B5 long-press Edit/Delete + Bubble display (`fcd0b1d`)
+- Pin-коммит: `c2e3350`
+- Carries: MSGR-EDITDEL-MISS-resume (HIT-only сейчас, pathfinder-resume отложен)
 
-### Batch A — wire-extension EDIT + DELETE-pair (mirror REACT/READ 5-слой каскад)
-- **EDIT**: LWW последняя версия. Only sender of original can edit (auth-check автоматический через `(source_hash, target_ts_f64)` match). Wire `fields[0xFD]={"min:edit_t": f64, "min:edit_text": str≤capped}`; store v10 `+edited_text TEXT, +edited_at_ms INTEGER` на inbox/outbox (Tier-2 sealed как `content`).
-- **DELETE-for-me**: тривиальный hard-DELETE row (no wire). Доступно на ВСЕХ msgs (моих и peer'овых).
-- **DELETE-for-everyone**: wire `fields[0xFD]={"min:delete_t": f64}` meta-msg; store v10 `+deleted_at_ms INTEGER` (tombstone); UI рендерит «Message was deleted» placeholder. Доступно только на МОИХ msgs (auth-check автоматический).
-- **Forward** → defer до MSGR-CHANNEL (privacy-concern в 1:1 / 1-to-N: forward-snippet нарушает privacy expectation отправителя; в public-каналах OK by-design).
-- **Group permissions** → defer до MSGR-GROUP UX-слой.
-- **Time-window удаления** (Telegram 48h ограничение) → не делаем; carry если потом понадобится.
+### MSGR-CHANNEL ✅ ЗАКРЫТ 2026-05-25 (roster policy=channel, propagation-pull paradigm)
+- R-S1..R-S4 roster primitive + invite-codec MRI1 + FFI surface + C-S1 owner-only fan-out + C-S2 sender-verify + UI-1..UI-4 (list/scan/feed/v11 persist)
+- Pin-коммит: `14cfef1`
+- Carries: channel-post + attach combination (C-S1 без attach)
 
-Размер: 5-7 коммитов 5-слой каскад S1-min-lxmf → S2-min-store-v10 → S3-min-node → S4-min-ffi → S5-Android. Mirror MSGR-REACT pattern; переиспользует весь dispatcher / meta-msg / SEC-5-strip / local-echo / target_ts-cursor каркас.
-
-### Cluster C — отдельный груминг
-**MSGR-PROFILE** — wire-shape avatar/status broadcast (расширение AnnounceReceived app_data vs новый ProfilePacket), broadcast frequency, persist. Не стартуем без груминг-сессии.
-
-### Cluster E — большие отдельные сессии (после Channel S2/S3/S4)
-- **Channel S2/S3/S4** (state-machine + Link-integration + Buffer+bz2) — разблокирует TYPING / CHANNEL UX
-- **MSGR-GROUP** UI/UX/routing над MLS group-ratchet (A-S3 `75e3f9a` ✅). Крипто-ядро готово; **остаётся:** group-state mgmt (sealed-prefs либо новая table), member-mgmt + admin-permissions UI, LXMF fan-out routing, group-create dialog
-- **VOICE notes** (opus-attachments over R4d-base ✅) — **не** calls (MSGR-CALLS wontfix per IMPROVEMENTS)
-- **TYPING** — gated на Channel session-layer (либо carry-альтернатива throttled meta-LXMF, не приоритет)
-- **MSGR-CHANNEL** — broadcast one-to-many, требует Channel session-layer
+### MSGR-GROUP ✅ ЗАКРЫТ 2026-05-25 (roster policy=group, owner-relay paradigm)
+- G-S1 owner-relay `min:rel_from` wire + forge-protection (`07c8fcf`) + G-S2 leave/remove UI (`1190009`)
+- Pin-коммит: `e51a596`
+- Carries: `[GROUP-remove-wire]` / `[GROUP-leave-wire]` (peer-notification при удалении/выходе); `rel_from` attribution persistence в `roster_posts` (live-only)
+- **Upgrade-путь:** forward-secrecy через MLS (A-S3 ✅) — отдельный трек MSGR-GROUP-FS, нужен `[A-S4-group-wire]` carry
 
 ### Defer / large design
 - **MSGR-MULTIDEV** — live sync N-устройств (≠ backup handoff — handoff уже работает через IDEXPORT #3). Нужен sync-protocol (Signal pairing / Matrix cross-signing). Отдельный design.
@@ -112,9 +113,8 @@ A-S3 (MLS group ratchet N>2 members) ✅ ЗАКРЫТ `75e3f9a` 2026-05-24. Goal
 |---|---|---|---|
 | **R7 / OPS-1** | Настоящий off-box remote (bus-factor); сейчас только локально + интерим-bundle. Push = ask-first | bus-factor risk | P1 |
 | **SEC-12** | Crypto-agility — wire `algo-tag` (golden-cycle redesign); detail в `IMPROVEMENTS.md §5` | future cipher-rotation | P3 |
-| **SEC-13** | Filename leak — UX trade-off (показывать имя файла в notif/UI?) | privacy posture | P3 |
 | **SEC-15** | TOFU UI — дизайн-выбор «новый ключ» (banner / modal / chat-event) | UX-decision | P3 |
-| **SEC-17** | 24-word backup arm-M' для OR-gate (IDEXPORT #3 расширение mnemonic-armом) | UX + crypto-trade | P2 |
+| **SEC-17 UI** | Android-UI слой для 24-word high-security identity (Rust ✅ `b5a2393`; нужен carry-flow generate/restore) | UX | P2 |
 | **SEC-1c v2** | `KEY_LAST_ADDR` / `KEY_PROP_NODE` sealing (имена ключей в `.xml` всё ещё видны; sealed только значения) | dev-decision (counter-argument записан) | P3 |
 | **META-SPAM-MVP** | OPEN/анонимный admission, `enforce_stamps`/rate-limit/forward-TTL — 4 decisions Q1-Q4 | анонимные ingress | P1 (when groups public) |
 | **IDEXPORT #2** | Social 4-из-7 (Shamir-secret-sharing recovery arm) — отдельная design-фаза | UX-decision (кто доверенные lebenspartner) | P2 |
@@ -126,7 +126,8 @@ A-S3 (MLS group ratchet N>2 members) ✅ ЗАКРЫТ `75e3f9a` 2026-05-24. Goal
 | **MSGR-REPLY-persist** | `reply_quote` в `min-store` schema (выживает рестарт) | R3 carry 2026-05-18 | ▶ ВЕДЁТСЯ |
 | **MSGR-ATTACH-progress** | Resource progress-event → FFI → Bubble progress-bar | R4c carry | ⬜ запланирован |
 | **MSGR-NOTIFY-lock-redaction** | Conditional notification-content при `vault.isEnabled()` | A4-applock follow-up | ⬜ |
-| **A-S4c2-persist / A-S1-persistence-shim** | `MinStoreProvider: openmls::StorageProvider` — ratchet-state выживает рестарт (через min-store SQLite + Tier-2 sealing) | A-track carry | advisor-checkpoint |
+| **A-S1-persistence-shim** | ✅ ЗАКРЫТ 2026-05-25 (S1+S2+S3+S4). MLS-state выживает рестарт через `mls_state` table (Tier-2 sealed, CAS-versioned) + save-before-send invariant в RatchetRegistry + restore_established API. Carry: production node_loop wiring (autorestore on cold-start + new Link) | A-S1-persist | startup-wiring carry |
+| **A-S4-group-wire-primitive** | `min:mls_welcome`/`min:mls_commit`/`min:mls_keypackage` wire-codec в min-lxmf (golden vs python-LXMF, SEC-5 strip). Orchestration НЕ делается — 4 decisions блокируют design (см. MSGR-GROUP-FS) | A-S4 carry | ~4-5 commits primitive-only |
 | **A-S4c2-link-reuse / A-S4c2-multiple-secure-per-peer** | Multi-device + Link-reuse оптимизация (handshake-state-recovery) | A-S4c2 carry | средний slice |
 | **A-S4c2-miss-resume** | EstablishSecureSession MISS → path-request → resume handshake | A-S4c2 carry | mirror R4b-MISS |
 | **A-S4-group-wire** | N>2 distribution для Add/Remove commits (multi-recipient mesh) | A-S3/A-S4 carry | блокер MSGR-GROUP с FS |
