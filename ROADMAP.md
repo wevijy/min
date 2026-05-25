@@ -125,7 +125,10 @@ A-S3 (MLS group ratchet N>2 members) ✅ ЗАКРЫТ `75e3f9a` 2026-05-24. Goal
 |---|---|---|---|
 | **MSGR-REPLY-persist** | `reply_quote` в `min-store` schema (выживает рестарт) | R3 carry 2026-05-18 | ▶ ВЕДЁТСЯ |
 | **MSGR-ATTACH-progress** | Resource progress-event → FFI → Bubble progress-bar | R4c carry | ⬜ запланирован |
-| **MSGR-NOTIFY-lock-redaction** | Conditional notification-content при `vault.isEnabled()` | A4-applock follow-up | ⬜ |
+| **MSGR-NOTIFY-lock-redaction** | ✅ ЗАКРЫТ 2026-05-18 (`5d3be4b`). Conditional notification-content при `vault.isEnabled() && !unlocked.value` → generic «новые сообщения» (MinService.kt:451-453). Verify ledger entry 2026-05-25 | A4-applock follow-up | done |
+| **MSGR-BLOCK-unblock-ui** | ✅ ЗАКРЫТ 2026-05-25 (`c89242e`). Settings → «Заблокированные контакты» → список ui.blocked + TextButton «Разблокировать» (Routes.BLOCKED, BlockedContactsScreen) | MSGR-BLOCK follow-up | done |
+| **GROUP-leave-wire / GROUP-remove-wire** | S1 wire-codec ✅ ЗАКРЫТ 2026-05-25 (`84b9032`). `min:rost_leave` single + `min:rost_rem_r/_m` paired в `fields[0xFD]` (9-11-й min:-keys); 5 unit + workspace 62/62. **S2 (min-node dispatcher + SEC-5 strip) + S3 (FFI + Android wire-to-UI)** — carry feature-slice | G-S2 carry | S2+S3 ~2-3 коммита |
+| **SEC-4-cleanup #2** | ✅ ЗАКРЫТ 2026-05-25 (`c988ef7`). FFI-input DEK Vec'и оборачиваются в Zeroizing на 3 entry points (recovery_wrap_dek, unlock_dek, backup_export) — heap-buffer не переживает scope | SEC-4 follow-up | done |
 | **A-S1-persistence-shim** | ✅ ЗАКРЫТ 2026-05-25 (S1+S2+S3+S4). MLS-state выживает рестарт через `mls_state` table (Tier-2 sealed, CAS-versioned) + save-before-send invariant в RatchetRegistry + restore_established API. Carry: production node_loop wiring (autorestore on cold-start + new Link) | A-S1-persist | startup-wiring carry |
 | **A-S4-group-wire-primitive** | `min:mls_welcome`/`min:mls_commit`/`min:mls_keypackage` wire-codec в min-lxmf (golden vs python-LXMF, SEC-5 strip). Orchestration НЕ делается — 4 decisions блокируют design (см. MSGR-GROUP-FS) | A-S4 carry | ~4-5 commits primitive-only |
 | **A-S4c2-link-reuse / A-S4c2-multiple-secure-per-peer** | Multi-device + Link-reuse оптимизация (handshake-state-recovery) | A-S4c2 carry | средний slice |
