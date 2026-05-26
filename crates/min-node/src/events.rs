@@ -441,6 +441,22 @@ pub struct LxmfOutcome {
     /// `roster_delete(R)` (если M == me, эмитит RosterRemovedSelf), либо
     /// `roster_remove_member` (эмитит RosterMemberRemoved). SEC-5 strip.
     pub roster_remove: Option<RosterRemoveRef>,
+    /// GROUP-FS F3/F4: `true` ⇒ peer запросил у нас KeyPackage
+    /// (`min:kp_req`). node.rs резолвит через singleton-Identity в
+    /// GroupRegistry → `Identity::keypackage()` → `build_kp_response`
+    /// обратно. SEC-5 strip: unverified ⇒ false (atтакер не может
+    /// форс'ить нас выдать KP).
+    pub kp_request: bool,
+    /// GROUP-FS F3/F4: `Some(kp_bytes)` ⇒ peer ответил нам своим
+    /// KeyPackage (`min:kp_resp`). node.rs lookup pending-invite state
+    /// по source_hash → `Session::add_member(kp_bytes)` → Welcome+merge
+    /// commit → отправка `build_mls_welcome`. SEC-5 strip: unverified ⇒
+    /// None (форж от non-Bob → group compromise).
+    pub kp_response: Option<Vec<u8>>,
+    /// GROUP-FS F4: `Some(welcome_bytes)` ⇒ owner шлёт нам MLS Welcome
+    /// (`min:mls_welcome`). node.rs `Session::join_from_welcome` →
+    /// `mls_group_save` → `NodeEvent::GroupCreated`. SEC-5 strip.
+    pub mls_welcome: Option<Vec<u8>>,
 }
 
 impl LxmfOutcome {
@@ -470,6 +486,9 @@ impl LxmfOutcome {
                 typing: lxmf.typing,
                 roster_leave: lxmf.roster_leave,
                 roster_remove: lxmf.roster_remove,
+                kp_request: lxmf.kp_request,
+                kp_response: lxmf.kp_response,
+                mls_welcome: lxmf.mls_welcome,
             }
         } else {
             Self {
@@ -490,6 +509,9 @@ impl LxmfOutcome {
                 typing: false,
                 roster_leave: None,
                 roster_remove: None,
+                kp_request: false,
+                kp_response: None,
+                mls_welcome: None,
             }
         }
     }

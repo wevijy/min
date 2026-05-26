@@ -125,6 +125,17 @@ const MIN_KP_RESP_KEY: &str = "min:kp_resp";
 /// Resource-over-Link (как attachments R4b), но cap здесь — защита
 /// receiver'а от adversarial huge-blob через 0xFD.
 pub const MAX_KP_RESP_BYTES: u64 = 3072;
+/// GROUP-FS F4: MLS Welcome — `bin` сериализованного `MlsMessageOut`
+/// (`Session::add_member().welcome` → `tls_serialize_detached`). Размер
+/// зависит от N членов группы и extensions; для 2-4 членов под
+/// `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519` ≈ 1.5–2.5 KiB.
+/// Welcome к новому члену едет ОДИН раз; existing-members получают
+/// Commit (F6). Encode в `fields[0xFD]["min:mls_welcome"]`.
+const MIN_MLS_WELCOME_KEY: &str = "min:mls_welcome";
+/// DoS-резист cap для `min:mls_welcome`. 8 KiB headroom над фактическими
+/// 1.5–2.5 KiB под N≤4 + extensions. Большие группы (N≥5) или большие
+/// extension-blob'ы могут потребовать Resource-over-Link (carry).
+pub const MAX_WELCOME_BYTES: u64 = 8192;
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 const MAX_REPLY_CHARS: usize = 120;
@@ -258,6 +269,11 @@ pub struct LxmfMessage {
     /// Empty content/title. Cap [`MAX_KP_RESP_BYTES`]; превышение ⇒
     /// `None` (forward-compat, parse не падает).
     pub kp_response: Option<Vec<u8>>,
+    /// GROUP-FS F4: `Some(welcome_bytes)` ⇒ MLS Welcome к новому члену.
+    /// Empty content/title. `welcome_bytes` = `tls_serialize_detached`
+    /// от `MlsMessageOut` после `Session::add_member`. Cap
+    /// [`MAX_WELCOME_BYTES`]; превышение ⇒ `None` (forward-compat).
+    pub mls_welcome: Option<Vec<u8>>,
 }
 
 /// GROUP-remove-wire: пара (roster_id_hex, member_identity_hex). Atomic:
@@ -377,6 +393,7 @@ pub fn build_with_attachments(
         None,
         false,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -413,6 +430,7 @@ pub fn build_channel_post(
         None,
         false,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -447,6 +465,7 @@ pub fn build_channel_post_relayed(
         None,
         None,
         false,
+        None,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -483,6 +502,7 @@ pub fn build_edit_message(
         None,
         false,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -514,6 +534,7 @@ pub fn build_delete_message(
         None,
         None,
         false,
+        None,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -548,6 +569,7 @@ pub fn build_read_receipt(
         None,
         None,
         false,
+        None,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -587,6 +609,7 @@ pub fn build_reaction(
         None,
         false,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -618,6 +641,7 @@ pub fn build_typing(
         None,
         None,
         false,
+        None,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -651,6 +675,7 @@ pub fn build_roster_leave(
         Some(roster_id_hex),
         None,
         false,
+        None,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -687,6 +712,7 @@ pub fn build_roster_remove(
         Some((roster_id_hex, member_identity_hex)),
         false,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -720,6 +746,43 @@ pub fn build_kp_request(
         None,
         true,
         None,
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// GROUP-FS F4: MLS Welcome — empty-meta-msg от owner'а к новому члену
+/// после успешного `Session::add_member`. `fields[0xFD]={"min:mls_welcome":
+/// <welcome_bytes>}`. `welcome_bytes` = `tls_serialize_detached` от
+/// `MlsMessageOut` (Welcome). Title/content пустые. Cap
+/// [`MAX_WELCOME_BYTES`]: больший Welcome молча НЕ выписывается (carry —
+/// Resource-over-Link для крупных групп).
+pub fn build_mls_welcome(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    welcome_bytes: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        false,
+        None,
+        Some(welcome_bytes),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -754,6 +817,7 @@ pub fn build_kp_response(
         None,
         false,
         Some(kp_bytes),
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -832,6 +896,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         roster_remove: p.fields.roster_remove,
         kp_request: p.fields.kp_request,
         kp_response: p.fields.kp_response,
+        mls_welcome: p.fields.mls_welcome,
     })
 }
 
@@ -941,6 +1006,7 @@ fn encode_payload(
     roster_remove: Option<(&str, &str)>,
     kp_request: bool,
     kp_response: Option<&[u8]>,
+    mls_welcome: Option<&[u8]>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1000,6 +1066,8 @@ fn encode_payload(
     // Слишком большой KP ⇒ молча не выписываем поле (sender path для
     // больших KP должен использовать Resource-over-Link, не custom-meta).
     let kp_resp: Option<&[u8]> = kp_response.filter(|b| (b.len() as u64) <= MAX_KP_RESP_BYTES);
+    // GROUP-FS F4: mls_welcome — cap при encode'е (mirror cap при decode'е).
+    let welcome: Option<&[u8]> = mls_welcome.filter(|b| (b.len() as u64) <= MAX_WELCOME_BYTES);
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
@@ -1012,7 +1080,8 @@ fn encode_payload(
         + u32::from(rost_leave.is_some())
         + rost_remove_keys
         + u32::from(kp_request)
-        + u32::from(kp_resp.is_some());
+        + u32::from(kp_resp.is_some())
+        + u32::from(welcome.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -1123,6 +1192,14 @@ fn encode_payload(
             rmp::encode::write_str(&mut buf, MIN_KP_RESP_KEY).expect("write min:kp_resp key");
             rmp::encode::write_bin(&mut buf, kp).expect("write min:kp_resp value");
         }
+        // GROUP-FS F4 (14-й min:-key): mls_welcome — bin tls_codec Welcome.
+        // В конце meta-map ⇒ все прежние комбинации без welcome остаются
+        // байт-идентичны (regression-safe).
+        if let Some(w) = welcome {
+            rmp::encode::write_str(&mut buf, MIN_MLS_WELCOME_KEY)
+                .expect("write min:mls_welcome key");
+            rmp::encode::write_bin(&mut buf, w).expect("write min:mls_welcome value");
+        }
     }
     buf
 }
@@ -1145,6 +1222,7 @@ struct MinFields {
     roster_remove: Option<RosterRemoveRef>,
     kp_request: bool,
     kp_response: Option<Vec<u8>>,
+    mls_welcome: Option<Vec<u8>>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -1225,6 +1303,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.roster_remove = m.roster_remove;
             out.kp_request = m.kp_request;
             out.kp_response = m.kp_response;
+            out.mls_welcome = m.mls_welcome;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -1347,6 +1426,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.kp_request = parse_bool_slice(val).unwrap_or(false);
         } else if key == MIN_KP_RESP_KEY.as_bytes() {
             out.kp_response = parse_kp_response_slice(val);
+        } else if key == MIN_MLS_WELCOME_KEY.as_bytes() {
+            out.mls_welcome = parse_welcome_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -1449,6 +1530,20 @@ fn parse_kp_response_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     }
     let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
     if raw.len() as u64 > MAX_KP_RESP_BYTES {
+        return None;
+    }
+    Some(raw)
+}
+
+/// GROUP-FS F4: msgpack-bin слайс → MLS Welcome bytes. Тот же DoS-резист
+/// pattern что [`parse_kp_response_slice`], но другой cap
+/// ([`MAX_WELCOME_BYTES`] = 8 KiB).
+fn parse_welcome_slice(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() as u64 > MAX_WELCOME_BYTES + 16 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() as u64 > MAX_WELCOME_BYTES {
         return None;
     }
     Some(raw)
@@ -2554,5 +2649,97 @@ mod tests {
         let wire = wire_with_fields(b"", &f);
         let m = parse(&wire).expect("parse");
         assert!(m.kp_response.is_none());
+    }
+
+    // --- GROUP-FS F4: MLS Welcome (min:mls_welcome) ---
+
+    #[test]
+    fn build_mls_welcome_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        // Proxy для tls_codec Welcome bytes; реальный размер ~1.5-2.5KB
+        // тестируется golden в min-node/tests/group_first_welcome_e2e.rs.
+        let welcome: Vec<u8> = (0..1024u32).map(|i| (i ^ 0xC3) as u8).collect();
+        let w = build_mls_welcome(&alice, bob_dest, 3.0, &welcome);
+        let m = parse(&w).expect("parse welcome");
+        assert_eq!(m.mls_welcome.as_deref(), Some(welcome.as_slice()));
+        assert!(m.title.is_empty() && m.content.is_empty());
+        assert!(!m.kp_request);
+        assert!(m.kp_response.is_none());
+        verify(&m, &alice.public(), &w).expect("verify signature");
+    }
+
+    #[test]
+    fn welcome_oversize_dropped_at_encode() {
+        // Sender путь: Welcome длиннее MAX_WELCOME_BYTES молча НЕ выписывается.
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
+        let w = build_mls_welcome(&alice, bob_dest, 1.0, &huge);
+        let m = parse(&w).expect("parse");
+        assert!(m.mls_welcome.is_none(), "oversize Welcome не должен быть в wire");
+        assert!(!w.windows(15).any(|s| s == b"min:mls_welcome"));
+    }
+
+    #[test]
+    fn welcome_oversize_dropped_at_decode() {
+        // Adversarial: sender проигнорировал cap ⇒ receiver всё равно дропает.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:mls_welcome").unwrap();
+        let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
+        rmp::encode::write_bin(&mut f, &huge).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse не должен падать");
+        assert!(m.mls_welcome.is_none());
+    }
+
+    #[test]
+    fn welcome_at_cap_accepted() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let w_bytes: Vec<u8> = vec![0x77; MAX_WELCOME_BYTES as usize];
+        let w = build_mls_welcome(&alice, bob_dest, 1.0, &w_bytes);
+        let m = parse(&w).expect("parse");
+        assert_eq!(m.mls_welcome.as_deref(), Some(w_bytes.as_slice()));
+    }
+
+    #[test]
+    fn no_welcome_key_byte_identical_to_pre_f4() {
+        // Regression: все прежние builders без mls_welcome остаются byte-id.
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let plain = build(&alice, bob_dest, 1.0, b"hi");
+        let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
+        let kp_req = build_kp_request(&alice, bob_dest, 1.0);
+        let kp_resp = build_kp_response(&alice, bob_dest, 1.0, b"opaque-kp");
+        for w in [&plain, &with_ttl, &kp_req, &kp_resp] {
+            assert!(
+                !w.windows(15).any(|s| s == b"min:mls_welcome"),
+                "wire НЕ должен содержать min:mls_welcome"
+            );
+        }
+    }
+
+    #[test]
+    fn welcome_coexists_with_kp_resp() {
+        // Адверсариально: 0xFD с min:kp_resp + min:mls_welcome одновременно
+        // (нелогичный, но wire-валидный сценарий). Parser извлекает оба.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 2).unwrap();
+        let kp_bytes = b"kp";
+        let welcome_bytes = b"welcome-blob";
+        rmp::encode::write_str(&mut f, "min:kp_resp").unwrap();
+        rmp::encode::write_bin(&mut f, kp_bytes).unwrap();
+        rmp::encode::write_str(&mut f, "min:mls_welcome").unwrap();
+        rmp::encode::write_bin(&mut f, welcome_bytes).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        assert_eq!(m.kp_response.as_deref(), Some(kp_bytes.as_slice()));
+        assert_eq!(m.mls_welcome.as_deref(), Some(welcome_bytes.as_slice()));
     }
 }

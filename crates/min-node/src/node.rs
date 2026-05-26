@@ -3186,6 +3186,9 @@ mod tests {
             typing: false,
             roster_leave: None,
             roster_remove: None,
+            kp_request: false,
+            kp_response: None,
+            mls_welcome: None,
         }
     }
 
@@ -3213,6 +3216,9 @@ mod tests {
             typing: false,
             roster_leave: Some(roster_id_hex.to_string()),
             roster_remove: None,
+            kp_request: false,
+            kp_response: None,
+            mls_welcome: None,
         }
     }
 
@@ -3243,6 +3249,9 @@ mod tests {
                 roster_id_hex: roster_id_hex.to_string(),
                 member_identity_hex: member_identity_hex.to_string(),
             }),
+            kp_request: false,
+            kp_response: None,
+            mls_welcome: None,
         }
     }
 
