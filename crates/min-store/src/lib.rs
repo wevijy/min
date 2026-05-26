@@ -22,6 +22,7 @@ pub mod editdel;
 pub mod ephemeral;
 pub mod inbox;
 pub mod known_dest;
+pub mod mls_groups;
 pub mod mls_state;
 pub mod nonce_journal;
 pub mod outbox;
@@ -269,6 +270,10 @@ impl Store {
             tx.execute_batch(include_str!("migrations/0013_mls_state.sql"))?;
             tx.execute("INSERT INTO schema_version (version) VALUES (13)", [])?;
         }
+        if current < 14 {
+            tx.execute_batch(include_str!("migrations/0014_mls_groups.sql"))?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (14)", [])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -392,7 +397,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 13);
+        assert_eq!(v, 14);
     }
 
     #[test]
@@ -438,7 +443,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 13);
+        assert_eq!(v, 14);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -472,7 +477,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 13);
+        assert_eq!(v, 14);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
@@ -515,7 +520,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 13);
+        assert_eq!(v, 14);
         // Колонки content/title существуют и NULL для legacy строки.
         let content: Option<Vec<u8>> = s
             .conn
@@ -572,7 +577,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 13);
+        assert_eq!(v, 14);
         // Старые данные v3 выжили.
         let payload: Vec<u8> = s
             .conn
@@ -637,7 +642,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 13);
+        assert_eq!(v, 14);
         // Старые v4-строки выжили.
         let payload: Vec<u8> = s
             .conn
@@ -661,6 +666,87 @@ mod tests {
         assert_eq!(iexp, None);
         // sweep не трогает NULL-TTL legacy-строки.
         assert_eq!(s.purge_expired(now_ms()).unwrap(), 0);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn migrate_upgrades_v13_to_v14() {
+        // GROUP-FS F0.5: БД, оставленная v13-бинарником (mls_state с данными).
+        // После миграции до v14 mls_state-строки выживают, появляется пустая
+        // таблица mls_groups с индексом по credential_pk.
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+            // Прокатать все миграции до v13 вручную.
+            for (n, sql) in [
+                (1, include_str!("migrations/0001_init.sql")),
+                (2, include_str!("migrations/0002_send_id.sql")),
+                (3, include_str!("migrations/0003_outbox_plaintext.sql")),
+                (4, include_str!("migrations/0004_propagation_queue.sql")),
+                (5, include_str!("migrations/0005_ephemeral_ttl.sql")),
+                (6, include_str!("migrations/0006_nonce_journal.sql")),
+                (7, include_str!("migrations/0007_reply_quote.sql")),
+                (8, include_str!("migrations/0008_read_receipts.sql")),
+                (9, include_str!("migrations/0009_reactions.sql")),
+                (10, include_str!("migrations/0010_rosters.sql")),
+                (11, include_str!("migrations/0011_roster_posts.sql")),
+                (12, include_str!("migrations/0012_edit_delete.sql")),
+                (13, include_str!("migrations/0013_mls_state.sql")),
+            ] {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    rusqlite::params![n],
+                )
+                .unwrap();
+            }
+            // v13-данные: одна строка mls_state выживет после миграции.
+            conn.execute(
+                "INSERT INTO mls_state (credential_pk, blob, version, updated_at_ms) \
+                 VALUES (?1, ?2, 1, 13000)",
+                rusqlite::params![&[0x11u8; 32][..], b"v13-snap".as_ref()],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&tmp, None).expect("re-open after v13");
+        let v: i64 = s
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 14);
+        // Старая v13-строка mls_state выжила.
+        let mls_blob: Vec<u8> = s
+            .conn
+            .query_row(
+                "SELECT blob FROM mls_state WHERE credential_pk = ?",
+                rusqlite::params![&[0x11u8; 32][..]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mls_blob, b"v13-snap");
+        // Новая таблица mls_groups существует и пуста.
+        let n: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM mls_groups", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        // Индекс по credential_pk создан.
+        let idx_count: i64 = s
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master \
+                 WHERE type = 'index' AND name = 'idx_mls_groups_cred'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_count, 1);
         let _ = std::fs::remove_file(&tmp);
     }
 
