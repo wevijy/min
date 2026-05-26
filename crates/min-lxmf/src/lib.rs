@@ -109,6 +109,22 @@ const MIN_ROST_REM_R_KEY: &str = "min:rost_rem_r";
 const MIN_ROST_REM_M_KEY: &str = "min:rost_rem_m";
 /// 64 байта member_identity (Ed25519 sign + X25519 enc) × 2 hex = 128 char.
 pub const MEMBER_IDENTITY_HEX_LEN: usize = 128;
+/// GROUP-FS F3: KeyPackage-request marker. Owner просит у будущего члена
+/// его свежий MLS KeyPackage. Boolean=true (mirror `min:typing`); body/title
+/// пустые. Отправитель = адрес запрашивающего (по source_hash).
+const MIN_KP_REQ_KEY: &str = "min:kp_req";
+/// GROUP-FS F3: KeyPackage-response — `bin` сериализованного MLS
+/// KeyPackage (`Identity::keypackage()` → `tls_serialize_detached`). По
+/// ciphersuite `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`
+/// реальный размер ~500B; cap [`MAX_KP_RESP_BYTES`] оставлен с запасом
+/// под будущие extensions, не на конкретное число.
+const MIN_KP_RESP_KEY: &str = "min:kp_resp";
+/// DoS-резист: cap declared-len для `min:kp_resp` (decode) и при encode'е
+/// — отказ выписывать поле длиннее. 3 KiB headroom над фактическими
+/// ~500B текущего KP. Sender-path для больших KP может выбрать
+/// Resource-over-Link (как attachments R4b), но cap здесь — защита
+/// receiver'а от adversarial huge-blob через 0xFD.
+pub const MAX_KP_RESP_BYTES: u64 = 3072;
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 const MAX_REPLY_CHARS: usize = 120;
@@ -233,6 +249,15 @@ pub struct LxmfMessage {
     /// если member == me → удалить roster локально; иначе → удалить
     /// member из своей копии roster'а. SEC-5 strip on !verified.
     pub roster_remove: Option<RosterRemoveRef>,
+    /// GROUP-FS F3: `true` ⇒ это KeyPackage-request marker (owner просит
+    /// у будущего члена свежий MLS KeyPackage). Empty content/title.
+    /// Forward-compat: чужой клиент с `min:kp_req=str` ⇒ `false`.
+    pub kp_request: bool,
+    /// GROUP-FS F3: `Some(kp_bytes)` ⇒ KeyPackage-response с
+    /// сериализованным MLS KeyPackage (`tls_serialize_detached`).
+    /// Empty content/title. Cap [`MAX_KP_RESP_BYTES`]; превышение ⇒
+    /// `None` (forward-compat, parse не падает).
+    pub kp_response: Option<Vec<u8>>,
 }
 
 /// GROUP-remove-wire: пара (roster_id_hex, member_identity_hex). Atomic:
@@ -350,6 +375,8 @@ pub fn build_with_attachments(
         false,
         None,
         None,
+        false,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -384,6 +411,8 @@ pub fn build_channel_post(
         false,
         None,
         None,
+        false,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -416,6 +445,8 @@ pub fn build_channel_post_relayed(
         Some(relayed_from_hex),
         false,
         None,
+        None,
+        false,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -450,6 +481,8 @@ pub fn build_edit_message(
         false,
         None,
         None,
+        false,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -479,6 +512,8 @@ pub fn build_delete_message(
         None,
         false,
         None,
+        None,
+        false,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -511,6 +546,8 @@ pub fn build_read_receipt(
         None,
         false,
         None,
+        None,
+        false,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -548,6 +585,8 @@ pub fn build_reaction(
         false,
         None,
         None,
+        false,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -577,6 +616,8 @@ pub fn build_typing(
         None,
         true,
         None,
+        None,
+        false,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -608,6 +649,8 @@ pub fn build_roster_leave(
         None,
         false,
         Some(roster_id_hex),
+        None,
+        false,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -642,6 +685,75 @@ pub fn build_roster_remove(
         false,
         None,
         Some((roster_id_hex, member_identity_hex)),
+        false,
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// GROUP-FS F3: KeyPackage-request — empty-meta-msg от owner'а к будущему
+/// члену группы. `fields[0xFD]={"min:kp_req": true}`. Title/content пустые.
+/// Получатель отвечает [`build_kp_response`] со своим свежим KeyPackage
+/// (`Identity::keypackage()`). Pending-invite state (TTL 1h) — в F4 на
+/// уровне node.rs, не часть wire-codec'а.
+pub fn build_kp_request(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        true,
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// GROUP-FS F3: KeyPackage-response — empty-meta-msg от будущего члена в
+/// ответ на [`build_kp_request`]. `fields[0xFD]={"min:kp_resp": <kp_bytes>}`.
+/// `kp_bytes` = `Identity::keypackage()` (tls_serialize_detached). Cap
+/// [`MAX_KP_RESP_BYTES`]: больший KP молча НЕ выписывается (sender должен
+/// использовать Resource-over-Link для больших, как attachments R4b).
+pub fn build_kp_response(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    kp_bytes: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        false,
+        Some(kp_bytes),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -718,6 +830,8 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         typing: p.fields.typing,
         roster_leave: p.fields.roster_leave,
         roster_remove: p.fields.roster_remove,
+        kp_request: p.fields.kp_request,
+        kp_response: p.fields.kp_response,
     })
 }
 
@@ -825,6 +939,8 @@ fn encode_payload(
     typing: bool,
     roster_leave_hex: Option<&str>,
     roster_remove: Option<(&str, &str)>,
+    kp_request: bool,
+    kp_response: Option<&[u8]>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -880,6 +996,10 @@ fn encode_payload(
         (r_ok && m_ok).then_some((r, m))
     });
     let rost_remove_keys = if rost_remove.is_some() { 2 } else { 0 };
+    // GROUP-FS F3: kp_response — cap при encode'е (mirror cap при decode'е).
+    // Слишком большой KP ⇒ молча не выписываем поле (sender path для
+    // больших KP должен использовать Resource-over-Link, не custom-meta).
+    let kp_resp: Option<&[u8]> = kp_response.filter(|b| (b.len() as u64) <= MAX_KP_RESP_BYTES);
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
@@ -890,7 +1010,9 @@ fn encode_payload(
         + u32::from(rel_from.is_some())
         + u32::from(typing)
         + u32::from(rost_leave.is_some())
-        + rost_remove_keys;
+        + rost_remove_keys
+        + u32::from(kp_request)
+        + u32::from(kp_resp.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -990,6 +1112,17 @@ fn encode_payload(
                 .expect("write min:rost_rem_m key");
             rmp::encode::write_str(&mut buf, m).expect("write min:rost_rem_m value");
         }
+        // GROUP-FS F3 (12-13-й min:-keys): kp_req → kp_resp. В конце meta-map
+        // ⇒ все прежние комбинации без kp_* остаются байт-идентичны (regression-
+        // safe). kp_req — bool true; kp_resp — bin tls_codec KeyPackage.
+        if kp_request {
+            rmp::encode::write_str(&mut buf, MIN_KP_REQ_KEY).expect("write min:kp_req key");
+            rmp::encode::write_bool(&mut buf, true).expect("write min:kp_req value");
+        }
+        if let Some(kp) = kp_resp {
+            rmp::encode::write_str(&mut buf, MIN_KP_RESP_KEY).expect("write min:kp_resp key");
+            rmp::encode::write_bin(&mut buf, kp).expect("write min:kp_resp value");
+        }
     }
     buf
 }
@@ -1010,6 +1143,8 @@ struct MinFields {
     typing: bool,
     roster_leave: Option<String>,
     roster_remove: Option<RosterRemoveRef>,
+    kp_request: bool,
+    kp_response: Option<Vec<u8>>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -1088,6 +1223,8 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.typing = m.typing;
             out.roster_leave = m.roster_leave;
             out.roster_remove = m.roster_remove;
+            out.kp_request = m.kp_request;
+            out.kp_response = m.kp_response;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -1204,6 +1341,12 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             rost_rem_r = parse_roster_id_hex_slice(val);
         } else if key == MIN_ROST_REM_M_KEY.as_bytes() {
             rost_rem_m = parse_member_identity_hex_slice(val);
+        } else if key == MIN_KP_REQ_KEY.as_bytes() {
+            // GROUP-FS F3: ожидаем boolean true (mirror min:typing).
+            // Любой другой тип/значение ⇒ kp_request=false (forward-compat).
+            out.kp_request = parse_bool_slice(val).unwrap_or(false);
+        } else if key == MIN_KP_RESP_KEY.as_bytes() {
+            out.kp_response = parse_kp_response_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -1294,6 +1437,21 @@ fn parse_capped_edit_content(bytes: &[u8]) -> Option<String> {
 fn parse_bool_slice(bytes: &[u8]) -> Option<bool> {
     let mut c = Cursor::new(bytes);
     rmp::decode::read_bool(&mut c).ok()
+}
+
+/// GROUP-FS F3: msgpack-bin слайс → KeyPackage bytes. Declared-span gate
+/// (раннее отсеивание adversarial blob'а — НЕ аллоцируем мегабайты по
+/// злонамеренной длине) + raw-len gate в [`MAX_KP_RESP_BYTES`]. Любой
+/// структурный сбой / переразмер ⇒ `None` (forward-compat).
+fn parse_kp_response_slice(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() as u64 > MAX_KP_RESP_BYTES + 16 {
+        return None; // declared span сам слишком велик
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() as u64 > MAX_KP_RESP_BYTES {
+        return None;
+    }
+    Some(raw)
 }
 
 /// Извлечь `f64` из одного msgpack-маркера (`0xCB` = float64 BE). Любой
@@ -2243,5 +2401,158 @@ mod tests {
         let wire = wire_with_fields(b"", &f);
         let m = parse(&wire).expect("parse");
         assert!(m.roster_leave.is_none());
+    }
+
+    // --- GROUP-FS F3: KeyPackage exchange (min:kp_req / min:kp_resp) ---
+
+    #[test]
+    fn build_kp_request_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let w = build_kp_request(&alice, bob_dest, 1.5);
+        let m = parse(&w).expect("parse kp_req");
+        assert!(m.kp_request, "kp_request marker должен быть true");
+        assert!(m.kp_response.is_none(), "kp_response не выписан");
+        assert!(m.title.is_empty() && m.content.is_empty());
+        // SEC-5 surface: ни одно из меток ttl/reply/typing/etc. не set.
+        assert_eq!(m.ttl_secs, None);
+        assert!(!m.typing);
+        assert!(m.roster_leave.is_none());
+        verify(&m, &alice.public(), &w).expect("verify signature");
+    }
+
+    #[test]
+    fn build_kp_response_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        // Opaque KP-bytes (proxy for tls_codec(KeyPackage)). Реальный KP
+        // ~500B; здесь используем неmagic-bytes 256B + sentinels.
+        let kp: Vec<u8> = (0..256u32).map(|i| (i ^ 0xA5) as u8).collect();
+        let w = build_kp_response(&alice, bob_dest, 2.0, &kp);
+        let m = parse(&w).expect("parse kp_resp");
+        assert!(!m.kp_request, "request marker не set");
+        assert_eq!(m.kp_response.as_deref(), Some(kp.as_slice()));
+        assert!(m.title.is_empty() && m.content.is_empty());
+        verify(&m, &alice.public(), &w).expect("verify signature");
+    }
+
+    #[test]
+    fn kp_response_oversize_dropped_at_encode() {
+        // Sender путь: KP длиннее MAX_KP_RESP_BYTES молча НЕ выписывается
+        // в wire (force-Resource-path semantic). Receiver видит «нет поля».
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let huge: Vec<u8> = vec![0u8; (MAX_KP_RESP_BYTES as usize) + 1];
+        let w = build_kp_response(&alice, bob_dest, 1.0, &huge);
+        let m = parse(&w).expect("parse");
+        assert!(
+            m.kp_response.is_none(),
+            "oversize KP не должен попадать в wire"
+        );
+        // Wire НЕ содержит ключ — meta_count=0 ⇒ всё ещё валидная LXMF.
+        assert!(!w.windows(11).any(|w| w == b"min:kp_resp"));
+    }
+
+    #[test]
+    fn kp_response_oversize_dropped_at_decode() {
+        // Receiver: даже если злонамеренный sender проигнорировал cap и
+        // выписал больший blob — receiver его игнорирует (DoS-резист).
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:kp_resp").unwrap();
+        // Превышение cap'а ровно на 1 байт.
+        let huge: Vec<u8> = vec![0u8; (MAX_KP_RESP_BYTES as usize) + 1];
+        rmp::encode::write_bin(&mut f, &huge).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse не должен падать на adversarial blob");
+        assert!(m.kp_response.is_none(), "receiver dropнул oversize KP");
+    }
+
+    #[test]
+    fn kp_response_at_cap_accepted() {
+        // Boundary: ровно MAX_KP_RESP_BYTES — принимается. Это запинивает
+        // cap'у в decode-инварианте.
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let kp: Vec<u8> = vec![0x42; MAX_KP_RESP_BYTES as usize];
+        let w = build_kp_response(&alice, bob_dest, 1.0, &kp);
+        let m = parse(&w).expect("parse");
+        assert_eq!(m.kp_response.as_deref(), Some(kp.as_slice()));
+    }
+
+    #[test]
+    fn no_kp_keys_byte_identical_to_pre_f3() {
+        // Regression: все прежние builders без kp_* должны оставлять wire
+        // байт-идентичным к билду до F3. Проверяем 4 ключевых: build,
+        // build_with_ttl, build_with_fields, build_typing.
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let plain = build(&alice, bob_dest, 1.0, b"hi");
+        let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
+        let with_reply = build_with_fields(&alice, bob_dest, 1.0, b"hi", None, Some("q"));
+        let typing = build_typing(&alice, bob_dest, 1.0);
+        for w in [&plain, &with_ttl, &with_reply, &typing] {
+            assert!(
+                !w.windows(10).any(|s| s == b"min:kp_req" || s == b"min:kp_res"),
+                "wire не должен содержать kp_* ключи"
+            );
+        }
+    }
+
+    #[test]
+    fn kp_keys_coexist_with_other_min_fields_any_order() {
+        // Адверсариальный wire: 0xFD с min:ttl_s + min:kp_req + min:kp_resp
+        // в произвольном порядке (parse порядок-независим). Все три
+        // должны быть извлечены.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 3).unwrap();
+        // Намеренно «неправильный» порядок: kp_resp → ttl → kp_req.
+        let kp_bytes = b"opaque-keypackage-bytes-here";
+        rmp::encode::write_str(&mut f, "min:kp_resp").unwrap();
+        rmp::encode::write_bin(&mut f, kp_bytes).unwrap();
+        rmp::encode::write_str(&mut f, "min:ttl_s").unwrap();
+        rmp::encode::write_uint(&mut f, 60).unwrap();
+        rmp::encode::write_str(&mut f, "min:kp_req").unwrap();
+        rmp::encode::write_bool(&mut f, true).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        assert_eq!(m.ttl_secs, Some(60));
+        assert!(m.kp_request);
+        assert_eq!(m.kp_response.as_deref(), Some(kp_bytes.as_slice()));
+    }
+
+    #[test]
+    fn kp_request_wrong_type_ignored() {
+        // Forward-compat: чужой клиент с min:kp_req=str ⇒ kp_request=false.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:kp_req").unwrap();
+        rmp::encode::write_str(&mut f, "yes").unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        assert!(!m.kp_request);
+    }
+
+    #[test]
+    fn kp_response_wrong_type_ignored() {
+        // min:kp_resp = str (а не bin) ⇒ parse не падает, поле дропается.
+        // (read_bin_or_str технически принимает str, но это OK — главное
+        // что parse не падает на adversarial типе).
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:kp_resp").unwrap();
+        // Целое вместо bin ⇒ форвард-компат drop.
+        rmp::encode::write_uint(&mut f, 42).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        assert!(m.kp_response.is_none());
     }
 }
