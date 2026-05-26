@@ -512,6 +512,13 @@ pub struct LxmfOutcome {
     /// (`min:mls_welcome`). node.rs `Session::join_from_welcome` →
     /// `mls_group_save` → `NodeEvent::GroupCreated`. SEC-5 strip.
     pub mls_welcome: Option<Vec<u8>>,
+    /// GROUP-FS F6: `Some(commit_bytes)` ⇒ owner/admin шлёт нам MLS Commit
+    /// (`min:mls_commit`). node.rs `Session::apply_commit` → продвинуть
+    /// epoch локальной группы. SEC-5 strip: unverified ⇒ `None` (атакер
+    /// не может форс'ить apply_commit от чужой подписью; OpenMLS
+    /// внутренне валидирует epoch+sender, но wire-layer должен НЕ
+    /// допускать unverified-payload до OpenMLS).
+    pub mls_commit: Option<Vec<u8>>,
     /// GROUP-FS F5: `Some(GroupMessageRef{group_id, ciphertext})` ⇒
     /// application-сообщение группы (`min:mls_app_msg`). node.rs lookup
     /// сессии в `GroupRegistry` → `Session::decrypt` → эмит
@@ -554,6 +561,7 @@ impl LxmfOutcome {
                 kp_request: lxmf.kp_request,
                 kp_response: lxmf.kp_response,
                 mls_welcome: lxmf.mls_welcome,
+                mls_commit: lxmf.mls_commit,
                 group_msg: lxmf.group_msg,
             }
         } else {
@@ -578,6 +586,7 @@ impl LxmfOutcome {
                 kp_request: false,
                 kp_response: None,
                 mls_welcome: None,
+                mls_commit: None,
                 group_msg: None,
             }
         }

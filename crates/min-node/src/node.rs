@@ -3596,6 +3596,7 @@ mod tests {
             kp_request: false,
             kp_response: None,
             mls_welcome: None,
+            mls_commit: None,
             group_msg: None,
         }
     }
@@ -3627,6 +3628,7 @@ mod tests {
             kp_request: false,
             kp_response: None,
             mls_welcome: None,
+            mls_commit: None,
             group_msg: None,
         }
     }
@@ -3661,6 +3663,7 @@ mod tests {
             kp_request: false,
             kp_response: None,
             mls_welcome: None,
+            mls_commit: None,
             group_msg: None,
         }
     }
