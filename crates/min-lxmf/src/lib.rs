@@ -136,6 +136,26 @@ const MIN_MLS_WELCOME_KEY: &str = "min:mls_welcome";
 /// 1.5–2.5 KiB под N≤4 + extensions. Большие группы (N≥5) или большие
 /// extension-blob'ы могут потребовать Resource-over-Link (carry).
 pub const MAX_WELCOME_BYTES: u64 = 8192;
+/// GROUP-FS F5: MLS application-message — атомарная пара
+/// `(group_id_bytes, ciphertext_bytes)`. Encode в
+/// `fields[0xFD]["min:mls_app_msg"]` как msgpack `array[bin, bin]`
+/// (mirror `min:image` pair-as-array). `ciphertext_bytes` =
+/// `tls_serialize_detached` от `MlsMessageOut::PrivateMessage`
+/// (`Session::encrypt`). Title/content пустые: plaintext едет ВНУТРИ
+/// шифротекста, не наружу. Member-resolution — по `group_id` в
+/// `GroupRegistry`; transport-destination = LXMF dest конкретного
+/// получателя (fan-out per-member).
+const MIN_MLS_APP_MSG_KEY: &str = "min:mls_app_msg";
+/// DoS-резист cap для `min:mls_app_msg.ciphertext`. MLS PrivateMessage
+/// framing добавляет ~40 байт к plaintext'у; 64 KiB headroom покрывает
+/// крупные текстовые сообщения и оставляет запас под future-proof
+/// расширения. Большие application-payloads (вложения и т.п.) —
+/// carry [F5-app-msg-resource] (Resource-over-Link, как R4b).
+pub const MAX_GROUP_MSG_BYTES: u64 = 65_536;
+/// GROUP-FS F5: cap длины `group_id_bytes` в `min:mls_app_msg`. OpenMLS
+/// генерирует 32-байтные `group_id` в текущем ciphersuite; ходит запас
+/// под 64-байтные идентификаторы будущих ciphersuites.
+pub const MAX_GROUP_ID_BYTES: u64 = 64;
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 const MAX_REPLY_CHARS: usize = 120;
@@ -274,6 +294,11 @@ pub struct LxmfMessage {
     /// от `MlsMessageOut` после `Session::add_member`. Cap
     /// [`MAX_WELCOME_BYTES`]; превышение ⇒ `None` (forward-compat).
     pub mls_welcome: Option<Vec<u8>>,
+    /// GROUP-FS F5: `Some(GroupMessageRef)` ⇒ application-сообщение
+    /// группы. Empty content/title (plaintext ВНУТРИ ciphertext'а).
+    /// Caps [`MAX_GROUP_ID_BYTES`]/[`MAX_GROUP_MSG_BYTES`]; превышение
+    /// либо отсутствие парного поля ⇒ `None` (forward-compat).
+    pub group_msg: Option<GroupMessageRef>,
 }
 
 /// GROUP-remove-wire: пара (roster_id_hex, member_identity_hex). Atomic:
@@ -286,6 +311,23 @@ pub struct RosterRemoveRef {
     /// Hex 128 char (64 байта member identity = sign+enc). Валиден by
     /// construction parse.
     pub member_identity_hex: String,
+}
+
+/// GROUP-FS F5: атомарная пара `(group_id, ciphertext)` из
+/// `fields[0xFD]["min:mls_app_msg"]`. `group_id` — raw bytes
+/// (`Session::group_id_bytes()`), не truncated_hash; `ciphertext` —
+/// `tls_serialize_detached` от MLS `PrivateMessage` (`Session::encrypt`).
+/// Caps [`MAX_GROUP_ID_BYTES`] и [`MAX_GROUP_MSG_BYTES`] валидируются by
+/// construction parse: невалидные размеры ⇒ `LxmfMessage.group_msg=None`
+/// (forward-compat).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupMessageRef {
+    /// MLS group_id — указатель на сессию в локальном `GroupRegistry`.
+    pub group_id: Vec<u8>,
+    /// MLS PrivateMessage ciphertext. Сама MLS-decryption сделает sender-
+    /// verify внутри; LXMF transport-verify лишь защищает structural
+    /// поля (group_id pointer от подмены).
+    pub ciphertext: Vec<u8>,
 }
 
 #[derive(Debug, Error)]
@@ -394,6 +436,7 @@ pub fn build_with_attachments(
         false,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -429,6 +472,7 @@ pub fn build_channel_post(
         None,
         None,
         false,
+        None,
         None,
         None,
     );
@@ -467,6 +511,7 @@ pub fn build_channel_post_relayed(
         false,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -503,6 +548,7 @@ pub fn build_edit_message(
         false,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -534,6 +580,7 @@ pub fn build_delete_message(
         None,
         None,
         false,
+        None,
         None,
         None,
     );
@@ -569,6 +616,7 @@ pub fn build_read_receipt(
         None,
         None,
         false,
+        None,
         None,
         None,
     );
@@ -610,6 +658,7 @@ pub fn build_reaction(
         false,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -641,6 +690,7 @@ pub fn build_typing(
         None,
         None,
         false,
+        None,
         None,
         None,
     );
@@ -675,6 +725,7 @@ pub fn build_roster_leave(
         Some(roster_id_hex),
         None,
         false,
+        None,
         None,
         None,
     );
@@ -713,6 +764,7 @@ pub fn build_roster_remove(
         false,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -745,6 +797,7 @@ pub fn build_kp_request(
         None,
         None,
         true,
+        None,
         None,
         None,
     );
@@ -783,6 +836,48 @@ pub fn build_mls_welcome(
         false,
         None,
         Some(welcome_bytes),
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// GROUP-FS F5: MLS application-message — empty-meta-msg к ОДНОМУ члену
+/// группы (fan-out caller вызывает per-member). `fields[0xFD]=
+/// {"min:mls_app_msg": [<group_id>, <ciphertext>]}`. `ciphertext` =
+/// `Session::encrypt(plaintext)` → `tls_serialize_detached` от MLS
+/// `PrivateMessage` (`MlsMessageOut`). Title/content пустые — plaintext
+/// едет ВНУТРИ ciphertext'а. Caps [`MAX_GROUP_ID_BYTES`]/
+/// [`MAX_GROUP_MSG_BYTES`]: невалидная пара ⇒ молча НЕ выписывается
+/// (для F5 plaintext'ы укладываются с запасом; крупные application-
+/// payload'ы — carry F5-app-msg-resource).
+pub fn build_mls_app_msg(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    group_id: &[u8],
+    ciphertext: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        false,
+        None,
+        None,
+        Some((group_id, ciphertext)),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -817,6 +912,7 @@ pub fn build_kp_response(
         None,
         false,
         Some(kp_bytes),
+        None,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -897,6 +993,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         kp_request: p.fields.kp_request,
         kp_response: p.fields.kp_response,
         mls_welcome: p.fields.mls_welcome,
+        group_msg: p.fields.group_msg,
     })
 }
 
@@ -1007,6 +1104,7 @@ fn encode_payload(
     kp_request: bool,
     kp_response: Option<&[u8]>,
     mls_welcome: Option<&[u8]>,
+    group_msg: Option<(&[u8], &[u8])>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1068,6 +1166,17 @@ fn encode_payload(
     let kp_resp: Option<&[u8]> = kp_response.filter(|b| (b.len() as u64) <= MAX_KP_RESP_BYTES);
     // GROUP-FS F4: mls_welcome — cap при encode'е (mirror cap при decode'е).
     let welcome: Option<&[u8]> = mls_welcome.filter(|b| (b.len() as u64) <= MAX_WELCOME_BYTES);
+    // GROUP-FS F5: group_msg — обе половины пары валидируются атомарно
+    // (gid≤MAX_GROUP_ID_BYTES, ct≤MAX_GROUP_MSG_BYTES). Невалидная пара ⇒
+    // молча НЕ выписываем поле (caller получит ошибку отправки на стадии
+    // node_loop send-path: gid слишком длинный = баг ratchet'а, не silent
+    // wire-degradation; такой случай не предполагается).
+    let app_msg: Option<(&[u8], &[u8])> = group_msg.filter(|(gid, ct)| {
+        (gid.len() as u64) <= MAX_GROUP_ID_BYTES
+            && !gid.is_empty()
+            && (ct.len() as u64) <= MAX_GROUP_MSG_BYTES
+            && !ct.is_empty()
+    });
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
@@ -1081,7 +1190,8 @@ fn encode_payload(
         + rost_remove_keys
         + u32::from(kp_request)
         + u32::from(kp_resp.is_some())
-        + u32::from(welcome.is_some());
+        + u32::from(welcome.is_some())
+        + u32::from(app_msg.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -1200,6 +1310,16 @@ fn encode_payload(
                 .expect("write min:mls_welcome key");
             rmp::encode::write_bin(&mut buf, w).expect("write min:mls_welcome value");
         }
+        // GROUP-FS F5 (15-й min:-key): mls_app_msg — array[bin gid, bin ct].
+        // В конце meta-map ⇒ все прежние комбинации без mls_app_msg остаются
+        // байт-идентичны (regression-safe).
+        if let Some((gid, ct)) = app_msg {
+            rmp::encode::write_str(&mut buf, MIN_MLS_APP_MSG_KEY)
+                .expect("write min:mls_app_msg key");
+            rmp::encode::write_array_len(&mut buf, 2).expect("write_array_len app_msg");
+            rmp::encode::write_bin(&mut buf, gid).expect("write app_msg gid");
+            rmp::encode::write_bin(&mut buf, ct).expect("write app_msg ct");
+        }
     }
     buf
 }
@@ -1223,6 +1343,7 @@ struct MinFields {
     kp_request: bool,
     kp_response: Option<Vec<u8>>,
     mls_welcome: Option<Vec<u8>>,
+    group_msg: Option<GroupMessageRef>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -1304,6 +1425,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.kp_request = m.kp_request;
             out.kp_response = m.kp_response;
             out.mls_welcome = m.mls_welcome;
+            out.group_msg = m.group_msg;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -1428,6 +1550,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.kp_response = parse_kp_response_slice(val);
         } else if key == MIN_MLS_WELCOME_KEY.as_bytes() {
             out.mls_welcome = parse_welcome_slice(val);
+        } else if key == MIN_MLS_APP_MSG_KEY.as_bytes() {
+            out.group_msg = parse_group_msg_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -1547,6 +1671,32 @@ fn parse_welcome_slice(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     Some(raw)
+}
+
+/// GROUP-FS F5: msgpack-array[bin gid, bin ct] → [`GroupMessageRef`].
+/// Атомарная пара: обе половины валидны или поле дропается (forward-
+/// compat). Declared-span gate + per-field cap. Любой структурный сбой
+/// (не array / неправильная длина / переразмер) ⇒ `None`.
+fn parse_group_msg_slice(bytes: &[u8]) -> Option<GroupMessageRef> {
+    if bytes.len() as u64 > MAX_GROUP_ID_BYTES + MAX_GROUP_MSG_BYTES + 32 {
+        return None;
+    }
+    let mut c = Cursor::new(bytes);
+    if rmp::decode::read_array_len(&mut c).ok()? != 2 {
+        return None;
+    }
+    let gid = read_bin_or_str(&mut c).ok()?;
+    if gid.is_empty() || (gid.len() as u64) > MAX_GROUP_ID_BYTES {
+        return None;
+    }
+    let ct = read_bin_or_str(&mut c).ok()?;
+    if ct.is_empty() || (ct.len() as u64) > MAX_GROUP_MSG_BYTES {
+        return None;
+    }
+    Some(GroupMessageRef {
+        group_id: gid,
+        ciphertext: ct,
+    })
 }
 
 /// Извлечь `f64` из одного msgpack-маркера (`0xCB` = float64 BE). Любой

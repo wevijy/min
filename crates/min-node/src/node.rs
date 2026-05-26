@@ -3468,6 +3468,7 @@ mod tests {
             kp_request: false,
             kp_response: None,
             mls_welcome: None,
+            group_msg: None,
         }
     }
 
@@ -3498,6 +3499,7 @@ mod tests {
             kp_request: false,
             kp_response: None,
             mls_welcome: None,
+            group_msg: None,
         }
     }
 
@@ -3531,6 +3533,7 @@ mod tests {
             kp_request: false,
             kp_response: None,
             mls_welcome: None,
+            group_msg: None,
         }
     }
 

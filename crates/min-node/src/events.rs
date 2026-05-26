@@ -488,6 +488,16 @@ pub struct LxmfOutcome {
     /// (`min:mls_welcome`). node.rs `Session::join_from_welcome` →
     /// `mls_group_save` → `NodeEvent::GroupCreated`. SEC-5 strip.
     pub mls_welcome: Option<Vec<u8>>,
+    /// GROUP-FS F5: `Some(GroupMessageRef{group_id, ciphertext})` ⇒
+    /// application-сообщение группы (`min:mls_app_msg`). node.rs lookup
+    /// сессии в `GroupRegistry` → `Session::decrypt` → эмит
+    /// `GroupMessageReceived`. SEC-5 strip: unverified ⇒ `None`.
+    /// MLS-внутренняя sender-authentication (PrivateMessage) даёт
+    /// independent verify; LXMF transport-verify здесь защищает только
+    /// от подмены указателя на сессию (group_id) — снять группу и
+    /// прицепить чужой ciphertext под отсутствующей подписью атакер
+    /// не сможет.
+    pub group_msg: Option<min_lxmf::GroupMessageRef>,
 }
 
 impl LxmfOutcome {
@@ -520,6 +530,7 @@ impl LxmfOutcome {
                 kp_request: lxmf.kp_request,
                 kp_response: lxmf.kp_response,
                 mls_welcome: lxmf.mls_welcome,
+                group_msg: lxmf.group_msg,
             }
         } else {
             Self {
@@ -543,6 +554,7 @@ impl LxmfOutcome {
                 kp_request: false,
                 kp_response: None,
                 mls_welcome: None,
+                group_msg: None,
             }
         }
     }
