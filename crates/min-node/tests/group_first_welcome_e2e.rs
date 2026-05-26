@@ -1,0 +1,206 @@
+//! GROUP-FS F4 load-bearing gate: **создание группы + первый Welcome
+//! end-to-end через два ПОЛНЫХ `node_loop` поверх РЕАЛЬНЫХ loopback-TCP
+//! сокетов.**
+//!
+//! Mirror `attachment_e2e.rs` для F4 wire-integration:
+//! - Alice (initiator) шлёт `NodeCommand::CreateGroup{initial_members=[bob]}`
+//! - node-A создаёт MLS-группу + эмитит `GroupCreated{members=[me]}`
+//! - node-A wire-shoots `min:kp_req` → Bob
+//! - Bob receives `kp_req`, отвечает `min:kp_resp` со свежим KeyPackage
+//! - Alice receives `kp_resp` → `Session::add_member` → save_cas +
+//!   wire-shoots `min:mls_welcome` → Bob
+//! - Bob receives `mls_welcome` → `Session::join_from_welcome` → save +
+//!   эмитит `GroupCreated{members=[alice, me]}`
+//! - **Assert:** обе стороны видят `GroupCreated` с **byte-equal
+//!   `group_id`** — доказательство, что group_id переживает Welcome wire
+//!   round-trip и сторонами читается тот же MLS group state.
+//!
+//! Encrypt/decrypt capability — proven в `group_session::tests::
+//! full_2node_create_kp_welcome_flow` (direct registry API), не повторяем
+//! здесь (capability ≠ wire-integrity; разные test-axes).
+
+use std::time::Duration;
+
+use min_identity::{Destination, PrivateIdentity};
+use min_node::config::Config;
+use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
+use min_store::Store;
+use min_transport::{connect_persistent, serve};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+fn tmp_db(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "min-group-fs-e2e-{tag}-{}-{}",
+        std::process::id(),
+        min_store::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("messages.db")
+}
+
+fn fast_announce_config() -> Config {
+    let mut c = Config::default();
+    c.announce.self_interval_secs = 1;
+    c
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn group_create_kp_welcome_2node_loopback() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let alice_id_hash = alice.public().hash();
+    let alice_dest_hash = alice_lxmf.hash;
+    let bob_dest_hash = bob_lxmf.hash;
+
+    // --- node-B (Bob): TCP server + node_loop (responder) ---
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let addr = server.local_addr.to_string();
+    let store_b = Store::open(tmp_db("b"), None).unwrap();
+    let cancel_b = CancellationToken::new();
+    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let ctx_b = NodeContext {
+        identity_name: "bob".to_string(),
+        me: bob,
+        my_lxmf_dest: bob_lxmf.clone(),
+        my_propagation_dest: None,
+        store: store_b,
+        seconds: 0,
+        config: fast_announce_config(),
+        events_tx: Some(evb_tx),
+        shutdown: Some(cancel_b.clone()),
+        commands: None,
+    };
+    let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
+
+    // node-B-коллектор: пробрасывает alice-announce + GroupCreated.
+    enum BMsg {
+        AliceAnnounced,
+        BobGroupCreated { group_id: Vec<u8> },
+    }
+    let (b_tx, mut b_rx) = mpsc::channel::<BMsg>(16);
+    let bcoll = tokio::spawn(async move {
+        while let Some(ev) = evb_rx.recv().await {
+            match ev {
+                NodeEvent::AnnounceReceived { identity_hash, .. }
+                    if identity_hash == alice_id_hash =>
+                {
+                    let _ = b_tx.send(BMsg::AliceAnnounced).await;
+                }
+                NodeEvent::GroupCreated { group_id, .. } => {
+                    let _ = b_tx.send(BMsg::BobGroupCreated { group_id }).await;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // --- node-A (Alice): TCP client + node_loop (initiator) ---
+    let client = connect_persistent(&addr, None).await.expect("connect");
+    let store_a = Store::open(tmp_db("a"), None).unwrap();
+    let cancel_a = CancellationToken::new();
+    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
+    let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
+    let ctx_a = NodeContext {
+        identity_name: "alice".to_string(),
+        me: alice,
+        my_lxmf_dest: alice_lxmf,
+        my_propagation_dest: None,
+        store: store_a,
+        seconds: 0,
+        config: fast_announce_config(),
+        events_tx: Some(eva_tx),
+        shutdown: Some(cancel_a.clone()),
+        commands: Some(cmd_rx),
+    };
+    let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
+
+    // 1. Ждём mutual announces (Alice→Bob HIT-предусловие для kp_req send).
+    let saw_bob_at_alice = async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::AnnounceReceived { destination_hash, .. })
+                    if destination_hash == bob_dest_hash => break,
+                Some(_) => continue,
+                None => panic!("node-A events закрылся до bob-announce"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), saw_bob_at_alice)
+        .await
+        .expect("node-A должен получить announce от Bob (path HIT)");
+
+    let saw_alice_at_bob = async {
+        match b_rx.recv().await {
+            Some(BMsg::AliceAnnounced) => {}
+            Some(BMsg::BobGroupCreated { .. }) => {
+                panic!("Bob GroupCreated до отправки CreateGroup?!")
+            }
+            None => panic!("node-B коллектор закрылся до alice-announce"),
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), saw_alice_at_bob)
+        .await
+        .expect("node-B должен получить announce от Alice (verify)");
+
+    let _ = alice_dest_hash; // used implicitly через bob-side announce
+
+    // 2. Alice: NodeCommand::CreateGroup{name, initial_members=[bob]}.
+    cmd_tx
+        .send(NodeCommand::CreateGroup {
+            name: "Alice's test group".to_string(),
+            initial_members: vec![bob_dest_hash],
+        })
+        .await
+        .unwrap();
+
+    // 3. Alice обязана получить GroupCreated{members=[me]} (owner-side
+    //    эмит до wire-обмена). Запоминаем group_id для сравнения с Bob.
+    let alice_group_id = tokio::time::timeout(
+        Duration::from_secs(10),
+        async {
+            loop {
+                match eva_rx.recv().await {
+                    Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
+                    Some(_) => continue,
+                    None => panic!("node-A events закрылся до GroupCreated"),
+                }
+            }
+        },
+    )
+    .await
+    .expect("node-A не эмитил GroupCreated за 10s");
+    assert!(!alice_group_id.is_empty(), "non-empty group_id");
+
+    // 4. Bob обязан после kp_req↔kp_resp↔welcome увидеть GroupCreated
+    //    с тем же group_id. Drain anonces.
+    let bob_group_id = tokio::time::timeout(
+        Duration::from_secs(30),
+        async {
+            loop {
+                match b_rx.recv().await {
+                    Some(BMsg::BobGroupCreated { group_id }) => break group_id,
+                    Some(BMsg::AliceAnnounced) => continue,
+                    None => panic!("node-B коллектор закрылся до GroupCreated"),
+                }
+            }
+        },
+    )
+    .await
+    .expect("node-B не получил GroupCreated за 30s (kp_req/kp_resp/welcome chain)");
+
+    // 5. Главный gate: byte-equal group_id.
+    assert_eq!(
+        alice_group_id, bob_group_id,
+        "оба узла должны видеть одинаковый MLS group_id после wire round-trip"
+    );
+
+    // Cleanup.
+    cancel_a.cancel();
+    cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), join_a).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
+    let _ = bcoll.await;
+}

@@ -162,6 +162,158 @@ pub struct NodeContext {
 /// `LxmfReceived`. Используется чтобы три call-сайта в `node_loop` не
 /// дублировали логику. Mutual-exclusive: read_to проверяется первым,
 /// reaction вторым (build_*-хелперы не смешивают meta-типы).
+/// GROUP-FS F4: dispatcher для incoming MLS-related meta-LXMF
+/// (`min:kp_req`/`min:kp_resp`/`min:mls_welcome`). Вызывается **перед**
+/// [`emit_lxmf_or_apply_receipt`]. Если хотя бы одно из трёх полей
+/// установлено — поглощает событие (возвращает `true`); иначе `false`
+/// (callsite продолжает обычным dispatcher'ом).
+///
+/// **SEC-5 invariant:** `from_parsed` уже обнулил три поля при
+/// `verified=false`, так что сюда доходят только signed-by-peer meta-msg.
+/// Forge-protection дополнительно через pending-invite match (только тот
+/// peer, кого мы ждали, инициирует add_member).
+///
+/// Side-effects: mls_groups CAS-save (`save-before-emit` mirror A-S1) +
+/// opportunistic HIT-only send kp_resp/welcome через `transport`.
+async fn handle_incoming_group_meta<T: Transport>(
+    tx: &Option<mpsc::Sender<NodeEvent>>,
+    store: &mut min_store::Store,
+    me: &PrivateIdentity,
+    transport: &T,
+    path_table: &PathTable,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    lxmf: &crate::events::LxmfOutcome,
+) -> bool {
+    // Только meta-msg (content/title пустые) обрабатываем как group-meta.
+    let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
+    if !is_meta {
+        return false;
+    }
+    let now_f64 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+
+    // Resolver `lxmf.source_hash`(=identity_hash) → (recipient_dest_hash,
+    // recipient_pub). PathTable indexed by destination_hash; mirror
+    // `ingest_link_lxmf:356-358` (iter+find by public_identity.hash()).
+    let source_resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+        .destinations()
+        .find_map(|(d, entry)| {
+            (entry.public_identity.hash() == lxmf.source_hash)
+                .then(|| (*d, entry.public_identity.clone()))
+        });
+
+    // (1) Incoming kp_req: ответить свежим KeyPackage.
+    if lxmf.kp_request {
+        match group_registry.handle_kp_request(me) {
+            Ok(kp_bytes) => {
+                if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
+                    let signed_lxmf =
+                        min_lxmf::build_kp_response(me, *recipient_dest, now_f64, &kp_bytes);
+                    let envelope = min_crypto::encrypt(recipient_pub, &signed_lxmf);
+                    let pkt = DataPacket::new(
+                        *recipient_dest,
+                        envelope,
+                        min_packet::CONTEXT_NONE,
+                    );
+                    transport.broadcast(pkt.to_bytes()).await;
+                    tracing::debug!(
+                        peer = %hex::encode(recipient_dest),
+                        "GROUP-FS F4: kp_resp sent opportunistic",
+                    );
+                } else {
+                    tracing::debug!(
+                        source = %hex::encode(lxmf.source_hash),
+                        "GROUP-FS F4: kp_req incoming но no path для sender — silent drop",
+                    );
+                }
+            }
+            Err(e) => warn!(error = ?e, "handle_kp_request failed"),
+        }
+        return true;
+    }
+
+    // (2) Incoming kp_resp: lookup pending → add_member → send Welcome.
+    // pending_invites регистрируются в CreateGroup по destination_hash
+    // (initial_members в NodeCommand — это lxmf-destination-хеши); поэтому
+    // lookup_key = recipient_dest, не source_hash (которая identity-hash).
+    if let Some(kp_bytes) = lxmf.kp_response.as_deref() {
+        let Some((sender_dest, _)) = source_resolved.as_ref() else {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                "GROUP-FS F4: kp_resp incoming но no path для sender — silent drop"
+            );
+            return true;
+        };
+        match group_registry.handle_kp_response(*sender_dest, kp_bytes, store) {
+            Ok(Some(out)) => {
+                if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
+                    let signed_lxmf = min_lxmf::build_mls_welcome(
+                        me,
+                        *recipient_dest,
+                        now_f64,
+                        &out.welcome_bytes,
+                    );
+                    let envelope = min_crypto::encrypt(recipient_pub, &signed_lxmf);
+                    let pkt = DataPacket::new(
+                        *recipient_dest,
+                        envelope,
+                        min_packet::CONTEXT_NONE,
+                    );
+                    transport.broadcast(pkt.to_bytes()).await;
+                    tracing::debug!(
+                        peer = %hex::encode(recipient_dest),
+                        group = %hex::encode(&out.group_id),
+                        "GROUP-FS F4: mls_welcome sent opportunistic",
+                    );
+                } else {
+                    tracing::debug!(
+                        source = %hex::encode(lxmf.source_hash),
+                        "GROUP-FS F4: kp_resp processed но no path для welcome — drop",
+                    );
+                }
+                // commit_bytes игнорируем в F4 (нет existing-членов для fan-out
+                // в 2-node scenario) — F6 будет fan-out N-1 existing членам.
+                let _ = out.commit_bytes;
+            }
+            Ok(None) => {
+                // Нет pending-invite → silent drop (forge-protection).
+                tracing::debug!(
+                    peer = %hex::encode(lxmf.source_hash),
+                    "GROUP-FS F4: kp_resp without pending-invite — silent drop",
+                );
+            }
+            Err(e) => warn!(error = ?e, "handle_kp_response failed"),
+        }
+        return true;
+    }
+
+    // (3) Incoming mls_welcome: join + emit GroupCreated.
+    if let Some(welcome_bytes) = lxmf.mls_welcome.as_deref() {
+        match group_registry.handle_welcome(me, welcome_bytes, store) {
+            Ok(out) => {
+                emit(
+                    tx,
+                    NodeEvent::GroupCreated {
+                        group_id: out.group_id.clone(),
+                        members: vec![lxmf.source_hash, my_lxmf_dest_hash(me)],
+                    },
+                );
+                tracing::debug!(
+                    inviter = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(&out.group_id),
+                    "GROUP-FS F4: joined group via Welcome",
+                );
+            }
+            Err(e) => warn!(error = ?e, "handle_welcome failed"),
+        }
+        return true;
+    }
+
+    false
+}
+
 fn emit_lxmf_or_apply_receipt(
     tx: &Option<mpsc::Sender<NodeEvent>>,
     store: &min_store::Store,
@@ -652,6 +804,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
     let mut pending_ratchet_links: HashMap<[u8; 16], PendingRatchetLink> = HashMap::new();
+    // GROUP-FS F4: MLS-группы registry (singleton pre-join Identity +
+    // pending-invite TTL 1h + sealed mls_groups CAS-persist).
+    let mut group_registry = crate::group_session::GroupRegistry::new();
+    let mut group_pending_tick =
+        tokio::time::interval(Duration::from_secs(60));
+    group_pending_tick.tick().await; // skip immediate
     let mut path_retry_tick =
         tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
@@ -750,9 +908,28 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         &mut pending_links,
                         &mut pending_ratchet_links,
                         &mut ratchet_registry,
+                        &mut group_registry,
                         &link_registry,
                         &pathfinder_cfg,
                     ).await;
+                }
+            }
+
+            _ = group_pending_tick.tick() => {
+                // GROUP-FS F4: prune expired pending-invites (TTL=1h).
+                // На каждый expired эмитим GroupMemberInviteFailed —
+                // UI рисует «не удалось пригласить X».
+                let now_ms = min_store::now_ms();
+                let expired = group_registry.gc_expired_pending(now_ms);
+                for (member_source_hash, group_id) in expired {
+                    emit(
+                        &events_tx,
+                        NodeEvent::GroupMemberInviteFailed {
+                            group_id,
+                            member_source_hash,
+                            reason: "pending-invite TTL expired".into(),
+                        },
+                    );
                 }
             }
 
@@ -1168,10 +1345,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         prepare_relay_packets(
                                                                             &lxmf, &store, &me,
                                                                         );
-                                                                    emit_lxmf_or_apply_receipt(
-                                                                        &events_tx, &store, &me,
-                                                                        lxmf,
-                                                                    );
+                                                                    let consumed =
+                                                                        handle_incoming_group_meta(
+                                                                            &events_tx,
+                                                                            &mut store,
+                                                                            &me,
+                                                                            &transport,
+                                                                            &path_table,
+                                                                            &mut group_registry,
+                                                                            &lxmf,
+                                                                        )
+                                                                        .await;
+                                                                    if !consumed {
+                                                                        emit_lxmf_or_apply_receipt(
+                                                                            &events_tx, &store, &me,
+                                                                            lxmf,
+                                                                        );
+                                                                    }
                                                                     broadcast_relay_packets(
                                                                         relay_pkts, &transport,
                                                                     )
@@ -1218,9 +1408,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             {
                                                 let relay_pkts =
                                                     prepare_relay_packets(&lxmf, &store, &me);
-                                                emit_lxmf_or_apply_receipt(
-                                                    &events_tx, &store, &me, lxmf,
-                                                );
+                                                let consumed = handle_incoming_group_meta(
+                                                    &events_tx,
+                                                    &mut store,
+                                                    &me,
+                                                    &transport,
+                                                    &path_table,
+                                                    &mut group_registry,
+                                                    &lxmf,
+                                                )
+                                                .await;
+                                                if !consumed {
+                                                    emit_lxmf_or_apply_receipt(
+                                                        &events_tx, &store, &me, lxmf,
+                                                    );
+                                                }
                                                 broadcast_relay_packets(
                                                     relay_pkts, &transport,
                                                 )
@@ -1286,7 +1488,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     if let Some(lxmf) = outcome.lxmf {
                                         let relay_pkts =
                                             prepare_relay_packets(&lxmf, &store, &me);
-                                        emit_lxmf_or_apply_receipt(&events_tx, &store, &me, lxmf);
+                                        let consumed = handle_incoming_group_meta(
+                                            &events_tx,
+                                            &mut store,
+                                            &me,
+                                            &transport,
+                                            &path_table,
+                                            &mut group_registry,
+                                            &lxmf,
+                                        )
+                                        .await;
+                                        if !consumed {
+                                            emit_lxmf_or_apply_receipt(
+                                                &events_tx, &store, &me, lxmf,
+                                            );
+                                        }
                                         broadcast_relay_packets(relay_pkts, &transport).await;
                                     }
                                 }
@@ -1575,6 +1791,7 @@ async fn handle_command<T: Transport>(
     pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
     pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
     ratchet_registry: &mut RatchetRegistry,
+    group_registry: &mut crate::group_session::GroupRegistry,
     link_registry: &LinkRegistry,
     pathfinder_cfg: &PathfinderConfig,
 ) {
@@ -2341,7 +2558,69 @@ async fn handle_command<T: Transport>(
                 Err(e) => warn!(error = ?e, "SendRosterRemove builder failed"),
             }
         }
+        NodeCommand::CreateGroup { name, initial_members } => {
+            // GROUP-FS F4: создаём MLS-группу + emit GroupCreated + шлём
+            // kp_req к каждому initial_member opportunistic HIT-only (mirror
+            // SendTyping). Pending-invite TTL (1h) регистрируется внутри
+            // group_registry.create_group; tick-prune эмитит
+            // GroupMemberInviteFailed на TTL expire.
+            let _ = name; // F4-scope: name пока не персистится на wire-уровне
+            let now_ms = min_store::now_ms();
+            let group_id = match group_registry.create_group(
+                me,
+                &initial_members,
+                store,
+                now_ms,
+            ) {
+                Ok(gid) => gid,
+                Err(e) => {
+                    warn!(error = ?e, "CreateGroup: registry.create_group failed");
+                    return;
+                }
+            };
+            // Save-before-emit: persist уже сделан внутри create_group.
+            // owner на этот момент видит себя как единственного member'а;
+            // приглашённые добавятся через GroupCreated-after-Welcome flow.
+            emit(
+                events_tx,
+                NodeEvent::GroupCreated {
+                    group_id: group_id.clone(),
+                    members: vec![my_lxmf_dest_hash(me)],
+                },
+            );
+            // Opportunistic kp_req к каждому initial member.
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            for peer_hash in &initial_members {
+                let Some(path_entry) = path_table.get(peer_hash) else {
+                    tracing::debug!(
+                        peer = %hex::encode(peer_hash),
+                        "CreateGroup kp_req: no path — silent drop (pending TTL handles retry)",
+                    );
+                    continue;
+                };
+                let recipient_pub = path_entry.public_identity.clone();
+                let signed_lxmf = min_lxmf::build_kp_request(me, *peer_hash, now_f64);
+                let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
+                let pkt = DataPacket::new(*peer_hash, envelope, min_packet::CONTEXT_NONE);
+                transport.broadcast(pkt.to_bytes()).await;
+                tracing::debug!(
+                    peer = %hex::encode(peer_hash),
+                    group = %hex::encode(&group_id),
+                    "CreateGroup: kp_req sent opportunistic",
+                );
+            }
+        }
     }
+}
+
+/// GROUP-FS F4: LXMF dest_hash нашей identity (helper для GroupCreated event).
+fn my_lxmf_dest_hash(me: &PrivateIdentity) -> [u8; 16] {
+    min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
+        .map(|d| d.hash)
+        .unwrap_or([0u8; 16])
 }
 
 /// Отправить один PathRequest на `dest_hash` с свежим random_tag.

@@ -200,6 +200,26 @@ pub enum NodeEvent {
     RosterRemovedSelf {
         roster_id_hex: String,
     },
+    /// GROUP-FS F4: MLS-группа создана локально (либо через
+    /// `NodeCommand::CreateGroup`, либо после успешного
+    /// `handle_welcome` от owner'а). `group_id` — `Session::group_id_bytes`
+    /// (16-32 байта); `members` — известные на этот момент LXMF dest-хеши
+    /// членов (включая нас). На owner'е после create_group `members=[me]`
+    /// (без приглашённых); по мере прихода Welcome-ов через kp_resp
+    /// дополнительные участники будут отражены в F11 UI через отдельные
+    /// member-update event'ы (carry).
+    GroupCreated {
+        group_id: Vec<u8>,
+        members: Vec<[u8; 16]>,
+    },
+    /// GROUP-FS F4: pending-invite истёк по TTL (1h). Owner отправил
+    /// kp_req к будущему члену; KP-ответ за час не пришёл (offline /
+    /// path-miss / refusal). UI рисует «не удалось пригласить X».
+    GroupMemberInviteFailed {
+        group_id: Vec<u8>,
+        member_source_hash: [u8; 16],
+        reason: String,
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -350,6 +370,17 @@ pub enum NodeCommand {
         member_hash: [u8; 16],
         roster_id_hex: String,
         member_identity_hex: String,
+    },
+    /// GROUP-FS F4: создать MLS-группу с собой как owner'ом. `name` —
+    /// UI-метка (НЕ wire-поле; пока хранится только в UI/roster-слое
+    /// через F11). `initial_members` — LXMF dest-хеши приглашаемых;
+    /// node_loop генерирует pending-invite TTL=1h на каждого и шлёт
+    /// `min:kp_req` opportunistic HIT-only. Без `name`-validate — UI
+    /// заботится о non-empty. CAS-persist в `mls_groups`. На success
+    /// эмит `GroupCreated{group_id, members=[me]}`.
+    CreateGroup {
+        name: String,
+        initial_members: Vec<[u8; 16]>,
     },
 }
 

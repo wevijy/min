@@ -1002,6 +1002,23 @@ pub enum NodeEvent {
     /// `roster_delete(R)` локально. UI закрывает RosterViewScreen и
     /// скрывает roster из списка.
     RosterRemovedSelf { roster_id_hex: String },
+    /// GROUP-FS F4: MLS-группа создана локально (через `create_group`-команду
+    /// либо через handle_welcome от owner'а). `group_id_hex` = `Session::
+    /// group_id_bytes` (hex). `members_hex` — известные на этот момент
+    /// LXMF dest-хеши членов (hex, включая нас). Owner после create_group:
+    /// `members=[me]`; member после Welcome: `members=[owner, me]`.
+    GroupCreated {
+        group_id_hex: String,
+        members_hex: Vec<String>,
+    },
+    /// GROUP-FS F4: pending-invite истёк (1h TTL). UI рисует «не удалось
+    /// пригласить X». Owner может повторить вручную (auto-retry на path-
+    /// update = carry `[F4-pending-invite-retry]`).
+    GroupMemberInviteFailed {
+        group_id_hex: String,
+        member_source_hash_hex: String,
+        reason: String,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1169,6 +1186,19 @@ impl From<CoreEvent> for NodeEvent {
             CoreEvent::RosterRemovedSelf { roster_id_hex } => {
                 NodeEvent::RosterRemovedSelf { roster_id_hex }
             }
+            CoreEvent::GroupCreated { group_id, members } => NodeEvent::GroupCreated {
+                group_id_hex: hex::encode(&group_id),
+                members_hex: members.iter().map(hex::encode).collect(),
+            },
+            CoreEvent::GroupMemberInviteFailed {
+                group_id,
+                member_source_hash,
+                reason,
+            } => NodeEvent::GroupMemberInviteFailed {
+                group_id_hex: hex::encode(&group_id),
+                member_source_hash_hex: hex::encode(member_source_hash),
+                reason,
+            },
         }
     }
 }
