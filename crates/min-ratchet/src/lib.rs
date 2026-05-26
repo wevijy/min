@@ -482,6 +482,20 @@ impl Session {
     /// после `on_response`/`on_welcome`: caller сравнивает результат с
     /// long-term Ed25519 пира из path_table; несовпадение ⇒ MITM-reject.
     ///
+    /// GROUP-FS F5: список credential.serialized_content() всех членов
+    /// группы кроме себя. Используется для fan-out application-сообщений
+    /// (отправитель должен превратить каждый pub-key в LXMF dest_hash
+    /// и broadcast'нуть по одному ciphertext'у на члена). Pre-Welcome
+    /// группы (только owner) дают пустой Vec.
+    pub fn other_members_credentials(&self) -> Vec<Vec<u8>> {
+        let me = self.identity.credential_pubkey();
+        self.group
+            .members()
+            .filter(|m| m.credential.serialized_content() != me)
+            .map(|m| m.credential.serialized_content().to_vec())
+            .collect()
+    }
+
     /// 1:1 модель ⇒ ожидается ровно 2 члена (свой + чужой). Любое другое
     /// число членов = ошибка контракта (group N>2 вне scope A-S4).
     pub fn other_member_credential(&self) -> Result<Vec<u8>, RatchetError> {

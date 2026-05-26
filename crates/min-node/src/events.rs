@@ -220,6 +220,17 @@ pub enum NodeEvent {
         member_source_hash: [u8; 16],
         reason: String,
     },
+    /// GROUP-FS F5: входящее application-сообщение группы расшифровано.
+    /// `group_id` определяет чат в UI; `sender` = LXMF source_hash
+    /// (transport-уровень) — MLS-внутренний sender-verify уже выполнен в
+    /// `Session::decrypt`. `plaintext` — UTF-8 байты сообщения. UI рисует
+    /// в чате `group_id` от `sender` (member-роль резолвится через roster
+    /// в F11).
+    GroupMessageReceived {
+        group_id: Vec<u8>,
+        sender: [u8; 16],
+        plaintext: Vec<u8>,
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -381,6 +392,19 @@ pub enum NodeCommand {
     CreateGroup {
         name: String,
         initial_members: Vec<[u8; 16]>,
+    },
+    /// GROUP-FS F5: отправить application-сообщение в группу. Node_loop
+    /// делает MLS encrypt → fan-out по одному LXMF на каждого known
+    /// member'а кроме себя (HIT-only opportunistic, mirror SendTyping).
+    /// Path-miss к конкретному члену = silent drop (рассинхронизация
+    /// epoch'и не страдает; member, увидев следующий Commit, дернёт
+    /// pathfinder сам). `send_id` коррелирует с SendReceipt для UI-
+    /// прогресса (Sending → Delivered на первое успешное wire-out;
+    /// per-member ack — F6).
+    SendGroupMessage {
+        send_id: String,
+        group_id: Vec<u8>,
+        plaintext: Vec<u8>,
     },
 }
 

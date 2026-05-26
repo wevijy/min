@@ -1,0 +1,220 @@
+//! GROUP-FS F5 load-bearing gate: **application-сообщение группы
+//! end-to-end через два ПОЛНЫХ `node_loop` поверх РЕАЛЬНЫХ loopback-TCP
+//! сокетов.**
+//!
+//! Mirror `group_first_welcome_e2e.rs`, расширяет F4 chain ещё одним
+//! шагом — Alice шлёт application-сообщение, Bob его decrypt'ит.
+//!
+//! Scope-cut от 3-node (advisor 2026-05-27): multi-recipient
+//! consistency = distribution-layer concern = F6 territory (commit
+//! fan-out при последовательных add_member'ах). 2-node-gate доказывает
+//! то, что F5 заявляет — encrypt/decrypt в LXMF send path; F6 затем
+//! доказывает N-recipient consistency. См. carry
+//! `[F5-multirecipient-consistency-needs-F6]`.
+//!
+//! Chain:
+//! - Alice (initiator) шлёт `CreateGroup{initial_members=[bob]}`
+//! - F4-chain kp_req → kp_resp → mls_welcome → join → GroupCreated×2
+//! - Alice шлёт `SendGroupMessage{group_id, plaintext}` → fan-out wire
+//!   = ОДИН LXMF к Bob с `min:mls_app_msg`
+//! - Bob decrypt'ит → эмитит `GroupMessageReceived` с byte-equal
+//!   `group_id`, `plaintext`, `sender=alice_identity_hash`.
+
+use std::time::Duration;
+
+use min_identity::{Destination, PrivateIdentity};
+use min_node::config::Config;
+use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
+use min_store::Store;
+use min_transport::{connect_persistent, serve};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+fn tmp_db(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "min-group-f5-e2e-{tag}-{}-{}",
+        std::process::id(),
+        min_store::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("messages.db")
+}
+
+fn fast_announce_config() -> Config {
+    let mut c = Config::default();
+    c.announce.self_interval_secs = 1;
+    c
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn group_app_message_2node_loopback() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let alice_id_hash = alice.public().hash();
+    let bob_dest_hash = bob_lxmf.hash;
+
+    // --- node-B (Bob) ---
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let addr = server.local_addr.to_string();
+    let cancel_b = CancellationToken::new();
+    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let ctx_b = NodeContext {
+        identity_name: "bob".to_string(),
+        me: bob,
+        my_lxmf_dest: bob_lxmf.clone(),
+        my_propagation_dest: None,
+        store: Store::open(tmp_db("b"), None).unwrap(),
+        seconds: 0,
+        config: fast_announce_config(),
+        events_tx: Some(evb_tx),
+        shutdown: Some(cancel_b.clone()),
+        commands: None,
+    };
+    let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
+
+    // --- node-A (Alice) ---
+    let client = connect_persistent(&addr, None).await.expect("alice connect");
+    let cancel_a = CancellationToken::new();
+    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
+    let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
+    let ctx_a = NodeContext {
+        identity_name: "alice".to_string(),
+        me: alice,
+        my_lxmf_dest: alice_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(tmp_db("a"), None).unwrap(),
+        seconds: 0,
+        config: fast_announce_config(),
+        events_tx: Some(eva_tx),
+        shutdown: Some(cancel_a.clone()),
+        commands: Some(cmd_rx),
+    };
+    let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
+
+    // 1. Mutual discovery: alice→bob path + bob→alice verify.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                }) if destination_hash == bob_dest_hash => break,
+                Some(_) => continue,
+                None => panic!("alice events закрыты до bob-announce"),
+            }
+        }
+    })
+    .await
+    .expect("alice → bob path");
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match evb_rx.recv().await {
+                Some(NodeEvent::AnnounceReceived { identity_hash, .. })
+                    if identity_hash == alice_id_hash =>
+                {
+                    break
+                }
+                Some(_) => continue,
+                None => panic!("bob events закрыты до alice-announce"),
+            }
+        }
+    })
+    .await
+    .expect("bob узнаёт alice");
+
+    // 2. Alice: CreateGroup [bob].
+    cmd_tx
+        .send(NodeCommand::CreateGroup {
+            name: "F5 duo".to_string(),
+            initial_members: vec![bob_dest_hash],
+        })
+        .await
+        .unwrap();
+
+    // 3. Alice GroupCreated (owner-side, до wire).
+    let alice_group_id = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
+                Some(_) => continue,
+                None => panic!("alice events закрыты до GroupCreated"),
+            }
+        }
+    })
+    .await
+    .expect("alice GroupCreated 10s");
+
+    // 4. Bob GroupCreated (после kp_req/kp_resp/welcome chain).
+    let bob_group_id = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match evb_rx.recv().await {
+                Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
+                Some(_) => continue,
+                None => panic!("bob events закрыты до GroupCreated"),
+            }
+        }
+    })
+    .await
+    .expect("bob GroupCreated 30s");
+    assert_eq!(alice_group_id, bob_group_id, "byte-equal group_id");
+
+    // 5. Alice: SendGroupMessage.
+    let plaintext = b"hello, group from Alice".to_vec();
+    cmd_tx
+        .send(NodeCommand::SendGroupMessage {
+            send_id: "f5-1".to_string(),
+            group_id: alice_group_id.clone(),
+            plaintext: plaintext.clone(),
+        })
+        .await
+        .unwrap();
+
+    // 6. Bob получает GroupMessageReceived.
+    let bob_rx = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match evb_rx.recv().await {
+                Some(NodeEvent::GroupMessageReceived {
+                    group_id,
+                    sender,
+                    plaintext,
+                }) => break (group_id, sender, plaintext),
+                Some(_) => continue,
+                None => panic!("bob events закрыты до GroupMessageReceived"),
+            }
+        }
+    })
+    .await
+    .expect("bob GroupMessageReceived 15s");
+    assert_eq!(bob_rx.0, alice_group_id, "bob: byte-equal group_id");
+    assert_eq!(bob_rx.1, alice_id_hash, "bob: sender = alice identity");
+    assert_eq!(bob_rx.2, plaintext, "bob: byte-equal plaintext");
+
+    // 7. Alice должна получить SendReceipt{Delivered{Packet}} (fan-out
+    //    к bob прошёл opportunistic, как direct-LXMF Min↔Min). Drain
+    //    остальные events не блокирующе.
+    let receipt = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::SendReceipt { send_id, status }) if send_id == "f5-1" => {
+                    break status
+                }
+                Some(_) => continue,
+                None => panic!("alice events закрыты до SendReceipt"),
+            }
+        }
+    })
+    .await
+    .expect("alice SendReceipt 5s");
+    match receipt {
+        min_node::SendStatus::Delivered { .. } => {}
+        other => panic!("expected Delivered, got {other:?}"),
+    }
+
+    // Cleanup.
+    cancel_a.cancel();
+    cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), join_a).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
+}

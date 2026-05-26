@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 use crate::announce_rate::{AnnounceRateLimiter, IncomingPerSourceLimiter};
 use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SECS};
 use crate::events::{NodeCommand, NodeEvent, SendStatus};
+use min_packet::ProofKind;
 use crate::handlers::{
     build_self_announce, handle_incoming_announce, handle_incoming_data,
     handle_incoming_link_data, handle_incoming_link_request, handle_incoming_proof,
@@ -307,6 +308,48 @@ async fn handle_incoming_group_meta<T: Transport>(
                 );
             }
             Err(e) => warn!(error = ?e, "handle_welcome failed"),
+        }
+        return true;
+    }
+
+    // (4) GROUP-FS F5: incoming application-сообщение группы. Лукап
+    // сессии по group_id; Session::decrypt самоверифицирует MLS-уровень.
+    if let Some(ref app) = lxmf.group_msg {
+        let Some(session) = group_registry.session_mut(&app.group_id) else {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(&app.group_id),
+                "GROUP-FS F5: app_msg для неизвестной группы — silent drop",
+            );
+            return true;
+        };
+        match session.decrypt(&app.ciphertext) {
+            Ok(plaintext) => {
+                emit(
+                    tx,
+                    NodeEvent::GroupMessageReceived {
+                        group_id: app.group_id.clone(),
+                        sender: lxmf.source_hash,
+                        plaintext,
+                    },
+                );
+                tracing::debug!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(&app.group_id),
+                    "GROUP-FS F5: app_msg decrypted + event emitted",
+                );
+            }
+            Err(e) => {
+                // Decrypt-fail: чужой epoch, неверный sender, повтор.
+                // Carry [F5-decrypt-retry-queue] — буфер для отложенного
+                // повтора при наличии out-of-order Commit'а (F6).
+                tracing::warn!(
+                    error = ?e,
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(&app.group_id),
+                    "GROUP-FS F5: app_msg decrypt failed — drop",
+                );
+            }
         }
         return true;
     }
@@ -2612,6 +2655,91 @@ async fn handle_command<T: Transport>(
                     "CreateGroup: kp_req sent opportunistic",
                 );
             }
+        }
+        NodeCommand::SendGroupMessage { send_id, group_id, plaintext } => {
+            // GROUP-FS F5: MLS encrypt → fan-out HIT-only к known members.
+            // Encrypt ОДИН раз (общий group key MLS); тот же ciphertext
+            // едет каждому. Per-member ack (read-receipt aggregation) — F6.
+            let Some(session) = group_registry.session_mut(&group_id) else {
+                emit(events_tx, NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Failed {
+                        reason: format!("group {} unknown", hex::encode(&group_id)),
+                    },
+                });
+                return;
+            };
+            let ciphertext = match session.encrypt(&plaintext) {
+                Ok(ct) => ct,
+                Err(e) => {
+                    emit(events_tx, NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: format!("MLS encrypt: {e}"),
+                        },
+                    });
+                    return;
+                }
+            };
+            let recipients = session.other_members_credentials();
+            if recipients.is_empty() {
+                // Owner до Welcome: только мы в группе. Encrypt прошёл,
+                // но fan-out некуда — UX-честный Failed.
+                emit(events_tx, NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Failed {
+                        reason: "no known members yet (pending invites)".into(),
+                    },
+                });
+                return;
+            }
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            // Resolve member-credential (32B Ed25519 sign-pub из MLS) →
+            // (lxmf_dest_hash, full_public_identity). credential НЕ
+            // содержит X25519 enc-half, поэтому восстановить
+            // PublicIdentity напрямую невозможно — берём из path_table
+            // entries, где полная identity сохранена с announce'а
+            // (mirror F4 source_resolved паттерн node.rs:200-205).
+            let mut wire_sent: usize = 0;
+            for cred in &recipients {
+                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+                    .destinations()
+                    .find_map(|(d, entry)| {
+                        (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
+                            .then(|| (*d, entry.public_identity.clone()))
+                    });
+                let Some((dest_hash, recipient_pub)) = resolved else {
+                    tracing::debug!(
+                        cred = %hex::encode(cred),
+                        group = %hex::encode(&group_id),
+                        "SendGroupMessage: no path для member (announce ещё не дошёл) — silent drop",
+                    );
+                    continue;
+                };
+                let signed_lxmf = min_lxmf::build_mls_app_msg(
+                    me, dest_hash, now_f64, &group_id, &ciphertext,
+                );
+                let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
+                let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
+                transport.broadcast(pkt.to_bytes()).await;
+                wire_sent += 1;
+                tracing::debug!(
+                    peer = %hex::encode(dest_hash),
+                    group = %hex::encode(&group_id),
+                    "GROUP-FS F5: app_msg sent opportunistic",
+                );
+            }
+            let status = if wire_sent > 0 {
+                SendStatus::Delivered { kind: ProofKind::Packet }
+            } else {
+                SendStatus::Failed {
+                    reason: "all members unreachable (no paths)".into(),
+                }
+            };
+            emit(events_tx, NodeEvent::SendReceipt { send_id, status });
         }
     }
 }

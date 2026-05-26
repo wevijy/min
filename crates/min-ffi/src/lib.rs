@@ -1019,6 +1019,15 @@ pub enum NodeEvent {
         member_source_hash_hex: String,
         reason: String,
     },
+    /// GROUP-FS F5: входящее application-сообщение группы расшифровано.
+    /// UI находит чат по `group_id_hex`, рисует от `sender_hex` UTF-8
+    /// `plaintext`. MLS-внутренний sender-verify уже выполнен; LXMF
+    /// transport-verify дополнительно защищает указатель на сессию.
+    GroupMessageReceived {
+        group_id_hex: String,
+        sender_hex: String,
+        plaintext: Vec<u8>,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1198,6 +1207,15 @@ impl From<CoreEvent> for NodeEvent {
                 group_id_hex: hex::encode(&group_id),
                 member_source_hash_hex: hex::encode(member_source_hash),
                 reason,
+            },
+            CoreEvent::GroupMessageReceived {
+                group_id,
+                sender,
+                plaintext,
+            } => NodeEvent::GroupMessageReceived {
+                group_id_hex: hex::encode(&group_id),
+                sender_hex: hex::encode(sender),
+                plaintext,
             },
         }
     }
