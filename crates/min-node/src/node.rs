@@ -441,6 +441,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                     NodeEvent::GroupCreated {
                         group_id: out.group_id.clone(),
                         members: vec![lxmf.source_hash, my_lxmf_dest_hash(me)],
+                        previous_membership: out.previous_membership,
                     },
                 );
                 tracing::debug!(
@@ -3057,6 +3058,8 @@ async fn handle_command<T: Transport>(
                 NodeEvent::GroupCreated {
                     group_id: group_id.clone(),
                     members: vec![my_lxmf_dest_hash(me)],
+                    // Owner-path всегда fresh — create_group эмит новую entry.
+                    previous_membership: false,
                 },
             );
             // Opportunistic kp_req к каждому initial member.

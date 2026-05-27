@@ -208,9 +208,16 @@ pub enum NodeEvent {
     /// (без приглашённых); по мере прихода Welcome-ов через kp_resp
     /// дополнительные участники будут отражены в F11 UI через отдельные
     /// member-update event'ы (carry).
+    ///
+    /// F11-S1: `previous_membership` — sticky-флаг из `mls_groups`.
+    /// `true` ⇒ rejoin (мы ранее покидали эту группу, F9 tombstone
+    /// сохранил флаг); `false` ⇒ fresh-join. Owner-path всегда `false`
+    /// (create_group эмит свежую entry). UI рисует разделитель
+    /// «новые сообщения с [welcome arrival ts]» при `true`.
     GroupCreated {
         group_id: Vec<u8>,
         members: Vec<[u8; 16]>,
+        previous_membership: bool,
     },
     /// GROUP-FS F4: pending-invite истёк по TTL (1h). Owner отправил
     /// kp_req к будущему члену; KP-ответ за час не пришёл (offline /

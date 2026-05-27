@@ -150,16 +150,33 @@ async fn rejoin_2node_loopback_group_id_preserved_prev_sticky() {
         })
         .await
         .unwrap();
-    let alice_gid = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+    let (alice_gid, alice_first_prev) =
+        wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+            NodeEvent::GroupCreated {
+                group_id,
+                previous_membership,
+                ..
+            } => Some((group_id.clone(), *previous_membership)),
+            _ => None,
+        })
+        .await;
+    assert!(
+        !alice_first_prev,
+        "F11-S1: owner-path create_group ⇒ previous_membership=false",
+    );
+    let bob_first_prev = wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated {
+            group_id,
+            previous_membership,
+            ..
+        } if group_id == &alice_gid => Some(*previous_membership),
         _ => None,
     })
     .await;
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } if group_id == &alice_gid => Some(()),
-        _ => None,
-    })
-    .await;
+    assert!(
+        !bob_first_prev,
+        "F11-S1: Bob fresh-join (первый Welcome) ⇒ previous_membership=false",
+    );
 
     // 3. F8 S2: Bob LeaveGroup.
     cmd_tx_b
@@ -203,11 +220,20 @@ async fn rejoin_2node_loopback_group_id_preserved_prev_sticky() {
         .await
         .unwrap();
     // Bob GroupCreated (rejoin) — повторный event того же gid.
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } if group_id == &alice_gid => Some(()),
+    // F11-S1: previous_membership=true (sticky из F9 tombstone).
+    let bob_rejoin_prev = wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated {
+            group_id,
+            previous_membership,
+            ..
+        } if group_id == &alice_gid => Some(*previous_membership),
         _ => None,
     })
     .await;
+    assert!(
+        bob_rejoin_prev,
+        "F11-S1: Bob rejoin Welcome ⇒ previous_membership=true (sticky F9)",
+    );
 
     // Shutdown — освобождаем Store connections, чтобы reopen без contention.
     cancel_a.cancel();

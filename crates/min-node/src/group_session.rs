@@ -181,10 +181,16 @@ pub struct HandleCommitOut {
 }
 
 /// Результат обработки incoming `min:mls_welcome`. На success — caller
-/// эмитит `NodeEvent::GroupCreated{group_id, members=…}`.
+/// эмитит `NodeEvent::GroupCreated{group_id, members=…, previous_membership}`.
+///
+/// `previous_membership` (F11-S1): значение sticky-флага из `mls_groups`
+/// после save_cas. `true` ⇒ rejoin (мы ранее покидали эту группу через
+/// leave/remove и теперь Welcome возвращает нас); `false` ⇒ fresh-join.
+/// Используется UI для разделителя «новые сообщения с [welcome arrival ts]».
 #[derive(Debug, Clone)]
 pub struct HandleWelcomeOut {
     pub group_id: Vec<u8>,
+    pub previous_membership: bool,
 }
 
 struct GroupEntry {
@@ -707,7 +713,10 @@ impl GroupRegistry {
             },
         );
 
-        Ok(HandleWelcomeOut { group_id })
+        Ok(HandleWelcomeOut {
+            group_id,
+            previous_membership,
+        })
     }
 
     /// GROUP-FS F6 S2: зарегистрировать pending-invite для add-to-existing-

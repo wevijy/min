@@ -1007,9 +1007,15 @@ pub enum NodeEvent {
     /// group_id_bytes` (hex). `members_hex` — известные на этот момент
     /// LXMF dest-хеши членов (hex, включая нас). Owner после create_group:
     /// `members=[me]`; member после Welcome: `members=[owner, me]`.
+    ///
+    /// F11-S1: `previous_membership` — sticky-флаг (rejoin distinction).
+    /// `true` ⇒ rejoin (был tombstone от F9 leave/remove); `false` ⇒
+    /// fresh-join либо owner. UI: при `true` рисует разделитель «новые
+    /// сообщения с [этого Welcome]».
     GroupCreated {
         group_id_hex: String,
         members_hex: Vec<String>,
+        previous_membership: bool,
     },
     /// GROUP-FS F4: pending-invite истёк (1h TTL). UI рисует «не удалось
     /// пригласить X». Owner может повторить вручную (auto-retry на path-
@@ -1263,9 +1269,14 @@ impl From<CoreEvent> for NodeEvent {
             CoreEvent::RosterRemovedSelf { roster_id_hex } => {
                 NodeEvent::RosterRemovedSelf { roster_id_hex }
             }
-            CoreEvent::GroupCreated { group_id, members } => NodeEvent::GroupCreated {
+            CoreEvent::GroupCreated {
+                group_id,
+                members,
+                previous_membership,
+            } => NodeEvent::GroupCreated {
                 group_id_hex: hex::encode(&group_id),
                 members_hex: members.iter().map(hex::encode).collect(),
+                previous_membership,
             },
             CoreEvent::GroupMemberInviteFailed {
                 group_id,
