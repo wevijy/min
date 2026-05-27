@@ -1003,11 +1003,19 @@ impl GroupRegistry {
     /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` для группы. Возвращает
     /// `false` если группа неизвестна (silent — caller сам решит как
     /// обработать unknown_group). Используется в node.rs handler'ах для
-    /// kp_req guard и add_group_member reject.
+    /// add_group_member reject.
     pub fn is_blocked(&self, group_id: &[u8], dest_hash: &[u8; 16]) -> bool {
         self.groups
             .get(group_id)
             .is_some_and(|e| e.blocked.contains(dest_hash))
+    }
+
+    /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` хотя бы в одной из
+    /// активных групп. Используется в node.rs kp_req handler'е для
+    /// silent-drop: если sender заблокирован где-то у нас — не отвечаем
+    /// kp_resp (anti-spam, не даём атакеру наш KP даже косвенно).
+    pub fn is_blocked_anywhere(&self, dest_hash: &[u8; 16]) -> bool {
+        self.groups.values().any(|e| e.blocked.contains(dest_hash))
     }
 
     /// Tick prune expired pending-invites. Возвращает `[(source_hash,

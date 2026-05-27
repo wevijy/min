@@ -1089,6 +1089,13 @@ pub enum NodeEvent {
         member_dest_hash_hex: String,
         removed: bool,
     },
+    /// GROUP-FS F10 S2: `add_group_member` отвергнут потому что target
+    /// заблокирован в этой группе. UI: «нельзя пригласить — пользователь
+    /// заблокирован». Mirror `GroupMemberInviteFailed`-style.
+    GroupMemberBlockedReject {
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1333,6 +1340,13 @@ impl From<CoreEvent> for NodeEvent {
                 group_id_hex: hex::encode(&group_id),
                 member_dest_hash_hex: hex::encode(member_dest_hash),
                 removed,
+            },
+            CoreEvent::GroupMemberBlockedReject {
+                group_id,
+                member_dest_hash,
+            } => NodeEvent::GroupMemberBlockedReject {
+                group_id_hex: hex::encode(&group_id),
+                member_dest_hash_hex: hex::encode(member_dest_hash),
             },
         }
     }

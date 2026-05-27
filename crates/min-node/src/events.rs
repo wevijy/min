@@ -306,6 +306,14 @@ pub enum NodeEvent {
         member_dest_hash: [u8; 16],
         removed: bool,
     },
+    /// GROUP-FS F10 S2: `AddGroupMember` отвергнут потому что
+    /// `member_dest_hash` находится в admin-block list группы. UI:
+    /// «нельзя пригласить — пользователь заблокирован в этой группе».
+    /// Эмит ВМЕСТО `GroupMemberAdded`-цепочки (kp_req не отправляется).
+    GroupMemberBlockedReject {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; 16],
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →

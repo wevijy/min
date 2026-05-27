@@ -208,6 +208,28 @@ pub async fn handle_incoming_group_meta<T: Transport>(
 
     // (1) Incoming kp_req: ответить свежим KeyPackage.
     if lxmf.kp_request {
+        // GROUP-FS F10 S2: anti-spam guard. Если sender ∈ blocked хотя бы в
+        // одной из наших активных групп — silent drop (не даём наш KP).
+        // Семантика: «я не хочу с тобой взаимодействовать вообще» вне
+        // зависимости от того, в какой именно группе ты заблокирован.
+        // Path-resolved dest_hash хеша берётся из source_resolved (lookup
+        // identity → LXMF dest_hash через path_table). Если path неизвестен
+        // — drop (мы всё равно не смогли бы ответить).
+        let Some((sender_dest, _)) = source_resolved.as_ref() else {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                "GROUP-FS F4: kp_req incoming но no path для sender — silent drop",
+            );
+            return true;
+        };
+        if group_registry.is_blocked_anywhere(sender_dest) {
+            tracing::info!(
+                source = %hex::encode(lxmf.source_hash),
+                sender_dest = %hex::encode(sender_dest),
+                "GROUP-FS F10 S2: kp_req silent-drop — sender blocked",
+            );
+            return true;
+        }
         match group_registry.handle_kp_request(me) {
             Ok(kp_bytes) => {
                 if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
@@ -3154,6 +3176,25 @@ async fn handle_command<T: Transport>(
             // На kp_resp `handle_kp_response` сделает add_member → выдаст
             // (welcome к новому, commit к existing_members) — fan-out
             // commit'а живёт в `handle_incoming_group_meta` ниже.
+            //
+            // GROUP-FS F10 S2: admin-block reject. Если target ∈ blocked
+            // в этой группе — отвергаем invite до register_pending_invite
+            // + kp_req fan-out (без побочных эффектов на группу).
+            if group_registry.is_blocked(&group_id, &member_dest_hash) {
+                tracing::info!(
+                    peer = %hex::encode(member_dest_hash),
+                    group = %hex::encode(&group_id),
+                    "GROUP-FS F10 S2: AddGroupMember reject — target is blocked",
+                );
+                emit(
+                    events_tx,
+                    NodeEvent::GroupMemberBlockedReject {
+                        group_id,
+                        member_dest_hash,
+                    },
+                );
+                return;
+            }
             let now_ms = min_store::now_ms();
             if let Err(e) = group_registry.register_pending_invite(
                 &group_id,
