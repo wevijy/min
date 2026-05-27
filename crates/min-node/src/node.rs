@@ -548,6 +548,35 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         return true;
     }
 
+    // (4c) GROUP-FS F8 S2: incoming min:mls_left — UI hint «sender ушёл
+    // из группы». НЕ MLS-Commit; receiver НЕ продвигает epoch автоматом
+    // (carry `[F8-mls-self-remove-propose]`). Forge-protection — emit
+    // только если мы current member соответствующей группы (am_member_of).
+    // SEC-5 strip уже отбросил unverified на уровне `from_parsed`.
+    if let Some(ref group_id) = lxmf.mls_left {
+        if !group_registry.am_member_of(group_id) {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(group_id),
+                "GROUP-FS F8 S2: mls_left для не-нашей группы — drop",
+            );
+            return true;
+        }
+        emit(
+            tx,
+            NodeEvent::GroupMemberLeft {
+                group_id: group_id.clone(),
+                member_identity_hash: lxmf.source_hash,
+            },
+        );
+        tracing::debug!(
+            source = %hex::encode(lxmf.source_hash),
+            group = %hex::encode(group_id),
+            "GROUP-FS F8 S2: GroupMemberLeft hint emitted",
+        );
+        return true;
+    }
+
     // (5) GROUP-FS F5: incoming application-сообщение группы. Лукап
     // сессии по group_id; Session::decrypt самоверифицирует MLS-уровень.
     if let Some(ref app) = lxmf.group_msg {
@@ -3219,6 +3248,66 @@ async fn handle_command<T: Transport>(
                 },
             );
         }
+        NodeCommand::LeaveGroup { group_id } => {
+            // GROUP-FS F8 S2: добровольный leave. Snapshot fanout-targets
+            // ДО drop'а, broadcast min:mls_left hint, затем drop local +
+            // delete row. Failure (unknown group / store-error) — silent
+            // log + ничего не эмит (idempotent).
+            let outcome = match group_registry.leave_group(&group_id, store) {
+                Ok(o) => o,
+                Err(e) => {
+                    warn!(
+                        error = ?e,
+                        group = %hex::encode(&group_id),
+                        "LeaveGroup failed",
+                    );
+                    return;
+                }
+            };
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            for cred in &outcome.fanout_targets {
+                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+                    .destinations()
+                    .find_map(|(d, entry)| {
+                        (entry.public_identity.sign_pub_bytes().as_slice()
+                            == cred.as_slice())
+                            .then(|| (*d, entry.public_identity.clone()))
+                    });
+                let Some((dest_hash, member_pub)) = resolved else {
+                    tracing::debug!(
+                        cred = %hex::encode(cred),
+                        group = %hex::encode(&group_id),
+                        "F8 mls_left fan-out: no path — silent drop (best-effort hint)",
+                    );
+                    continue;
+                };
+                let signed_lxmf = min_lxmf::build_mls_left(
+                    me,
+                    dest_hash,
+                    now_f64,
+                    &group_id,
+                );
+                let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
+                let pkt = DataPacket::new(
+                    dest_hash,
+                    envelope,
+                    min_packet::CONTEXT_NONE,
+                );
+                transport.broadcast(pkt.to_bytes()).await;
+                tracing::debug!(
+                    peer = %hex::encode(dest_hash),
+                    group = %hex::encode(&group_id),
+                    "F8 mls_left hint sent opportunistic",
+                );
+            }
+            emit(
+                events_tx,
+                NodeEvent::GroupLeft { group_id },
+            );
+        }
     }
 }
 
@@ -4077,6 +4166,7 @@ mod tests {
             mls_commit: None,
             group_msg: None,
             welcome_relay: None,
+            mls_left: None,
         }
     }
 
@@ -4110,6 +4200,7 @@ mod tests {
             mls_commit: None,
             group_msg: None,
             welcome_relay: None,
+            mls_left: None,
         }
     }
 
@@ -4146,6 +4237,7 @@ mod tests {
             mls_commit: None,
             group_msg: None,
             welcome_relay: None,
+            mls_left: None,
         }
     }
 

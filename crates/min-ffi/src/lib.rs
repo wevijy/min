@@ -1053,6 +1053,20 @@ pub enum NodeEvent {
         member_dest_hash_hex: String,
         new_epoch: u64,
     },
+    /// GROUP-FS F8 S2: self leave-эмит. Локальный state дропнут; UI
+    /// должен убрать чат из списка + `GroupStore.forget(group_id)`.
+    GroupLeft {
+        group_id_hex: String,
+    },
+    /// GROUP-FS F8 S2: receiver-side эмит на incoming `min:mls_left` hint
+    /// от уходящего члена. UI рисует «X покинул(а) группу» (НЕ MLS-Commit;
+    /// epoch group'ы у meta-получателя не продвигается — нужен следующий
+    /// owner Remove). `member_identity_hash_hex` = identity-уровень
+    /// (зеркало `GroupMessageReceived.sender_hex`).
+    GroupMemberLeft {
+        group_id_hex: String,
+        member_identity_hash_hex: String,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1266,6 +1280,16 @@ impl From<CoreEvent> for NodeEvent {
                 group_id_hex: hex::encode(&group_id),
                 member_dest_hash_hex: hex::encode(member_dest_hash),
                 new_epoch,
+            },
+            CoreEvent::GroupLeft { group_id } => NodeEvent::GroupLeft {
+                group_id_hex: hex::encode(&group_id),
+            },
+            CoreEvent::GroupMemberLeft {
+                group_id,
+                member_identity_hash,
+            } => NodeEvent::GroupMemberLeft {
+                group_id_hex: hex::encode(&group_id),
+                member_identity_hash_hex: hex::encode(member_identity_hash),
             },
         }
     }

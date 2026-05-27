@@ -225,6 +225,15 @@ pub struct RemoveOutcome {
     pub removed_dest_hash: [u8; 16],
 }
 
+/// F8 S2: результат `leave_group`. Caller (`node_loop`) шлёт `min:mls_left`
+/// каждому `fanout_targets` через path_table (best-effort UI hint).
+#[derive(Debug, Clone)]
+pub struct LeaveOutcome {
+    /// Credentials оставшихся членов (excluding self) на момент leave —
+    /// fan-out targets. Path resolution через path_table в node.rs.
+    pub fanout_targets: Vec<Vec<u8>>,
+}
+
 /// F8 S1: magic+v1 prefix для sealed entry blob (session snapshot +
 /// dest_hash_map). Любой blob без этой шапки трактуется как legacy
 /// (F4–F6 raw `Session::snapshot()`) — backward-compat для дев-state'ов,
@@ -744,6 +753,48 @@ impl GroupRegistry {
             removed_credential: cred,
             removed_dest_hash: member_dest_hash,
         })
+    }
+
+    /// GROUP-FS F8 S2: добровольно покинуть группу.
+    ///
+    /// **Honest-boundary**: openmls 0.8 не экспортит SelfRemove proposal
+    /// (см. `[F8-mls-self-remove-propose]`); это local-drop + best-effort
+    /// UI hint. MLS-epoch остальных НЕ продвигается до явного
+    /// `RemoveGroupMember` от owner'а — оставшиеся продолжают шифровать
+    /// к нашему leaf'у, наша stale-копия session'а будет видеть их
+    /// сообщения forward-secrecy не обеспечена. Это коммуницируется UI'ем
+    /// (carry [F8-leave-warn-ui]).
+    ///
+    /// Возвращает `fanout_targets` = credentials оставшихся (excluding
+    /// self) на момент leave. Затем dropает entry и удаляет row.
+    pub fn leave_group(
+        &mut self,
+        group_id: &[u8],
+        store: &mut min_store::Store,
+    ) -> Result<LeaveOutcome, GroupRegistryError> {
+        let entry = self.groups.get(group_id).ok_or_else(|| {
+            GroupRegistryError::Registry(format!(
+                "leave_group: unknown group_id={}",
+                hex::encode(group_id)
+            ))
+        })?;
+        let fanout_targets = entry.session.other_members_credentials();
+
+        // Drop local state + delete row. Idempotent (mls_group_delete
+        // невидимая ошибка не валит — но мы только что .get'ом убедились).
+        self.groups.remove(group_id);
+        store
+            .mls_group_delete(group_id)
+            .map_err(|e| GroupRegistryError::Store(format!("mls_group_delete: {e}")))?;
+
+        // Также чистим pending-invites и outstanding fan-outs для этой группы,
+        // чтобы tick'и больше ничего не пытались делать.
+        self.pending_invites
+            .retain(|_, p| p.group_id.as_slice() != group_id);
+        self.outstanding_fanouts.remove(group_id);
+        self.buffered_app_msgs.remove(group_id);
+
+        Ok(LeaveOutcome { fanout_targets })
     }
 
     /// Tick prune expired pending-invites. Возвращает `[(source_hash,
@@ -1505,6 +1556,63 @@ mod tests {
             res.is_err(),
             "backward: Alice reject app-msg от удалённого Bob'а на старой epoch"
         );
+    }
+
+    #[test]
+    fn leave_group_drops_state_and_returns_targets() {
+        // Alice creates+add(Bob) → epoch 1. Alice leave_group → возвращает
+        // fanout_targets с Bob credential; local state дропнут; row удалён.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; 16] = bob.public().hash();
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .unwrap();
+        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let _ = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .unwrap()
+            .unwrap();
+
+        // Сохраним credential Bob'а для сравнения.
+        let bob_cred = alice_reg
+            .session_mut(&gid)
+            .unwrap()
+            .other_members_credentials()
+            .first()
+            .cloned()
+            .expect("bob in group");
+
+        // Leave.
+        let out = alice_reg
+            .leave_group(&gid, &mut alice_store)
+            .expect("leave ok");
+        assert_eq!(out.fanout_targets.len(), 1);
+        assert_eq!(out.fanout_targets[0], bob_cred);
+
+        // Local state ушёл.
+        assert!(!alice_reg.am_member_of(&gid), "локальный entry дропнут");
+        assert!(alice_reg.session_mut(&gid).is_none());
+
+        // Row удалён.
+        let row = alice_store.mls_group_load(&gid).expect("load");
+        assert!(row.is_none(), "row удалён из mls_groups");
+
+        // Повторный leave → Err (idempotent).
+        let again = alice_reg.leave_group(&gid, &mut alice_store);
+        assert!(again.is_err(), "повторный leave Err (already gone)");
+    }
+
+    #[test]
+    fn leave_group_unknown_returns_err() {
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut reg = GroupRegistry::new();
+        let res = reg.leave_group(b"never-exists", &mut store);
+        assert!(res.is_err());
     }
 
     #[test]

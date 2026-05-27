@@ -258,6 +258,28 @@ pub enum NodeEvent {
         member_dest_hash: [u8; 16],
         new_epoch: u64,
     },
+    /// GROUP-FS F8 S2: self leaving-эмит после `NodeCommand::LeaveGroup`.
+    /// Локальный state группы дропнут (`GroupRegistry.groups.remove` +
+    /// `mls_groups.delete`); UI должен убрать чат из списка. После эмита
+    /// группа уже unrecoverable локально.
+    GroupLeft {
+        group_id: Vec<u8>,
+    },
+    /// GROUP-FS F8 S2: receiver-side эмит после incoming `min:mls_left`
+    /// hint от уходящего члена. UI рисует «X покинул(а) группу».
+    /// **НЕ Commit-обработка** — owner может вручную сделать
+    /// `RemoveGroupMember` чтобы продвинуть MLS-epoch (carry: либо
+    /// auto-Commit в будущем, либо UI prompt'ит на это).
+    ///
+    /// `member_identity_hash` = LXMF `source_hash` (identity-уровень,
+    /// не LXMF delivery dest_hash; зеркало `GroupMessageReceived.sender`).
+    /// UI может либо сматчить через path_table identity-side, либо
+    /// показать hex-prefix как fallback (carry `[GROUP-id-hash-vs-dest-
+    /// hash-naming]` для общего refactor mapping'а).
+    GroupMemberLeft {
+        group_id: Vec<u8>,
+        member_identity_hash: [u8; 16],
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -458,6 +480,20 @@ pub enum NodeCommand {
         group_id: Vec<u8>,
         member_dest_hash: [u8; 16],
     },
+    /// GROUP-FS F8 S2: добровольно покинуть группу. Node_loop делает
+    /// best-effort fan-out `min:mls_left` каждому known оставшемуся члену
+    /// через path_table (HIT-only opportunistic, mirror F5), потом local
+    /// drop из `GroupRegistry` + delete row в `mls_groups`, потом emit
+    /// `NodeEvent::GroupLeft{group_id}`.
+    ///
+    /// Honest-boundary: нативный MLS SelfRemove proposal недоступен в
+    /// openmls 0.8 (carry `[F8-mls-self-remove-propose]`); fan-out = UI
+    /// hint, не wire-Commit. Оставшиеся видят leave через UI hint, но
+    /// MLS-epoch продвигает только последующий `RemoveGroupMember` от
+    /// owner'а.
+    LeaveGroup {
+        group_id: Vec<u8>,
+    },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был
@@ -590,6 +626,14 @@ pub struct LxmfOutcome {
     /// welcome_bytes (`apply_commit_for_group` не падает только если
     /// мы тот же group_id знаем).
     pub welcome_relay: Option<min_lxmf::WelcomeRelayRef>,
+    /// GROUP-FS F8 S2: `Some(group_id_bytes)` ⇒ peer прислал нам hint
+    /// «X (sender_hash) покинул(а) группу» (`min:mls_left`). UI hint
+    /// только — receiver НЕ делает auto-Commit (нативный MLS SelfRemove
+    /// = `pub(crate)` в openmls 0.8, см. carry `[F8-mls-self-remove-propose]`).
+    /// node.rs lookup `group_id` → если current member → emit
+    /// `GroupMemberLeft`. SEC-5 strip: unverified ⇒ `None` (форж от
+    /// non-member недопустим как auto-trigger UI hint'ов).
+    pub mls_left: Option<Vec<u8>>,
 }
 
 impl LxmfOutcome {
@@ -625,6 +669,7 @@ impl LxmfOutcome {
                 mls_commit: lxmf.mls_commit,
                 group_msg: lxmf.group_msg,
                 welcome_relay: lxmf.welcome_relay,
+                mls_left: lxmf.mls_left,
             }
         } else {
             Self {
@@ -651,6 +696,7 @@ impl LxmfOutcome {
                 mls_commit: None,
                 group_msg: None,
                 welcome_relay: None,
+                mls_left: None,
             }
         }
     }
