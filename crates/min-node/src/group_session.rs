@@ -25,7 +25,7 @@
 //! Commit fan-out существующим членам — НЕ F4 (в 2-node first-invite
 //! «существующих» нет). Это F6 (multi-recipient distribution).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use min_identity::PrivateIdentity;
 use min_ratchet::{Identity, RatchetError, Session, WelcomeArtifacts};
@@ -212,6 +212,13 @@ struct GroupEntry {
     /// сайты передают это поле в store, что предотвращает молчаливый
     /// reset через UPSERT.
     previous_membership: bool,
+    /// GROUP-FS F10 S1: admin-block list — dest_hash LXMF-адреса, kp_req'ы
+    /// и попытки add_member которых owner молча отбрасывает. **Per-node-
+    /// local** (синхронизация между admin'ами/welcomed = carry
+    /// `[F10-admin-block-sync]`); сейчас работает только у того узла,
+    /// который выполнил BlockGroupMember. BTreeSet для детерминированной
+    /// сериализации в blob (encode_entry_blob v2).
+    blocked: BTreeSet<[u8; 16]>,
 }
 
 /// F8 S1: результат `remove_member`. Caller (`node_loop`) fan-out'ит
@@ -242,21 +249,32 @@ pub struct LeaveOutcome {
 }
 
 /// F8 S1: magic+v1 prefix для sealed entry blob (session snapshot +
-/// dest_hash_map). Любой blob без этой шапки трактуется как legacy
-/// (F4–F6 raw `Session::snapshot()`) — backward-compat для дев-state'ов,
-/// продакшн-данных без шапки не существует (GROUP-FS трек ещё не
-/// шипнут пользователям). Length-prefixes BE u32; payload — компактные
-/// записи, без serde-deps.
+/// dest_hash_map). V1 layout: `MAGIC(10) | n_map(u32 BE) | map_entries |
+/// session_len(u32 BE) | session_blob`. Сохраняем для backward-compat
+/// чтения дев-state'ов F8-эпохи; новые encode'ы пишут V2 ([`ENTRY_BLOB_MAGIC_V2`]).
 const ENTRY_BLOB_MAGIC_V1: &[u8] = b"min-ge-v1\0";
+
+/// GROUP-FS F10 S1: V2 формат с добавлением `blocked` списка.
+/// V2 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
+/// blocked_entries([u8;16]*) | session_len(u32) | session_blob`. Tombstone
+/// blob (`b""`) валиден в обеих версиях (decoder возвращает empty session).
+const ENTRY_BLOB_MAGIC_V2: &[u8] = b"min-ge-v2\0";
 
 fn encode_entry_blob(
     session_blob: &[u8],
     map: &HashMap<[u8; 16], Vec<u8>>,
+    blocked: &BTreeSet<[u8; 16]>,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(
-        ENTRY_BLOB_MAGIC_V1.len() + 4 + map.len() * 64 + 4 + session_blob.len(),
+        ENTRY_BLOB_MAGIC_V2.len()
+            + 4
+            + map.len() * 64
+            + 4
+            + blocked.len() * 16
+            + 4
+            + session_blob.len(),
     );
-    out.extend_from_slice(ENTRY_BLOB_MAGIC_V1);
+    out.extend_from_slice(ENTRY_BLOB_MAGIC_V2);
     let n = u32::try_from(map.len()).expect("map.len fits u32 (group bounded)");
     out.extend_from_slice(&n.to_be_bytes());
     // Детерминированный порядок (test-stability + reproducible blob): sort
@@ -269,29 +287,30 @@ fn encode_entry_blob(
         out.extend_from_slice(&cl.to_be_bytes());
         out.extend_from_slice(cred);
     }
+    // F10 S1: blocked list (BTreeSet ⇒ детерминированный итератор).
+    let nb = u32::try_from(blocked.len()).expect("blocked.len fits u32");
+    out.extend_from_slice(&nb.to_be_bytes());
+    for dh in blocked {
+        out.extend_from_slice(dh.as_slice());
+    }
     let sl = u32::try_from(session_blob.len()).expect("session blob fits u32");
     out.extend_from_slice(&sl.to_be_bytes());
     out.extend_from_slice(session_blob);
     out
 }
 
-/// F8 S1: тип результата [`decode_entry_blob`] — пара (session-blob,
-/// dest_hash → credential bytes). Алиас вынесен из сигнатуры, чтобы
-/// удовлетворить `clippy::type_complexity`.
-type DecodedEntryBlob = (Vec<u8>, HashMap<[u8; 16], Vec<u8>>);
+/// F8 S1 (F10 S1 расширен): тип результата [`decode_entry_blob`] — тройка
+/// (session-blob, dest_hash→credential, blocked). Алиас вынесен из
+/// сигнатуры, чтобы удовлетворить `clippy::type_complexity`.
+type DecodedEntryBlob = (Vec<u8>, HashMap<[u8; 16], Vec<u8>>, BTreeSet<[u8; 16]>);
 
 /// Зеркало [`encode_entry_blob`] для будущего restart-restore-пути (carry
 /// `[F-group-restart-restore]` — production load не сделан ни для F4-F6
-/// raw'а, ни для F8 v1; функция пока вызывается только из unit-тестов).
-/// `#[allow(dead_code)]` явно фиксирует «public-готовая, потребители
-/// ниже по треку».
+/// raw'а, ни для F8/F10 sealed-форматов; функция пока вызывается только
+/// из unit-тестов). `#[allow(dead_code)]` явно фиксирует «public-готовая,
+/// потребители ниже по треку».
 #[allow(dead_code)]
 fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError> {
-    if !blob.starts_with(ENTRY_BLOB_MAGIC_V1) {
-        // Legacy F4–F6 формат — чистый Session::snapshot. Map пуст.
-        return Ok((blob.to_vec(), HashMap::new()));
-    }
-    let mut p = ENTRY_BLOB_MAGIC_V1.len();
     let read_u32 = |buf: &[u8], pos: usize| -> Result<u32, GroupRegistryError> {
         if buf.len() < pos + 4 {
             return Err(GroupRegistryError::Registry(
@@ -300,38 +319,97 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         }
         Ok(u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]))
     };
-    let n = read_u32(blob, p)? as usize;
-    p += 4;
-    let mut map = HashMap::with_capacity(n);
-    for _ in 0..n {
-        if blob.len() < p + 16 {
-            return Err(GroupRegistryError::Registry(
-                "decode_entry_blob: truncated dest_hash".into(),
-            ));
-        }
-        let mut dh = [0u8; 16];
-        dh.copy_from_slice(&blob[p..p + 16]);
-        p += 16;
-        let cl = read_u32(blob, p)? as usize;
+
+    // V2 (current): magic + map + blocked + session.
+    if blob.starts_with(ENTRY_BLOB_MAGIC_V2) {
+        let mut p = ENTRY_BLOB_MAGIC_V2.len();
+        let n = read_u32(blob, p)? as usize;
         p += 4;
-        if blob.len() < p + cl {
+        let mut map = HashMap::with_capacity(n);
+        for _ in 0..n {
+            if blob.len() < p + 16 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v2: truncated dest_hash".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            let cl = read_u32(blob, p)? as usize;
+            p += 4;
+            if blob.len() < p + cl {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v2: truncated credential".into(),
+                ));
+            }
+            let cred = blob[p..p + cl].to_vec();
+            p += cl;
+            map.insert(dh, cred);
+        }
+        let nb = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut blocked = BTreeSet::new();
+        for _ in 0..nb {
+            if blob.len() < p + 16 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v2: truncated blocked dest_hash".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            blocked.insert(dh);
+        }
+        let sl = read_u32(blob, p)? as usize;
+        p += 4;
+        if blob.len() < p + sl {
             return Err(GroupRegistryError::Registry(
-                "decode_entry_blob: truncated credential".into(),
+                "decode_entry_blob v2: truncated session blob".into(),
             ));
         }
-        let cred = blob[p..p + cl].to_vec();
-        p += cl;
-        map.insert(dh, cred);
+        let session_blob = blob[p..p + sl].to_vec();
+        return Ok((session_blob, map, blocked));
     }
-    let sl = read_u32(blob, p)? as usize;
-    p += 4;
-    if blob.len() < p + sl {
-        return Err(GroupRegistryError::Registry(
-            "decode_entry_blob: truncated session blob".into(),
-        ));
+
+    // V1 (legacy F8-эпоха): magic + map + session. Blocked не было.
+    if blob.starts_with(ENTRY_BLOB_MAGIC_V1) {
+        let mut p = ENTRY_BLOB_MAGIC_V1.len();
+        let n = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut map = HashMap::with_capacity(n);
+        for _ in 0..n {
+            if blob.len() < p + 16 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v1: truncated dest_hash".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            let cl = read_u32(blob, p)? as usize;
+            p += 4;
+            if blob.len() < p + cl {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v1: truncated credential".into(),
+                ));
+            }
+            let cred = blob[p..p + cl].to_vec();
+            p += cl;
+            map.insert(dh, cred);
+        }
+        let sl = read_u32(blob, p)? as usize;
+        p += 4;
+        if blob.len() < p + sl {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v1: truncated session blob".into(),
+            ));
+        }
+        let session_blob = blob[p..p + sl].to_vec();
+        return Ok((session_blob, map, BTreeSet::new()));
     }
-    let session_blob = blob[p..p + sl].to_vec();
-    Ok((session_blob, map))
+
+    // Legacy F4–F6 raw Session::snapshot (без магии).
+    Ok((blob.to_vec(), HashMap::new(), BTreeSet::new()))
 }
 
 #[derive(Debug, Clone)]
@@ -430,7 +508,8 @@ impl GroupRegistry {
         let session_blob = session.snapshot()?;
         // F8 S1: пустая map (initial — invites ещё pending).
         let dest_hash_map: HashMap<[u8; 16], Vec<u8>> = HashMap::new();
-        let blob = encode_entry_blob(&session_blob, &dest_hash_map);
+        let blocked: BTreeSet<[u8; 16]> = BTreeSet::new();
+        let blob = encode_entry_blob(&session_blob, &dest_hash_map, &blocked);
         let new_version = store
             .mls_group_save_cas(
                 &group_id,
@@ -450,6 +529,7 @@ impl GroupRegistry {
                 persisted_version: new_version,
                 dest_hash_map,
                 previous_membership: false,
+                blocked,
             },
         );
 
@@ -535,7 +615,7 @@ impl GroupRegistry {
             .insert(source, new_member_credential.clone());
 
         let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map);
+        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map, &entry.blocked);
         let new_version = store
             .mls_group_save_cas(
                 &pending.group_id,
@@ -588,7 +668,8 @@ impl GroupRegistry {
         // но не их LXMF dest_hashes — map пуст. Carry
         // `[F8-admin-remove-opportunistic-map]` для накопления из трафика.
         let dest_hash_map: HashMap<[u8; 16], Vec<u8>> = HashMap::new();
-        let blob = encode_entry_blob(&session_blob, &dest_hash_map);
+        let blocked: BTreeSet<[u8; 16]> = BTreeSet::new();
+        let blob = encode_entry_blob(&session_blob, &dest_hash_map, &blocked);
 
         // F9: rejoin-aware save. Если row уже есть (мы ранее покидали группу
         // через leave_group → tombstone с prev=true), то новый Welcome
@@ -622,6 +703,7 @@ impl GroupRegistry {
                 persisted_version: new_version,
                 dest_hash_map,
                 previous_membership,
+                blocked,
             },
         );
 
@@ -682,7 +764,7 @@ impl GroupRegistry {
         let new_epoch = entry.session.current_epoch();
 
         let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map);
+        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map, &entry.blocked);
         let new_version = store
             .mls_group_save_cas(
                 &group_id,
@@ -754,7 +836,7 @@ impl GroupRegistry {
         entry.dest_hash_map.remove(&member_dest_hash);
 
         let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map);
+        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map, &entry.blocked);
         let new_version = store
             .mls_group_save_cas(
                 group_id,
@@ -838,6 +920,94 @@ impl GroupRegistry {
         self.buffered_app_msgs.remove(group_id);
 
         Ok(LeaveOutcome { fanout_targets })
+    }
+
+    /// GROUP-FS F10 S1: добавить dest_hash в admin-block list группы.
+    /// Atomic: persist blob (CAS) и обновление in-memory выполняются
+    /// вместе; idempotent (вторичная вставка — no-op). Owner-only de
+    /// facto на данный момент: per-node-local (carry
+    /// `[F10-admin-block-sync]` — другие admin'ы/welcomed не узнают).
+    /// Effect: последующие `min:kp_req` от `dest_hash` silent-drop'аются
+    /// в node.rs (F10 S2); попытка `add_group_member` от UI с этим
+    /// dest_hash → reject + `GroupMemberBlockedReject` event.
+    pub fn block_group_member(
+        &mut self,
+        group_id: &[u8],
+        member_dest_hash: [u8; 16],
+        store: &mut min_store::Store,
+    ) -> Result<bool, GroupRegistryError> {
+        let entry = self.groups.get_mut(group_id).ok_or_else(|| {
+            GroupRegistryError::Registry(format!(
+                "block_group_member: unknown group_id={}",
+                hex::encode(group_id)
+            ))
+        })?;
+        let inserted = entry.blocked.insert(member_dest_hash);
+        if !inserted {
+            return Ok(false); // idempotent: уже заблокирован
+        }
+        let session_blob = entry.session.snapshot()?;
+        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map, &entry.blocked);
+        let epoch = entry.session.current_epoch();
+        let new_version = store
+            .mls_group_save_cas(
+                group_id,
+                &entry.credential_pk,
+                &blob,
+                epoch,
+                entry.previous_membership,
+                /* expected_version = */ entry.persisted_version,
+            )
+            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
+        entry.persisted_version = new_version;
+        Ok(true)
+    }
+
+    /// GROUP-FS F10 S1: убрать dest_hash из admin-block list. Зеркало
+    /// [`block_group_member`]: idempotent (return false если не был
+    /// заблокирован), atomic persist + in-memory. После unblock kp_req
+    /// от этого dest_hash снова принимается.
+    pub fn unblock_group_member(
+        &mut self,
+        group_id: &[u8],
+        member_dest_hash: [u8; 16],
+        store: &mut min_store::Store,
+    ) -> Result<bool, GroupRegistryError> {
+        let entry = self.groups.get_mut(group_id).ok_or_else(|| {
+            GroupRegistryError::Registry(format!(
+                "unblock_group_member: unknown group_id={}",
+                hex::encode(group_id)
+            ))
+        })?;
+        let removed = entry.blocked.remove(&member_dest_hash);
+        if !removed {
+            return Ok(false);
+        }
+        let session_blob = entry.session.snapshot()?;
+        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map, &entry.blocked);
+        let epoch = entry.session.current_epoch();
+        let new_version = store
+            .mls_group_save_cas(
+                group_id,
+                &entry.credential_pk,
+                &blob,
+                epoch,
+                entry.previous_membership,
+                /* expected_version = */ entry.persisted_version,
+            )
+            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
+        entry.persisted_version = new_version;
+        Ok(true)
+    }
+
+    /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` для группы. Возвращает
+    /// `false` если группа неизвестна (silent — caller сам решит как
+    /// обработать unknown_group). Используется в node.rs handler'ах для
+    /// kp_req guard и add_group_member reject.
+    pub fn is_blocked(&self, group_id: &[u8], dest_hash: &[u8; 16]) -> bool {
+        self.groups
+            .get(group_id)
+            .is_some_and(|e| e.blocked.contains(dest_hash))
     }
 
     /// Tick prune expired pending-invites. Возвращает `[(source_hash,
@@ -1405,21 +1575,23 @@ mod tests {
         map.insert([1u8; 16], vec![0xAA; 32]);
         map.insert([2u8; 16], vec![0xBB; 32]);
         let session_stub = b"opaque-session-snapshot-bytes";
-        let blob = encode_entry_blob(session_stub, &map);
-        let (sb, m) = decode_entry_blob(&blob).expect("decode");
+        let blob = encode_entry_blob(session_stub, &map, &BTreeSet::new());
+        let (sb, m, b) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 2);
         assert_eq!(m.get(&[1u8; 16]), Some(&vec![0xAA; 32]));
         assert_eq!(m.get(&[2u8; 16]), Some(&vec![0xBB; 32]));
+        assert!(b.is_empty(), "no F10 blocked entries");
     }
 
     #[test]
     fn encode_decode_entry_blob_roundtrip_empty_map() {
         let session_stub = b"empty-map-snapshot";
-        let blob = encode_entry_blob(session_stub, &HashMap::new());
-        let (sb, m) = decode_entry_blob(&blob).expect("decode");
+        let blob = encode_entry_blob(session_stub, &HashMap::new(), &BTreeSet::new());
+        let (sb, m, b) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert!(m.is_empty());
+        assert!(b.is_empty());
     }
 
     #[test]
@@ -1428,9 +1600,10 @@ mod tests {
         // вернуть raw как session_blob, map=empty (carry-friendly без
         // forced миграции дев-state'ов).
         let legacy = b"legacy-raw-session-without-magic";
-        let (sb, m) = decode_entry_blob(legacy).expect("legacy fallback");
+        let (sb, m, b) = decode_entry_blob(legacy).expect("legacy fallback");
         assert_eq!(sb, legacy);
         assert!(m.is_empty());
+        assert!(b.is_empty());
     }
 
     #[test]
@@ -1440,6 +1613,116 @@ mod tests {
         bad.extend_from_slice(&[0u8; 2]); // n: только 2 байта вместо 4
         let res = decode_entry_blob(&bad);
         assert!(res.is_err(), "truncated v1 → Err");
+    }
+
+    // ===== F10 S1 entry_blob v2 + block/unblock unit tests =====
+
+    #[test]
+    fn f10_encode_decode_entry_blob_v2_roundtrip_with_blocked() {
+        let mut map = HashMap::new();
+        map.insert([1u8; 16], vec![0xAA; 32]);
+        let mut blocked = BTreeSet::new();
+        blocked.insert([9u8; 16]);
+        blocked.insert([3u8; 16]);
+        let session_stub = b"v2-snapshot";
+        let blob = encode_entry_blob(session_stub, &map, &blocked);
+        assert!(
+            blob.starts_with(ENTRY_BLOB_MAGIC_V2),
+            "новый encode пишет V2 magic"
+        );
+        let (sb, m, b) = decode_entry_blob(&blob).expect("decode");
+        assert_eq!(sb, session_stub);
+        assert_eq!(m.len(), 1);
+        assert_eq!(b.len(), 2);
+        assert!(b.contains(&[3u8; 16]));
+        assert!(b.contains(&[9u8; 16]));
+    }
+
+    #[test]
+    fn f10_decode_v1_blob_has_empty_blocked() {
+        // Forward-compat: V1 blob без F10 секции читается как blocked=empty.
+        let mut map = HashMap::new();
+        map.insert([5u8; 16], vec![0xCC; 16]);
+        // Собрать v1-blob руками (encode пишет V2, чтобы сэмулировать legacy).
+        let mut v1 = ENTRY_BLOB_MAGIC_V1.to_vec();
+        v1.extend_from_slice(&1u32.to_be_bytes()); // n_map=1
+        v1.extend_from_slice(&[5u8; 16]);
+        v1.extend_from_slice(&16u32.to_be_bytes());
+        v1.extend_from_slice(&[0xCC; 16]);
+        let session_stub = b"v1-snapshot-bytes";
+        v1.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
+        v1.extend_from_slice(session_stub);
+        let (sb, m, b) = decode_entry_blob(&v1).expect("decode v1");
+        assert_eq!(sb, session_stub);
+        assert_eq!(m.len(), 1);
+        assert!(b.is_empty(), "v1 blocked = empty by definition");
+        let _ = map;
+    }
+
+    #[test]
+    fn f10_block_unblock_persists_through_save_cas() {
+        // E2E: create_group → block(X) → reload row → blocked содержит X.
+        // unblock(X) → reload → blocked пуст. Round-trip через blob.
+        let alice = PrivateIdentity::generate();
+        let target = [42u8; 16];
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut reg = GroupRegistry::new();
+        let gid = reg
+            .create_group(&alice, &[], &mut store, 1_000)
+            .expect("create_group");
+
+        assert!(!reg.is_blocked(&gid, &target));
+        let added = reg
+            .block_group_member(&gid, target, &mut store)
+            .expect("block ok");
+        assert!(added, "первая вставка ⇒ true");
+        assert!(reg.is_blocked(&gid, &target));
+
+        // Idempotent повтор.
+        let added2 = reg
+            .block_group_member(&gid, target, &mut store)
+            .expect("block ok 2");
+        assert!(!added2, "повторная вставка ⇒ false");
+
+        // Reload через decode_entry_blob — проверяем persist (нет восстановления
+        // GroupRegistry из row на сейчас, проверяем blob byte-уровне).
+        let row = store
+            .mls_group_load(&gid)
+            .expect("load")
+            .expect("row exists");
+        let (_, _, blocked) = decode_entry_blob(&row.blob).expect("decode row");
+        assert!(blocked.contains(&target), "blocked persisted in blob");
+
+        // Unblock.
+        let removed = reg
+            .unblock_group_member(&gid, target, &mut store)
+            .expect("unblock ok");
+        assert!(removed, "удаление существующего ⇒ true");
+        assert!(!reg.is_blocked(&gid, &target));
+
+        let row2 = store.mls_group_load(&gid).unwrap().unwrap();
+        let (_, _, blocked2) = decode_entry_blob(&row2.blob).expect("decode row2");
+        assert!(blocked2.is_empty(), "blocked очищен в blob");
+
+        // Idempotent unblock неизвестного.
+        let removed2 = reg
+            .unblock_group_member(&gid, target, &mut store)
+            .expect("unblock ok 2");
+        assert!(!removed2, "повторный unblock ⇒ false");
+    }
+
+    #[test]
+    fn f10_block_unknown_group_errors() {
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut reg = GroupRegistry::new();
+        let res = reg.block_group_member(b"never-exists", [0u8; 16], &mut store);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn f10_is_blocked_unknown_group_false() {
+        let reg = GroupRegistry::new();
+        assert!(!reg.is_blocked(b"missing", &[0u8; 16]));
     }
 
     #[test]
@@ -1688,12 +1971,12 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        // Magic должна быть на месте (новый формат).
+        // F10 S1: новый encode пишет V2 magic (расширение под blocked).
         assert!(
-            row.blob.starts_with(ENTRY_BLOB_MAGIC_V1),
-            "blob префиксован ENTRY_MAGIC_V1"
+            row.blob.starts_with(ENTRY_BLOB_MAGIC_V2),
+            "blob префиксован ENTRY_MAGIC_V2 (F10 формат)"
         );
-        let (_, map) = decode_entry_blob(&row.blob).expect("decode");
+        let (_, map, _) = decode_entry_blob(&row.blob).expect("decode");
         assert_eq!(map.len(), 1, "alice persist'нула ровно 1 entry (bob)");
         assert!(map.contains_key(&bob_dest), "bob_dest → credential");
     }

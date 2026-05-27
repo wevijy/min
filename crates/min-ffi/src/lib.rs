@@ -1074,6 +1074,21 @@ pub enum NodeEvent {
     GroupKicked {
         group_id_hex: String,
     },
+    /// GROUP-FS F10 S1: ack после `block_group_member`. UI добавляет
+    /// `member_dest_hash_hex` в локальный blocklist (incremental cache).
+    /// `inserted=false` ⇒ idempotent (был уже blocked); UI ignores.
+    GroupMemberBlocked {
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+        inserted: bool,
+    },
+    /// GROUP-FS F10 S1: ack после `unblock_group_member`. Зеркало
+    /// [`Self::GroupMemberBlocked`].
+    GroupMemberUnblocked {
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+        removed: bool,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1300,6 +1315,24 @@ impl From<CoreEvent> for NodeEvent {
             },
             CoreEvent::GroupKicked { group_id } => NodeEvent::GroupKicked {
                 group_id_hex: hex::encode(&group_id),
+            },
+            CoreEvent::GroupMemberBlocked {
+                group_id,
+                member_dest_hash,
+                inserted,
+            } => NodeEvent::GroupMemberBlocked {
+                group_id_hex: hex::encode(&group_id),
+                member_dest_hash_hex: hex::encode(member_dest_hash),
+                inserted,
+            },
+            CoreEvent::GroupMemberUnblocked {
+                group_id,
+                member_dest_hash,
+                removed,
+            } => NodeEvent::GroupMemberUnblocked {
+                group_id_hex: hex::encode(&group_id),
+                member_dest_hash_hex: hex::encode(member_dest_hash),
+                removed,
             },
         }
     }
@@ -2768,6 +2801,65 @@ impl NodeApi {
         state
             .commands_tx
             .try_send(CoreCommand::LeaveGroup { group_id })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// GROUP-FS F10 S1: добавить `member_dest_hash_hex` в admin-block list
+    /// группы (per-node-local; carry `[F10-admin-block-sync]`). Idempotent.
+    /// Эффект: последующие `min:kp_req` от этого dest_hash silent-drop;
+    /// `add_group_member` с этим dest_hash → `GroupMemberBlockedReject`.
+    /// UI ack через `NodeEvent::GroupMemberBlocked`.
+    pub async fn block_group_member(
+        &self,
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+    ) -> Result<(), FfiError> {
+        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
+            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
+        })?;
+        let member_dest_hash = parse_dest_hash(&member_dest_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::BlockGroupMember {
+                group_id,
+                member_dest_hash,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// GROUP-FS F10 S1: убрать `member_dest_hash_hex` из admin-block list.
+    /// Зеркало [`Self::block_group_member`], idempotent.
+    pub async fn unblock_group_member(
+        &self,
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+    ) -> Result<(), FfiError> {
+        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
+            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
+        })?;
+        let member_dest_hash = parse_dest_hash(&member_dest_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::UnblockGroupMember {
+                group_id,
+                member_dest_hash,
+            })
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => {
                     FfiError::Transport("command buffer full".to_string())

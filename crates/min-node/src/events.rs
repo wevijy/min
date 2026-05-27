@@ -288,6 +288,24 @@ pub enum NodeEvent {
     GroupKicked {
         group_id: Vec<u8>,
     },
+    /// GROUP-FS F10 S1: ack-эмит после успешного `BlockGroupMember`.
+    /// UI добавляет dest_hash в local blocklist (sync через инкрементальный
+    /// поток событий; carry `[F10-list-blocked-ffi]` — sync-query FFI
+    /// будет позже если UI потребует full snapshot).
+    /// `inserted=false` ⇒ idempotent (был уже blocked); UI ignores.
+    GroupMemberBlocked {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; 16],
+        inserted: bool,
+    },
+    /// GROUP-FS F10 S1: ack-эмит после `UnblockGroupMember`. Зеркало
+    /// [`Self::GroupMemberBlocked`]. `removed=false` ⇒ idempotent (был
+    /// уже unblocked).
+    GroupMemberUnblocked {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; 16],
+        removed: bool,
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -501,6 +519,24 @@ pub enum NodeCommand {
     /// owner'а.
     LeaveGroup {
         group_id: Vec<u8>,
+    },
+    /// GROUP-FS F10 S1: добавить `member_dest_hash` в admin-block list
+    /// группы. Per-node-local (carry `[F10-admin-block-sync]`). Эффект:
+    /// последующие `min:kp_req` от этого dest_hash silent-drop'аются,
+    /// `AddGroupMember` с этим dest_hash → `GroupMemberBlockedReject`.
+    /// node_loop делает [`crate::group_session::GroupRegistry::block_group_member`]
+    /// (atomic CAS-save) → emit `GroupMemberBlocked`. На unknown group ⇒
+    /// silent log (MVP без BlockFailed-event).
+    BlockGroupMember {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; 16],
+    },
+    /// GROUP-FS F10 S1: убрать `member_dest_hash` из admin-block list.
+    /// Зеркало [`Self::BlockGroupMember`], idempotent. node_loop emit
+    /// `GroupMemberUnblocked`.
+    UnblockGroupMember {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; 16],
     },
 }
 

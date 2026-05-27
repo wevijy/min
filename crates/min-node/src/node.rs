@@ -3384,6 +3384,61 @@ async fn handle_command<T: Transport>(
                 NodeEvent::GroupLeft { group_id },
             );
         }
+        NodeCommand::BlockGroupMember { group_id, member_dest_hash } => {
+            // GROUP-FS F10 S1: admin-block (per-node-local; carry
+            // `[F10-admin-block-sync]`). Idempotent. На unknown group ⇒
+            // silent log (MVP без BlockFailed-event).
+            let inserted = match group_registry.block_group_member(
+                &group_id,
+                member_dest_hash,
+                store,
+            ) {
+                Ok(b) => b,
+                Err(e) => {
+                    warn!(
+                        error = ?e,
+                        group = %hex::encode(&group_id),
+                        member = %hex::encode(member_dest_hash),
+                        "BlockGroupMember failed",
+                    );
+                    return;
+                }
+            };
+            emit(
+                events_tx,
+                NodeEvent::GroupMemberBlocked {
+                    group_id,
+                    member_dest_hash,
+                    inserted,
+                },
+            );
+        }
+        NodeCommand::UnblockGroupMember { group_id, member_dest_hash } => {
+            let removed = match group_registry.unblock_group_member(
+                &group_id,
+                member_dest_hash,
+                store,
+            ) {
+                Ok(b) => b,
+                Err(e) => {
+                    warn!(
+                        error = ?e,
+                        group = %hex::encode(&group_id),
+                        member = %hex::encode(member_dest_hash),
+                        "UnblockGroupMember failed",
+                    );
+                    return;
+                }
+            };
+            emit(
+                events_tx,
+                NodeEvent::GroupMemberUnblocked {
+                    group_id,
+                    member_dest_hash,
+                    removed,
+                },
+            );
+        }
     }
 }
 
