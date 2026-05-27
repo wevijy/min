@@ -341,6 +341,7 @@
     <string name="group_chat_menu">Меню группы</string>
     <string name="group_chat_remove_member">Удалить участника</string>
     <string name="group_chat_leave">Покинуть группу</string>
+    <string name="group_chat_rejoin_banner">Вы снова в группе. Новые сообщения с %1$s</string>
     <string name="group_remove_title">Удалить участников</string>
     <string name="group_remove_confirm">Удалить</string>
     <string name="group_remove_no_members">В группе нет других участников.</string>

@@ -187,6 +187,14 @@ data class NodeUiState(
      * аппендит входящие; send-side добавляет local-echo синхронно.
      */
     val groupMessages: Map<String, List<GroupMsg>> = emptyMap(),
+    /**
+     * GROUP-FS F11-S2: group-id-hex → welcome-arrival timestamp (ms) для
+     * rejoin случая (Rust GroupCreated с `previousMembership=true`).
+     * UI рисует banner «Вы снова в группе X, новые сообщения с [время]».
+     * Owner-path и первый fresh-join Welcome НЕ пишут сюда (banner не
+     * показывается). Live-only (как `groupMessages`).
+     */
+    val groupRejoinAt: Map<String, Long> = emptyMap(),
 )
 
 /**
@@ -826,13 +834,28 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     Timber.w("GroupCreated arrived before myDestHashHex loaded; skipping")
                     return
                 }
-                GroupReducer.onGroupCreated(
+                val isRejoin = GroupReducer.onGroupCreated(
                     store = groupStore,
                     groupIdHex = ev.groupIdHex,
                     memberHashesHex = ev.membersHex,
                     myDestHashHex = me,
                     pendingNames = pendingCreateNames,
+                    previousMembership = ev.previousMembership,
                 )
+                if (isRejoin) {
+                    val gid = ev.groupIdHex.lowercase()
+                    val now = System.currentTimeMillis()
+                    _state.update { st ->
+                        // Idempotent: первый Welcome выставляет ts; повторный (epoch-
+                        // resync через ещё один Welcome) НЕ перезаписывает — banner
+                        // должен указывать на момент возврата, не на последний Welcome.
+                        if (st.groupRejoinAt.containsKey(gid)) {
+                            st
+                        } else {
+                            st.copy(groupRejoinAt = st.groupRejoinAt + (gid to now))
+                        }
+                    }
+                }
                 refreshGroups()
             }
             is NodeEvent.GroupMemberAdded -> {
@@ -906,14 +929,20 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             }
             is NodeEvent.GroupLeft -> {
                 // F8 S4: self-leave подтверждение от Rust. Чистим store
-                // + state.groupMessages для gid. UI (GroupChatScreen)
-                // делает nav-back через свой LaunchedEffect(groups).
+                // + state.groupMessages + groupRejoinAt для gid. UI
+                // (GroupChatScreen) делает nav-back через свой
+                // LaunchedEffect(groups).
                 val gid = ev.groupIdHex.lowercase()
                 GroupReducer.onGroupLeft(groupStore, gid)
                 _state.update { st ->
                     val updatedMsgs = st.groupMessages.toMutableMap()
                     updatedMsgs.remove(gid)
-                    st.copy(groupMessages = updatedMsgs)
+                    val updatedRejoin = st.groupRejoinAt.toMutableMap()
+                    updatedRejoin.remove(gid)
+                    st.copy(
+                        groupMessages = updatedMsgs,
+                        groupRejoinAt = updatedRejoin,
+                    )
                 }
                 refreshGroups()
             }
@@ -928,6 +957,25 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     ev.groupIdHex,
                     ev.memberIdentityHashHex,
                 )
+            }
+            is NodeEvent.GroupKicked -> {
+                // F9 S3: нас выкинули из группы (min:mls_kicked от owner'а).
+                // Rust уже сделал leave_group tombstone (blob=&[], prev=true);
+                // UI чистит GroupStore + groupMessages + rejoin-ts.
+                // GroupChatScreen pop'ается через LaunchedEffect(state.groups).
+                val gid = ev.groupIdHex.lowercase()
+                GroupReducer.onGroupLeft(groupStore, gid)
+                _state.update { st ->
+                    val updatedMsgs = st.groupMessages.toMutableMap()
+                    updatedMsgs.remove(gid)
+                    val updatedRejoin = st.groupRejoinAt.toMutableMap()
+                    updatedRejoin.remove(gid)
+                    st.copy(
+                        groupMessages = updatedMsgs,
+                        groupRejoinAt = updatedRejoin,
+                    )
+                }
+                refreshGroups()
             }
             else -> {}
         }

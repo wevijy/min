@@ -338,6 +338,7 @@
     <string name="group_chat_menu">Group menu</string>
     <string name="group_chat_remove_member">Remove member</string>
     <string name="group_chat_leave">Leave group</string>
+    <string name="group_chat_rejoin_banner">You\'re back in this group. New messages since %1$s</string>
     <string name="group_remove_title">Remove members</string>
     <string name="group_remove_confirm">Remove</string>
     <string name="group_remove_no_members">No other members in this group.</string>

@@ -23,6 +23,12 @@ object GroupReducer {
      *   рестарт), имя не задаётся — UI покажет `Group <prefix>`.
      * - **Welcomed path:** `setRole(Member)`; добавить `others` в
      *   knownMembers.
+     *
+     * F11-S2: `previousMembership` — sticky F9-флаг из Rust. Возвращает
+     * `true` ⇔ событие = rejoin (welcomed-path && previousMembership=true).
+     * Caller (ViewModel) на `true` пишет welcome-arrival timestamp в
+     * `groupRejoinAt[gid]` для banner-разделителя. Owner-path всегда
+     * возвращает `false` (создание свежей группы — не rejoin).
      */
     fun onGroupCreated(
         store: GroupStore,
@@ -30,18 +36,21 @@ object GroupReducer {
         memberHashesHex: List<String>,
         myDestHashHex: String,
         pendingNames: ArrayDeque<String>,
-    ) {
+        previousMembership: Boolean,
+    ): Boolean {
         val gid = groupIdHex.lowercase()
         val me = myDestHashHex.lowercase()
         val others = memberHashesHex
             .map { it.lowercase() }
             .filter { it != me }
-        if (others.isEmpty()) {
+        return if (others.isEmpty()) {
             pendingNames.removeFirstOrNull()?.let { store.setName(gid, it) }
             store.setRole(gid, GroupRole.Owner)
+            false
         } else {
             store.setRole(gid, GroupRole.Member)
             others.forEach { store.addKnownMember(gid, it) }
+            previousMembership
         }
     }
 

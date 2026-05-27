@@ -150,6 +150,24 @@ fun GroupChatScreen(
                 }
             },
         )
+        // F11-S2: rejoin-banner. NodeViewModel выставляет rejoinAt=now при
+        // welcomed-Welcome с previousMembership=true (F9 sticky). Owner и
+        // fresh-join не имеют ts ⇒ banner не показывается.
+        val rejoinAt = state.groupRejoinAt[gid]
+        if (rejoinAt != null) {
+            val timeStr = remember(rejoinAt) {
+                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(rejoinAt))
+            }
+            Text(
+                text = stringResource(R.string.group_chat_rejoin_banner, timeStr),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (messages.isEmpty()) {
                 Text(

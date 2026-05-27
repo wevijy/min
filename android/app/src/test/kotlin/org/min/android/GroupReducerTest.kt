@@ -27,7 +27,10 @@ class GroupReducerTest {
     fun on_created_owner_path_consumes_pending_name_and_sets_owner_role() {
         val store = GroupStore(FakeRedPrefs())
         val pending = ArrayDeque(listOf("Семья", "Work"))
-        GroupReducer.onGroupCreated(store, GID, listOf(ME), ME, pending)
+        val isRejoin = GroupReducer.onGroupCreated(
+            store, GID, listOf(ME), ME, pending, previousMembership = false,
+        )
+        assertEquals(false, isRejoin)
         assertEquals("Семья", store.nameFor(GID))
         assertEquals(GroupRole.Owner, store.roleFor(GID))
         assertEquals(0, store.knownMembers(GID).size)
@@ -38,7 +41,9 @@ class GroupReducerTest {
     fun on_created_owner_path_with_empty_queue_sets_role_no_name() {
         val store = GroupStore(FakeRedPrefs())
         val pending = ArrayDeque<String>()
-        GroupReducer.onGroupCreated(store, GID, listOf(ME), ME, pending)
+        GroupReducer.onGroupCreated(
+            store, GID, listOf(ME), ME, pending, previousMembership = false,
+        )
         assertNull(store.nameFor(GID))
         assertEquals(GroupRole.Owner, store.roleFor(GID))
     }
@@ -47,19 +52,25 @@ class GroupReducerTest {
     fun on_created_welcomed_path_sets_member_role_and_adds_others() {
         val store = GroupStore(FakeRedPrefs())
         val pending = ArrayDeque(listOf("Я не должен попасть"))
-        GroupReducer.onGroupCreated(store, GID, listOf(ME, ALICE, BOB), ME, pending)
+        val isRejoin = GroupReducer.onGroupCreated(
+            store, GID, listOf(ME, ALICE, BOB), ME, pending, previousMembership = false,
+        )
         // Welcomed-путь не трогает pendingNames (мы не инициатор).
         assertEquals(listOf("Я не должен попасть"), pending.toList())
         assertEquals(GroupRole.Member, store.roleFor(GID))
         assertEquals(setOf(ALICE, BOB), store.knownMembers(GID).toSet())
         assertNull(store.nameFor(GID))
+        assertEquals(false, isRejoin)
     }
 
     @Test
     fun on_created_welcomed_filters_self_from_others_list() {
         val store = GroupStore(FakeRedPrefs())
         // Случай: members явно содержит нас вторым (порядок MLS не гарантирован).
-        GroupReducer.onGroupCreated(store, GID, listOf(ALICE, ME, BOB), ME, ArrayDeque())
+        GroupReducer.onGroupCreated(
+            store, GID, listOf(ALICE, ME, BOB), ME, ArrayDeque(),
+            previousMembership = false,
+        )
         assertEquals(setOf(ALICE, BOB), store.knownMembers(GID).toSet())
     }
 
@@ -72,9 +83,47 @@ class GroupReducerTest {
             listOf(ME.uppercase(), ALICE.uppercase()),
             ME.uppercase(),
             ArrayDeque(),
+            previousMembership = false,
         )
         assertEquals(GroupRole.Member, store.roleFor(GID))
         assertEquals(listOf(ALICE), store.knownMembers(GID))
+    }
+
+    // ===== F11-S2 rejoin/fresh tests =====
+
+    @Test
+    fun on_created_owner_path_returns_false_even_if_prev_true() {
+        // F11-S2 invariant: owner-create_group всегда эмит prev=false из Rust;
+        // если когда-нибудь нарушится — owner-path ВСЁ РАВНО не rejoin.
+        val store = GroupStore(FakeRedPrefs())
+        val isRejoin = GroupReducer.onGroupCreated(
+            store, GID, listOf(ME), ME, ArrayDeque(), previousMembership = true,
+        )
+        assertEquals(false, isRejoin)
+        assertEquals(GroupRole.Owner, store.roleFor(GID))
+    }
+
+    @Test
+    fun on_created_welcomed_with_prev_true_returns_true_rejoin() {
+        val store = GroupStore(FakeRedPrefs())
+        val isRejoin = GroupReducer.onGroupCreated(
+            store, GID, listOf(ME, ALICE), ME, ArrayDeque(),
+            previousMembership = true,
+        )
+        assertEquals(true, isRejoin)
+        assertEquals(GroupRole.Member, store.roleFor(GID))
+        assertEquals(listOf(ALICE), store.knownMembers(GID))
+    }
+
+    @Test
+    fun on_created_welcomed_with_prev_false_returns_false_fresh() {
+        val store = GroupStore(FakeRedPrefs())
+        val isRejoin = GroupReducer.onGroupCreated(
+            store, GID, listOf(ME, ALICE), ME, ArrayDeque(),
+            previousMembership = false,
+        )
+        assertEquals(false, isRejoin)
+        assertEquals(GroupRole.Member, store.roleFor(GID))
     }
 
     @Test
