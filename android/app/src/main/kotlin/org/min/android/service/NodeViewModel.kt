@@ -39,6 +39,20 @@ import uniffi.min_ffi.SendStatus
 data class NearbyPeer(val hashHex: String, val name: String)
 
 /**
+ * GROUP-FS F11-S5: одно application-сообщение MLS-группы (live-only,
+ * без persist'а — mirror [ChannelPost]). `senderHex` — LXMF dest_hash
+ * автора (или нас, при local-echo). `timeMs` — wallclock приёма/отправки.
+ */
+@Immutable
+data class GroupMsg(
+    val id: String,
+    val mine: Boolean,
+    val senderHex: String,
+    val text: String,
+    val timeMs: Long,
+)
+
+/**
  * GROUP-FS F11-S3: device-local snapshot одной MLS-группы для UI-списка.
  * `groupIdHex` — `Session::group_id_bytes` в hex (lowercase). `name` —
  * UI-метка из `GroupStore` (mirror ContactStore); если пользователь
@@ -166,6 +180,13 @@ data class NodeUiState(
      * через TTL=1h на Rust-стороне.
      */
     val groupMemberInviteFailed: Map<String, Set<String>> = emptyMap(),
+    /**
+     * GROUP-FS F11-S5: group-id-hex → live список сообщений (mirror
+     * channelPosts). Без cross-restart persist (carry — group_history
+     * FFI, advisor flagged для S5+). Reducer GroupMessageReceived
+     * аппендит входящие; send-side добавляет local-echo синхронно.
+     */
+    val groupMessages: Map<String, List<GroupMsg>> = emptyMap(),
 )
 
 /**
@@ -335,14 +356,35 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** F11-S5: отправить group app-message. send_id корреляции — carry. */
+    /**
+     * F11-S5: отправить group app-message. Local-echo синхронный
+     * (mine=true), плюс async FFI call (Rust fan-out'ит по other-members,
+     * нам обратно не шлёт — двойного echo не будет). send_id корреляции —
+     * carry; статус доставки = honest-boundary (нет per-member ack-event'а).
+     */
     fun sendGroupMessage(groupIdHex: String, plaintext: String) {
         val text = plaintext.trim()
         if (text.isEmpty()) return
+        val gid = groupIdHex.lowercase()
+        val me = myDestHashHex?.lowercase() ?: "me"
+        val now = System.currentTimeMillis()
+        val msg = GroupMsg(
+            id = "gtx-$now-${text.hashCode()}",
+            mine = true,
+            senderHex = me,
+            text = text,
+            timeMs = now,
+        )
+        _state.update { st ->
+            val current = st.groupMessages[gid] ?: emptyList()
+            val updated = st.groupMessages.toMutableMap()
+            updated[gid] = current + msg
+            st.copy(groupMessages = updated)
+        }
         val nodeApi = getApplication<MinApp>().nodeApi
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                nodeApi.sendGroupMessage(null, groupIdHex, text)
+                nodeApi.sendGroupMessage(null, gid, text)
             }.onFailure { Timber.w(it, "sendGroupMessage failed") }
         }
     }
@@ -807,12 +849,23 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             is NodeEvent.GroupMessageReceived -> {
-                // F11-S5 scope: пока только логируем; chat-screen и persist
-                // подключим в следующем слайсе. Plaintext = UTF-8 байты.
-                Timber.d(
-                    "GroupMessageReceived gid=%s from=%s bytes=%d",
-                    ev.groupIdHex, ev.senderHex, ev.plaintext.size,
+                // F11-S5: append входящее сообщение в groupMessages.
+                // Plaintext UTF-8; gid lowercase для совместимости с UI-ключами.
+                val gid = ev.groupIdHex.lowercase()
+                val text = ev.plaintext.toString(Charsets.UTF_8)
+                val msg = GroupMsg(
+                    id = "grx-${System.currentTimeMillis()}-${text.hashCode()}",
+                    mine = false,
+                    senderHex = ev.senderHex.lowercase(),
+                    text = text,
+                    timeMs = System.currentTimeMillis(),
                 )
+                _state.update { st ->
+                    val current = st.groupMessages[gid] ?: emptyList()
+                    val updated = st.groupMessages.toMutableMap()
+                    updated[gid] = current + msg
+                    st.copy(groupMessages = updated)
+                }
             }
             else -> {}
         }

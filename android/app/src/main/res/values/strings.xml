@@ -331,4 +331,7 @@
     <string name="groups_name_label">Название</string>
     <string name="groups_members_label">Участники</string>
     <string name="groups_members_empty">Сначала добавьте контакты в чаты.</string>
+    <string name="group_chat_empty">Сообщений пока нет. Напишите первое.</string>
+    <string name="group_chat_placeholder">Сообщение в группу…</string>
+    <string name="group_chat_send">Отправить</string>
 </resources>

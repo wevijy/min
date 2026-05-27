@@ -17,6 +17,7 @@ import androidx.navigation.compose.rememberNavController
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
+import org.min.android.ui.groups.GroupChatScreen
 import org.min.android.ui.groups.GroupsScreen
 import org.min.android.ui.identity.IdentityScreen
 import org.min.android.ui.nearby.NearbyScreen
@@ -45,6 +46,7 @@ object Routes {
     const val CHAT = "chat" // chat/{hash}/{name}
     const val VERIFY = "verify" // verify/{hash}/{name}
     const val GROUPS = "groups" // GROUP-FS F11: MLS-группы (отдельно от ROSTERS)
+    const val GROUP_CHAT = "group_chat" // F11-S5: group_chat/{gid}/{name}
 }
 
 /**
@@ -150,7 +152,21 @@ fun MinNavGraph(
             GroupsScreen(
                 nodeVm = nodeVm,
                 onBack = { navController.popBackStack() },
-                onOpenGroup = { _, _ -> /* F11-S5: open group chat */ },
+                onOpenGroup = { gid, name ->
+                    navController.navigate("${Routes.GROUP_CHAT}/$gid/${Uri.encode(name)}")
+                },
+            )
+        }
+        composable("${Routes.GROUP_CHAT}/{gid}/{name}") { entry ->
+            val activity = LocalContext.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            val gid = entry.arguments?.getString("gid").orEmpty()
+            val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
+            GroupChatScreen(
+                nodeVm = nodeVm,
+                groupIdHex = gid,
+                groupName = name,
+                onBack = { navController.popBackStack() },
             )
         }
         composable("${Routes.ROSTER_VIEW}/{id}/{name}") { entry ->

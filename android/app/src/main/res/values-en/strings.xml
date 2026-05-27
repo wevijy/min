@@ -328,4 +328,7 @@
     <string name="groups_name_label">Name</string>
     <string name="groups_members_label">Members</string>
     <string name="groups_members_empty">Add contacts to your chats first.</string>
+    <string name="group_chat_empty">No messages yet. Write the first one.</string>
+    <string name="group_chat_placeholder">Message the group…</string>
+    <string name="group_chat_send">Send</string>
 </resources>
