@@ -1,0 +1,236 @@
+//! GROUP-FS F9 S2 gate: **rejoin через 2 ПОЛНЫХ `node_loop` поверх
+//! loopback-TCP**, с end-to-end доказательством group_id preservation +
+//! sticky `previous_membership=true` после leave→rejoin цикла.
+//!
+//! Сценарий:
+//! 1. Mutual discovery Alice↔Bob.
+//! 2. F4: Alice creates {Bob} → epoch=1, обе стороны в группе.
+//! 3. F8 S2: Bob `LeaveGroup` → Bob tombstone (prev=true), Alice
+//!    получает `GroupMemberLeft` UI hint.
+//! 4. F8 S1 (имитация UI auto-remove из F9-honest-boundary): Alice
+//!    `RemoveGroupMember{bob_dest}` → MLS Commit, освобождает leaf-slot
+//!    Bob'а (иначе openmls отвергнет duplicate signature-key на re-add).
+//! 5. F8/F4: Alice `AddGroupMember{bob_dest}` → kp_req/kp_resp/Welcome →
+//!    Bob получает GroupCreated повторно того же `group_id`.
+//! 6. Asserts (после graceful shutdown, reopen Bob's store):
+//!    - `row.group_id == original alice_gid` (group_id preserved).
+//!    - `row.previous_membership == true` (sticky F9-S1).
+//!    - `row.blob.is_empty() == false` (rejoin перетёр tombstone).
+//!
+//! Carry `[F9-auto-remove-on-mls-left]`: real production auto-remove
+//! по incoming `min:mls_left` ещё не сделан — этот тест имитирует это
+//! явным `NodeCommand::RemoveGroupMember`. Когда auto-remove появится
+//! на node_loop-уровне, тест будет работать без явной Alice-команды.
+
+use std::time::Duration;
+
+use min_identity::{Destination, PrivateIdentity};
+use min_node::config::{Config, TransportMode};
+use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
+use min_store::Store;
+use min_transport::{connect_persistent, serve, Iface, MultiTransport};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+fn tmp_db(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "min-group-f9-s2-{tag}-{}-{}",
+        std::process::id(),
+        min_store::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("messages.db")
+}
+
+fn fast_announce(server: bool) -> Config {
+    let mut c = Config::default();
+    c.announce.self_interval_secs = 1;
+    if server {
+        c.transport.mode = TransportMode::On;
+    }
+    c
+}
+
+async fn wait_for<F, T>(rx: &mut mpsc::Receiver<NodeEvent>, timeout: Duration, mut pick: F) -> T
+where
+    F: FnMut(&NodeEvent) -> Option<T>,
+{
+    tokio::time::timeout(timeout, async {
+        loop {
+            match rx.recv().await {
+                Some(ev) => {
+                    if let Some(t) = pick(&ev) {
+                        return t;
+                    }
+                }
+                None => panic!("events channel closed"),
+            }
+        }
+    })
+    .await
+    .expect("event timeout")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rejoin_2node_loopback_group_id_preserved_prev_sticky() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let alice_dest = alice_lxmf.hash;
+    let bob_dest = bob_lxmf.hash;
+
+    let bob_db = tmp_db("b");
+    let alice_db = tmp_db("a");
+
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let bob_addr = server.local_addr.to_string();
+
+    let cancel_a = CancellationToken::new();
+    let cancel_b = CancellationToken::new();
+
+    // --- Bob (server) ---
+    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
+    let ctx_b = NodeContext {
+        identity_name: "bob".to_string(),
+        me: bob,
+        my_lxmf_dest: bob_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(bob_db.clone(), None).unwrap(),
+        seconds: 0,
+        config: fast_announce(true),
+        events_tx: Some(evb_tx),
+        shutdown: Some(cancel_b.clone()),
+        commands: Some(cmd_rx_b),
+    };
+    let tb = MultiTransport::new(vec![Iface::Server(server)]);
+    let jb = tokio::spawn(async move { node_loop(tb, ctx_b).await });
+
+    // --- Alice (client → Bob) ---
+    let alice_client = connect_persistent(&bob_addr, None).await.expect("alice connect");
+    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
+    let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
+    let ctx_a = NodeContext {
+        identity_name: "alice".to_string(),
+        me: alice,
+        my_lxmf_dest: alice_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(alice_db.clone(), None).unwrap(),
+        seconds: 0,
+        config: fast_announce(false),
+        events_tx: Some(eva_tx),
+        shutdown: Some(cancel_a.clone()),
+        commands: Some(cmd_rx_a),
+    };
+    let ta = MultiTransport::new(vec![Iface::Client(alice_client)]);
+    let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
+
+    // 1. Mutual discovery.
+    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == bob_dest => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == alice_dest => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+
+    // 2. F4: Alice creates {Bob} → epoch=1.
+    cmd_tx_a
+        .send(NodeCommand::CreateGroup {
+            name: "F9-S2 rejoin".to_string(),
+            initial_members: vec![bob_dest],
+        })
+        .await
+        .unwrap();
+    let alice_gid = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+        _ => None,
+    })
+    .await;
+    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated { group_id, .. } if group_id == &alice_gid => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // 3. F8 S2: Bob LeaveGroup.
+    cmd_tx_b
+        .send(NodeCommand::LeaveGroup {
+            group_id: alice_gid.clone(),
+        })
+        .await
+        .unwrap();
+    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupLeft { group_id } if group_id == &alice_gid => Some(()),
+        _ => None,
+    })
+    .await;
+    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupMemberLeft { group_id, .. } if group_id == &alice_gid => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // 4. Имитация UI auto-remove (F9-honest-boundary): Alice сразу
+    //    RemoveGroupMember Bob, чтобы освободить leaf-slot для re-add.
+    cmd_tx_a
+        .send(NodeCommand::RemoveGroupMember {
+            group_id: alice_gid.clone(),
+            member_dest_hash: bob_dest,
+        })
+        .await
+        .unwrap();
+    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupMemberRemoved { group_id, .. } if group_id == &alice_gid => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // 5. Alice re-invite Bob.
+    cmd_tx_a
+        .send(NodeCommand::AddGroupMember {
+            group_id: alice_gid.clone(),
+            member_dest_hash: bob_dest,
+        })
+        .await
+        .unwrap();
+    // Bob GroupCreated (rejoin) — повторный event того же gid.
+    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated { group_id, .. } if group_id == &alice_gid => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // Shutdown — освобождаем Store connections, чтобы reopen без contention.
+    cancel_a.cancel();
+    cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), ja).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), jb).await;
+
+    // 6. F9-invariants: reopen Bob's store и проверить sticky-флаг.
+    let bob_store = Store::open(bob_db, None).expect("reopen bob store");
+    let bob_row = bob_store
+        .mls_group_load(&alice_gid)
+        .expect("load")
+        .expect("Bob's row остался после rejoin");
+
+    // group_id preservation (тривиально по конструкции — Welcome с тем же
+    // gid; но explicit assert документирует invariant).
+    // Сравнение через load-key уже доказывает; добавим явный length-check.
+    assert!(
+        !bob_row.blob.is_empty(),
+        "blob непустой — rejoin перетёр tombstone"
+    );
+    assert!(
+        bob_row.previous_membership,
+        "F9 sticky: previous_membership=true PRESERVED через leave→rejoin"
+    );
+}
