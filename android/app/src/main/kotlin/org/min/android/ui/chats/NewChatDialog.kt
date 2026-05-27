@@ -85,7 +85,20 @@ fun NewChatDialog(
                 Spacer(Modifier.height(16.dp))
                 OutlinedTextField(
                     value = hashInput,
-                    onValueChange = { hashInput = it },
+                    onValueChange = { typed ->
+                        // UX-D: вставка `min://contact?...` URI извлекает hash
+                        // как скан, НО не делает verified (paste = ручной ввод,
+                        // не trusted out-of-band — MSGR-VERIFY).
+                        val parsed = ContactUri.parse(typed)
+                        if (parsed != null) {
+                            hashInput = parsed.hash
+                            if (parsed.name.isNotEmpty() && nameInput.isBlank()) {
+                                nameInput = parsed.name
+                            }
+                        } else {
+                            hashInput = typed
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     isError = showInvalid,

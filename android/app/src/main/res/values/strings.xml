@@ -147,6 +147,11 @@
     <string name="chat_reply_cancel">Отменить ответ</string>
     <string name="chat_reply_quoted">Цитируемое сообщение</string>
     <string name="chat_block_contact">Заблокировать</string>
+    <string name="chat_rename_contact">Переименовать</string>
+    <string name="chat_rename_dialog_title">Переименовать контакт</string>
+    <string name="chat_rename_hint">Имя</string>
+    <string name="chat_rename_save">Сохранить</string>
+    <string name="chat_rename_cancel">Отмена</string>
     <string name="chat_image_attachment">Изображение-вложение</string>
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
     <string name="chat_secure_session">Защищённая сессия</string>

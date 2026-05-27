@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -114,6 +117,17 @@ fun ChatListScreen(
             LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 items(visibleChats, key = { it.peerHashHex }) { c ->
                     var menuOpen by remember { mutableStateOf(false) }
+                    var renameOpen by remember { mutableStateOf(false) }
+                    if (renameOpen) {
+                        RenameContactDialog(
+                            currentName = c.name,
+                            onDismiss = { renameOpen = false },
+                            onConfirm = { newName ->
+                                renameOpen = false
+                                nodeVm.setContactName(c.peerHashHex, newName)
+                            },
+                        )
+                    }
                     Box {
                         Row(
                             modifier = Modifier
@@ -163,6 +177,13 @@ fun ChatListScreen(
                             onDismissRequest = { menuOpen = false },
                         ) {
                             DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_rename_contact)) },
+                                onClick = {
+                                    menuOpen = false
+                                    renameOpen = true
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.chat_block_contact)) },
                                 onClick = {
                                     menuOpen = false
@@ -176,4 +197,40 @@ fun ChatListScreen(
         }
         BottomTabBar(current = current, onTab = onTab)
     }
+}
+
+/**
+ * UX-D: переименовать сохранённый alias контакта. Пустое имя (blank после
+ * trim) удаляет запись (см. [org.min.android.ContactStore.setName]) —
+ * чат вернётся к live-nearby имени либо hex-заглушке.
+ */
+@Composable
+private fun RenameContactDialog(
+    currentName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var input by remember { mutableStateOf(currentName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.chat_rename_dialog_title)) },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it.take(64) },
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.chat_rename_hint)) },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(input.trim()) }) {
+                Text(stringResource(R.string.chat_rename_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.chat_rename_cancel))
+            }
+        },
+    )
 }
