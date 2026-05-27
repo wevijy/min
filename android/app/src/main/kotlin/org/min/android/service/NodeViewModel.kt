@@ -195,6 +195,14 @@ data class NodeUiState(
      * показывается). Live-only (как `groupMessages`).
      */
     val groupRejoinAt: Map<String, Long> = emptyMap(),
+    /**
+     * GROUP-FS F11-S3: group-id-hex → set заблокированных dest_hash (lowercase
+     * hex). Накапливается incrementально из `GroupMemberBlocked`/`Unblocked`
+     * событий. UI окрашивает заблокированных в RemoveMember/AddMember-диалогах
+     * и показывает chip-toast «X — заблокирован» при `BlockedReject`.
+     * Live-only; на старте процесса пустой (per-node-local F10 carry).
+     */
+    val groupBlocked: Map<String, Set<String>> = emptyMap(),
 )
 
 /**
@@ -385,6 +393,32 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 nodeApi.leaveGroup(groupIdHex)
             }.onFailure { Timber.w(it, "leaveGroup failed") }
+        }
+    }
+
+    /**
+     * F10 S2: занести `member_dest_hash` в admin-block-set группы. Любой
+     * последующий `addGroupMember(gid, member)` отбрасывается на send-side
+     * (GroupMemberBlockedReject) + входящий kp_req от member силент-drop'нут.
+     * Carry [F10-admin-block-sync]: блок per-node-local; для group-synced
+     * варианта понадобится `min:mls_block` wire-ext (mirror `min:mls_left`).
+     */
+    fun blockGroupMember(groupIdHex: String, memberDestHashHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.blockGroupMember(groupIdHex, memberDestHashHex)
+            }.onFailure { Timber.w(it, "blockGroupMember failed") }
+        }
+    }
+
+    /** F10 S2: снять блокировку с `member_dest_hash`; AddGroupMember снова разрешён. */
+    fun unblockGroupMember(groupIdHex: String, memberDestHashHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.unblockGroupMember(groupIdHex, memberDestHashHex)
+            }.onFailure { Timber.w(it, "unblockGroupMember failed") }
         }
     }
 
@@ -961,7 +995,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.GroupKicked -> {
                 // F9 S3: нас выкинули из группы (min:mls_kicked от owner'а).
                 // Rust уже сделал leave_group tombstone (blob=&[], prev=true);
-                // UI чистит GroupStore + groupMessages + rejoin-ts.
+                // UI чистит GroupStore + groupMessages + rejoin-ts + blocked-set.
                 // GroupChatScreen pop'ается через LaunchedEffect(state.groups).
                 val gid = ev.groupIdHex.lowercase()
                 GroupReducer.onGroupLeft(groupStore, gid)
@@ -970,12 +1004,51 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     updatedMsgs.remove(gid)
                     val updatedRejoin = st.groupRejoinAt.toMutableMap()
                     updatedRejoin.remove(gid)
+                    val updatedBlocked = st.groupBlocked.toMutableMap()
+                    updatedBlocked.remove(gid)
                     st.copy(
                         groupMessages = updatedMsgs,
                         groupRejoinAt = updatedRejoin,
+                        groupBlocked = updatedBlocked,
                     )
                 }
                 refreshGroups()
+            }
+            is NodeEvent.GroupMemberBlocked -> {
+                // F10 S2: incremental update — add to blocked-set. Idempotent
+                // (Set semantics); Rust эмит `inserted=false` если уже был, мы
+                // в любом случае oversize-safe.
+                val gid = ev.groupIdHex.lowercase()
+                val member = ev.memberDestHashHex.lowercase()
+                _state.update { st ->
+                    val current = st.groupBlocked[gid] ?: emptySet()
+                    st.copy(groupBlocked = st.groupBlocked + (gid to current + member))
+                }
+            }
+            is NodeEvent.GroupMemberUnblocked -> {
+                val gid = ev.groupIdHex.lowercase()
+                val member = ev.memberDestHashHex.lowercase()
+                _state.update { st ->
+                    val current = st.groupBlocked[gid] ?: return@update st
+                    val updated = current - member
+                    val map = st.groupBlocked.toMutableMap()
+                    if (updated.isEmpty()) map.remove(gid) else map[gid] = updated
+                    st.copy(groupBlocked = map)
+                }
+            }
+            is NodeEvent.GroupMemberBlockedReject -> {
+                // F10 S2: AddGroupMember был отбит admin-block check'ом на send-
+                // side. UI-эффект: лог + (carry) chip «Y заблокирован, нельзя
+                // пригласить» — добавляется в groupMemberInviteFailed (тот же
+                // chip-канал) для visual feedback. Член НЕ был добавлен.
+                val gid = ev.groupIdHex.lowercase()
+                val member = ev.memberDestHashHex.lowercase()
+                Timber.d("GroupMemberBlockedReject gid=%s member=%s", gid, member)
+                _state.update { st ->
+                    val updated = st.groupMemberInviteFailed.toMutableMap()
+                    updated[gid] = (updated[gid] ?: emptySet()) + member
+                    st.copy(groupMemberInviteFailed = updated)
+                }
             }
             else -> {}
         }

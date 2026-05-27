@@ -77,6 +77,9 @@ fun GroupChatScreen(
     // F8 S4: state-флаги для Remove + Leave диалогов.
     var showRemoveMember by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
+    // F11 S3 / F10 admin-block: separate-флаги для Block + Unblock диалогов.
+    var showBlockMember by remember { mutableStateOf(false) }
+    var showUnblockMember by remember { mutableStateOf(false) }
     // F11-S6: только owner/admin может приглашать. На welcomed-нам пути роль
     // Member (см. GroupReducer) — соответствующие пункты прячем.
     val role = remember(gid, state.groups) { nodeVm.groupRole(gid) }
@@ -139,6 +142,25 @@ fun GroupChatScreen(
                                 showRemoveMember = true
                             },
                         )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.group_chat_block_member)) },
+                            onClick = {
+                                menuOpen = false
+                                showBlockMember = true
+                            },
+                        )
+                        // Unblock пункт показываем только если кого-то блокировали
+                        // в этой сессии (groupBlocked[gid] непуст). Иначе скрываем —
+                        // пустой UI-list скучный.
+                        if (!state.groupBlocked[gid].isNullOrEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.group_chat_unblock_member)) },
+                                onClick = {
+                                    menuOpen = false
+                                    showUnblockMember = true
+                                },
+                            )
+                        }
                     }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.group_chat_leave)) },
@@ -263,6 +285,43 @@ fun GroupChatScreen(
             },
         )
     }
+
+    if (showBlockMember) {
+        // F10 S2 / F11 S3: блокируем известных членов И/ИЛИ контактов
+        // (admin-block может быть pre-emptive для не-членов). Тоже из chats:
+        // dedup по peerHashHex, исключаем уже-блокированных и нас самих.
+        val blockedSet = state.groupBlocked[gid] ?: emptySet()
+        val candidates = state.chats
+            .distinctBy { it.peerHashHex }
+            .filter { it.peerHashHex.lowercase() !in blockedSet }
+            .map { it.peerHashHex.lowercase() to it.name.ifBlank { it.peerHashHex.take(8) } }
+        RemoveGroupMemberDialog(
+            members = candidates,
+            onDismiss = { showBlockMember = false },
+            onRemove = { selected ->
+                selected.forEach { hash -> nodeVm.blockGroupMember(gid, hash) }
+                showBlockMember = false
+            },
+            title = stringResource(R.string.group_block_title),
+            confirmLabel = stringResource(R.string.group_block_confirm),
+        )
+    }
+
+    if (showUnblockMember) {
+        val blockedSet = state.groupBlocked[gid] ?: emptySet()
+        val items = blockedSet
+            .map { hash -> hash to (nodeVm.contactName(hash) ?: hash.take(8)) }
+        RemoveGroupMemberDialog(
+            members = items,
+            onDismiss = { showUnblockMember = false },
+            onRemove = { selected ->
+                selected.forEach { hash -> nodeVm.unblockGroupMember(gid, hash) }
+                showUnblockMember = false
+            },
+            title = stringResource(R.string.group_unblock_title),
+            confirmLabel = stringResource(R.string.group_unblock_confirm),
+        )
+    }
 }
 
 @Composable
@@ -270,11 +329,13 @@ private fun RemoveGroupMemberDialog(
     members: List<Pair<String, String>>,
     onDismiss: () -> Unit,
     onRemove: (selected: List<String>) -> Unit,
+    title: String = stringResource(R.string.group_remove_title),
+    confirmLabel: String = stringResource(R.string.group_remove_confirm),
 ) {
     val selected = remember { mutableStateOf(setOf<String>()) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.group_remove_title)) },
+        title = { Text(title) },
         text = {
             if (members.isEmpty()) {
                 Text(
@@ -320,7 +381,7 @@ private fun RemoveGroupMemberDialog(
                 onClick = { onRemove(selected.value.toList()) },
                 enabled = selected.value.isNotEmpty(),
             ) {
-                Text(stringResource(R.string.group_remove_confirm))
+                Text(confirmLabel)
             }
         },
         dismissButton = {

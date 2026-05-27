@@ -339,6 +339,12 @@
     <string name="group_chat_remove_member">Remove member</string>
     <string name="group_chat_leave">Leave group</string>
     <string name="group_chat_rejoin_banner">You\'re back in this group. New messages since %1$s</string>
+    <string name="group_chat_block_member">Block</string>
+    <string name="group_chat_unblock_member">Unblock</string>
+    <string name="group_block_title">Block users</string>
+    <string name="group_block_confirm">Block</string>
+    <string name="group_unblock_title">Unblock users</string>
+    <string name="group_unblock_confirm">Unblock</string>
     <string name="group_remove_title">Remove members</string>
     <string name="group_remove_confirm">Remove</string>
     <string name="group_remove_no_members">No other members in this group.</string>
