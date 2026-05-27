@@ -240,7 +240,7 @@ async fn five_node_group_fanout() {
             })
             .await
             .unwrap();
-        wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        let got_epoch = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
             NodeEvent::GroupMemberAdded {
                 member_dest_hash,
                 new_epoch,
@@ -249,9 +249,10 @@ async fn five_node_group_fanout() {
             _ => None,
         })
         .await;
-        // Sanity — Alice продвинула epoch на ожидаемое значение.
-        // (epoch=1 initial Bob; +1 per Add).
-        let _ = expected_epoch;
+        assert_eq!(
+            got_epoch, expected_epoch,
+            "Add #{idx}: epoch monotonic 1→2→3→4",
+        );
     }
 
     // 4. F5: Alice шлёт app-msg; все остальные (Bob+Carol+Dave+Eve)
