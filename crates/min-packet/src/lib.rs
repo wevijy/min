@@ -18,6 +18,7 @@ pub mod link;
 pub mod lrrtt;
 pub mod path;
 pub mod proof;
+pub mod request;
 pub mod resource;
 
 pub use announce::{AnnouncePacket, AnnounceParseError};
@@ -41,6 +42,11 @@ pub use identify::{
     PROOF_DATA_LEN as IDENTIFY_PROOF_DATA_LEN, PUBKEY_LEN as IDENTIFY_PUBKEY_LEN,
 };
 pub use lrrtt::{decode_rtt, encode_rtt, LrrttError, LRRTT_CONTEXT};
+pub use request::{
+    truncated_hash as request_truncated_hash, Request, RequestCodecError, Response,
+    REQUEST_CONTEXT, RESPONSE_CONTEXT,
+    TRUNCATED_HASH_LEN as REQUEST_TRUNCATED_HASH_LEN,
+};
 pub use path::{
     path_request_destination_hash, PathParseError, PathRequest, PATH_REQUEST_CONTEXT,
     PATH_REQUEST_FULL_NAME, TAG_LEN,
