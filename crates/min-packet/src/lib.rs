@@ -13,6 +13,7 @@ pub mod channel;
 pub mod data;
 pub mod hdlc;
 pub mod header;
+pub mod identify;
 pub mod link;
 pub mod lrrtt;
 pub mod path;
@@ -34,6 +35,10 @@ pub use link::{
     compute_link_id, parse_signalling, signalling_bytes, signed_data_for_proof, LinkParseError,
     LinkProof, LinkRequest, LRPROOF_CONTEXT, LR_CONTEXT_NONE, MODE_AES256_CBC, RNS_MTU,
     SIGNALLING_LEN,
+};
+pub use identify::{
+    IdentifyError, IdentifyProof, LINKIDENTIFY_CONTEXT, LINK_ID_LEN as IDENTIFY_LINK_ID_LEN,
+    PROOF_DATA_LEN as IDENTIFY_PROOF_DATA_LEN, PUBKEY_LEN as IDENTIFY_PUBKEY_LEN,
 };
 pub use lrrtt::{decode_rtt, encode_rtt, LrrttError, LRRTT_CONTEXT};
 pub use path::{

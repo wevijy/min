@@ -1613,6 +1613,7 @@ dependencies = [
 name = "min-packet"
 version = "0.0.1"
 dependencies = [
+ "ed25519-dalek",
  "hex",
  "min-crypto",
  "min-identity",
