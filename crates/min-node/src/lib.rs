@@ -28,5 +28,5 @@ pub use events::{
     AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome, NodeCommand, NodeEvent,
     ProofOutcome, SendStatus,
 };
-pub use node::{node_loop, NodeContext};
+pub use node::{handle_incoming_group_meta, node_loop, NodeContext};
 pub use sender::{build_datapacket_from_raw_lxmf, build_lxmf_datapacket, SenderError};

@@ -333,14 +333,21 @@ pub struct LxmfMessage {
     pub welcome_relay: Option<WelcomeRelayRef>,
 }
 
-/// GROUP-FS F6 S4: пара `(target_dest_hash, welcome_bytes)` из
-/// `fields[0xFD]["min:mls_welcome_relay"]`. Cap'ы валидируются by
-/// construction parse: `target=[u8;16]` (LXMF dest_hash длина),
-/// `welcome ≤ MAX_WELCOME_BYTES`.
+/// GROUP-FS F6 S4: тройка `(target_dest_hash, welcome_bytes, group_id)`
+/// из `fields[0xFD]["min:mls_welcome_relay"]`. **`group_id` явно в wire**,
+/// потому что peek из welcome_bytes невозможен (Welcome MLS-сообщение
+/// шифрует group_info joiner_secret'ом; receiver-relayer не имеет к нему
+/// доступа). Owner знает group_id и пишет; relayer читает, чтобы выполнить
+/// forge-protection check (`am_member_of(group_id)`).
+///
+/// Cap'ы валидируются by construction parse: `target=[u8;16]` (LXMF
+/// dest_hash длина), `welcome ≤ MAX_WELCOME_BYTES`, `group_id ≤
+/// MAX_GROUP_ID_BYTES`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WelcomeRelayRef {
     pub target_dest_hash: [u8; DESTINATION_LEN],
     pub welcome_bytes: Vec<u8>,
+    pub group_id: Vec<u8>,
 }
 
 /// GROUP-remove-wire: пара (roster_id_hex, member_identity_hex). Atomic:
@@ -921,6 +928,7 @@ pub fn build_mls_welcome_relay(
     timestamp: f64,
     target_dest_hash: &[u8; DESTINATION_LEN],
     welcome_bytes: &[u8],
+    group_id: &[u8],
 ) -> Vec<u8> {
     let payload = encode_payload(
         timestamp,
@@ -944,7 +952,7 @@ pub fn build_mls_welcome_relay(
         None,
         None,
         None,
-        Some((target_dest_hash, welcome_bytes)),
+        Some((target_dest_hash, welcome_bytes, group_id)),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1261,7 +1269,7 @@ fn encode_payload(
     mls_welcome: Option<&[u8]>,
     mls_commit: Option<&[u8]>,
     group_msg: Option<(&[u8], &[u8])>,
-    welcome_relay: Option<(&[u8; DESTINATION_LEN], &[u8])>,
+    welcome_relay: Option<(&[u8; DESTINATION_LEN], &[u8], &[u8])>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1336,11 +1344,16 @@ fn encode_payload(
             && (ct.len() as u64) <= MAX_GROUP_MSG_BYTES
             && !ct.is_empty()
     });
-    // GROUP-FS F6 S4: welcome_relay — атомарная пара (target+welcome).
-    // target длина гарантирована типом (`&[u8; DESTINATION_LEN]`);
-    // welcome cap'аем ровно как mls_welcome.
-    let relay: Option<(&[u8; DESTINATION_LEN], &[u8])> = welcome_relay
-        .filter(|(_, w)| (w.len() as u64) <= MAX_WELCOME_BYTES && !w.is_empty());
+    // GROUP-FS F6 S4: welcome_relay — атомарная тройка (target+welcome+
+    // group_id). target длина гарантирована типом; welcome cap MAX_WELCOME_
+    // BYTES; group_id cap MAX_GROUP_ID_BYTES; gid пустой ⇒ невалидно.
+    let relay: Option<(&[u8; DESTINATION_LEN], &[u8], &[u8])> = welcome_relay
+        .filter(|(_, w, g)| {
+            (w.len() as u64) <= MAX_WELCOME_BYTES
+                && !w.is_empty()
+                && (g.len() as u64) <= MAX_GROUP_ID_BYTES
+                && !g.is_empty()
+        });
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
@@ -1495,14 +1508,17 @@ fn encode_payload(
             rmp::encode::write_bin(&mut buf, c).expect("write min:mls_commit value");
         }
         // GROUP-FS F6 S4 (17-й min:-key): mls_welcome_relay — array[bin
-        // target_dest_hash, bin welcome_bytes]. В конце meta-map ⇒
-        // прежние комбинации без relay остаются байт-идентичны.
-        if let Some((target, w)) = relay {
+        // target_dest_hash, bin welcome_bytes, bin group_id]. group_id
+        // явно в wire потому что peek из welcome_bytes невозможен
+        // (Welcome шифрует group_info). В конце meta-map ⇒ прежние
+        // комбинации без relay остаются байт-идентичны.
+        if let Some((target, w, g)) = relay {
             rmp::encode::write_str(&mut buf, MIN_MLS_WELCOME_RELAY_KEY)
                 .expect("write min:mls_welcome_relay key");
-            rmp::encode::write_array_len(&mut buf, 2).expect("write_array_len relay");
+            rmp::encode::write_array_len(&mut buf, 3).expect("write_array_len relay");
             rmp::encode::write_bin(&mut buf, target).expect("write relay target");
             rmp::encode::write_bin(&mut buf, w).expect("write relay welcome bytes");
+            rmp::encode::write_bin(&mut buf, g).expect("write relay group_id");
         }
     }
     buf
@@ -1905,15 +1921,18 @@ fn parse_group_msg_slice(bytes: &[u8]) -> Option<GroupMessageRef> {
     })
 }
 
-/// GROUP-FS F6 S4: `[target_dest_hash bin 16, welcome_bytes bin ≤cap]`.
-/// Любой структурный сбой ⇒ `None` (forward-compat). Размерные cap'ы:
-/// target ровно 16 байт; welcome ≤ `MAX_WELCOME_BYTES` (DoS-резист).
+/// GROUP-FS F6 S4: `[target_dest_hash bin 16, welcome_bytes bin ≤cap,
+/// group_id bin ≤cap]`. Любой структурный сбой ⇒ `None` (forward-compat).
+/// Размерные cap'ы: target ровно 16 байт; welcome ≤ `MAX_WELCOME_BYTES`;
+/// group_id ≤ `MAX_GROUP_ID_BYTES`.
 fn parse_welcome_relay_slice(bytes: &[u8]) -> Option<WelcomeRelayRef> {
-    if bytes.len() as u64 > MAX_WELCOME_BYTES + DESTINATION_LEN as u64 + 16 {
+    if bytes.len() as u64
+        > MAX_WELCOME_BYTES + DESTINATION_LEN as u64 + MAX_GROUP_ID_BYTES + 32
+    {
         return None;
     }
     let mut c = Cursor::new(bytes);
-    if rmp::decode::read_array_len(&mut c).ok()? != 2 {
+    if rmp::decode::read_array_len(&mut c).ok()? != 3 {
         return None;
     }
     let target_raw = read_bin_or_str(&mut c).ok()?;
@@ -1924,11 +1943,16 @@ fn parse_welcome_relay_slice(bytes: &[u8]) -> Option<WelcomeRelayRef> {
     if welcome.is_empty() || (welcome.len() as u64) > MAX_WELCOME_BYTES {
         return None;
     }
+    let group_id = read_bin_or_str(&mut c).ok()?;
+    if group_id.is_empty() || (group_id.len() as u64) > MAX_GROUP_ID_BYTES {
+        return None;
+    }
     let mut target_dest_hash = [0u8; DESTINATION_LEN];
     target_dest_hash.copy_from_slice(&target_raw);
     Some(WelcomeRelayRef {
         target_dest_hash,
         welcome_bytes: welcome,
+        group_id,
     })
 }
 
@@ -3196,11 +3220,13 @@ mod tests {
         let bob_dest = [4u8; 16]; // relayer (existing member)
         let carol_target = [9u8; 16]; // new member
         let welcome: Vec<u8> = (0..512u32).map(|i| (i ^ 0x55) as u8).collect();
-        let w = build_mls_welcome_relay(&alice, bob_dest, 7.0, &carol_target, &welcome);
+        let gid = b"test-gid-32-bytes-padding-zzzzzz".to_vec();
+        let w = build_mls_welcome_relay(&alice, bob_dest, 7.0, &carol_target, &welcome, &gid);
         let m = parse(&w).expect("parse relay");
         let relay = m.welcome_relay.clone().expect("welcome_relay parsed");
         assert_eq!(relay.target_dest_hash, carol_target);
         assert_eq!(relay.welcome_bytes, welcome);
+        assert_eq!(relay.group_id, gid);
         assert!(m.title.is_empty() && m.content.is_empty());
         assert!(m.mls_welcome.is_none(), "relay не должен populate mls_welcome");
         verify(&m, &alice.public(), &w).expect("verify signature");
@@ -3212,7 +3238,8 @@ mod tests {
         let bob_dest = [4u8; 16];
         let carol = [9u8; 16];
         let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
-        let w = build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &huge);
+        let gid = b"gid".to_vec();
+        let w = build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &huge, &gid);
         let m = parse(&w).expect("parse");
         assert!(m.welcome_relay.is_none(), "oversize → encode drop");
         assert!(!w.windows(20).any(|s| s == b"min:mls_welcome_relay"));
@@ -3226,10 +3253,11 @@ mod tests {
         rmp::encode::write_uint(&mut f, 0xFD).unwrap();
         rmp::encode::write_map_len(&mut f, 1).unwrap();
         rmp::encode::write_str(&mut f, "min:mls_welcome_relay").unwrap();
-        rmp::encode::write_array_len(&mut f, 2).unwrap();
+        rmp::encode::write_array_len(&mut f, 3).unwrap();
         rmp::encode::write_bin(&mut f, &[0u8; 16]).unwrap();
         let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
         rmp::encode::write_bin(&mut f, &huge).unwrap();
+        rmp::encode::write_bin(&mut f, b"gid").unwrap();
         let wire = wire_with_fields(b"", &f);
         let m = parse(&wire).expect("parse не падает");
         assert!(m.welcome_relay.is_none());
@@ -3243,12 +3271,29 @@ mod tests {
         rmp::encode::write_uint(&mut f, 0xFD).unwrap();
         rmp::encode::write_map_len(&mut f, 1).unwrap();
         rmp::encode::write_str(&mut f, "min:mls_welcome_relay").unwrap();
-        rmp::encode::write_array_len(&mut f, 2).unwrap();
+        rmp::encode::write_array_len(&mut f, 3).unwrap();
         rmp::encode::write_bin(&mut f, &[0u8; 8]).unwrap(); // bad len!
         rmp::encode::write_bin(&mut f, b"welcome").unwrap();
+        rmp::encode::write_bin(&mut f, b"gid").unwrap();
         let wire = wire_with_fields(b"", &f);
         let m = parse(&wire).expect("parse");
         assert!(m.welcome_relay.is_none(), "bad target len → None");
+    }
+
+    #[test]
+    fn relay_missing_group_id_dropped() {
+        // 2-elem array (без gid) ⇒ малформ ⇒ None (S4 wire post-fix).
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:mls_welcome_relay").unwrap();
+        rmp::encode::write_array_len(&mut f, 2).unwrap();
+        rmp::encode::write_bin(&mut f, &[0u8; 16]).unwrap();
+        rmp::encode::write_bin(&mut f, b"welcome").unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        assert!(m.welcome_relay.is_none(), "2-elem array (no gid) → None");
     }
 
     #[test]

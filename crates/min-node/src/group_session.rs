@@ -757,6 +757,39 @@ impl GroupRegistry {
     }
 }
 
+/// GROUP-FS F6 S5: detrministic tiebreak helper для concurrent-invite
+/// сценария.
+///
+/// **Контекст** (read-this-first): OpenMLS direct-commit (наш режим)
+/// НЕ поддерживает propose/commit split. Если два admin'а делают
+/// `add_member` параллельно (admin A добавляет X, admin B добавляет Y,
+/// оба на epoch=N):
+/// - A локально → epoch=N+1 (его), fans out Commit_A.
+/// - B локально → epoch=N+1 (его), fans out Commit_B.
+/// - Receiver применяет первый прибывший Commit; второй падает с
+///   epoch-mismatch (`apply_commit_for_group` возвращает Err).
+/// - **State diverges per-receiver**: некоторые члены на A'shой
+///   epoch=N+1, некоторые на B'шой epoch=N+1 — они не могут
+///   расшифровать друг друга.
+///
+/// **Текущая позиция (S5, advisor-санкц.)**: природная MLS divergence
+/// принята как honest-boundary. **Реконсилирование** (loser admin
+/// detects loss + rollback + re-issue Add на winner'овой epoch) =
+/// многонедельная работа (OpenMLS не имеет epoch rollback API)
+/// + требует F8+ UX-flow. **НЕ в scope F6.**
+///
+/// **Что эта функция даёт**: deterministic ordering на (sign_pub_A,
+/// sign_pub_B). Future caller (UI/coordination layer) может использовать
+/// это чтобы (a) выбрать winner один раз без race, (b) показать loser'у
+/// UI «совпадение — ваш Add отменён, повторите» (вместо silent-divergence).
+///
+/// Lex-compare байтов sign_pub'ов: меньший выигрывает. Каноническая
+/// разрешение коллизий (а-ля Bitcoin tiebreak): простое, не зависит от
+/// время-стампов (которые манипулируемые), полностью локально-вычислимо.
+pub fn sign_pub_tiebreak(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    a.cmp(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -996,6 +1029,16 @@ mod tests {
         let dropped = reg.gc_expired_welcome_dedup(1_000 + WELCOME_DEDUP_TTL_MS);
         assert_eq!(dropped, 1, "old (TTL вышел) дропнут, new (в окне) остался");
         assert_eq!(reg.welcome_dedup_count(), 1);
+    }
+
+    #[test]
+    fn sign_pub_tiebreak_lex_compare() {
+        use std::cmp::Ordering;
+        assert_eq!(sign_pub_tiebreak(&[1, 2, 3], &[1, 2, 4]), Ordering::Less);
+        assert_eq!(sign_pub_tiebreak(&[1, 2, 4], &[1, 2, 3]), Ordering::Greater);
+        assert_eq!(sign_pub_tiebreak(&[1, 2, 3], &[1, 2, 3]), Ordering::Equal);
+        // Short vs long: short is Less when it's a prefix of long.
+        assert_eq!(sign_pub_tiebreak(&[1, 2], &[1, 2, 3]), Ordering::Less);
     }
 
     #[test]

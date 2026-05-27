@@ -176,7 +176,8 @@ pub struct NodeContext {
 ///
 /// Side-effects: mls_groups CAS-save (`save-before-emit` mirror A-S1) +
 /// opportunistic HIT-only send kp_resp/welcome через `transport`.
-async fn handle_incoming_group_meta<T: Transport>(
+#[doc(hidden)]
+pub async fn handle_incoming_group_meta<T: Transport>(
     tx: &Option<mpsc::Sender<NodeEvent>>,
     store: &mut min_store::Store,
     me: &PrivateIdentity,
@@ -360,6 +361,7 @@ async fn handle_incoming_group_meta<T: Transport>(
                         now_f64,
                         new_member_dest,
                         &out.welcome_bytes,
+                        &out.group_id,
                     );
                     let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
                     let pkt = DataPacket::new(
@@ -499,22 +501,13 @@ async fn handle_incoming_group_meta<T: Transport>(
     // (peek malformed / not member / no path к target) — silent drop.
     if let Some(ref relay) = lxmf.welcome_relay {
         let target = relay.target_dest_hash;
-        // peek_group_id внутри welcome_bytes — provider-state не нужен.
-        let group_id = match min_ratchet::peek_group_id(&relay.welcome_bytes) {
-            Ok(g) => g,
-            Err(e) => {
-                tracing::debug!(
-                    error = ?e,
-                    source = %hex::encode(lxmf.source_hash),
-                    "GROUP-FS F6 S4: welcome_relay peek_group_id failed — drop",
-                );
-                return true;
-            }
-        };
-        if !group_registry.am_member_of(&group_id) {
+        // group_id явно в wire (Welcome не peek'аем — он шифрует
+        // group_info). Forge-protection — am_member_of(group_id_из_wire).
+        let group_id = &relay.group_id;
+        if !group_registry.am_member_of(group_id) {
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
-                group = %hex::encode(&group_id),
+                group = %hex::encode(group_id),
                 "GROUP-FS F6 S4: welcome_relay для НЕ-нашей группы — drop \
                  (forge-protection)",
             );
@@ -529,7 +522,7 @@ async fn handle_incoming_group_meta<T: Transport>(
         let Some((dest_hash, target_pub)) = resolved else {
             tracing::debug!(
                 target = %hex::encode(target),
-                group = %hex::encode(&group_id),
+                group = %hex::encode(group_id),
                 "GROUP-FS F6 S4: welcome_relay forward — no path к target",
             );
             return true;
@@ -549,7 +542,7 @@ async fn handle_incoming_group_meta<T: Transport>(
         transport.broadcast(pkt.to_bytes()).await;
         tracing::debug!(
             target = %hex::encode(dest_hash),
-            group = %hex::encode(&group_id),
+            group = %hex::encode(group_id),
             "GROUP-FS F6 S4: welcome_relay forwarded as mls_welcome",
         );
         return true;
@@ -3118,7 +3111,7 @@ async fn handle_command<T: Transport>(
             let Some(path_entry) = path_table.get(&member_dest_hash) else {
                 tracing::debug!(
                     peer = %hex::encode(member_dest_hash),
-                    group = %hex::encode(&group_id),
+                    group = %hex::encode(group_id),
                     "AddGroupMember kp_req: no path — pending TTL handles retry",
                 );
                 return;
@@ -3134,7 +3127,7 @@ async fn handle_command<T: Transport>(
             transport.broadcast(pkt.to_bytes()).await;
             tracing::debug!(
                 peer = %hex::encode(member_dest_hash),
-                group = %hex::encode(&group_id),
+                group = %hex::encode(group_id),
                 "AddGroupMember: kp_req sent opportunistic",
             );
         }
