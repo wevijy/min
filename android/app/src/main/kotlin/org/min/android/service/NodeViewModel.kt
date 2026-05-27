@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
+import org.min.android.GroupReducer
 import org.min.android.GroupRole
 import org.min.android.GroupStore
 import org.min.android.MinApp
@@ -157,6 +158,14 @@ data class NodeUiState(
      * каждого NodeEvent::GroupCreated / GroupMemberAdded / GroupMemberInviteFailed.
      */
     val groups: List<GroupSummary> = emptyList(),
+    /**
+     * GROUP-FS F11-S4 (advisor honest-progress): на каждую группу — set
+     * dest_hash'ей приглашённых, чьи `min:kp_req` истекли по TTL=1h
+     * (NodeEvent.GroupMemberInviteFailed). UI рисует «Bob — не удалось
+     * пригласить»-chip; live-only (не персистится). Размер — самоограничивается
+     * через TTL=1h на Rust-стороне.
+     */
+    val groupMemberInviteFailed: Map<String, Set<String>> = emptyMap(),
 )
 
 /**
@@ -229,14 +238,33 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         ),
     )
 
+    /**
+     * F11-S4: own LXMF dest_hash (hex). Нужен для self-фильтра в group-event
+     * reducer (см. [GroupReducer]). Лениво загружается из identityLoad при
+     * старте VM. `null` до подгрузки — group-events skipping'ются с warning.
+     */
+    @Volatile
+    private var myDestHashHex: String? = null
+
     init {
         loadHistory()
         refreshGroups()
+        loadMyDestHash()
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
                 binder.events.collect { ev -> reduce(ev) }
             }
+        }
+    }
+
+    private fun loadMyDestHash() {
+        val identity = getApplication<MinApp>().activeIdentity ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                myDestHashHex = getApplication<MinApp>().nodeApi
+                    .identityLoad(identity).destinationHashHex
+            }.onFailure { Timber.w(it, "loadMyDestHash failed") }
         }
     }
 
@@ -266,6 +294,58 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun groupKnownMembers(gid: String): List<String> = groupStore.knownMembers(gid)
     fun groupRole(gid: String): GroupRole = groupStore.roleFor(gid)
+
+    /**
+     * F11-S4: FIFO очередь имён ОЖИДАЮЩИХ соответствующего GroupCreated event'a.
+     * Owner после `createGroup(name)` пушит сюда; reducer на GroupCreated с
+     * `members=[me]` забирает первое. Race-safe для нескольких createGroup
+     * подряд (порядок submission = порядок событий, gid'ы разные).
+     */
+    private val pendingCreateNames = ArrayDeque<String>()
+
+    /**
+     * F11-S4: создать MLS-группу. `name` сохраняется в FIFO, затем
+     * команда уходит в node_loop; имя применится при ближайшем
+     * NodeEvent::GroupCreated с `members=[me]`. `initialMembersHex` —
+     * dest_hash 16-байт hex без нашего.
+     */
+    fun createGroup(name: String, initialMembersHex: List<String>) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        pendingCreateNames.addLast(trimmed)
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.createGroup(trimmed, initialMembersHex)
+            }.onFailure {
+                Timber.w(it, "createGroup failed")
+                // Откатить имя на случай отказа FFI (не было события)
+                pendingCreateNames.remove(trimmed)
+            }
+        }
+    }
+
+    /** F11-S4: добавить участника в существующую группу (admin/owner action). */
+    fun addGroupMember(groupIdHex: String, memberDestHashHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.addGroupMember(groupIdHex, memberDestHashHex)
+            }.onFailure { Timber.w(it, "addGroupMember failed") }
+        }
+    }
+
+    /** F11-S5: отправить group app-message. send_id корреляции — carry. */
+    fun sendGroupMessage(groupIdHex: String, plaintext: String) {
+        val text = plaintext.trim()
+        if (text.isEmpty()) return
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.sendGroupMessage(null, groupIdHex, text)
+            }.onFailure { Timber.w(it, "sendGroupMessage failed") }
+        }
+    }
 
     /**
      * Backfill чатов/сообщений из on-device `messages.db` (FFI `history`,
@@ -671,6 +751,68 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         rostersRemovedSelf = st.rostersRemovedSelf + ev.rosterIdHex,
                     )
                 }
+            }
+            is NodeEvent.GroupCreated -> {
+                // F11-S4: owner после createGroup ИЛИ welcomed после kp_resp.
+                // Дискриминатор — `members.len()==1 && me`. См. GroupReducer doc.
+                val me = myDestHashHex
+                if (me == null) {
+                    Timber.w("GroupCreated arrived before myDestHashHex loaded; skipping")
+                    return
+                }
+                GroupReducer.onGroupCreated(
+                    store = groupStore,
+                    groupIdHex = ev.groupIdHex,
+                    memberHashesHex = ev.membersHex,
+                    myDestHashHex = me,
+                    pendingNames = pendingCreateNames,
+                )
+                refreshGroups()
+            }
+            is NodeEvent.GroupMemberAdded -> {
+                val me = myDestHashHex ?: return
+                // Self-фильтр на caller-уровне: F6 эмит GroupMemberAdded ТОЛЬКО
+                // для новоприсоединившихся, ≠ нас. Если Rust когда-то нарушит
+                // инвариант — GroupReducer hard-fail'ит, что лучше silent
+                // double-count.
+                if (ev.memberDestHashHex.lowercase() == me.lowercase()) return
+                GroupReducer.onGroupMemberAdded(
+                    store = groupStore,
+                    groupIdHex = ev.groupIdHex,
+                    memberDestHashHex = ev.memberDestHashHex,
+                    myDestHashHex = me,
+                )
+                refreshGroups()
+            }
+            is NodeEvent.GroupMemberInviteFailed -> {
+                // Pending kp_req TTL=1h истёк (offline / path-miss / refusal).
+                // store не трогаем (member никогда не был в knownMembers);
+                // выставляем UI-chip "не удалось пригласить" через state.
+                val (gid, member) = GroupReducer.onGroupMemberInviteFailed(
+                    ev.groupIdHex, ev.memberSourceHashHex,
+                )
+                _state.update { st ->
+                    val updated = st.groupMemberInviteFailed.toMutableMap()
+                    updated[gid] = (updated[gid] ?: emptySet()) + member
+                    st.copy(groupMemberInviteFailed = updated)
+                }
+            }
+            is NodeEvent.GroupCommitApplied -> {
+                // receiver-side подтверждение продвижения к новой epoch.
+                // UI-эффекта пока нет (member-diff = F9 carry); event служит
+                // для diagnostics/logging.
+                Timber.d(
+                    "GroupCommitApplied gid=%s epoch=%d",
+                    ev.groupIdHex, ev.newEpoch.toLong(),
+                )
+            }
+            is NodeEvent.GroupMessageReceived -> {
+                // F11-S5 scope: пока только логируем; chat-screen и persist
+                // подключим в следующем слайсе. Plaintext = UTF-8 байты.
+                Timber.d(
+                    "GroupMessageReceived gid=%s from=%s bytes=%d",
+                    ev.groupIdHex, ev.senderHex, ev.plaintext.size,
+                )
             }
             else -> {}
         }

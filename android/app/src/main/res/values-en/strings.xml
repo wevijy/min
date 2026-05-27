@@ -322,4 +322,10 @@
     <string name="groups_role_admin">Admin</string>
     <string name="groups_role_member">Member</string>
     <string name="groups_row_sub">%1$d members · %2$s</string>
+    <string name="groups_create_title">New group</string>
+    <string name="groups_create_confirm">Create</string>
+    <string name="groups_cancel">Cancel</string>
+    <string name="groups_name_label">Name</string>
+    <string name="groups_members_label">Members</string>
+    <string name="groups_members_empty">Add contacts to your chats first.</string>
 </resources>

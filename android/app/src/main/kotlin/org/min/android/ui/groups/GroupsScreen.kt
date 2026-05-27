@@ -6,20 +6,30 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -38,11 +48,11 @@ import org.min.android.ui.components.ScreenHeader
 fun GroupsScreen(
     nodeVm: NodeViewModel,
     onBack: () -> Unit,
-    onCreate: () -> Unit,
     onOpenGroup: (groupIdHex: String, name: String) -> Unit,
 ) {
     val state by nodeVm.state.collectAsState()
     val groups = state.groups
+    var showCreate by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -68,7 +78,7 @@ fun GroupsScreen(
                 }
             }
             FloatingActionButton(
-                onClick = onCreate,
+                onClick = { showCreate = true },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(20.dp),
@@ -80,6 +90,107 @@ fun GroupsScreen(
             }
         }
     }
+
+    if (showCreate) {
+        // F11-S4: контакты из state.chats (известные нам peer-hash'и с
+        // именами). Используем uniq-by-hex (превью могут дублироваться).
+        val contacts = state.chats
+            .distinctBy { it.peerHashHex }
+            .map { it.peerHashHex to it.name.ifBlank { it.peerHashHex.take(8) } }
+        CreateGroupDialog(
+            contacts = contacts,
+            onDismiss = { showCreate = false },
+            onCreate = { name, selectedHashes ->
+                nodeVm.createGroup(name, selectedHashes)
+                showCreate = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun CreateGroupDialog(
+    contacts: List<Pair<String, String>>, // (hashHex, displayName)
+    onDismiss: () -> Unit,
+    onCreate: (name: String, selectedHashes: List<String>) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    val selected = remember { mutableStateOf(setOf<String>()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.groups_create_title)) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(64) },
+                    label = { Text(stringResource(R.string.groups_name_label)) },
+                    singleLine = true,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    stringResource(R.string.groups_members_label),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                if (contacts.isEmpty()) {
+                    Text(
+                        stringResource(R.string.groups_members_empty),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp),
+                    ) {
+                        items(contacts, key = { it.first }) { (hash, displayName) ->
+                            val isOn = hash in selected.value
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selected.value = if (isOn) {
+                                            selected.value - hash
+                                        } else {
+                                            selected.value + hash
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = isOn, onCheckedChange = null)
+                                Spacer(modifier = Modifier.height(0.dp))
+                                Text(
+                                    text = displayName,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .padding(start = 8.dp)
+                                        .fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onCreate(name.trim(), selected.value.toList()) },
+                enabled = name.trim().isNotEmpty(),
+            ) {
+                Text(stringResource(R.string.groups_create_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.groups_cancel))
+            }
+        },
+    )
 }
 
 @Composable

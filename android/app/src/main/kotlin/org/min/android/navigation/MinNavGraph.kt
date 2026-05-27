@@ -150,7 +150,6 @@ fun MinNavGraph(
             GroupsScreen(
                 nodeVm = nodeVm,
                 onBack = { navController.popBackStack() },
-                onCreate = { /* F11-S4: open create-group dialog */ },
                 onOpenGroup = { _, _ -> /* F11-S5: open group chat */ },
             )
         }

@@ -325,4 +325,10 @@
     <string name="groups_role_admin">Админ</string>
     <string name="groups_role_member">Участник</string>
     <string name="groups_row_sub">%1$d участн. · %2$s</string>
+    <string name="groups_create_title">Новая группа</string>
+    <string name="groups_create_confirm">Создать</string>
+    <string name="groups_cancel">Отмена</string>
+    <string name="groups_name_label">Название</string>
+    <string name="groups_members_label">Участники</string>
+    <string name="groups_members_empty">Сначала добавьте контакты в чаты.</string>
 </resources>
