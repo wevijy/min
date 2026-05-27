@@ -205,6 +205,13 @@ struct GroupEntry {
     /// [`encode_entry_blob`] (внутренний контракт sealed-blob'а — НЕ
     /// SQL миграция).
     dest_hash_map: HashMap<[u8; 16], Vec<u8>>,
+    /// GROUP-FS F9: sticky `previous_membership`-флаг (in-memory зеркало
+    /// `mls_groups.previous_membership`). При rejoin handle_welcome
+    /// читает существующий row → если был tombstone (prev=true) → новая
+    /// активная entry наследует флаг (sticky-семантика). Все save_cas
+    /// сайты передают это поле в store, что предотвращает молчаливый
+    /// reset через UPSERT.
+    previous_membership: bool,
 }
 
 /// F8 S1: результат `remove_member`. Caller (`node_loop`) fan-out'ит
@@ -442,6 +449,7 @@ impl GroupRegistry {
                 credential_pk,
                 persisted_version: new_version,
                 dest_hash_map,
+                previous_membership: false,
             },
         );
 
@@ -534,7 +542,7 @@ impl GroupRegistry {
                 &entry.credential_pk,
                 &blob,
                 new_epoch,
-                /* previous_membership = */ false,
+                entry.previous_membership,
                 /* expected_version = */ entry.persisted_version,
             )
             .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
@@ -582,15 +590,27 @@ impl GroupRegistry {
         let dest_hash_map: HashMap<[u8; 16], Vec<u8>> = HashMap::new();
         let blob = encode_entry_blob(&session_blob, &dest_hash_map);
 
-        // Save-before-emit. У нас для этой группы prior row нет ⇒ expected=0.
+        // F9: rejoin-aware save. Если row уже есть (мы ранее покидали группу
+        // через leave_group → tombstone с prev=true), то новый Welcome
+        // должен (a) использовать current version как expected (rollback-
+        // protection) и (b) sticky preserve `previous_membership`. Если row
+        // нет (fresh-join) — expected=0, prev=false.
+        let prior = store
+            .mls_group_load(&group_id)
+            .map_err(|e| GroupRegistryError::Store(format!("mls_group_load: {e}")))?;
+        let (expected_version, previous_membership) = match prior.as_ref() {
+            Some(r) => (r.version, r.previous_membership),
+            None => (0, false),
+        };
+
         let new_version = store
             .mls_group_save_cas(
                 &group_id,
                 &credential_pk,
                 &blob,
                 joined_epoch,
-                /* previous_membership = */ false,
-                /* expected_version = */ 0,
+                previous_membership,
+                expected_version,
             )
             .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
 
@@ -601,6 +621,7 @@ impl GroupRegistry {
                 credential_pk,
                 persisted_version: new_version,
                 dest_hash_map,
+                previous_membership,
             },
         );
 
@@ -668,7 +689,7 @@ impl GroupRegistry {
                 &entry.credential_pk,
                 &blob,
                 new_epoch,
-                /* previous_membership = */ false,
+                entry.previous_membership,
                 /* expected_version = */ entry.persisted_version,
             )
             .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
@@ -740,7 +761,7 @@ impl GroupRegistry {
                 &entry.credential_pk,
                 &blob,
                 new_epoch,
-                /* previous_membership = */ false,
+                entry.previous_membership,
                 /* expected_version = */ entry.persisted_version,
             )
             .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
@@ -766,7 +787,16 @@ impl GroupRegistry {
     /// (carry [F8-leave-warn-ui]).
     ///
     /// Возвращает `fanout_targets` = credentials оставшихся (excluding
-    /// self) на момент leave. Затем dropает entry и удаляет row.
+    /// self) на момент leave. Затем сохраняет tombstone-row
+    /// (`blob=&[]`, `previous_membership=true`) и dropает in-memory entry.
+    ///
+    /// **F9 tombstone-семантика**: row сохраняется (НЕ удаляется), чтобы
+    /// при повторном Welcome для того же `group_id` (rejoin) UI мог
+    /// различить «вы снова в группе X» vs «вы вступили в новую группу X»
+    /// (см. `mls_groups.previous_membership` doc + plans/group-fs-mls.md F9).
+    /// Blob zerorized'ится (`&[]`) — старый MLS-snapshot после leave
+    /// бесполезен для дальнейших операций, а forward-secrecy для leaver'а
+    /// не страдает (оставшиеся продвинут epoch без него).
     pub fn leave_group(
         &mut self,
         group_id: &[u8],
@@ -779,16 +809,29 @@ impl GroupRegistry {
             ))
         })?;
         let fanout_targets = entry.session.other_members_credentials();
+        let credential_pk = entry.credential_pk.clone();
+        let expected_version = entry.persisted_version;
+        let leave_epoch = entry.session.current_epoch();
 
-        // Drop local state + delete row. Idempotent (mls_group_delete
-        // невидимая ошибка не валит — но мы только что .get'ом убедились).
-        self.groups.remove(group_id);
+        // F9 tombstone: blob=&[] + previous_membership=true. CAS expected
+        // = текущая версия (atomic; UPSERT даже на пустой blob сохраняет
+        // флаг). Сохраняем credential_pk/epoch как были на момент leave
+        // (для list_by_cred — этот identity всё ещё «был» в группе).
         store
-            .mls_group_delete(group_id)
-            .map_err(|e| GroupRegistryError::Store(format!("mls_group_delete: {e}")))?;
+            .mls_group_save_cas(
+                group_id,
+                &credential_pk,
+                /* state_bytes = */ &[],
+                leave_epoch,
+                /* previous_membership = */ true,
+                expected_version,
+            )
+            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas tombstone: {e}")))?;
 
-        // Также чистим pending-invites и outstanding fan-outs для этой группы,
-        // чтобы tick'и больше ничего не пытались делать.
+        // Drop local state. Pending-invites / outstanding fan-outs / buffered
+        // app-msg'и для этой группы больше не нужны (tick'и не должны
+        // ничего пытаться делать после leave).
+        self.groups.remove(group_id);
         self.pending_invites
             .retain(|_, p| p.group_id.as_slice() != group_id);
         self.outstanding_fanouts.remove(group_id);
@@ -1598,13 +1641,17 @@ mod tests {
         assert!(!alice_reg.am_member_of(&gid), "локальный entry дропнут");
         assert!(alice_reg.session_mut(&gid).is_none());
 
-        // Row удалён.
-        let row = alice_store.mls_group_load(&gid).expect("load");
-        assert!(row.is_none(), "row удалён из mls_groups");
+        // F9 tombstone: row сохранён, blob пуст, previous_membership=true.
+        let row = alice_store
+            .mls_group_load(&gid)
+            .expect("load")
+            .expect("row остался tombstone'ом");
+        assert!(row.blob.is_empty(), "blob zerorized после leave");
+        assert!(row.previous_membership, "previous_membership=true sticky");
 
-        // Повторный leave → Err (idempotent).
+        // Повторный leave → Err (in-memory entry уже дропнут).
         let again = alice_reg.leave_group(&gid, &mut alice_store);
-        assert!(again.is_err(), "повторный leave Err (already gone)");
+        assert!(again.is_err(), "повторный leave Err (entry уже dropped)");
     }
 
     #[test]
@@ -1649,5 +1696,201 @@ mod tests {
         let (_, map) = decode_entry_blob(&row.blob).expect("decode");
         assert_eq!(map.len(), 1, "alice persist'нула ровно 1 entry (bob)");
         assert!(map.contains_key(&bob_dest), "bob_dest → credential");
+    }
+
+    // ===== F9 S1 unit tests =====
+
+    #[test]
+    fn f9_leave_creates_tombstone_blob_empty_prev_true() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; 16] = bob.public().hash();
+
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .unwrap();
+        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let _ = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .unwrap()
+            .unwrap();
+
+        let row_before = alice_store
+            .mls_group_load(&gid)
+            .unwrap()
+            .expect("row exists pre-leave");
+        assert!(!row_before.blob.is_empty(), "blob непустой пока в группе");
+        assert!(!row_before.previous_membership, "prev=false до leave");
+
+        alice_reg.leave_group(&gid, &mut alice_store).unwrap();
+
+        let row_after = alice_store
+            .mls_group_load(&gid)
+            .unwrap()
+            .expect("tombstone остался");
+        assert!(row_after.blob.is_empty(), "blob=&[] tombstone");
+        assert!(row_after.previous_membership, "prev=true sticky");
+        assert!(
+            row_after.version > row_before.version,
+            "version инкрементирован атомарно через save_cas"
+        );
+    }
+
+    #[test]
+    fn f9_welcome_fresh_join_sets_prev_false() {
+        // Control: первый Welcome (нет prior row) → prev=false, expected=0.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; 16] = bob.public().hash();
+
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut bob_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .unwrap();
+        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let kp_out = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .unwrap()
+            .unwrap();
+        bob_reg
+            .handle_welcome(&bob, &kp_out.welcome_bytes, &mut bob_store)
+            .unwrap();
+
+        let bob_row = bob_store
+            .mls_group_load(&gid)
+            .unwrap()
+            .expect("bob row exists");
+        assert!(
+            !bob_row.previous_membership,
+            "fresh-join: prev=false (никогда не был в группе)"
+        );
+    }
+
+    #[test]
+    fn f9_welcome_after_leave_preserves_prev_true() {
+        // Sticky-семантика: Bob join → leave (tombstone prev=true).
+        // Alice (по плану F9 — реагирует на min:mls_left через node_loop
+        // вызовом remove_member; здесь имитируем это прямым remove_member,
+        // т.к. это unit-тест GroupRegistry, не node_loop) → re-invite Bob
+        // (новый KP) → Bob handle_welcome → row.prev остаётся true.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; 16] = bob.public().hash();
+
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut bob_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+
+        // Round 1: create + invite + welcome.
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .unwrap();
+        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let kp_out = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .unwrap()
+            .unwrap();
+        bob_reg
+            .handle_welcome(&bob, &kp_out.welcome_bytes, &mut bob_store)
+            .unwrap();
+
+        // Bob leaves → tombstone prev=true.
+        bob_reg.leave_group(&gid, &mut bob_store).unwrap();
+        let row_post_leave = bob_store
+            .mls_group_load(&gid)
+            .unwrap()
+            .expect("tombstone");
+        assert!(row_post_leave.previous_membership);
+        let leave_version = row_post_leave.version;
+
+        // Alice реагирует на min:mls_left = remove Bob со своей стороны
+        // (освобождает leaf-slot Bob'а; openmls отвергнет duplicate
+        // signature-key иначе на повторном add_member).
+        alice_reg
+            .remove_member(&gid, bob_dest, &mut alice_store)
+            .unwrap();
+
+        // Round 2: Alice re-invites Bob.
+        alice_reg
+            .register_pending_invite(&gid, bob_dest, 2_000)
+            .unwrap();
+        let bob_kp2 = bob_reg.handle_kp_request(&bob).unwrap();
+        let kp_out2 = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp2, &mut alice_store)
+            .unwrap()
+            .unwrap();
+        bob_reg
+            .handle_welcome(&bob, &kp_out2.welcome_bytes, &mut bob_store)
+            .unwrap();
+
+        let row_post_rejoin = bob_store
+            .mls_group_load(&gid)
+            .unwrap()
+            .expect("rejoin row");
+        assert!(
+            row_post_rejoin.previous_membership,
+            "rejoin sticky: prev=true PRESERVED"
+        );
+        assert!(!row_post_rejoin.blob.is_empty(), "blob непустой после rejoin");
+        assert!(
+            row_post_rejoin.version > leave_version,
+            "version продвинут после rejoin (CAS expected=leave_version)"
+        );
+    }
+
+    #[test]
+    fn f9_welcome_after_leave_group_id_preserved() {
+        // F9 group_id-preservation: rejoin использует тот же group_id, что
+        // и первый join — старая локальная история (другой механизм) будет
+        // линковаться. Здесь — точечный assert byte-equal gid pre/post.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; 16] = bob.public().hash();
+
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut bob_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .unwrap();
+        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let kp_out = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .unwrap()
+            .unwrap();
+        let out1 = bob_reg
+            .handle_welcome(&bob, &kp_out.welcome_bytes, &mut bob_store)
+            .unwrap();
+
+        bob_reg.leave_group(&gid, &mut bob_store).unwrap();
+        alice_reg
+            .remove_member(&gid, bob_dest, &mut alice_store)
+            .unwrap();
+
+        alice_reg
+            .register_pending_invite(&gid, bob_dest, 2_000)
+            .unwrap();
+        let bob_kp2 = bob_reg.handle_kp_request(&bob).unwrap();
+        let kp_out2 = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp2, &mut alice_store)
+            .unwrap()
+            .unwrap();
+        let out2 = bob_reg
+            .handle_welcome(&bob, &kp_out2.welcome_bytes, &mut bob_store)
+            .unwrap();
+
+        assert_eq!(out1.group_id, gid, "первый join group_id == создаваемому");
+        assert_eq!(out2.group_id, gid, "rejoin group_id == первоначальному");
     }
 }
