@@ -20,8 +20,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,12 +72,26 @@ fun GroupChatScreen(
     val messages = state.groupMessages[gid] ?: emptyList()
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    var menuOpen by remember { mutableStateOf(false) }
     var showAddMember by remember { mutableStateOf(false) }
+    // F8 S4: state-флаги для Remove + Leave диалогов.
+    var showRemoveMember by remember { mutableStateOf(false) }
+    var showLeaveConfirm by remember { mutableStateOf(false) }
     // F11-S6: только owner/admin может приглашать. На welcomed-нам пути роль
-    // Member (см. GroupReducer) — кнопку прячем.
+    // Member (см. GroupReducer) — соответствующие пункты прячем.
     val role = remember(gid, state.groups) { nodeVm.groupRole(gid) }
     val canInvite = role == org.min.android.GroupRole.Owner ||
         role == org.min.android.GroupRole.Admin
+    // F8 S4: после GroupLeft event NodeViewModel выкидывает gid из
+    // state.groups — это сигнал navigate-back. Не вызываем onBack при
+    // первом composition'е (когда gid ещё мог не успеть загрузиться):
+    // smoke-проверяем что хотя бы один раз состав появлялся.
+    val groupStillExists = state.groups.any { it.groupIdHex == gid }
+    LaunchedEffect(groupStillExists, state.groups.size) {
+        if (!groupStillExists && state.groups.isNotEmpty()) {
+            onBack()
+        }
+    }
 
     // Авто-скролл вниз при новом сообщении.
     LaunchedEffect(messages.size) {
@@ -94,14 +111,40 @@ fun GroupChatScreen(
             title = groupName,
             onBack = onBack,
             right = {
-                if (canInvite) {
-                    IconButton(onClick = { showAddMember = true }) {
-                        Icon(
-                            Icons.Default.Add,
-                            contentDescription = stringResource(R.string.group_chat_add_member),
-                            tint = MaterialTheme.colorScheme.primary,
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = stringResource(R.string.group_chat_menu),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    if (canInvite) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.group_chat_add_member)) },
+                            onClick = {
+                                menuOpen = false
+                                showAddMember = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.group_chat_remove_member)) },
+                            onClick = {
+                                menuOpen = false
+                                showRemoveMember = true
+                            },
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.group_chat_leave)) },
+                        onClick = {
+                            menuOpen = false
+                            showLeaveConfirm = true
+                        },
+                    )
                 }
             },
         )
@@ -172,6 +215,128 @@ fun GroupChatScreen(
             },
         )
     }
+
+    if (showRemoveMember) {
+        // F8 S4: список ИЗВЕСТНЫХ членов как кандидатов на удаление.
+        // Имена через contactName fallback на hex-prefix (как Bubble).
+        val members = nodeVm.groupKnownMembers(gid)
+            .map { it to (nodeVm.contactName(it) ?: it.take(8)) }
+        RemoveGroupMemberDialog(
+            members = members,
+            onDismiss = { showRemoveMember = false },
+            onRemove = { selected ->
+                selected.forEach { hash -> nodeVm.removeGroupMember(gid, hash) }
+                showRemoveMember = false
+            },
+        )
+    }
+
+    if (showLeaveConfirm) {
+        LeaveGroupConfirmDialog(
+            groupName = groupName,
+            onDismiss = { showLeaveConfirm = false },
+            onConfirm = {
+                showLeaveConfirm = false
+                nodeVm.leaveGroup(gid)
+                // nav-back делает LaunchedEffect(groupStillExists), когда
+                // GroupLeft event обновит state.groups.
+            },
+        )
+    }
+}
+
+@Composable
+private fun RemoveGroupMemberDialog(
+    members: List<Pair<String, String>>,
+    onDismiss: () -> Unit,
+    onRemove: (selected: List<String>) -> Unit,
+) {
+    val selected = remember { mutableStateOf(setOf<String>()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.group_remove_title)) },
+        text = {
+            if (members.isEmpty()) {
+                Text(
+                    stringResource(R.string.group_remove_no_members),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                ) {
+                    items(members, key = { it.first }) { (hash, displayName) ->
+                        val isOn = hash in selected.value
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selected.value = if (isOn) {
+                                        selected.value - hash
+                                    } else {
+                                        selected.value + hash
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = isOn, onCheckedChange = null)
+                            Text(
+                                text = displayName,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onRemove(selected.value.toList()) },
+                enabled = selected.value.isNotEmpty(),
+            ) {
+                Text(stringResource(R.string.group_remove_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.groups_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun LeaveGroupConfirmDialog(
+    groupName: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.group_leave_title)) },
+        text = {
+            Text(
+                text = stringResource(R.string.group_leave_body, groupName),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.group_leave_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.groups_cancel))
+            }
+        },
+    )
 }
 
 @Composable

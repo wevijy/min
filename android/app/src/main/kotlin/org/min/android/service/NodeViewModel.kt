@@ -356,6 +356,30 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** F8 S4: удалить участника из группы (owner-only действие). */
+    fun removeGroupMember(groupIdHex: String, memberDestHashHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.removeGroupMember(groupIdHex, memberDestHashHex)
+            }.onFailure { Timber.w(it, "removeGroupMember failed") }
+        }
+    }
+
+    /**
+     * F8 S4: добровольно покинуть группу. Local-drop self-side; best-effort
+     * `min:mls_left` hint оставшимся (Rust). Caller (UI) должен nav-back
+     * после GroupLeft event'а.
+     */
+    fun leaveGroup(groupIdHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.leaveGroup(groupIdHex)
+            }.onFailure { Timber.w(it, "leaveGroup failed") }
+        }
+    }
+
     /**
      * F11-S5: отправить group app-message. Local-echo синхронный
      * (mine=true), плюс async FFI call (Rust fan-out'ит по other-members,
@@ -866,6 +890,44 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     updated[gid] = current + msg
                     st.copy(groupMessages = updated)
                 }
+            }
+            is NodeEvent.GroupMemberRemoved -> {
+                // F8 S4: owner-side эмит — кто-то удалён из группы. Сбрасываем
+                // его из knownMembers + refresh.
+                val me = myDestHashHex ?: return
+                if (ev.memberDestHashHex.lowercase() == me.lowercase()) return
+                GroupReducer.onGroupMemberRemoved(
+                    store = groupStore,
+                    groupIdHex = ev.groupIdHex,
+                    memberDestHashHex = ev.memberDestHashHex,
+                    myDestHashHex = me,
+                )
+                refreshGroups()
+            }
+            is NodeEvent.GroupLeft -> {
+                // F8 S4: self-leave подтверждение от Rust. Чистим store
+                // + state.groupMessages для gid. UI (GroupChatScreen)
+                // делает nav-back через свой LaunchedEffect(groups).
+                val gid = ev.groupIdHex.lowercase()
+                GroupReducer.onGroupLeft(groupStore, gid)
+                _state.update { st ->
+                    val updatedMsgs = st.groupMessages.toMutableMap()
+                    updatedMsgs.remove(gid)
+                    st.copy(groupMessages = updatedMsgs)
+                }
+                refreshGroups()
+            }
+            is NodeEvent.GroupMemberLeft -> {
+                // F8 S4: hint от уходящего члена (member_identity_hash —
+                // identity hash, не LXMF dest_hash). MVP: лог + ничего
+                // store не трогаем (epoch остальных НЕ продвинут авто-
+                // матически; нужен owner-driven Remove). Carry: UI prompt
+                // для owner'а на ручной remove.
+                Timber.d(
+                    "GroupMemberLeft hint: gid=%s member_identity=%s",
+                    ev.groupIdHex,
+                    ev.memberIdentityHashHex,
+                )
             }
             else -> {}
         }

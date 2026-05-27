@@ -335,4 +335,13 @@
     <string name="group_add_title">Add members</string>
     <string name="group_add_confirm">Add</string>
     <string name="group_add_no_candidates">All your contacts are already in this group.</string>
+    <string name="group_chat_menu">Group menu</string>
+    <string name="group_chat_remove_member">Remove member</string>
+    <string name="group_chat_leave">Leave group</string>
+    <string name="group_remove_title">Remove members</string>
+    <string name="group_remove_confirm">Remove</string>
+    <string name="group_remove_no_members">No other members in this group.</string>
+    <string name="group_leave_title">Leave group?</string>
+    <string name="group_leave_body">You will leave \"%1$s\". Local messages of this group will be removed.</string>
+    <string name="group_leave_confirm">Leave</string>
 </resources>

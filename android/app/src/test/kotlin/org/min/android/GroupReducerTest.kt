@@ -107,4 +107,44 @@ class GroupReducerTest {
         val pair = GroupReducer.onGroupMemberInviteFailed(GID.uppercase(), ALICE.uppercase())
         assertEquals(GID to ALICE, pair)
     }
+
+    // ===== F8 S4 unit tests =====
+
+    @Test
+    fun on_member_removed_drops_from_known_members() {
+        val store = GroupStore(FakeRedPrefs())
+        GroupReducer.onGroupMemberAdded(store, GID, ALICE, ME)
+        GroupReducer.onGroupMemberAdded(store, GID, BOB, ME)
+        GroupReducer.onGroupMemberRemoved(store, GID, ALICE, ME)
+        assertEquals(listOf(BOB), store.knownMembers(GID))
+    }
+
+    @Test
+    fun on_member_removed_idempotent_for_unknown() {
+        val store = GroupStore(FakeRedPrefs())
+        GroupReducer.onGroupMemberRemoved(store, GID, ALICE, ME)
+        assertEquals(emptyList<String>(), store.knownMembers(GID))
+    }
+
+    @Test
+    fun on_member_removed_rejects_self_hard() {
+        val store = GroupStore(FakeRedPrefs())
+        assertThrows(IllegalArgumentException::class.java) {
+            GroupReducer.onGroupMemberRemoved(store, GID, ME, ME)
+        }
+    }
+
+    @Test
+    fun on_left_forgets_group_state() {
+        val store = GroupStore(FakeRedPrefs())
+        store.setName(GID, "Family")
+        store.setRole(GID, GroupRole.Member)
+        GroupReducer.onGroupMemberAdded(store, GID, ALICE, ME)
+        assertEquals("Family", store.nameFor(GID))
+        GroupReducer.onGroupLeft(store, GID)
+        assertNull(store.nameFor(GID))
+        // `fromWire(null)` fallback = Member (см. GroupRole.fromWire).
+        assertEquals(GroupRole.Member, store.roleFor(GID))
+        assertEquals(emptyList<String>(), store.knownMembers(GID))
+    }
 }

@@ -74,4 +74,36 @@ object GroupReducer {
         groupIdHex: String,
         memberSourceHashHex: String,
     ): Pair<String, String> = groupIdHex.lowercase() to memberSourceHashHex.lowercase()
+
+    /**
+     * `NodeEvent::GroupMemberRemoved` (F8 S1) — owner-side эмит после
+     * `remove_member` + Commit fan-out. Сторонние члены (welcomed) получают
+     * это через `GroupCommitApplied` (epoch advanced) и diff — но в F8 S1
+     * receiver-side событие НЕ эмитится: текущий редьюсер обрабатывает
+     * только owner self-эмит. Side-effect: `removeKnownMember(member)`.
+     * Hard-fail self-protection: я не могу быть в knownMembers, и UI
+     * gate'у нельзя удалить себя через эту арку (для self → LeaveGroup).
+     */
+    fun onGroupMemberRemoved(
+        store: GroupStore,
+        groupIdHex: String,
+        memberDestHashHex: String,
+        myDestHashHex: String,
+    ) {
+        val gid = groupIdHex.lowercase()
+        val member = memberDestHashHex.lowercase()
+        require(member != myDestHashHex.lowercase()) {
+            "GroupMemberRemoved must not target self (group=$gid)"
+        }
+        store.removeKnownMember(gid, member)
+    }
+
+    /**
+     * `NodeEvent::GroupLeft` (F8 S2) — self leaving. Side-effect:
+     * `store.forget(gid)`. Дальнейшая чистка (state.groups/groupMessages) —
+     * на caller'е (он также triggers nav-back).
+     */
+    fun onGroupLeft(store: GroupStore, groupIdHex: String) {
+        store.forget(groupIdHex.lowercase())
+    }
 }

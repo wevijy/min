@@ -338,4 +338,13 @@
     <string name="group_add_title">Добавить участников</string>
     <string name="group_add_confirm">Добавить</string>
     <string name="group_add_no_candidates">Все ваши контакты уже в этой группе.</string>
+    <string name="group_chat_menu">Меню группы</string>
+    <string name="group_chat_remove_member">Удалить участника</string>
+    <string name="group_chat_leave">Покинуть группу</string>
+    <string name="group_remove_title">Удалить участников</string>
+    <string name="group_remove_confirm">Удалить</string>
+    <string name="group_remove_no_members">В группе нет других участников.</string>
+    <string name="group_leave_title">Покинуть группу?</string>
+    <string name="group_leave_body">Вы покинете «%1$s». Локальные сообщения этой группы будут удалены.</string>
+    <string name="group_leave_confirm">Покинуть</string>
 </resources>
