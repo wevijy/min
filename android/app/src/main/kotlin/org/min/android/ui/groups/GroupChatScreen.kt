@@ -83,14 +83,16 @@ fun GroupChatScreen(
     val canInvite = role == org.min.android.GroupRole.Owner ||
         role == org.min.android.GroupRole.Admin
     // F8 S4: после GroupLeft event NodeViewModel выкидывает gid из
-    // state.groups — это сигнал navigate-back. Не вызываем onBack при
-    // первом composition'е (когда gid ещё мог не успеть загрузиться):
-    // smoke-проверяем что хотя бы один раз состав появлялся.
+    // state.groups — это сигнал navigate-back. Защита от false-positive
+    // на initial composition (state.groups ещё пуст / gid не успел
+    // подтянуться): запоминаем «группа хотя бы раз появлялась»
+    // — только после этого триггерим onBack(). Без этого track-flag'а
+    // юзер с ровно одной группой залипает после leave (advisor F8 fix).
     val groupStillExists = state.groups.any { it.groupIdHex == gid }
-    LaunchedEffect(groupStillExists, state.groups.size) {
-        if (!groupStillExists && state.groups.isNotEmpty()) {
-            onBack()
-        }
+    var hasBeenPresent by remember { mutableStateOf(false) }
+    LaunchedEffect(groupStillExists) {
+        if (groupStillExists) hasBeenPresent = true
+        if (hasBeenPresent && !groupStillExists) onBack()
     }
 
     // Авто-скролл вниз при новом сообщении.
