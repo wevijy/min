@@ -2706,6 +2706,67 @@ impl NodeApi {
         Ok(send_id)
     }
 
+    /// GROUP-FS F8 S3: удалить члена из существующей MLS-группы.
+    /// Owner-only de facto (см. carry `[F8-admin-remove-opportunistic-map]`).
+    /// `group_id_hex` — `Session::group_id_bytes` (hex);
+    /// `member_dest_hash_hex` — LXMF dest-hash удаляемого. node_loop делает
+    /// `Session::remove_member_by_identity` + Commit fan-out HIT-only к
+    /// оставшимся. UI прогресс через `GroupMemberRemoved`. На failure
+    /// (unknown group / unknown member / self) — silent log + ничего
+    /// не эмит (carry: добавить `GroupMemberRemoveFailed`-event если UI
+    /// потребуется feedback). См. `NodeCommand::RemoveGroupMember`.
+    pub async fn remove_group_member(
+        &self,
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+    ) -> Result<(), FfiError> {
+        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
+            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
+        })?;
+        let member_dest_hash = parse_dest_hash(&member_dest_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::RemoveGroupMember {
+                group_id,
+                member_dest_hash,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// GROUP-FS F8 S3: добровольно покинуть MLS-группу. Local-drop +
+    /// best-effort `min:mls_left` hint оставшимся через path_table.
+    /// Honest-boundary: openmls 0.8 не экспортит SelfRemove → epoch
+    /// остальных НЕ продвигается автомат-ически; owner должен вручную
+    /// сделать `remove_group_member` чтобы убрать leaf ушедшего (см.
+    /// carry `[F8-mls-self-remove-propose]`). UI на self-side получает
+    /// `GroupLeft`, на peer-side — `GroupMemberLeft`. См.
+    /// `NodeCommand::LeaveGroup`.
+    pub async fn leave_group(&self, group_id_hex: String) -> Result<(), FfiError> {
+        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
+            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
+        })?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::LeaveGroup { group_id })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
     /// A-S4d: отправить LXMF поверх Established secure session.
     /// Strict-explicit: нет session ⇒ caller получит SendStatus::Failed
     /// через `NodeEvent::SendReceipt` (НЕ молчаливый fallback).
