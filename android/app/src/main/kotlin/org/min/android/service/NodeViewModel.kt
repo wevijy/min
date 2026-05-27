@@ -369,7 +369,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val me = myDestHashHex?.lowercase() ?: "me"
         val now = System.currentTimeMillis()
         val msg = GroupMsg(
-            id = "gtx-$now-${text.hashCode()}",
+            id = "gtx-$now-${java.util.UUID.randomUUID()}",
             mine = true,
             senderHex = me,
             text = text,
@@ -854,7 +854,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 val gid = ev.groupIdHex.lowercase()
                 val text = ev.plaintext.toString(Charsets.UTF_8)
                 val msg = GroupMsg(
-                    id = "grx-${System.currentTimeMillis()}-${text.hashCode()}",
+                    id = "grx-${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}",
                     mine = false,
                     senderHex = ev.senderHex.lowercase(),
                     text = text,
