@@ -577,6 +577,44 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         return true;
     }
 
+    // (4d) GROUP-FS F9 S3: incoming min:mls_kicked — owner notif «вас
+    // удалили из группы». Forge-protection: must be current member
+    // соответствующей группы (am_member_of); SEC-5 strip уже отбросил
+    // unverified. Carry `[F9-kicked-sender-must-be-owner]` — production-
+    // grade требует проверки sender==owner (сейчас любой verified-member
+    // может ложно «kick'нуть»; trade-off: MVP-honest-boundary).
+    //
+    // Effect: tombstone-leave (мirror NodeCommand::LeaveGroup но без
+    // fan-out) → previous_membership=true sticky + drop in-memory entry.
+    if let Some(ref group_id) = lxmf.mls_kicked {
+        if !group_registry.am_member_of(group_id) {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(group_id),
+                "GROUP-FS F9 S3: mls_kicked для не-нашей группы — drop",
+            );
+            return true;
+        }
+        match group_registry.leave_group(group_id, store) {
+            Ok(_) => {
+                emit(tx, NodeEvent::GroupKicked { group_id: group_id.clone() });
+                tracing::debug!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(group_id),
+                    "GROUP-FS F9 S3: GroupKicked tombstoned",
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = ?e,
+                    group = %hex::encode(group_id),
+                    "GROUP-FS F9 S3: leave_group on kicked failed",
+                );
+            }
+        }
+        return true;
+    }
+
     // (5) GROUP-FS F5: incoming application-сообщение группы. Лукап
     // сессии по group_id; Session::decrypt самоверифицирует MLS-уровень.
     if let Some(ref app) = lxmf.group_msg {
@@ -3239,6 +3277,44 @@ async fn handle_command<T: Transport>(
                 );
             }
 
+            // GROUP-FS F9 S3: min:mls_kicked hint удалённому (best-effort
+            // HIT-only opportunistic, mirror F8 mls_left fan-out). Receiver
+            // mark'ает previous_membership=true + drop'ает local entry.
+            // Сам по себе НЕ MLS-Commit; продвижение epoch'и происходит на
+            // оставшихся через Commit выше. Удалённый узнаёт о факте через
+            // (a) apply_commit (если он получит наш Commit — он его не
+            // декриптит после remove) или (b) этот mls_kicked notif.
+            let kicked_dest = outcome.removed_dest_hash;
+            let kicked_pub = path_table
+                .destinations()
+                .find_map(|(d, entry)| (*d == kicked_dest).then(|| entry.public_identity.clone()));
+            if let Some(target_pub) = kicked_pub {
+                let signed_lxmf = min_lxmf::build_mls_kicked(
+                    me,
+                    kicked_dest,
+                    now_f64,
+                    &group_id,
+                );
+                let envelope = min_crypto::encrypt(&target_pub, &signed_lxmf);
+                let pkt = DataPacket::new(
+                    kicked_dest,
+                    envelope,
+                    min_packet::CONTEXT_NONE,
+                );
+                transport.broadcast(pkt.to_bytes()).await;
+                tracing::debug!(
+                    target = %hex::encode(kicked_dest),
+                    group = %hex::encode(&group_id),
+                    "F9 mls_kicked hint sent opportunistic",
+                );
+            } else {
+                tracing::debug!(
+                    target = %hex::encode(kicked_dest),
+                    group = %hex::encode(&group_id),
+                    "F9 mls_kicked: no path — silent drop (best-effort hint)",
+                );
+            }
+
             emit(
                 events_tx,
                 NodeEvent::GroupMemberRemoved {
@@ -4167,6 +4243,7 @@ mod tests {
             group_msg: None,
             welcome_relay: None,
             mls_left: None,
+            mls_kicked: None,
         }
     }
 
@@ -4201,6 +4278,7 @@ mod tests {
             group_msg: None,
             welcome_relay: None,
             mls_left: None,
+            mls_kicked: None,
         }
     }
 
@@ -4238,6 +4316,7 @@ mod tests {
             group_msg: None,
             welcome_relay: None,
             mls_left: None,
+            mls_kicked: None,
         }
     }
 

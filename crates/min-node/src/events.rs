@@ -280,6 +280,14 @@ pub enum NodeEvent {
         group_id: Vec<u8>,
         member_identity_hash: [u8; 16],
     },
+    /// GROUP-FS F9 S3: kicked-side эмит после incoming `min:mls_kicked`
+    /// hint от owner'а. Receiver уже mark'нул `previous_membership=true`
+    /// и drop'нул local entry. UI рисует «вас удалили из X» и убирает чат
+    /// из списка активных. После эмита группа локально tombstone'нута
+    /// (mirror `GroupLeft` self-action, но инициированная owner'ом).
+    GroupKicked {
+        group_id: Vec<u8>,
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -634,6 +642,12 @@ pub struct LxmfOutcome {
     /// `GroupMemberLeft`. SEC-5 strip: unverified ⇒ `None` (форж от
     /// non-member недопустим как auto-trigger UI hint'ов).
     pub mls_left: Option<Vec<u8>>,
+    /// GROUP-FS F9 S3: `Some(group_id_bytes)` ⇒ кто-то отправил
+    /// `min:mls_kicked` (owner шлёт удалённому участнику). Receiver
+    /// (kicked-side) mark'ает `previous_membership=true` + drop'ает
+    /// local entry. SEC-5 strip: unverified ⇒ `None` (защита от форжа
+    /// «вас исключили» от non-member).
+    pub mls_kicked: Option<Vec<u8>>,
 }
 
 impl LxmfOutcome {
@@ -670,6 +684,7 @@ impl LxmfOutcome {
                 group_msg: lxmf.group_msg,
                 welcome_relay: lxmf.welcome_relay,
                 mls_left: lxmf.mls_left,
+                mls_kicked: lxmf.mls_kicked,
             }
         } else {
             Self {
@@ -697,6 +712,7 @@ impl LxmfOutcome {
                 group_msg: None,
                 welcome_relay: None,
                 mls_left: None,
+                mls_kicked: None,
             }
         }
     }

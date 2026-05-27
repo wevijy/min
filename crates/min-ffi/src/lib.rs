@@ -1067,6 +1067,13 @@ pub enum NodeEvent {
         group_id_hex: String,
         member_identity_hash_hex: String,
     },
+    /// GROUP-FS F9 S3: kicked-side эмит на incoming `min:mls_kicked` hint
+    /// от owner'а. Локальный state дропнут (tombstone-leave); UI должен
+    /// убрать чат из списка + `GroupStore.forget(group_id)` + (опц.)
+    /// показать toast «вы удалены из X». Mirror `GroupLeft` self-action.
+    GroupKicked {
+        group_id_hex: String,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1290,6 +1297,9 @@ impl From<CoreEvent> for NodeEvent {
             } => NodeEvent::GroupMemberLeft {
                 group_id_hex: hex::encode(&group_id),
                 member_identity_hash_hex: hex::encode(member_identity_hash),
+            },
+            CoreEvent::GroupKicked { group_id } => NodeEvent::GroupKicked {
+                group_id_hex: hex::encode(&group_id),
             },
         }
     }

@@ -152,6 +152,15 @@ const MIN_MLS_COMMIT_KEY: &str = "min:mls_commit";
 /// покинул(а) группу» и owner может вручную удалить через
 /// `NodeCommand::RemoveGroupMember` (F8 S1).
 const MIN_MLS_LEFT_KEY: &str = "min:mls_left";
+/// GROUP-FS F9 S3 (Min-extension): hint от owner'а к удалённому участнику —
+/// «вы были удалены из группы». Body — raw `group_id` bytes (cap
+/// [`MAX_GROUP_ID_BYTES`]). Зеркало `min:mls_left` с обратной стороны
+/// remove-flow. Receive-handler: на `am_member_of(gid)` → mark
+/// `previous_membership=true` + drop local entry. SEC-5 strip уже отбросил
+/// unverified на уровне `from_parsed`; sender-side forge-protection
+/// (отправитель должен быть current member группы) гарантирует, что
+/// случайный пир не может «выкинуть» нас одним ack-only-LXMF.
+const MIN_MLS_KICKED_KEY: &str = "min:mls_kicked";
 /// DoS-резист cap для `min:mls_commit`. 8 KiB headroom над фактическими
 /// 0.5–2 KiB под N≤4 + extensions. Большие группы (N≥5) — carry
 /// [F6-commit-resource] (Resource-over-Link, mirror Welcome).
@@ -346,6 +355,12 @@ pub struct LxmfMessage {
     /// **НЕ MLS-Commit** — receiver не делает auto-Commit; UI hint только.
     /// SEC-5 strip on !verified.
     pub mls_left: Option<Vec<u8>>,
+    /// GROUP-FS F9 S3: `Some(group_id_bytes)` ⇒ owner отправил
+    /// `min:mls_kicked` hint удалённому участнику. Receiver mark'ает
+    /// `previous_membership=true` локально + drop'ает entry. Cap
+    /// [`MAX_GROUP_ID_BYTES`]; превышение ⇒ `None` (forward-compat).
+    /// SEC-5 strip on !verified.
+    pub mls_kicked: Option<Vec<u8>>,
 }
 
 /// GROUP-FS F6 S4: тройка `(target_dest_hash, welcome_bytes, group_id)`
@@ -504,6 +519,7 @@ pub fn build_with_attachments(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -539,6 +555,7 @@ pub fn build_channel_post(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -585,6 +602,7 @@ pub fn build_channel_post_relayed(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -619,6 +637,7 @@ pub fn build_edit_message(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -662,6 +681,7 @@ pub fn build_delete_message(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -695,6 +715,7 @@ pub fn build_read_receipt(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -744,6 +765,7 @@ pub fn build_reaction(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -775,6 +797,7 @@ pub fn build_typing(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -813,6 +836,7 @@ pub fn build_roster_leave(
         Some(roster_id_hex),
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -859,6 +883,7 @@ pub fn build_roster_remove(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -891,6 +916,7 @@ pub fn build_kp_request(
         None,
         None,
         true,
+        None,
         None,
         None,
         None,
@@ -933,6 +959,7 @@ pub fn build_mls_welcome(
         false,
         None,
         Some(welcome_bytes),
+        None,
         None,
         None,
         None,
@@ -981,6 +1008,7 @@ pub fn build_mls_welcome_relay(
         None,
         Some((target_dest_hash, welcome_bytes, group_id)),
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1020,6 +1048,7 @@ pub fn build_mls_commit(
         None,
         None,
         Some(commit_bytes),
+        None,
         None,
         None,
         None,
@@ -1067,6 +1096,7 @@ pub fn build_mls_app_msg(
         Some((group_id, ciphertext)),
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1107,6 +1137,47 @@ pub fn build_mls_left(
         None,
         None,
         Some(group_id),
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// GROUP-FS F9 S3: hint «вы удалены из группы» — owner шлёт удалённому
+/// одиночному адресату. `fields[0xFD]={"min:mls_kicked": <group_id_bytes>}`.
+/// Title/content пустые. Cap [`MAX_GROUP_ID_BYTES`]; превышение/пустой ⇒
+/// молча НЕ выписывается. Receiver mark'ает `previous_membership=true`
+/// + drop'ает local entry (см. `MIN_MLS_KICKED_KEY`).
+pub fn build_mls_kicked(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    group_id: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(group_id),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1141,6 +1212,7 @@ pub fn build_kp_response(
         None,
         false,
         Some(kp_bytes),
+        None,
         None,
         None,
         None,
@@ -1229,6 +1301,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         group_msg: p.fields.group_msg,
         welcome_relay: p.fields.welcome_relay,
         mls_left: p.fields.mls_left,
+        mls_kicked: p.fields.mls_kicked,
     })
 }
 
@@ -1343,6 +1416,7 @@ fn encode_payload(
     group_msg: Option<(&[u8], &[u8])>,
     welcome_relay: Option<(&[u8; DESTINATION_LEN], &[u8], &[u8])>,
     mls_left: Option<&[u8]>,
+    mls_kicked: Option<&[u8]>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1431,6 +1505,10 @@ fn encode_payload(
     // непустой. Невалид ⇒ молча НЕ выписываем (forward-compat).
     let left: Option<&[u8]> = mls_left
         .filter(|g| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
+    // GROUP-FS F9 S3: mls_kicked — raw group_id bytes (зеркало mls_left,
+    // от owner'а удалённому). Cap MAX_GROUP_ID_BYTES, непустой.
+    let kicked: Option<&[u8]> = mls_kicked
+        .filter(|g| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
@@ -1448,7 +1526,8 @@ fn encode_payload(
         + u32::from(commit.is_some())
         + u32::from(app_msg.is_some())
         + u32::from(relay.is_some())
-        + u32::from(left.is_some());
+        + u32::from(left.is_some())
+        + u32::from(kicked.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -1606,6 +1685,14 @@ fn encode_payload(
                 .expect("write min:mls_left key");
             rmp::encode::write_bin(&mut buf, g).expect("write min:mls_left value");
         }
+        // GROUP-FS F9 S3 (19-й min:-key): mls_kicked — bin group_id. Зеркало
+        // mls_left от owner'а к удалённому. В конце meta-map ⇒ все прежние
+        // комбинации без mls_kicked остаются байт-идентичны (regression-safe).
+        if let Some(g) = kicked {
+            rmp::encode::write_str(&mut buf, MIN_MLS_KICKED_KEY)
+                .expect("write min:mls_kicked key");
+            rmp::encode::write_bin(&mut buf, g).expect("write min:mls_kicked value");
+        }
     }
     buf
 }
@@ -1633,6 +1720,7 @@ struct MinFields {
     group_msg: Option<GroupMessageRef>,
     welcome_relay: Option<WelcomeRelayRef>,
     mls_left: Option<Vec<u8>>,
+    mls_kicked: Option<Vec<u8>>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -1718,6 +1806,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.group_msg = m.group_msg;
             out.welcome_relay = m.welcome_relay;
             out.mls_left = m.mls_left;
+            out.mls_kicked = m.mls_kicked;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -1850,6 +1939,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.welcome_relay = parse_welcome_relay_slice(val);
         } else if key == MIN_MLS_LEFT_KEY.as_bytes() {
             out.mls_left = parse_mls_left_slice(val);
+        } else if key == MIN_MLS_KICKED_KEY.as_bytes() {
+            out.mls_kicked = parse_mls_kicked_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -1988,6 +2079,20 @@ fn parse_commit_slice(bytes: &[u8]) -> Option<Vec<u8>> {
 /// GROUP-FS F8 S2: bin → group_id. Forward-compat: пустой / overlong ⇒
 /// `None` (не ломаем receive). Cap зеркалит [`MAX_GROUP_ID_BYTES`].
 fn parse_mls_left_slice(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() as u64 > MAX_GROUP_ID_BYTES + 16 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.is_empty() || (raw.len() as u64) > MAX_GROUP_ID_BYTES {
+        return None;
+    }
+    Some(raw)
+}
+
+/// GROUP-FS F9 S3: зеркало [`parse_mls_left_slice`] для `min:mls_kicked`.
+/// Тот же контракт (raw group_id bytes, cap [`MAX_GROUP_ID_BYTES`],
+/// forward-compat).
+fn parse_mls_kicked_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() as u64 > MAX_GROUP_ID_BYTES + 16 {
         return None;
     }
@@ -3479,6 +3584,76 @@ mod tests {
             assert!(
                 !w.windows(13).any(|s| s == b"min:mls_left"),
                 "wire НЕ должен содержать min:mls_left"
+            );
+        }
+    }
+
+    // ===== GROUP-FS F9 S3 unit tests: min:mls_kicked =====
+
+    #[test]
+    fn build_mls_kicked_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [5u8; 16];
+        let gid = b"sample-mls-group-id-bytes".to_vec();
+        let w = build_mls_kicked(&alice, bob_dest, 7.0, &gid);
+        let m = parse(&w).expect("parse");
+        assert_eq!(m.mls_kicked.as_deref(), Some(gid.as_slice()));
+        assert!(
+            m.mls_left.is_none(),
+            "kicked НЕ должен спутаться с left на decode"
+        );
+        verify(&m, &alice.public(), &w).expect("signature verifies");
+    }
+
+    #[test]
+    fn build_mls_kicked_oversize_dropped_at_encode() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [5u8; 16];
+        let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
+        let w = build_mls_kicked(&alice, bob_dest, 1.0, &huge);
+        let m = parse(&w).expect("parse");
+        assert!(m.mls_kicked.is_none(), "oversize → encode drop");
+        assert!(!w.windows(15).any(|s| s == b"min:mls_kicked"));
+    }
+
+    #[test]
+    fn build_mls_kicked_empty_dropped_at_encode() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [5u8; 16];
+        let w = build_mls_kicked(&alice, bob_dest, 1.0, &[]);
+        let m = parse(&w).expect("parse");
+        assert!(m.mls_kicked.is_none(), "empty gid → encode drop");
+    }
+
+    #[test]
+    fn mls_kicked_oversize_dropped_at_decode() {
+        // Adversarial: sender проигнорировал cap.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:mls_kicked").unwrap();
+        let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
+        rmp::encode::write_bin(&mut f, &huge).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse не падает");
+        assert!(m.mls_kicked.is_none());
+    }
+
+    #[test]
+    fn no_mls_kicked_key_byte_identical_to_pre_f9() {
+        // Regression: 19-й min:-key добавляется ТОЛЬКО когда set; прежние
+        // builders без mls_kicked → wire НЕ содержит min:mls_kicked ключа.
+        let alice = PrivateIdentity::generate();
+        let dest = [3u8; 16];
+        let plain = build(&alice, dest, 1.0, b"hi");
+        let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
+        let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
+        let left = build_mls_left(&alice, dest, 1.0, b"gid");
+        for w in [&plain, &with_ttl, &welcome, &left] {
+            assert!(
+                !w.windows(15).any(|s| s == b"min:mls_kicked"),
+                "wire НЕ должен содержать min:mls_kicked"
             );
         }
     }
