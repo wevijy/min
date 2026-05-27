@@ -699,6 +699,12 @@ pub struct LxmfOutcome {
     /// local entry. SEC-5 strip: unverified ⇒ `None` (защита от форжа
     /// «вас исключили» от non-member).
     pub mls_kicked: Option<Vec<u8>>,
+    /// GROUP-FS F10 S4: `Some(32-byte token)` ⇒ scanner отправил
+    /// `min:qr_invite` приняв QR-invite. Inviter-handler валидирует token
+    /// против `GroupRegistry::pending_qr_tokens`; при match — consume
+    /// (one-shot) + trigger AddGroupMember(source_hash). SEC-5 strip:
+    /// unverified ⇒ `None` (защита от форжа «я принял ваш invite»).
+    pub qr_invite_token: Option<Vec<u8>>,
 }
 
 impl LxmfOutcome {
@@ -736,6 +742,7 @@ impl LxmfOutcome {
                 welcome_relay: lxmf.welcome_relay,
                 mls_left: lxmf.mls_left,
                 mls_kicked: lxmf.mls_kicked,
+                qr_invite_token: lxmf.qr_invite_token,
             }
         } else {
             Self {
@@ -764,6 +771,7 @@ impl LxmfOutcome {
                 welcome_relay: None,
                 mls_left: None,
                 mls_kicked: None,
+                qr_invite_token: None,
             }
         }
     }

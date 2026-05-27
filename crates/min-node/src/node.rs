@@ -4343,6 +4343,7 @@ mod tests {
             welcome_relay: None,
             mls_left: None,
             mls_kicked: None,
+            qr_invite_token: None,
         }
     }
 
@@ -4378,6 +4379,7 @@ mod tests {
             welcome_relay: None,
             mls_left: None,
             mls_kicked: None,
+            qr_invite_token: None,
         }
     }
 
@@ -4416,6 +4418,7 @@ mod tests {
             welcome_relay: None,
             mls_left: None,
             mls_kicked: None,
+            qr_invite_token: None,
         }
     }
 

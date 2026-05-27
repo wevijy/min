@@ -161,6 +161,18 @@ const MIN_MLS_LEFT_KEY: &str = "min:mls_left";
 /// (отправитель должен быть current member группы) гарантирует, что
 /// случайный пир не может «выкинуть» нас одним ack-only-LXMF.
 const MIN_MLS_KICKED_KEY: &str = "min:mls_kicked";
+/// GROUP-FS F10 S4 (Min-extension): QR-invite acceptance — scanner шлёт
+/// inviter'у 32-байт token из `min://invite?token=…` QR-кода. Inviter
+/// (owner/admin) валидирует token против pending-table сгенерированных
+/// им токенов; при match — атомарно consume (one-shot) + triggers
+/// AddGroupMember(scanner_source_hash) обычным kp_req flow. Body = `bin`
+/// 32 байта; чужая длина ⇒ `None` (forward-compat). SEC-5 strip on
+/// !verified — unverified-источнику нельзя инициировать invite-flow.
+const MIN_QR_INVITE_KEY: &str = "min:qr_invite";
+/// Token-длина для `min:qr_invite` (32B random, генерируется через OsRng
+/// в `GroupRegistry::generate_invite_token`). Не путать с MLS init-key —
+/// биндинг к KP происходит через token consumption + standard kp_req flow.
+pub const QR_INVITE_TOKEN_LEN: usize = 32;
 /// DoS-резист cap для `min:mls_commit`. 8 KiB headroom над фактическими
 /// 0.5–2 KiB под N≤4 + extensions. Большие группы (N≥5) — carry
 /// [F6-commit-resource] (Resource-over-Link, mirror Welcome).
@@ -361,6 +373,12 @@ pub struct LxmfMessage {
     /// [`MAX_GROUP_ID_BYTES`]; превышение ⇒ `None` (forward-compat).
     /// SEC-5 strip on !verified.
     pub mls_kicked: Option<Vec<u8>>,
+    /// GROUP-FS F10 S4: `Some(token_bytes)` ⇒ scanner отправил
+    /// `min:qr_invite` с 32-байтным token из `min://invite` QR. Inviter
+    /// (handler в `node.rs`) валидирует token против pending-таблицы;
+    /// при match — consume + trigger AddGroupMember(source_hash). Длина ≠
+    /// [`QR_INVITE_TOKEN_LEN`] ⇒ `None` (forward-compat, parse не падает).
+    pub qr_invite_token: Option<Vec<u8>>,
 }
 
 /// GROUP-FS F6 S4: тройка `(target_dest_hash, welcome_bytes, group_id)`
@@ -520,6 +538,7 @@ pub fn build_with_attachments(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -555,6 +574,7 @@ pub fn build_channel_post(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -603,6 +623,7 @@ pub fn build_channel_post_relayed(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -637,6 +658,7 @@ pub fn build_edit_message(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -682,6 +704,7 @@ pub fn build_delete_message(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -715,6 +738,7 @@ pub fn build_read_receipt(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -766,6 +790,7 @@ pub fn build_reaction(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -797,6 +822,7 @@ pub fn build_typing(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -836,6 +862,7 @@ pub fn build_roster_leave(
         Some(roster_id_hex),
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -884,6 +911,7 @@ pub fn build_roster_remove(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -916,6 +944,7 @@ pub fn build_kp_request(
         None,
         None,
         true,
+        None,
         None,
         None,
         None,
@@ -959,6 +988,7 @@ pub fn build_mls_welcome(
         false,
         None,
         Some(welcome_bytes),
+        None,
         None,
         None,
         None,
@@ -1009,6 +1039,7 @@ pub fn build_mls_welcome_relay(
         Some((target_dest_hash, welcome_bytes, group_id)),
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1048,6 +1079,7 @@ pub fn build_mls_commit(
         None,
         None,
         Some(commit_bytes),
+        None,
         None,
         None,
         None,
@@ -1097,6 +1129,7 @@ pub fn build_mls_app_msg(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1138,6 +1171,7 @@ pub fn build_mls_left(
         None,
         Some(group_id),
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1178,6 +1212,49 @@ pub fn build_mls_kicked(
         None,
         None,
         Some(group_id),
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// GROUP-FS F10 S4: invite-acceptance — scanner шлёт inviter'у 32-байт token
+/// из `min://invite` QR-кода. `fields[0xFD]={"min:qr_invite": <token>}`.
+/// Title/content пустые. Длина токена ≠ [`QR_INVITE_TOKEN_LEN`] ⇒ молча НЕ
+/// выписывается (sender-баг, не silent crash). Inviter (handler в `node.rs`)
+/// валидирует token против pending-таблицы; при match — atomic consume +
+/// trigger AddGroupMember(source_hash) обычным kp_req-flow.
+pub fn build_qr_invite(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    token: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(token),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1212,6 +1289,7 @@ pub fn build_kp_response(
         None,
         false,
         Some(kp_bytes),
+        None,
         None,
         None,
         None,
@@ -1302,6 +1380,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         welcome_relay: p.fields.welcome_relay,
         mls_left: p.fields.mls_left,
         mls_kicked: p.fields.mls_kicked,
+        qr_invite_token: p.fields.qr_invite_token,
     })
 }
 
@@ -1417,6 +1496,7 @@ fn encode_payload(
     welcome_relay: Option<(&[u8; DESTINATION_LEN], &[u8], &[u8])>,
     mls_left: Option<&[u8]>,
     mls_kicked: Option<&[u8]>,
+    qr_invite_token: Option<&[u8]>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1509,6 +1589,10 @@ fn encode_payload(
     // от owner'а удалённому). Cap MAX_GROUP_ID_BYTES, непустой.
     let kicked: Option<&[u8]> = mls_kicked
         .filter(|g| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
+    // GROUP-FS F10 S4: qr_invite_token — фикс 32 байта. Любая другая длина ⇒
+    // молча НЕ выписываем (sender-баг = wire-degradation; не сильный crash).
+    let qr_tok: Option<&[u8]> = qr_invite_token
+        .filter(|t| t.len() == QR_INVITE_TOKEN_LEN);
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
@@ -1527,7 +1611,8 @@ fn encode_payload(
         + u32::from(app_msg.is_some())
         + u32::from(relay.is_some())
         + u32::from(left.is_some())
-        + u32::from(kicked.is_some());
+        + u32::from(kicked.is_some())
+        + u32::from(qr_tok.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -1693,6 +1778,14 @@ fn encode_payload(
                 .expect("write min:mls_kicked key");
             rmp::encode::write_bin(&mut buf, g).expect("write min:mls_kicked value");
         }
+        // GROUP-FS F10 S4 (20-й min:-key): qr_invite — bin 32 байта токена.
+        // В конце meta-map ⇒ все прежние комбинации без qr_invite остаются
+        // байт-идентичны (regression-safe; mirror F9 S3 mls_kicked pattern).
+        if let Some(t) = qr_tok {
+            rmp::encode::write_str(&mut buf, MIN_QR_INVITE_KEY)
+                .expect("write min:qr_invite key");
+            rmp::encode::write_bin(&mut buf, t).expect("write min:qr_invite value");
+        }
     }
     buf
 }
@@ -1721,6 +1814,7 @@ struct MinFields {
     welcome_relay: Option<WelcomeRelayRef>,
     mls_left: Option<Vec<u8>>,
     mls_kicked: Option<Vec<u8>>,
+    qr_invite_token: Option<Vec<u8>>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -1807,6 +1901,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.welcome_relay = m.welcome_relay;
             out.mls_left = m.mls_left;
             out.mls_kicked = m.mls_kicked;
+            out.qr_invite_token = m.qr_invite_token;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -1941,6 +2036,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.mls_left = parse_mls_left_slice(val);
         } else if key == MIN_MLS_KICKED_KEY.as_bytes() {
             out.mls_kicked = parse_mls_kicked_slice(val);
+        } else if key == MIN_QR_INVITE_KEY.as_bytes() {
+            out.qr_invite_token = parse_qr_invite_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -2098,6 +2195,22 @@ fn parse_mls_kicked_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     }
     let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
     if raw.is_empty() || (raw.len() as u64) > MAX_GROUP_ID_BYTES {
+        return None;
+    }
+    Some(raw)
+}
+
+/// GROUP-FS F10 S4: bin → 32-байт QR-invite token. Длина ≠
+/// [`QR_INVITE_TOKEN_LEN`] ⇒ `None` (forward-compat: parse не падает).
+/// Strict 32-байт (mirror плану «token проверяет KP init-key одноразовость»
+/// — token имеет фиксированную форму, consume в pending-table).
+fn parse_qr_invite_slice(bytes: &[u8]) -> Option<Vec<u8>> {
+    // DoS-cap пред-read: msgpack header + payload ≈ 2 + QR_INVITE_TOKEN_LEN.
+    if bytes.len() > QR_INVITE_TOKEN_LEN + 16 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() != QR_INVITE_TOKEN_LEN {
         return None;
     }
     Some(raw)
@@ -3654,6 +3767,62 @@ mod tests {
             assert!(
                 !w.windows(15).any(|s| s == b"min:mls_kicked"),
                 "wire НЕ должен содержать min:mls_kicked"
+            );
+        }
+    }
+
+    // ===== GROUP-FS F10 S4 unit tests: min:qr_invite =====
+
+    #[test]
+    fn build_qr_invite_roundtrip_and_signed() {
+        let scanner = PrivateIdentity::generate();
+        let inviter_dest = [9u8; 16];
+        let token: [u8; QR_INVITE_TOKEN_LEN] = [0xABu8; QR_INVITE_TOKEN_LEN];
+        let w = build_qr_invite(&scanner, inviter_dest, 4.0, &token);
+        let m = parse(&w).expect("parse");
+        assert_eq!(m.qr_invite_token.as_deref(), Some(token.as_slice()));
+        assert!(m.mls_left.is_none() && m.mls_kicked.is_none() && !m.kp_request);
+        verify(&m, &scanner.public(), &w).expect("signature verifies");
+    }
+
+    #[test]
+    fn build_qr_invite_wrong_length_dropped_at_encode() {
+        let scanner = PrivateIdentity::generate();
+        let inviter_dest = [9u8; 16];
+        // Слишком короткий (31B).
+        let short: [u8; 31] = [1u8; 31];
+        let w = build_qr_invite(&scanner, inviter_dest, 1.0, &short);
+        let m = parse(&w).expect("parse");
+        assert!(m.qr_invite_token.is_none(), "wrong-len token ⇒ encode drop");
+        assert!(!w.windows(13).any(|s| s == b"min:qr_invite"));
+    }
+
+    #[test]
+    fn qr_invite_wrong_length_dropped_at_decode() {
+        // Adversarial: sender проигнорировал length-cap.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:qr_invite").unwrap();
+        let too_long: Vec<u8> = vec![0u8; QR_INVITE_TOKEN_LEN + 1];
+        rmp::encode::write_bin(&mut f, &too_long).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse не падает");
+        assert!(m.qr_invite_token.is_none());
+    }
+
+    #[test]
+    fn no_qr_invite_key_byte_identical_to_pre_f10() {
+        let alice = PrivateIdentity::generate();
+        let dest = [3u8; 16];
+        let plain = build(&alice, dest, 1.0, b"hi");
+        let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
+        let kicked = build_mls_kicked(&alice, dest, 1.0, b"gid");
+        for w in [&plain, &welcome, &kicked] {
+            assert!(
+                !w.windows(13).any(|s| s == b"min:qr_invite"),
+                "wire НЕ должен содержать min:qr_invite"
             );
         }
     }
