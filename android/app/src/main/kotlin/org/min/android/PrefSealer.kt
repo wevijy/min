@@ -1,5 +1,6 @@
 package org.min.android
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -137,17 +138,21 @@ object PrefSealer : ValueSealer {
         val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         (ks.getEntry(MASTER_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-        // StrongBox (API 28+) best-effort — эмулятор/часть устройств без него.
-        return try {
-            gen.init(specBuilder(strongBox = true).build())
-            gen.generateKey()
-        } catch (_: Exception) {
-            gen.init(specBuilder(strongBox = false).build())
-            gen.generateKey()
+        // StrongBox только API 28+ (minSdk=26): SDK_INT-guard вместо
+        // raw-вызова (mirror AppLockVault) — lint понимает условие.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                gen.init(specBuilder().setIsStrongBoxBacked(true).build())
+                return gen.generateKey()
+            } catch (_: Exception) {
+                // StrongBox отсутствует (эмулятор/устройство) → TEE-fallback.
+            }
         }
+        gen.init(specBuilder().build())
+        return gen.generateKey()
     }
 
-    private fun specBuilder(strongBox: Boolean): KeyGenParameterSpec.Builder =
+    private fun specBuilder(): KeyGenParameterSpec.Builder =
         KeyGenParameterSpec.Builder(
             MASTER_ALIAS,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
@@ -156,5 +161,4 @@ object PrefSealer : ValueSealer {
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .setUserAuthenticationRequired(false)
-            .setIsStrongBoxBacked(strongBox)
 }
