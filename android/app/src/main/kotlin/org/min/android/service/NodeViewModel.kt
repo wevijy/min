@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
+import org.min.android.GroupRole
+import org.min.android.GroupStore
 import org.min.android.MinApp
 import org.min.android.PrefSealer
 import org.min.android.SealingContactPrefs
@@ -34,6 +36,22 @@ import uniffi.min_ffi.SendStatus
 
 @Immutable
 data class NearbyPeer(val hashHex: String, val name: String)
+
+/**
+ * GROUP-FS F11-S3: device-local snapshot одной MLS-группы для UI-списка.
+ * `groupIdHex` — `Session::group_id_bytes` в hex (lowercase). `name` —
+ * UI-метка из `GroupStore` (mirror ContactStore); если пользователь
+ * её ещё не задал — fallback на `Group <prefix>`. `memberCount` —
+ * длина `GroupStore.knownMembers` + 1 (мы сами не сохраняем себя в
+ * member-листе). `role` — Owner/Admin/Member из GroupStore.
+ */
+@Immutable
+data class GroupSummary(
+    val groupIdHex: String,
+    val name: String,
+    val memberCount: Int,
+    val role: GroupRole,
+)
 
 /**
  * MSGR-CHANNEL C-S2 / UI-3: один полученный channel-post. Live-only
@@ -133,6 +151,12 @@ data class NodeUiState(
      * UI по rostersChangedTick.
      */
     val rostersRemovedSelf: Set<String> = emptySet(),
+    /**
+     * GROUP-FS F11-S3: MLS-группы для главного экрана. Source-of-truth =
+     * GroupStore (sealed prefs); поле пересчитывается на старте и после
+     * каждого NodeEvent::GroupCreated / GroupMemberAdded / GroupMemberInviteFailed.
+     */
+    val groups: List<GroupSummary> = emptyList(),
 )
 
 /**
@@ -184,8 +208,30 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         ),
     )
 
+    /**
+     * GROUP-FS F11-S2: UI-метаданные MLS-групп (имя/role/members) поверх
+     * тех же sealed prefs. Namespace "group.*" — не пересекается с "contact.*".
+     */
+    private val groupStore = GroupStore(
+        SealingContactPrefs(
+            object : ContactPrefs {
+                private val p = getApplication<Application>()
+                    .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
+                override fun getString(key: String): String? = p.getString(key, null)
+                override fun putString(key: String, value: String) {
+                    p.edit().putString(key, value).apply()
+                }
+                override fun remove(key: String) {
+                    p.edit().remove(key).apply()
+                }
+            },
+            PrefSealer,
+        ),
+    )
+
     init {
         loadHistory()
+        refreshGroups()
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
@@ -193,6 +239,33 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    /** F11-S3: пересчитать `state.groups` из `GroupStore`. Cheap O(N) read. */
+    private fun refreshGroups() {
+        val list = groupStore.allGroupIds().map { gid ->
+            val name = groupStore.nameFor(gid)?.takeIf { it.isNotBlank() }
+                ?: "Group ${gid.take(8)}"
+            // +1 для нас самих: store хранит ТОЛЬКО других известных членов
+            // (mirror ContactStore.nameFor — про себя у себя имя не пишем).
+            val memberCount = groupStore.knownMembers(gid).size + 1
+            GroupSummary(
+                groupIdHex = gid,
+                name = name,
+                memberCount = memberCount,
+                role = groupStore.roleFor(gid),
+            )
+        }
+        _state.update { it.copy(groups = list) }
+    }
+
+    // F11-S3 getters/setters для GroupsScreen / CreateGroupDialog (S4).
+    fun groupName(gid: String): String? = groupStore.nameFor(gid)
+    fun setGroupName(gid: String, name: String?) {
+        groupStore.setName(gid, name)
+        refreshGroups()
+    }
+    fun groupKnownMembers(gid: String): List<String> = groupStore.knownMembers(gid)
+    fun groupRole(gid: String): GroupRole = groupStore.roleFor(gid)
 
     /**
      * Backfill чатов/сообщений из on-device `messages.db` (FFI `history`,

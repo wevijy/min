@@ -17,6 +17,7 @@ import androidx.navigation.compose.rememberNavController
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
+import org.min.android.ui.groups.GroupsScreen
 import org.min.android.ui.identity.IdentityScreen
 import org.min.android.ui.nearby.NearbyScreen
 import org.min.android.ui.onboarding.OnboardingScreen
@@ -43,6 +44,7 @@ object Routes {
     const val BLOCKED = "blocked" // MSGR-BLOCK-unblock-ui: список заблокированных
     const val CHAT = "chat" // chat/{hash}/{name}
     const val VERIFY = "verify" // verify/{hash}/{name}
+    const val GROUPS = "groups" // GROUP-FS F11: MLS-группы (отдельно от ROSTERS)
 }
 
 /**
@@ -114,6 +116,7 @@ fun MinNavGraph(
                     onOpenRecovery = { navController.navigate(Routes.RECOVERY) },
                     onOpenBackup = { navController.navigate(Routes.BACKUP) },
                     onOpenRosters = { navController.navigate(Routes.ROSTERS) },
+                    onOpenGroups = { navController.navigate(Routes.GROUPS) },
                     onOpenBlocked = { navController.navigate(Routes.BLOCKED) },
                 )
             }
@@ -139,6 +142,16 @@ fun MinNavGraph(
                 onOpenRoster = { id, name ->
                     navController.navigate("${Routes.ROSTER_VIEW}/$id/${Uri.encode(name)}")
                 },
+            )
+        }
+        composable(Routes.GROUPS) {
+            val activity = LocalContext.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            GroupsScreen(
+                nodeVm = nodeVm,
+                onBack = { navController.popBackStack() },
+                onCreate = { /* F11-S4: open create-group dialog */ },
+                onOpenGroup = { _, _ -> /* F11-S5: open group chat */ },
             )
         }
         composable("${Routes.ROSTER_VIEW}/{id}/{name}") { entry ->

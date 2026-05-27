@@ -315,4 +315,14 @@
     <string name="blocked_title">Заблокированные</string>
     <string name="blocked_empty">Заблокированных контактов нет.</string>
     <string name="blocked_unblock">Разблокировать</string>
+    <!-- GROUP-FS F11: MLS-группы (отдельно от roster) -->
+    <string name="s_groups">Группы (MLS)</string>
+    <string name="s_groups_sub">Зашифрованные групповые чаты</string>
+    <string name="groups_title">Группы</string>
+    <string name="groups_empty">Пока ни одной группы. Нажмите +, чтобы создать.</string>
+    <string name="groups_create">Создать группу</string>
+    <string name="groups_role_owner">Владелец</string>
+    <string name="groups_role_admin">Админ</string>
+    <string name="groups_role_member">Участник</string>
+    <string name="groups_row_sub">%1$d участн. · %2$s</string>
 </resources>

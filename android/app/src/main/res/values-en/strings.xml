@@ -312,4 +312,14 @@
     <string name="blocked_title">Blocked</string>
     <string name="blocked_empty">No blocked contacts.</string>
     <string name="blocked_unblock">Unblock</string>
+    <!-- GROUP-FS F11: MLS groups (separate from roster) -->
+    <string name="s_groups">Groups (MLS)</string>
+    <string name="s_groups_sub">End-to-end encrypted group chats</string>
+    <string name="groups_title">Groups</string>
+    <string name="groups_empty">No groups yet. Tap + to create one.</string>
+    <string name="groups_create">Create group</string>
+    <string name="groups_role_owner">Owner</string>
+    <string name="groups_role_admin">Admin</string>
+    <string name="groups_role_member">Member</string>
+    <string name="groups_row_sub">%1$d members · %2$s</string>
 </resources>
