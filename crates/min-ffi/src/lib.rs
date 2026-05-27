@@ -2564,6 +2564,105 @@ impl NodeApi {
         Ok(())
     }
 
+    /// GROUP-FS F11-S1: создать MLS-группу с собой как owner'ом. `name`
+    /// — UI-метка (хранится только на стороне Kotlin GroupStore, не в
+    /// wire/MLS). `initial_members_hex` — LXMF dest-хеши (16-байт hex)
+    /// будущих членов; node_loop генерирует pending-invite TTL=1h и шлёт
+    /// `min:kp_req` opportunistic HIT-only. Группа существует сразу после
+    /// `CreateGroup` (epoch=1, members=[me]); добавление членов идёт
+    /// асинхронно через kp_resp + Welcome. Возврат `()` — `group_id`
+    /// придёт в ближайшем `NodeEvent::GroupCreated`. См.
+    /// `NodeCommand::CreateGroup` за полной семантикой.
+    pub async fn create_group(
+        &self,
+        name: String,
+        initial_members_hex: Vec<String>,
+    ) -> Result<(), FfiError> {
+        let mut initial_members = Vec::with_capacity(initial_members_hex.len());
+        for h in &initial_members_hex {
+            initial_members.push(parse_dest_hash(h)?);
+        }
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::CreateGroup { name, initial_members })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// GROUP-FS F11-S1: добавить нового члена в существующую MLS-группу.
+    /// `group_id_hex` — `Session::group_id_bytes` (hex; пришёл в
+    /// `GroupCreated`/`GroupMemberAdded`). `member_dest_hash_hex` — LXMF
+    /// dest-hash приглашаемого. Caller (UI) уже проверил role policy
+    /// (owner/admin). node_loop регистрирует pending-invite TTL=1h и шлёт
+    /// `min:kp_req`. UI прогресс через `GroupMemberAdded` /
+    /// `GroupMemberInviteFailed`. См. `NodeCommand::AddGroupMember`.
+    pub async fn add_group_member(
+        &self,
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+    ) -> Result<(), FfiError> {
+        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
+            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
+        })?;
+        let member_dest_hash = parse_dest_hash(&member_dest_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::AddGroupMember {
+                group_id,
+                member_dest_hash,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// GROUP-FS F11-S1: отправить application-сообщение в MLS-группу.
+    /// MLS encrypt → fan-out по одному LXMF на каждого known member'а
+    /// (HIT-only opportunistic). Path-miss к конкретному члену = silent
+    /// drop (epoch не страдает; member дёрнет pathfinder сам, увидев
+    /// следующий Commit). Возврат — `send_id` для корреляции с будущим
+    /// `SendReceipt`. См. `NodeCommand::SendGroupMessage`.
+    pub async fn send_group_message(
+        &self,
+        send_id_hint: Option<String>,
+        group_id_hex: String,
+        plaintext: String,
+    ) -> Result<String, FfiError> {
+        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
+            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
+        })?;
+        let send_id = send_id_hint.unwrap_or_else(generate_send_id);
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::SendGroupMessage {
+                send_id: send_id.clone(),
+                group_id,
+                plaintext: plaintext.into_bytes(),
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(send_id)
+    }
+
     /// A-S4d: отправить LXMF поверх Established secure session.
     /// Strict-explicit: нет session ⇒ caller получит SendStatus::Failed
     /// через `NodeEvent::SendReceipt` (НЕ молчаливый fallback).
