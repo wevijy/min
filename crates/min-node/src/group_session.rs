@@ -194,6 +194,128 @@ struct GroupEntry {
     credential_pk: Vec<u8>,
     /// Monotonic CAS counter из `mls_groups.version` — защита от rollback.
     persisted_version: u64,
+    /// GROUP-FS F8 S1: per-group map `dest_hash → MLS credential bytes`.
+    /// Owner-only: заполняется в `handle_kp_response` (sender source_hash →
+    /// `new_member_credential`). Welcomed-member entry имеет пустой map
+    /// (он знает credentials через `session.members()` но не их LXMF
+    /// dest_hash); это эффективно ограничивает Remove ролью owner'а на
+    /// текущей итерации. Carry `[F8-admin-remove-opportunistic-map]` —
+    /// admin/welcomed может строить map оппортунистически из трафика.
+    /// Persisted в sealed blob вместе с `session.snapshot()` через
+    /// [`encode_entry_blob`] (внутренний контракт sealed-blob'а — НЕ
+    /// SQL миграция).
+    dest_hash_map: HashMap<[u8; 16], Vec<u8>>,
+}
+
+/// F8 S1: результат `remove_member`. Caller (`node_loop`) fan-out'ит
+/// `commit_bytes` каждому `fanout_targets` через path_table.
+#[derive(Debug, Clone)]
+pub struct RemoveOutcome {
+    /// MLS Commit (Remove внутри) — рассылается оставшимся членам.
+    pub commit_bytes: Vec<u8>,
+    /// Credentials оставшихся членов (после remove, excluding self) —
+    /// fan-out targets. Path resolution через path_table в node.rs.
+    pub fanout_targets: Vec<Vec<u8>>,
+    /// Epoch группы после remove (merge_pending_commit инкрементирует).
+    pub new_epoch: u64,
+    /// Credential удалённого члена (для логов/диагностики).
+    pub removed_credential: Vec<u8>,
+    /// dest_hash удалённого члена (передаётся обратно в
+    /// `NodeEvent::GroupMemberRemoved`).
+    pub removed_dest_hash: [u8; 16],
+}
+
+/// F8 S1: magic+v1 prefix для sealed entry blob (session snapshot +
+/// dest_hash_map). Любой blob без этой шапки трактуется как legacy
+/// (F4–F6 raw `Session::snapshot()`) — backward-compat для дев-state'ов,
+/// продакшн-данных без шапки не существует (GROUP-FS трек ещё не
+/// шипнут пользователям). Length-prefixes BE u32; payload — компактные
+/// записи, без serde-deps.
+const ENTRY_BLOB_MAGIC_V1: &[u8] = b"min-ge-v1\0";
+
+fn encode_entry_blob(
+    session_blob: &[u8],
+    map: &HashMap<[u8; 16], Vec<u8>>,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        ENTRY_BLOB_MAGIC_V1.len() + 4 + map.len() * 64 + 4 + session_blob.len(),
+    );
+    out.extend_from_slice(ENTRY_BLOB_MAGIC_V1);
+    let n = u32::try_from(map.len()).expect("map.len fits u32 (group bounded)");
+    out.extend_from_slice(&n.to_be_bytes());
+    // Детерминированный порядок (test-stability + reproducible blob): sort
+    // by dest_hash. Map сам по себе HashMap — порядок iter варьируется.
+    let mut items: Vec<(&[u8; 16], &Vec<u8>)> = map.iter().collect();
+    items.sort_by(|a, b| a.0.cmp(b.0));
+    for (dh, cred) in items {
+        out.extend_from_slice(dh.as_slice());
+        let cl = u32::try_from(cred.len()).expect("credential bytes fit u32");
+        out.extend_from_slice(&cl.to_be_bytes());
+        out.extend_from_slice(cred);
+    }
+    let sl = u32::try_from(session_blob.len()).expect("session blob fits u32");
+    out.extend_from_slice(&sl.to_be_bytes());
+    out.extend_from_slice(session_blob);
+    out
+}
+
+/// F8 S1: тип результата [`decode_entry_blob`] — пара (session-blob,
+/// dest_hash → credential bytes). Алиас вынесен из сигнатуры, чтобы
+/// удовлетворить `clippy::type_complexity`.
+type DecodedEntryBlob = (Vec<u8>, HashMap<[u8; 16], Vec<u8>>);
+
+/// Зеркало [`encode_entry_blob`] для будущего restart-restore-пути (carry
+/// `[F-group-restart-restore]` — production load не сделан ни для F4-F6
+/// raw'а, ни для F8 v1; функция пока вызывается только из unit-тестов).
+/// `#[allow(dead_code)]` явно фиксирует «public-готовая, потребители
+/// ниже по треку».
+#[allow(dead_code)]
+fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError> {
+    if !blob.starts_with(ENTRY_BLOB_MAGIC_V1) {
+        // Legacy F4–F6 формат — чистый Session::snapshot. Map пуст.
+        return Ok((blob.to_vec(), HashMap::new()));
+    }
+    let mut p = ENTRY_BLOB_MAGIC_V1.len();
+    let read_u32 = |buf: &[u8], pos: usize| -> Result<u32, GroupRegistryError> {
+        if buf.len() < pos + 4 {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob: truncated u32".into(),
+            ));
+        }
+        Ok(u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]))
+    };
+    let n = read_u32(blob, p)? as usize;
+    p += 4;
+    let mut map = HashMap::with_capacity(n);
+    for _ in 0..n {
+        if blob.len() < p + 16 {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob: truncated dest_hash".into(),
+            ));
+        }
+        let mut dh = [0u8; 16];
+        dh.copy_from_slice(&blob[p..p + 16]);
+        p += 16;
+        let cl = read_u32(blob, p)? as usize;
+        p += 4;
+        if blob.len() < p + cl {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob: truncated credential".into(),
+            ));
+        }
+        let cred = blob[p..p + cl].to_vec();
+        p += cl;
+        map.insert(dh, cred);
+    }
+    let sl = read_u32(blob, p)? as usize;
+    p += 4;
+    if blob.len() < p + sl {
+        return Err(GroupRegistryError::Registry(
+            "decode_entry_blob: truncated session blob".into(),
+        ));
+    }
+    let session_blob = blob[p..p + sl].to_vec();
+    Ok((session_blob, map))
 }
 
 #[derive(Debug, Clone)]
@@ -289,7 +411,10 @@ impl GroupRegistry {
         let group_id = session.group_id_bytes();
 
         // Save-before-emit invariant: blob → mls_groups CAS expected=0.
-        let blob = session.snapshot()?;
+        let session_blob = session.snapshot()?;
+        // F8 S1: пустая map (initial — invites ещё pending).
+        let dest_hash_map: HashMap<[u8; 16], Vec<u8>> = HashMap::new();
+        let blob = encode_entry_blob(&session_blob, &dest_hash_map);
         let new_version = store
             .mls_group_save_cas(
                 &group_id,
@@ -307,6 +432,7 @@ impl GroupRegistry {
                 session,
                 credential_pk,
                 persisted_version: new_version,
+                dest_hash_map,
             },
         );
 
@@ -384,7 +510,15 @@ impl GroupRegistry {
                 )
             })?;
 
-        let blob = entry.session.snapshot()?;
+        // F8 S1: запомнить (sender dest_hash → new_member credential)
+        // ДО save_cas, чтобы persist отражал актуальную map. Owner-only
+        // путь: только тот, кто handle_kp_response делает, накапливает map.
+        entry
+            .dest_hash_map
+            .insert(source, new_member_credential.clone());
+
+        let session_blob = entry.session.snapshot()?;
+        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map);
         let new_version = store
             .mls_group_save_cas(
                 &pending.group_id,
@@ -427,11 +561,17 @@ impl GroupRegistry {
 
         let session = Session::join_from_welcome(identity, welcome_bytes)?;
         let group_id = session.group_id_bytes();
-        let blob = session.snapshot()?;
+        let session_blob = session.snapshot()?;
         // F4 initial join → epoch 1. F6 add-to-existing → epoch N (Carol
         // joins на текущей epoch'е Alice'а после её add_member). НЕ
         // hard-code 1 — берём из session.
         let joined_epoch = session.current_epoch();
+
+        // F8 S1: welcomed-member знает credentials через session.members(),
+        // но не их LXMF dest_hashes — map пуст. Carry
+        // `[F8-admin-remove-opportunistic-map]` для накопления из трафика.
+        let dest_hash_map: HashMap<[u8; 16], Vec<u8>> = HashMap::new();
+        let blob = encode_entry_blob(&session_blob, &dest_hash_map);
 
         // Save-before-emit. У нас для этой группы prior row нет ⇒ expected=0.
         let new_version = store
@@ -451,6 +591,7 @@ impl GroupRegistry {
                 session,
                 credential_pk,
                 persisted_version: new_version,
+                dest_hash_map,
             },
         );
 
@@ -510,7 +651,8 @@ impl GroupRegistry {
         entry.session.apply_commit(commit_bytes)?;
         let new_epoch = entry.session.current_epoch();
 
-        let blob = entry.session.snapshot()?;
+        let session_blob = entry.session.snapshot()?;
+        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map);
         let new_version = store
             .mls_group_save_cas(
                 &group_id,
@@ -527,6 +669,81 @@ impl GroupRegistry {
             group_id,
             new_epoch,
         }))
+    }
+
+    /// GROUP-FS F8 S1: удалить члена из существующей группы.
+    ///
+    /// Owner-only de facto: lookup credential в [`GroupEntry::dest_hash_map`],
+    /// заполняемой только в [`handle_kp_response`]. Welcomed member с
+    /// пустой map'ой получит `UnknownMember`-ошибку — это согласуется с
+    /// UI-policy `canInvite=Owner` (см. F11-S6). Carry
+    /// `[F8-admin-remove-opportunistic-map]` для admin/welcomed-варианта.
+    ///
+    /// `epoch` инкрементируется (`remove_member_by_identity` merge'ит
+    /// pending commit). `fanout_targets` = оставшиеся (после remove)
+    /// members кроме self — caller fan-out'ит commit через path_table.
+    pub fn remove_member(
+        &mut self,
+        group_id: &[u8],
+        member_dest_hash: [u8; 16],
+        store: &mut min_store::Store,
+    ) -> Result<RemoveOutcome, GroupRegistryError> {
+        let entry = self.groups.get_mut(group_id).ok_or_else(|| {
+            GroupRegistryError::Registry(format!(
+                "remove_member: unknown group_id={}",
+                hex::encode(group_id)
+            ))
+        })?;
+
+        let cred = entry
+            .dest_hash_map
+            .get(&member_dest_hash)
+            .ok_or_else(|| {
+                GroupRegistryError::Registry(format!(
+                    "remove_member: dest_hash={} not in group map (owner-only)",
+                    hex::encode(member_dest_hash)
+                ))
+            })?
+            .clone();
+
+        // Self-remove идёт через `LeaveGroup` (F8 S2), не через remove_member.
+        if cred == entry.credential_pk {
+            return Err(GroupRegistryError::Registry(
+                "remove_member: cannot remove self — use LeaveGroup (F8 S2)".into(),
+            ));
+        }
+
+        let commit_bytes = entry.session.remove_member_by_identity(&cred)?;
+        let new_epoch = entry.session.current_epoch();
+
+        // fanout_targets snapshot ПОСЛЕ remove (other_members_credentials
+        // исключает self; removed более не в session.members()).
+        let fanout_targets = entry.session.other_members_credentials();
+
+        // Map: удалить освободившийся dest_hash.
+        entry.dest_hash_map.remove(&member_dest_hash);
+
+        let session_blob = entry.session.snapshot()?;
+        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map);
+        let new_version = store
+            .mls_group_save_cas(
+                group_id,
+                &entry.credential_pk,
+                &blob,
+                new_epoch,
+                /* previous_membership = */ false,
+                /* expected_version = */ entry.persisted_version,
+            )
+            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
+        entry.persisted_version = new_version;
+
+        Ok(RemoveOutcome {
+            commit_bytes,
+            fanout_targets,
+            new_epoch,
+            removed_credential: cred,
+            removed_dest_hash: member_dest_hash,
+        })
     }
 
     /// Tick prune expired pending-invites. Возвращает `[(source_hash,
@@ -1084,5 +1301,245 @@ mod tests {
         assert_eq!(expired[0].0, bob_dest);
         assert_eq!(expired[0].1, gid);
         assert_eq!(reg.pending_count(), 0);
+    }
+
+    // ===== GROUP-FS F8 S1 unit tests =====
+
+    #[test]
+    fn encode_decode_entry_blob_roundtrip_with_map() {
+        let mut map = HashMap::new();
+        map.insert([1u8; 16], vec![0xAA; 32]);
+        map.insert([2u8; 16], vec![0xBB; 32]);
+        let session_stub = b"opaque-session-snapshot-bytes";
+        let blob = encode_entry_blob(session_stub, &map);
+        let (sb, m) = decode_entry_blob(&blob).expect("decode");
+        assert_eq!(sb, session_stub);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m.get(&[1u8; 16]), Some(&vec![0xAA; 32]));
+        assert_eq!(m.get(&[2u8; 16]), Some(&vec![0xBB; 32]));
+    }
+
+    #[test]
+    fn encode_decode_entry_blob_roundtrip_empty_map() {
+        let session_stub = b"empty-map-snapshot";
+        let blob = encode_entry_blob(session_stub, &HashMap::new());
+        let (sb, m) = decode_entry_blob(&blob).expect("decode");
+        assert_eq!(sb, session_stub);
+        assert!(m.is_empty());
+    }
+
+    #[test]
+    fn decode_entry_blob_falls_back_to_legacy_raw_snapshot() {
+        // Legacy F4–F6 формат: raw bytes без шапки. decode'ер должен
+        // вернуть raw как session_blob, map=empty (carry-friendly без
+        // forced миграции дев-state'ов).
+        let legacy = b"legacy-raw-session-without-magic";
+        let (sb, m) = decode_entry_blob(legacy).expect("legacy fallback");
+        assert_eq!(sb, legacy);
+        assert!(m.is_empty());
+    }
+
+    #[test]
+    fn decode_entry_blob_rejects_truncated_v1() {
+        // Magic присутствует, но payload обрезан → Err.
+        let mut bad = ENTRY_BLOB_MAGIC_V1.to_vec();
+        bad.extend_from_slice(&[0u8; 2]); // n: только 2 байта вместо 4
+        let res = decode_entry_blob(&bad);
+        assert!(res.is_err(), "truncated v1 → Err");
+    }
+
+    #[test]
+    fn remove_member_unknown_dest_hash_errors() {
+        // Owner создаёт группу с pending'ом для bob, но handle_kp_response
+        // ещё не был вызван ⇒ dest_hash_map пуст ⇒ remove_member(bob) =
+        // Err(NotInMap). Это и есть owner-only ограничение: map наполняется
+        // только когда KP-обмен реально произошёл.
+        let me = PrivateIdentity::generate();
+        let bob_dest = [7u8; 16];
+        let mut store = min_store::Store::open_in_memory().expect("open store");
+        let mut reg = GroupRegistry::new();
+        let gid = reg
+            .create_group(&me, &[bob_dest], &mut store, 1_000)
+            .expect("create_group");
+        let res = reg.remove_member(&gid, bob_dest, &mut store);
+        assert!(res.is_err(), "ещё не added member (only pending) → Err");
+    }
+
+    #[test]
+    fn remove_member_unknown_group_errors() {
+        let mut store = min_store::Store::open_in_memory().expect("open store");
+        let mut reg = GroupRegistry::new();
+        let res = reg.remove_member(b"never-exists", [0u8; 16], &mut store);
+        assert!(res.is_err(), "unknown group_id → Err");
+    }
+
+    #[test]
+    fn remove_member_after_add_succeeds_and_advances_epoch() {
+        // Alice создаёт + add(Bob) через kp-exchange → map[bob_dest] = cred.
+        // remove_member(bob_dest) → Ok, epoch продвигается, fanout_targets
+        // больше не содержит Bob'а (1:1 → пустой после remove).
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; 16] = bob.public().hash();
+
+        let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .expect("create_group");
+
+        let bob_kp = bob_reg.handle_kp_request(&bob).expect("kp_req");
+        let kp_out = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .expect("kp_resp ok")
+            .expect("some out");
+        let epoch_after_add = kp_out.new_epoch;
+        assert_eq!(epoch_after_add, 1, "F4 initial join → epoch 1");
+
+        // Alice has Bob in map.
+        let out = alice_reg
+            .remove_member(&gid, bob_dest, &mut alice_store)
+            .expect("remove ok");
+        assert_eq!(out.new_epoch, 2, "epoch продвинулся (Remove merge'ит)");
+        assert!(
+            out.fanout_targets.is_empty(),
+            "1:1 после remove → 0 fanout-targets"
+        );
+        assert_eq!(out.removed_dest_hash, bob_dest);
+
+        // Повторный remove → Err (map уже не содержит bob_dest).
+        let again = alice_reg.remove_member(&gid, bob_dest, &mut alice_store);
+        assert!(again.is_err(), "повторный remove идемпотентно Err");
+    }
+
+    #[test]
+    fn remove_member_forward_secrecy_old_session_cannot_decrypt_new() {
+        // Alice creates + add(Bob) → epoch 1. Alice removes Bob → Alice
+        // epoch 2; Bob's session **остаётся на epoch 1** (он не получил
+        // commit в этом юнит-тесте — wire-stub'а нет). Alice encrypt новое
+        // сообщение на epoch 2 → Bob.decrypt должен FAIL. Это форвард-
+        // секретность: член, удалённый из группы, не расшифровывает
+        // последующий трафик.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; 16] = bob.public().hash();
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut bob_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .unwrap();
+        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let kp_out = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .unwrap()
+            .unwrap();
+        let _ = bob_reg
+            .handle_welcome(&bob, &kp_out.welcome_bytes, &mut bob_store)
+            .unwrap();
+
+        // Alice removes Bob.
+        let _ = alice_reg
+            .remove_member(&gid, bob_dest, &mut alice_store)
+            .expect("remove ok");
+
+        // Alice encrypt новое сообщение на epoch=2.
+        let ct = alice_reg
+            .session_mut(&gid)
+            .unwrap()
+            .encrypt(b"post-remove-secret")
+            .expect("alice encrypt epoch 2");
+
+        // Bob (всё ещё на epoch=1) decrypt FAIL.
+        let res = bob_reg.session_mut(&gid).unwrap().decrypt(&ct);
+        assert!(
+            res.is_err(),
+            "forward-secrecy: Bob (старая epoch) НЕ decrypt сообщение Alice (новая epoch)"
+        );
+    }
+
+    #[test]
+    fn remove_member_backward_remaining_rejects_old_epoch_from_removed() {
+        // Та же постановка. Bob (на epoch=1) шлёт application-msg → Alice
+        // (на epoch=2) reject. Это backward: даже если у атакера осталась
+        // старая сессия, его попытки писать в группу после remove'а
+        // отбрасываются current-epoch членом.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; 16] = bob.public().hash();
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut bob_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .unwrap();
+        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let kp_out = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .unwrap()
+            .unwrap();
+        let _ = bob_reg
+            .handle_welcome(&bob, &kp_out.welcome_bytes, &mut bob_store)
+            .unwrap();
+
+        let _ = alice_reg
+            .remove_member(&gid, bob_dest, &mut alice_store)
+            .expect("remove ok");
+
+        // Bob (stale epoch=1) encrypt.
+        let ct_stale = bob_reg
+            .session_mut(&gid)
+            .unwrap()
+            .encrypt(b"stale-epoch-attack")
+            .expect("bob encrypt on stale epoch");
+
+        // Alice reject (epoch mismatch + removed leaf).
+        let res = alice_reg.session_mut(&gid).unwrap().decrypt(&ct_stale);
+        assert!(
+            res.is_err(),
+            "backward: Alice reject app-msg от удалённого Bob'а на старой epoch"
+        );
+    }
+
+    #[test]
+    fn entry_blob_persists_dest_hash_map_in_store() {
+        // Доказательство, что F8 persist живёт: после handle_kp_response
+        // map обновлена; raw blob в mls_groups содержит ENTRY_MAGIC_V1
+        // + dest_hash → cred, который decode возвращает корректно.
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; 16] = bob.public().hash();
+
+        let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+        let mut bob_reg = GroupRegistry::new();
+        let mut alice_reg = GroupRegistry::new();
+
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .expect("create_group");
+        let bob_kp = bob_reg.handle_kp_request(&bob).expect("kp_req");
+        let _ = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .expect("kp_resp")
+            .expect("some");
+
+        let row = alice_store
+            .mls_group_load(&gid)
+            .expect("load")
+            .expect("row exists");
+        // Magic должна быть на месте (новый формат).
+        assert!(
+            row.blob.starts_with(ENTRY_BLOB_MAGIC_V1),
+            "blob префиксован ENTRY_MAGIC_V1"
+        );
+        let (_, map) = decode_entry_blob(&row.blob).expect("decode");
+        assert_eq!(map.len(), 1, "alice persist'нула ровно 1 entry (bob)");
+        assert!(map.contains_key(&bob_dest), "bob_dest → credential");
     }
 }

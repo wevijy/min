@@ -1043,6 +1043,16 @@ pub enum NodeEvent {
         group_id_hex: String,
         new_epoch: u64,
     },
+    /// GROUP-FS F8 S1: член удалён из группы (owner-side эмит после
+    /// `remove_member` + Commit fan-out). UI рисует «X удалил Y» +
+    /// дропает удалённого из своего GroupStore. Удалённый сам узнаёт
+    /// через `GroupCommitApplied` (forward-secrecy: его MLS-сессия
+    /// прекращает расшифровывать новые сообщения).
+    GroupMemberRemoved {
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+        new_epoch: u64,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1246,6 +1256,15 @@ impl From<CoreEvent> for NodeEvent {
                 new_epoch,
             } => NodeEvent::GroupCommitApplied {
                 group_id_hex: hex::encode(&group_id),
+                new_epoch,
+            },
+            CoreEvent::GroupMemberRemoved {
+                group_id,
+                member_dest_hash,
+                new_epoch,
+            } => NodeEvent::GroupMemberRemoved {
+                group_id_hex: hex::encode(&group_id),
+                member_dest_hash_hex: hex::encode(member_dest_hash),
                 new_epoch,
             },
         }

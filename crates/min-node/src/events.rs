@@ -248,6 +248,16 @@ pub enum NodeEvent {
         group_id: Vec<u8>,
         new_epoch: u64,
     },
+    /// GROUP-FS F8 S1: член удалён из группы (owner-side эмит после
+    /// успешного `remove_member` + Commit fan-out). UI рисует «X удалил
+    /// Y». `new_epoch` — текущая epoch после Remove-Commit (mirror
+    /// `GroupMemberAdded`). Удалённый сам узнаёт через `apply_commit`
+    /// (его MLS-сессия станет inactive — forward-secrecy).
+    GroupMemberRemoved {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; 16],
+        new_epoch: u64,
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -431,6 +441,20 @@ pub enum NodeCommand {
     /// новому + Commit fan-out существующим членам (HIT-only). UI
     /// прогресс через `GroupMemberAdded` / `GroupMemberInviteFailed`.
     AddGroupMember {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; 16],
+    },
+    /// GROUP-FS F8 S1: удалить члена из существующей MLS-группы.
+    /// Owner-only de facto (lookup credential по [`dest_hash`] в
+    /// `GroupRegistry.dest_hash_map` — у welcomed-членов map пуст;
+    /// см. `[F8-admin-remove-opportunistic-map]` carry). Node_loop
+    /// делает `remove_member_by_identity` → Commit fan-out HIT-only
+    /// к оставшимся членам (mirror F6 S2 add path) → save_cas нового
+    /// epoch'а. Удалённый сам узнаёт об уходе через `apply_commit`.
+    /// UI прогресс через `GroupMemberRemoved`. На failure (unknown
+    /// group / dest_hash / self) — silent log + ничего не эмит (S1
+    /// MVP; полноценное `GroupMemberRemoveFailed` — carry).
+    RemoveGroupMember {
         group_id: Vec<u8>,
         member_dest_hash: [u8; 16],
     },

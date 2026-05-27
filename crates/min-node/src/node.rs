@@ -3131,6 +3131,94 @@ async fn handle_command<T: Transport>(
                 "AddGroupMember: kp_req sent opportunistic",
             );
         }
+        NodeCommand::RemoveGroupMember { group_id, member_dest_hash } => {
+            // GROUP-FS F8 S1: удалить члена. Commit fan-out HIT-only к
+            // оставшимся (mirror F6 S2 add). Failure (unknown group /
+            // dest_hash / self) — silent log: MVP без RemoveFailed-event.
+            let outcome = match group_registry.remove_member(
+                &group_id,
+                member_dest_hash,
+                store,
+            ) {
+                Ok(o) => o,
+                Err(e) => {
+                    warn!(
+                        error = ?e,
+                        group = %hex::encode(&group_id),
+                        member = %hex::encode(member_dest_hash),
+                        "RemoveGroupMember failed",
+                    );
+                    return;
+                }
+            };
+
+            let now_ms = min_store::now_ms();
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+
+            // Commit fan-out HIT-only к оставшимся членам. Path-miss =
+            // silent drop (S3 retry лечит — outstanding queue ниже).
+            for cred in &outcome.fanout_targets {
+                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+                    .destinations()
+                    .find_map(|(d, entry)| {
+                        (entry.public_identity.sign_pub_bytes().as_slice()
+                            == cred.as_slice())
+                            .then(|| (*d, entry.public_identity.clone()))
+                    });
+                let Some((dest_hash, member_pub)) = resolved else {
+                    tracing::debug!(
+                        cred = %hex::encode(cred),
+                        group = %hex::encode(&group_id),
+                        "F8 commit fan-out (remove): no path — silent drop (S3 retry)",
+                    );
+                    continue;
+                };
+                let signed_lxmf = min_lxmf::build_mls_commit(
+                    me,
+                    dest_hash,
+                    now_f64,
+                    &outcome.commit_bytes,
+                );
+                let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
+                let pkt = DataPacket::new(
+                    dest_hash,
+                    envelope,
+                    min_packet::CONTEXT_NONE,
+                );
+                transport.broadcast(pkt.to_bytes()).await;
+                tracing::debug!(
+                    peer = %hex::encode(dest_hash),
+                    group = %hex::encode(&group_id),
+                    new_epoch = outcome.new_epoch,
+                    "F8 commit fan-out (remove): sent opportunistic",
+                );
+            }
+
+            // S3 retry queue: Commit к оставшимся, target_epoch = new_epoch.
+            for cred in &outcome.fanout_targets {
+                group_registry.record_outstanding(
+                    group_id.clone(),
+                    cred.clone(),
+                    crate::group_session::FanoutKind::Commit(
+                        outcome.commit_bytes.clone(),
+                    ),
+                    outcome.new_epoch,
+                    now_ms,
+                );
+            }
+
+            emit(
+                events_tx,
+                NodeEvent::GroupMemberRemoved {
+                    group_id,
+                    member_dest_hash: outcome.removed_dest_hash,
+                    new_epoch: outcome.new_epoch,
+                },
+            );
+        }
     }
 }
 
