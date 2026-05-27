@@ -25,7 +25,7 @@
 //! Commit fan-out существующим членам — НЕ F4 (в 2-node first-invite
 //! «существующих» нет). Это F6 (multi-recipient distribution).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use min_identity::PrivateIdentity;
 use min_ratchet::{Identity, RatchetError, Session, WelcomeArtifacts};
@@ -36,6 +36,26 @@ use thiserror::Error;
 /// "timeout"}`. Carry `[F4-pending-invite-retry]` — auto-retry на
 /// path-update = future-work.
 pub const PENDING_INVITE_TTL_MS: i64 = 3_600_000;
+
+/// GROUP-FS F6 S3: минимальный интервал между повторами Welcome/Commit
+/// fan-out'а. Owner перепосылает unack'd Welcome/Commit раз в 60s до
+/// либо ack'а (successful decrypt от target_epoch), либо expire.
+pub const OUTSTANDING_RETRY_MIN_MS: i64 = 60_000;
+
+/// GROUP-FS F6 S3: TTL outstanding fan-out'а — после этого срока owner
+/// отдаёт UI `GroupMemberInviteFailed{reason="commit-ack-timeout"}`.
+/// Mirror `PENDING_INVITE_TTL_MS` для семантической симметрии.
+pub const OUTSTANDING_EXPIRE_MS: i64 = PENDING_INVITE_TTL_MS;
+
+/// GROUP-FS F6 S3: DoS-кап на буферизованные app-msg'и на группу. Если
+/// очередь полна — старейший дропается (FIFO), чтобы атакер не мог
+/// раздуть память спамом нерасшифровываемых сообщений.
+pub const BUFFER_PER_GROUP_MAX: usize = 16;
+
+/// GROUP-FS F6 S3: TTL буферизованного app-msg'а. После этого срока
+/// `gc_expired_buffered` дропает сообщение даже если flush не был
+/// вызван (например, Commit потерян → буфер не очищается через flush).
+pub const BUFFER_TTL_MS: i64 = 5 * 60_000;
 
 #[derive(Debug, Error)]
 pub enum GroupRegistryError {
@@ -67,6 +87,74 @@ pub struct HandleKpRespOut {
     /// pending commit сразу ⇒ инкрементируется). Эмитится в
     /// `GroupMemberAdded.new_epoch`.
     pub new_epoch: u64,
+    /// GROUP-FS F6 S3: credential нового члена (вычисляется set-diff
+    /// `other_members_credentials` after vs before). Owner записывает
+    /// `Outstanding{kind=Welcome, target_cred=new_member_credential}`,
+    /// чтобы ack'нуть Welcome при первом app-msg'е от Carol'ы.
+    pub new_member_credential: Vec<u8>,
+}
+
+/// GROUP-FS F6 S3: тип отложенного fan-out'а. Owner хранит pending
+/// Welcome (новому члену) и pending Commit (каждому existing-члену),
+/// перепосылает раз в 60s до ack'а или expire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FanoutKind {
+    Welcome(Vec<u8>),
+    Commit(Vec<u8>),
+}
+
+#[derive(Debug, Clone)]
+struct OutstandingFanout {
+    /// Cred целевого члена (для match'а ack-signal через
+    /// `session.current_epoch()` после успешного decrypt'а app-msg'а).
+    target_cred: Vec<u8>,
+    /// Welcome(welcome_bytes) для нового члена или Commit(commit_bytes)
+    /// для existing-членов.
+    kind: FanoutKind,
+    /// Epoch, до которого мы хотим довести target_cred. Ack rule:
+    /// `observed_epoch >= target_epoch` ⇒ outstanding снимается.
+    target_epoch: u64,
+    /// Когда мы последний раз отправили (initial send или retry).
+    /// Re-send каждые `OUTSTANDING_RETRY_MIN_MS` после этого момента.
+    last_sent_ms: i64,
+    /// Когда outstanding истекает. После expires_at_ms emit'им
+    /// `GroupMemberInviteFailed{reason="commit-ack-timeout"}` и снимаем.
+    expires_at_ms: i64,
+}
+
+/// Описание одной retry-операции для caller'а (node_loop) — что переслать,
+/// кому, и куда (через path_table lookup по `target_cred`).
+#[derive(Debug, Clone)]
+pub struct OutstandingRetry {
+    pub group_id: Vec<u8>,
+    pub target_cred: Vec<u8>,
+    pub kind: FanoutKind,
+}
+
+/// Истёкший outstanding — caller эмитит `GroupMemberInviteFailed`.
+#[derive(Debug, Clone)]
+pub struct OutstandingExpired {
+    pub group_id: Vec<u8>,
+    pub target_cred: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+struct BufferedAppMsg {
+    ciphertext: Vec<u8>,
+    /// Source hash из enclosing LXMF (для диагностики/логов; не для
+    /// crypto-decisions).
+    sender_hint: [u8; 16],
+    buffered_at_ms: i64,
+}
+
+/// Содержимое flush'а — caller (node_loop) перепрогоняет каждый ct
+/// через `session.decrypt` повторно, и на success эмитит
+/// `GroupMessageReceived`. Failure при повторе ⇒ silent drop (или старый
+/// epoch, или garbage, или forge).
+#[derive(Debug, Clone)]
+pub struct BufferedAppMsgOut {
+    pub ciphertext: Vec<u8>,
+    pub sender_hint: [u8; 16],
 }
 
 /// GROUP-FS F6 S2: результат обработки incoming `min:mls_commit`. На
@@ -119,6 +207,13 @@ pub struct GroupRegistry {
     /// incoming kp_resp lookup по `source_hash` (атомарный match: только
     /// тот, кого мы реально ждём, может вызвать add_member).
     pending_invites: HashMap<[u8; 16], PendingInvite>,
+    /// GROUP-FS F6 S3: per-group queue отложенных fan-out'ов (Welcome к
+    /// новому члену + Commit к existing). Tick 60s повторяет неack'нутые.
+    outstanding_fanouts: HashMap<Vec<u8>, Vec<OutstandingFanout>>,
+    /// GROUP-FS F6 S3: per-group ring-buffer app-msg'ей, которые не
+    /// расшифровались (наш epoch отстаёт от sender'а). На `apply_commit`
+    /// flush повторяет decrypt; gc сбрасывает по TTL.
+    buffered_app_msgs: HashMap<Vec<u8>, VecDeque<BufferedAppMsg>>,
 }
 
 impl Default for GroupRegistry {
@@ -133,6 +228,8 @@ impl GroupRegistry {
             identity: None,
             groups: HashMap::new(),
             pending_invites: HashMap::new(),
+            outstanding_fanouts: HashMap::new(),
+            buffered_app_msgs: HashMap::new(),
         }
     }
 
@@ -257,6 +354,20 @@ impl GroupRegistry {
         let WelcomeArtifacts { welcome, commit } = entry.session.add_member(kp_bytes)?;
         let new_epoch = entry.session.current_epoch();
 
+        // F6 S3: cred нового члена = set-diff (after_add \ before_add).
+        // before_add = existing_members_credentials (snapshot выше);
+        // after_add включает новый. Owner запишет outstanding{Welcome}
+        // для этого cred'а.
+        let after_add = entry.session.other_members_credentials();
+        let new_member_credential = after_add
+            .into_iter()
+            .find(|c| !existing_members_credentials.contains(c))
+            .ok_or_else(|| {
+                GroupRegistryError::Registry(
+                    "new member credential not found after add_member".into(),
+                )
+            })?;
+
         let blob = entry.session.snapshot()?;
         let new_version = store
             .mls_group_save_cas(
@@ -276,6 +387,7 @@ impl GroupRegistry {
             commit_bytes: commit,
             existing_members_credentials,
             new_epoch,
+            new_member_credential,
         }))
     }
 
@@ -422,6 +534,166 @@ impl GroupRegistry {
     pub fn session_mut(&mut self, group_id: &[u8]) -> Option<&mut Session> {
         self.groups.get_mut(group_id).map(|e| &mut e.session)
     }
+
+    /// GROUP-FS F6 S3: записать pending Welcome/Commit fan-out для
+    /// target_cred. Owner вызывает после successful `handle_kp_response`:
+    /// 1× Welcome для нового члена + N× Commit для existing-членов.
+    pub fn record_outstanding(
+        &mut self,
+        group_id: Vec<u8>,
+        target_cred: Vec<u8>,
+        kind: FanoutKind,
+        target_epoch: u64,
+        now_ms: i64,
+    ) {
+        let entry = OutstandingFanout {
+            target_cred,
+            kind,
+            target_epoch,
+            last_sent_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(OUTSTANDING_EXPIRE_MS),
+        };
+        self.outstanding_fanouts
+            .entry(group_id)
+            .or_default()
+            .push(entry);
+    }
+
+    /// GROUP-FS F6 S3: ack сигнал от group по результатам успешного
+    /// app-msg decrypt'а. Снимает **все** outstandings группы с
+    /// `target_epoch <= observed_epoch` (semantics: «хоть один член
+    /// дошёл до этого epoch'а» — значит наш fan-out этой epoch'и
+    /// hit'нул хотя бы одного валидного receiver'а). Возвращает
+    /// количество снятых entries.
+    pub fn ack_outstanding_for_group(
+        &mut self,
+        group_id: &[u8],
+        observed_epoch: u64,
+    ) -> usize {
+        let Some(queue) = self.outstanding_fanouts.get_mut(group_id) else {
+            return 0;
+        };
+        let before = queue.len();
+        queue.retain(|o| o.target_epoch > observed_epoch);
+        let removed = before - queue.len();
+        if queue.is_empty() {
+            self.outstanding_fanouts.remove(group_id);
+        }
+        removed
+    }
+
+    /// GROUP-FS F6 S3: tick — вернуть `(retries, expired)`.
+    /// • retries: outstandings, которые надо переслать прямо сейчас
+    ///   (`last_sent_ms + RETRY_MIN <= now_ms`). На вызывающей стороне
+    ///   `last_sent_ms` обновляется автоматически (вызов = факт повтора).
+    /// • expired: outstandings, чьё TTL вышло (`expires_at_ms <= now_ms`);
+    ///   снимаются из реестра, caller эмитит `GroupMemberInviteFailed`.
+    pub fn tick_outstanding(
+        &mut self,
+        now_ms: i64,
+    ) -> (Vec<OutstandingRetry>, Vec<OutstandingExpired>) {
+        let mut retries = Vec::new();
+        let mut expired = Vec::new();
+        let mut empty_groups: Vec<Vec<u8>> = Vec::new();
+        for (group_id, queue) in self.outstanding_fanouts.iter_mut() {
+            queue.retain_mut(|o| {
+                if now_ms >= o.expires_at_ms {
+                    expired.push(OutstandingExpired {
+                        group_id: group_id.clone(),
+                        target_cred: o.target_cred.clone(),
+                    });
+                    return false;
+                }
+                if now_ms.saturating_sub(o.last_sent_ms) >= OUTSTANDING_RETRY_MIN_MS {
+                    retries.push(OutstandingRetry {
+                        group_id: group_id.clone(),
+                        target_cred: o.target_cred.clone(),
+                        kind: o.kind.clone(),
+                    });
+                    o.last_sent_ms = now_ms;
+                }
+                true
+            });
+            if queue.is_empty() {
+                empty_groups.push(group_id.clone());
+            }
+        }
+        for g in empty_groups {
+            self.outstanding_fanouts.remove(&g);
+        }
+        (retries, expired)
+    }
+
+    /// GROUP-FS F6 S3: количество outstanding fan-out'ов (тесты+диагностика).
+    pub fn outstanding_count(&self) -> usize {
+        self.outstanding_fanouts.values().map(|v| v.len()).sum()
+    }
+
+    /// GROUP-FS F6 S3 (receiver-side): буферизовать ciphertext, который
+    /// не расшифровался — возможно мы отстаём по epoch'у. После
+    /// `apply_commit` `flush_buffered_for_group` повторно прогонит
+    /// ct через decrypt. Кап `BUFFER_PER_GROUP_MAX` сбрасывает старейший
+    /// (FIFO) — DoS-resistance.
+    pub fn buffer_app_msg(
+        &mut self,
+        group_id: Vec<u8>,
+        ciphertext: Vec<u8>,
+        sender_hint: [u8; 16],
+        now_ms: i64,
+    ) {
+        let q = self.buffered_app_msgs.entry(group_id).or_default();
+        if q.len() >= BUFFER_PER_GROUP_MAX {
+            q.pop_front();
+        }
+        q.push_back(BufferedAppMsg {
+            ciphertext,
+            sender_hint,
+            buffered_at_ms: now_ms,
+        });
+    }
+
+    /// GROUP-FS F6 S3 (receiver-side): сбросить буфер группы — вернуть
+    /// все накопленные ct'ы и очистить очередь. Caller повторно прогоняет
+    /// каждый через `session.decrypt`; success ⇒ emit `GroupMessageReceived`,
+    /// failure ⇒ silent drop (либо garbage, либо ещё более старый epoch,
+    /// либо forge).
+    pub fn flush_buffered_for_group(&mut self, group_id: &[u8]) -> Vec<BufferedAppMsgOut> {
+        let Some(q) = self.buffered_app_msgs.remove(group_id) else {
+            return Vec::new();
+        };
+        q.into_iter()
+            .map(|b| BufferedAppMsgOut {
+                ciphertext: b.ciphertext,
+                sender_hint: b.sender_hint,
+            })
+            .collect()
+    }
+
+    /// GROUP-FS F6 S3 (receiver-side): дропнуть буферизованные app-msg'и
+    /// старше `BUFFER_TTL_MS` (вызывается из tick — Commit мог быть
+    /// потерян совсем, висеть в буфере вечно не должны). Возвращает
+    /// количество дропнутых.
+    pub fn gc_expired_buffered(&mut self, now_ms: i64) -> usize {
+        let mut dropped = 0;
+        let mut empty: Vec<Vec<u8>> = Vec::new();
+        for (gid, q) in self.buffered_app_msgs.iter_mut() {
+            let before = q.len();
+            q.retain(|b| now_ms.saturating_sub(b.buffered_at_ms) < BUFFER_TTL_MS);
+            dropped += before - q.len();
+            if q.is_empty() {
+                empty.push(gid.clone());
+            }
+        }
+        for g in empty {
+            self.buffered_app_msgs.remove(&g);
+        }
+        dropped
+    }
+
+    /// GROUP-FS F6 S3: количество буферизованных app-msg'ей (тесты+диагностика).
+    pub fn buffered_count(&self) -> usize {
+        self.buffered_app_msgs.values().map(|q| q.len()).sum()
+    }
 }
 
 #[cfg(test)]
@@ -509,6 +781,129 @@ mod tests {
         let bob_session = bob_reg.session_mut(&gid).expect("bob session");
         let pt = bob_session.decrypt(&ct).expect("decrypt");
         assert_eq!(pt, b"hello, bob");
+    }
+
+    // ===== GROUP-FS F6 S3 unit tests =====
+
+    fn dummy_outstanding_kind() -> FanoutKind {
+        FanoutKind::Welcome(b"opaque-welcome-bytes".to_vec())
+    }
+
+    #[test]
+    fn record_outstanding_accumulates_per_group() {
+        let mut reg = GroupRegistry::new();
+        let g1 = vec![0xAA; 8];
+        let g2 = vec![0xBB; 8];
+        reg.record_outstanding(g1.clone(), vec![1; 32], dummy_outstanding_kind(), 1, 1_000);
+        reg.record_outstanding(g1.clone(), vec![2; 32], dummy_outstanding_kind(), 1, 1_000);
+        reg.record_outstanding(g2.clone(), vec![3; 32], dummy_outstanding_kind(), 1, 1_000);
+        assert_eq!(reg.outstanding_count(), 3);
+    }
+
+    #[test]
+    fn tick_outstanding_returns_retries_after_60s() {
+        let mut reg = GroupRegistry::new();
+        let g = vec![0xAA; 8];
+        reg.record_outstanding(g.clone(), vec![1; 32], dummy_outstanding_kind(), 1, 1_000);
+        // До 60s — нет retry.
+        let (retries, expired) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS - 1);
+        assert!(retries.is_empty(), "до 60s не повторяем");
+        assert!(expired.is_empty());
+        // На 60s — retry.
+        let (retries, _) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS);
+        assert_eq!(retries.len(), 1, "ровно один retry");
+        assert_eq!(retries[0].group_id, g);
+        // last_sent_ms обновился ⇒ следующий retry только через 60s.
+        let (retries, _) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS + 1);
+        assert!(retries.is_empty(), "сразу следом не повторяем");
+    }
+
+    #[test]
+    fn tick_outstanding_expires_after_ttl() {
+        let mut reg = GroupRegistry::new();
+        let g = vec![0xAA; 8];
+        reg.record_outstanding(g.clone(), vec![1; 32], dummy_outstanding_kind(), 1, 1_000);
+        let (_, expired) = reg.tick_outstanding(1_000 + OUTSTANDING_EXPIRE_MS);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].group_id, g);
+        assert_eq!(reg.outstanding_count(), 0, "expired снят из реестра");
+    }
+
+    #[test]
+    fn ack_outstanding_for_group_removes_at_or_below_epoch() {
+        let mut reg = GroupRegistry::new();
+        let g = vec![0xAA; 8];
+        // 2 outstanding на epoch=1, 1 на epoch=2.
+        reg.record_outstanding(g.clone(), vec![1; 32], dummy_outstanding_kind(), 1, 1_000);
+        reg.record_outstanding(g.clone(), vec![2; 32], dummy_outstanding_kind(), 1, 1_000);
+        reg.record_outstanding(g.clone(), vec![3; 32], dummy_outstanding_kind(), 2, 1_000);
+        let removed = reg.ack_outstanding_for_group(&g, 1);
+        assert_eq!(removed, 2, "epoch=1 outstanding'и сняты");
+        assert_eq!(reg.outstanding_count(), 1, "epoch=2 остался");
+        let removed = reg.ack_outstanding_for_group(&g, 2);
+        assert_eq!(removed, 1);
+        assert_eq!(reg.outstanding_count(), 0);
+    }
+
+    #[test]
+    fn ack_outstanding_for_unknown_group_returns_zero() {
+        let mut reg = GroupRegistry::new();
+        let removed = reg.ack_outstanding_for_group(b"unknown", 1);
+        assert_eq!(removed, 0);
+    }
+
+    #[test]
+    fn buffer_app_msg_caps_at_max() {
+        let mut reg = GroupRegistry::new();
+        let g = vec![0xCC; 8];
+        for i in 0..(BUFFER_PER_GROUP_MAX + 5) {
+            reg.buffer_app_msg(
+                g.clone(),
+                vec![i as u8],
+                [0u8; 16],
+                1_000 + i as i64,
+            );
+        }
+        assert_eq!(reg.buffered_count(), BUFFER_PER_GROUP_MAX, "кап держится");
+        let flushed = reg.flush_buffered_for_group(&g);
+        assert_eq!(flushed.len(), BUFFER_PER_GROUP_MAX);
+        // FIFO drop — первые 5 ct'ов выпали, остался хвост.
+        assert_eq!(flushed.first().unwrap().ciphertext, vec![5u8]);
+        assert_eq!(flushed.last().unwrap().ciphertext, vec![(BUFFER_PER_GROUP_MAX + 4) as u8]);
+    }
+
+    #[test]
+    fn flush_buffered_for_unknown_group_returns_empty() {
+        let mut reg = GroupRegistry::new();
+        let flushed = reg.flush_buffered_for_group(b"unknown");
+        assert!(flushed.is_empty());
+    }
+
+    #[test]
+    fn flush_clears_queue() {
+        let mut reg = GroupRegistry::new();
+        let g = vec![0xCC; 8];
+        reg.buffer_app_msg(g.clone(), b"ct-1".to_vec(), [1u8; 16], 1_000);
+        reg.buffer_app_msg(g.clone(), b"ct-2".to_vec(), [2u8; 16], 1_001);
+        let flushed = reg.flush_buffered_for_group(&g);
+        assert_eq!(flushed.len(), 2);
+        assert_eq!(reg.buffered_count(), 0, "queue очищена после flush");
+        // sender_hint сохранён для диагностики.
+        assert_eq!(flushed[0].sender_hint, [1u8; 16]);
+        assert_eq!(flushed[1].sender_hint, [2u8; 16]);
+    }
+
+    #[test]
+    fn gc_expired_buffered_drops_stale() {
+        let mut reg = GroupRegistry::new();
+        let g = vec![0xCC; 8];
+        reg.buffer_app_msg(g.clone(), b"old".to_vec(), [1u8; 16], 1_000);
+        reg.buffer_app_msg(g.clone(), b"new".to_vec(), [2u8; 16], 1_000 + BUFFER_TTL_MS);
+        let dropped = reg.gc_expired_buffered(1_000 + BUFFER_TTL_MS);
+        assert_eq!(dropped, 1, "old дропнут (ровно TTL = expired)");
+        assert_eq!(reg.buffered_count(), 1);
+        let flushed = reg.flush_buffered_for_group(&g);
+        assert_eq!(flushed[0].ciphertext, b"new");
     }
 
     #[test]

@@ -316,6 +316,27 @@ async fn handle_incoming_group_meta<T: Transport>(
                         "F6 commit fan-out: sent opportunistic",
                     );
                 }
+                // GROUP-FS F6 S3: записать outstanding fan-out'ы
+                // (1× Welcome к новому члену + N× Commit к existing).
+                // Tick 60s повторяет неack'нутые; ack rule — successful
+                // decrypt от target_epoch.
+                let now_ms = min_store::now_ms();
+                group_registry.record_outstanding(
+                    out.group_id.clone(),
+                    out.new_member_credential.clone(),
+                    crate::group_session::FanoutKind::Welcome(out.welcome_bytes.clone()),
+                    out.new_epoch,
+                    now_ms,
+                );
+                for cred in &out.existing_members_credentials {
+                    group_registry.record_outstanding(
+                        out.group_id.clone(),
+                        cred.clone(),
+                        crate::group_session::FanoutKind::Commit(out.commit_bytes.clone()),
+                        out.new_epoch,
+                        now_ms,
+                    );
+                }
                 emit(
                     tx,
                     NodeEvent::GroupMemberAdded {
@@ -380,6 +401,35 @@ async fn handle_incoming_group_meta<T: Transport>(
                     new_epoch = out.new_epoch,
                     "GROUP-FS F6: commit applied + event emitted",
                 );
+                // GROUP-FS F6 S3: flush буферизованных app-msg'ей —
+                // повтор decrypt'а после продвинутого epoch'а. Это
+                // закрывает carry [F5-decrypt-retry-queue]: app-msg-
+                // before-commit ordering на mesh-релее.
+                let buffered = group_registry.flush_buffered_for_group(&out.group_id);
+                if !buffered.is_empty() {
+                    let session = group_registry
+                        .session_mut(&out.group_id)
+                        .expect("session exists after apply_commit");
+                    let mut redelivered = 0;
+                    for b in buffered {
+                        if let Ok(plaintext) = session.decrypt(&b.ciphertext) {
+                            emit(
+                                tx,
+                                NodeEvent::GroupMessageReceived {
+                                    group_id: out.group_id.clone(),
+                                    sender: b.sender_hint,
+                                    plaintext,
+                                },
+                            );
+                            redelivered += 1;
+                        }
+                    }
+                    tracing::debug!(
+                        group = %hex::encode(&out.group_id),
+                        redelivered,
+                        "GROUP-FS F6 S3: buffered app-msg'и пере-decrypt'нуты",
+                    );
+                }
             }
             Ok(None) => {
                 tracing::debug!(
@@ -405,6 +455,20 @@ async fn handle_incoming_group_meta<T: Transport>(
         };
         match session.decrypt(&app.ciphertext) {
             Ok(plaintext) => {
+                // GROUP-FS F6 S3: ack — successful decrypt подтверждает,
+                // что хотя бы один член группы дошёл до текущего epoch'а.
+                // Снимаем outstandings с target_epoch <= current.
+                let observed_epoch = session.current_epoch();
+                let acked = group_registry
+                    .ack_outstanding_for_group(&app.group_id, observed_epoch);
+                if acked > 0 {
+                    tracing::debug!(
+                        group = %hex::encode(&app.group_id),
+                        observed_epoch,
+                        acked,
+                        "GROUP-FS F6 S3: outstanding fan-out'ы ack'нуты",
+                    );
+                }
                 emit(
                     tx,
                     NodeEvent::GroupMessageReceived {
@@ -420,14 +484,22 @@ async fn handle_incoming_group_meta<T: Transport>(
                 );
             }
             Err(e) => {
-                // Decrypt-fail: чужой epoch, неверный sender, повтор.
-                // Carry [F5-decrypt-retry-queue] — буфер для отложенного
-                // повтора при наличии out-of-order Commit'а (F6).
-                tracing::warn!(
+                // GROUP-FS F6 S3: decrypt fail обычно = наш epoch отстаёт
+                // от sender'а (Commit ещё не пришёл). Буферизуем ct;
+                // после следующего apply_commit'а flush повторит decrypt.
+                // Закрывает carry [F5-decrypt-retry-queue].
+                let now_ms = min_store::now_ms();
+                group_registry.buffer_app_msg(
+                    app.group_id.clone(),
+                    app.ciphertext.clone(),
+                    lxmf.source_hash,
+                    now_ms,
+                );
+                tracing::debug!(
                     error = ?e,
                     source = %hex::encode(lxmf.source_hash),
                     group = %hex::encode(&app.group_id),
-                    "GROUP-FS F5: app_msg decrypt failed — drop",
+                    "GROUP-FS F6 S3: app_msg decrypt failed → буферизован",
                 );
             }
         }
@@ -1052,6 +1124,87 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             member_source_hash,
                             reason: "pending-invite TTL expired".into(),
                         },
+                    );
+                }
+
+                // GROUP-FS F6 S3: retry outstanding fan-out'ов + expire +
+                // GC буфера. Retry: для каждого outstanding с last_sent_ms
+                // ≥60s назад — lookup target_cred → path_table → fan-out
+                // повтор (mirror F6 S2 send-path). Expire: outstanding
+                // старше 1h → GroupMemberInviteFailed{reason=ack-timeout}.
+                let (retries, expired_fanouts) =
+                    group_registry.tick_outstanding(now_ms);
+                for retry in retries {
+                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                        path_table.destinations().find_map(|(d, entry)| {
+                            (entry.public_identity.sign_pub_bytes().as_slice()
+                                == retry.target_cred.as_slice())
+                                .then(|| (*d, entry.public_identity.clone()))
+                        });
+                    let Some((dest_hash, member_pub)) = resolved else {
+                        tracing::debug!(
+                            cred = %hex::encode(&retry.target_cred),
+                            group = %hex::encode(&retry.group_id),
+                            "F6 S3 retry: no path для target — skip (next tick попробует ещё)",
+                        );
+                        continue;
+                    };
+                    let signed_lxmf = match &retry.kind {
+                        crate::group_session::FanoutKind::Welcome(w) => {
+                            min_lxmf::build_mls_welcome(
+                                &me, dest_hash, min_store::now_ms() as f64 / 1000.0, w,
+                            )
+                        }
+                        crate::group_session::FanoutKind::Commit(c) => {
+                            min_lxmf::build_mls_commit(
+                                &me, dest_hash, min_store::now_ms() as f64 / 1000.0, c,
+                            )
+                        }
+                    };
+                    let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
+                    let pkt = DataPacket::new(
+                        dest_hash,
+                        envelope,
+                        min_packet::CONTEXT_NONE,
+                    );
+                    transport.broadcast(pkt.to_bytes()).await;
+                    tracing::debug!(
+                        peer = %hex::encode(dest_hash),
+                        group = %hex::encode(&retry.group_id),
+                        kind = match retry.kind {
+                            crate::group_session::FanoutKind::Welcome(_) => "welcome",
+                            crate::group_session::FanoutKind::Commit(_) => "commit",
+                        },
+                        "F6 S3 retry: fan-out повтор",
+                    );
+                }
+                for expired in expired_fanouts {
+                    // target_cred хранит sign_pub новых членов — для UI
+                    // mapping'а на dest_hash используем path_table. Если
+                    // path пропал → шлём всё-нули dest (UI отрисует как
+                    // «неизвестно», что честно: мы не знаем кого именно).
+                    let member_source_hash: [u8; 16] = path_table
+                        .destinations()
+                        .find_map(|(d, entry)| {
+                            (entry.public_identity.sign_pub_bytes().as_slice()
+                                == expired.target_cred.as_slice())
+                                .then_some(*d)
+                        })
+                        .unwrap_or([0u8; 16]);
+                    emit(
+                        &events_tx,
+                        NodeEvent::GroupMemberInviteFailed {
+                            group_id: expired.group_id,
+                            member_source_hash,
+                            reason: "commit-ack-timeout".into(),
+                        },
+                    );
+                }
+                let dropped = group_registry.gc_expired_buffered(now_ms);
+                if dropped > 0 {
+                    tracing::debug!(
+                        dropped,
+                        "GROUP-FS F6 S3: gc_expired_buffered дропнул stale ct'ы",
                     );
                 }
             }
