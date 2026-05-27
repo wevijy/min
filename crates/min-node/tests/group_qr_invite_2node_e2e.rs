@@ -1,0 +1,206 @@
+//! GROUP-FS F10 S4 gate: **QR-invite acceptance end-to-end через 2 ПОЛНЫХ
+//! `node_loop` поверх loopback-TCP**, доказывает что scanner получает
+//! Welcome через token-based invite-flow.
+//!
+//! Сценарий:
+//! 1. Mutual discovery Alice↔Bob.
+//! 2. Alice creates group {} (без initial-members).
+//! 3. Alice GenerateInviteToken → InviteTokenGenerated{token}.
+//! 4. Bob AcceptInviteByQr(alice_dest, token).
+//!    - Bob отправляет min:qr_invite Alice'у.
+//!    - Alice валидирует token → consume + register_pending_invite +
+//!      kp_req к Bob.
+//!    - Эмитится QrInviteAccepted на Alice-стороне.
+//! 5. Bob отвечает kp_resp; Alice add_member + welcome → Bob получает
+//!    GroupCreated (welcomed-path).
+//!
+//! Negative-case проверки (одноразовость + expired): отдельный unit-тест
+//! в group_session::tests::f10_* (юнит-уровень).
+
+use std::time::Duration;
+
+use min_identity::{Destination, PrivateIdentity};
+use min_node::config::{Config, TransportMode};
+use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
+use min_store::Store;
+use min_transport::{connect_persistent, serve, Iface, MultiTransport};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+fn tmp_db(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "min-group-f10-s4-{tag}-{}-{}",
+        std::process::id(),
+        min_store::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("messages.db")
+}
+
+fn fast_announce(server: bool) -> Config {
+    let mut c = Config::default();
+    c.announce.self_interval_secs = 1;
+    if server {
+        c.transport.mode = TransportMode::On;
+    }
+    c
+}
+
+async fn wait_for<F, T>(rx: &mut mpsc::Receiver<NodeEvent>, timeout: Duration, mut pick: F) -> T
+where
+    F: FnMut(&NodeEvent) -> Option<T>,
+{
+    tokio::time::timeout(timeout, async {
+        loop {
+            match rx.recv().await {
+                Some(ev) => {
+                    if let Some(t) = pick(&ev) {
+                        return t;
+                    }
+                }
+                None => panic!("events channel closed"),
+            }
+        }
+    })
+    .await
+    .expect("event timeout")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn qr_invite_2node_loopback_scanner_joins_via_token() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let alice_dest = alice_lxmf.hash;
+    let bob_dest = bob_lxmf.hash;
+
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let alice_addr = server.local_addr.to_string();
+
+    let cancel_a = CancellationToken::new();
+    let cancel_b = CancellationToken::new();
+
+    // --- Alice (server, owner side; gets AcceptInviteByQr targeted at her dest) ---
+    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
+    let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
+    let ctx_a = NodeContext {
+        identity_name: "alice".to_string(),
+        me: alice,
+        my_lxmf_dest: alice_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(tmp_db("a"), None).unwrap(),
+        seconds: 0,
+        config: fast_announce(true),
+        events_tx: Some(eva_tx),
+        shutdown: Some(cancel_a.clone()),
+        commands: Some(cmd_rx_a),
+    };
+    let ta = MultiTransport::new(vec![Iface::Server(server)]);
+    let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
+
+    // --- Bob (client → Alice; scanner side; шлёт AcceptInviteByQr) ---
+    let bob_client = connect_persistent(&alice_addr, None).await.expect("bob connect");
+    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
+    let ctx_b = NodeContext {
+        identity_name: "bob".to_string(),
+        me: bob,
+        my_lxmf_dest: bob_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(tmp_db("b"), None).unwrap(),
+        seconds: 0,
+        config: fast_announce(false),
+        events_tx: Some(evb_tx),
+        shutdown: Some(cancel_b.clone()),
+        commands: Some(cmd_rx_b),
+    };
+    let tb = MultiTransport::new(vec![Iface::Client(bob_client)]);
+    let jb = tokio::spawn(async move { node_loop(tb, ctx_b).await });
+
+    // 1. Mutual discovery.
+    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == bob_dest => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == alice_dest => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+
+    // 2. Alice creates empty group.
+    cmd_tx_a
+        .send(NodeCommand::CreateGroup {
+            name: "F10-S4 QR invite".to_string(),
+            initial_members: vec![],
+        })
+        .await
+        .unwrap();
+    let alice_gid = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+        _ => None,
+    })
+    .await;
+
+    // 3. Alice generates QR-invite token.
+    cmd_tx_a
+        .send(NodeCommand::GenerateInviteToken {
+            group_id: alice_gid.clone(),
+        })
+        .await
+        .unwrap();
+    let token = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::InviteTokenGenerated { group_id, token } if group_id == &alice_gid => {
+            Some(*token)
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(token.len(), 32);
+    assert!(token.iter().any(|&b| b != 0), "token не должен быть нулевым");
+
+    // 4. Bob "сканирует QR" → AcceptInviteByQr(alice_dest, token).
+    cmd_tx_b
+        .send(NodeCommand::AcceptInviteByQr {
+            inviter_dest_hash: alice_dest,
+            token,
+        })
+        .await
+        .unwrap();
+
+    // 4a. Alice валидирует token и эмитит QrInviteAccepted (scanner_dest_hash
+    // — это LXMF dest_hash Bob'а, resolved через path_table из его identity_hash).
+    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::QrInviteAccepted {
+            group_id,
+            scanner_dest_hash,
+        } if group_id == &alice_gid && *scanner_dest_hash == bob_dest => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // 5. Bob получает GroupCreated (welcomed-path) — kp_req → kp_resp → Welcome.
+    let (gid_b, prev_b) = wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated {
+            group_id,
+            previous_membership,
+            ..
+        } if group_id == &alice_gid => Some((group_id.clone(), *previous_membership)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(gid_b, alice_gid, "Bob получил тот же group_id");
+    assert!(!prev_b, "первый Welcome ⇒ previous_membership=false");
+
+    // Cleanup.
+    cancel_a.cancel();
+    cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), ja).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), jb).await;
+}

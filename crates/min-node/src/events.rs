@@ -321,6 +321,22 @@ pub enum NodeEvent {
         group_id: Vec<u8>,
         member_dest_hash: [u8; 16],
     },
+    /// GROUP-FS F10 S4: ack после успешного `GenerateInviteToken`. UI
+    /// строит QR-URL `min://invite?gid=<group_id_hex>&inviter=<self_hex>&token=<token_hex>`
+    /// и показывает QR-код для off-band передачи.
+    InviteTokenGenerated {
+        group_id: Vec<u8>,
+        token: [u8; 32],
+    },
+    /// GROUP-FS F10 S4: incoming `min:qr_invite` от scanner'а validated.
+    /// Owner-side эмит ДО обычного AddGroupMember flow (kp_req будет
+    /// отправлен следом). UI: «X принял ваш invite» logging-only.
+    /// Эмитится ТОЛЬКО если token valid + не expired + group known
+    /// (invalid token = silent drop без event'а).
+    QrInviteAccepted {
+        group_id: Vec<u8>,
+        scanner_dest_hash: [u8; 16],
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -552,6 +568,22 @@ pub enum NodeCommand {
     UnblockGroupMember {
         group_id: Vec<u8>,
         member_dest_hash: [u8; 16],
+    },
+    /// GROUP-FS F10 S4: сгенерить 32-байт QR-invite token для существующей
+    /// группы. node_loop вызывает [`GroupRegistry::generate_invite_token`]
+    /// → emit `InviteTokenGenerated{group_id, token}`. UI собирает QR-URL
+    /// `min://invite?gid=<gid_hex>&inviter=<self_dest_hex>&token=<token_hex>`.
+    /// Unknown group ⇒ silent log.
+    GenerateInviteToken {
+        group_id: Vec<u8>,
+    },
+    /// GROUP-FS F10 S4: scanner-side accept. Отправляет к `inviter_dest`
+    /// LXMF с `min:qr_invite=token`. Inviter handler валидирует token →
+    /// triggers AddGroupMember(scanner). Scanner НЕ хранит state — событие
+    /// `GroupCreated` (welcomed-path) сигнализирует успех.
+    AcceptInviteByQr {
+        inviter_dest_hash: [u8; 16],
+        token: [u8; 32],
     },
 }
 

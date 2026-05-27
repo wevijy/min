@@ -1102,6 +1102,20 @@ pub enum NodeEvent {
         group_id_hex: String,
         member_dest_hash_hex: String,
     },
+    /// GROUP-FS F10 S4: ack после `generate_invite_token`. UI собирает QR
+    /// `min://invite?gid=<group_id_hex>&inviter=<self_hex>&token=<token_hex>`.
+    InviteTokenGenerated {
+        group_id_hex: String,
+        token_hex: String,
+    },
+    /// GROUP-FS F10 S4: incoming `min:qr_invite` validated на owner-side.
+    /// kp_req к scanner'у отправлен; UI получит обычный `GroupMemberAdded`,
+    /// scanner — `GroupCreated` (welcomed-path) после Welcome. Event служит
+    /// logging-only (UI rarely shows этот хинт).
+    QrInviteAccepted {
+        group_id_hex: String,
+        scanner_dest_hash_hex: String,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1358,6 +1372,19 @@ impl From<CoreEvent> for NodeEvent {
             } => NodeEvent::GroupMemberBlockedReject {
                 group_id_hex: hex::encode(&group_id),
                 member_dest_hash_hex: hex::encode(member_dest_hash),
+            },
+            CoreEvent::InviteTokenGenerated { group_id, token } => {
+                NodeEvent::InviteTokenGenerated {
+                    group_id_hex: hex::encode(&group_id),
+                    token_hex: hex::encode(token),
+                }
+            }
+            CoreEvent::QrInviteAccepted {
+                group_id,
+                scanner_dest_hash,
+            } => NodeEvent::QrInviteAccepted {
+                group_id_hex: hex::encode(&group_id),
+                scanner_dest_hash_hex: hex::encode(scanner_dest_hash),
             },
         }
     }
@@ -2884,6 +2911,67 @@ impl NodeApi {
             .try_send(CoreCommand::UnblockGroupMember {
                 group_id,
                 member_dest_hash,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// GROUP-FS F10 S4: запросить новый 32-байт QR-invite token. Owner-side.
+    /// Ack: `NodeEvent::InviteTokenGenerated{group_id_hex, token_hex}`. UI
+    /// собирает QR-URL `min://invite?gid=...&inviter=<self_hex>&token=<token_hex>`.
+    pub async fn generate_invite_token(
+        &self,
+        group_id_hex: String,
+    ) -> Result<(), FfiError> {
+        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
+            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
+        })?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::GenerateInviteToken { group_id })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// GROUP-FS F10 S4: scanner-side accept. Сканер передаёт token из QR-кода
+    /// inviter'у. Inviter валидирует token + триггерит AddGroupMember(self).
+    /// UI ждёт `GroupCreated` (welcomed-path) либо тишину (token unknown/expired).
+    pub async fn accept_invite_by_qr(
+        &self,
+        inviter_dest_hash_hex: String,
+        token_hex: String,
+    ) -> Result<(), FfiError> {
+        let inviter_dest_hash = parse_dest_hash(&inviter_dest_hash_hex)?;
+        let token_bytes = hex::decode(token_hex.trim()).map_err(|e| {
+            FfiError::InvalidArgument(format!("token_hex not valid hex: {e}"))
+        })?;
+        if token_bytes.len() != 32 {
+            return Err(FfiError::InvalidArgument(format!(
+                "token must be 32 bytes (got {})",
+                token_bytes.len()
+            )));
+        }
+        let mut token = [0u8; 32];
+        token.copy_from_slice(&token_bytes);
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::AcceptInviteByQr {
+                inviter_dest_hash,
+                token,
             })
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => {

@@ -424,6 +424,17 @@ struct PendingInvite {
     expires_at_ms: i64,
 }
 
+/// GROUP-FS F10 S4: per-token pending state на owner-side. Каждый
+/// generate_invite_token(group_id) производит независимый 32-байт token и
+/// expiry (PENDING_INVITE_TTL_MS = 1 час; mirror pending_invites). На
+/// incoming min:qr_invite от scanner'а token lookup'ится по 32-байт ключу;
+/// match ⇒ one-shot consume + trigger AddGroupMember.
+#[derive(Debug, Clone)]
+struct PendingQrToken {
+    group_id: Vec<u8>,
+    expires_at_ms: i64,
+}
+
 pub struct GroupRegistry {
     /// Pre-join singleton-Identity на узел. Используется для:
     /// (1) `handle_kp_request` — генерация свежего KP через `keypackage()`;
@@ -451,6 +462,11 @@ pub struct GroupRegistry {
     /// в wire); значение = `first_seen_ms`. На повторный Welcome с тем же
     /// hash'ем — silent drop. TTL `WELCOME_DEDUP_TTL_MS`.
     recent_welcomes: HashMap<[u8; 32], i64>,
+    /// GROUP-FS F10 S4: QR-invite tokens (owner-side pending-table). Key =
+    /// 32-байт token из `min://invite?token=…`; value = (group_id, expiry).
+    /// One-shot: consume на incoming `min:qr_invite` от scanner'а.
+    /// GC через `gc()` на TTL (mirror pending_invites).
+    pending_qr_tokens: HashMap<[u8; 32], PendingQrToken>,
 }
 
 impl Default for GroupRegistry {
@@ -468,6 +484,7 @@ impl GroupRegistry {
             outstanding_fanouts: HashMap::new(),
             buffered_app_msgs: HashMap::new(),
             recent_welcomes: HashMap::new(),
+            pending_qr_tokens: HashMap::new(),
         }
     }
 
@@ -717,6 +734,64 @@ impl GroupRegistry {
             group_id,
             previous_membership,
         })
+    }
+
+    /// GROUP-FS F10 S4: сгенерить новый QR-invite token для существующей
+    /// группы. Owner-side. Token = 32 байта `OsRng`; expiry =
+    /// `now_ms + PENDING_INVITE_TTL_MS` (1h, mirror pending_invites).
+    /// Возвращает token bytes; caller (FFI) показывает QR-код
+    /// `min://invite?gid=…&inviter=<self>&token=<token-hex>`.
+    /// `Err` ⇒ unknown group_id (UI получит `Failed`).
+    pub fn generate_invite_token(
+        &mut self,
+        group_id: &[u8],
+        now_ms: i64,
+    ) -> Result<[u8; 32], GroupRegistryError> {
+        use rand::RngCore;
+        if !self.groups.contains_key(group_id) {
+            return Err(GroupRegistryError::Registry(format!(
+                "unknown group_id={}",
+                hex::encode(group_id)
+            )));
+        }
+        let mut token = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut token);
+        let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
+        self.pending_qr_tokens.insert(
+            token,
+            PendingQrToken {
+                group_id: group_id.to_vec(),
+                expires_at_ms,
+            },
+        );
+        Ok(token)
+    }
+
+    /// GROUP-FS F10 S4: consume QR-invite token (one-shot). Lookup в
+    /// `pending_qr_tokens`; если найден и не expired → удалить + вернуть
+    /// `Some(group_id)`. Иначе → `None` (unknown / expired / уже consumed).
+    /// Caller (node.rs handler `min:qr_invite`) при `Some` триггерит
+    /// AddGroupMember(source_hash) стандартным kp_req-flow.
+    pub fn consume_invite_token(
+        &mut self,
+        token: &[u8],
+        now_ms: i64,
+    ) -> Option<Vec<u8>> {
+        if token.len() != 32 {
+            return None;
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(token);
+        let entry = self.pending_qr_tokens.remove(&key)?;
+        if entry.expires_at_ms < now_ms {
+            return None; // expired ⇒ consumed via removal, не возвращаем gid
+        }
+        Some(entry.group_id)
+    }
+
+    /// Количество активных pending QR-tokens (тесты + диагностика).
+    pub fn pending_qr_token_count(&self) -> usize {
+        self.pending_qr_tokens.len()
     }
 
     /// GROUP-FS F6 S2: зарегистрировать pending-invite для add-to-existing-
@@ -1040,6 +1115,10 @@ impl GroupRegistry {
                 true
             }
         });
+        // GROUP-FS F10 S4: prune expired QR-tokens. Silent (никаких событий —
+        // owner просто перегенерирует token, scanner получит "invalid token").
+        self.pending_qr_tokens
+            .retain(|_, qr| now_ms < qr.expires_at_ms);
         expired
     }
 
@@ -2192,5 +2271,98 @@ mod tests {
 
         assert_eq!(out1.group_id, gid, "первый join group_id == создаваемому");
         assert_eq!(out2.group_id, gid, "rejoin group_id == первоначальному");
+    }
+
+    // ===== GROUP-FS F10 S4: QR-invite token =====
+
+    #[test]
+    fn f10_generate_invite_token_then_consume_returns_gid() {
+        let alice = PrivateIdentity::generate();
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        let gid = alice_reg
+            .create_group(&alice, &[], &mut alice_store, 1_000)
+            .unwrap();
+        let token = alice_reg
+            .generate_invite_token(&gid, 1_000)
+            .expect("token");
+        assert_eq!(alice_reg.pending_qr_token_count(), 1);
+        // Один-shot consume → возвращает group_id.
+        let got = alice_reg.consume_invite_token(&token, 2_000).expect("consume");
+        assert_eq!(got, gid);
+        // Second consume того же token → None (consumed).
+        assert!(alice_reg.consume_invite_token(&token, 2_000).is_none());
+        assert_eq!(alice_reg.pending_qr_token_count(), 0);
+    }
+
+    #[test]
+    fn f10_consume_invite_token_unknown_returns_none() {
+        let alice = PrivateIdentity::generate();
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        alice_reg
+            .create_group(&alice, &[], &mut alice_store, 1_000)
+            .unwrap();
+        let random_token = [0xFFu8; 32];
+        assert!(
+            alice_reg.consume_invite_token(&random_token, 2_000).is_none(),
+            "random token ⇒ None"
+        );
+    }
+
+    #[test]
+    fn f10_consume_invite_token_expired_returns_none() {
+        let alice = PrivateIdentity::generate();
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        let gid = alice_reg
+            .create_group(&alice, &[], &mut alice_store, 1_000)
+            .unwrap();
+        let token = alice_reg
+            .generate_invite_token(&gid, 1_000)
+            .expect("token");
+        // PENDING_INVITE_TTL_MS = 1h; now_ms > expiry ⇒ stale.
+        let after_expiry = 1_000 + PENDING_INVITE_TTL_MS + 1;
+        assert!(
+            alice_reg.consume_invite_token(&token, after_expiry).is_none(),
+            "expired token ⇒ None"
+        );
+    }
+
+    #[test]
+    fn f10_generate_invite_token_unknown_group_errors() {
+        let mut alice_reg = GroupRegistry::new();
+        let unknown_gid = b"no-such-group";
+        let err = alice_reg.generate_invite_token(unknown_gid, 1_000);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn f10_gc_expired_pending_also_prunes_qr_tokens() {
+        let alice = PrivateIdentity::generate();
+        let mut alice_store = min_store::Store::open_in_memory().unwrap();
+        let mut alice_reg = GroupRegistry::new();
+        let gid = alice_reg
+            .create_group(&alice, &[], &mut alice_store, 1_000)
+            .unwrap();
+        let _t = alice_reg
+            .generate_invite_token(&gid, 1_000)
+            .unwrap();
+        assert_eq!(alice_reg.pending_qr_token_count(), 1);
+        let _ = alice_reg.gc_expired_pending(1_000 + PENDING_INVITE_TTL_MS + 1);
+        assert_eq!(
+            alice_reg.pending_qr_token_count(),
+            0,
+            "gc должен удалить просроченный QR-token"
+        );
+    }
+
+    #[test]
+    fn f10_consume_invite_token_wrong_length_returns_none() {
+        let mut alice_reg = GroupRegistry::new();
+        let short = [0u8; 31];
+        let long = [0u8; 33];
+        assert!(alice_reg.consume_invite_token(&short, 1_000).is_none());
+        assert!(alice_reg.consume_invite_token(&long, 1_000).is_none());
     }
 }

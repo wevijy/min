@@ -638,6 +638,70 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         return true;
     }
 
+    // (4e) GROUP-FS F10 S4: incoming `min:qr_invite` от scanner'а. Owner-side
+    // консьюм token'а: если valid + not expired + scanner НЕ в admin-block —
+    // запускаем стандартный AddGroupMember flow (register_pending_invite +
+    // kp_req fan-out). Token уже строго 32-байт благодаря parse_qr_invite_slice;
+    // SEC-5 strip отбросил unverified.
+    //
+    // `lxmf.source_hash` это identity_hash sender'а; resolve через path_table
+    // в LXMF dest_hash (mirror kp_req handler pattern).
+    if let Some(ref token_bytes) = lxmf.qr_invite_token {
+        let Some((scanner_dest, recipient_pub)) = source_resolved.as_ref() else {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                "GROUP-FS F10 S4: qr_invite incoming но no path для sender — drop",
+            );
+            return true;
+        };
+        let scanner_dest = *scanner_dest;
+        let recipient_pub = recipient_pub.clone();
+        let now_ms = min_store::now_ms();
+        let Some(group_id) = group_registry.consume_invite_token(token_bytes, now_ms)
+        else {
+            tracing::debug!(
+                source = %hex::encode(scanner_dest),
+                "GROUP-FS F10 S4: qr_invite token unknown/expired — drop",
+            );
+            return true;
+        };
+        // Admin-block: если scanner был заблокирован — silent drop без AddGroupMember.
+        if group_registry.is_blocked(&group_id, &scanner_dest) {
+            tracing::info!(
+                source = %hex::encode(scanner_dest),
+                group = %hex::encode(&group_id),
+                "GROUP-FS F10 S4: qr_invite scanner blocked — drop",
+            );
+            return true;
+        }
+        emit(
+            tx,
+            NodeEvent::QrInviteAccepted {
+                group_id: group_id.clone(),
+                scanner_dest_hash: scanner_dest,
+            },
+        );
+        // Standard AddGroupMember flow: register pending-invite + kp_req к scanner.
+        if let Err(e) = group_registry.register_pending_invite(&group_id, scanner_dest, now_ms) {
+            tracing::warn!(
+                error = ?e,
+                group = %hex::encode(&group_id),
+                "GROUP-FS F10 S4: register_pending_invite failed after qr_invite consume",
+            );
+            return true;
+        }
+        let signed = min_lxmf::build_kp_request(me, scanner_dest, now_f64);
+        let envelope = min_crypto::encrypt(&recipient_pub, &signed);
+        let pkt = DataPacket::new(scanner_dest, envelope, min_packet::CONTEXT_NONE);
+        transport.broadcast(pkt.to_bytes()).await;
+        tracing::debug!(
+            source = %hex::encode(scanner_dest),
+            group = %hex::encode(&group_id),
+            "GROUP-FS F10 S4: qr_invite consumed → kp_req sent",
+        );
+        return true;
+    }
+
     // (5) GROUP-FS F5: incoming application-сообщение группы. Лукап
     // сессии по group_id; Session::decrypt самоверифицирует MLS-уровень.
     if let Some(ref app) = lxmf.group_msg {
@@ -3481,6 +3545,55 @@ async fn handle_command<T: Transport>(
                     member_dest_hash,
                     removed,
                 },
+            );
+        }
+        NodeCommand::GenerateInviteToken { group_id } => {
+            // GROUP-FS F10 S4: owner генерит 32-байт token + сохраняет в
+            // pending-table (TTL=1h, mirror pending_invites). Эмитим
+            // InviteTokenGenerated; UI собирает min://invite URL для QR.
+            let now_ms = min_store::now_ms();
+            match group_registry.generate_invite_token(&group_id, now_ms) {
+                Ok(token) => emit(
+                    events_tx,
+                    NodeEvent::InviteTokenGenerated { group_id, token },
+                ),
+                Err(e) => {
+                    warn!(
+                        error = ?e,
+                        group = %hex::encode(&group_id),
+                        "GenerateInviteToken failed (unknown group?)",
+                    );
+                }
+            }
+        }
+        NodeCommand::AcceptInviteByQr { inviter_dest_hash, token } => {
+            // GROUP-FS F10 S4: scanner-side. Отправляем к inviter LXMF
+            // с `min:qr_invite=<token>`. Inviter валидирует token →
+            // triggers AddGroupMember(self). Welcome придёт обычным
+            // kp_req/kp_resp/Welcome flow; UI получит GroupCreated.
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let Some(path_entry) = path_table.get(&inviter_dest_hash) else {
+                tracing::debug!(
+                    inviter = %hex::encode(inviter_dest_hash),
+                    "AcceptInviteByQr: no path to inviter — UI retries when announce arrives",
+                );
+                return;
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            let signed = min_lxmf::build_qr_invite(me, inviter_dest_hash, now_f64, &token);
+            let envelope = min_crypto::encrypt(&recipient_pub, &signed);
+            let pkt = DataPacket::new(
+                inviter_dest_hash,
+                envelope,
+                min_packet::CONTEXT_NONE,
+            );
+            transport.broadcast(pkt.to_bytes()).await;
+            tracing::debug!(
+                inviter = %hex::encode(inviter_dest_hash),
+                "GROUP-FS F10 S4: qr_invite acceptance sent",
             );
         }
     }
