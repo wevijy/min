@@ -331,4 +331,8 @@
     <string name="group_chat_empty">No messages yet. Write the first one.</string>
     <string name="group_chat_placeholder">Message the group…</string>
     <string name="group_chat_send">Send</string>
+    <string name="group_chat_add_member">Add member</string>
+    <string name="group_add_title">Add members</string>
+    <string name="group_add_confirm">Add</string>
+    <string name="group_add_no_candidates">All your contacts are already in this group.</string>
 </resources>

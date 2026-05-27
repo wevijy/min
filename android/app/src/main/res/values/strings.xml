@@ -334,4 +334,8 @@
     <string name="group_chat_empty">Сообщений пока нет. Напишите первое.</string>
     <string name="group_chat_placeholder">Сообщение в группу…</string>
     <string name="group_chat_send">Отправить</string>
+    <string name="group_chat_add_member">Добавить участника</string>
+    <string name="group_add_title">Добавить участников</string>
+    <string name="group_add_confirm">Добавить</string>
+    <string name="group_add_no_candidates">Все ваши контакты уже в этой группе.</string>
 </resources>

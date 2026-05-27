@@ -14,11 +14,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -60,6 +69,12 @@ fun GroupChatScreen(
     val messages = state.groupMessages[gid] ?: emptyList()
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    var showAddMember by remember { mutableStateOf(false) }
+    // F11-S6: только owner/admin может приглашать. На welcomed-нам пути роль
+    // Member (см. GroupReducer) — кнопку прячем.
+    val role = remember(gid, state.groups) { nodeVm.groupRole(gid) }
+    val canInvite = role == org.min.android.GroupRole.Owner ||
+        role == org.min.android.GroupRole.Admin
 
     // Авто-скролл вниз при новом сообщении.
     LaunchedEffect(messages.size) {
@@ -75,7 +90,21 @@ fun GroupChatScreen(
             .imePadding()
             .navigationBarsPadding(),
     ) {
-        ScreenHeader(title = groupName, onBack = onBack)
+        ScreenHeader(
+            title = groupName,
+            onBack = onBack,
+            right = {
+                if (canInvite) {
+                    IconButton(onClick = { showAddMember = true }) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = stringResource(R.string.group_chat_add_member),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            },
+        )
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (messages.isEmpty()) {
                 Text(
@@ -125,6 +154,91 @@ fun GroupChatScreen(
             }
         }
     }
+
+    if (showAddMember) {
+        // Скрываем уже-членов из списка кандидатов. knownMembers — это
+        // другие; меня самого добавить нельзя (Rust hard-fail на сервер-side).
+        val knownSet = nodeVm.groupKnownMembers(gid).toSet()
+        val candidates = state.chats
+            .distinctBy { it.peerHashHex }
+            .filter { it.peerHashHex.lowercase() !in knownSet }
+            .map { it.peerHashHex to it.name.ifBlank { it.peerHashHex.take(8) } }
+        AddGroupMemberDialog(
+            candidates = candidates,
+            onDismiss = { showAddMember = false },
+            onAdd = { selected ->
+                selected.forEach { hash -> nodeVm.addGroupMember(gid, hash) }
+                showAddMember = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun AddGroupMemberDialog(
+    candidates: List<Pair<String, String>>,
+    onDismiss: () -> Unit,
+    onAdd: (selected: List<String>) -> Unit,
+) {
+    val selected = remember { mutableStateOf(setOf<String>()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.group_add_title)) },
+        text = {
+            if (candidates.isEmpty()) {
+                Text(
+                    stringResource(R.string.group_add_no_candidates),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                ) {
+                    items(candidates, key = { it.first }) { (hash, displayName) ->
+                        val isOn = hash in selected.value
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selected.value = if (isOn) {
+                                        selected.value - hash
+                                    } else {
+                                        selected.value + hash
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = isOn, onCheckedChange = null)
+                            Spacer(modifier = Modifier.height(0.dp))
+                            Text(
+                                text = displayName,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onAdd(selected.value.toList()) },
+                enabled = selected.value.isNotEmpty(),
+            ) {
+                Text(stringResource(R.string.group_add_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.groups_cancel))
+            }
+        },
+    )
 }
 
 @Composable
