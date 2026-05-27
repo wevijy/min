@@ -29,6 +29,7 @@ use std::collections::{HashMap, VecDeque};
 
 use min_identity::PrivateIdentity;
 use min_ratchet::{Identity, RatchetError, Session, WelcomeArtifacts};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// TTL pending-invite: 1 час. Owner перенаправляет KP-запросы; если за
@@ -56,6 +57,15 @@ pub const BUFFER_PER_GROUP_MAX: usize = 16;
 /// `gc_expired_buffered` дропает сообщение даже если flush не был
 /// вызван (например, Commit потерян → буфер не очищается через flush).
 pub const BUFFER_TTL_MS: i64 = 5 * 60_000;
+
+/// GROUP-FS F6 S4: TTL дедуп-записи welcome'а. Замысел: на mesh-релее
+/// один и тот же Welcome может прийти 3-5 раз (direct + relay-копии от
+/// нескольких членов). Дедуп окно 5 минут — кратко достаточно, чтобы
+/// reorder не вызвал второй join, но коротко чтобы legitimate повтор
+/// (Alice ремув'нула Bob'а и заново пригласила его той же identity)
+/// сработал. Memory-bound: cap'ов нет, GC по TTL — реалистично десятки
+/// welcomes/час.
+pub const WELCOME_DEDUP_TTL_MS: i64 = 5 * 60_000;
 
 #[derive(Debug, Error)]
 pub enum GroupRegistryError {
@@ -214,6 +224,11 @@ pub struct GroupRegistry {
     /// расшифровались (наш epoch отстаёт от sender'а). На `apply_commit`
     /// flush повторяет decrypt; gc сбрасывает по TTL.
     buffered_app_msgs: HashMap<Vec<u8>, VecDeque<BufferedAppMsg>>,
+    /// GROUP-FS F6 S4: дедуп-окно недавно увиденных Welcome'ов.
+    /// Ключ = `blake3(welcome_bytes)[..32]` (детерминистично, не linkable
+    /// в wire); значение = `first_seen_ms`. На повторный Welcome с тем же
+    /// hash'ем — silent drop. TTL `WELCOME_DEDUP_TTL_MS`.
+    recent_welcomes: HashMap<[u8; 32], i64>,
 }
 
 impl Default for GroupRegistry {
@@ -230,6 +245,7 @@ impl GroupRegistry {
             pending_invites: HashMap::new(),
             outstanding_fanouts: HashMap::new(),
             buffered_app_msgs: HashMap::new(),
+            recent_welcomes: HashMap::new(),
         }
     }
 
@@ -694,6 +710,51 @@ impl GroupRegistry {
     pub fn buffered_count(&self) -> usize {
         self.buffered_app_msgs.values().map(|q| q.len()).sum()
     }
+
+    /// GROUP-FS F6 S4: проверить и пометить welcome_bytes как «видели».
+    /// `true` ⇒ уже видели в окне `WELCOME_DEDUP_TTL_MS` (caller дропает).
+    /// `false` ⇒ первый раз; вторая позиция выходит из этого окна позже.
+    /// Хеш = SHA-256 от полных welcome_bytes (детерминистичен, MLS-payload
+    /// уникален по joiner_secret).
+    pub fn is_welcome_duplicate(&mut self, welcome_bytes: &[u8], now_ms: i64) -> bool {
+        let mut h = Sha256::new();
+        h.update(welcome_bytes);
+        let key: [u8; 32] = h.finalize().into();
+        match self.recent_welcomes.get(&key) {
+            Some(&first_seen_ms)
+                if now_ms.saturating_sub(first_seen_ms) < WELCOME_DEDUP_TTL_MS =>
+            {
+                true
+            }
+            _ => {
+                self.recent_welcomes.insert(key, now_ms);
+                false
+            }
+        }
+    }
+
+    /// GROUP-FS F6 S4: GC дедуп-окна — дропать записи старше TTL.
+    /// Возвращает количество дропнутых.
+    pub fn gc_expired_welcome_dedup(&mut self, now_ms: i64) -> usize {
+        let before = self.recent_welcomes.len();
+        self.recent_welcomes
+            .retain(|_, &mut t| now_ms.saturating_sub(t) < WELCOME_DEDUP_TTL_MS);
+        before - self.recent_welcomes.len()
+    }
+
+    /// GROUP-FS F6 S4: forge-protection — relay'у разрешено форвардить
+    /// Welcome ТОЛЬКО если мы current member той же группы. Caller
+    /// (node.rs welcome_relay arm) делает peek_group_id из welcome_bytes
+    /// и спрашивает этот helper. `true` ⇒ можно форвардить, `false` ⇒
+    /// drop (стороннему атакеру нельзя превратить нас в relay-узел).
+    pub fn am_member_of(&self, group_id: &[u8]) -> bool {
+        self.groups.contains_key(group_id)
+    }
+
+    /// GROUP-FS F6 S4: количество дедуп-записей (тесты + диагностика).
+    pub fn welcome_dedup_count(&self) -> usize {
+        self.recent_welcomes.len()
+    }
 }
 
 #[cfg(test)]
@@ -891,6 +952,61 @@ mod tests {
         // sender_hint сохранён для диагностики.
         assert_eq!(flushed[0].sender_hint, [1u8; 16]);
         assert_eq!(flushed[1].sender_hint, [2u8; 16]);
+    }
+
+    // ===== GROUP-FS F6 S4 unit tests =====
+
+    #[test]
+    fn welcome_dedup_first_hit_returns_false_second_returns_true() {
+        let mut reg = GroupRegistry::new();
+        let w = b"opaque-welcome-bytes-stub";
+        assert!(!reg.is_welcome_duplicate(w, 1_000), "первый раз — не dup");
+        assert!(reg.is_welcome_duplicate(w, 1_001), "второй раз — dup");
+        assert_eq!(reg.welcome_dedup_count(), 1);
+    }
+
+    #[test]
+    fn welcome_dedup_distinct_bytes_distinct_entries() {
+        let mut reg = GroupRegistry::new();
+        assert!(!reg.is_welcome_duplicate(b"welcome-A", 1_000));
+        assert!(!reg.is_welcome_duplicate(b"welcome-B", 1_001));
+        assert_eq!(reg.welcome_dedup_count(), 2);
+        assert!(reg.is_welcome_duplicate(b"welcome-A", 1_002), "A → dup");
+        assert!(reg.is_welcome_duplicate(b"welcome-B", 1_003), "B → dup");
+    }
+
+    #[test]
+    fn welcome_dedup_expires_after_ttl() {
+        let mut reg = GroupRegistry::new();
+        assert!(!reg.is_welcome_duplicate(b"old", 1_000));
+        assert!(reg.is_welcome_duplicate(b"old", 1_500), "пока в окне — dup");
+        // На TTL+ — НЕ dup (запись не gc'нута, но проверка отработает).
+        assert!(
+            !reg.is_welcome_duplicate(b"old", 1_000 + WELCOME_DEDUP_TTL_MS),
+            "после TTL — НЕ dup (запись обновляется на новый now_ms)"
+        );
+    }
+
+    #[test]
+    fn gc_expired_welcome_dedup_drops_stale() {
+        let mut reg = GroupRegistry::new();
+        reg.is_welcome_duplicate(b"old", 1_000);
+        reg.is_welcome_duplicate(b"new", 1_000 + WELCOME_DEDUP_TTL_MS / 2);
+        assert_eq!(reg.welcome_dedup_count(), 2);
+        let dropped = reg.gc_expired_welcome_dedup(1_000 + WELCOME_DEDUP_TTL_MS);
+        assert_eq!(dropped, 1, "old (TTL вышел) дропнут, new (в окне) остался");
+        assert_eq!(reg.welcome_dedup_count(), 1);
+    }
+
+    #[test]
+    fn am_member_of_true_only_for_known_group_id() {
+        let me = PrivateIdentity::generate();
+        let bob_dest = [4u8; 16];
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut reg = GroupRegistry::new();
+        let gid = reg.create_group(&me, &[bob_dest], &mut store, 1_000).unwrap();
+        assert!(reg.am_member_of(&gid), "наша группа");
+        assert!(!reg.am_member_of(b"unknown-group-id"), "чужая → false");
     }
 
     #[test]

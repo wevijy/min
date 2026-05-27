@@ -337,6 +337,44 @@ async fn handle_incoming_group_meta<T: Transport>(
                         now_ms,
                     );
                 }
+
+                // GROUP-FS F6 S4: member-relay fan-out — шлём
+                // mls_welcome_relay каждому existing-члену, чтобы они
+                // могли форварднуть Welcome к Carol'е (mesh-realistic
+                // fallback когда owner не знает Carol'ин path, но
+                // существующий член знает). HIT-only через path_table.
+                for cred in &out.existing_members_credentials {
+                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+                        .destinations()
+                        .find_map(|(d, entry)| {
+                            (entry.public_identity.sign_pub_bytes().as_slice()
+                                == cred.as_slice())
+                                .then(|| (*d, entry.public_identity.clone()))
+                        });
+                    let Some((dest_hash, member_pub)) = resolved else {
+                        continue; // path-miss = silent drop (S3 retry лечит)
+                    };
+                    let signed_lxmf = min_lxmf::build_mls_welcome_relay(
+                        me,
+                        dest_hash,
+                        now_f64,
+                        new_member_dest,
+                        &out.welcome_bytes,
+                    );
+                    let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
+                    let pkt = DataPacket::new(
+                        dest_hash,
+                        envelope,
+                        min_packet::CONTEXT_NONE,
+                    );
+                    transport.broadcast(pkt.to_bytes()).await;
+                    tracing::debug!(
+                        relayer = %hex::encode(dest_hash),
+                        target = %hex::encode(new_member_dest),
+                        group = %hex::encode(&out.group_id),
+                        "F6 S4: welcome_relay sent opportunistic to existing member",
+                    );
+                }
                 emit(
                     tx,
                     NodeEvent::GroupMemberAdded {
@@ -360,6 +398,18 @@ async fn handle_incoming_group_meta<T: Transport>(
 
     // (3) Incoming mls_welcome: join + emit GroupCreated.
     if let Some(welcome_bytes) = lxmf.mls_welcome.as_deref() {
+        // GROUP-FS F6 S4: dedup — на mesh-релее тот же Welcome может
+        // прийти 3-5 раз (direct от owner'а + relay-копии от member'ов).
+        // Без дедупа join_from_welcome будет вторично провален с epoch-
+        // mismatch + лишняя нагрузка. С дедупом — drop в первой же check.
+        let now_ms = min_store::now_ms();
+        if group_registry.is_welcome_duplicate(welcome_bytes, now_ms) {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                "GROUP-FS F6 S4: Welcome dedup — already saw recently, silent drop",
+            );
+            return true;
+        }
         match group_registry.handle_welcome(me, welcome_bytes, store) {
             Ok(out) => {
                 emit(
@@ -439,6 +489,69 @@ async fn handle_incoming_group_meta<T: Transport>(
             }
             Err(e) => warn!(error = ?e, "apply_commit_for_group failed"),
         }
+        return true;
+    }
+
+    // (4b) GROUP-FS F6 S4: incoming mls_welcome_relay. Forge-protection
+    // 2-й уровень: peek group_id из welcome_bytes → check membership;
+    // only current member может форварднуть. Forward = строим plain
+    // `min:mls_welcome` к target_dest_hash (HIT-only). Failure'ы
+    // (peek malformed / not member / no path к target) — silent drop.
+    if let Some(ref relay) = lxmf.welcome_relay {
+        let target = relay.target_dest_hash;
+        // peek_group_id внутри welcome_bytes — provider-state не нужен.
+        let group_id = match min_ratchet::peek_group_id(&relay.welcome_bytes) {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::debug!(
+                    error = ?e,
+                    source = %hex::encode(lxmf.source_hash),
+                    "GROUP-FS F6 S4: welcome_relay peek_group_id failed — drop",
+                );
+                return true;
+            }
+        };
+        if !group_registry.am_member_of(&group_id) {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(&group_id),
+                "GROUP-FS F6 S4: welcome_relay для НЕ-нашей группы — drop \
+                 (forge-protection)",
+            );
+            return true;
+        }
+        // HIT-only forward: lookup target в path_table. Если нет — drop
+        // (другой member может зарелейнуть, либо S3 retry дотолкает позже).
+        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+            path_table.destinations().find_map(|(d, entry)| {
+                (*d == target).then(|| (*d, entry.public_identity.clone()))
+            });
+        let Some((dest_hash, target_pub)) = resolved else {
+            tracing::debug!(
+                target = %hex::encode(target),
+                group = %hex::encode(&group_id),
+                "GROUP-FS F6 S4: welcome_relay forward — no path к target",
+            );
+            return true;
+        };
+        let signed_lxmf = min_lxmf::build_mls_welcome(
+            me,
+            dest_hash,
+            now_f64,
+            &relay.welcome_bytes,
+        );
+        let envelope = min_crypto::encrypt(&target_pub, &signed_lxmf);
+        let pkt = DataPacket::new(
+            dest_hash,
+            envelope,
+            min_packet::CONTEXT_NONE,
+        );
+        transport.broadcast(pkt.to_bytes()).await;
+        tracing::debug!(
+            target = %hex::encode(dest_hash),
+            group = %hex::encode(&group_id),
+            "GROUP-FS F6 S4: welcome_relay forwarded as mls_welcome",
+        );
         return true;
     }
 
@@ -3882,6 +3995,7 @@ mod tests {
             mls_welcome: None,
             mls_commit: None,
             group_msg: None,
+            welcome_relay: None,
         }
     }
 
@@ -3914,6 +4028,7 @@ mod tests {
             mls_welcome: None,
             mls_commit: None,
             group_msg: None,
+            welcome_relay: None,
         }
     }
 
@@ -3949,6 +4064,7 @@ mod tests {
             mls_welcome: None,
             mls_commit: None,
             group_msg: None,
+            welcome_relay: None,
         }
     }
 

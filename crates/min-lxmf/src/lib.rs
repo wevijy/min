@@ -147,6 +147,14 @@ const MIN_MLS_COMMIT_KEY: &str = "min:mls_commit";
 /// 0.5–2 KiB под N≤4 + extensions. Большие группы (N≥5) — carry
 /// [F6-commit-resource] (Resource-over-Link, mirror Welcome).
 pub const MAX_COMMIT_BYTES: u64 = 8192;
+/// GROUP-FS F6 S4: Welcome-relay — owner шлёт существующим членам пары
+/// `[target_dest_hash, welcome_bytes]`. Получатель (current-epoch member
+/// той же группы) форвардит `min:mls_welcome` к target_dest_hash через
+/// path_table. Форма: msgpack `array[bin 16, bin ≤MAX_WELCOME_BYTES]`,
+/// зеркало `min:image` pair-as-array. Forge-protection: relay-payload
+/// принимается только от current-epoch member той же группы (peek
+/// group_id из welcome_bytes → group_registry membership-check).
+const MIN_MLS_WELCOME_RELAY_KEY: &str = "min:mls_welcome_relay";
 /// GROUP-FS F5: MLS application-message — атомарная пара
 /// `(group_id_bytes, ciphertext_bytes)`. Encode в
 /// `fields[0xFD]["min:mls_app_msg"]` как msgpack `array[bin, bin]`
@@ -316,6 +324,23 @@ pub struct LxmfMessage {
     /// Caps [`MAX_GROUP_ID_BYTES`]/[`MAX_GROUP_MSG_BYTES`]; превышение
     /// либо отсутствие парного поля ⇒ `None` (forward-compat).
     pub group_msg: Option<GroupMessageRef>,
+    /// GROUP-FS F6 S4: `Some(WelcomeRelayRef)` ⇒ owner просит current-
+    /// epoch member'а форварднуть `welcome_bytes` к `target_dest_hash`
+    /// (mesh-realistic fallback когда owner не знает path к new member,
+    /// но другой член знает). Forge-protection — relay-receiver делает
+    /// membership-check (peek group_id из welcome_bytes). Атомарная пара
+    /// `[target, welcome]`; невалидная ⇒ `None` (forward-compat).
+    pub welcome_relay: Option<WelcomeRelayRef>,
+}
+
+/// GROUP-FS F6 S4: пара `(target_dest_hash, welcome_bytes)` из
+/// `fields[0xFD]["min:mls_welcome_relay"]`. Cap'ы валидируются by
+/// construction parse: `target=[u8;16]` (LXMF dest_hash длина),
+/// `welcome ≤ MAX_WELCOME_BYTES`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WelcomeRelayRef {
+    pub target_dest_hash: [u8; DESTINATION_LEN],
+    pub welcome_bytes: Vec<u8>,
 }
 
 /// GROUP-remove-wire: пара (roster_id_hex, member_identity_hex). Atomic:
@@ -455,6 +480,7 @@ pub fn build_with_attachments(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -490,6 +516,7 @@ pub fn build_channel_post(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -532,6 +559,7 @@ pub fn build_channel_post_relayed(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -566,6 +594,7 @@ pub fn build_edit_message(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -605,6 +634,7 @@ pub fn build_delete_message(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -638,6 +668,7 @@ pub fn build_read_receipt(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -683,6 +714,7 @@ pub fn build_reaction(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -714,6 +746,7 @@ pub fn build_typing(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -750,6 +783,7 @@ pub fn build_roster_leave(
         Some(roster_id_hex),
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -792,6 +826,7 @@ pub fn build_roster_remove(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -824,6 +859,7 @@ pub fn build_kp_request(
         None,
         None,
         true,
+        None,
         None,
         None,
         None,
@@ -866,6 +902,49 @@ pub fn build_mls_welcome(
         Some(welcome_bytes),
         None,
         None,
+        None,
+    );
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// GROUP-FS F6 S4: Welcome-relay payload — owner шлёт existing-членам
+/// пару `(target_dest_hash, welcome_bytes)`. Получатель (current-epoch
+/// member той же группы) опционально форвардит `min:mls_welcome` к
+/// `target_dest_hash` (HIT-only по path_table). Forge-protection —
+/// relay-receiver валидирует group-membership через peek_group_id
+/// внутри welcome_bytes. `fields[0xFD]={"min:mls_welcome_relay": [target,
+/// welcome]}`. Title/content пустые. Cap [`MAX_WELCOME_BYTES`] на
+/// welcome (target длина гарантирована типом).
+pub fn build_mls_welcome_relay(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    target_dest_hash: &[u8; DESTINATION_LEN],
+    welcome_bytes: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(
+        timestamp,
+        b"",
+        b"",
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        false,
+        None,
+        None,
+        None,
+        None,
+        Some((target_dest_hash, welcome_bytes)),
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -905,6 +984,7 @@ pub fn build_mls_commit(
         None,
         None,
         Some(commit_bytes),
+        None,
         None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
@@ -948,6 +1028,7 @@ pub fn build_mls_app_msg(
         None,
         None,
         Some((group_id, ciphertext)),
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -982,6 +1063,7 @@ pub fn build_kp_response(
         None,
         false,
         Some(kp_bytes),
+        None,
         None,
         None,
         None,
@@ -1066,6 +1148,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         mls_welcome: p.fields.mls_welcome,
         mls_commit: p.fields.mls_commit,
         group_msg: p.fields.group_msg,
+        welcome_relay: p.fields.welcome_relay,
     })
 }
 
@@ -1178,6 +1261,7 @@ fn encode_payload(
     mls_welcome: Option<&[u8]>,
     mls_commit: Option<&[u8]>,
     group_msg: Option<(&[u8], &[u8])>,
+    welcome_relay: Option<(&[u8; DESTINATION_LEN], &[u8])>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1252,6 +1336,11 @@ fn encode_payload(
             && (ct.len() as u64) <= MAX_GROUP_MSG_BYTES
             && !ct.is_empty()
     });
+    // GROUP-FS F6 S4: welcome_relay — атомарная пара (target+welcome).
+    // target длина гарантирована типом (`&[u8; DESTINATION_LEN]`);
+    // welcome cap'аем ровно как mls_welcome.
+    let relay: Option<(&[u8; DESTINATION_LEN], &[u8])> = welcome_relay
+        .filter(|(_, w)| (w.len() as u64) <= MAX_WELCOME_BYTES && !w.is_empty());
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
@@ -1267,7 +1356,8 @@ fn encode_payload(
         + u32::from(kp_resp.is_some())
         + u32::from(welcome.is_some())
         + u32::from(commit.is_some())
-        + u32::from(app_msg.is_some());
+        + u32::from(app_msg.is_some())
+        + u32::from(relay.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -1404,6 +1494,16 @@ fn encode_payload(
                 .expect("write min:mls_commit key");
             rmp::encode::write_bin(&mut buf, c).expect("write min:mls_commit value");
         }
+        // GROUP-FS F6 S4 (17-й min:-key): mls_welcome_relay — array[bin
+        // target_dest_hash, bin welcome_bytes]. В конце meta-map ⇒
+        // прежние комбинации без relay остаются байт-идентичны.
+        if let Some((target, w)) = relay {
+            rmp::encode::write_str(&mut buf, MIN_MLS_WELCOME_RELAY_KEY)
+                .expect("write min:mls_welcome_relay key");
+            rmp::encode::write_array_len(&mut buf, 2).expect("write_array_len relay");
+            rmp::encode::write_bin(&mut buf, target).expect("write relay target");
+            rmp::encode::write_bin(&mut buf, w).expect("write relay welcome bytes");
+        }
     }
     buf
 }
@@ -1429,6 +1529,7 @@ struct MinFields {
     mls_welcome: Option<Vec<u8>>,
     mls_commit: Option<Vec<u8>>,
     group_msg: Option<GroupMessageRef>,
+    welcome_relay: Option<WelcomeRelayRef>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -1512,6 +1613,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.mls_welcome = m.mls_welcome;
             out.mls_commit = m.mls_commit;
             out.group_msg = m.group_msg;
+            out.welcome_relay = m.welcome_relay;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -1640,6 +1742,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.mls_commit = parse_commit_slice(val);
         } else if key == MIN_MLS_APP_MSG_KEY.as_bytes() {
             out.group_msg = parse_group_msg_slice(val);
+        } else if key == MIN_MLS_WELCOME_RELAY_KEY.as_bytes() {
+            out.welcome_relay = parse_welcome_relay_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -1798,6 +1902,33 @@ fn parse_group_msg_slice(bytes: &[u8]) -> Option<GroupMessageRef> {
     Some(GroupMessageRef {
         group_id: gid,
         ciphertext: ct,
+    })
+}
+
+/// GROUP-FS F6 S4: `[target_dest_hash bin 16, welcome_bytes bin ≤cap]`.
+/// Любой структурный сбой ⇒ `None` (forward-compat). Размерные cap'ы:
+/// target ровно 16 байт; welcome ≤ `MAX_WELCOME_BYTES` (DoS-резист).
+fn parse_welcome_relay_slice(bytes: &[u8]) -> Option<WelcomeRelayRef> {
+    if bytes.len() as u64 > MAX_WELCOME_BYTES + DESTINATION_LEN as u64 + 16 {
+        return None;
+    }
+    let mut c = Cursor::new(bytes);
+    if rmp::decode::read_array_len(&mut c).ok()? != 2 {
+        return None;
+    }
+    let target_raw = read_bin_or_str(&mut c).ok()?;
+    if target_raw.len() != DESTINATION_LEN {
+        return None;
+    }
+    let welcome = read_bin_or_str(&mut c).ok()?;
+    if welcome.is_empty() || (welcome.len() as u64) > MAX_WELCOME_BYTES {
+        return None;
+    }
+    let mut target_dest_hash = [0u8; DESTINATION_LEN];
+    target_dest_hash.copy_from_slice(&target_raw);
+    Some(WelcomeRelayRef {
+        target_dest_hash,
+        welcome_bytes: welcome,
     })
 }
 
@@ -3053,6 +3184,87 @@ mod tests {
             assert!(
                 !w.windows(14).any(|s| s == b"min:mls_commit"),
                 "wire НЕ должен содержать min:mls_commit"
+            );
+        }
+    }
+
+    // --- GROUP-FS F6 S4: Welcome-relay (min:mls_welcome_relay) ---
+
+    #[test]
+    fn build_mls_welcome_relay_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [4u8; 16]; // relayer (existing member)
+        let carol_target = [9u8; 16]; // new member
+        let welcome: Vec<u8> = (0..512u32).map(|i| (i ^ 0x55) as u8).collect();
+        let w = build_mls_welcome_relay(&alice, bob_dest, 7.0, &carol_target, &welcome);
+        let m = parse(&w).expect("parse relay");
+        let relay = m.welcome_relay.clone().expect("welcome_relay parsed");
+        assert_eq!(relay.target_dest_hash, carol_target);
+        assert_eq!(relay.welcome_bytes, welcome);
+        assert!(m.title.is_empty() && m.content.is_empty());
+        assert!(m.mls_welcome.is_none(), "relay не должен populate mls_welcome");
+        verify(&m, &alice.public(), &w).expect("verify signature");
+    }
+
+    #[test]
+    fn relay_oversize_welcome_dropped_at_encode() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [4u8; 16];
+        let carol = [9u8; 16];
+        let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
+        let w = build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &huge);
+        let m = parse(&w).expect("parse");
+        assert!(m.welcome_relay.is_none(), "oversize → encode drop");
+        assert!(!w.windows(20).any(|s| s == b"min:mls_welcome_relay"));
+    }
+
+    #[test]
+    fn relay_oversize_welcome_dropped_at_decode() {
+        // Adversarial: sender проигнорировал cap.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:mls_welcome_relay").unwrap();
+        rmp::encode::write_array_len(&mut f, 2).unwrap();
+        rmp::encode::write_bin(&mut f, &[0u8; 16]).unwrap();
+        let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
+        rmp::encode::write_bin(&mut f, &huge).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse не падает");
+        assert!(m.welcome_relay.is_none());
+    }
+
+    #[test]
+    fn relay_bad_target_length_dropped() {
+        // target=8 байт вместо 16 ⇒ малформ ⇒ None.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:mls_welcome_relay").unwrap();
+        rmp::encode::write_array_len(&mut f, 2).unwrap();
+        rmp::encode::write_bin(&mut f, &[0u8; 8]).unwrap(); // bad len!
+        rmp::encode::write_bin(&mut f, b"welcome").unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        assert!(m.welcome_relay.is_none(), "bad target len → None");
+    }
+
+    #[test]
+    fn no_relay_key_byte_identical_to_pre_s4() {
+        // Regression: 17-й min:-key добавляется ТОЛЬКО когда set; прежние
+        // builders без relay → byte-identical (relay-key не появляется).
+        let alice = PrivateIdentity::generate();
+        let dest = [3u8; 16];
+        let plain = build(&alice, dest, 1.0, b"hi");
+        let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
+        let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
+        let commit = build_mls_commit(&alice, dest, 1.0, b"commit-blob");
+        for w in [&plain, &with_ttl, &welcome, &commit] {
+            assert!(
+                !w.windows(20).any(|s| s == b"min:mls_welcome_relay"),
+                "wire НЕ должен содержать min:mls_welcome_relay"
             );
         }
     }

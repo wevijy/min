@@ -557,6 +557,15 @@ pub struct LxmfOutcome {
     /// прицепить чужой ciphertext под отсутствующей подписью атакер
     /// не сможет.
     pub group_msg: Option<min_lxmf::GroupMessageRef>,
+    /// GROUP-FS F6 S4: `Some(WelcomeRelayRef{target, welcome})` ⇒
+    /// owner просит нас (current member) форварднуть `welcome` к
+    /// `target`. SEC-5 strip: unverified ⇒ `None` (forge-protection 1-й
+    /// уровень — атакер не должен мочь форс'ить нас распакурочивать
+    /// нашу адресную книгу через relay). 2-й уровень — relay-receiver
+    /// проверяет own group-membership через peek_group_id внутри
+    /// welcome_bytes (`apply_commit_for_group` не падает только если
+    /// мы тот же group_id знаем).
+    pub welcome_relay: Option<min_lxmf::WelcomeRelayRef>,
 }
 
 impl LxmfOutcome {
@@ -591,6 +600,7 @@ impl LxmfOutcome {
                 mls_welcome: lxmf.mls_welcome,
                 mls_commit: lxmf.mls_commit,
                 group_msg: lxmf.group_msg,
+                welcome_relay: lxmf.welcome_relay,
             }
         } else {
             Self {
@@ -616,6 +626,7 @@ impl LxmfOutcome {
                 mls_welcome: None,
                 mls_commit: None,
                 group_msg: None,
+                welcome_relay: None,
             }
         }
     }
