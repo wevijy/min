@@ -249,6 +249,7 @@ async fn handle_incoming_group_meta<T: Transport>(
         };
         match group_registry.handle_kp_response(*sender_dest, kp_bytes, store) {
             Ok(Some(out)) => {
+                let new_member_dest = sender_dest;
                 if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
                     let signed_lxmf = min_lxmf::build_mls_welcome(
                         me,
@@ -266,7 +267,7 @@ async fn handle_incoming_group_meta<T: Transport>(
                     tracing::debug!(
                         peer = %hex::encode(recipient_dest),
                         group = %hex::encode(&out.group_id),
-                        "GROUP-FS F4: mls_welcome sent opportunistic",
+                        "GROUP-FS F4/F6: mls_welcome sent opportunistic to new member",
                     );
                 } else {
                     tracing::debug!(
@@ -274,9 +275,55 @@ async fn handle_incoming_group_meta<T: Transport>(
                         "GROUP-FS F4: kp_resp processed но no path для welcome — drop",
                     );
                 }
-                // commit_bytes игнорируем в F4 (нет existing-членов для fan-out
-                // в 2-node scenario) — F6 будет fan-out N-1 existing членам.
-                let _ = out.commit_bytes;
+                // GROUP-FS F6 S2: Commit fan-out HIT-only к существующим
+                // членам (snapshot ДО add_member — исключает self и нового).
+                // Path-miss для конкретного члена ⇒ silent drop (он застрянет
+                // на старой epoch'е и не decrypt'нет следующий app-msg — S3
+                // retry лечит). Mirror F5 SendGroupMessage resolution.
+                for cred in &out.existing_members_credentials {
+                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+                        .destinations()
+                        .find_map(|(d, entry)| {
+                            (entry.public_identity.sign_pub_bytes().as_slice()
+                                == cred.as_slice())
+                                .then(|| (*d, entry.public_identity.clone()))
+                        });
+                    let Some((dest_hash, member_pub)) = resolved else {
+                        tracing::debug!(
+                            cred = %hex::encode(cred),
+                            group = %hex::encode(&out.group_id),
+                            "F6 commit fan-out: no path для existing-member — silent drop (S3 retry)",
+                        );
+                        continue;
+                    };
+                    let signed_lxmf = min_lxmf::build_mls_commit(
+                        me,
+                        dest_hash,
+                        now_f64,
+                        &out.commit_bytes,
+                    );
+                    let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
+                    let pkt = DataPacket::new(
+                        dest_hash,
+                        envelope,
+                        min_packet::CONTEXT_NONE,
+                    );
+                    transport.broadcast(pkt.to_bytes()).await;
+                    tracing::debug!(
+                        peer = %hex::encode(dest_hash),
+                        group = %hex::encode(&out.group_id),
+                        new_epoch = out.new_epoch,
+                        "F6 commit fan-out: sent opportunistic",
+                    );
+                }
+                emit(
+                    tx,
+                    NodeEvent::GroupMemberAdded {
+                        group_id: out.group_id,
+                        member_dest_hash: *new_member_dest,
+                        new_epoch: out.new_epoch,
+                    },
+                );
             }
             Ok(None) => {
                 // Нет pending-invite → silent drop (forge-protection).
@@ -312,7 +359,40 @@ async fn handle_incoming_group_meta<T: Transport>(
         return true;
     }
 
-    // (4) GROUP-FS F5: incoming application-сообщение группы. Лукап
+    // (4) GROUP-FS F6 S2: incoming mls_commit. Pre-parse group_id из
+    // commit-bytes (без provider state) внутри `apply_commit_for_group`
+    // → lookup сессии → apply_commit → save_cas. Unknown group ⇒ silent
+    // drop (либо stale, либо commit для группы где нас нет).
+    // SEC-5 strip уже отбросил unverified-commit на уровне `from_parsed`.
+    if let Some(commit_bytes) = lxmf.mls_commit.as_deref() {
+        match group_registry.apply_commit_for_group(commit_bytes, store) {
+            Ok(Some(out)) => {
+                emit(
+                    tx,
+                    NodeEvent::GroupCommitApplied {
+                        group_id: out.group_id.clone(),
+                        new_epoch: out.new_epoch,
+                    },
+                );
+                tracing::debug!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(&out.group_id),
+                    new_epoch = out.new_epoch,
+                    "GROUP-FS F6: commit applied + event emitted",
+                );
+            }
+            Ok(None) => {
+                tracing::debug!(
+                    source = %hex::encode(lxmf.source_hash),
+                    "GROUP-FS F6: commit для неизвестной группы / malformed — silent drop",
+                );
+            }
+            Err(e) => warn!(error = ?e, "apply_commit_for_group failed"),
+        }
+        return true;
+    }
+
+    // (5) GROUP-FS F5: incoming application-сообщение группы. Лукап
     // сессии по group_id; Session::decrypt самоверифицирует MLS-уровень.
     if let Some(ref app) = lxmf.group_msg {
         let Some(session) = group_registry.session_mut(&app.group_id) else {
@@ -2740,6 +2820,57 @@ async fn handle_command<T: Transport>(
                 }
             };
             emit(events_tx, NodeEvent::SendReceipt { send_id, status });
+        }
+        NodeCommand::AddGroupMember { group_id, member_dest_hash } => {
+            // GROUP-FS F6 S2: добавить нового члена в существующую группу.
+            // Регистрируем pending-invite (TTL 1h) и шлём kp_req к новому
+            // члену opportunistic HIT-only (mirror CreateGroup invite path).
+            // На kp_resp `handle_kp_response` сделает add_member → выдаст
+            // (welcome к новому, commit к existing_members) — fan-out
+            // commit'а живёт в `handle_incoming_group_meta` ниже.
+            let now_ms = min_store::now_ms();
+            if let Err(e) = group_registry.register_pending_invite(
+                &group_id,
+                member_dest_hash,
+                now_ms,
+            ) {
+                warn!(error = ?e, "AddGroupMember: register_pending_invite failed");
+                emit(
+                    events_tx,
+                    NodeEvent::GroupMemberInviteFailed {
+                        group_id,
+                        member_source_hash: member_dest_hash,
+                        reason: format!("{e}"),
+                    },
+                );
+                return;
+            }
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let Some(path_entry) = path_table.get(&member_dest_hash) else {
+                tracing::debug!(
+                    peer = %hex::encode(member_dest_hash),
+                    group = %hex::encode(&group_id),
+                    "AddGroupMember kp_req: no path — pending TTL handles retry",
+                );
+                return;
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            let signed_lxmf = min_lxmf::build_kp_request(me, member_dest_hash, now_f64);
+            let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
+            let pkt = DataPacket::new(
+                member_dest_hash,
+                envelope,
+                min_packet::CONTEXT_NONE,
+            );
+            transport.broadcast(pkt.to_bytes()).await;
+            tracing::debug!(
+                peer = %hex::encode(member_dest_hash),
+                group = %hex::encode(&group_id),
+                "AddGroupMember: kp_req sent opportunistic",
+            );
         }
     }
 }

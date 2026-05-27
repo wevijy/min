@@ -300,6 +300,14 @@ impl Session {
         self.group.group_id().as_slice().to_vec()
     }
 
+    /// GROUP-FS F6: текущий MLS epoch группы (`GroupEpoch::as_u64`).
+    /// Owner после `add_member` инкрементируется до 1, после ещё одного
+    /// add — 2, и т.д. Receiver после `apply_commit` подтягивается к
+    /// той же epoch. Используется для event-эмита `GroupCommitApplied`.
+    pub fn current_epoch(&self) -> u64 {
+        self.group.epoch().as_u64()
+    }
+
     /// A-S1-persistence-shim: snapshot identity-state. Прокси к
     /// [`Identity::serialize_state`] — Session-API не выставляет Identity
     /// наружу, поэтому caller получает snapshot через session.
@@ -561,4 +569,28 @@ impl Session {
 
 fn serialize_out(out: &MlsMessageOut) -> Result<Vec<u8>, RatchetError> {
     out.tls_serialize_detached().map_err(codec_err)
+}
+
+/// GROUP-FS F6: pre-parse `group_id` из commit/application MLS-сообщения
+/// **без** provider state. Используется receiver-side router'ом, чтобы
+/// направить incoming `min:mls_commit` в правильную `Session` среди
+/// нескольких групп. Provider-state требуется только для `process_message`/
+/// `apply_commit` — а `group_id` живёт в plaintext-headers (TLS-codec
+/// `FramedContent.group_id`) и достижим через простой `tls_deserialize`.
+///
+/// Чистая функция: один parse шаг, ноль side-effects, ноль аллокаций
+/// (помимо возвращаемого `Vec<u8>`). Возвращает `RatchetError::Codec`
+/// для невалидных/неполных bytes — caller трактует как drop.
+pub fn peek_group_id(commit_bytes: &[u8]) -> Result<Vec<u8>, RatchetError> {
+    let msg_in = MlsMessageIn::tls_deserialize_exact(commit_bytes).map_err(codec_err)?;
+    let protocol_message: ProtocolMessage = match msg_in.extract() {
+        MlsMessageBodyIn::PublicMessage(pm) => pm.into(),
+        MlsMessageBodyIn::PrivateMessage(pm) => pm.into(),
+        _ => {
+            return Err(RatchetError::UnexpectedBody {
+                expected: "PublicMessage/PrivateMessage with group_id",
+            })
+        }
+    };
+    Ok(protocol_message.group_id().as_slice().to_vec())
 }

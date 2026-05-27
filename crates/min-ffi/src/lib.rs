@@ -1028,6 +1028,21 @@ pub enum NodeEvent {
         sender_hex: String,
         plaintext: Vec<u8>,
     },
+    /// GROUP-FS F6 S2: новый член добавлен в группу (owner-side).
+    /// UI рисует «Y добавил{ся,ась} в группу». `new_epoch` — текущая
+    /// epoch для диагностики/F9 rejoin distinction.
+    GroupMemberAdded {
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+        new_epoch: u64,
+    },
+    /// GROUP-FS F6 S2: receiver-side эмит после `apply_commit` —
+    /// существующий член продвинулся к новой epoch'е. UI: «состав
+    /// группы обновлён» (конкретное add/remove diff = F11 carry).
+    GroupCommitApplied {
+        group_id_hex: String,
+        new_epoch: u64,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1216,6 +1231,22 @@ impl From<CoreEvent> for NodeEvent {
                 group_id_hex: hex::encode(&group_id),
                 sender_hex: hex::encode(sender),
                 plaintext,
+            },
+            CoreEvent::GroupMemberAdded {
+                group_id,
+                member_dest_hash,
+                new_epoch,
+            } => NodeEvent::GroupMemberAdded {
+                group_id_hex: hex::encode(&group_id),
+                member_dest_hash_hex: hex::encode(member_dest_hash),
+                new_epoch,
+            },
+            CoreEvent::GroupCommitApplied {
+                group_id,
+                new_epoch,
+            } => NodeEvent::GroupCommitApplied {
+                group_id_hex: hex::encode(&group_id),
+                new_epoch,
             },
         }
     }

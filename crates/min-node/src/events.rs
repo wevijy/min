@@ -231,6 +231,23 @@ pub enum NodeEvent {
         sender: [u8; 16],
         plaintext: Vec<u8>,
     },
+    /// GROUP-FS F6 S2: новый член добавлен в существующую группу
+    /// (owner-side эмит после успешного `add_member` + fan-out). UI
+    /// рисует «X добавил Y». `new_epoch` — текущая epoch после Commit
+    /// (для диагностики/F9 rejoin distinction).
+    GroupMemberAdded {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; 16],
+        new_epoch: u64,
+    },
+    /// GROUP-FS F6 S2: receiver-side эмит после `apply_commit` (existing
+    /// member продвинулся к новой epoch). UI рисует «состав группы
+    /// обновлён». В F11 разрешается в конкретное событие add/remove
+    /// через diff с предыдущим snapshot'ом (F9 carry).
+    GroupCommitApplied {
+        group_id: Vec<u8>,
+        new_epoch: u64,
+    },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -405,6 +422,17 @@ pub enum NodeCommand {
         send_id: String,
         group_id: Vec<u8>,
         plaintext: Vec<u8>,
+    },
+    /// GROUP-FS F6 S2: добавить нового члена в существующую MLS-группу.
+    /// Caller (UI) уже проверил policy (owner/admin role); node_loop
+    /// регистрирует pending-invite (TTL 1h) и шлёт `min:kp_req` к
+    /// `member_dest_hash` opportunistic HIT-only (mirror F4 CreateGroup
+    /// invite path). На приходящий kp_resp — `add_member` + Welcome к
+    /// новому + Commit fan-out существующим членам (HIT-only). UI
+    /// прогресс через `GroupMemberAdded` / `GroupMemberInviteFailed`.
+    AddGroupMember {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; 16],
     },
 }
 

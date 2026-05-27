@@ -49,13 +49,37 @@ pub enum GroupRegistryError {
 
 /// Результат обработки incoming `min:kp_resp`. На success — caller строит
 /// `build_mls_welcome` поверх `welcome_bytes` и шлёт к новому члену
-/// (source_hash из kp_resp). `commit_bytes` пока игнорируется (F4 = 2-node,
-/// нет существующих членов для fan-out — это F6).
+/// (source_hash из kp_resp). `commit_bytes` рассылается existing-членам
+/// (F6 S2): caller fan-out'ит HIT-only через path_table, используя
+/// credentials из [`HandleKpRespOut::existing_members_credentials`].
 #[derive(Debug, Clone)]
 pub struct HandleKpRespOut {
     pub group_id: Vec<u8>,
     pub welcome_bytes: Vec<u8>,
     pub commit_bytes: Vec<u8>,
+    /// GROUP-FS F6 S2: snapshot existing-членов **ДО** `add_member`
+    /// (т.е. self + все прежние члены, ИСКЛЮЧАЯ нового). Для F4-кейса
+    /// (initial add) — пустой (в группе был только owner). Caller
+    /// fan-out'ит `commit_bytes` per-cred через path_table (mirror F5
+    /// `SendGroupMessage` resolution: iterate + match `sign_pub_bytes`).
+    pub existing_members_credentials: Vec<Vec<u8>>,
+    /// GROUP-FS F6 S2: epoch группы ПОСЛЕ `add_member` (owner merge'ит
+    /// pending commit сразу ⇒ инкрементируется). Эмитится в
+    /// `GroupMemberAdded.new_epoch`.
+    pub new_epoch: u64,
+}
+
+/// GROUP-FS F6 S2: результат обработки incoming `min:mls_commit`. На
+/// success caller'у достаточно `group_id` (опционально new_epoch для
+/// event-эмита). `None` ⇒ unknown group (silent drop, не для нас или
+/// stale).
+#[derive(Debug, Clone)]
+pub struct HandleCommitOut {
+    pub group_id: Vec<u8>,
+    /// Новая epoch'а группы после `apply_commit`. UI может показать
+    /// «состав группы обновлён», но в F6 S2 это эмитится event'ом и
+    /// тратится только на лог/диагностику.
+    pub new_epoch: u64,
 }
 
 /// Результат обработки incoming `min:mls_welcome`. На success — caller
@@ -222,9 +246,16 @@ impl GroupRegistry {
             ))
         })?;
 
+        // F6 S2: snapshot existing-членов ДО add_member (исключает self
+        // и ещё-не-добавленного нового — это и есть аудитория Commit
+        // fan-out'а). Для F4 (initial add) список пустой.
+        let existing_members_credentials = entry.session.other_members_credentials();
+
         // add_member сам merge'ит pending commit (min_ratchet:412-414) ⇒
-        // epoch инкрементируется до 1 (F4 = первое добавление).
+        // epoch инкрементируется (F4 initial → 1; F6 S2 add-to-existing
+        // → N+1 от текущей epoch'и).
         let WelcomeArtifacts { welcome, commit } = entry.session.add_member(kp_bytes)?;
+        let new_epoch = entry.session.current_epoch();
 
         let blob = entry.session.snapshot()?;
         let new_version = store
@@ -232,7 +263,7 @@ impl GroupRegistry {
                 &pending.group_id,
                 &entry.credential_pk,
                 &blob,
-                /* epoch = */ 1,
+                new_epoch,
                 /* previous_membership = */ false,
                 /* expected_version = */ entry.persisted_version,
             )
@@ -243,6 +274,8 @@ impl GroupRegistry {
             group_id: pending.group_id,
             welcome_bytes: welcome,
             commit_bytes: commit,
+            existing_members_credentials,
+            new_epoch,
         }))
     }
 
@@ -267,6 +300,10 @@ impl GroupRegistry {
         let session = Session::join_from_welcome(identity, welcome_bytes)?;
         let group_id = session.group_id_bytes();
         let blob = session.snapshot()?;
+        // F4 initial join → epoch 1. F6 add-to-existing → epoch N (Carol
+        // joins на текущей epoch'е Alice'а после её add_member). НЕ
+        // hard-code 1 — берём из session.
+        let joined_epoch = session.current_epoch();
 
         // Save-before-emit. У нас для этой группы prior row нет ⇒ expected=0.
         let new_version = store
@@ -274,7 +311,7 @@ impl GroupRegistry {
                 &group_id,
                 &credential_pk,
                 &blob,
-                /* epoch = */ 1,
+                joined_epoch,
                 /* previous_membership = */ false,
                 /* expected_version = */ 0,
             )
@@ -290,6 +327,78 @@ impl GroupRegistry {
         );
 
         Ok(HandleWelcomeOut { group_id })
+    }
+
+    /// GROUP-FS F6 S2: зарегистрировать pending-invite для add-to-existing-
+    /// group flow. Caller (node_loop on `NodeCommand::AddGroupMember`) уже
+    /// проверил что мы owner/admin группы; здесь только bookkeeping.
+    /// `Err` ⇒ unknown group_id (UI получит `Failed`).
+    pub fn register_pending_invite(
+        &mut self,
+        group_id: &[u8],
+        target_hash: [u8; 16],
+        now_ms: i64,
+    ) -> Result<(), GroupRegistryError> {
+        if !self.groups.contains_key(group_id) {
+            return Err(GroupRegistryError::Registry(format!(
+                "unknown group_id={}",
+                hex::encode(group_id)
+            )));
+        }
+        let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
+        self.pending_invites.insert(
+            target_hash,
+            PendingInvite {
+                group_id: group_id.to_vec(),
+                expires_at_ms,
+            },
+        );
+        Ok(())
+    }
+
+    /// GROUP-FS F6 S2: incoming `min:mls_commit`. Pre-parse group_id из
+    /// commit-bytes (без provider state) → lookup сессии. Если нет —
+    /// `Ok(None)` (silent drop: либо для другой группы, либо stale).
+    /// Если есть — `Session::apply_commit` (продвинуть epoch) + save_cas
+    /// нового snapshot'а.
+    ///
+    /// Forge-protection: SEC-5 strip уже отбросил unverified commit на
+    /// уровне `LxmfOutcome::from_parsed`. OpenMLS `process_message`
+    /// внутренне проверяет sender-signature (Ed25519 credential)
+    /// + epoch + position.
+    pub fn apply_commit_for_group(
+        &mut self,
+        commit_bytes: &[u8],
+        store: &mut min_store::Store,
+    ) -> Result<Option<HandleCommitOut>, GroupRegistryError> {
+        let group_id = match min_ratchet::peek_group_id(commit_bytes) {
+            Ok(g) => g,
+            Err(_) => return Ok(None), // malformed → silent drop
+        };
+        let Some(entry) = self.groups.get_mut(&group_id) else {
+            return Ok(None); // не наша группа / stale
+        };
+
+        entry.session.apply_commit(commit_bytes)?;
+        let new_epoch = entry.session.current_epoch();
+
+        let blob = entry.session.snapshot()?;
+        let new_version = store
+            .mls_group_save_cas(
+                &group_id,
+                &entry.credential_pk,
+                &blob,
+                new_epoch,
+                /* previous_membership = */ false,
+                /* expected_version = */ entry.persisted_version,
+            )
+            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
+        entry.persisted_version = new_version;
+
+        Ok(Some(HandleCommitOut {
+            group_id,
+            new_epoch,
+        }))
     }
 
     /// Tick prune expired pending-invites. Возвращает `[(source_hash,
