@@ -103,6 +103,16 @@ pub enum NodeEvent {
         link_id: [u8; 16],
         role: LinkRole,
     },
+    /// G7: initiator успешно идентифицировался через `LINK_IDENTIFY` proof
+    /// (signature Ed25519 над `link_id ‖ pubkey64` валидна). Mirror python-rns
+    /// `Link.set_remote_identity()`. UI/app может lock'нуть TOFU-binding для
+    /// этого link_id (carry — UI-consumer не wired, scope v1 = только emit).
+    LinkIdentified {
+        link_id: [u8; 16],
+        /// X25519_pub(32) ‖ Ed25519_pub(32) инициатора (mirror
+        /// `Identity.get_public_key()`).
+        pubkey64: [u8; 64],
+    },
     /// A-S4c2: PQXDH→MLS secure session с пиром установлен (1:1). UI рисует
     /// shield-индикатор (A-S4d). `dest_hash` = LXMF dest пира. `role`
     /// Initiator/Responder — кто кому отправил BUNDLE_REQUEST.

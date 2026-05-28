@@ -422,6 +422,18 @@ pub fn ingest_link_lxmf(
     Some(outcome)
 }
 
+/// G7: исход обработки входящего DataPacket-over-Link. Сейчас единственная
+/// «наверх» причина — успешный LINK_IDENTIFY (caller emit'ит
+/// `NodeEvent::LinkIdentified`). Остальные context-arms тихие (только меняют
+/// registry-состояние через `note_inbound`/`close`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkDataOutcome {
+    /// G7: initiator успешно идентифицировался по LINK_IDENTIFY proof'у
+    /// (signature над `link_id ‖ pubkey64` валидна). pubkey64 = X25519_pub(32)
+    /// ‖ Ed25519_pub(32) — mirror RNS `Identity.get_public_key()`.
+    pub identified: Option<([u8; 16], [u8; 64])>,
+}
+
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
 pub fn handle_incoming_link_data(
     data: &DataPacket,
@@ -430,14 +442,14 @@ pub fn handle_incoming_link_data(
     nonce_tracker: &mut NonceTracker,
     now_ms: i64,
     enforce_stamps: bool,
-) {
+) -> LinkDataOutcome {
     let link_id = data.destination_hash;
     let Some(key) = registry.derived_key(&link_id) else {
         tracing::debug!(
             link_id = %hex::encode(link_id),
             "DataPacket-over-Link: нет live link (чужой или истёкший), игнор"
         );
-        return;
+        return LinkDataOutcome::default();
     };
     // SEC-11: LinkRegistry::derived_key возвращает `[u8; 64]` — type-enforced
     // AES-256 без runtime-проверки длины.
@@ -448,7 +460,7 @@ pub fn handle_incoming_link_data(
         Ok((_v, _f, inner)) => inner,
         Err(e) => {
             warn!(error = ?e, "unwrap link data failed");
-            return;
+            return LinkDataOutcome::default();
         }
     };
     // C-S3d (SEC-8): replay-проверка ДО decrypt. Nonce-id = последние 32B
@@ -456,23 +468,24 @@ pub fn handle_incoming_link_data(
     // replay даст байт-точный повтор → drop без раскрытия plaintext.
     if inner.len() < 32 {
         warn!("link data inner Token < 32B, drop");
-        return;
+        return LinkDataOutcome::default();
     }
     let mut nonce_id = [0u8; 32];
     nonce_id.copy_from_slice(&inner[inner.len() - 32..]);
     if !nonce_tracker.check(nonce_id, now_ms) {
         warn!(link_id = %hex::encode(link_id), "replay detected on link-data, drop");
-        return;
+        return LinkDataOutcome::default();
     }
     let plain = match token.decrypt(inner) {
         Ok(p) => p,
         Err(e) => {
             warn!(error = %e, "decrypt link data failed");
-            return;
+            return LinkDataOutcome::default();
         }
     };
 
     let now = std::time::Instant::now();
+    let mut outcome = LinkDataOutcome::default();
 
     match data.context {
         min_packet::CONTEXT_KEEPALIVE => {
@@ -481,7 +494,7 @@ pub fn handle_incoming_link_data(
                     link_id = %hex::encode(link_id),
                     "KEEPALIVE с неверным payload (ожидался 0xFF), игнор"
                 );
-                return;
+                return outcome;
             }
             registry.note_inbound(&link_id, now);
             tracing::debug!(link_id = %hex::encode(link_id), "KEEPALIVE received");
@@ -492,10 +505,42 @@ pub fn handle_incoming_link_data(
                     link_id = %hex::encode(link_id),
                     "LINKCLOSE с неверным payload (proof не совпал с link_id), игнор"
                 );
-                return;
+                return outcome;
             }
             registry.close(&link_id);
             info!(link_id = %hex::encode(link_id), "Link torn down by peer (LINKCLOSE)");
+        }
+        min_packet::identify::LINKIDENTIFY_CONTEXT => {
+            // G7: initiator подписал `link_id ‖ pubkey64` своим Ed25519,
+            // мы валидируем и (при успехе) фиксируем pubkey64 в session.
+            // Mirror `Link.py:1015-1024` `validate_request_proof`-аналога.
+            registry.note_inbound(&link_id, now);
+            match min_packet::identify::IdentifyProof::unpack(&plain) {
+                Ok(proof) => match proof.verify(&link_id) {
+                    Ok(()) => {
+                        registry.note_identified(&link_id, proof.pubkey64);
+                        info!(
+                            link_id = %hex::encode(link_id),
+                            "Link IDENTIFY accepted (peer pubkey64 bound to session)"
+                        );
+                        outcome.identified = Some((link_id, proof.pubkey64));
+                    }
+                    Err(e) => {
+                        warn!(
+                            link_id = %hex::encode(link_id),
+                            error = %e,
+                            "LINK_IDENTIFY verify failed, drop"
+                        );
+                    }
+                },
+                Err(e) => {
+                    warn!(
+                        link_id = %hex::encode(link_id),
+                        error = %e,
+                        "LINK_IDENTIFY payload malformed, drop"
+                    );
+                }
+            }
         }
         min_packet::CONTEXT_NONE => {
             registry.note_inbound(&link_id, now);
@@ -523,6 +568,7 @@ pub fn handle_incoming_link_data(
             );
         }
     }
+    outcome
 }
 
 /// Link-propagation push после link-layer decrypt'а. **C-S2 SEC-3:**
@@ -631,6 +677,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
         activated_at: now,
         last_inbound: now,
         last_keepalive_sent: None,
+        verified_identity: None,
     });
 
     // SEC-7: НЕ логируем материал session-ключа (даже preview).
@@ -859,5 +906,122 @@ mod channel_post_tests {
         let inbox = store.inbox_list(10).unwrap();
         assert_eq!(inbox.len(), 1, "обычный DM попадает в inbox");
         assert_eq!(inbox[0].content, b"normal dm");
+    }
+}
+
+#[cfg(test)]
+mod link_identify_tests {
+    //! G7 LINK_IDENTIFY receiver-side arm: build packet с
+    //! `build_identify_packet`, скармливаем `handle_incoming_link_data` поверх
+    //! LinkRegistry с известным session-key — проверяем что pubkey64
+    //! осел в `verified_identity` и outcome.identified выставлен.
+    use super::*;
+    use min_identity::PrivateIdentity;
+    use std::time::Instant;
+    use zeroize::Zeroizing;
+
+    fn fresh_session(link_id: [u8; 16], key: [u8; 64]) -> link_state::LinkSession {
+        let now = Instant::now();
+        link_state::LinkSession {
+            link_id,
+            derived_key: Zeroizing::new(key),
+            role: link_state::LinkRole::Responder,
+            target_kind: link_state::LinkTargetKind::Delivery,
+            state: link_state::LinkState::Active,
+            activated_at: now,
+            last_inbound: now,
+            last_keepalive_sent: None,
+            verified_identity: None,
+        }
+    }
+
+    #[test]
+    fn good_identify_sets_verified_identity_and_outcome() {
+        let initiator = PrivateIdentity::generate();
+        let link_id = [0x11u8; 16];
+        let key = [0x22u8; 64];
+
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(fresh_session(link_id, key));
+
+        let pkt = link_state::build_identify_packet(link_id, &key, &initiator)
+            .expect("build_identify_packet");
+        let mut nonce = NonceTracker::new();
+        let outcome = handle_incoming_link_data(
+            &pkt, &mut registry, None, &mut nonce, 0, false,
+        );
+
+        let expected_pub = initiator.public_bytes();
+        assert_eq!(outcome.identified, Some((link_id, expected_pub)));
+        assert_eq!(registry.verified_identity(&link_id), Some(expected_pub));
+    }
+
+    #[test]
+    fn tampered_signature_rejected_no_outcome() {
+        let initiator = PrivateIdentity::generate();
+        let link_id = [0x33u8; 16];
+        let key = [0x44u8; 64];
+
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(fresh_session(link_id, key));
+
+        // Сборка валидного пакета, потом порчим plaintext-подпись через
+        // прямой codec — encrypt'им «битый» proof тем же session-key'ом.
+        let pubkey64 = initiator.public_bytes();
+        let mut signed = [0u8; 16 + 64];
+        signed[..16].copy_from_slice(&link_id);
+        signed[16..].copy_from_slice(&pubkey64);
+        let mut signature = initiator.sign(&signed);
+        signature[0] ^= 0x01; // tamper
+
+        let proof = min_packet::identify::IdentifyProof { pubkey64, signature };
+        let plain = proof.pack();
+        let token = min_crypto::Token::from_derived_key_256(&key);
+        let cipher_inner = token.encrypt(&plain);
+        let cipher = min_crypto::WireToken::wrap(
+            &cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, &key,
+        );
+        let pkt = min_packet::DataPacket::new_for_link(
+            link_id, cipher, min_packet::identify::LINKIDENTIFY_CONTEXT,
+        );
+
+        let mut nonce = NonceTracker::new();
+        let outcome = handle_incoming_link_data(
+            &pkt, &mut registry, None, &mut nonce, 0, false,
+        );
+
+        assert_eq!(outcome.identified, None, "tampered sig — нет identified");
+        assert_eq!(
+            registry.verified_identity(&link_id), None,
+            "verified_identity осталось None после провала verify"
+        );
+    }
+
+    #[test]
+    fn malformed_payload_rejected_no_panic() {
+        let link_id = [0x55u8; 16];
+        let key = [0x66u8; 64];
+
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(fresh_session(link_id, key));
+
+        // 100 байт мусора (PROOF_DATA_LEN=128, длина не сойдётся).
+        let garbage = vec![0xCDu8; 100];
+        let token = min_crypto::Token::from_derived_key_256(&key);
+        let cipher_inner = token.encrypt(&garbage);
+        let cipher = min_crypto::WireToken::wrap(
+            &cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, &key,
+        );
+        let pkt = min_packet::DataPacket::new_for_link(
+            link_id, cipher, min_packet::identify::LINKIDENTIFY_CONTEXT,
+        );
+
+        let mut nonce = NonceTracker::new();
+        let outcome = handle_incoming_link_data(
+            &pkt, &mut registry, None, &mut nonce, 0, false,
+        );
+
+        assert_eq!(outcome.identified, None);
+        assert_eq!(registry.verified_identity(&link_id), None);
     }
 }

@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use min_packet::identify::{IdentifyProof, LINKIDENTIFY_CONTEXT, LINK_ID_LEN};
 use min_packet::{DataPacket, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE};
 use zeroize::Zeroizing;
 
@@ -82,6 +83,13 @@ pub struct LinkSession {
     pub last_inbound: Instant,
     /// Последний keepalive отправленный нами (только initiator).
     pub last_keepalive_sent: Option<Instant>,
+    /// G7 LINK_IDENTIFY: pubkey64 = X25519_pub(32) ‖ Ed25519_pub(32)
+    /// инициатора, после успешной верификации входящего IDENTIFY-пакета
+    /// (`handle_incoming_link_data` arm `LINKIDENTIFY_CONTEXT`).
+    /// `None` пока initiator не идентифицировался (это опциональная RNS-фича;
+    /// Link работает и без identify). Mirror python-rns `Link.set_remote_
+    /// identity()` (`Link.py:1020-1024`).
+    pub verified_identity: Option<[u8; 64]>,
 }
 
 /// Действия, которые должен выполнить caller после `tick`.
@@ -120,6 +128,25 @@ impl LinkRegistry {
     /// Достать session key для decrypt'а incoming пакета.
     pub fn derived_key(&self, link_id: &[u8; 16]) -> Option<[u8; 64]> {
         self.sessions.get(link_id).map(|s| *s.derived_key)
+    }
+
+    /// G7: проставить verified identity (pubkey64) после успешного verify
+    /// LINK_IDENTIFY proof'а. Возвращает `true` если сессия найдена.
+    /// Идемпотентно: повторный identify с тем же pubkey64 = no-op; с другим =
+    /// перезапись (caller должен решать, нужно ли логировать смену).
+    pub fn note_identified(&mut self, link_id: &[u8; 16], pubkey64: [u8; 64]) -> bool {
+        if let Some(s) = self.sessions.get_mut(link_id) {
+            s.verified_identity = Some(pubkey64);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// G7: вытащить verified pubkey64 инициатора по link_id (`None` если не
+    /// идентифицировался ИЛИ link не найден).
+    pub fn verified_identity(&self, link_id: &[u8; 16]) -> Option<[u8; 64]> {
+        self.sessions.get(link_id).and_then(|s| s.verified_identity)
     }
 
     /// Отметить что мы получили валидный пакет на этот link (любой context: data, keepalive).
@@ -228,6 +255,46 @@ pub fn build_keepalive_packet(
     Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_KEEPALIVE))
 }
 
+/// G7 initiator-side helper: построить LINKIDENTIFY-пакет.
+///
+/// Mirror python-rns `Link.identify()` (`Link.py:459-475`):
+/// ```text
+/// signed_data = link_id ‖ pubkey64
+/// signature   = Ed25519(sign_key, signed_data)
+/// proof_data  = pubkey64 ‖ signature                  // 128 байт plaintext
+/// packet      = DataPacket(LINK, context=LINKIDENTIFY=0xFB,
+///                          payload=wrap(encrypt(proof_data)))
+/// ```
+///
+/// `me.public_bytes()` = `X25519_pub(32) ‖ Ed25519_pub(32)` (mirror
+/// `Identity.py:730-734`). Подписываем `link_id ‖ pubkey64` Ed25519-ключом
+/// инициатора, encrypt'им через session derived_key (AES-256-CBC).
+///
+/// Receiver вызовет `IdentifyProof::unpack(plaintext).verify(&link_id)` и
+/// при успехе — `note_identified(link_id, pubkey64)`.
+pub fn build_identify_packet(
+    link_id: [u8; LINK_ID_LEN],
+    derived_key: &[u8; 64],
+    me: &min_identity::PrivateIdentity,
+) -> Result<DataPacket, min_crypto::TokenError> {
+    let pubkey64 = me.public_bytes();
+    let mut signed = [0u8; LINK_ID_LEN + 64];
+    signed[..LINK_ID_LEN].copy_from_slice(&link_id);
+    signed[LINK_ID_LEN..].copy_from_slice(&pubkey64);
+    let signature = me.sign(&signed);
+    let proof = IdentifyProof { pubkey64, signature };
+    let plain = proof.pack();
+    let token = min_crypto::Token::from_derived_key_256(derived_key);
+    let cipher_inner = token.encrypt(&plain);
+    let cipher = min_crypto::WireToken::wrap(
+        &cipher_inner,
+        min_crypto::WRAPPER_VERSION_V1,
+        0,
+        derived_key,
+    );
+    Ok(DataPacket::new_for_link(link_id, cipher, LINKIDENTIFY_CONTEXT))
+}
+
 /// Построить LINKCLOSE-пакет: DataPacket(LINK, context=0xFC, payload=wrap(encrypt(link_id))).
 /// Receiver unwrap'ит + decrypt'ит и проверит `plaintext == link_id` (proof владения session key).
 /// SEC-11: type-enforced 256 — Link session key всегда 64 байта (X25519+HKDF).
@@ -263,6 +330,7 @@ mod tests {
             activated_at: at,
             last_inbound: at,
             last_keepalive_sent: None,
+            verified_identity: None,
         }
     }
 

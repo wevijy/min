@@ -2047,12 +2047,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 });
                                         }
                                     } else {
-                                        handle_incoming_link_data(
+                                        let ld_outcome = handle_incoming_link_data(
                                             &data, &mut link_registry,
                                             Some(&store), &mut nonce_tracker,
                                             min_store::now_ms(),
                                             config.propagation.enforce_stamps,
                                         );
+                                        if let Some((link_id, pubkey64)) =
+                                            ld_outcome.identified
+                                        {
+                                            emit(&events_tx,
+                                                NodeEvent::LinkIdentified {
+                                                    link_id, pubkey64,
+                                                });
+                                        }
                                     }
                                 } else {
                                     let outcome = handle_incoming_data(
@@ -2147,6 +2155,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     activated_at: now,
                                                     last_inbound: now,
                                                     last_keepalive_sent: None,
+                                                    verified_identity: None,
                                                 },
                                             );
                                             emit(&events_tx, NodeEvent::LinkEstablished {
@@ -2230,6 +2239,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     activated_at: now,
                                                     last_inbound: now,
                                                     last_keepalive_sent: None,
+                                                    verified_identity: None,
                                                 },
                                             );
                                             emit(&events_tx,

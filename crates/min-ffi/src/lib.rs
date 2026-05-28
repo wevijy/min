@@ -899,6 +899,13 @@ pub enum NodeEvent {
         link_id_hex: String,
         role: LinkRole,
     },
+    /// G7: initiator идентифицировался через LINK_IDENTIFY proof. UI/app может
+    /// lock'нуть TOFU-binding (carry — UI consumer не wired).
+    LinkIdentified {
+        link_id_hex: String,
+        /// X25519_pub(32) ‖ Ed25519_pub(32) — 128 hex chars.
+        pubkey64_hex: String,
+    },
     /// Прогресс/итог исходящего LXMF (Stage-4 Phase 3a). `send_id` ↔
     /// строка, возвращённая из `send_lxmf()`.
     SendReceipt {
@@ -1202,6 +1209,10 @@ impl From<CoreEvent> for NodeEvent {
             CoreEvent::LinkEstablished { link_id, role } => NodeEvent::LinkEstablished {
                 link_id_hex: hex::encode(link_id),
                 role: role.into(),
+            },
+            CoreEvent::LinkIdentified { link_id, pubkey64 } => NodeEvent::LinkIdentified {
+                link_id_hex: hex::encode(link_id),
+                pubkey64_hex: hex::encode(pubkey64),
             },
             CoreEvent::SendReceipt { send_id, status } => NodeEvent::SendReceipt {
                 send_id,

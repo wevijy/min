@@ -31,6 +31,7 @@ fn session() -> LinkSession {
         activated_at: now,
         last_inbound: now,
         last_keepalive_sent: None,
+        verified_identity: None,
     }
 }
 
