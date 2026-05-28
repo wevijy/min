@@ -2639,6 +2639,29 @@ impl NodeApi {
         Ok(())
     }
 
+    /// Contact-delete S3: hard-wipe всех per-peer-1:1 состояний по
+    /// `peer_hash_hex` (16B dest_hash в hex). Чистит inbox/outbox/
+    /// known_destinations (Store) + in-memory `path_table` + running
+    /// `ratchet_registry`. **Не трогает** `mls_state` (отдельный
+    /// `reset_ratchet`) и `nonce_journal` (global replay protection).
+    /// Idempotent. Android `ContactStore` (alias/QR/verified) чистится
+    /// caller'ом (Kotlin) — здесь только Rust-state.
+    pub async fn forget_contact(&self, peer_hash_hex: String) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::ForgetContact { peer_hash })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
     /// A-S1 S4a: сбросить persisted MLS-state для пира — удаляет строку
     /// `mls_state` по `peer_credential_pk_hex` (= тот же hex что пришёл в
     /// `NodeEvent::SessionDesyncDetected`). Idempotent: silent ok если
