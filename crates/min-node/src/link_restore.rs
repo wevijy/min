@@ -169,7 +169,10 @@ mod tests {
                 session,
             } => {
                 assert_eq!(peer_credential_pk, peer_cred);
-                assert_eq!(session.state_fingerprint(), alice_session.state_fingerprint());
+                assert_eq!(
+                    session.state_fingerprint(),
+                    alice_session.state_fingerprint()
+                );
             }
             other => panic!("expected Match, got {:?}", other),
         }
