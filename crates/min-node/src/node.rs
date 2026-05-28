@@ -488,6 +488,20 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                     let mut redelivered = 0;
                     for b in buffered {
                         if let Ok(plaintext) = session.decrypt(&b.ciphertext) {
+                            // F5-group-history-ffi: persist на тот же ts что emit
+                            // (lxmf.received_at_ms у нас нет в buffered — используем
+                            // текущий тик; buffered-redeliver ≠ оригинальный приём
+                            // по семантике, UI отсортирует по ts_ms).
+                            if let Err(e) = store.group_inbox_insert(
+                                &out.group_id,
+                                b.sender_hint,
+                                false,
+                                &plaintext,
+                                min_store::now_ms(),
+                            ) {
+                                tracing::warn!(error = %e,
+                                    "F5 group_inbox_insert (redeliver) failed");
+                            }
                             emit(
                                 tx,
                                 NodeEvent::GroupMessageReceived {
@@ -728,6 +742,19 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         acked,
                         "GROUP-FS F6 S3: outstanding fan-out'ы ack'нуты",
                     );
+                }
+                // F5-group-history-ffi: persist incoming до emit (lxmf
+                // timestamp как ts — единый для отправителя/нас, mirror
+                // 1:1 inbox.received_at_ms).
+                let recv_ts_ms = (lxmf.timestamp * 1000.0) as i64;
+                if let Err(e) = store.group_inbox_insert(
+                    &app.group_id,
+                    lxmf.source_hash,
+                    false,
+                    &plaintext,
+                    recv_ts_ms,
+                ) {
+                    tracing::warn!(error = %e, "F5 group_inbox_insert (incoming) failed");
                 }
                 emit(
                     tx,
@@ -3244,6 +3271,22 @@ async fn handle_command<T: Transport>(
                     reason: "all members unreachable (no paths)".into(),
                 }
             };
+            // F5-group-history-ffi: persist outgoing — даже если ни одного
+            // получателя не дошло (wire_sent == 0), мы это сообщение
+            // **отправляли** ⇒ UI должен показать в истории как mine.
+            // ts = lxmf-timestamp (sec) × 1000 → ms.
+            // Sender = my_lxmf_dest_hash(me) (наш LXMF dest для консистентности;
+            // mine=true ⇒ UI рисует справа независимо от sender).
+            let send_ts_ms = (now_f64 * 1000.0) as i64;
+            if let Err(e) = store.group_inbox_insert(
+                &group_id,
+                my_lxmf_dest_hash(me),
+                true,
+                &plaintext,
+                send_ts_ms,
+            ) {
+                tracing::warn!(error = %e, "F5 group_inbox_insert (outgoing) failed");
+            }
             emit(events_tx, NodeEvent::SendReceipt { send_id, status });
         }
         NodeCommand::AddGroupMember { group_id, member_dest_hash } => {

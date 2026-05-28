@@ -651,6 +651,23 @@ pub enum MsgStatus {
     Failed,
 }
 
+/// F5-group-history-ffi: одна строка истории группы из `group_inbox`
+/// (incoming MLS app-msg + outgoing SendGroupMessage в одной таблице,
+/// `mine` discriminator). Android маппит в `GroupChatMsg` (mine→справа,
+/// !mine→слева). Sender = LXMF dest_hash отправителя (16B hex).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GroupHistoryItem {
+    pub group_id_hex: String,
+    pub sender_hex: String,
+    /// `true` = own outgoing (после успешного SendGroupMessage);
+    /// `false` = incoming (decrypt из mls_app_msg).
+    pub mine: bool,
+    /// UTF-8 plaintext сообщения (тот же, что emit'нут в
+    /// `NodeEvent::GroupMessageReceived.plaintext`).
+    pub text: String,
+    pub ts_ms: i64,
+}
+
 /// Одна строка истории чата (inbox или outbox) из on-device `messages.db`.
 /// Android группирует по `peer_hash_hex` и восстанавливает чаты при старте.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1967,6 +1984,38 @@ impl NodeApi {
             });
         }
         items.sort_by_key(|i| i.timestamp_ms);
+        Ok(items)
+    }
+
+    /// F5-group-history-ffi: история application-сообщений группы из
+    /// on-device `messages.db` (mirror [`history`] для 1:1 чатов). Node
+    /// loop НЕ обязан работать — read-only путь. Возвращает строки
+    /// отсортированные по `ts_ms` ASC (incoming + outgoing вперемешку в
+    /// порядке появления). Пустой/несуществующий store → `Ok(vec![])`.
+    pub fn group_history(
+        &self,
+        identity: String,
+        group_id_hex: String,
+        limit: u32,
+    ) -> Result<Vec<GroupHistoryItem>, FfiError> {
+        let group_id = hex::decode(&group_id_hex)
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id hex: {e}")))?;
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_copy())
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let entries = store
+            .group_history(&group_id, limit as i64)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let items: Vec<GroupHistoryItem> = entries
+            .into_iter()
+            .map(|e| GroupHistoryItem {
+                group_id_hex: hex::encode(&e.group_id),
+                sender_hex: hex::encode(e.sender),
+                mine: e.mine,
+                text: String::from_utf8_lossy(&e.plaintext).into_owned(),
+                ts_ms: e.ts_ms,
+            })
+            .collect();
         Ok(items)
     }
 

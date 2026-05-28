@@ -1,0 +1,187 @@
+//! GROUP-FS F5 cross-restart: история application-сообщений группы
+//! (incoming + outgoing). Mirror 1:1 [`crate::inbox`]/[`crate::outbox`]
+//! sealing-pattern'а (Tier-2 device-DEK sealed `plaintext`-колонка),
+//! но индекс — по `group_id`, а не по peer.
+//!
+//! `mine` discriminator различает incoming (`0`) и outgoing (`1`) — обе
+//! ветки в одной таблице, чтобы `group_history` отдала единый отсортированный
+//! по `ts_ms` поток (UI рисует `mine`-bubble справа / `!mine` слева). Same
+//! pattern в FFI history-loader 1:1 (HistoryItem.mine).
+//!
+//! Sender (16B LXMF dest_hash) хранится **сырым** — это сетевой адрес,
+//! не секрет; та же модель что `inbox.from_hash`/`mls_state.credential_pk`.
+//! Group_id тоже сырой (32B MLS group_id; внутренний идентификатор).
+
+use rusqlite::params;
+
+use crate::{Result, Store};
+
+/// Распарсенная строка `group_inbox` (с расшифрованным plaintext).
+#[derive(Debug, Clone)]
+pub struct GroupInboxEntry {
+    pub id: i64,
+    pub group_id: Vec<u8>,
+    pub sender: [u8; 16],
+    /// `true` ⇒ outgoing (наш собственный send_group_message);
+    /// `false` ⇒ incoming (расшифрованный из mls_app_msg).
+    pub mine: bool,
+    /// UTF-8 plaintext сообщения (тот же, что emit'нут в
+    /// `NodeEvent::GroupMessageReceived.plaintext`).
+    pub plaintext: Vec<u8>,
+    pub ts_ms: i64,
+}
+
+/// Внутренний row (sealed-blob ещё не распечатан).
+struct RawGroupInbox {
+    id: i64,
+    group_id: Vec<u8>,
+    sender: [u8; 16],
+    mine: bool,
+    plaintext: Vec<u8>,
+    ts_ms: i64,
+}
+
+impl Store {
+    /// Вставить incoming/outgoing application-сообщение группы.
+    /// `mine=true` ⇒ outgoing (caller — `SendGroupMessage`-handler после
+    /// successful encrypt/transmit); `false` ⇒ incoming (caller — handler,
+    /// который эмитит `NodeEvent::GroupMessageReceived`).
+    pub fn group_inbox_insert(
+        &self,
+        group_id: &[u8],
+        sender: [u8; 16],
+        mine: bool,
+        plaintext: &[u8],
+        ts_ms: i64,
+    ) -> Result<i64> {
+        // SEC-1 Tier-2: plaintext sealed под device-DEK (mirror inbox.content).
+        // SEC-9: locked-Store ⇒ Err(Locked) (caller warn+drop, эпохой ниже
+        // mls-state есть persistence-замок).
+        let sealed = self.seal_col(plaintext)?;
+        self.conn.execute(
+            "INSERT INTO group_inbox (group_id, sender, mine, plaintext, ts_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![group_id, &sender[..], mine as i64, sealed, ts_ms],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Per-group история по возрастанию `ts_ms` (как inbox для 1:1 — caller
+    /// сразу UI'ит в порядке прихода). Расшифровывает sealed `plaintext`;
+    /// legacy-plaintext строки молча мигрируются на повторном чтении
+    /// (mirror `inbox_list` re-seal-on-read pattern).
+    pub fn group_history(&self, group_id: &[u8], limit: i64) -> Result<Vec<GroupInboxEntry>> {
+        let raws: Vec<RawGroupInbox> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, group_id, sender, mine, plaintext, ts_ms \
+                 FROM group_inbox WHERE group_id = ?1 \
+                 ORDER BY ts_ms ASC, id ASC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![group_id, limit], |r| {
+                let sender_vec: Vec<u8> = r.get(2)?;
+                let mut sender = [0u8; 16];
+                if sender_vec.len() == 16 {
+                    sender.copy_from_slice(&sender_vec);
+                }
+                Ok(RawGroupInbox {
+                    id: r.get(0)?,
+                    group_id: r.get(1)?,
+                    sender,
+                    mine: r.get::<_, i64>(3)? != 0,
+                    plaintext: r.get(4)?,
+                    ts_ms: r.get(5)?,
+                })
+            })?;
+            let mut out: Vec<RawGroupInbox> = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            out
+        };
+
+        let mut out: Vec<GroupInboxEntry> = Vec::with_capacity(raws.len());
+        for raw in raws {
+            // Decrypt + lazy re-seal (mirror inbox_list pattern).
+            let (plaintext, was_legacy) = self.open_col(&raw.plaintext)?;
+            if was_legacy {
+                let sq = self.seal_col(&plaintext)?;
+                self.conn.execute(
+                    "UPDATE group_inbox SET plaintext = ?1 WHERE id = ?2",
+                    params![sq, raw.id],
+                )?;
+            }
+            out.push(GroupInboxEntry {
+                id: raw.id,
+                group_id: raw.group_id,
+                sender: raw.sender,
+                mine: raw.mine,
+                plaintext,
+                ts_ms: raw.ts_ms,
+            });
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_and_read_back_in_order() {
+        let store = Store::open_in_memory().unwrap();
+        let gid = vec![0xAB; 32];
+        store
+            .group_inbox_insert(&gid, [1u8; 16], false, b"hello", 1_000)
+            .unwrap();
+        store
+            .group_inbox_insert(&gid, [2u8; 16], true, b"hi back", 2_000)
+            .unwrap();
+        let items = store.group_history(&gid, 100).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].plaintext, b"hello");
+        assert!(!items[0].mine);
+        assert_eq!(items[0].sender, [1u8; 16]);
+        assert_eq!(items[1].plaintext, b"hi back");
+        assert!(items[1].mine);
+        assert_eq!(items[1].sender, [2u8; 16]);
+    }
+
+    #[test]
+    fn per_group_isolation() {
+        let store = Store::open_in_memory().unwrap();
+        let g1 = vec![1u8; 32];
+        let g2 = vec![2u8; 32];
+        store.group_inbox_insert(&g1, [9u8; 16], false, b"in-g1", 1).unwrap();
+        store.group_inbox_insert(&g2, [9u8; 16], false, b"in-g2", 1).unwrap();
+        let h1 = store.group_history(&g1, 100).unwrap();
+        let h2 = store.group_history(&g2, 100).unwrap();
+        assert_eq!(h1.len(), 1);
+        assert_eq!(h1[0].plaintext, b"in-g1");
+        assert_eq!(h2.len(), 1);
+        assert_eq!(h2[0].plaintext, b"in-g2");
+    }
+
+    #[test]
+    fn empty_group_history_returns_empty() {
+        let store = Store::open_in_memory().unwrap();
+        let items = store.group_history(&[0xCC; 32], 100).unwrap();
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn limit_caps_results() {
+        let store = Store::open_in_memory().unwrap();
+        let gid = vec![0xDD; 32];
+        for i in 0..10 {
+            store
+                .group_inbox_insert(&gid, [3u8; 16], false, format!("msg{i}").as_bytes(), i)
+                .unwrap();
+        }
+        let items = store.group_history(&gid, 3).unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].plaintext, b"msg0");
+        assert_eq!(items[1].plaintext, b"msg1");
+        assert_eq!(items[2].plaintext, b"msg2");
+    }
+}
