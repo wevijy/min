@@ -881,6 +881,11 @@ pub enum NodeEvent {
         image: Option<Attachment>,
         /// MSGR-FILE R4b: файлы-вложения (`name`=имя файла).
         files: Vec<Attachment>,
+        /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ сообщение
+        /// пришло через Resource-over-Link (крупное вложение). Android
+        /// сохраняет в `ChatMsg.rhashHex` и матчит против
+        /// `ResourceReceiveProgress.rhash_hex` для отрисовки прогресс-бара.
+        resource_rhash_hex: Option<String>,
     },
     PeerConnected {
         addr: String,
@@ -1173,6 +1178,7 @@ impl From<CoreEvent> for NodeEvent {
                 reply_quote,
                 image,
                 files,
+                resource_rhash_hex,
             } => NodeEvent::LxmfReceived {
                 source_hash_hex: hex::encode(source_hash),
                 timestamp_unix: timestamp,
@@ -1185,6 +1191,7 @@ impl From<CoreEvent> for NodeEvent {
                     .into_iter()
                     .map(|(name, bytes)| Attachment { name, bytes })
                     .collect(),
+                resource_rhash_hex,
             },
             CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
                 addr: fmt_transport_addr(&addr),

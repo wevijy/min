@@ -48,6 +48,12 @@ pub enum NodeEvent {
         /// MSGR-FILE R4b: вложения `fields[0x05]`
         /// `[(filename, bytes), …]` (LXMF FIELD_FILE_ATTACHMENTS).
         files: Vec<(String, Vec<u8>)>,
+        /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ сообщение
+        /// пришло через Resource-over-Link (крупное вложение); UI матчит
+        /// rhash против `NodeEvent::ResourceReceiveProgress.rhash_hex` для
+        /// отрисовки прогресс-бара на receiver-side Bubble. `None` ⇒
+        /// opportunistic single-packet путь (мелкое/текст).
+        resource_rhash_hex: Option<String>,
     },
     /// MSGR-CHANNEL C-S2: принят channel-post (`fields[0xFD]["min:channel"]`
     /// присутствовал И прошёл sender-verification: `source_hash ==
@@ -737,6 +743,12 @@ pub struct LxmfOutcome {
     /// (one-shot) + trigger AddGroupMember(source_hash). SEC-5 strip:
     /// unverified ⇒ `None` (защита от форжа «я принял ваш invite»).
     pub qr_invite_token: Option<Vec<u8>>,
+    /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
+    /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
+    /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
+    /// прогресс-бар на ChatMsg. `None` ⇒ opportunistic single-packet путь
+    /// (мелкое вложение или текст; прогресс-бар не нужен).
+    pub resource_rhash_hex: Option<String>,
 }
 
 impl LxmfOutcome {
@@ -775,6 +787,7 @@ impl LxmfOutcome {
                 mls_left: lxmf.mls_left,
                 mls_kicked: lxmf.mls_kicked,
                 qr_invite_token: lxmf.qr_invite_token,
+                resource_rhash_hex: None,
             }
         } else {
             Self {
@@ -804,6 +817,7 @@ impl LxmfOutcome {
                 mls_left: None,
                 mls_kicked: None,
                 qr_invite_token: None,
+                resource_rhash_hex: None,
             }
         }
     }

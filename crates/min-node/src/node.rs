@@ -966,6 +966,7 @@ fn emit_lxmf_or_apply_receipt(
             reply_quote: lxmf.reply_quote,
             image: lxmf.image,
             files: lxmf.files,
+            resource_rhash_hex: lxmf.resource_rhash_hex,
         },
     );
 }
@@ -1912,6 +1913,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     crate::handlers::ingest_link_lxmf(
                                                                         &plaintext, &path_table,
                                                                         Some(&store),
+                                                                        // Secure-session app-path
+                                                                        // (не Resource) — rhash None.
+                                                                        None,
                                                                     )
                                                                 {
                                                                     let relay_pkts =
@@ -1974,9 +1978,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             transport.broadcast(pkt.to_bytes()).await;
                                         }
                                         if let Some(raw) = r.completed_lxmf {
+                                            // MSGR-ATTACH-progress receiver-bar:
+                                            // Resource-path → выдать rhash_hex
+                                            // в LxmfOutcome (UI матчит против
+                                            // ResourceReceiveProgress).
+                                            let rhash_hex = r.completed_rhash_hex.clone();
                                             if let Some(lxmf) =
                                                 crate::handlers::ingest_link_lxmf(
                                                     &raw, &path_table, Some(&store),
+                                                    rhash_hex,
                                                 )
                                             {
                                                 let relay_pkts =
@@ -4510,6 +4520,7 @@ mod tests {
             mls_left: None,
             mls_kicked: None,
             qr_invite_token: None,
+            resource_rhash_hex: None,
         }
     }
 
@@ -4546,6 +4557,7 @@ mod tests {
             mls_left: None,
             mls_kicked: None,
             qr_invite_token: None,
+            resource_rhash_hex: None,
         }
     }
 
@@ -4585,6 +4597,7 @@ mod tests {
             mls_left: None,
             mls_kicked: None,
             qr_invite_token: None,
+            resource_rhash_hex: None,
         }
     }
 

@@ -335,9 +335,16 @@ fun ChatScreen(
                     Bubble(
                         msg,
                         ephemeral = ttlSel != null,
-                        // MSGR-ATTACH-progress: sender-side прогресс для
-                        // крупных вложений (Resource-over-Link).
-                        progress = msg.sendId?.let { ui.sendProgress[it] },
+                        // MSGR-ATTACH-progress: прогресс крупных вложений
+                        // (Resource-over-Link). sender-side: `mine` ⇒
+                        // sendProgress[sendId]. receiver-side: `!mine` ⇒
+                        // receiveProgress[rhashHex] (rhash = wire-метка из
+                        // ev.resourceRhashHex). Симметрия с двух сторон.
+                        progress = if (msg.mine) {
+                            msg.sendId?.let { ui.sendProgress[it] }
+                        } else {
+                            msg.rhashHex?.let { ui.receiveProgress[it] }
+                        },
                         onRetry = { nodeVm.retry(peerHashHex, msg) },
                         onReply = { pendingReply = msg.text },
                         // MSGR-REACT (v9): React-меню доступно если у

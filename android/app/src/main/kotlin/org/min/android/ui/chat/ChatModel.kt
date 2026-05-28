@@ -55,6 +55,13 @@ data class ChatMsg(
     val editAtMs: Long? = null,
     // MSGR-EDITDEL (v12): `!= null` ⇒ автор удалил; Bubble placeholder.
     val deletedAtMs: Long? = null,
+    // MSGR-ATTACH-progress receiver-bar: `!= null` ⇒ это inbound сообщение
+    // пришло через Resource-over-Link (крупное вложение). Совпадает с
+    // `NodeEvent::ResourceReceiveProgress.rhash_hex` → ChatScreen берёт
+    // `ui.receiveProgress[msg.rhashHex]` для прогресс-бара на не-mine
+    // bubble. Transient как replyQuote/imageBytes (carry
+    // [F5-group-history-ffi]-style persist).
+    val rhashHex: String? = null,
 )
 
 /** Превью чата для списка. */

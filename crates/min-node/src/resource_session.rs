@@ -272,6 +272,12 @@ pub struct ResourceRouteOutcome {
     /// Входящий Resource собран: raw signed-LXMF байты. Caller:
     /// `min_lxmf::parse` + verify (как `handle_incoming_data`).
     pub completed_lxmf: Option<Vec<u8>>,
+    /// MSGR-ATTACH-progress receiver-bar: `rhash` собранного Resource'а
+    /// (hex). Caller прокидывает в `NodeEvent::LxmfReceived.resource_
+    /// rhash_hex`, чтобы Android матчил с `ResourceReceiveProgress`-event'ом
+    /// (он именует прогресс тем же `rhash_hex`). `Some` ⇒ Resource path
+    /// (крупное вложение); пара с `completed_lxmf=Some`.
+    pub completed_rhash_hex: Option<String>,
     /// Исходящий Resource подтверждён proof'ом: `(send_id, outbox_id)`
     /// для emit `SendStatus::Delivered` + `outbox_mark_delivered`.
     pub delivered: Option<(String, i64)>,
@@ -341,7 +347,8 @@ impl ResourceLinkContext {
         for (ctx, pl) in r.sends {
             out.sends.push((ctx, token.encrypt(&pl)));
         }
-        if let Some((_rh, data)) = r.completed {
+        if let Some((rh, data)) = r.completed {
+            out.completed_rhash_hex = Some(hex::encode(&rh));
             out.completed_lxmf = Some(data);
         }
         if let Some(rh) = r.delivered {

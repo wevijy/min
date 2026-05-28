@@ -340,10 +340,15 @@ pub fn handle_incoming_data(
 /// opportunistic-пути). Parse → source-lookup в PathTable → verify →
 /// inbox_insert (+ttl). Зеркало verified-ветки [`handle_incoming_data`]
 /// БЕЗ PROOF (Resource несёт собственный proof). `None` — не парсится.
+/// `resource_rhash_hex` — MSGR-ATTACH-progress receiver-bar. `Some(hex)` ⇒
+/// caller — Resource-completion-path (node.rs ~1979), сохраняем rhash в
+/// outcome для UI-маппинга в `ResourceReceiveProgress`. `None` ⇒ secure-
+/// session-app-path (RatchetAction::DecryptedApp), нет Resource.
 pub fn ingest_link_lxmf(
     raw_signed_lxmf: &[u8],
     table: &PathTable,
     store: Option<&min_store::Store>,
+    resource_rhash_hex: Option<String>,
 ) -> Option<LxmfOutcome> {
     let lxmf = match min_lxmf::parse(raw_signed_lxmf) {
         Ok(m) => m,
@@ -409,7 +414,12 @@ pub fn ingest_link_lxmf(
     }
 
     // SEC-5: при verified=false plaintext-content наверх НЕ уходит.
-    Some(LxmfOutcome::from_parsed(lxmf, verified))
+    let mut outcome = LxmfOutcome::from_parsed(lxmf, verified);
+    // `resource_rhash_hex` — wire-метка пути, не plaintext-content, поэтому
+    // НЕ обнуляем при verified=false (она нужна и unverified UI'у для
+    // удаления placeholder'а прогресс-бара).
+    outcome.resource_rhash_hex = resource_rhash_hex;
+    Some(outcome)
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.

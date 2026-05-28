@@ -683,6 +683,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         // store.inbox.lxmf_timestamp_f64 (handlers пишут
                         // тот же ev.timestampUnix).
                         lxmfTimestampF64 = ev.timestampUnix,
+                        // MSGR-ATTACH-progress receiver-bar: rhash тянем
+                        // только для Resource-path (крупное вложение). UI
+                        // матчит против `ui.receiveProgress[rhashHex]` для
+                        // отрисовки прогресс-бара на не-mine bubble.
+                        rhashHex = ev.resourceRhashHex,
                     ),
                 )
                 val prev = chatMap[ev.sourceHashHex]

@@ -239,7 +239,13 @@ fun Bubble(
                     }
                 }
                 // MSGR-ATTACH-progress: видим только пока progress в (0..1).
-                if (mine && progress != null && progress in 0f..1f) {
+                // sender-side: `mine && progress` (передаётся как
+                // `ui.sendProgress[msg.sendId]`). receiver-side: `!mine &&
+                // progress` (передаётся как `ui.receiveProgress[msg.rhashHex]`,
+                // mapping msg.rhashHex= ev.resourceRhashHex). Цвет одинаков —
+                // одна и та же визуальная семантика «загрузка крупного
+                // вложения», просто симметрично с двух сторон.
+                if (progress != null && progress in 0f..1f) {
                     androidx.compose.material3.LinearProgressIndicator(
                         progress = { progress },
                         color = MaterialTheme.minColors.ok,
