@@ -73,6 +73,7 @@ fn main() {
         initiator_x25519_pub: xpub,
         initiator_ed25519_pub: edpub,
         signalling,
+        restore_marker: None,
     };
     let bytes = lr.to_bytes();
     let link_id = compute_link_id(&lr);

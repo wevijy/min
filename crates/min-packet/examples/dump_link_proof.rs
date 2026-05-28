@@ -89,6 +89,7 @@ fn main() {
         initiator_x25519_pub: init_xpub,
         initiator_ed25519_pub: init_edpub,
         signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        restore_marker: None,
     };
     let link_id = compute_link_id(&lr);
 

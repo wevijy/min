@@ -27,6 +27,14 @@ const SIG_LEN: usize = 64;
 const LR_HEADER_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
 const LR_PAYLOAD_MIN: usize = ECPUB_LEN * 2; // 64
 const LR_PAYLOAD_MAX: usize = ECPUB_LEN * 2 + SIGNALLING_LEN; // 67
+/// A-S1-persist-startup-wiring S2: размер restore-marker'а в LR-payload =
+/// 8B epoch (u64 BE) + 16B fingerprint = 24B (mirror `min_ratchet::
+/// StateFingerprint`).
+pub const RESTORE_MARKER_LEN: usize = 8 + 16; // 24
+/// LR-payload без signalling + с restore-marker'ом.
+const LR_PAYLOAD_RESTORE_MIN: usize = LR_PAYLOAD_MIN + RESTORE_MARKER_LEN; // 88
+/// LR-payload с signalling + с restore-marker'ом.
+const LR_PAYLOAD_RESTORE_MAX: usize = LR_PAYLOAD_MAX + RESTORE_MARKER_LEN; // 91
 
 const LP_HEADER_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
 const LP_PAYLOAD_MIN: usize = SIG_LEN + ECPUB_LEN; // 96
@@ -49,6 +57,42 @@ pub fn parse_signalling(bytes: [u8; SIGNALLING_LEN]) -> (u32, u8) {
     (mtu, mode as u8)
 }
 
+/// A-S1-persist-startup-wiring S2: marker, который initiator кладёт в LR,
+/// если у него есть persisted MLS-state для целевого `destination_hash`.
+/// Responder сравнивает с собственным [`Session::state_fingerprint`] —
+/// match → resume без handshake; mismatch (epoch ИЛИ fingerprint) → reject
+/// → initiator fallback'ится regular-LR (без marker'а).
+///
+/// Wire-layout (24 байт): `epoch [u8; 8] BE ‖ fingerprint [u8; 16]`.
+/// **Min-extension** (не существует в python-RNS) — vanilla RNS-peer
+/// отвергнет LR из-за `BadPayloadLen` (88/91 не в его таблице). Это
+/// ожидаемое поведение fallback'а.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestoreMarker {
+    pub epoch: u64,
+    pub fingerprint: [u8; 16],
+}
+
+impl RestoreMarker {
+    fn pack(&self) -> [u8; RESTORE_MARKER_LEN] {
+        let mut out = [0u8; RESTORE_MARKER_LEN];
+        out[..8].copy_from_slice(&self.epoch.to_be_bytes());
+        out[8..].copy_from_slice(&self.fingerprint);
+        out
+    }
+
+    fn unpack(buf: &[u8]) -> Self {
+        let mut epoch_b = [0u8; 8];
+        epoch_b.copy_from_slice(&buf[..8]);
+        let mut fingerprint = [0u8; 16];
+        fingerprint.copy_from_slice(&buf[8..RESTORE_MARKER_LEN]);
+        Self {
+            epoch: u64::from_be_bytes(epoch_b),
+            fingerprint,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkRequest {
     pub destination_hash: [u8; TRUNCATED_HASH_LEN],
@@ -58,6 +102,12 @@ pub struct LinkRequest {
     /// `signalling_bytes` (MTU+mode hint). Наш отправитель **всегда** включает их;
     /// парсер принимает оба варианта (присутствуют / отсутствуют).
     pub signalling: Option<[u8; SIGNALLING_LEN]>,
+    /// A-S1-persist-startup-wiring S2: opt-in restore-marker. `Some(_)` →
+    /// initiator имеет persisted state и просит receiver'а resume'ить (S3
+    /// dispatch). `None` → vanilla regular-LR (default, backward-compat).
+    /// **НЕ contributes** в `compute_link_id` (mirror signalling) — initiator
+    /// и responder получают идентичный link_id независимо от marker'а.
+    pub restore_marker: Option<RestoreMarker>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +145,9 @@ impl LinkRequest {
             destination_type: DestinationType::Single,
             packet_type: PacketType::LinkRequest,
         };
-        let payload_len = ECPUB_LEN * 2 + self.signalling.map_or(0, |_| SIGNALLING_LEN);
+        let payload_len = ECPUB_LEN * 2
+            + self.signalling.map_or(0, |_| SIGNALLING_LEN)
+            + self.restore_marker.map_or(0, |_| RESTORE_MARKER_LEN);
         let mut out = Vec::with_capacity(LR_HEADER_LEN + payload_len);
         out.push(flags.pack());
         out.push(self.hops);
@@ -105,6 +157,9 @@ impl LinkRequest {
         out.extend_from_slice(&self.initiator_ed25519_pub);
         if let Some(s) = self.signalling {
             out.extend_from_slice(&s);
+        }
+        if let Some(m) = self.restore_marker {
+            out.extend_from_slice(&m.pack());
         }
         out
     }
@@ -137,10 +192,21 @@ impl LinkRequest {
             });
         }
         let payload = &buf[ctx_pos + 1..];
-        if payload.len() != LR_PAYLOAD_MIN && payload.len() != LR_PAYLOAD_MAX {
+        // A-S1-S2: 4 valid sizes — vanilla (64/67) + restore-variant (88/91).
+        let has_signalling = matches!(payload.len(), LR_PAYLOAD_MAX | LR_PAYLOAD_RESTORE_MAX);
+        let has_marker = matches!(
+            payload.len(),
+            LR_PAYLOAD_RESTORE_MIN | LR_PAYLOAD_RESTORE_MAX
+        );
+        if !matches!(
+            payload.len(),
+            LR_PAYLOAD_MIN | LR_PAYLOAD_MAX | LR_PAYLOAD_RESTORE_MIN | LR_PAYLOAD_RESTORE_MAX
+        ) {
+            // Vanilla RNS-peer получит этот error на restore-LR и dropнет
+            // (ожидаемое поведение fallback'а в S3).
             return Err(LinkParseError::BadPayloadLen {
                 expected_min: LR_PAYLOAD_MIN,
-                expected_max: LR_PAYLOAD_MAX,
+                expected_max: LR_PAYLOAD_RESTORE_MAX,
                 got: payload.len(),
             });
         }
@@ -148,10 +214,17 @@ impl LinkRequest {
         initiator_x25519_pub.copy_from_slice(&payload[..ECPUB_LEN]);
         let mut initiator_ed25519_pub = [0u8; ECPUB_LEN];
         initiator_ed25519_pub.copy_from_slice(&payload[ECPUB_LEN..ECPUB_LEN * 2]);
-        let signalling = if payload.len() == LR_PAYLOAD_MAX {
+        let mut off = ECPUB_LEN * 2;
+        let signalling = if has_signalling {
             let mut s = [0u8; SIGNALLING_LEN];
-            s.copy_from_slice(&payload[ECPUB_LEN * 2..]);
+            s.copy_from_slice(&payload[off..off + SIGNALLING_LEN]);
+            off += SIGNALLING_LEN;
             Some(s)
+        } else {
+            None
+        };
+        let restore_marker = if has_marker {
+            Some(RestoreMarker::unpack(&payload[off..off + RESTORE_MARKER_LEN]))
         } else {
             None
         };
@@ -161,6 +234,7 @@ impl LinkRequest {
             initiator_x25519_pub,
             initiator_ed25519_pub,
             signalling,
+            restore_marker,
         })
     }
 }
@@ -319,6 +393,7 @@ mod tests {
             initiator_x25519_pub: x25519,
             initiator_ed25519_pub: ed25519,
             signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+            restore_marker: None,
         }
     }
 
@@ -388,6 +463,101 @@ mod tests {
             id_with, id_without,
             "link_id должен игнорировать signalling_bytes"
         );
+    }
+
+    // A-S1-S2: restore-marker wire-roundtrip + link_id invariant + reject.
+
+    fn fixed_marker() -> RestoreMarker {
+        let mut fp = [0u8; 16];
+        for (i, b) in fp.iter_mut().enumerate() {
+            *b = 0xE0 + i as u8;
+        }
+        RestoreMarker { epoch: 42, fingerprint: fp }
+    }
+
+    #[test]
+    fn link_request_roundtrip_with_marker_and_signalling() {
+        let mut lr = fixed_lr();
+        lr.restore_marker = Some(fixed_marker());
+        let bytes = lr.to_bytes();
+        assert_eq!(bytes.len(), LR_HEADER_LEN + LR_PAYLOAD_RESTORE_MAX);
+        let parsed = LinkRequest::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed, lr);
+        assert_eq!(parsed.restore_marker, Some(fixed_marker()));
+    }
+
+    #[test]
+    fn link_request_roundtrip_with_marker_no_signalling() {
+        let mut lr = fixed_lr();
+        lr.signalling = None;
+        lr.restore_marker = Some(fixed_marker());
+        let bytes = lr.to_bytes();
+        assert_eq!(bytes.len(), LR_HEADER_LEN + LR_PAYLOAD_RESTORE_MIN);
+        let parsed = LinkRequest::from_bytes(&bytes).unwrap();
+        assert_eq!(parsed, lr);
+    }
+
+    #[test]
+    fn marker_does_not_change_link_id() {
+        // КРИТ-инвариант: initiator (с marker'ом) и responder (без на стороне
+        // compute) должны получить одинаковый link_id.
+        let mut lr_no_marker = fixed_lr();
+        let lr_marker = LinkRequest {
+            restore_marker: Some(fixed_marker()),
+            ..lr_no_marker.clone()
+        };
+        let id_no = compute_link_id(&lr_no_marker);
+        let id_marker = compute_link_id(&lr_marker);
+        assert_eq!(
+            id_no, id_marker,
+            "restore_marker НЕ contributes в link_id (как и signalling)"
+        );
+        // И через signalling=None комбо тоже.
+        lr_no_marker.signalling = None;
+        let id_no_sig = compute_link_id(&lr_no_marker);
+        assert_eq!(id_no, id_no_sig, "regression-проверка signalling");
+    }
+
+    #[test]
+    fn marker_endianness_big_endian() {
+        // epoch 0x0102030405060708 — wire должен быть 01..08.
+        let lr = LinkRequest {
+            restore_marker: Some(RestoreMarker {
+                epoch: 0x0102030405060708,
+                fingerprint: [0xAA; 16],
+            }),
+            ..fixed_lr()
+        };
+        let bytes = lr.to_bytes();
+        let marker_start = LR_HEADER_LEN + LR_PAYLOAD_MAX;
+        assert_eq!(
+            &bytes[marker_start..marker_start + 8],
+            &[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08],
+            "epoch BE wire-order"
+        );
+    }
+
+    #[test]
+    fn reject_invalid_payload_lengths() {
+        // Payload 70 (между MAX=67 и RESTORE_MIN=88) — ни в одном из 4 valid
+        // sizes → BadPayloadLen. fixed_lr().to_bytes() = 19+67=86, обрезаем
+        // до 19+70=89 НЕ работает (truncate only reduces); extending байтами
+        // даст 70-byte payload.
+        let mut bytes = fixed_lr().to_bytes();
+        bytes.truncate(LR_HEADER_LEN); // 19 байт header
+        bytes.extend_from_slice(&[0u8; 70]); // +70 байт junk payload
+        let err = LinkRequest::from_bytes(&bytes).err();
+        assert!(matches!(err, Some(LinkParseError::BadPayloadLen { .. })),
+            "got {err:?}");
+    }
+
+    #[test]
+    fn vanilla_lr_decodes_with_marker_none() {
+        // Регрессия: 64/67-байтный legacy LR — restore_marker должен быть None.
+        let mut lr = fixed_lr();
+        lr.restore_marker = None;
+        let parsed = LinkRequest::from_bytes(&lr.to_bytes()).unwrap();
+        assert_eq!(parsed.restore_marker, None);
     }
 
     #[test]

@@ -684,6 +684,7 @@ async fn link_initiator(
         initiator_x25519_pub: my_x25519_pub,
         initiator_ed25519_pub: my_ed25519_pub,
         signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        restore_marker: None,
     };
     let expected_link_id = compute_link_id(&lr);
     info!(
