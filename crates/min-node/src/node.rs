@@ -967,6 +967,7 @@ fn emit_lxmf_or_apply_receipt(
             image: lxmf.image,
             files: lxmf.files,
             resource_rhash_hex: lxmf.resource_rhash_hex,
+            via_relay: lxmf.via_relay,
         },
     );
 }
@@ -4531,6 +4532,7 @@ mod tests {
             mls_kicked: None,
             qr_invite_token: None,
             resource_rhash_hex: None,
+            via_relay: false,
         }
     }
 
@@ -4568,6 +4570,7 @@ mod tests {
             mls_kicked: None,
             qr_invite_token: None,
             resource_rhash_hex: None,
+            via_relay: false,
         }
     }
 
@@ -4608,6 +4611,7 @@ mod tests {
             mls_kicked: None,
             qr_invite_token: None,
             resource_rhash_hex: None,
+            via_relay: false,
         }
     }
 

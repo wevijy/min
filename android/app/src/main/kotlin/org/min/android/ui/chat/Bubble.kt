@@ -277,6 +277,14 @@ fun Bubble(
                         modifier = Modifier.size(11.dp),
                     )
                 }
+                if (msg.viaRelay) {
+                    Icon(
+                        MinIcons.ViaRelay,
+                        contentDescription = stringResource(R.string.chat_via_relay),
+                        tint = MaterialTheme.minColors.text2,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
                 Text(
                     time,
                     color = MaterialTheme.minColors.text2,

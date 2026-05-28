@@ -886,6 +886,9 @@ pub enum NodeEvent {
         /// сохраняет в `ChatMsg.rhashHex` и матчит против
         /// `ResourceReceiveProgress.rhash_hex` для отрисовки прогресс-бара.
         resource_rhash_hex: Option<String>,
+        /// UX-D-3: пакет шёл через ретрансляторы (transport hops > 0).
+        /// Android рисует «↔↔» иконку на bubble.
+        via_relay: bool,
     },
     PeerConnected {
         addr: String,
@@ -1186,6 +1189,7 @@ impl From<CoreEvent> for NodeEvent {
                 image,
                 files,
                 resource_rhash_hex,
+                via_relay,
             } => NodeEvent::LxmfReceived {
                 source_hash_hex: hex::encode(source_hash),
                 timestamp_unix: timestamp,
@@ -1199,6 +1203,7 @@ impl From<CoreEvent> for NodeEvent {
                     .map(|(name, bytes)| Attachment { name, bytes })
                     .collect(),
                 resource_rhash_hex,
+                via_relay,
             },
             CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
                 addr: fmt_transport_addr(&addr),

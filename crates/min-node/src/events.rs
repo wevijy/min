@@ -54,6 +54,13 @@ pub enum NodeEvent {
         /// отрисовки прогресс-бара на receiver-side Bubble. `None` ⇒
         /// opportunistic single-packet путь (мелкое/текст).
         resource_rhash_hex: Option<String>,
+        /// UX-D-3: пакет шёл через ретрансляторы (transport-level hops > 0).
+        /// UI рисует «↔↔» иконку на bubble (Bubble.viaRelay), показывая
+        /// что сообщение не direct. Источник = `DataPacket.hops` на
+        /// receive-side (opportunistic path). Resource-over-Link сейчас
+        /// всегда `false` (carry `[UX-D-3-resource-via-relay]` —
+        /// требует plumb'инга hops через 4 слоя resource-completion).
+        via_relay: bool,
     },
     /// MSGR-CHANNEL C-S2: принят channel-post (`fields[0xFD]["min:channel"]`
     /// присутствовал И прошёл sender-verification: `source_hash ==
@@ -759,6 +766,11 @@ pub struct LxmfOutcome {
     /// прогресс-бар на ChatMsg. `None` ⇒ opportunistic single-packet путь
     /// (мелкое вложение или текст; прогресс-бар не нужен).
     pub resource_rhash_hex: Option<String>,
+    /// UX-D-3: пакет шёл через ретрансляторы (`DataPacket.hops > 0`). UI
+    /// рисует «↔↔» иконку на bubble. Source — receive-side opportunistic
+    /// path; Resource-over-Link сейчас всегда `false` (carry
+    /// `[UX-D-3-resource-via-relay]`).
+    pub via_relay: bool,
 }
 
 impl LxmfOutcome {
@@ -798,6 +810,7 @@ impl LxmfOutcome {
                 mls_kicked: lxmf.mls_kicked,
                 qr_invite_token: lxmf.qr_invite_token,
                 resource_rhash_hex: None,
+                via_relay: false,
             }
         } else {
             Self {
@@ -828,6 +841,7 @@ impl LxmfOutcome {
                 mls_kicked: None,
                 qr_invite_token: None,
                 resource_rhash_hex: None,
+                via_relay: false,
             }
         }
     }

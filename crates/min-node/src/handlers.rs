@@ -330,7 +330,12 @@ pub fn handle_incoming_data(
 
     // SEC-5: при verified=false plaintext-content наверх НЕ уходит (см.
     // `LxmfOutcome::from_parsed` — единственная точка построения).
-    out.lxmf = Some(LxmfOutcome::from_parsed(lxmf, verified));
+    let mut outcome = LxmfOutcome::from_parsed(lxmf, verified);
+    // UX-D-3: пакет пришёл через ретрансляторы — флаг живёт даже при
+    // verified=false (это metadata пути, не plaintext-content; SEC-5
+    // НЕ нарушаем).
+    outcome.via_relay = data.hops > 0;
+    out.lxmf = Some(outcome);
     out
 }
 

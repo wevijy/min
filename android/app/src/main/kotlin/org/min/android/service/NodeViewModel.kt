@@ -742,6 +742,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         // матчит против `ui.receiveProgress[rhashHex]` для
                         // отрисовки прогресс-бара на не-mine bubble.
                         rhashHex = ev.resourceRhashHex,
+                        // UX-D-3: ретранслированный путь — Bubble рисует
+                        // «↔↔» иконку. Источник = `DataPacket.hops > 0` на
+                        // receive-side (opportunistic path).
+                        viaRelay = ev.viaRelay,
                     ),
                 )
                 val prev = chatMap[ev.sourceHashHex]

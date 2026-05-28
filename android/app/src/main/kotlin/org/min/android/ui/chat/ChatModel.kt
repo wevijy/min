@@ -62,6 +62,10 @@ data class ChatMsg(
     // bubble. Transient как replyQuote/imageBytes (carry
     // [F5-group-history-ffi]-style persist).
     val rhashHex: String? = null,
+    // UX-D-3 (2026-05-28): пакет шёл через ретрансляторы (transport hops > 0).
+    // Bubble рисует мелкую «↔↔» иконку рядом с timestamp. Source —
+    // NodeEvent::LxmfReceived.viaRelay (FFI mirror). Transient как rhashHex.
+    val viaRelay: Boolean = false,
 )
 
 /** Превью чата для списка. */

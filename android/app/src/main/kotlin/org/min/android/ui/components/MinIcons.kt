@@ -216,4 +216,16 @@ object MinIcons {
         // стрелки: центр → 12ч и центр → 4ч
         moveTo(12f, 7f); lineTo(12f, 12f); lineTo(15.5f, 14f)
     }
+
+    /** UX-D-3: via-relay double-arrow («⇄») — Bubble показывает, что
+     *  сообщение шло через ретрансляторы (transport hops > 0). Две стрелки в
+     *  противоположных направлениях — стандартная mesh-relay семантика. */
+    val ViaRelay: ImageVector = stroke("via_relay") {
+        // верх: горизонтальная стрелка вправо
+        moveTo(4f, 9f); lineTo(20f, 9f)
+        moveTo(17f, 6f); lineTo(20f, 9f); lineTo(17f, 12f)
+        // низ: горизонтальная стрелка влево
+        moveTo(20f, 15f); lineTo(4f, 15f)
+        moveTo(7f, 12f); lineTo(4f, 15f); lineTo(7f, 18f)
+    }
 }
