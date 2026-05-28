@@ -295,6 +295,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     init {
         loadHistory()
         refreshGroups()
+        loadGroupHistory()
         loadMyDestHash()
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
@@ -490,6 +491,59 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 nodeApi.sendGroupMessage(null, gid, text)
             }.onFailure { Timber.w(it, "sendGroupMessage failed") }
+        }
+    }
+
+    /**
+     * F5-group-history-ffi: backfill group-сообщений из on-device
+     * `messages.db` (FFI `groupHistory`, source-of-truth — `group_inbox`
+     * sealed под device-DEK). Грузится один раз при создании VM; live
+     * `GroupMessageReceived` reducer append'ит новое, дубли исключаются
+     * приёмом «после backfill, before live» (init: refreshGroups →
+     * loadGroupHistory → события через select). Mirror loadHistory()
+     * паттерна для 1:1 чатов.
+     */
+    private fun loadGroupHistory() {
+        val identity = getApplication<MinApp>().activeIdentity ?: return
+        val gids = groupStore.allGroupIds()
+        if (gids.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val nodeApi = getApplication<MinApp>().nodeApi
+            val per: MutableMap<String, List<GroupMsg>> = mutableMapOf()
+            for (gid in gids) {
+                val items = runCatching {
+                    nodeApi.groupHistory(identity, gid, HISTORY_LIMIT)
+                }.onFailure {
+                    Timber.w(it, "groupHistory load failed for gid=${gid.take(8)}")
+                }.getOrNull() ?: continue
+                if (items.isEmpty()) continue
+                per[gid] = items.mapIndexed { idx, it ->
+                    GroupMsg(
+                        id = if (it.mine) "gtx-hist-${it.tsMs}-$idx"
+                             else "grx-hist-${it.tsMs}-$idx",
+                        mine = it.mine,
+                        senderHex = it.senderHex,
+                        text = it.text,
+                        timeMs = it.tsMs,
+                    )
+                }
+            }
+            if (per.isNotEmpty()) {
+                _state.update { st ->
+                    // Merge: backfill добавляется ДО live, поэтому если уже
+                    // что-то есть в state.groupMessages[gid] (event пришёл
+                    // раньше backfill из-за race), prepend backfill ПЕРЕД
+                    // существующим — это order-by-ts корректно только если
+                    // backfill < live, что обычно true (live эмитится
+                    // сейчас, backfill — старые ts).
+                    val merged = st.groupMessages.toMutableMap()
+                    for ((gid, hist) in per) {
+                        val live = merged[gid] ?: emptyList()
+                        merged[gid] = hist + live
+                    }
+                    st.copy(groupMessages = merged)
+                }
+            }
         }
     }
 
