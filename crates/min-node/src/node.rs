@@ -2102,7 +2102,62 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             IncomingPacket::LinkRequest(lr) => {
                                 info!(?from,
                                     link_id = %hex::encode(min_packet::compute_link_id(&lr)),
+                                    has_restore_marker = lr.restore_marker.is_some(),
                                     "LR received");
+                                // A-S1 S3b: pre-dispatch для restore-LR. Match-
+                                // fast-path (resume без BUNDLE) = carry [A-S1-
+                                // resume-fast-path]; v1 = silent-drop на любой
+                                // outcome, drift-detect через UI-event. Vanilla
+                                // LR (marker=None) → существующий flow.
+                                if let Some(marker) = lr.restore_marker {
+                                    use crate::link_restore::{
+                                        resolve_restore_marker, RestoreOutcome,
+                                    };
+                                    match resolve_restore_marker(&marker, &store) {
+                                        RestoreOutcome::DriftDetected {
+                                            peer_credential_pk,
+                                            peer_epoch,
+                                            own_epoch,
+                                        } => {
+                                            tracing::info!(
+                                                ?from,
+                                                peer_epoch,
+                                                own_epoch,
+                                                "restore-LR drift detected, \
+                                                 silent on wire + emit \
+                                                 SessionDesyncDetected"
+                                            );
+                                            emit(
+                                                &events_tx,
+                                                NodeEvent::SessionDesyncDetected {
+                                                    peer_credential_pk,
+                                                    own_epoch,
+                                                    peer_epoch,
+                                                },
+                                            );
+                                        }
+                                        RestoreOutcome::Match { .. } => {
+                                            // Carry [A-S1-resume-fast-path]:
+                                            // Match=full resume требует ratchet-
+                                            // session bypass BUNDLE'а. До S3c
+                                            // silent-drop — initiator timeout'нётся
+                                            // и fallback'нётся на vanilla-LR.
+                                            tracing::debug!(
+                                                ?from,
+                                                "restore-LR match (resume fast-\
+                                                 path carry) — silent drop"
+                                            );
+                                        }
+                                        RestoreOutcome::NoMatch => {
+                                            tracing::debug!(
+                                                ?from,
+                                                "restore-LR no-match — silent drop \
+                                                 (initiator falls back to vanilla)"
+                                            );
+                                        }
+                                    }
+                                    continue;
+                                }
                                 if let Some(outcome) = handle_incoming_link_request(
                                     &lr, &me, &my_lxmf_dest,
                                     my_propagation_dest.as_ref(),
