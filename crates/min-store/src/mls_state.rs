@@ -104,6 +104,25 @@ impl Store {
         Ok(new)
     }
 
+    /// A-S1 S3: список всех `credential_pk` (= peer-identifier), для которых
+    /// есть persisted MLS-state row. Используется responder'ом restore-LR
+    /// для поиска session'а с матчем `StateFingerprint` (iterate-and-compare).
+    /// Sealed-blob НЕ читается — только ключи; дешёво.
+    pub fn mls_state_list_credentials(&self) -> Result<Vec<Vec<u8>>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT credential_pk FROM mls_state ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     /// Загрузить snapshot. `None` если нет row для этого credential_pk.
     /// `locked=true` → `Err(Locked)`. Sealed blob с битым DEK → `Err(Decrypt)`.
     pub fn mls_state_load(&self, credential_pk: &[u8]) -> Result<Option<MlsStateRow>> {
@@ -247,6 +266,33 @@ mod tests {
             )
             .unwrap();
         assert_ne!(raw, b"sealed snapshot", "blob должен быть sealed на диске");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn list_credentials_returns_all_keys() {
+        let mut s = Store::open_in_memory().unwrap();
+        let pk_a = &[0x0A; 32];
+        let pk_b = &[0x0B; 32];
+        assert!(s.mls_state_list_credentials().unwrap().is_empty());
+        s.mls_state_save(pk_a, b"a").unwrap();
+        s.mls_state_save(pk_b, b"b").unwrap();
+        let mut creds = s.mls_state_list_credentials().unwrap();
+        creds.sort();
+        assert_eq!(creds, vec![pk_a.to_vec(), pk_b.to_vec()]);
+    }
+
+    #[test]
+    fn list_credentials_locked_store_errs() {
+        let dek = [0x88u8; 32];
+        let tmp = tempfile_path("mls_state_list_locked");
+        let mut s = Store::open(&tmp, Some(dek)).unwrap();
+        s.mls_state_save(PK, b"x").unwrap();
+        s.lock();
+        assert!(matches!(
+            s.mls_state_list_credentials().unwrap_err(),
+            StoreError::Locked
+        ));
         let _ = std::fs::remove_file(&tmp);
     }
 

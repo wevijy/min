@@ -1167,9 +1167,11 @@ impl From<min_store::ReactionSide> for ReactionSide {
     }
 }
 
-impl From<CoreEvent> for NodeEvent {
-    fn from(core: CoreEvent) -> Self {
-        match core {
+/// Конвертация core-event → FFI-event. `None` = core-вариант не имеет
+/// FFI-mirror (например, A-S1 S3 `SessionDesyncDetected` — UI S4 wires
+/// его отдельно). `recv_event` пропускает `None`'ы прозрачно.
+fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
+    let ev = match core {
             CoreEvent::AnnounceReceived {
                 destination_hash,
                 identity_hash,
@@ -1426,9 +1428,14 @@ impl From<CoreEvent> for NodeEvent {
                 group_id_hex: hex::encode(&group_id),
                 scanner_dest_hash_hex: hex::encode(scanner_dest_hash),
             },
-        }
+            CoreEvent::SessionDesyncDetected { .. } => {
+                // A-S1 S3: silent на FFI surface'е до S4-wiring'а
+                // (Android Desync-dialog добавляется отдельным slice'ом).
+                return None;
+            }
+        };
+        Some(ev)
     }
-}
 
 /// Состояние одного активного запуска node_loop. Хранится в `Mutex<Option<...>>`
 /// внутри `NodeApi`: `None` = NotRunning, `Some(...)` = AlreadyRunning.
@@ -2470,7 +2477,19 @@ impl NodeApi {
     pub async fn recv_event(&self) -> Option<NodeEvent> {
         let mut guard = self.events_rx.lock().await;
         let rx = guard.as_mut()?;
-        rx.recv().await.map(NodeEvent::from)
+        // Loop: пропускаем `None`'ы из `convert_core_event` (core-event без
+        // FFI-mirror'а, например A-S1 S3 `SessionDesyncDetected`). Cancel-
+        // safety: `recv` cancel-safe; loop terminates по rx-closed.
+        loop {
+            match rx.recv().await {
+                Some(core) => {
+                    if let Some(ev) = convert_core_event(core) {
+                        return Some(ev);
+                    }
+                }
+                None => return None,
+            }
+        }
     }
 
     /// Постановить LXMF-сообщение в очередь отправки. Возвращает `send_id`

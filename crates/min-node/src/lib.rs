@@ -13,6 +13,7 @@ pub mod events;
 pub mod group_session;
 pub mod handlers;
 pub mod link_initiator;
+pub mod link_restore;
 pub mod link_state;
 pub mod node;
 pub mod nonce_cache;

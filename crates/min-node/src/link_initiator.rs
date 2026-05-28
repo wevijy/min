@@ -18,8 +18,9 @@
 use min_identity::{PrivateIdentity, PublicIdentity};
 use min_packet::link::{
     compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
-    MODE_AES256_CBC, RNS_MTU,
+    RestoreMarker, MODE_AES256_CBC, RNS_MTU,
 };
+use min_ratchet::StateFingerprint;
 
 /// Pending-инициированный Link: ждём `LRPROOF` (`link_id`-match).
 pub struct PendingLink {
@@ -64,6 +65,52 @@ pub fn build_direct_link_request(
         initiator_ed25519_pub: my_ed25519_pub,
         signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
         restore_marker: None,
+    };
+    let expected_link_id = compute_link_id(&lr);
+    BuiltLinkRequest {
+        lr,
+        pending: PendingLink {
+            expected_link_id,
+            ephemeral,
+            responder_long_term_pub,
+            dest_hash,
+        },
+    }
+}
+
+/// A-S1 S3a: вариант [`build_direct_link_request`] с persisted-state
+/// `restore_marker`. Initiator имеет MLS-session с пиром и хочет resume'ить
+/// без `BUNDLE_REQUEST` handshake; responder через [`crate::link_restore::
+/// resolve_restore_marker`] ищет матчинг session'а в своём `mls_state`.
+///
+/// Wire-семантика: payload-размер 88/91 байт (vs 64/67 vanilla). Если у
+/// responder'а нет match'а — он silent-drop'ит LR (не шлёт LP); initiator
+/// поймёт по LP-timeout'у и fallback'нётся на [`build_direct_link_request`]
+/// (без marker'а). Vanilla python-rns peer отвергает 88/91 как
+/// `BadPayloadLen` — это идентичный путь fallback'а.
+///
+/// `marker.epoch / marker.fingerprint` берутся из
+/// [`min_ratchet::Session::state_fingerprint`] на persisted session'е.
+pub fn build_restore_link_request(
+    dest_hash: [u8; 16],
+    responder_long_term_pub: [u8; 64],
+    fingerprint: StateFingerprint,
+) -> BuiltLinkRequest {
+    let ephemeral = PrivateIdentity::generate();
+    let my_x25519_pub = ephemeral.public().encryption_pub_bytes();
+    let mut my_ed25519_pub = [0u8; 32];
+    my_ed25519_pub.copy_from_slice(&ephemeral.public().to_bytes()[32..]);
+
+    let lr = LinkRequest {
+        destination_hash: dest_hash,
+        hops: 0,
+        initiator_x25519_pub: my_x25519_pub,
+        initiator_ed25519_pub: my_ed25519_pub,
+        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        restore_marker: Some(RestoreMarker {
+            epoch: fingerprint.epoch,
+            fingerprint: fingerprint.fingerprint,
+        }),
     };
     let expected_link_id = compute_link_id(&lr);
     BuiltLinkRequest {
@@ -163,6 +210,58 @@ mod tests {
         let (mut lp, _) = simulate_responder(&built.lr, &peer);
         lp.link_id = [0xFF; 16]; // чужой
         assert!(complete_initiated_link(&built.pending, &lp).is_none());
+    }
+
+    #[test]
+    fn restore_lr_carries_marker_and_link_id_independent() {
+        let peer = PrivateIdentity::generate();
+        let fp = StateFingerprint {
+            epoch: 42,
+            fingerprint: [0x7Eu8; 16],
+        };
+        let restore = build_restore_link_request([0x03; 16], peer.public().to_bytes(), fp);
+        assert_eq!(
+            restore.lr.restore_marker.map(|m| (m.epoch, m.fingerprint)),
+            Some((42, [0x7Eu8; 16])),
+            "restore-marker должен попасть на wire"
+        );
+        // Регрессия для invariant'а из A-S1 S2: marker НЕ contributes в link_id.
+        let regular = build_direct_link_request([0x03; 16], peer.public().to_bytes());
+        let mut without_marker = restore.lr.clone();
+        without_marker.restore_marker = None;
+        // Различные ephemeral'ы у двух build'ов — сравним link_id одного LR с/без marker'а.
+        without_marker.initiator_x25519_pub = regular.lr.initiator_x25519_pub;
+        without_marker.initiator_ed25519_pub = regular.lr.initiator_ed25519_pub;
+        let mut with_marker = without_marker.clone();
+        with_marker.restore_marker = restore.lr.restore_marker;
+        assert_eq!(
+            compute_link_id(&without_marker),
+            compute_link_id(&with_marker),
+            "marker НЕ contributes в link_id (mirror signalling), A-S1 S2 инвариант"
+        );
+        // Размер restore-LR-payload отличается от vanilla.
+        let restore_bytes = restore.lr.to_bytes();
+        let regular_bytes = regular.lr.to_bytes();
+        assert!(
+            restore_bytes.len() > regular_bytes.len(),
+            "restore-LR должен быть длиннее vanilla (marker = 24B)"
+        );
+    }
+
+    #[test]
+    fn restore_handshake_crypto_symmetric_session_key() {
+        // Доказательство: restore-LR использует тот же handshake-крипто-путь
+        // что и vanilla-LR — marker = post-LP semantic, не trust-anchor.
+        let peer = PrivateIdentity::generate();
+        let fp = StateFingerprint {
+            epoch: 7,
+            fingerprint: [0x99u8; 16],
+        };
+        let built = build_restore_link_request([0xCD; 16], peer.public().to_bytes(), fp);
+        let (lp, responder_key) = simulate_responder(&built.lr, &peer);
+        let initiator_key =
+            complete_initiated_link(&built.pending, &lp).expect("restore-LP must validate");
+        assert_eq!(initiator_key, responder_key);
     }
 
     #[test]

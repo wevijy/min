@@ -134,6 +134,17 @@ pub enum NodeEvent {
         dest_hash: [u8; 16],
         reason: String,
     },
+    /// A-S1 S3: responder обнаружил MLS-state drift через restore-LR пира.
+    /// Эпохи совпадают, но `state_fingerprint` расходится — типично из-за
+    /// orphan Commit'а у одной из сторон. **Silent на wire** (LP НЕ
+    /// отправляется); UI должен предложить автору `ResetRatchet` (S4
+    /// dialog). `peer_credential_pk` = ключ в `mls_state` пира на нашей
+    /// стороне (для адресации reset-команды).
+    SessionDesyncDetected {
+        peer_credential_pk: Vec<u8>,
+        own_epoch: u64,
+        peer_epoch: u64,
+    },
     /// Прогресс/итог отправки LXMF-сообщения (Stage-4 Phase 3a).
     /// `send_id` совпадает с тем, что вернул `NodeApi::send_lxmf` caller'у.
     /// `Delivered` эмитится **дважды** — отдельно для Packet и Lxmf PROOF,
