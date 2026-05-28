@@ -462,6 +462,13 @@ pub enum NodeCommand {
     /// MISS (path неизвестен) → SecureSessionFailed{reason="no path"};
     /// pathfinder-resume для secure-сессий = carry `[A-S4c2-miss-resume]`.
     EstablishSecureSession { dest_hash: [u8; 16] },
+    /// A-S1 S4a: сбросить persisted MLS-state для пира — удаляет строку
+    /// `mls_state` по `peer_credential_pk` (= ключ из `SessionDesyncDetected`).
+    /// Idempotent: нет строки → silent ok. **Не инициирует** новый handshake
+    /// автоматически (advisor-санкц. simplicity-rule); UI вызовет
+    /// `EstablishSecureSession` отдельно если нужен fresh BUNDLE_REQUEST.
+    /// `locked` Store → silent log + drop (mirror DekLock семантики).
+    ResetRatchet { peer_credential_pk: Vec<u8> },
     /// A-S4c2 strict-explicit: отправить LXMF поверх Established secure
     /// session (MLS app-message). Если нет Established session к
     /// `recipient_hash` ⇒ `SendStatus::Failed{reason="no secure session"}`

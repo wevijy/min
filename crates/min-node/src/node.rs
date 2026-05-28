@@ -2844,6 +2844,28 @@ async fn handle_command<T: Transport>(
             store.unlock(dek);
             info!("SEC-9: Store unlocked — at-rest операции возобновлены");
         }
+        NodeCommand::ResetRatchet { peer_credential_pk } => {
+            // A-S1 S4a: User-инициированный сброс persisted MLS-state после
+            // SessionDesyncDetected. Idempotent: нет строки → Ok(false), не
+            // ошибка. Locked Store → silent log + drop (UI получит свежий
+            // drift event при следующей попытке restore-LR).
+            match store.mls_state_delete(&peer_credential_pk) {
+                Ok(true) => info!(
+                    cred = %hex::encode(&peer_credential_pk),
+                    "A-S1 S4a: mls_state удалён (ResetRatchet); UI должен вызвать \
+                     EstablishSecureSession для fresh handshake"
+                ),
+                Ok(false) => info!(
+                    cred = %hex::encode(&peer_credential_pk),
+                    "A-S1 S4a: ResetRatchet — нет persisted mls_state, idempotent ok"
+                ),
+                Err(e) => warn!(
+                    cred = %hex::encode(&peer_credential_pk),
+                    error = %e,
+                    "A-S1 S4a: ResetRatchet failed (Store error)"
+                ),
+            }
+        }
         NodeCommand::EstablishSecureSession { dest_hash } => {
             // A-S4c2: HIT-only слайс (carry [A-S4c2-miss-resume]). Если уже
             // Established — игнор (idempotent); если уже Pending — Err

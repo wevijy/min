@@ -1148,6 +1148,16 @@ pub enum NodeEvent {
         group_id_hex: String,
         scanner_dest_hash_hex: String,
     },
+    /// A-S1 S4a: responder обнаружил MLS-state drift через restore-LR.
+    /// UI должен показать «Сессия с этим контактом рассинхронизирована.
+    /// Сбросить и начать заново?» и (по Reset) вызвать
+    /// [`NodeApi::reset_ratchet`] с тем же `peer_credential_pk_hex`.
+    /// Эпохи приведены для диагностики (UI может показать «N vs N»).
+    SessionDesyncDetected {
+        peer_credential_pk_hex: String,
+        own_epoch: u64,
+        peer_epoch: u64,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -1167,9 +1177,10 @@ impl From<min_store::ReactionSide> for ReactionSide {
     }
 }
 
-/// Конвертация core-event → FFI-event. `None` = core-вариант не имеет
-/// FFI-mirror (например, A-S1 S3 `SessionDesyncDetected` — UI S4 wires
-/// его отдельно). `recv_event` пропускает `None`'ы прозрачно.
+/// Конвертация core-event → FFI-event. `None` зарезервирован для core-
+/// вариантов без FFI-mirror'а (на текущий момент таких нет — все события
+/// проходят); `recv_event` всё равно фильтрует `None`'ы прозрачно как
+/// forward-compat страховку для будущих internal-only вариантов.
 fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
     let ev = match core {
             CoreEvent::AnnounceReceived {
@@ -1428,11 +1439,15 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
                 group_id_hex: hex::encode(&group_id),
                 scanner_dest_hash_hex: hex::encode(scanner_dest_hash),
             },
-            CoreEvent::SessionDesyncDetected { .. } => {
-                // A-S1 S3: silent на FFI surface'е до S4-wiring'а
-                // (Android Desync-dialog добавляется отдельным slice'ом).
-                return None;
-            }
+            CoreEvent::SessionDesyncDetected {
+                peer_credential_pk,
+                own_epoch,
+                peer_epoch,
+            } => NodeEvent::SessionDesyncDetected {
+                peer_credential_pk_hex: hex::encode(peer_credential_pk),
+                own_epoch,
+                peer_epoch,
+            },
         };
         Some(ev)
     }
@@ -2615,6 +2630,32 @@ impl NodeApi {
         state
             .commands_tx
             .try_send(CoreCommand::EstablishSecureSession { dest_hash })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })?;
+        Ok(())
+    }
+
+    /// A-S1 S4a: сбросить persisted MLS-state для пира — удаляет строку
+    /// `mls_state` по `peer_credential_pk_hex` (= тот же hex что пришёл в
+    /// `NodeEvent::SessionDesyncDetected`). Idempotent: silent ok если
+    /// строки уже нет. **Не инициирует** новый handshake автоматически;
+    /// UI должен отдельно вызвать `establish_secure_session(dest_hash)`
+    /// если нужен fresh BUNDLE_REQUEST.
+    pub async fn reset_ratchet(
+        &self,
+        peer_credential_pk_hex: String,
+    ) -> Result<(), FfiError> {
+        let peer_credential_pk = hex::decode(&peer_credential_pk_hex)
+            .map_err(|_| FfiError::InvalidArgument("peer_credential_pk_hex: not hex".into()))?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::ResetRatchet { peer_credential_pk })
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => {
                     FfiError::Transport("command buffer full".to_string())

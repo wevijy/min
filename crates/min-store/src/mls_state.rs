@@ -123,6 +123,22 @@ impl Store {
         Ok(out)
     }
 
+    /// A-S1 S4a: удалить snapshot. `Ok(true)` если строка была и удалена,
+    /// `Ok(false)` если ничего не было (idempotent). `locked=true` →
+    /// `Err(Locked)`. Используется `NodeCommand::ResetRatchet` после
+    /// `SessionDesyncDetected`: caller инициирует свежий BUNDLE_REQUEST
+    /// handshake отдельной командой (no coupling).
+    pub fn mls_state_delete(&mut self, credential_pk: &[u8]) -> Result<bool> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let affected = self.conn.execute(
+            "DELETE FROM mls_state WHERE credential_pk = ?",
+            params![credential_pk],
+        )?;
+        Ok(affected > 0)
+    }
+
     /// Загрузить snapshot. `None` если нет row для этого credential_pk.
     /// `locked=true` → `Err(Locked)`. Sealed blob с битым DEK → `Err(Decrypt)`.
     pub fn mls_state_load(&self, credential_pk: &[u8]) -> Result<Option<MlsStateRow>> {
@@ -291,6 +307,32 @@ mod tests {
         s.lock();
         assert!(matches!(
             s.mls_state_list_credentials().unwrap_err(),
+            StoreError::Locked
+        ));
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn delete_removes_row_and_is_idempotent() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.mls_state_save(PK, b"snap").unwrap();
+        assert!(s.mls_state_load(PK).unwrap().is_some());
+        // First delete returns true; row gone.
+        assert!(s.mls_state_delete(PK).unwrap());
+        assert!(s.mls_state_load(PK).unwrap().is_none());
+        // Second delete returns false (idempotent, no error).
+        assert!(!s.mls_state_delete(PK).unwrap());
+    }
+
+    #[test]
+    fn delete_locked_store_errs() {
+        let dek = [0x99u8; 32];
+        let tmp = tempfile_path("mls_state_delete_locked");
+        let mut s = Store::open(&tmp, Some(dek)).unwrap();
+        s.mls_state_save(PK, b"x").unwrap();
+        s.lock();
+        assert!(matches!(
+            s.mls_state_delete(PK).unwrap_err(),
             StoreError::Locked
         ));
         let _ = std::fs::remove_file(&tmp);
