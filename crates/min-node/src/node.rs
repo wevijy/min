@@ -1394,7 +1394,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     handle_command(
                         command,
                         &me,
-                        &path_table,
+                        &mut path_table,
                         &mut store,
                         &transport,
                         &events_tx,
@@ -2432,7 +2432,7 @@ pub fn open_store(path: &std::path::Path) -> Result<min_store::Store> {
 async fn handle_command<T: Transport>(
     cmd: NodeCommand,
     me: &PrivateIdentity,
-    path_table: &PathTable,
+    path_table: &mut PathTable,
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<mpsc::Sender<NodeEvent>>,
@@ -2843,6 +2843,36 @@ async fn handle_command<T: Transport>(
             // PIN/биометрии. Caller (Kotlin) re-unseal'ит Keystore-blob.
             store.unlock(dek);
             info!("SEC-9: Store unlocked — at-rest операции возобновлены");
+        }
+        NodeCommand::ForgetContact { peer_hash } => {
+            // Contact-delete S2: атомарный hard-wipe per-peer state'а
+            // (Store + path_table + ratchet_registry). Поэтапно, не
+            // транзакционно через все три (Store-tx гарантирует свою
+            // атомарность; in-memory state наследует Store-итог);
+            // partial failure (Locked Store) → in-memory cleanup всё
+            // равно делаем, чтобы peer не «воскрес» через path-hit.
+            let store_stats = match store.forget_contact(&peer_hash) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    warn!(
+                        peer = %hex::encode(peer_hash),
+                        error = %e,
+                        "ForgetContact: Store wipe failed (locked?); in-memory cleanup всё равно"
+                    );
+                    None
+                }
+            };
+            let path_removed = path_table.remove(&peer_hash);
+            let ratchet_removed = ratchet_registry.remove(&peer_hash);
+            info!(
+                peer = %hex::encode(peer_hash),
+                inbox = ?store_stats.map(|s| s.inbox_deleted),
+                outbox = ?store_stats.map(|s| s.outbox_deleted),
+                known_dest = ?store_stats.map(|s| s.known_dest_deleted),
+                path_removed,
+                ratchet_removed,
+                "Contact-delete S2: ForgetContact complete"
+            );
         }
         NodeCommand::ResetRatchet { peer_credential_pk } => {
             // A-S1 S4a: User-инициированный сброс persisted MLS-state после

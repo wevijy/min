@@ -191,6 +191,21 @@ impl RatchetRegistry {
         matches!(self.entries.get(peer_dest), Some(Entry::Established { .. }))
     }
 
+    /// Contact-delete S2: drop **всех** in-memory state'ов сессии с пиром
+    /// (Pending / PendingResponder / Established) + связанные `link_id`-
+    /// mapping'и. Возвращает `true` если что-то было удалено. Idempotent.
+    /// `mls_state` в Store **НЕ** трогается — это отдельный slice
+    /// (ResetRatchet) или часть Store::forget_contact.
+    pub fn remove(&mut self, peer_dest: &[u8; 16]) -> bool {
+        let had_entry = self.entries.remove(peer_dest).is_some();
+        // link_to_dest может иметь несколько link_id'ов для одного peer'а
+        // (исторические Pending'и); чистим все.
+        let links_before = self.link_to_dest.len();
+        self.link_to_dest.retain(|_, dest| dest != peer_dest);
+        let had_links = self.link_to_dest.len() < links_before;
+        had_entry || had_links
+    }
+
     /// `Some(dest_hash)` если для `link_id` есть associated peer
     /// (initiator-side после LP, responder-side после BUNDLE_REQUEST).
     pub fn dest_for_link(&self, link_id: &[u8; 16]) -> Option<[u8; 16]> {
@@ -1080,6 +1095,30 @@ mod tests {
         // Версия в store монотонно растёт.
         let row_final = store_a.mls_state_load(&bob_dest).unwrap().unwrap();
         assert!(row_final.version > row.version, "version should grow after post-restart ops");
+    }
+
+    /// Contact-delete S2: remove очищает entry+link_to_dest для peer'а,
+    /// idempotent, не трогает соседей.
+    #[test]
+    fn remove_drops_pending_and_links_for_peer() {
+        let (alice_pid, alice_dest, _) = make("lxmf");
+        let (_, bob_dest, _) = make("lxmf");
+        let (_, eve_dest, _) = make("lxmf");
+        let mut alice = RatchetRegistry::new(alice_dest);
+        alice.start_initiator(bob_dest, &alice_pid).expect("bob-start");
+        alice.start_initiator(eve_dest, &alice_pid).expect("eve-start");
+        // Симулируем link_to_dest mapping (без полного handshake).
+        alice.link_to_dest.insert([0x10; 16], bob_dest);
+        alice.link_to_dest.insert([0x11; 16], bob_dest);
+        alice.link_to_dest.insert([0x22; 16], eve_dest);
+
+        assert!(alice.remove(&bob_dest));
+        assert!(!alice.entries.contains_key(&bob_dest));
+        assert_eq!(alice.link_to_dest.len(), 1, "оба bob-link'а удалены");
+        assert!(alice.link_to_dest.contains_key(&[0x22; 16]));
+        assert!(alice.entries.contains_key(&eve_dest), "eve нетронут");
+        // Idempotent.
+        assert!(!alice.remove(&bob_dest));
     }
 
     #[test]

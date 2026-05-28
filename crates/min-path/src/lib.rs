@@ -152,6 +152,12 @@ impl PathTable {
         self.by_destination.iter()
     }
 
+    /// Contact-delete S2: точечно удалить запись по destination_hash.
+    /// Возвращает `true` если строка была. Idempotent.
+    pub fn remove(&mut self, destination_hash: &[u8; TRUNCATED_HASH_LEN]) -> bool {
+        self.by_destination.remove(destination_hash).is_some()
+    }
+
     /// Удалить записи, у которых `now - last_seen > ttl`. Возвращает число evicted.
     /// Вызывать периодически (run_server tick, например каждую минуту).
     pub fn gc(&mut self, now: Instant, ttl: Duration) -> usize {
@@ -284,5 +290,28 @@ mod tests {
         t.record_at(&a2, alice.public(), t1);
         // last_seen должен быть t1 — после re-announce пир считается живым.
         assert_eq!(t.get(&dest.hash).unwrap().last_seen, t1);
+    }
+
+    /// Contact-delete S2: targeted remove работает идемпотентно и не трогает
+    /// соседей.
+    #[test]
+    fn remove_is_targeted_and_idempotent() {
+        let a = PrivateIdentity::generate();
+        let b = PrivateIdentity::generate();
+        let a_dest = Destination::single_input(&a.public(), "lxmf", &["delivery"]).unwrap();
+        let b_dest = Destination::single_input(&b.public(), "lxmf", &["delivery"]).unwrap();
+        let a_ann = AnnouncePacket::build(&a, &a_dest, [0u8; 10], b"a");
+        let b_ann = AnnouncePacket::build(&b, &b_dest, [0u8; 10], b"b");
+        let mut t = PathTable::new();
+        t.record(&a_ann, a.public());
+        t.record(&b_ann, b.public());
+        assert_eq!(t.len(), 2);
+        assert!(t.remove(&a_dest.hash));
+        assert_eq!(t.len(), 1);
+        assert!(t.get(&a_dest.hash).is_none());
+        assert!(t.get(&b_dest.hash).is_some(), "сосед b нетронут");
+        // Idempotent: повторный remove → false, размер не меняется.
+        assert!(!t.remove(&a_dest.hash));
+        assert_eq!(t.len(), 1);
     }
 }

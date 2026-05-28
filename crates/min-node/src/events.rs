@@ -462,6 +462,15 @@ pub enum NodeCommand {
     /// MISS (path неизвестен) → SecureSessionFailed{reason="no path"};
     /// pathfinder-resume для secure-сессий = carry `[A-S4c2-miss-resume]`.
     EstablishSecureSession { dest_hash: [u8; 16] },
+    /// Contact-delete S2: hard-wipe всех per-peer-1:1 состояний.
+    /// node_loop оркеструет: `store.forget_contact(peer_hash)` (inbox/
+    /// outbox/known_destinations + proof_index cascade) + `path_table.
+    /// remove(peer_hash)` (in-memory path metadata) + `ratchet_registry.
+    /// remove(peer_hash)` (running Pending/Established session + link
+    /// mapping). `mls_state` НЕ трогается (separate ResetRatchet action).
+    /// `nonce_journal` НЕ трогается (global replay protection). Idempotent.
+    /// Android `ContactStore` (alias/QR/verified) wiped UI-стороной.
+    ForgetContact { peer_hash: [u8; 16] },
     /// A-S1 S4a: сбросить persisted MLS-state для пира — удаляет строку
     /// `mls_state` по `peer_credential_pk` (= ключ из `SessionDesyncDetected`).
     /// Idempotent: нет строки → silent ok. **Не инициирует** новый handshake
