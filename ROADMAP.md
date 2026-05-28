@@ -35,7 +35,7 @@ Min не использует ни одной зависимости от Beecha
 | **A-track RATCHET-1** | A-S1..A-S4d: openmls 1:1+N>2 + PQXDH(X25519+ML-KEM-768) + identity-binding + wire-codec + handshake-SM + min-node integ + Android Lock-shield UI | ✅ workspace+clippy 0w + 2-node TCP gate |
 | **MSGR-EPHEMERAL** | E1+E2+E3 — disappearing messages (sealed-prefs UI + LXMF-wire `min:ttl_s` byte-exact + bubble Clock-метка) | ✅ on-device verified |
 | **MSGR-REPLY** | R1+R2+R3 — quoted-цитаты (LXMF-wire `min:reply` + Compose long-press→DropdownMenu + bubble quoted-блок) | ✅ on-device verified |
-| **MSGR-ATTACH / MSGR-FILE** | R4c image-picker + R4d file-picker (LXMF `FIELD_IMAGE 0x06` / `FIELD_FILE_ATTACHMENTS 0x05` byte-exact) | ✅ on-device verified |
+| **MSGR-ATTACH / MSGR-FILE** | R4c image-picker + R4d file-picker (LXMF `FIELD_IMAGE 0x06` / `FIELD_FILE_ATTACHMENTS 0x05` byte-exact) + MSGR-ATTACH-progress receiver-bar (rhash plumbing through ResourceRouteOutcome→LxmfOutcome→NodeEvent::LxmfReceived→ChatMsg, 8757df8 2026-05-28) | ✅ on-device verified |
 | **MSGR-APPLOCK** | A1+A2+A3+A4 — PBKDF2 PIN + AppLockVault Keystore + LockGateScreen + BiometricPrompt + ProcessLifecycleOwner relock | ✅ on-device verified |
 | **MSGR-SCRSEC / MSGR-VERIFY / MSGR-NOTIFY N1/N2/N3** | FLAG_SECURE + Safety-Number + system-lockscreen redaction + deep-link тап + per-sender MessagingStyle | ✅ |
 | **IDEXPORT** | base + #1 recovery-password + #3 OR-gate backup envelope (passphrase ИЛИ мнемоника) + share-file SAF/ACTION_SEND | ✅✅ (#2 social = отдельный design) |
@@ -45,6 +45,9 @@ Min не использует ни одной зависимости от Beecha
 | **Batch A — MSGR-EDITDEL** | B1 schema v12 LWW + B2 wire `min:edit_t/_c` + `min:del_t` + B3 dispatcher + B4 FFI + B5 long-press UI | ✅ end-to-end |
 | **Batch B — Android refinements** | MSGR-NOTIFY N2/N3 + SEC-13 hashed identity filename + SEC-17 24-word high-security (Rust+UI) + MSGR-IDEXPORT share-file | ✅ |
 | **A-S1-persist (MLS-state survives restart)** | S1 codec + S2 mls_state table CAS-versioned + S3 save-before-send invariant + S4 restart-recovery API | ✅ workspace+clippy 0w |
+| **F-group-restart-restore** (GROUP-FS production load-path) | `GroupRegistry::restore_from_store(me, store)` в `node_loop` после `GroupRegistry::new()` — итерирует `mls_group_list_by_cred(credential_pk)` + `decode_entry_blob` + `Session::from_snapshot` → reconstruct active GroupEntry. Skip-policy tombstone/corrupt с warn-log. +4 unit (`c922cf4` 2026-05-28) | ✅ groups survive restart |
+| **F5-group-history-ffi** (GROUP-FS cross-restart msgs) | migration 0015 `group_inbox` sealed Tier-2 + persist 3 точки (incoming main/buffered/outgoing) + FFI `group_history` GroupHistoryItem Record + Android `loadGroupHistory` backfill (`c2acae5`+`d1fa46e` 2026-05-28). Schema 14→15 | ✅ end-to-end UX-complete |
+| **GROUP-FS F0.5..F12** | per-group MLS state (F0.5) → KeyPackage exchange (F3) → Welcome (F4) → app msgs (F5) → distribution (F6) → Remove+Leave (F8) → rejoin distinction (F9) → admin-block (F10) → QR-invite (F10 S4 = wire+token+UI) → Android UI (F11) → 5-node capstone + welcome golden + member-relay offline-owner (F12) | ✅ полный (~30+ коммитов, parallel-session 2026-05-28) |
 | **MSGR-VOICE / MSGR-TYPING** | Opus voice-notes (MediaRecorder M4A/AAC + chip-player) + typing-indicator (meta-LXMF throttled 5s debounce, 8s visibility) | ✅ |
 | **Sec batches** | SEC-4/5/7/10/11/13/14/17 (zeroize, unverified-strip, debug-logs, per-source RL, AES-256 type-split, propagation-payload Tier-2, filename-redact, opt-in 24-word incl. Android UI) | ✅ workspace-gate каждый |
 
@@ -52,8 +55,8 @@ Min не использует ни одной зависимости от Beecha
 
 | Шаг | Scope | Статус | Оценка |
 |---|---|---|---|
-| **5.5** | Usability closure: UX-D richer relayed-status, contact delete/edit-UI, `min://`-URI-paste (R1) | 🔄 carry из 5.x | 2-4 дня |
-| **6.5** | G8 `request()`/RESPONSE (+ G7 `identify()`) — закрывает `PROP-WIRE-COMPAT`, interop с Sideband/Columba propagation-нодами (R5) | ⬜ | 1 неделя |
+| **5.5** | Usability closure: UX-D — `min://`-URI-paste (✅ `3623d9c`) + contact rename (✅ `3623d9c`) + StrongBox-guard (✅ `05075d6`); richer relayed-status + contact-delete = carry (design-ambiguous, требует FFI+user-input) | 🔄 частично 2026-05-28 | оставшееся carry |
+| **6.5** | G7 `identify()` codec ✅ `cffbc6a` (4 golden vs python-rns; LINKIDENTIFY_CONTEXT=0xFB) + G8 `request()`/`RESPONSE` codec ✅ `e5a3b94` (6+4 golden; REQUEST=0x09/RESPONSE=0x0A). **Закрывает `PROP-WIRE-COMPAT` codec-layer.** Carry [G7/G8-LINK-RECEIVER] — integration в min-node (handlers.rs context dispatch + identify-callback / request_handlers / RESPONSE-via-Resource) | ✅ codec / ⬜ integration | integration: 3-5 дней |
 | **S3c** | Real `LinkChannelOutlet` + `CHANNEL_CONTEXT`-arm; разблокирует session-channel TYPING (текущий = meta-LXMF ✅) + session-channel post-channel поверх Link | ⬜ advisor-gated | 3-5 дней |
 | **MSGR-GROUP с FS (A-S4-group-wire)** | Forward-secrecy upgrade GROUP поверх MLS (A-S3 ✅, текущий GROUP = owner-relay ✅). 4 decisions: roster↔MLS-group mapping, KeyPackage publication, Welcome bootstrap, fan-out шов | ⬜ design + user-input | 1-2 недели |
 | **MSGR-PROFILE** | Avatar/status broadcast (Cluster C — нужен груминг wire-shape: AnnounceReceived app_data vs новый ProfilePacket) | ⬜ груминг | — |
@@ -123,8 +126,11 @@ A-S3 (MLS group ratchet N>2 members) ✅ ЗАКРЫТ `75e3f9a` 2026-05-24. Goal
 
 | ID | Scope | Origin | Размер |
 |---|---|---|---|
-| **MSGR-REPLY-persist** | `reply_quote` в `min-store` schema (выживает рестарт) | R3 carry 2026-05-18 | ▶ ВЕДЁТСЯ |
-| **MSGR-ATTACH-progress** | Resource progress-event → FFI → Bubble progress-bar | R4c carry | ⬜ запланирован |
+| **MSGR-REPLY-persist** | ✅ ЗАКРЫТ (verify-first 2026-05-28: уже было закрыто end-to-end до этой сессии — migration 0007 + outbox/inbox sealing + handlers.rs setters + min-ffi HistoryItem.reply_quote + NodeViewModel:498 + Bubble.kt). User-A-список содержал stale carry. | R3 carry | done (stale entry) |
+| **MSGR-ATTACH-progress** | ✅ ЗАКРЫТ 2026-05-28 (`8757df8`) — receiver-bar через 4-уровневый rhash plumbing (ResourceRouteOutcome→LxmfOutcome→NodeEvent::LxmfReceived→ChatMsg); симметричный sender/receiver progress bar в Bubble.kt | R4c carry | done |
+| **F-group-restart-restore** | ✅ ЗАКРЫТ 2026-05-28 (`c922cf4`) — `GroupRegistry::restore_from_store` в `node_loop` после `GroupRegistry::new()`; skip-tombstone/corrupt policy; +4 unit. Groups переживают рестарт. | F8 S1 carry | done |
+| **F5-group-history-ffi** | ✅ ЗАКРЫТ 2026-05-28 (`c2acae5`+`d1fa46e`) — migration 0015 group_inbox sealed Tier-2 + persist 3 точки в min-node + FFI `group_history` + Android `loadGroupHistory` backfill. End-to-end. | F5+F8 carry | done |
+| **NOTE-LINT-STRONGBOX-NEWAPI** | ✅ ЗАКРЫТ 2026-05-28 (`05075d6`) — SDK_INT≥P guard в IdentityDek/PrefSealer mirror AppLockVault. lint 5→3 errors. | carry с 2026-05-18 | done |
 | **MSGR-NOTIFY-lock-redaction** | ✅ ЗАКРЫТ 2026-05-18 (`5d3be4b`). Conditional notification-content при `vault.isEnabled() && !unlocked.value` → generic «новые сообщения» (MinService.kt:451-453). Verify ledger entry 2026-05-25 | A4-applock follow-up | done |
 | **MSGR-BLOCK-unblock-ui** | ✅ ЗАКРЫТ 2026-05-25 (`c89242e`). Settings → «Заблокированные контакты» → список ui.blocked + TextButton «Разблокировать» (Routes.BLOCKED, BlockedContactsScreen) | MSGR-BLOCK follow-up | done |
 | **GROUP-leave-wire / GROUP-remove-wire** | ✅ ПОЛНОСТЬЮ ЗАКРЫТ 2026-05-26. S1 wire-codec (`84b9032`) + S2 dispatcher+FFI (`866c51b`: emit_lxmf_or_apply_receipt arms с forge-protection, NodeEvent::{RosterMemberLeft/RosterMemberRemoved/RosterRemovedSelf}, sendRosterLeave/sendRosterRemove FFI) + S3 Android (`69ceeae`: NodeViewModel reduce + RosterViewScreen pre-leave/pre-remove wire + RosterHash helper SHA-256[..16] + auto-pop self-removed). 7 unit + workspace 62/62 + compileDebugKotlin BUILD SUCCESSFUL. Carry [GROUP-remove-wire-fanout] — owner шлёт ТОЛЬКО исключённому member'у, не остальным. | G-S2 carry | done |
