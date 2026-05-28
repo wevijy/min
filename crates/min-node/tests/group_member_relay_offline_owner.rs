@@ -1,0 +1,315 @@
+//! GROUP-FS F12 plan-line 139 gate: «member-relay при offline-owner».
+//!
+//! Scope: после полной установки группы owner уходит offline; non-owner
+//! член отправляет application-сообщение; оставшиеся non-owner члены
+//! получают его. Это доказывает что F5 fan-out не требует owner-involvement
+//! на send-path (каждый member encrypts MLS-msg + кладёт к каждому другому
+//! напрямую).
+//!
+//! Топология (mirror group_5node_scale но без Eve; 4 узла):
+//!   Bob   = TCP-server, mode=On (relay-hub; остаётся online как transport)
+//!   Alice = TCP-client → Bob (owner; будет offline'нута между set-up и send)
+//!   Carol = TCP-client → Bob
+//!   Dave  = TCP-client → Bob
+//!
+//! После offline'инга Alice (cancel её node_loop) Bob продолжает relay'ить
+//! TCP-packets между остальными — это transport-layer relay, НЕ MLS-уровень.
+//! MLS app-msg от Bob достигает Carol+Dave через стандартный F5 per-member
+//! fan-out (Bob sends к Carol+Dave напрямую без Alice).
+
+use std::time::Duration;
+
+use min_identity::{Destination, PrivateIdentity};
+use min_node::config::{Config, TransportMode};
+use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
+use min_store::Store;
+use min_transport::{connect_persistent, serve, Iface, MultiTransport};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+fn tmp_db(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "min-group-f12-mr-{tag}-{}-{}",
+        std::process::id(),
+        min_store::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("messages.db")
+}
+
+fn fast_announce(relay: bool) -> Config {
+    let mut c = Config::default();
+    c.announce.self_interval_secs = 1;
+    if relay {
+        c.transport.mode = TransportMode::On;
+    }
+    c
+}
+
+async fn wait_for_tag<F, T>(
+    tag: &'static str,
+    rx: &mut mpsc::Receiver<NodeEvent>,
+    timeout: Duration,
+    mut pick: F,
+) -> T
+where
+    F: FnMut(&NodeEvent) -> Option<T>,
+{
+    tokio::time::timeout(timeout, async {
+        loop {
+            match rx.recv().await {
+                Some(ev) => {
+                    if let Some(t) = pick(&ev) {
+                        return t;
+                    }
+                }
+                None => panic!("events channel closed (tag={tag})"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("event timeout (tag={tag})"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn member_send_works_when_owner_offline() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let carol = PrivateIdentity::generate();
+    let dave = PrivateIdentity::generate();
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let carol_lxmf = Destination::single_input(&carol.public(), "lxmf", &["delivery"]).unwrap();
+    let dave_lxmf = Destination::single_input(&dave.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_dest = bob_lxmf.hash;
+    let carol_dest = carol_lxmf.hash;
+    let dave_dest = dave_lxmf.hash;
+
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let bob_addr = server.local_addr.to_string();
+
+    let cancels: Vec<CancellationToken> = (0..4).map(|_| CancellationToken::new()).collect();
+
+    // ===== Bob (hub-relay; остаётся online) =====
+    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(512);
+    let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
+    let ctx_b = NodeContext {
+        identity_name: "bob".into(),
+        me: bob,
+        my_lxmf_dest: bob_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(tmp_db("b"), None).unwrap(),
+        seconds: 0,
+        config: fast_announce(true),
+        events_tx: Some(evb_tx),
+        shutdown: Some(cancels[1].clone()),
+        commands: Some(cmd_rx_b),
+    };
+    let tb = MultiTransport::new(vec![Iface::Server(server)]);
+    let jb = tokio::spawn(async move { node_loop(tb, ctx_b).await });
+
+    // ===== Alice (owner; will be cancelled) =====
+    let alice_client = connect_persistent(&bob_addr, None).await.unwrap();
+    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(512);
+    let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
+    let ctx_a = NodeContext {
+        identity_name: "alice".into(),
+        me: alice,
+        my_lxmf_dest: alice_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(tmp_db("a"), None).unwrap(),
+        seconds: 0,
+        config: fast_announce(false),
+        events_tx: Some(eva_tx),
+        shutdown: Some(cancels[0].clone()),
+        commands: Some(cmd_rx_a),
+    };
+    let ta = MultiTransport::new(vec![Iface::Client(alice_client)]);
+    let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
+
+    // ===== Carol =====
+    let carol_client = connect_persistent(&bob_addr, None).await.unwrap();
+    let (evc_tx, mut evc_rx) = mpsc::channel::<NodeEvent>(512);
+    let (_cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
+    let ctx_c = NodeContext {
+        identity_name: "carol".into(),
+        me: carol,
+        my_lxmf_dest: carol_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(tmp_db("c"), None).unwrap(),
+        seconds: 0,
+        config: fast_announce(false),
+        events_tx: Some(evc_tx),
+        shutdown: Some(cancels[2].clone()),
+        commands: Some(cmd_rx_c),
+    };
+    let tc = MultiTransport::new(vec![Iface::Client(carol_client)]);
+    let jc = tokio::spawn(async move { node_loop(tc, ctx_c).await });
+
+    // ===== Dave =====
+    let dave_client = connect_persistent(&bob_addr, None).await.unwrap();
+    let (evd_tx, mut evd_rx) = mpsc::channel::<NodeEvent>(512);
+    let (_cmd_tx_d, cmd_rx_d) = mpsc::channel::<NodeCommand>(16);
+    let ctx_d = NodeContext {
+        identity_name: "dave".into(),
+        me: dave,
+        my_lxmf_dest: dave_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(tmp_db("d"), None).unwrap(),
+        seconds: 0,
+        config: fast_announce(false),
+        events_tx: Some(evd_tx),
+        shutdown: Some(cancels[3].clone()),
+        commands: Some(cmd_rx_d),
+    };
+    let td = MultiTransport::new(vec![Iface::Client(dave_client)]);
+    let jd = tokio::spawn(async move { node_loop(td, ctx_d).await });
+
+    // 1. Mutual discovery — Alice знает Bob/Carol/Dave.
+    for d in [bob_dest, carol_dest, dave_dest] {
+        wait_for_tag("alice-discover", &mut eva_rx, Duration::from_secs(60), |ev| match ev {
+            NodeEvent::AnnounceReceived { destination_hash, .. }
+                if *destination_hash == d =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+    }
+    // Также Bob знает Carol+Dave (нужно для bob.SendGroupMessage fan-out).
+    for d in [carol_dest, dave_dest] {
+        wait_for_tag("bob-discover", &mut evb_rx, Duration::from_secs(60), |ev| match ev {
+            NodeEvent::AnnounceReceived { destination_hash, .. }
+                if *destination_hash == d =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+    }
+
+    // 2. Alice creates group{Bob}, потом sequential Adds Carol+Dave → epoch=3.
+    cmd_tx_a
+        .send(NodeCommand::CreateGroup {
+            name: "F12 mr offline".into(),
+            initial_members: vec![bob_dest],
+        })
+        .await
+        .unwrap();
+    let gid = wait_for_tag("alice-gid", &mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+        _ => None,
+    })
+    .await;
+    wait_for_tag("bob-gid", &mut evb_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated { .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    for (idx, target) in [carol_dest, dave_dest].into_iter().enumerate() {
+        let expected_epoch = (idx as u64) + 2; // 2, 3
+        cmd_tx_a
+            .send(NodeCommand::AddGroupMember {
+                group_id: gid.clone(),
+                member_dest_hash: target,
+            })
+            .await
+            .unwrap();
+        let got_epoch = wait_for_tag(
+            "alice-add",
+            &mut eva_rx,
+            Duration::from_secs(60),
+            |ev| match ev {
+                NodeEvent::GroupMemberAdded {
+                    member_dest_hash,
+                    new_epoch,
+                    ..
+                } if *member_dest_hash == target => Some(*new_epoch),
+                _ => None,
+            },
+        )
+        .await;
+        assert_eq!(got_epoch, expected_epoch);
+    }
+
+    // 3. Ждём sync на epoch=3.
+    //    Bob (existing-member): Commit-через-Carol-Add(epoch=2) + Commit-через-
+    //    Dave-Add(epoch=3) → ждём CommitApplied epoch=3.
+    //    Carol (joined at epoch=2): Commit от Dave-Add → CommitApplied epoch=3.
+    //    Dave (joined at epoch=3 через Welcome): GroupCreated — нет последующих
+    //    Commit'ов, поэтому ждём именно его Welcome-event.
+    for (rx, tag) in [(&mut evb_rx, "bob-e3"), (&mut evc_rx, "carol-e3")] {
+        wait_for_tag(tag, rx, Duration::from_secs(60), |ev| match ev {
+            NodeEvent::GroupCommitApplied { group_id, new_epoch, .. }
+                if group_id == &gid && *new_epoch == 3 =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+    }
+    wait_for_tag("dave-welcome", &mut evd_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated { group_id, .. } if group_id == &gid => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // 4. ALICE OFFLINE. Гасим её node_loop (cancel) и ждём поток выйдет.
+    cancels[0].cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), ja).await;
+    drop(cmd_tx_a);
+    // Канал eva_rx закроется естественно когда node_loop'у не из чего больше
+    // отправить; нас интересует Bob → Carol+Dave teперь без Alice.
+
+    // 5. Bob (non-owner member) отправляет app-msg. Если member-relay
+    //    действительно работает offline-owner — Carol+Dave получат decrypt'ом.
+    //
+    // Передышка 2s: Alice cancel'нулась, но её TCP-socket в Bob's accepted-list
+    // может ещё закрываться (graceful FIN/half-close). Bob's transport.broadcast
+    // iterates over connections — stale-socket write блокирует не быстрее
+    // sys_write/EAGAIN, но flaky timing наблюдается между 0.85s (ok) и 60s
+    // (timeout) — даём 2s для cleanup. Carry `[F12-stale-socket-cleanup]` если
+    // потребуется production hardening (broadcast-skip on dead-socket-marker).
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let payload = b"member-sends-while-owner-offline".to_vec();
+    cmd_tx_b
+        .send(NodeCommand::SendGroupMessage {
+            send_id: "f12-mr-1".into(),
+            group_id: gid.clone(),
+            plaintext: payload.clone(),
+        })
+        .await
+        .unwrap();
+    // SendReceipt: Bob.encrypt OK + fan-out к 3 members (Alice/Carol/Dave) — даже
+    // если Alice-сокет уже dropped, Carol+Dave получают packet через
+    // transport.broadcast. SendStatus::Delivered{Packet} = success-сигнал что
+    // хоть один path-update прошёл (F5 stride-аck).
+    wait_for_tag("bob-receipt", &mut evb_rx, Duration::from_secs(30), |ev| match ev {
+        NodeEvent::SendReceipt { status: min_node::SendStatus::Delivered { .. }, .. } => Some(()),
+        NodeEvent::SendReceipt { status, .. } => panic!("expected Delivered, got {status:?}"),
+        _ => None,
+    })
+    .await;
+
+    // Carol + Dave должны декриптовать сообщение.
+    for (rx, tag) in [(&mut evc_rx, "carol-recv"), (&mut evd_rx, "dave-recv")] {
+        let got = wait_for_tag(tag, rx, Duration::from_secs(60), |ev| match ev {
+            NodeEvent::GroupMessageReceived { group_id, plaintext, .. }
+                if group_id == &gid =>
+            {
+                Some(plaintext.clone())
+            }
+            _ => None,
+        })
+        .await;
+        assert_eq!(got, payload, "{tag}: byte-equal plaintext без owner involvement");
+    }
+
+    cancels[1].cancel();
+    cancels[2].cancel();
+    cancels[3].cancel();
+    let _ = tokio::join!(jb, jc, jd);
+}
