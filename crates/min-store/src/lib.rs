@@ -18,6 +18,7 @@ use rusqlite::Connection;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+pub mod contact;
 pub mod editdel;
 pub mod ephemeral;
 pub mod group_inbox;
