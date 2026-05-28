@@ -310,12 +310,11 @@ fn encode_entry_blob(
 /// сигнатуры, чтобы удовлетворить `clippy::type_complexity`.
 type DecodedEntryBlob = (Vec<u8>, HashMap<[u8; 16], Vec<u8>>, BTreeSet<[u8; 16]>);
 
-/// Зеркало [`encode_entry_blob`] для будущего restart-restore-пути (carry
-/// `[F-group-restart-restore]` — production load не сделан ни для F4-F6
-/// raw'а, ни для F8/F10 sealed-форматов; функция пока вызывается только
-/// из unit-тестов). `#[allow(dead_code)]` явно фиксирует «public-готовая,
-/// потребители ниже по треку».
-#[allow(dead_code)]
+/// Зеркало [`encode_entry_blob`]. Используется production restart-restore
+/// (см. [`GroupRegistry::restore_from_store`]) — на startup'е читаем sealed
+/// blob из `mls_groups`, декодируем `(session_blob, dest_hash_map, blocked)`,
+/// `Session::from_snapshot` восстанавливает MLS-state, перевязываем в
+/// активный [`GroupEntry`].
 fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError> {
     let read_u32 = |buf: &[u8], pos: usize| -> Result<u32, GroupRegistryError> {
         if buf.len() < pos + 4 {
@@ -507,6 +506,96 @@ impl GroupRegistry {
     /// Number of pending-invites (для тестов + диагностики).
     pub fn pending_count(&self) -> usize {
         self.pending_invites.len()
+    }
+
+    /// `[F-group-restart-restore]` — production load-path: на startup'е
+    /// (`node.rs` после `GroupRegistry::new()`) перечитываем все sealed
+    /// `mls_groups`-row'ы для текущей identity и восстанавливаем active
+    /// [`GroupEntry`] в памяти. Без этой проводки активные группы не
+    /// переживают рестарт узла (saved on disk, never reloaded).
+    ///
+    /// Контракт:
+    /// - Идемпотентный: повторный вызов на полной registry — overwrites
+    ///   entries теми же session-snapshot'ами (consistency-safe; session
+    ///   self-contained). Caller обычно зовёт ровно раз сразу после `new()`.
+    /// - Skip-tombstones: row с empty `blob` (left/removed/wiped) ИЛИ
+    ///   tombstone-decoded (`session_blob.is_empty()`) пропускается без
+    ///   ошибки. `previous_membership`-флаг хранится в row → UI знает что
+    ///   это был member через [`mls_group_load`], не через restore.
+    /// - Skip-corrupt: row с unreadable `blob` (unseal/decode err) логируется
+    ///   `warn!` и пропускается — лучше потерять одну группу чем брикнуть
+    ///   весь startup-pipeline (зеркало `replay_outbox_at_startup`-policy).
+    ///
+    /// Все группы для текущей identity лежат под одним `credential_pk` =
+    /// `Identity::from_min_identity(me).credential_pubkey()` (determinism:
+    /// signer pubkey = `me.public().sign_pub` — `from_min_identity` не
+    /// рандомизирует). Поэтому `mls_group_list_by_cred(cred_pk)` отдаёт
+    /// ровно те group_id'ы, которые принадлежат текущему узлу.
+    ///
+    /// Возвращает количество восстановленных активных entry (без tombstone/
+    /// corrupt). `Err` только если list_by_cred сам упал на SQL-уровне —
+    /// per-group ошибки skip-логируются, не пробрасываются.
+    pub fn restore_from_store(
+        &mut self,
+        me: &PrivateIdentity,
+        store: &min_store::Store,
+    ) -> Result<usize, GroupRegistryError> {
+        let identity = Identity::from_min_identity(me)?;
+        let credential_pk = identity.credential_pubkey();
+        let group_ids = store
+            .mls_group_list_by_cred(&credential_pk)
+            .map_err(|e| GroupRegistryError::Store(format!("list_by_cred: {e}")))?;
+        let mut restored = 0usize;
+        for gid in group_ids {
+            let row = match store.mls_group_load(&gid) {
+                Ok(Some(r)) => r,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!(group_id = %hex::encode(&gid), error = %e,
+                        "GROUP restore: mls_group_load failed, skipping");
+                    continue;
+                }
+            };
+            // Tombstone (legacy/explicit): empty raw blob → группа покинута/
+            // удалена. Сохраняем строку для UI («previous_membership»), но
+            // активный entry не создаём.
+            if row.blob.is_empty() {
+                continue;
+            }
+            let (session_blob, dest_hash_map, blocked) = match decode_entry_blob(&row.blob) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::warn!(group_id = %hex::encode(&gid), error = %e,
+                        "GROUP restore: decode_entry_blob failed, skipping");
+                    continue;
+                }
+            };
+            // Tombstone-v2 (decoder valid но session_blob пустой) — тоже skip.
+            if session_blob.is_empty() {
+                continue;
+            }
+            let session = match Session::from_snapshot(&session_blob) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(group_id = %hex::encode(&gid), error = %e,
+                        "GROUP restore: Session::from_snapshot failed, skipping");
+                    continue;
+                }
+            };
+            self.groups.insert(
+                gid,
+                GroupEntry {
+                    session,
+                    credential_pk: row.credential_pk,
+                    persisted_version: row.version,
+                    dest_hash_map,
+                    previous_membership: row.previous_membership,
+                    blocked,
+                },
+            );
+            restored += 1;
+        }
+        Ok(restored)
     }
 
     /// CreateGroup: создаёт MLS-группу с собой как owner'ом + save
@@ -2364,5 +2453,91 @@ mod tests {
         let long = [0u8; 33];
         assert!(alice_reg.consume_invite_token(&short, 1_000).is_none());
         assert!(alice_reg.consume_invite_token(&long, 1_000).is_none());
+    }
+
+    // ===== F-group-restart-restore unit tests =====
+
+    #[test]
+    fn restore_from_store_empty_returns_zero() {
+        let me = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().expect("open");
+        let mut reg = GroupRegistry::new();
+        let n = reg.restore_from_store(&me, &store).expect("restore");
+        assert_eq!(n, 0);
+        assert_eq!(reg.group_count(), 0);
+    }
+
+    #[test]
+    fn restore_from_store_recovers_active_group() {
+        // (1) Create group в одной registry → persist в store.
+        let me = PrivateIdentity::generate();
+        let bob_dest = [9u8; 16];
+        let mut store = min_store::Store::open_in_memory().expect("open");
+        let mut reg1 = GroupRegistry::new();
+        let gid = reg1
+            .create_group(&me, &[bob_dest], &mut store, 1_000)
+            .expect("create");
+        assert_eq!(reg1.group_count(), 1);
+        let persisted_version_before = reg1
+            .groups
+            .get(&gid)
+            .expect("entry")
+            .persisted_version;
+
+        // (2) Drop reg1 (simulate process restart) → fresh registry.
+        drop(reg1);
+        let mut reg2 = GroupRegistry::new();
+        assert_eq!(reg2.group_count(), 0, "fresh registry empty");
+
+        // (3) Restore from same store → group returns.
+        let n = reg2.restore_from_store(&me, &store).expect("restore");
+        assert_eq!(n, 1);
+        assert_eq!(reg2.group_count(), 1);
+        assert!(reg2.am_member_of(&gid), "restored group_id matches");
+
+        // (4) persisted_version + credential survive — для последующих
+        // save_cas, чтобы rollback-protection не сломалась.
+        let entry = reg2.groups.get(&gid).expect("restored entry");
+        assert_eq!(entry.persisted_version, persisted_version_before);
+        assert!(!entry.credential_pk.is_empty());
+    }
+
+    #[test]
+    fn restore_from_store_skips_tombstone_row() {
+        // Симулируем tombstone: save_cas с empty session_blob (то, что
+        // `leave_group` записывает после выхода). Restore не должен
+        // регистрировать активную entry.
+        let me = PrivateIdentity::generate();
+        let identity = Identity::from_min_identity(&me).expect("identity");
+        let credential_pk = identity.credential_pubkey();
+        let mut store = min_store::Store::open_in_memory().expect("open");
+        // Прямой save: tombstone-blob = b"" (legacy/empty raw → decoder
+        // вернёт empty session_blob), version=1, prev=true.
+        store
+            .mls_group_save(b"fake-tombstone-gid", &credential_pk, b"", 1, true)
+            .expect("save tombstone");
+        let mut reg = GroupRegistry::new();
+        let n = reg.restore_from_store(&me, &store).expect("restore");
+        assert_eq!(n, 0, "tombstone должен быть skipped");
+        assert_eq!(reg.group_count(), 0);
+    }
+
+    #[test]
+    fn restore_from_store_idempotent_double_call() {
+        // Двойной restore — entry overwrites сам себя; group_count == 1.
+        let me = PrivateIdentity::generate();
+        let bob_dest = [11u8; 16];
+        let mut store = min_store::Store::open_in_memory().expect("open");
+        let mut reg1 = GroupRegistry::new();
+        let _gid = reg1
+            .create_group(&me, &[bob_dest], &mut store, 1_000)
+            .expect("create");
+        drop(reg1);
+        let mut reg2 = GroupRegistry::new();
+        let n1 = reg2.restore_from_store(&me, &store).expect("restore-1");
+        let n2 = reg2.restore_from_store(&me, &store).expect("restore-2");
+        assert_eq!(n1, 1);
+        assert_eq!(n2, 1, "повторный restore тоже видит группу");
+        assert_eq!(reg2.group_count(), 1, "не дублирует, overwrite");
     }
 }

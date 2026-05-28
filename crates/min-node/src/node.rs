@@ -1262,6 +1262,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // GROUP-FS F4: MLS-группы registry (singleton pre-join Identity +
     // pending-invite TTL 1h + sealed mls_groups CAS-persist).
     let mut group_registry = crate::group_session::GroupRegistry::new();
+    // [F-group-restart-restore]: production load-path — перечитываем sealed
+    // mls_groups для текущей identity и восстанавливаем active GroupEntry
+    // в памяти (без этой проводки группы не переживают рестарт узла —
+    // saved on disk, never reloaded). Skip-tombstone / skip-corrupt
+    // policy: warn-log + продолжаем (mirror replay_outbox_at_startup).
+    match group_registry.restore_from_store(&me, &store) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(restored = n, "GROUP restored active sessions from store"),
+        Err(e) => warn!(error = %e, "GROUP restore_from_store failed (SQL-level); continuing fresh"),
+    }
     let mut group_pending_tick =
         tokio::time::interval(Duration::from_secs(60));
     group_pending_tick.tick().await; // skip immediate
