@@ -64,6 +64,19 @@ fn lib_err<E: std::fmt::Display>(e: E) -> RatchetError {
     RatchetError::Library(e.to_string())
 }
 
+/// A-S1-persist-startup-wiring S1: shared-state fingerprint для restore-LR
+/// drift-detection. `epoch` идёт на wire как u64 BE; `fingerprint` — 16 байт
+/// (SHA-256 truncated от `epoch_authenticator` с domain-separator'ом — НЕ
+/// сырой secret). См. [`Session::state_fingerprint`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateFingerprint {
+    /// `MlsGroup::epoch().as_u64()` — increments на каждом Commit.
+    pub epoch: u64,
+    /// `SHA-256(domain-sep ‖ epoch_authenticator)[:16]`. Identical между
+    /// двумя пирами с синхронизированным state'ом, диверг при любом drift'е.
+    pub fingerprint: [u8; 16],
+}
+
 pub(crate) fn codec_err<E: std::fmt::Display>(e: E) -> RatchetError {
     RatchetError::Codec(e.to_string())
 }
@@ -306,6 +319,32 @@ impl Session {
     /// той же epoch. Используется для event-эмита `GroupCommitApplied`.
     pub fn current_epoch(&self) -> u64 {
         self.group.epoch().as_u64()
+    }
+
+    /// A-S1-persist-startup-wiring S1: shared-state fingerprint для
+    /// restore-LR drift-detection. Identical для двух пиров с
+    /// синхронизированным MLS-state'ом (same epoch + same Commit-цепочка).
+    ///
+    /// Источник: `MlsGroup::epoch_authenticator()` (RFC 9420 §8.5.1 —
+    /// HKDF-derived secret из epoch_secret c label "authentication",
+    /// детерминистичен между members). Сырой authenticator НЕ кладём на
+    /// wire (privacy-leak — позволил бы eavesdropper'у подтвердить «эти
+    /// два узла в одной группе на этом epoch»): hashим SHA-256 с
+    /// domain-separator'ом, truncate до 16B.
+    pub fn state_fingerprint(&self) -> StateFingerprint {
+        use sha2::{Digest, Sha256};
+        const DOMAIN_SEP: &[u8] = b"min-a-s1-restore-fingerprint-v1";
+        let auth = self.group.epoch_authenticator().as_slice();
+        let mut hasher = Sha256::new();
+        hasher.update(DOMAIN_SEP);
+        hasher.update(auth);
+        let digest = hasher.finalize();
+        let mut fingerprint = [0u8; 16];
+        fingerprint.copy_from_slice(&digest[..16]);
+        StateFingerprint {
+            epoch: self.group.epoch().as_u64(),
+            fingerprint,
+        }
     }
 
     /// A-S1-persistence-shim: snapshot identity-state. Прокси к
