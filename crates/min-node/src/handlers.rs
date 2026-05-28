@@ -510,6 +510,57 @@ pub fn handle_incoming_link_data(
             registry.close(&link_id);
             info!(link_id = %hex::encode(link_id), "Link torn down by peer (LINKCLOSE)");
         }
+        min_packet::request::REQUEST_CONTEXT => {
+            // G8 v1 SCOPE-CUT: ноль in-repo consumer'ов RESPONSE-callback'а
+            // или request_handlers-registry (verify-first 2026-05-28). Wire-
+            // протокол complete (Sideband/Columba отправляющий REQUEST не
+            // ловит crash + nonce-replay покрыт), но registry-архитектура
+            // отложена до появления реального caller'а. Carry:
+            // `[G8-request-handler-registry]` (когда понадобится — driven
+            // by use-case, не speculatively).
+            registry.note_inbound(&link_id, now);
+            match min_packet::request::Request::unpack(&plain) {
+                Ok(req) => {
+                    tracing::debug!(
+                        link_id = %hex::encode(link_id),
+                        path_hash = %hex::encode(req.path_hash),
+                        data_len = req.data.as_ref().map_or(0, |d| d.len()),
+                        time_s = req.time_s,
+                        "G8 REQUEST received, no handler registered — drop"
+                    );
+                }
+                Err(e) => {
+                    warn!(
+                        link_id = %hex::encode(link_id),
+                        error = %e,
+                        "G8 REQUEST payload malformed, drop"
+                    );
+                }
+            }
+        }
+        min_packet::request::RESPONSE_CONTEXT => {
+            // G8 v1 SCOPE-CUT: см. REQUEST arm выше — outstanding_requests
+            // state machine отсутствует, нет caller'а. Carry:
+            // `[G8-outstanding-requests]`.
+            registry.note_inbound(&link_id, now);
+            match min_packet::request::Response::unpack(&plain) {
+                Ok(resp) => {
+                    tracing::debug!(
+                        link_id = %hex::encode(link_id),
+                        request_id = %hex::encode(resp.request_id),
+                        response_len = resp.response.as_ref().map_or(0, |r| r.len()),
+                        "G8 RESPONSE received, no outstanding request — drop"
+                    );
+                }
+                Err(e) => {
+                    warn!(
+                        link_id = %hex::encode(link_id),
+                        error = %e,
+                        "G8 RESPONSE payload malformed, drop"
+                    );
+                }
+            }
+        }
         min_packet::identify::LINKIDENTIFY_CONTEXT => {
             // G7: initiator подписал `link_id ‖ pubkey64` своим Ed25519,
             // мы валидируем и (при успехе) фиксируем pubkey64 в session.
@@ -910,11 +961,12 @@ mod channel_post_tests {
 }
 
 #[cfg(test)]
-mod link_identify_tests {
-    //! G7 LINK_IDENTIFY receiver-side arm: build packet с
-    //! `build_identify_packet`, скармливаем `handle_incoming_link_data` поверх
-    //! LinkRegistry с известным session-key — проверяем что pubkey64
-    //! осел в `verified_identity` и outcome.identified выставлен.
+mod link_context_tests {
+    //! G7 LINK_IDENTIFY + G8 REQUEST/RESPONSE receiver-side arms:
+    //! build packet с правильным контекстом, скармливаем
+    //! `handle_incoming_link_data` поверх LinkRegistry с известным
+    //! session-key — проверяем поведение arm'а (G7 = слот+outcome;
+    //! G8 v1 = scope-cut log-and-drop, без mutation).
     use super::*;
     use min_identity::PrivateIdentity;
     use std::time::Instant;
@@ -1023,5 +1075,91 @@ mod link_identify_tests {
 
         assert_eq!(outcome.identified, None);
         assert_eq!(registry.verified_identity(&link_id), None);
+    }
+
+    fn encrypt_link_packet(
+        link_id: [u8; 16],
+        key: &[u8; 64],
+        plain: &[u8],
+        context: u8,
+    ) -> min_packet::DataPacket {
+        let token = min_crypto::Token::from_derived_key_256(key);
+        let cipher_inner = token.encrypt(plain);
+        let cipher = min_crypto::WireToken::wrap(
+            &cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, key,
+        );
+        min_packet::DataPacket::new_for_link(link_id, cipher, context)
+    }
+
+    #[test]
+    fn g8_request_decoded_logged_no_state_mutation() {
+        // G8 v1 scope-cut: REQUEST arm decode + trace + drop, без mutation.
+        // Тест ловит регрессии «крэш на REQUEST» и «outcome populated».
+        let link_id = [0x77u8; 16];
+        let key = [0x88u8; 64];
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(fresh_session(link_id, key));
+
+        let req = min_packet::request::Request {
+            time_s: 1700.0,
+            path_hash: [0xAA; 16],
+            data: Some(b"ping".to_vec()),
+        };
+        let pkt = encrypt_link_packet(
+            link_id, &key, &req.pack(), min_packet::request::REQUEST_CONTEXT,
+        );
+
+        let mut nonce = NonceTracker::new();
+        let outcome = handle_incoming_link_data(
+            &pkt, &mut registry, None, &mut nonce, 0, false,
+        );
+
+        assert_eq!(outcome, LinkDataOutcome::default(),
+            "G8 v1 не мутирует outcome (no consumer)");
+        assert_eq!(registry.verified_identity(&link_id), None,
+            "REQUEST не должен трогать identity-слот");
+    }
+
+    #[test]
+    fn g8_response_decoded_logged_no_state_mutation() {
+        let link_id = [0x99u8; 16];
+        let key = [0xAAu8; 64];
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(fresh_session(link_id, key));
+
+        let resp = min_packet::request::Response {
+            request_id: [0xBB; 16],
+            response: Some(b"pong".to_vec()),
+        };
+        let pkt = encrypt_link_packet(
+            link_id, &key, &resp.pack(), min_packet::request::RESPONSE_CONTEXT,
+        );
+
+        let mut nonce = NonceTracker::new();
+        let outcome = handle_incoming_link_data(
+            &pkt, &mut registry, None, &mut nonce, 0, false,
+        );
+
+        assert_eq!(outcome, LinkDataOutcome::default());
+        assert_eq!(registry.verified_identity(&link_id), None);
+    }
+
+    #[test]
+    fn g8_malformed_request_dropped_no_panic() {
+        let link_id = [0xBBu8; 16];
+        let key = [0xCCu8; 64];
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(fresh_session(link_id, key));
+
+        // 5 байт мусора — не msgpack-array-3.
+        let pkt = encrypt_link_packet(
+            link_id, &key, &[0x00, 0x01, 0x02, 0x03, 0x04],
+            min_packet::request::REQUEST_CONTEXT,
+        );
+        let mut nonce = NonceTracker::new();
+        let outcome = handle_incoming_link_data(
+            &pkt, &mut registry, None, &mut nonce, 0, false,
+        );
+        assert_eq!(outcome, LinkDataOutcome::default());
     }
 }
