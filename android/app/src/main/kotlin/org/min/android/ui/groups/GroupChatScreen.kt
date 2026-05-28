@@ -47,6 +47,7 @@ import org.min.android.R
 import org.min.android.service.GroupMsg
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -80,6 +81,8 @@ fun GroupChatScreen(
     // F11 S3 / F10 admin-block: separate-флаги для Block + Unblock диалогов.
     var showBlockMember by remember { mutableStateOf(false) }
     var showUnblockMember by remember { mutableStateOf(false) }
+    // F10 S4b: показ свежего invite-QR.
+    var showInviteQr by remember { mutableStateOf(false) }
     // F11-S6: только owner/admin может приглашать. На welcomed-нам пути роль
     // Member (см. GroupReducer) — соответствующие пункты прячем.
     val role = remember(gid, state.groups) { nodeVm.groupRole(gid) }
@@ -133,6 +136,15 @@ fun GroupChatScreen(
                             onClick = {
                                 menuOpen = false
                                 showAddMember = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.group_chat_invite_qr)) },
+                            onClick = {
+                                menuOpen = false
+                                // F10 S4b: token one-shot; каждый показ — новый QR.
+                                nodeVm.generateInviteToken(gid)
+                                showInviteQr = true
                             },
                         )
                         DropdownMenuItem(
@@ -322,6 +334,13 @@ fun GroupChatScreen(
             confirmLabel = stringResource(R.string.group_unblock_confirm),
         )
     }
+
+    if (showInviteQr) {
+        InviteQrDialog(
+            url = state.groupInviteUrls[gid],
+            onDismiss = { showInviteQr = false },
+        )
+    }
 }
 
 @Composable
@@ -387,6 +406,36 @@ private fun RemoveGroupMemberDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.groups_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun InviteQrDialog(url: String?, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.group_invite_qr_title)) },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    stringResource(R.string.group_invite_qr_body),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                if (url == null) {
+                    Text(
+                        stringResource(R.string.group_invite_qr_generating),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    QrImage(content = url, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
             }
         },
     )

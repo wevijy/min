@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
+import org.min.android.InviteUri
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
@@ -58,6 +59,8 @@ fun ChatListScreen(
     // диалог обязан переоткрыться, чтобы re-registered launcher принял
     // re-delivered scan-результат (ActivityResultRegistry переживает recreate).
     var showNewChat by rememberSaveable { mutableStateOf(false) }
+    // F10 S4b: pending invite, requires user confirmation перед accept'ом.
+    var pendingInvite by remember { mutableStateOf<InviteUri?>(null) }
     if (showNewChat) {
         NewChatDialog(
             onDismiss = { showNewChat = false },
@@ -70,6 +73,34 @@ fun ChatListScreen(
                 // авто-подтверждение идентичности (advisor).
                 if (verified) nodeVm.setContactVerified(hash, true)
                 onOpenChat(hash, name.ifBlank { nodeVm.contactName(hash) ?: hash.take(8) })
+            },
+            onAcceptInvite = { invite ->
+                showNewChat = false
+                pendingInvite = invite
+            },
+        )
+    }
+    pendingInvite?.let { invite ->
+        val inviterDisplay = nodeVm.contactName(invite.inviterHashHex)
+            ?: invite.inviterHashHex.take(8)
+        AlertDialog(
+            onDismissRequest = { pendingInvite = null },
+            title = { Text(stringResource(R.string.invite_accept_title)) },
+            text = {
+                Text(stringResource(R.string.invite_accept_body, inviterDisplay))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    nodeVm.acceptInviteByQr(invite.inviterHashHex, invite.tokenHex)
+                    pendingInvite = null
+                }) {
+                    Text(stringResource(R.string.invite_accept_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingInvite = null }) {
+                    Text(stringResource(R.string.invite_accept_cancel))
+                }
             },
         )
     }

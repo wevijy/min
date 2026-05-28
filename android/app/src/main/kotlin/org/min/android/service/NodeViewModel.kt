@@ -21,6 +21,7 @@ import org.min.android.ContactStore
 import org.min.android.GroupReducer
 import org.min.android.GroupRole
 import org.min.android.GroupStore
+import org.min.android.InviteUri
 import org.min.android.MinApp
 import org.min.android.PrefSealer
 import org.min.android.SealingContactPrefs
@@ -203,6 +204,14 @@ data class NodeUiState(
      * Live-only; на старте процесса пустой (per-node-local F10 carry).
      */
     val groupBlocked: Map<String, Set<String>> = emptyMap(),
+    /**
+     * GROUP-FS F10 S4b: group-id-hex → последний свежесгенерированный
+     * `min://invite?gid=…&inviter=<me>&token=<hex>` URL. UI показывает
+     * QR с этим контентом. Token = one-shot: каждый клик «Показать QR»
+     * генерит новый, старый сохраняется только до следующей замены
+     * (single-slot per group). Live-only.
+     */
+    val groupInviteUrls: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -419,6 +428,35 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 nodeApi.unblockGroupMember(groupIdHex, memberDestHashHex)
             }.onFailure { Timber.w(it, "unblockGroupMember failed") }
+        }
+    }
+
+    /**
+     * F10 S4: попросить Rust сгенерировать новый QR-invite token для group.
+     * Ответ приходит асинхронно через `NodeEvent.InviteTokenGenerated`;
+     * хендлер сохраняет URL в [NodeUiState.groupInviteUrls] для UI-рендера.
+     */
+    fun generateInviteToken(groupIdHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.generateInviteToken(groupIdHex)
+            }.onFailure { Timber.w(it, "generateInviteToken failed") }
+        }
+    }
+
+    /**
+     * F10 S4: scanner-side. Отправить inviter'у `min:qr_invite` с token.
+     * UI вызывает после успешного `InviteUri.parse(QR-bytes)`. Ответ —
+     * `NodeEvent.GroupCreated` (welcomed-path) либо тишина (token expired/
+     * already-used). MVP без negative-feedback события (carry).
+     */
+    fun acceptInviteByQr(inviterDestHashHex: String, tokenHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.acceptInviteByQr(inviterDestHashHex, tokenHex)
+            }.onFailure { Timber.w(it, "acceptInviteByQr failed") }
         }
     }
 
@@ -1049,6 +1087,32 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     updated[gid] = (updated[gid] ?: emptySet()) + member
                     st.copy(groupMemberInviteFailed = updated)
                 }
+            }
+            is NodeEvent.InviteTokenGenerated -> {
+                // F10 S4b: Rust сгенерил token; собираем min://invite URL для QR.
+                val gid = ev.groupIdHex.lowercase()
+                val me = myDestHashHex
+                if (me == null) {
+                    Timber.w("InviteTokenGenerated arrived before myDestHashHex loaded")
+                    return
+                }
+                val url = InviteUri.build(
+                    groupIdHex = gid,
+                    inviterHashHex = me,
+                    tokenHex = ev.tokenHex,
+                )
+                _state.update { st ->
+                    st.copy(groupInviteUrls = st.groupInviteUrls + (gid to url))
+                }
+            }
+            is NodeEvent.QrInviteAccepted -> {
+                // F10 S4b: owner-side notification. UI rarely shows этот хинт;
+                // member-list пополнится через обычный GroupMemberAdded.
+                Timber.d(
+                    "QrInviteAccepted gid=%s scanner=%s",
+                    ev.groupIdHex,
+                    ev.scannerDestHashHex,
+                )
             }
             else -> {}
         }

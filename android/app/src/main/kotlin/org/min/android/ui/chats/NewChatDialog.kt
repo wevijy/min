@@ -29,6 +29,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.min.android.ContactHash
 import org.min.android.ContactUri
+import org.min.android.InviteUri
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.PillButton
@@ -45,6 +46,7 @@ import org.min.android.ui.theme.minColors
 fun NewChatDialog(
     onDismiss: () -> Unit,
     onConfirm: (hash: String, name: String, verified: Boolean) -> Unit,
+    onAcceptInvite: (InviteUri) -> Unit = {},
 ) {
     var hashInput by remember { mutableStateOf("") }
     var nameInput by remember { mutableStateOf("") }
@@ -57,6 +59,14 @@ fun NewChatDialog(
     val scanPrompt = stringResource(R.string.newchat_scan_prompt)
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val scanned = result.contents ?: return@rememberLauncherForActivityResult
+        // F10 S4b: invite-QR имеет приоритет — если scanner отсканировал
+        // приглашение в группу (а не контакт), пробрасываем в host без подмены
+        // hashInput (новый чат ≠ accept-invite-в-группу). Host закрывает диалог.
+        val invite = InviteUri.parse(scanned)
+        if (invite != null) {
+            onAcceptInvite(invite)
+            return@rememberLauncherForActivityResult
+        }
         val parsed = ContactUri.parse(scanned)
         if (parsed != null) {
             hashInput = parsed.hash

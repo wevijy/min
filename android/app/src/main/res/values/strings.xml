@@ -349,6 +349,14 @@
     <string name="group_chat_rejoin_banner">Вы снова в группе. Новые сообщения с %1$s</string>
     <string name="group_chat_block_member">Заблокировать</string>
     <string name="group_chat_unblock_member">Разблокировать</string>
+    <string name="group_chat_invite_qr">Показать QR приглашение</string>
+    <string name="group_invite_qr_title">QR приглашение в группу</string>
+    <string name="group_invite_qr_body">Покажите этот QR другу или гостю. Один QR — одно приглашение; для следующего человека сгенерируйте новый.</string>
+    <string name="group_invite_qr_generating">Готовим приглашение…</string>
+    <string name="invite_accept_title">Принять приглашение?</string>
+    <string name="invite_accept_body">%1$s приглашает вас в группу. Принять?</string>
+    <string name="invite_accept_confirm">Принять</string>
+    <string name="invite_accept_cancel">Отмена</string>
     <string name="group_block_title">Заблокировать пользователей</string>
     <string name="group_block_confirm">Заблокировать</string>
     <string name="group_unblock_title">Разблокировать пользователей</string>

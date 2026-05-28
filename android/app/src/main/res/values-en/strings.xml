@@ -346,6 +346,14 @@
     <string name="group_chat_rejoin_banner">You\'re back in this group. New messages since %1$s</string>
     <string name="group_chat_block_member">Block</string>
     <string name="group_chat_unblock_member">Unblock</string>
+    <string name="group_chat_invite_qr">Show invite QR</string>
+    <string name="group_invite_qr_title">Group invite QR</string>
+    <string name="group_invite_qr_body">Show this QR to a friend or guest. One QR — one invite; for the next person, generate a new one.</string>
+    <string name="group_invite_qr_generating">Preparing invite…</string>
+    <string name="invite_accept_title">Accept invite?</string>
+    <string name="invite_accept_body">%1$s invites you to a group. Accept?</string>
+    <string name="invite_accept_confirm">Accept</string>
+    <string name="invite_accept_cancel">Cancel</string>
     <string name="group_block_title">Block users</string>
     <string name="group_block_confirm">Block</string>
     <string name="group_unblock_title">Unblock users</string>
