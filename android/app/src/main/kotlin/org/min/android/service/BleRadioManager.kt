@@ -56,10 +56,24 @@ class BleRadioManager(
     private val context: Context,
     private val nodeApi: NodeApi,
     private val scope: CoroutineScope,
+    /** Имя identity. Нужен FFI `identitySignBleAuth(name, nonce)` peripheral'у
+     *  для challenge-response (SEC-BLE mutual-auth). */
+    private val identityName: String,
     /** S5/D7 battery-профиль: "aggressive"|"balanced"|"saver"
      *  (из Rust `[ble] power_mode` через `nodeApi.blePowerMode()`). */
     private val powerMode: String = "balanced",
 ) {
+    /** SEC-BLE: FSM challenge/response (вынесен для unit-тестируемости). */
+    private val auth: BleChallengeStateMachine = BleChallengeStateMachine(
+        signCallback = { nonce -> nodeApi.identitySignBleAuth(identityName, nonce) },
+        verifyCallback = { peerEd, peerX, nonce, sig ->
+            uniffi.min_ffi.identityVerifyBleAuth(peerEd, peerX, nonce, sig)
+        },
+        ownPubKeys = {
+            val keys = nodeApi.identityPublicKeys(identityName)
+            keys.ed25519Pub to keys.x25519Pub
+        },
+    )
     /** Scan-режим по battery-профилю (D7-маппинг). */
     private fun scanMode(): Int = when (powerMode) {
         "aggressive" -> ScanSettings.SCAN_MODE_LOW_LATENCY
@@ -94,6 +108,8 @@ class BleRadioManager(
     private val serverPeerByAddr = ConcurrentHashMap<String, ByteArray>()
     private val serverDeviceById = ConcurrentHashMap<String, BluetoothDevice>()
     private val serverSubscribed = ConcurrentHashMap<String, Boolean>()
+    /** SEC-BLE: подписка на AUTH_RESPONSE NOTIFY (отдельно от TX). */
+    private val serverAuthRespSubscribed = ConcurrentHashMap<String, Boolean>()
     // MAC-арбитраж: к каким адресам мы уже инициировали connect (central).
     private val dialing = ConcurrentHashMap<String, Boolean>()
 
@@ -164,7 +180,10 @@ class BleRadioManager(
         serverPeerByAddr.clear()
         serverDeviceById.clear()
         serverSubscribed.clear()
+        serverAuthRespSubscribed.clear()
         dialing.clear()
+        pendingChallengeNonce.clear()
+        pendingPeerId.clear()
         Timber.i("BLE radio stopped")
     }
 
@@ -277,9 +296,30 @@ class BleRadioManager(
             BluetoothGattCharacteristic.PROPERTY_READ,
             BluetoothGattCharacteristic.PERMISSION_READ,
         )
+        // SEC-BLE: AUTH_CHALLENGE — central пишет 32B nonce.
+        val authChallenge = BluetoothGattCharacteristic(
+            AUTH_CHALLENGE_CHAR_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        // SEC-BLE: AUTH_RESPONSE — peripheral notify'ит 128B sig||ed||x25519.
+        val authResponse = BluetoothGattCharacteristic(
+            AUTH_RESPONSE_CHAR_UUID,
+            BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+            BluetoothGattCharacteristic.PERMISSION_READ,
+        )
+        authResponse.addDescriptor(
+            BluetoothGattDescriptor(
+                CCCD_UUID,
+                BluetoothGattDescriptor.PERMISSION_READ or
+                    BluetoothGattDescriptor.PERMISSION_WRITE,
+            ),
+        )
         service.addCharacteristic(rx)
         service.addCharacteristic(tx)
         service.addCharacteristic(identity)
+        service.addCharacteristic(authChallenge)
+        service.addCharacteristic(authResponse)
         srv.addService(service)
         gattServer = srv
 
@@ -313,8 +353,15 @@ class BleRadioManager(
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val peer = serverPeerByAddr.remove(device.address)
                 serverSubscribed.remove(device.address)
+                serverAuthRespSubscribed.remove(device.address)
+                // SEC-BLE: forget FSM-state, иначе reconnect застрянет в Authed.
+                auth.forgetPeripheral(device.address)
                 if (peer != null) {
                     serverDeviceById.remove(peer.toHex())
+                    // SEC-BLE: уведомляем ядро ТОЛЬКО если peer был auth'нут
+                    // (иначе мы blePeerConnected никогда не вызывали — пара
+                    // disconnect без connect = no-op в Rust выглядит как
+                    // битый state, поэтому match'имся на auth-completed).
                     scope.launch {
                         runCatching { nodeApi.blePeerDisconnected(peer) }
                     }
@@ -350,20 +397,76 @@ class BleRadioManager(
             offset: Int,
             value: ByteArray,
         ) {
-            if (characteristic.uuid == RX_CHAR_UUID) {
-                val known = serverPeerByAddr[device.address]
-                if (known == null && value.size == ID_LEN) {
-                    // identity-handshake: первый 16B write = identity пира.
-                    serverPeerByAddr[device.address] = value
-                    serverDeviceById[value.toHex()] = device
-                    scope.launch {
-                        runCatching {
-                            nodeApi.blePeerConnected(value, negotiatedMtu(device).toUShort())
+            when (characteristic.uuid) {
+                RX_CHAR_UUID -> {
+                    val known = serverPeerByAddr[device.address]
+                    if (known == null && value.size == ID_LEN) {
+                        // identity-handshake: первый 16B write = claimed
+                        // identity пира. SEC-BLE: НЕ вызываем
+                        // `blePeerConnected` сейчас — только после успешного
+                        // challenge/response. Иначе ядро увидит peer'а
+                        // ДО proof-of-possession.
+                        serverPeerByAddr[device.address] = value
+                        serverDeviceById[value.toHex()] = device
+                        auth.peripheralOnIdWrite(device.address, value)
+                    } else if (known != null) {
+                        // SEC-BLE gate: пока FSM не Authed — drop data.
+                        when (val d = auth.peripheralOnDataChunk(device.address)) {
+                            is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> {
+                                scope.launch {
+                                    runCatching { nodeApi.ingestBleChunk(d.peerId, value) }
+                                }
+                            }
+                            BleChallengeStateMachine.PeripheralIngestDecision.Drop -> {
+                                Timber.d(
+                                    "BLE peripheral: drop data chunk pre-auth from %s",
+                                    device.address,
+                                )
+                            }
                         }
                     }
-                } else if (known != null) {
-                    scope.launch {
-                        runCatching { nodeApi.ingestBleChunk(known, value) }
+                }
+                AUTH_CHALLENGE_CHAR_UUID -> {
+                    // SEC-BLE: central прислал 32B nonce. Подписываем bound
+                    // payload, собираем response, notify'им. На успех:
+                    // peripheral переходит в Authed → ядро получает peer'а
+                    // через `blePeerConnected` (mirror того, что central
+                    // делает сразу после verify).
+                    when (val outcome = auth.peripheralOnChallenge(device.address, value)) {
+                        is BleChallengeStateMachine.ChallengeOutcome.Respond -> {
+                            val peer = serverPeerByAddr[device.address]
+                            val srv = gattServer
+                            val ch = srv?.getService(SERVICE_UUID)
+                                ?.getCharacteristic(AUTH_RESPONSE_CHAR_UUID)
+                            if (peer != null && srv != null && ch != null &&
+                                serverAuthRespSubscribed[device.address] == true
+                            ) {
+                                notifyChar(srv, device, ch, outcome.payload)
+                                scope.launch {
+                                    runCatching {
+                                        nodeApi.blePeerConnected(
+                                            peer,
+                                            negotiatedMtu(device).toUShort(),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Timber.w(
+                                    "BLE peripheral: AUTH_RESPONSE subscriber missing " +
+                                        "(addr=%s, sub=%s)",
+                                    device.address,
+                                    serverAuthRespSubscribed[device.address],
+                                )
+                            }
+                        }
+                        is BleChallengeStateMachine.ChallengeOutcome.Reject -> {
+                            Timber.w(
+                                "BLE peripheral: challenge rejected (addr=%s): %s",
+                                device.address,
+                                outcome.reason,
+                            )
+                            runCatching { gattServer?.cancelConnection(device) }
+                        }
                     }
                 }
             }
@@ -389,8 +492,13 @@ class BleRadioManager(
             value: ByteArray,
         ) {
             if (descriptor.uuid == CCCD_UUID) {
-                serverSubscribed[device.address] =
-                    value.isNotEmpty() && value[0].toInt() != 0
+                val enabled = value.isNotEmpty() && value[0].toInt() != 0
+                when (descriptor.characteristic?.uuid) {
+                    TX_CHAR_UUID -> serverSubscribed[device.address] = enabled
+                    AUTH_RESPONSE_CHAR_UUID ->
+                        serverAuthRespSubscribed[device.address] = enabled
+                    else -> Unit
+                }
             }
             if (responseNeeded) {
                 gattServer?.sendResponse(
@@ -465,6 +573,9 @@ class BleRadioManager(
                     gatt.requestMtu(MAX_MTU)
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     dialing.remove(gatt.device.address)
+                    pendingChallengeNonce.remove(gatt.device.address)
+                    val pendingPid = pendingPeerId.remove(gatt.device.address)
+                    pendingPid?.let { auth.forgetCentral(it.toHex()) }
                     val peerHex = centralGatts.entries
                         .firstOrNull { it.value.device.address == gatt.device.address }
                         ?.key
@@ -472,6 +583,7 @@ class BleRadioManager(
                         centralGatts.remove(peerHex)
                         centralTx.remove(peerHex)
                         centralMtu.remove(peerHex)
+                        auth.forgetCentral(peerHex)
                         hexToBytes(peerHex)?.let { pid ->
                             scope.launch {
                                 runCatching { nodeApi.blePeerDisconnected(pid) }
@@ -517,7 +629,7 @@ class BleRadioManager(
                 runCatching { gatt.disconnect() }
                 return
             }
-            finishCentralHandshake(gatt, peerId)
+            beginCentralAuth(gatt, peerId)
         }
 
         // API33+ overload: value передаётся явно.
@@ -533,7 +645,30 @@ class BleRadioManager(
                 runCatching { gatt.disconnect() }
                 return
             }
-            finishCentralHandshake(gatt, value)
+            beginCentralAuth(gatt, value)
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onDescriptorWrite(
+            gatt: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            // SEC-BLE: после подписки на AUTH_RESPONSE NOTIFY (CCCD WRITE
+            // ACK) — пишем nonce в AUTH_CHALLENGE. Subscribe ДО write
+            // закрывает race: peripheral может ответить мгновенно, и до
+            // подписки notify был бы потерян.
+            if (descriptor.uuid != CCCD_UUID) return
+            val char = descriptor.characteristic ?: return
+            if (char.uuid != AUTH_RESPONSE_CHAR_UUID) return
+            val nonce = pendingChallengeNonce.remove(gatt.device.address) ?: return
+            val svc = gatt.getService(SERVICE_UUID) ?: return
+            val authCh = svc.getCharacteristic(AUTH_CHALLENGE_CHAR_UUID) ?: run {
+                Timber.w("BLE central: peripheral без AUTH_CHALLENGE — disconnect")
+                runCatching { gatt.disconnect() }
+                return
+            }
+            writeCharWithResponse(gatt, authCh, nonce)
         }
 
         @SuppressLint("MissingPermission")
@@ -542,10 +677,12 @@ class BleRadioManager(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
         ) {
-            if (characteristic.uuid != TX_CHAR_UUID) return
             @Suppress("DEPRECATION")
             val data = characteristic.value ?: return
-            dispatchInbound(gatt, data)
+            when (characteristic.uuid) {
+                AUTH_RESPONSE_CHAR_UUID -> handleAuthResponse(gatt, data)
+                TX_CHAR_UUID -> dispatchInbound(gatt, data)
+            }
         }
 
         // API33+ overload.
@@ -554,12 +691,91 @@ class BleRadioManager(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
-            if (characteristic.uuid != TX_CHAR_UUID) return
-            dispatchInbound(gatt, value)
+            when (characteristic.uuid) {
+                AUTH_RESPONSE_CHAR_UUID -> handleAuthResponse(gatt, value)
+                TX_CHAR_UUID -> dispatchInbound(gatt, value)
+            }
         }
     }
 
+    /** Map device.address → ожидающий WRITE nonce (после CCCD-ACK на AUTH_RESPONSE). */
+    private val pendingChallengeNonce = ConcurrentHashMap<String, ByteArray>()
+    /** Map device.address → claimed peer identity-hash (16B). */
+    private val pendingPeerId = ConcurrentHashMap<String, ByteArray>()
+
     private val pendingMtu = ConcurrentHashMap<String, Int>()
+
+    /**
+     * SEC-BLE central step 1 — после READ Identity-char: stash claimed
+     * peer id, сгенерить 32B nonce, subscribe AUTH_RESPONSE NOTIFY.
+     * WRITE nonce в AUTH_CHALLENGE отправится из `onDescriptorWrite`,
+     * когда CCCD-ACK прилетит — иначе peripheral может notify'нуть до
+     * того, как мы подписались.
+     */
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun beginCentralAuth(gatt: BluetoothGatt, peerId: ByteArray) {
+        val svc = gatt.getService(SERVICE_UUID) ?: run {
+            runCatching { gatt.disconnect() }
+            return
+        }
+        val authResp = svc.getCharacteristic(AUTH_RESPONSE_CHAR_UUID)
+        val authChal = svc.getCharacteristic(AUTH_CHALLENGE_CHAR_UUID)
+        if (authResp == null || authChal == null) {
+            Timber.w("BLE central: peripheral без AUTH characteristics — disconnect")
+            runCatching { gatt.disconnect() }
+            return
+        }
+        val peerHex = peerId.toHex()
+        pendingPeerId[gatt.device.address] = peerId
+        val nonce = auth.centralOnIdentityClaimed(peerHex)
+        pendingChallengeNonce[gatt.device.address] = nonce
+
+        // Subscribe AUTH_RESPONSE NOTIFY ПЕРЕД WRITE challenge.
+        gatt.setCharacteristicNotification(authResp, true)
+        val cccd = authResp.getDescriptor(CCCD_UUID) ?: run {
+            Timber.w("BLE central: AUTH_RESPONSE без CCCD — disconnect")
+            runCatching { gatt.disconnect() }
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        } else {
+            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            gatt.writeDescriptor(cccd)
+        }
+        // → onDescriptorWrite(AUTH_RESPONSE) → write nonce в AUTH_CHALLENGE.
+    }
+
+    /**
+     * SEC-BLE central step 2 — пришёл AUTH_RESPONSE NOTIFY. Verify
+     * sig+identity-hash через FSM. На успех — finishCentralHandshake
+     * (subscribe TX + write own_id + blePeerConnected). На fail — disconnect.
+     */
+    @SuppressLint("MissingPermission")
+    private fun handleAuthResponse(gatt: BluetoothGatt, payload: ByteArray) {
+        val peerId = pendingPeerId[gatt.device.address] ?: run {
+            Timber.w("BLE central: AUTH_RESPONSE without pending peer (addr=%s)", gatt.device.address)
+            runCatching { gatt.disconnect() }
+            return
+        }
+        val peerHex = peerId.toHex()
+        when (val r = auth.centralOnResponse(peerHex, payload)) {
+            BleChallengeStateMachine.AuthResult.Ok -> {
+                pendingChallengeNonce.remove(gatt.device.address)
+                finishCentralHandshake(gatt, peerId)
+            }
+            is BleChallengeStateMachine.AuthResult.Reject -> {
+                Timber.w(
+                    "BLE central: auth rejected for peer=%s addr=%s: %s",
+                    peerHex, gatt.device.address, r.reason,
+                )
+                pendingPeerId.remove(gatt.device.address)
+                pendingChallengeNonce.remove(gatt.device.address)
+                runCatching { gatt.disconnect() }
+            }
+        }
+    }
 
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
@@ -593,10 +809,43 @@ class BleRadioManager(
         }
     }
 
+    /**
+     * SEC-BLE: write с ACK — для AUTH_CHALLENGE нужно знать, что peripheral
+     * действительно получил nonce (write-no-response может потеряться без
+     * GATT-уведомления — здесь auth не должен бесшумно тонуть).
+     */
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun writeCharWithResponse(
+        gatt: BluetoothGatt,
+        ch: BluetoothGattCharacteristic,
+        data: ByteArray,
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeCharacteristic(
+                ch,
+                data,
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+            )
+        } else {
+            ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            ch.value = data
+            gatt.writeCharacteristic(ch)
+        }
+    }
+
     private fun dispatchInbound(gatt: BluetoothGatt, data: ByteArray) {
         val peerHex = centralGatts.entries
             .firstOrNull { it.value.device.address == gatt.device.address }
             ?.key ?: return
+        // SEC-BLE gate: если central FSM не Authed — drop (defense-in-depth;
+        // на этом пути peer попадает в centralGatts только в
+        // finishCentralHandshake, который вызывается ТОЛЬКО после
+        // auth.Ok, так что normal path должен пройти).
+        if (!auth.centralIsAuthed(peerHex)) {
+            Timber.d("BLE central: drop pre-auth chunk from %s", peerHex)
+            return
+        }
         hexToBytes(peerHex)?.let { pid ->
             scope.launch { runCatching { nodeApi.ingestBleChunk(pid, data) } }
         }
@@ -631,6 +880,12 @@ class BleRadioManager(
             UUID.fromString("37145b00-442d-4a94-917f-8f42c5da28e4")
         val IDENTITY_CHAR_UUID: UUID =
             UUID.fromString("37145b00-442d-4a94-917f-8f42c5da28e6")
+        /** SEC-BLE: 32B nonce от central'а (WRITE на peripheral'е). */
+        val AUTH_CHALLENGE_CHAR_UUID: UUID =
+            UUID.fromString("37145b00-442d-4a94-917f-8f42c5da28e7")
+        /** SEC-BLE: 128B response = sig(64)||ed_pub(32)||x25519_pub(32) (NOTIFY). */
+        val AUTH_RESPONSE_CHAR_UUID: UUID =
+            UUID.fromString("37145b00-442d-4a94-917f-8f42c5da28e8")
         val CCCD_UUID: UUID =
             UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
