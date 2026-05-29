@@ -596,15 +596,39 @@ pub async fn handle_incoming_group_meta<T: Transport>(
 
     // (4c) GROUP-FS F8 S2: incoming min:mls_left — UI hint «sender ушёл
     // из группы». НЕ MLS-Commit; receiver НЕ продвигает epoch автоматом
-    // (carry `[F8-mls-self-remove-propose]`). Forge-protection — emit
-    // только если мы current member соответствующей группы (am_member_of).
-    // SEC-5 strip уже отбросил unverified на уровне `from_parsed`.
+    // (carry `[F8-mls-self-remove-propose]`). Forge-protection — двойная
+    // проверка: (1) мы current member соответствующей группы
+    // (am_member_of); (2) SEC-1 F8 hardening — sender тоже текущий член
+    // (is_member по path-resolved LXMF dest_hash). SEC-5 strip уже отбросил
+    // unverified на уровне `from_parsed`. Без (2) валидный LXMF-узел
+    // вне группы мог forge'нуть mls_left и спровоцировать у нас фантомный
+    // GroupMemberLeft hint.
     if let Some(ref group_id) = lxmf.mls_left {
         if !group_registry.am_member_of(group_id) {
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(group_id),
                 "GROUP-FS F8 S2: mls_left для не-нашей группы — drop",
+            );
+            return true;
+        }
+        // SEC-1 F8: path-resolved sender LXMF dest_hash для membership-check
+        // (roster keyed by LXMF dest_hash, не identity_hash). Если path
+        // неизвестен — sender не attributable → drop (mirror kp_req arm).
+        let Some((sender_dest, _)) = source_resolved.as_ref() else {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(group_id),
+                "SEC-1 F8: mls_left без path для sender — drop (cannot attribute)",
+            );
+            return true;
+        };
+        if !group_registry.is_member(group_id, sender_dest, &lxmf.source_hash) {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                sender_dest = %hex::encode(sender_dest),
+                group = %hex::encode(group_id),
+                "SEC-1 F8: mls_left от не-члена группы — drop (sender-membership)",
             );
             return true;
         }
