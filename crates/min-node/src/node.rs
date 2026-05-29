@@ -235,13 +235,13 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
                     let signed_lxmf =
                         min_lxmf::build_kp_response(me, *recipient_dest, now_f64, &kp_bytes);
-                    let envelope = min_crypto::encrypt(recipient_pub, &signed_lxmf);
-                    let pkt = DataPacket::new(
+                    send_opportunistic(
+                        transport,
                         *recipient_dest,
-                        envelope,
-                        min_packet::CONTEXT_NONE,
-                    );
-                    transport.broadcast(pkt.to_bytes()).await;
+                        recipient_pub,
+                        &signed_lxmf,
+                    )
+                    .await;
                     tracing::debug!(
                         peer = %hex::encode(recipient_dest),
                         "GROUP-FS F4: kp_resp sent opportunistic",
@@ -280,13 +280,13 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         now_f64,
                         &out.welcome_bytes,
                     );
-                    let envelope = min_crypto::encrypt(recipient_pub, &signed_lxmf);
-                    let pkt = DataPacket::new(
+                    send_opportunistic(
+                        transport,
                         *recipient_dest,
-                        envelope,
-                        min_packet::CONTEXT_NONE,
-                    );
-                    transport.broadcast(pkt.to_bytes()).await;
+                        recipient_pub,
+                        &signed_lxmf,
+                    )
+                    .await;
                     tracing::debug!(
                         peer = %hex::encode(recipient_dest),
                         group = %hex::encode(&out.group_id),
@@ -325,13 +325,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         now_f64,
                         &out.commit_bytes,
                     );
-                    let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
-                    let pkt = DataPacket::new(
-                        dest_hash,
-                        envelope,
-                        min_packet::CONTEXT_NONE,
-                    );
-                    transport.broadcast(pkt.to_bytes()).await;
+                    send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
                     tracing::debug!(
                         peer = %hex::encode(dest_hash),
                         group = %hex::encode(&out.group_id),
@@ -385,13 +379,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         &out.welcome_bytes,
                         &out.group_id,
                     );
-                    let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
-                    let pkt = DataPacket::new(
-                        dest_hash,
-                        envelope,
-                        min_packet::CONTEXT_NONE,
-                    );
-                    transport.broadcast(pkt.to_bytes()).await;
+                    send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
                     tracing::debug!(
                         relayer = %hex::encode(dest_hash),
                         target = %hex::encode(new_member_dest),
@@ -597,13 +585,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             now_f64,
             &relay.welcome_bytes,
         );
-        let envelope = min_crypto::encrypt(&target_pub, &signed_lxmf);
-        let pkt = DataPacket::new(
-            dest_hash,
-            envelope,
-            min_packet::CONTEXT_NONE,
-        );
-        transport.broadcast(pkt.to_bytes()).await;
+        send_opportunistic(transport, dest_hash, &target_pub, &signed_lxmf).await;
         tracing::debug!(
             target = %hex::encode(dest_hash),
             group = %hex::encode(group_id),
@@ -755,9 +737,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             return true;
         }
         let signed = min_lxmf::build_kp_request(me, scanner_dest, now_f64);
-        let envelope = min_crypto::encrypt(&recipient_pub, &signed);
-        let pkt = DataPacket::new(scanner_dest, envelope, min_packet::CONTEXT_NONE);
-        transport.broadcast(pkt.to_bytes()).await;
+        send_opportunistic(transport, scanner_dest, &recipient_pub, &signed).await;
         tracing::debug!(
             source = %hex::encode(scanner_dest),
             group = %hex::encode(&group_id),
@@ -1510,13 +1490,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             )
                         }
                     };
-                    let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
-                    let pkt = DataPacket::new(
-                        dest_hash,
-                        envelope,
-                        min_packet::CONTEXT_NONE,
-                    );
-                    transport.broadcast(pkt.to_bytes()).await;
+                    send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf).await;
                     tracing::debug!(
                         peer = %hex::encode(dest_hash),
                         group = %hex::encode(&retry.group_id),
@@ -3114,9 +3088,7 @@ async fn handle_command<T: Transport>(
                 .unwrap_or(0.0);
             let signed_lxmf =
                 min_lxmf::build_read_receipt(me, peer_hash, now_f64, read_to_f64);
-            let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
-            let pkt = DataPacket::new(peer_hash, envelope, min_packet::CONTEXT_NONE);
-            transport.broadcast(pkt.to_bytes()).await;
+            send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
                 read_to_f64,
@@ -3196,9 +3168,7 @@ async fn handle_command<T: Transport>(
                 .unwrap_or(0.0);
             let signed_lxmf =
                 min_lxmf::build_reaction(me, peer_hash, now_f64, target_ts_f64, &emoji);
-            let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
-            let pkt = DataPacket::new(peer_hash, envelope, min_packet::CONTEXT_NONE);
-            transport.broadcast(pkt.to_bytes()).await;
+            send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
                 target_ts_f64,
@@ -3225,9 +3195,7 @@ async fn handle_command<T: Transport>(
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
             let signed_lxmf = min_lxmf::build_typing(me, peer_hash, now_f64);
-            let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
-            let pkt = DataPacket::new(peer_hash, envelope, min_packet::CONTEXT_NONE);
-            transport.broadcast(pkt.to_bytes()).await;
+            send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
                 "SendTyping: sent opportunistic",
@@ -3356,9 +3324,7 @@ async fn handle_command<T: Transport>(
                 };
                 let recipient_pub = path_entry.public_identity.clone();
                 let signed_lxmf = min_lxmf::build_kp_request(me, *peer_hash, now_f64);
-                let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
-                let pkt = DataPacket::new(*peer_hash, envelope, min_packet::CONTEXT_NONE);
-                transport.broadcast(pkt.to_bytes()).await;
+                send_opportunistic(transport, *peer_hash, &recipient_pub, &signed_lxmf).await;
                 tracing::debug!(
                     peer = %hex::encode(peer_hash),
                     group = %hex::encode(&group_id),
@@ -3432,9 +3398,7 @@ async fn handle_command<T: Transport>(
                 let signed_lxmf = min_lxmf::build_mls_app_msg(
                     me, dest_hash, now_f64, &group_id, &ciphertext,
                 );
-                let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
-                let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
-                transport.broadcast(pkt.to_bytes()).await;
+                send_opportunistic(transport, dest_hash, &recipient_pub, &signed_lxmf).await;
                 wire_sent += 1;
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
@@ -3524,13 +3488,7 @@ async fn handle_command<T: Transport>(
             };
             let recipient_pub = path_entry.public_identity.clone();
             let signed_lxmf = min_lxmf::build_kp_request(me, member_dest_hash, now_f64);
-            let envelope = min_crypto::encrypt(&recipient_pub, &signed_lxmf);
-            let pkt = DataPacket::new(
-                member_dest_hash,
-                envelope,
-                min_packet::CONTEXT_NONE,
-            );
-            transport.broadcast(pkt.to_bytes()).await;
+            send_opportunistic(transport, member_dest_hash, &recipient_pub, &signed_lxmf).await;
             tracing::debug!(
                 peer = %hex::encode(member_dest_hash),
                 group = %hex::encode(group_id),
@@ -3588,13 +3546,7 @@ async fn handle_command<T: Transport>(
                     now_f64,
                     &outcome.commit_bytes,
                 );
-                let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
-                let pkt = DataPacket::new(
-                    dest_hash,
-                    envelope,
-                    min_packet::CONTEXT_NONE,
-                );
-                transport.broadcast(pkt.to_bytes()).await;
+                send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
                     group = %hex::encode(&group_id),
@@ -3634,13 +3586,7 @@ async fn handle_command<T: Transport>(
                     now_f64,
                     &group_id,
                 );
-                let envelope = min_crypto::encrypt(&target_pub, &signed_lxmf);
-                let pkt = DataPacket::new(
-                    kicked_dest,
-                    envelope,
-                    min_packet::CONTEXT_NONE,
-                );
-                transport.broadcast(pkt.to_bytes()).await;
+                send_opportunistic(transport, kicked_dest, &target_pub, &signed_lxmf).await;
                 tracing::debug!(
                     target = %hex::encode(kicked_dest),
                     group = %hex::encode(&group_id),
@@ -3705,13 +3651,7 @@ async fn handle_command<T: Transport>(
                     now_f64,
                     &group_id,
                 );
-                let envelope = min_crypto::encrypt(&member_pub, &signed_lxmf);
-                let pkt = DataPacket::new(
-                    dest_hash,
-                    envelope,
-                    min_packet::CONTEXT_NONE,
-                );
-                transport.broadcast(pkt.to_bytes()).await;
+                send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
                     group = %hex::encode(&group_id),
@@ -3815,13 +3755,7 @@ async fn handle_command<T: Transport>(
             };
             let recipient_pub = path_entry.public_identity.clone();
             let signed = min_lxmf::build_qr_invite(me, inviter_dest_hash, now_f64, &token);
-            let envelope = min_crypto::encrypt(&recipient_pub, &signed);
-            let pkt = DataPacket::new(
-                inviter_dest_hash,
-                envelope,
-                min_packet::CONTEXT_NONE,
-            );
-            transport.broadcast(pkt.to_bytes()).await;
+            send_opportunistic(transport, inviter_dest_hash, &recipient_pub, &signed).await;
             tracing::debug!(
                 inviter = %hex::encode(inviter_dest_hash),
                 "GROUP-FS F10 S4: qr_invite acceptance sent",
@@ -4619,6 +4553,22 @@ async fn replay_outbox_at_startup<T: Transport>(
         });
         process_outbox_row(entry, send_id, store, transport, events_tx).await;
     }
+}
+
+/// REFACTOR-2: best-effort opportunistic LXMF hint send. Encrypts the already
+/// signed LXMF bytes to `recipient_pub` (AES-256-CBC envelope via
+/// `min_crypto::encrypt`), wraps in a `DataPacket{dest, CONTEXT_NONE}` and
+/// hands it to the transport for broadcast. Per-site tracing stays at the
+/// call-site so it can carry site-specific fields (group/peer/role/etc).
+async fn send_opportunistic<T: Transport>(
+    transport: &T,
+    dest_hash: [u8; 16],
+    recipient_pub: &PublicIdentity,
+    signed_lxmf: &[u8],
+) {
+    let envelope = min_crypto::encrypt(recipient_pub, signed_lxmf);
+    let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
+    transport.broadcast(pkt.to_bytes()).await;
 }
 
 #[cfg(test)]
