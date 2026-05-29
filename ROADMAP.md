@@ -106,6 +106,23 @@ Min не использует ни одной зависимости от Beecha
 ### A-track ✅ полный
 A-S3 (MLS group ratchet N>2 members) ✅ ЗАКРЫТ `75e3f9a` 2026-05-24. Goal трека достигнут. Carries `[A-S4c2-multiple-secure-per-peer]` и `[A-S4-group-wire]` остаются — относятся к MSGR-GROUP UX (Cluster E).
 
+### Batch C — Autonomy + Telegram-UX ✅ ЗАКРЫТ 2026-05-29
+
+Coordinator `/batch` из 4 user-задач (actualize docs / autonomous backlog / fix `docs/bugs_cleanups_sec.md` / Telegram-style UX). 10 unit'ов параллельно через isolated worktree-агентов; all merged. Milestone-gate GREEN. Pin-trunk: `a6a484e`.
+
+- **DOCS-1** ✅ `7d71d07` — actualize CONTINUITY/STATUS/ROADMAP/IMPROVEMENTS + register 10 audit-snapshot carries (P0+4×P1+6×P2)
+- **SEC-1** ✅ `512c362` — P0 `catch_unwind` вокруг MLS panic (closes `[A-S1-openmls-panic-on-aead-fail]`) + P1 `mls_kicked` owner-check (closes `[F9-kicked-sender-must-be-owner]`)
+- **SEC-2** ✅ `b12ae8d` — `BleReassembler::clear_peer` on `PeerDisconnected` (closes `[BUG-NEW-4-bleeasem-leak]`)
+- **REFACTOR-1** ✅ `b78083e` — `NodeApi::dispatch_command` helper (22 send-method sites DRY)
+- **REFACTOR-2** ✅ `3f46004` — `send_opportunistic` helper в `min-node` (17 sites DRY)
+- **REFACTOR-3** ✅ `b9451ba` — Android `launchFfi` extension + `KeystoreMasterKey` helper (DRY ~25 sites)
+- **AUTO-1** ✅ `d929f33` — A-S1 S5 2-node loopback persist integ-test (MLS state survives kill+restart; `SessionDesyncDetected` через fingerprint mismatch)
+- **UX-bug-1** ✅ `9ea1cba` — `RostersScreen` reload on `state.rostersChangedTick` (фикс «канал пропал из Settings после возврата»)
+- **UX-bug-2** ✅ `5d15f16` — persist `pendingCreateNames` через SharedPreferences (5-min TTL) — имя группы не теряется при race UI-close vs `GroupCreated` event
+- **UX-unified** ✅ `cd54dfb` + post-merge `a6a484e` — главный `ChatListScreen` показывает combined feed (1:1 + groups + channels); Settings declutter (убраны ROSTERS+GROUPS items); FAB→`NewConversationSheet` bottom-sheet
+
+Carries после batch'а — `[SEC-1-P1-welcome-relay-records-relayer]` P1 (relay-path owner-binding), UX-unified scope-cuts (sort-empty-groups / double rosterList / re-sort already-sorted). Honest-boundary: manual UI smoke остался на авторе.
+
 ### Wontfix (подтверждено)
 - **MSGR-CALLS** voice/video (LoRa/BLE полоса не тянет)
 - **MSGR-LINKPREVIEW** (metadata-leak против privacy-first)
