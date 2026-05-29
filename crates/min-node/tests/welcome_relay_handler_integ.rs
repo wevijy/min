@@ -23,7 +23,12 @@ struct MockTransport {
 impl MockTransport {
     fn new() -> (Self, Arc<Mutex<Vec<Vec<u8>>>>) {
         let log = Arc::new(Mutex::new(Vec::new()));
-        (MockTransport { broadcasts: log.clone() }, log)
+        (
+            MockTransport {
+                broadcasts: log.clone(),
+            },
+            log,
+        )
     }
 }
 
@@ -32,19 +37,11 @@ impl Transport for MockTransport {
         self.broadcasts.lock().unwrap().push(bytes);
         1
     }
-    async fn broadcast_except(
-        &self,
-        _except: TransportAddr,
-        bytes: Vec<u8>,
-    ) -> usize {
+    async fn broadcast_except(&self, _except: TransportAddr, bytes: Vec<u8>) -> usize {
         self.broadcasts.lock().unwrap().push(bytes);
         1
     }
-    async fn send_to(
-        &self,
-        _addr: TransportAddr,
-        _bytes: Vec<u8>,
-    ) -> std::io::Result<()> {
+    async fn send_to(&self, _addr: TransportAddr, _bytes: Vec<u8>) -> std::io::Result<()> {
         Ok(())
     }
     async fn recv(&mut self) -> Option<min_transport::TransportEvent> {
@@ -88,9 +85,15 @@ fn make_fixture() -> Fixture {
     let carol = PrivateIdentity::generate();
     let bob_src: [u8; 16] = bob.public().hash();
     let carol_src: [u8; 16] = carol.public().hash();
-    let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap().hash;
-    let carol_dest = Destination::single_input(&carol.public(), "lxmf", &["delivery"]).unwrap().hash;
-    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap().hash;
+    let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let carol_dest = Destination::single_input(&carol.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
 
     let mut alice_store = min_store::Store::open_in_memory().unwrap();
     let mut alice_reg = GroupRegistry::new();
@@ -107,7 +110,7 @@ fn make_fixture() -> Fixture {
         .unwrap()
         .unwrap();
     bob_reg
-        .handle_welcome(&bob, &out_b.welcome_bytes, &mut bob_store)
+        .handle_welcome(&bob, &out_b.welcome_bytes, None, &mut bob_store)
         .unwrap();
 
     // Alice adds Carol → производит welcome_bytes_for_carol + commit для Bob.
@@ -214,7 +217,9 @@ async fn nonmember_silently_drops_relay() {
     // forward'ов.
     let fx = make_fixture(); // используем welcome_bytes Alice'ы для группы где Eve нет
     let eve = PrivateIdentity::generate();
-    let eve_dest = Destination::single_input(&eve.public(), "lxmf", &["delivery"]).unwrap().hash;
+    let eve_dest = Destination::single_input(&eve.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
     let mut eve_store = min_store::Store::open_in_memory().unwrap();
     let mut eve_reg = GroupRegistry::new(); // ПУСТОЙ — Eve не member ничего
     let mut eve_path = PathTable::new();

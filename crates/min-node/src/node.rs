@@ -434,7 +434,10 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             );
             return true;
         }
-        match group_registry.handle_welcome(me, welcome_bytes, store) {
+        // SEC-1 P1: inviter_dest_hash = source_hash отправителя welcome'а.
+        // В F4/F6-модели только owner делает add_member ⇒ inviter == owner;
+        // SEC-5 strip уже отбросил unverified welcome до этого handler'а.
+        match group_registry.handle_welcome(me, welcome_bytes, Some(lxmf.source_hash), store) {
             Ok(out) => {
                 emit(
                     tx,
@@ -617,9 +620,11 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // (4d) GROUP-FS F9 S3: incoming min:mls_kicked — owner notif «вас
     // удалили из группы». Forge-protection: must be current member
     // соответствующей группы (am_member_of); SEC-5 strip уже отбросил
-    // unverified. Carry `[F9-kicked-sender-must-be-owner]` — production-
-    // grade требует проверки sender==owner (сейчас любой verified-member
-    // может ложно «kick'нуть»; trade-off: MVP-honest-boundary).
+    // unverified. SEC-1 P1: + sender == owner_dest_hash (carry
+    // `[F9-kicked-sender-must-be-owner]` закрыт). Fail-closed: legacy
+    // entry'и без зафиксированного owner (owner_dest_hash=None из
+    // V1/V2-blob'а) дропают mls_kicked, чтобы не открыть дыру на
+    // обратной совместимости.
     //
     // Effect: tombstone-leave (мirror NodeCommand::LeaveGroup но без
     // fan-out) → previous_membership=true sticky + drop in-memory entry.
@@ -631,6 +636,27 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 "GROUP-FS F9 S3: mls_kicked для не-нашей группы — drop",
             );
             return true;
+        }
+        // SEC-1 P1: sender-is-owner check (fail-closed).
+        match group_registry.group_owner_dest_hash(group_id) {
+            Some(owner) if owner == lxmf.source_hash => { /* authentic kick */ }
+            Some(owner) => {
+                tracing::warn!(
+                    source = %hex::encode(lxmf.source_hash),
+                    owner = %hex::encode(owner),
+                    group = %hex::encode(group_id),
+                    "SEC-1 P1: mls_kicked sender != owner — drop (forge attempt)",
+                );
+                return true;
+            }
+            None => {
+                tracing::warn!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(group_id),
+                    "SEC-1 P1: mls_kicked для legacy entry без owner — drop (fail-closed)",
+                );
+                return true;
+            }
         }
         match group_registry.leave_group(group_id, store) {
             Ok(_) => {

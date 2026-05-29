@@ -38,7 +38,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
         .expect("kp_resp")
         .expect("Some");
     bob_reg
-        .handle_welcome(&bob, &out_bob.welcome_bytes, &mut bob_store)
+        .handle_welcome(&bob, &out_bob.welcome_bytes, None, &mut bob_store)
         .expect("bob welcome");
     // Alice + Bob теперь оба на epoch=1.
     assert_eq!(alice_reg.session_mut(&gid).unwrap().current_epoch(), 1);
@@ -59,7 +59,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
 
     // 3. Carol join'ится через Welcome → epoch=2.
     carol_reg
-        .handle_welcome(&carol, &out_carol.welcome_bytes, &mut carol_store)
+        .handle_welcome(&carol, &out_carol.welcome_bytes, None, &mut carol_store)
         .expect("carol welcome");
     assert_eq!(carol_reg.session_mut(&gid).unwrap().current_epoch(), 2);
 
@@ -73,7 +73,10 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     // 5. RACE: Carol'in ct приходит к Bob'у ДО Alice'ового Commit'а.
     //    Bob ещё на epoch=1 ⇒ decrypt падает.
     let res = bob_reg.session_mut(&gid).unwrap().decrypt(&carol_app_ct);
-    assert!(res.is_err(), "Bob на epoch=1 не может decrypt'нуть epoch=2 ct");
+    assert!(
+        res.is_err(),
+        "Bob на epoch=1 не может decrypt'нуть epoch=2 ct"
+    );
 
     // 6. Node-loop buffer'ит ct (F6 S3).
     bob_reg.buffer_app_msg(gid.clone(), carol_app_ct.clone(), [0xCAu8; 16], 3_000);
@@ -110,8 +113,11 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
     let mut alice_store = min_store::Store::open_in_memory().unwrap();
     let mut bob_store = min_store::Store::open_in_memory().unwrap();
     let mut carol_store = min_store::Store::open_in_memory().unwrap();
-    let (mut alice_reg, mut bob_reg, mut carol_reg) =
-        (GroupRegistry::new(), GroupRegistry::new(), GroupRegistry::new());
+    let (mut alice_reg, mut bob_reg, mut carol_reg) = (
+        GroupRegistry::new(),
+        GroupRegistry::new(),
+        GroupRegistry::new(),
+    );
 
     // Setup: 3-node группа на epoch=2.
     let bob_src: [u8; 16] = bob.public().hash();
@@ -124,7 +130,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         .unwrap()
         .unwrap();
     bob_reg
-        .handle_welcome(&bob, &out_b.welcome_bytes, &mut bob_store)
+        .handle_welcome(&bob, &out_b.welcome_bytes, None, &mut bob_store)
         .unwrap();
     let carol_src: [u8; 16] = carol.public().hash();
     alice_reg
@@ -140,7 +146,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         .unwrap()
         .unwrap();
     carol_reg
-        .handle_welcome(&carol, &out_c.welcome_bytes, &mut carol_store)
+        .handle_welcome(&carol, &out_c.welcome_bytes, None, &mut carol_store)
         .unwrap();
 
     // Симулируем production wiring: alice записывает outstanding для
@@ -161,7 +167,11 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
             1_000,
         );
     }
-    assert_eq!(alice_reg.outstanding_count(), 2, "Welcome + Commit для 1 existing");
+    assert_eq!(
+        alice_reg.outstanding_count(),
+        2,
+        "Welcome + Commit для 1 existing"
+    );
 
     // Bob шлёт app-msg на epoch=2; Alice decrypt'ит.
     let bob_ct = bob_reg
@@ -169,7 +179,11 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         .unwrap()
         .encrypt(b"ack-trigger")
         .unwrap();
-    let pt = alice_reg.session_mut(&gid).unwrap().decrypt(&bob_ct).unwrap();
+    let pt = alice_reg
+        .session_mut(&gid)
+        .unwrap()
+        .decrypt(&bob_ct)
+        .unwrap();
     assert_eq!(pt, b"ack-trigger");
     // Ack rule: observed_epoch=2 ≥ target_epoch=2 ⇒ оба outstanding сняты.
     let observed = alice_reg.session_mut(&gid).unwrap().current_epoch();
