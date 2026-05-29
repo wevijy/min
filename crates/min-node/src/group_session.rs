@@ -1590,6 +1590,45 @@ impl GroupRegistry {
         self.groups.contains_key(group_id)
     }
 
+    /// SEC-1 F8 hardening: проверка, что отправитель (`dest_hash` LXMF
+    /// delivery + `identity_hash` Ed25519/X25519 identity-hash) — known
+    /// member группы `group_id` (owner ИЛИ запись в `dest_hash_map`).
+    /// Используется в `mls_left`-handler'е для отбрасывания spoof'нутых
+    /// hint'ов от узлов, которые не состоят в группе.
+    ///
+    /// Семантика roster knowledge:
+    /// - **Owner-side**: `dest_hash_map` накапливает (sender_dest →
+    ///   credential) при каждом `handle_kp_response` → owner знает всех
+    ///   приглашённых по их LXMF dest_hash. `owner_dest_hash` для
+    ///   owner'а покрывает self.
+    /// - **Welcomed-member-side**: `dest_hash_map` пуст (см. `GroupEntry`
+    ///   doc, carry `[F8-admin-remove-opportunistic-map]`), но
+    ///   `owner_dest_hash` записан в `handle_welcome` → welcomed-member
+    ///   надёжно распознаёт mls_left от owner'а. Mls_left'ы между двумя
+    ///   welcomed-member'ами в этой модели дропаются (false-negative,
+    ///   carry'и трекают).
+    ///
+    /// **Mixed-semantics caveat** (зеркало pre-existing F9 baseline):
+    /// `owner_dest_hash` хранит LXMF dest_hash на create-side
+    /// (`my_lxmf_dest_hash_for_owner` в `create_group`) И identity_hash
+    /// на welcome-side (`Some(lxmf.source_hash)` в `node.rs:446`). Чтобы
+    /// reconcile это **без** изменения F9 baseline-контракта, проверяем
+    /// owner_dest_hash против **обоих** входящих хэшей. Чистое разрешение
+    /// требует унификации owner_dest_hash к одному типу — отдельный carry
+    /// `[F9-owner-hash-semantics]`, вне scope F8.
+    pub fn is_member(
+        &self,
+        group_id: &[u8],
+        dest_hash: &[u8; 16],
+        identity_hash: &[u8; 16],
+    ) -> bool {
+        self.groups.get(group_id).is_some_and(|e| {
+            e.dest_hash_map.contains_key(dest_hash)
+                || e.owner_dest_hash == Some(*dest_hash)
+                || e.owner_dest_hash == Some(*identity_hash)
+        })
+    }
+
     /// SEC-1 P1: LXMF dest_hash owner'а группы для production-grade проверки
     /// `min:mls_kicked` (carry `[F9-kicked-sender-must-be-owner]`).
     ///
