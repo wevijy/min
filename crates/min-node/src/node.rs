@@ -423,27 +423,27 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             return true;
         }
         // SEC-1 P1: inviter_dest_hash = source_hash отправителя welcome'а.
-        // В F4/F6-модели **direct** welcome'а только owner делает add_member
-        // ⇒ inviter == owner; SEC-5 strip уже отбросил unverified welcome
-        // до этого handler'а.
+        // В F4/F6-модели direct welcome'а только owner делает add_member ⇒
+        // inviter == owner; SEC-5 strip уже отбросил unverified welcome до
+        // этого handler'а.
         //
-        // ⚠️ **Carry `[SEC-1-P1-welcome-relay-records-relayer]`**: для welcome'а,
-        // зарелейненного member'ом (см. (4b) `mls_welcome_relay` handler выше —
-        // он rewrap'ит welcome через `build_mls_welcome(me=relayer, ...)`),
-        // `lxmf.source_hash` указывает на **relayer'а**, а не на оригинального
-        // owner'а. Welcomed-member в этом случае запишет relayer'а как
-        // owner_dest_hash; реальные owner-kicks этой жертве будут rejected,
-        // а forge-kicks от relayer'а — accepted.
+        // SEC-1 P1 owner-proxy v1 (carry `[SEC-1-P1-welcome-relay-records-
+        // relayer]`): для welcome'а, зарелейненного member'ом (см. (4b)
+        // `mls_welcome_relay` handler ниже — он rewrap'ит welcome через
+        // `build_mls_welcome_with_owner_override(... owner_dest_hash_override=
+        // <owner>)`), `lxmf.source_hash` указывает на relayer'а. Override-
+        // поле `mls_welcome_owner_override` несёт оригинального owner'а;
+        // SEC-5 strip уже отбросил unverified до этой точки, поэтому override
+        // аутентичен **в рамках доверия к relayer'у** (он подписал rewrap).
         //
-        // На данный момент это known-limitation MVP: receiver не может
-        // отличить direct от relay-rewrap (relay'я source-rewrite — by-design
-        // privacy того, кто доставил welcome). Полное закрытие требует либо
-        // (a) подписи owner'а внутри welcome-payload'а (доставаемой без
-        // openmls-state), либо (b) явного `original_owner` поля в wire
-        // welcome_relay'е, которое forward сохраняет в final mls_welcome.
-        // Direct-welcome path (наиболее частый) защищён; для relay-path
-        // forge остаётся возможным, но scope не хуже pre-SEC-1 baseline'а.
-        match group_registry.handle_welcome(me, welcome_bytes, Some(lxmf.source_hash), store) {
+        // TODO P1: подпись owner'а над `(group_id || welcome_bytes_hash)` —
+        // full SEC-1 closure (без неё compromised-relayer может подменить
+        // owner'а на любой 16-байт hex; v1 = та же доверительная модель что и
+        // до фикса — relayer уже был «trusted neighbor» через am_member_of).
+        let owner_for_entry = lxmf
+            .mls_welcome_owner_override
+            .unwrap_or(lxmf.source_hash);
+        match group_registry.handle_welcome(me, welcome_bytes, Some(owner_for_entry), store) {
             Ok(out) => {
                 emit(
                     tx,
@@ -546,11 +546,22 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // `min:mls_welcome` к target_dest_hash (HIT-only). Failure'ы
     // (peek malformed / not member / no path к target) — silent drop.
     //
-    // ⚠️ Carry `[SEC-1-P1-welcome-relay-records-relayer]` (см. (3)
-    // mls_welcome handler выше): relayer rewrap'ит welcome через
-    // `build_mls_welcome(me=relayer, ...)`, поэтому final recipient
-    // запишет relayer'а как owner_dest_hash в `GroupEntry`. Это known
-    // limitation P1 — relay-path scope не хуже pre-SEC-1 baseline'а.
+    // SEC-1 P1 owner-proxy v1 (closes `[SEC-1-P1-welcome-relay-records-
+    // relayer]`): relayer rewrap'ит welcome через
+    // `build_mls_welcome_with_owner_override(... owner=<owner_dest_hash>)`,
+    // вытащив owner'а из своей собственной GroupEntry. Receiver
+    // (`handle_welcome` в (3)) предпочтёт override перед relayer'ом —
+    // final recipient записывает реального owner'а группы.
+    //
+    // Legacy fallback: если getter возвращает `None` (V1/V2 entry без
+    // owner_dest_hash), шлём без override'а — receiver откатится на
+    // `source_hash` (= relayer), это **прежнее** поведение carry, не хуже
+    // baseline'а.
+    //
+    // TODO P1: подпись owner'а над `(group_id || welcome_bytes_hash)` —
+    // full SEC-1 closure. v1 = proxy без подписи: compromised-relayer
+    // может подменить owner'а, но это та же доверительная модель что и
+    // pre-fix (relayer уже был trusted-neighbor через am_member_of).
     if let Some(ref relay) = lxmf.welcome_relay {
         let target = relay.target_dest_hash;
         // group_id явно в wire (Welcome не peek'аем — он шифрует
@@ -579,16 +590,22 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             );
             return true;
         };
-        let signed_lxmf = min_lxmf::build_mls_welcome(
-            me,
-            dest_hash,
-            now_f64,
-            &relay.welcome_bytes,
-        );
+        let owner_override = group_registry.group_owner_dest_hash(group_id);
+        let signed_lxmf = match owner_override {
+            Some(owner) => min_lxmf::build_mls_welcome_with_owner_override(
+                me,
+                dest_hash,
+                now_f64,
+                &relay.welcome_bytes,
+                &owner,
+            ),
+            None => min_lxmf::build_mls_welcome(me, dest_hash, now_f64, &relay.welcome_bytes),
+        };
         send_opportunistic(transport, dest_hash, &target_pub, &signed_lxmf).await;
         tracing::debug!(
             target = %hex::encode(dest_hash),
             group = %hex::encode(group_id),
+            owner_proxied = owner_override.is_some(),
             "GROUP-FS F6 S4: welcome_relay forwarded as mls_welcome",
         );
         return true;
@@ -4632,6 +4649,7 @@ mod tests {
             kp_request: false,
             kp_response: None,
             mls_welcome: None,
+            mls_welcome_owner_override: None,
             mls_commit: None,
             group_msg: None,
             welcome_relay: None,
@@ -4670,6 +4688,7 @@ mod tests {
             kp_request: false,
             kp_response: None,
             mls_welcome: None,
+            mls_welcome_owner_override: None,
             mls_commit: None,
             group_msg: None,
             welcome_relay: None,
@@ -4711,6 +4730,7 @@ mod tests {
             kp_request: false,
             kp_response: None,
             mls_welcome: None,
+            mls_welcome_owner_override: None,
             mls_commit: None,
             group_msg: None,
             welcome_relay: None,

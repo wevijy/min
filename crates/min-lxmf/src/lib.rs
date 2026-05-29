@@ -136,6 +136,19 @@ const MIN_MLS_WELCOME_KEY: &str = "min:mls_welcome";
 /// 1.5–2.5 KiB под N≤4 + extensions. Большие группы (N≥5) или большие
 /// extension-blob'ы могут потребовать Resource-over-Link (carry).
 pub const MAX_WELCOME_BYTES: u64 = 8192;
+/// SEC-1 P1 (welcome-relay owner-proxy): опциональный override для
+/// `owner_dest_hash` при handle_welcome'е на receiver-стороне. Заполняется
+/// relayer'ом (member той же группы) при rewrap'е welcome'а в
+/// `mls_welcome_relay` handler'е — содержит реальный `owner_dest_hash`
+/// группы, известный relayer'у из его GroupEntry. Receiver предпочитает
+/// этот override перед `lxmf.source_hash` (relayer'ом). При отсутствии
+/// поля (старые узлы / direct-welcome от owner'а) — fallback на
+/// `source_hash` (исторический путь). Wire bin, ровно `DESTINATION_LEN`
+/// байт; любая другая длина ⇒ `None` (forward-compat).
+///
+/// v1 = proxy без cryptographic signature; TODO P1: подпись owner'а над
+/// `(group_id || welcome_bytes_hash)` для полного SEC-1 closure.
+const MIN_MLS_WELCOME_OWNER_KEY: &str = "min:mls_welcome_owner";
 /// GROUP-FS F6: MLS Commit — `bin` сериализованного `MlsMessageOut`
 /// (`Session::add_member().commit` / `Session::remove_member_by_identity().commit`
 /// → `tls_serialize_detached`). Размер сравним с Welcome для small groups
@@ -343,6 +356,14 @@ pub struct LxmfMessage {
     /// от `MlsMessageOut` после `Session::add_member`. Cap
     /// [`MAX_WELCOME_BYTES`]; превышение ⇒ `None` (forward-compat).
     pub mls_welcome: Option<Vec<u8>>,
+    /// SEC-1 P1: `Some([u8;16])` ⇒ override для `owner_dest_hash` группы,
+    /// записываемого `handle_welcome`'ом на receiver-стороне. Заполняется
+    /// relayer'ом (см. `mls_welcome_relay` handler в node.rs) — это
+    /// owner-хеш, известный relayer'у локально. Receiver выбирает
+    /// `mls_welcome_owner_override.unwrap_or(lxmf.source_hash)`.
+    /// `None` для direct-welcome'а от owner'а (legacy path). Wire-cap:
+    /// ровно [`DESTINATION_LEN`] байт; иная длина ⇒ `None` (forward-compat).
+    pub mls_welcome_owner_override: Option<[u8; DESTINATION_LEN]>,
     /// GROUP-FS F6: `Some(commit_bytes)` ⇒ MLS Commit для existing-
     /// members (fan-out от owner/admin). Empty content/title.
     /// `commit_bytes` = `tls_serialize_detached` от `MlsMessageOut`
@@ -539,6 +560,7 @@ pub fn build_with_attachments(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -574,6 +596,7 @@ pub fn build_channel_post(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -624,6 +647,7 @@ pub fn build_channel_post_relayed(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -658,6 +682,7 @@ pub fn build_edit_message(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -705,6 +730,7 @@ pub fn build_delete_message(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -738,6 +764,7 @@ pub fn build_read_receipt(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -791,6 +818,7 @@ pub fn build_reaction(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -822,6 +850,7 @@ pub fn build_typing(
         None,
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -862,6 +891,7 @@ pub fn build_roster_leave(
         Some(roster_id_hex),
         None,
         false,
+        None,
         None,
         None,
         None,
@@ -912,6 +942,7 @@ pub fn build_roster_remove(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -952,6 +983,7 @@ pub fn build_kp_request(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -967,6 +999,44 @@ pub fn build_mls_welcome(
     destination_hash: [u8; DESTINATION_LEN],
     timestamp: f64,
     welcome_bytes: &[u8],
+) -> Vec<u8> {
+    build_mls_welcome_inner(source, destination_hash, timestamp, welcome_bytes, None)
+}
+
+/// SEC-1 P1 (welcome-relay owner-proxy v1): как [`build_mls_welcome`], но
+/// с явным `owner_dest_hash_override` — это owner-хеш группы, известный
+/// relayer'у локально (через `group_owner_dest_hash`). Receiver
+/// (`handle_welcome` в node.rs) выбирает `override.unwrap_or(source_hash)`,
+/// поэтому welcomed-member записывает РЕАЛЬНОГО owner'а группы, а не
+/// relayer'а.
+///
+/// v1 = proxy без cryptographic signature; TODO P1: подпись owner'а над
+/// `(group_id || welcome_bytes_hash)` для полного SEC-1 closure (без
+/// подписи compromised-relayer может подменить owner'а на любой 16-байт
+/// hex, но это та же доверительная модель что и до этого фикса — relayer
+/// уже был «trusted neighbor» через am_member_of).
+pub fn build_mls_welcome_with_owner_override(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    welcome_bytes: &[u8],
+    owner_dest_hash_override: &[u8; DESTINATION_LEN],
+) -> Vec<u8> {
+    build_mls_welcome_inner(
+        source,
+        destination_hash,
+        timestamp,
+        welcome_bytes,
+        Some(owner_dest_hash_override),
+    )
+}
+
+fn build_mls_welcome_inner(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    welcome_bytes: &[u8],
+    owner_dest_hash_override: Option<&[u8; DESTINATION_LEN]>,
 ) -> Vec<u8> {
     let payload = encode_payload(
         timestamp,
@@ -994,6 +1064,7 @@ pub fn build_mls_welcome(
         None,
         None,
         None,
+        owner_dest_hash_override,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1040,6 +1111,7 @@ pub fn build_mls_welcome_relay(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1079,6 +1151,7 @@ pub fn build_mls_commit(
         None,
         None,
         Some(commit_bytes),
+        None,
         None,
         None,
         None,
@@ -1130,6 +1203,7 @@ pub fn build_mls_app_msg(
         None,
         None,
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1170,6 +1244,7 @@ pub fn build_mls_left(
         None,
         None,
         Some(group_id),
+        None,
         None,
         None,
     );
@@ -1213,6 +1288,7 @@ pub fn build_mls_kicked(
         None,
         Some(group_id),
         None,
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1255,6 +1331,7 @@ pub fn build_qr_invite(
         None,
         None,
         Some(token),
+        None,
     );
     assemble_signed_wire(source, destination_hash, &payload)
 }
@@ -1289,6 +1366,7 @@ pub fn build_kp_response(
         None,
         false,
         Some(kp_bytes),
+        None,
         None,
         None,
         None,
@@ -1375,6 +1453,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         kp_request: p.fields.kp_request,
         kp_response: p.fields.kp_response,
         mls_welcome: p.fields.mls_welcome,
+        mls_welcome_owner_override: p.fields.mls_welcome_owner_override,
         mls_commit: p.fields.mls_commit,
         group_msg: p.fields.group_msg,
         welcome_relay: p.fields.welcome_relay,
@@ -1497,6 +1576,7 @@ fn encode_payload(
     mls_left: Option<&[u8]>,
     mls_kicked: Option<&[u8]>,
     qr_invite_token: Option<&[u8]>,
+    mls_welcome_owner_override: Option<&[u8; DESTINATION_LEN]>,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1558,6 +1638,10 @@ fn encode_payload(
     let kp_resp: Option<&[u8]> = kp_response.filter(|b| (b.len() as u64) <= MAX_KP_RESP_BYTES);
     // GROUP-FS F4: mls_welcome — cap при encode'е (mirror cap при decode'е).
     let welcome: Option<&[u8]> = mls_welcome.filter(|b| (b.len() as u64) <= MAX_WELCOME_BYTES);
+    // SEC-1 P1: owner-override выписывается ТОЛЬКО вместе с welcome (без
+    // welcome поле бессмысленно — handle_welcome'а не будет). Это сохраняет
+    // byte-exact backward-compat для всех путей без welcome'а.
+    let welcome_owner: Option<&[u8; DESTINATION_LEN]> = welcome.and(mls_welcome_owner_override);
     // GROUP-FS F6: mls_commit — cap при encode'е (mirror cap при decode'е).
     let commit: Option<&[u8]> = mls_commit.filter(|b| (b.len() as u64) <= MAX_COMMIT_BYTES);
     // GROUP-FS F5: group_msg — обе половины пары валидируются атомарно
@@ -1607,6 +1691,7 @@ fn encode_payload(
         + u32::from(kp_request)
         + u32::from(kp_resp.is_some())
         + u32::from(welcome.is_some())
+        + u32::from(welcome_owner.is_some())
         + u32::from(commit.is_some())
         + u32::from(app_msg.is_some())
         + u32::from(relay.is_some())
@@ -1786,6 +1871,17 @@ fn encode_payload(
                 .expect("write min:qr_invite key");
             rmp::encode::write_bin(&mut buf, t).expect("write min:qr_invite value");
         }
+        // SEC-1 P1 (21-й min:-key): mls_welcome_owner — owner-override для
+        // handle_welcome receiver-side. Выписывается ТОЛЬКО вместе с welcome
+        // (`welcome.and(mls_welcome_owner_override)`). В конце meta-map ⇒
+        // прежние комбинации без owner-override остаются байт-идентичны
+        // (regression-safe; golden welcome_lxmf_golden / welcome_relay_golden
+        // не зависят от поля).
+        if let Some(o) = welcome_owner {
+            rmp::encode::write_str(&mut buf, MIN_MLS_WELCOME_OWNER_KEY)
+                .expect("write min:mls_welcome_owner key");
+            rmp::encode::write_bin(&mut buf, o).expect("write min:mls_welcome_owner value");
+        }
     }
     buf
 }
@@ -1809,6 +1905,7 @@ struct MinFields {
     kp_request: bool,
     kp_response: Option<Vec<u8>>,
     mls_welcome: Option<Vec<u8>>,
+    mls_welcome_owner_override: Option<[u8; DESTINATION_LEN]>,
     mls_commit: Option<Vec<u8>>,
     group_msg: Option<GroupMessageRef>,
     welcome_relay: Option<WelcomeRelayRef>,
@@ -1896,6 +1993,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.kp_request = m.kp_request;
             out.kp_response = m.kp_response;
             out.mls_welcome = m.mls_welcome;
+            out.mls_welcome_owner_override = m.mls_welcome_owner_override;
             out.mls_commit = m.mls_commit;
             out.group_msg = m.group_msg;
             out.welcome_relay = m.welcome_relay;
@@ -2026,6 +2124,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.kp_response = parse_kp_response_slice(val);
         } else if key == MIN_MLS_WELCOME_KEY.as_bytes() {
             out.mls_welcome = parse_welcome_slice(val);
+        } else if key == MIN_MLS_WELCOME_OWNER_KEY.as_bytes() {
+            out.mls_welcome_owner_override = parse_welcome_owner_slice(val);
         } else if key == MIN_MLS_COMMIT_KEY.as_bytes() {
             out.mls_commit = parse_commit_slice(val);
         } else if key == MIN_MLS_APP_MSG_KEY.as_bytes() {
@@ -2157,6 +2257,23 @@ fn parse_welcome_slice(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     Some(raw)
+}
+
+/// SEC-1 P1: msgpack-bin слайс → owner_dest_hash для override'а в
+/// `handle_welcome`. Длина ровно [`DESTINATION_LEN`]; иное ⇒ `None`
+/// (forward-compat — старые узлы / fuzz).
+fn parse_welcome_owner_slice(bytes: &[u8]) -> Option<[u8; DESTINATION_LEN]> {
+    // 16B value + ≤8B msgpack-bin header — declared-span sanity.
+    if bytes.len() as u64 > DESTINATION_LEN as u64 + 8 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    if raw.len() != DESTINATION_LEN {
+        return None;
+    }
+    let mut out = [0u8; DESTINATION_LEN];
+    out.copy_from_slice(&raw);
+    Some(out)
 }
 
 /// GROUP-FS F6: msgpack-bin слайс → MLS Commit bytes. Тот же DoS-резист
