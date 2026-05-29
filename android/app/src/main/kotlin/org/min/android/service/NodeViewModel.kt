@@ -11,9 +11,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.min.android.ContactPrefs
@@ -29,11 +32,13 @@ import org.min.android.di.AppContainer
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
+import org.min.android.ui.chats.FeedItem
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.ReactionSide
+import uniffi.min_ffi.RosterInfo
 import uniffi.min_ffi.SendStatus
 
 @Immutable
@@ -212,6 +217,13 @@ data class NodeUiState(
      * (single-slot per group). Live-only.
      */
     val groupInviteUrls: Map<String, String> = emptyMap(),
+    /**
+     * UX-unified: список owned+joined roster'ов (каналы и roster-группы)
+     * для unified-feed главного экрана. Source-of-truth — Rust БД через
+     * `nodeApi.rosterList(activeIdentity)`. Перечитывается в `init` и при
+     * любых roster-membership событиях (`rostersChangedTick`).
+     */
+    val rosters: List<RosterInfo> = emptyList(),
 )
 
 /**
@@ -297,11 +309,86 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         refreshGroups()
         loadGroupHistory()
         loadMyDestHash()
+        refreshRosters()
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
                 binder.events.collect { ev -> reduce(ev) }
             }
+        }
+    }
+
+    /**
+     * UX-unified: Telegram-style единая лента — 1:1 чаты + MLS-группы +
+     * каналы/roster-группы. Производное от `_state` поле (никаких
+     * собственных источников) — пересчёт O(N) на каждый emit `_state`.
+     * Sorted по `lastActivityMs` desc. Direct items фильтруются по
+     * `state.blocked` (mirror старого ChatListScreen). Channel/group
+     * unread = 0 (read-state для них не трекаем — honest scope-cut).
+     */
+    val unifiedFeed: StateFlow<List<FeedItem>> = _state
+        .map { st -> computeUnifiedFeed(st) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            emptyList(),
+        )
+
+    private fun computeUnifiedFeed(st: NodeUiState): List<FeedItem> {
+        val direct = st.chats
+            .asSequence()
+            .filterNot { st.blocked.contains(it.peerHashHex) }
+            .map { c ->
+                FeedItem.Direct(
+                    peerHashHex = c.peerHashHex,
+                    title = c.name.ifBlank { c.peerHashHex.take(8) },
+                    subtitle = c.lastText,
+                    lastActivityMs = c.lastMs,
+                    unread = c.unread,
+                )
+            }
+        val groups = st.groups.asSequence().map { g ->
+            val msgs = st.groupMessages[g.groupIdHex.lowercase()].orEmpty()
+            val last = msgs.lastOrNull()
+            FeedItem.Group(
+                groupIdHex = g.groupIdHex,
+                title = g.name,
+                subtitle = last?.text.orEmpty(),
+                lastActivityMs = last?.timeMs ?: 0L,
+                unread = 0,
+            )
+        }
+        val channels = st.rosters.asSequence().map { r ->
+            val posts = st.channelPosts[r.rosterIdHex].orEmpty()
+            val last = posts.lastOrNull()
+            FeedItem.Channel(
+                rosterIdHex = r.rosterIdHex,
+                title = r.name,
+                subtitle = last?.content.orEmpty(),
+                lastActivityMs = last?.timeMs ?: r.joinedAtMs,
+                unread = 0,
+            )
+        }
+        return (direct + groups + channels)
+            .sortedByDescending { it.lastActivityMs }
+            .toList()
+    }
+
+    /**
+     * UX-unified: перечитать список roster'ов из Rust БД. Звать на init и
+     * после roster-membership-событий. Идемпотент. На свежем устройстве
+     * до завершения onboarding `activeIdentity == null` — silently skip.
+     */
+    fun refreshRosters() {
+        val identity = getApplication<MinApp>().activeIdentity
+        if (identity.isNullOrBlank()) return
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                nodeApi.rosterList(identity)
+            }.onSuccess { list ->
+                _state.update { it.copy(rosters = list) }
+            }.onFailure { Timber.w(it, "refreshRosters failed") }
         }
     }
 
@@ -943,11 +1030,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // Rust уже выполнил roster_remove_member; UI просто bumps
                 // tick'ом чтобы пере-прочитать rosterMembers если открыт.
                 _state.update { st -> st.copy(rostersChangedTick = st.rostersChangedTick + 1) }
+                refreshRosters()
             }
             is NodeEvent.RosterMemberRemoved -> {
                 // GROUP-remove-wire S3: я-другой-member, owner удалил кого-то.
                 // Rust выполнил roster_remove_member. UI bumps tick.
                 _state.update { st -> st.copy(rostersChangedTick = st.rostersChangedTick + 1) }
+                refreshRosters()
             }
             is NodeEvent.RosterRemovedSelf -> {
                 // GROUP-remove-wire S3: меня удалили из roster. Rust выполнил
@@ -960,6 +1049,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         rostersRemovedSelf = st.rostersRemovedSelf + ev.rosterIdHex,
                     )
                 }
+                refreshRosters()
             }
             is NodeEvent.GroupCreated -> {
                 // F11-S4: owner после createGroup ИЛИ welcomed после kp_resp.

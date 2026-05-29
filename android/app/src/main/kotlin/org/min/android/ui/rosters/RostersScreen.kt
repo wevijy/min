@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
 import uniffi.min_ffi.FfiRosterPolicy
@@ -64,6 +65,7 @@ import uniffi.min_ffi.RosterInfo
 fun RostersScreen(
     onBack: () -> Unit,
     onOpenRoster: (rosterIdHex: String, rosterName: String) -> Unit,
+    nodeVm: NodeViewModel? = null,
 ) {
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
@@ -83,6 +85,10 @@ fun RostersScreen(
                 }
                 rosters = list
                 loadError = null
+                // UX-unified: держим NodeUiState.rosters в синке после
+                // create/accept — иначе главный feed увидит изменение
+                // только после следующего roster-membership event'а.
+                nodeVm?.refreshRosters()
             } catch (t: Throwable) {
                 loadError = t.message ?: t::class.simpleName ?: "error"
             }

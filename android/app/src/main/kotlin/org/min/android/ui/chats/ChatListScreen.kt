@@ -2,8 +2,8 @@ package org.min.android.ui.chats
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,9 +15,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -33,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -45,6 +50,16 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.NetworkBanner
 import org.min.android.ui.theme.minColors
 
+/**
+ * UX-unified: Telegram-style главный экран. Один LazyColumn,
+ * показывающий 1:1 чаты + MLS-группы + каналы/roster-группы,
+ * отсортированные по последней активности. New-conversation FAB
+ * открывает [NewConversationSheet] с тремя вариантами.
+ *
+ * Routing: тап по элементу маршрутизируется наружу через
+ * соответствующий callback ([onOpenChat] / [onOpenGroup] /
+ * [onOpenChannel]).
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatListScreen(
@@ -52,13 +67,21 @@ fun ChatListScreen(
     current: String,
     onTab: (String) -> Unit,
     onOpenChat: (String, String) -> Unit,
+    onOpenGroup: (String, String) -> Unit,
+    onOpenChannel: (String, String) -> Unit,
+    onOpenRosters: () -> Unit,
+    onOpenGroups: () -> Unit,
 ) {
     val ui by nodeVm.state.collectAsState()
+    val feed by nodeVm.unifiedFeed.collectAsState()
     // rememberSaveable: scan-QR уводит в внешнюю CaptureActivity → под
     // «Don't keep activities»/memory-pressure MainActivity пересоздаётся;
     // диалог обязан переоткрыться, чтобы re-registered launcher принял
     // re-delivered scan-результат (ActivityResultRegistry переживает recreate).
     var showNewChat by rememberSaveable { mutableStateOf(false) }
+    // UX-unified: bottom-sheet для FAB. Не saveable — пересоздание ничего
+    // не теряет (внутри только три кнопки).
+    var showNewConv by remember { mutableStateOf(false) }
     // F10 S4b: pending invite, requires user confirmation перед accept'ом.
     var pendingInvite by remember { mutableStateOf<InviteUri?>(null) }
     if (showNewChat) {
@@ -77,6 +100,23 @@ fun ChatListScreen(
             onAcceptInvite = { invite ->
                 showNewChat = false
                 pendingInvite = invite
+            },
+        )
+    }
+    if (showNewConv) {
+        NewConversationSheet(
+            onDismiss = { showNewConv = false },
+            onNewChat = {
+                showNewConv = false
+                showNewChat = true
+            },
+            onNewGroup = {
+                showNewConv = false
+                onOpenGroups()
+            },
+            onNewChannel = {
+                showNewConv = false
+                onOpenRosters()
             },
         )
     }
@@ -121,112 +161,201 @@ fun ChatListScreen(
                 color = MaterialTheme.colorScheme.onBackground,
                 style = MaterialTheme.typography.displaySmall,
             )
-            Icon(
-                MinIcons.Search,
-                contentDescription = stringResource(R.string.newchat_title),
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .size(22.dp)
-                    .clickable { showNewChat = true },
-            )
         }
         NetworkBanner(peerCount = ui.peers.size)
-        if (ui.chats.isEmpty()) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                    stringResource(R.string.nearby_empty),
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(32.dp),
-                )
-            }
-        } else {
-            // MSGR-BLOCK: фильтруем заблокированные превью.
-            val visibleChats = remember(ui.chats, ui.blocked) {
-                ui.chats.filterNot { ui.blocked.contains(it.peerHashHex) }
-            }
-            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                items(visibleChats, key = { it.peerHashHex }) { c ->
-                    var menuOpen by remember { mutableStateOf(false) }
-                    var renameOpen by remember { mutableStateOf(false) }
-                    if (renameOpen) {
-                        RenameContactDialog(
-                            currentName = c.name,
-                            onDismiss = { renameOpen = false },
-                            onConfirm = { newName ->
-                                renameOpen = false
-                                nodeVm.setContactName(c.peerHashHex, newName)
-                            },
-                        )
-                    }
-                    Box {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .combinedClickable(
-                                    onClick = { onOpenChat(c.peerHashHex, c.name) },
-                                    onLongClick = { menuOpen = true },
-                                )
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Avatar(name = c.name, size = 46.dp)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    c.name,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    c.lastText.ifBlank { "—" },
-                                    color = MaterialTheme.minColors.text2,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (c.unread > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        c.unread.toString(),
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                }
-                            }
-                        }
-                        DropdownMenu(
-                            expanded = menuOpen,
-                            onDismissRequest = { menuOpen = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.chat_rename_contact)) },
-                                onClick = {
-                                    menuOpen = false
-                                    renameOpen = true
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (feed.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        stringResource(R.string.chats_empty),
+                        color = MaterialTheme.minColors.text2,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(32.dp),
+                    )
+                }
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(feed, key = { it.stableKey }) { item ->
+                        when (item) {
+                            is FeedItem.Direct -> DirectRow(
+                                item = item,
+                                onOpen = { onOpenChat(item.peerHashHex, item.title) },
+                                onRename = { newName ->
+                                    nodeVm.setContactName(item.peerHashHex, newName)
+                                },
+                                onBlock = {
+                                    nodeVm.setContactBlocked(item.peerHashHex, true)
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.chat_block_contact)) },
-                                onClick = {
-                                    menuOpen = false
-                                    nodeVm.setContactBlocked(c.peerHashHex, true)
-                                },
+                            is FeedItem.Group -> FeedRow(
+                                item = item,
+                                icon = MinIcons.Nearby,
+                                onClick = { onOpenGroup(item.groupIdHex, item.title) },
+                            )
+                            is FeedItem.Channel -> FeedRow(
+                                item = item,
+                                icon = MinIcons.Chat,
+                                onClick = { onOpenChannel(item.rosterIdHex, item.title) },
                             )
                         }
                     }
                 }
             }
+            FloatingActionButton(
+                onClick = { showNewConv = true },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(20.dp),
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = stringResource(R.string.new_conv_title),
+                )
+            }
         }
         BottomTabBar(current = current, onTab = onTab)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DirectRow(
+    item: FeedItem.Direct,
+    onOpen: () -> Unit,
+    onRename: (String) -> Unit,
+    onBlock: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
+    if (renameOpen) {
+        RenameContactDialog(
+            currentName = item.title,
+            onDismiss = { renameOpen = false },
+            onConfirm = { newName ->
+                renameOpen = false
+                onRename(newName)
+            },
+        )
+    }
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onOpen,
+                    onLongClick = { menuOpen = true },
+                )
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Avatar(name = item.title, size = 46.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    item.title,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    item.subtitle.ifBlank { "—" },
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (item.unread > 0) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        item.unread.toString(),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_rename_contact)) },
+                onClick = {
+                    menuOpen = false
+                    renameOpen = true
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_block_contact)) },
+                onClick = {
+                    menuOpen = false
+                    onBlock()
+                },
+            )
+        }
+    }
+}
+
+/**
+ * UX-unified: общий рендер для group/channel FeedItem. Без long-press
+ * меню (rename/block — внутри своих detail-экранов). Type-иконка — слева,
+ * квадратный bg с rounded corners, чтобы отличаться от круглого Avatar
+ * у 1:1.
+ */
+@Composable
+private fun FeedRow(
+    item: FeedItem,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+        ) {
+            Text(
+                item.title,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                item.subtitle.ifBlank { "—" },
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

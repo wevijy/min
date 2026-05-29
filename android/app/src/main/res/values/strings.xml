@@ -369,4 +369,13 @@
     <string name="group_leave_title">Покинуть группу?</string>
     <string name="group_leave_body">Вы покинете «%1$s». Локальные сообщения этой группы будут удалены.</string>
     <string name="group_leave_confirm">Покинуть</string>
+    <!-- UX-unified: пусто на главной + bottom-sheet нового разговора -->
+    <string name="chats_empty">Здесь появятся ваши чаты, группы и каналы. Нажмите +, чтобы начать.</string>
+    <string name="new_conv_title">Новый разговор</string>
+    <string name="new_conv_chat_title">Новый чат</string>
+    <string name="new_conv_chat_sub">Личный 1:1 чат с контактом</string>
+    <string name="new_conv_group_title">Новая группа</string>
+    <string name="new_conv_group_sub">Зашифрованная MLS-группа</string>
+    <string name="new_conv_channel_title">Новый канал</string>
+    <string name="new_conv_channel_sub">Канал или roster-группа через QR</string>
 </resources>
