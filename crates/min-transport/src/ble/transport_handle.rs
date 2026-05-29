@@ -88,6 +88,10 @@ pub fn start_ble_transport() -> (BleTransportHandle, BleRadioPort) {
                 }
                 BleInbound::PeerDisconnected { peer } => {
                     peers_conv.write().await.remove(&peer);
+                    // SEC-2: чистим partial-фрагменты дисконнект-нутого
+                    // пира, иначе `reasm.buffers` копит мусор для давно
+                    // ушедших peer'ов (memory leak).
+                    reasm.clear_peer(peer);
                     if events_tx
                         .send(TransportEvent::PeerDisconnected(TransportAddr::Ble(peer)))
                         .await
