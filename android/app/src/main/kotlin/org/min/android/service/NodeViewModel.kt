@@ -23,6 +23,7 @@ import org.min.android.GroupRole
 import org.min.android.GroupStore
 import org.min.android.InviteUri
 import org.min.android.MinApp
+import org.min.android.PendingCreateName
 import org.min.android.PrefSealer
 import org.min.android.SealingContactPrefs
 import org.min.android.di.AppContainer
@@ -297,12 +298,32 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         refreshGroups()
         loadGroupHistory()
         loadMyDestHash()
+        restorePendingCreateNames()
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
                 binder.events.collect { ev -> reduce(ev) }
             }
         }
+    }
+
+    /**
+     * UX-bug-2: rehydrate [pendingCreateNames] from sealed prefs so that a
+     * `GroupCreated` event arriving after process restart still finds the
+     * UI-side name and writes it to [GroupStore]. Entries older than
+     * [PENDING_NAME_MAX_AGE_MS] are dropped (Rust side does not remember
+     * the request after its own restart; carrying them would mis-name a
+     * future, unrelated owner-create).
+     */
+    private fun restorePendingCreateNames() {
+        val now = System.currentTimeMillis()
+        val survivors = groupStore.prunePendingCreateNames(
+            nowMs = now,
+            maxAgeMs = PENDING_NAME_MAX_AGE_MS,
+        )
+        if (survivors.isEmpty()) return
+        survivors.forEach { pendingCreateNames.addLast(it.name) }
+        Timber.d("restored %d pending group name(s) from sealed-prefs", survivors.size)
     }
 
     private fun loadMyDestHash() {
@@ -360,6 +381,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         pendingCreateNames.addLast(trimmed)
+        // UX-bug-2: shadow into sealed prefs so the name survives a process
+        // death between this call and the async `GroupCreated` event.
+        groupStore.addPendingCreateName(trimmed, System.currentTimeMillis())
         val nodeApi = getApplication<MinApp>().nodeApi
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -368,8 +392,37 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 Timber.w(it, "createGroup failed")
                 // Откатить имя на случай отказа FFI (не было события)
                 pendingCreateNames.remove(trimmed)
+                syncPendingCreateNamesToPrefs()
             }
         }
+    }
+
+    /**
+     * UX-bug-2: re-serialize the in-memory [pendingCreateNames] into sealed
+     * prefs. Called whenever a name is popped (consumed by `GroupCreated`)
+     * or rolled back (FFI failure). Cheap: queue typically holds 0–2 items.
+     * Timestamps are preserved across the roundtrip by matching surviving
+     * names against the persisted snapshot; names that no longer exist in
+     * memory are dropped, names without a recorded timestamp default to
+     * `now` (covers the rare race where memory has more than prefs).
+     *
+     * Honest limitation: two queued items sharing the SAME name
+     * (`["X","X"]` ↔ `[(X,t1),(X,t2)]`) re-bind to `t1` after the first
+     * consume even though the survivor is logically `t2`. The name itself
+     * is correct; only its TTL-expiry shifts (preserved longer, never
+     * shorter). Acceptable: group-name uniqueness is a soft UX nudge.
+     */
+    private fun syncPendingCreateNamesToPrefs() {
+        val now = System.currentTimeMillis()
+        val persistedByName = groupStore.loadPendingCreateNames()
+            .groupBy { it.name }
+            .mapValues { (_, v) -> ArrayDeque(v.map { it.createdAtMs }) }
+            .toMutableMap()
+        val rebuilt = pendingCreateNames.map { name ->
+            val ts = persistedByName[name]?.removeFirstOrNull() ?: now
+            PendingCreateName(name = name, createdAtMs = ts)
+        }
+        groupStore.replacePendingCreateNames(rebuilt)
     }
 
     /** F11-S4: добавить участника в существующую группу (admin/owner action). */
@@ -977,6 +1030,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     pendingNames = pendingCreateNames,
                     previousMembership = ev.previousMembership,
                 )
+                // UX-bug-2: owner-path consumed (or left untouched) the queue;
+                // mirror the new in-memory state to sealed prefs so the next
+                // process restart hydrates the right names.
+                syncPendingCreateNamesToPrefs()
                 if (isRejoin) {
                     val gid = ev.groupIdHex.lowercase()
                     val now = System.currentTimeMillis()
@@ -1739,6 +1796,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         //   сетевую задержку, чтобы не моргать).
         const val TYPING_SEND_DEBOUNCE_MS = 5_000L
         const val TYPING_VISIBLE_MS = 8_000L
+
+        // UX-bug-2: TTL для persisted pendingCreateNames. После рестарта
+        // entries старше cutoff удаляются — Rust-сторона после своего
+        // рестарта не помнит pending create-request, и сохранённое имя
+        // может ошибочно прилипнуть к будущему unrelated owner-эвенту.
+        // 5 минут = balance: достаточно для обычного process-restart cycle,
+        // мало для случайного misalignment'а.
+        const val PENDING_NAME_MAX_AGE_MS = 5 * 60 * 1000L
     }
 }
 

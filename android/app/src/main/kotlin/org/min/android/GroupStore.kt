@@ -38,6 +38,15 @@ class GroupStore(private val prefs: ContactPrefs) {
     private fun membersKey(g: String) = "group.${gid(g)}.members"
     private val indexKey = "groups.index"
 
+    /**
+     * UX-bug-2: persistent FIFO queue of names awaiting their `GroupCreated`
+     * event. In-memory mirror lives in `NodeViewModel.pendingCreateNames`;
+     * sealed prefs is the crash-safe shadow so the name survives a process
+     * death between `createGroup()` and the async owner-path event. CSV of
+     * `<ts_ms>:<percent_encoded_name>` entries, FIFO-order.
+     */
+    private val pendingNamesKey = "groups.pending_names.queue"
+
     /** Сохранённое имя группы, либо `null` (тогда UI рисует hex prefix). */
     fun nameFor(groupIdHex: String): String? = prefs.getString(nameKey(groupIdHex))
 
@@ -130,4 +139,113 @@ class GroupStore(private val prefs: ContactPrefs) {
             }
         }
     }
+
+    // === UX-bug-2: persistent pendingCreateNames queue ===
+
+    /**
+     * UX-bug-2: load the FIFO queue of pending create-names (oldest-first)
+     * along with their creation timestamp (ms since epoch). Names whose
+     * percent-decoding fails are silently skipped (corruption-tolerant).
+     */
+    fun loadPendingCreateNames(): List<PendingCreateName> {
+        val csv = prefs.getString(pendingNamesKey) ?: return emptyList()
+        val out = ArrayList<PendingCreateName>()
+        for (entry in csv.split(',')) {
+            if (entry.isBlank()) continue
+            val idx = entry.indexOf(':')
+            if (idx <= 0) continue
+            val ts = entry.substring(0, idx).toLongOrNull() ?: continue
+            val name = runCatching { percentDecode(entry.substring(idx + 1)) }
+                .getOrNull() ?: continue
+            if (name.isEmpty()) continue
+            out.add(PendingCreateName(name = name, createdAtMs = ts))
+        }
+        return out
+    }
+
+    /**
+     * UX-bug-2: append a fresh pending name to the tail of the persisted
+     * FIFO queue (mirror of in-memory `ArrayDeque.addLast`). `nowMs` —
+     * caller-supplied wallclock; tests inject deterministic values.
+     */
+    fun addPendingCreateName(name: String, nowMs: Long) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val current = loadPendingCreateNames().toMutableList()
+        current.add(PendingCreateName(name = trimmed, createdAtMs = nowMs))
+        writePendingCreateNames(current)
+    }
+
+    /**
+     * UX-bug-2: full-rewrite the persisted queue from the given snapshot.
+     * Used after an in-memory `removeFirstOrNull` / `remove` to keep the
+     * persisted shadow consistent. Empty list — clear the key entirely.
+     */
+    fun replacePendingCreateNames(items: List<PendingCreateName>) {
+        writePendingCreateNames(items)
+    }
+
+    /**
+     * UX-bug-2: drop entries whose `createdAtMs` is older than
+     * `nowMs - maxAgeMs`. Returns the surviving list (also persisted).
+     * Used at VM init to evict stale names where the corresponding
+     * `GroupCreated` event will never arrive (e.g. Rust process forgot
+     * the request across reboot).
+     */
+    fun prunePendingCreateNames(nowMs: Long, maxAgeMs: Long): List<PendingCreateName> {
+        val cutoff = nowMs - maxAgeMs
+        val survivors = loadPendingCreateNames().filter { it.createdAtMs >= cutoff }
+        writePendingCreateNames(survivors)
+        return survivors
+    }
+
+    private fun writePendingCreateNames(items: List<PendingCreateName>) {
+        if (items.isEmpty()) {
+            prefs.remove(pendingNamesKey)
+            return
+        }
+        val csv = items.joinToString(",") { "${it.createdAtMs}:${percentEncode(it.name)}" }
+        prefs.putString(pendingNamesKey, csv)
+    }
+
+    /** Percent-encode `%`, `,`, `:` so a name with any of them survives CSV roundtrip. */
+    private fun percentEncode(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (ch in s) {
+            when (ch) {
+                '%' -> sb.append("%25")
+                ',' -> sb.append("%2C")
+                ':' -> sb.append("%3A")
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun percentDecode(s: String): String {
+        if ('%' !in s) return s
+        val sb = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            val ch = s[i]
+            if (ch == '%' && i + 2 < s.length) {
+                val hex = s.substring(i + 1, i + 3)
+                val code = hex.toInt(16) // throws on bad hex → caller treats as corruption
+                sb.append(code.toChar())
+                i += 3
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString()
+    }
 }
+
+/**
+ * UX-bug-2: one persisted entry of the pending-create-names queue.
+ * `createdAtMs` is the wallclock at the moment of [GroupStore.addPendingCreateName];
+ * used to evict stale entries after a process death + Rust state loss
+ * (default cutoff = 5 min, defined by caller).
+ */
+data class PendingCreateName(val name: String, val createdAtMs: Long)
