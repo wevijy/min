@@ -155,4 +155,93 @@ class GroupStoreTest {
         assertEquals(listOf(H1), rehydrated.knownMembers(G1))
         assertEquals(listOf(G1), rehydrated.allGroupIds())
     }
+
+    // ===== UX-bug-2: pendingCreateNames persistence =====
+
+    @Test
+    fun pending_names_empty_by_default() {
+        val s = GroupStore(FakeGroupPrefs())
+        assertTrue(s.loadPendingCreateNames().isEmpty())
+    }
+
+    @Test
+    fun add_pending_name_roundtrips_via_prefs() {
+        val prefs = FakeGroupPrefs()
+        GroupStore(prefs).addPendingCreateName("Семья", 1_000L)
+        GroupStore(prefs).addPendingCreateName("Work", 2_000L)
+        val rehydrated = GroupStore(prefs).loadPendingCreateNames()
+        assertEquals(
+            listOf(
+                PendingCreateName("Семья", 1_000L),
+                PendingCreateName("Work", 2_000L),
+            ),
+            rehydrated,
+        )
+    }
+
+    @Test
+    fun add_pending_name_trims_blank_dropped() {
+        val s = GroupStore(FakeGroupPrefs())
+        s.addPendingCreateName("   ", 10L)
+        assertTrue(s.loadPendingCreateNames().isEmpty())
+        s.addPendingCreateName("  X  ", 11L)
+        assertEquals(listOf(PendingCreateName("X", 11L)), s.loadPendingCreateNames())
+    }
+
+    @Test
+    fun replace_pending_names_overwrites_fully() {
+        val s = GroupStore(FakeGroupPrefs())
+        s.addPendingCreateName("A", 1L)
+        s.addPendingCreateName("B", 2L)
+        s.replacePendingCreateNames(listOf(PendingCreateName("C", 3L)))
+        assertEquals(listOf(PendingCreateName("C", 3L)), s.loadPendingCreateNames())
+    }
+
+    @Test
+    fun replace_pending_names_empty_clears_key() {
+        val s = GroupStore(FakeGroupPrefs())
+        s.addPendingCreateName("A", 1L)
+        s.replacePendingCreateNames(emptyList())
+        assertTrue(s.loadPendingCreateNames().isEmpty())
+    }
+
+    @Test
+    fun prune_pending_names_drops_expired_only() {
+        val s = GroupStore(FakeGroupPrefs())
+        s.addPendingCreateName("old", 1_000L)
+        s.addPendingCreateName("fresh", 6_000L)
+        val survivors = s.prunePendingCreateNames(nowMs = 7_000L, maxAgeMs = 5_000L)
+        assertEquals(listOf(PendingCreateName("fresh", 6_000L)), survivors)
+        // Persisted state matches return value.
+        assertEquals(survivors, s.loadPendingCreateNames())
+    }
+
+    @Test
+    fun prune_pending_names_idempotent_when_all_fresh() {
+        val s = GroupStore(FakeGroupPrefs())
+        s.addPendingCreateName("a", 1_000L)
+        s.addPendingCreateName("b", 2_000L)
+        val before = s.loadPendingCreateNames()
+        val after = s.prunePendingCreateNames(nowMs = 2_500L, maxAgeMs = 10_000L)
+        assertEquals(before, after)
+    }
+
+    @Test
+    fun pending_names_survive_special_chars_csv_safe() {
+        // Comma + colon + percent must roundtrip — they collide with the CSV
+        // delimiter, the `<ts>:<name>` separator, and the escape marker.
+        val prefs = FakeGroupPrefs()
+        GroupStore(prefs).addPendingCreateName("a,b:c%d", 42L)
+        val out = GroupStore(prefs).loadPendingCreateNames()
+        assertEquals(listOf(PendingCreateName("a,b:c%d", 42L)), out)
+    }
+
+    @Test
+    fun load_pending_names_skips_corrupted_entries() {
+        // Manually plant a malformed entry; loader must tolerate and skip.
+        val prefs = FakeGroupPrefs()
+        prefs.putString("groups.pending_names.queue", "garbage,42:ok,not_a_ts:nope")
+        val out = GroupStore(prefs).loadPendingCreateNames()
+        assertEquals(listOf(PendingCreateName("ok", 42L)), out)
+    }
 }
