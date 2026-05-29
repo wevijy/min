@@ -88,10 +88,12 @@ object AppLockCrypto {
      * Tradeoff (security↔UX): агрессивный lockout сильнее тормозит
      * перебор 10^4 комбинаций, но штрафует fat-finger. Кривая
      * щадит 1–2 промаха (типовая опечатка), резко растёт с 3-го.
-     * Счётчик in-memory (рестарт = сброс) — приемлемо: blob
-     * Keystore-sealed, offline-перебор требует hardware-key, так
-     * что throttle защищает лишь от runtime-перебора на
-     * разблокированном устройстве (≈модель угроз app-lock'а).
+     *
+     * Счётчик persistent (BUG-NEW-5): хранится в [SharedPreferences]
+     * и инкрементируется ДО самой проверки PIN'а (на verify-стороне
+     * в [AppLockVault.verify]). Это закрывает ADB-loop bypass — атакующий
+     * с `am force-stop` + re-spawn не может сбросить счётчик: значение
+     * закоммичено sync'но до того, как process успеет упасть.
      */
     fun throttleDelayMs(failedAttempts: Int): Long = when {
         failedAttempts <= 0 -> 0L

@@ -18,7 +18,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -233,16 +235,23 @@ private fun PinSetDialog(
     )
 }
 
-/** Диалог проверки текущего PIN (для смены). */
+/**
+ * Диалог проверки текущего PIN (для смены). BUG-NEW-5: [verify] —
+ * suspend, throttle применяется внутри [AppLockVault.verify], кнопка
+ * заблокирована во время in-flight проверки чтобы не плодить параллельные
+ * попытки.
+ */
 @Composable
 private fun PinVerifyDialog(
     title: String,
-    verify: (String) -> Boolean,
+    verify: suspend (String) -> Boolean,
     onSuccess: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var pin by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
+    var inFlight by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -263,8 +272,18 @@ private fun PinVerifyDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = AppLockCrypto.isValidPin(pin),
-                onClick = { if (verify(pin)) onSuccess() else wrong = true },
+                enabled = AppLockCrypto.isValidPin(pin) && !inFlight,
+                onClick = {
+                    if (inFlight) return@TextButton
+                    inFlight = true
+                    scope.launch {
+                        try {
+                            if (verify(pin)) onSuccess() else wrong = true
+                        } finally {
+                            inFlight = false
+                        }
+                    }
+                },
             ) { Text(stringResource(R.string.applock_continue)) }
         },
         dismissButton = {

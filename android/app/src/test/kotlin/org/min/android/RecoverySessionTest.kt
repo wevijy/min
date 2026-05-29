@@ -19,13 +19,20 @@ class RecoverySessionTest {
     private class FakeStore : LockStore {
         val strings = mutableMapOf<String, String?>()
         val bools = mutableMapOf<String, Boolean>()
+        val ints = mutableMapOf<String, Int>()
         var writes = 0
         override fun string(key: String): String? = strings[key]
         override fun bool(key: String): Boolean = bools[key] ?: false
-        override fun write(strings: Map<String, String?>, bools: Map<String, Boolean>) {
+        override fun int(key: String): Int = ints[key] ?: 0
+        override fun write(
+            strings: Map<String, String?>,
+            bools: Map<String, Boolean>,
+            ints: Map<String, Int>,
+        ) {
             writes++
             strings.forEach { (k, v) -> if (v == null) this.strings.remove(k) else this.strings[k] = v }
             bools.forEach { (k, v) -> this.bools[k] = v }
+            ints.forEach { (k, v) -> this.ints[k] = v }
         }
     }
 

@@ -102,6 +102,9 @@ dependencies {
     implementation("com.jakewharton.timber:timber:5.0.1") // structured logging
 
     testImplementation("junit:junit:4.13.2")
+    // BUG-NEW-5: suspend AppLockVault.verify() требует runTest для
+    // плоских plain-JVM unit-тестов (без instrumented-инфры).
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 
     // SEC-1c: on-device proof (реальный Keystore-cipher + ciphertext-на-диске
     // + legacy-миграция). Только test-scope, в APK не попадает.
