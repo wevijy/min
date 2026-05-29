@@ -25,19 +25,17 @@ use std::sync::Arc;
 
 use min_crypto::{at_rest, backup, recovery};
 use min_identity::storage::{save_identity, StorageError};
-use sha2::{Digest, Sha256};
 use min_identity::{mnemonic, Destination, PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
-use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
-use min_store::roster_invite;
 use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
     SendStatus as CoreSendStatus,
 };
 use min_node::{node_loop, NodeContext};
 use min_packet::ProofKind as CoreProofKind;
-use min_transport::{
-    start_ble_transport, BleInbound, Iface, MultiTransport, TransportAddr,
-};
+use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
+use min_store::roster_invite;
+use min_transport::{start_ble_transport, BleInbound, Iface, MultiTransport, TransportAddr};
+use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
@@ -103,20 +101,14 @@ fn hashed_stem(salt: &[u8], name: &str) -> String {
 }
 
 /// SEC-13: путь identity-файла под hashed-стем (после миграции legacy).
-fn identity_file_path(
-    config_dir: &std::path::Path,
-    name: &str,
-) -> Result<PathBuf, FfiError> {
+fn identity_file_path(config_dir: &std::path::Path, name: &str) -> Result<PathBuf, FfiError> {
     validate_identity_name(name)?;
     let salt = name_salt(config_dir)?;
     Ok(config_dir.join(format!("{}.{}", hashed_stem(&salt, name), IDENTITY_EXT)))
 }
 
 /// SEC-13: путь sealed-entropy файла (SEED_EXT) под hashed-стем.
-fn seed_file_path(
-    config_dir: &std::path::Path,
-    name: &str,
-) -> Result<PathBuf, FfiError> {
+fn seed_file_path(config_dir: &std::path::Path, name: &str) -> Result<PathBuf, FfiError> {
     validate_identity_name(name)?;
     let salt = name_salt(config_dir)?;
     Ok(config_dir.join(format!("{}.{}", hashed_stem(&salt, name), SEED_EXT)))
@@ -125,10 +117,7 @@ fn seed_file_path(
 /// SEC-13: одноразовая миграция `{name}.identity`/`{name}.seed` → hashed.
 /// Атомарный rename (одна ФС → одна inode); если нового файла нет и
 /// legacy есть — переименовать. Безопасно при отсутствии legacy.
-fn migrate_legacy_pair_if_needed(
-    config_dir: &std::path::Path,
-    name: &str,
-) -> Result<(), FfiError> {
+fn migrate_legacy_pair_if_needed(config_dir: &std::path::Path, name: &str) -> Result<(), FfiError> {
     let io = |e: std::io::Error| FfiError::Io(e.to_string());
     let new_id = identity_file_path(config_dir, name)?;
     let new_seed = seed_file_path(config_dir, name)?;
@@ -208,9 +197,7 @@ impl From<recovery::RecoveryError> for FfiError {
             // re-auth. Kotlin-сторона трактует ЛЮБОЙ err `recovery_unwrap_
             // dek` как «не тот пароль» (gate + throttle, S4).
             R::WrongPassword => FfiError::InvalidArgument("wrong recovery password".into()),
-            R::NotRecovery | R::UnsupportedVersion(_) => {
-                FfiError::InvalidArgument(err.to_string())
-            }
+            R::NotRecovery | R::UnsupportedVersion(_) => FfiError::InvalidArgument(err.to_string()),
             R::Kdf(m) => FfiError::Identity(format!("argon2: {m}")),
         }
     }
@@ -328,7 +315,9 @@ fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
     let lower = p.chars().any(|c| c.is_lowercase());
     let upper = p.chars().any(|c| c.is_uppercase());
     let digit = p.chars().any(|c| c.is_ascii_digit());
-    let symbol = p.chars().any(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    let symbol = p
+        .chars()
+        .any(|c| !c.is_alphanumeric() && !c.is_whitespace());
     let classes = [lower, upper, digit, symbol]
         .into_iter()
         .filter(|present| *present)
@@ -345,12 +334,7 @@ fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
 
 /// SEC-17: encode V1 (16-байт entropy) или V2 (32-байт). 12-слов
 /// идентичен pre-SEC-17 layout (regression-safe).
-fn backup_bundle_encode(
-    entropy: &[u8],
-    dek: &[u8; 32],
-    name: &str,
-    db: &[u8],
-) -> Vec<u8> {
+fn backup_bundle_encode(entropy: &[u8], dek: &[u8; 32], name: &str, db: &[u8]) -> Vec<u8> {
     let name_b = name.as_bytes();
     match entropy.len() {
         mnemonic::ENTROPY_LEN => {
@@ -376,9 +360,9 @@ fn backup_bundle_encode(
             out.extend_from_slice(db);
             out
         }
-        other => panic!(
-            "backup_bundle_encode: unsupported entropy length {other} (expected 16 or 32)"
-        ),
+        other => {
+            panic!("backup_bundle_encode: unsupported entropy length {other} (expected 16 or 32)")
+        }
     }
 }
 
@@ -541,10 +525,7 @@ pub fn backup_export(
 /// `dek` в Keystore → [`backup_import_apply`]. Two-phase устраняет
 /// brick-окно DEK-handoff.
 #[uniffi::export]
-pub fn backup_import_parse(
-    blob: Vec<u8>,
-    secret: BackupSecret,
-) -> Result<BackupContent, FfiError> {
+pub fn backup_import_parse(blob: Vec<u8>, secret: BackupSecret) -> Result<BackupContent, FfiError> {
     let bundle = match secret {
         BackupSecret::Passphrase { passphrase } => {
             backup::unwrap_with_passphrase(&blob, &passphrase)?
@@ -1014,7 +995,9 @@ pub enum NodeEvent {
     },
     /// MSGR-TYPING: peer прислал typing-marker. UI показывает «X печатает…»
     /// 8 секунд; каждый новый event продлевает таймер. Verified-only.
-    TypingReceived { peer_hash_hex: String },
+    TypingReceived {
+        peer_hash_hex: String,
+    },
     /// GROUP-leave-wire S2: owner получил от member'а сигнал «я выхожу».
     /// node.rs уже выполнил `roster_remove_member`. UI обновляет список.
     /// `member_source_hash_hex` = truncated 16B dest_hash отправителя.
@@ -1033,7 +1016,9 @@ pub enum NodeEvent {
     /// GROUP-remove-wire S2: меня удалили из roster R. node.rs выполнил
     /// `roster_delete(R)` локально. UI закрывает RosterViewScreen и
     /// скрывает roster из списка.
-    RosterRemovedSelf { roster_id_hex: String },
+    RosterRemovedSelf {
+        roster_id_hex: String,
+    },
     /// GROUP-FS F4: MLS-группа создана локально (через `create_group`-команду
     /// либо через handle_welcome от owner'а). `group_id_hex` = `Session::
     /// group_id_bytes` (hex). `members_hex` — известные на этот момент
@@ -1183,274 +1168,274 @@ impl From<min_store::ReactionSide> for ReactionSide {
 /// forward-compat страховку для будущих internal-only вариантов.
 fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
     let ev = match core {
-            CoreEvent::AnnounceReceived {
-                destination_hash,
-                identity_hash,
-                app_data,
-            } => NodeEvent::AnnounceReceived {
-                destination_hash_hex: hex::encode(destination_hash),
-                identity_hash_hex: hex::encode(identity_hash),
-                app_data: String::from_utf8_lossy(&app_data).into_owned(),
-            },
-            CoreEvent::LxmfReceived {
-                source_hash,
-                timestamp,
-                title,
-                content,
-                verified,
-                reply_quote,
-                image,
-                files,
-                resource_rhash_hex,
-                via_relay,
-            } => NodeEvent::LxmfReceived {
-                source_hash_hex: hex::encode(source_hash),
-                timestamp_unix: timestamp,
-                title: String::from_utf8_lossy(&title).into_owned(),
-                content: String::from_utf8_lossy(&content).into_owned(),
-                verified,
-                reply_quote,
-                image: image.map(|(name, bytes)| Attachment { name, bytes }),
-                files: files
-                    .into_iter()
-                    .map(|(name, bytes)| Attachment { name, bytes })
-                    .collect(),
-                resource_rhash_hex,
-                via_relay,
-            },
-            CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
-                addr: fmt_transport_addr(&addr),
-            },
-            CoreEvent::PeerDisconnected { addr } => NodeEvent::PeerDisconnected {
-                addr: fmt_transport_addr(&addr),
-            },
-            CoreEvent::LinkEstablished { link_id, role } => NodeEvent::LinkEstablished {
-                link_id_hex: hex::encode(link_id),
+        CoreEvent::AnnounceReceived {
+            destination_hash,
+            identity_hash,
+            app_data,
+        } => NodeEvent::AnnounceReceived {
+            destination_hash_hex: hex::encode(destination_hash),
+            identity_hash_hex: hex::encode(identity_hash),
+            app_data: String::from_utf8_lossy(&app_data).into_owned(),
+        },
+        CoreEvent::LxmfReceived {
+            source_hash,
+            timestamp,
+            title,
+            content,
+            verified,
+            reply_quote,
+            image,
+            files,
+            resource_rhash_hex,
+            via_relay,
+        } => NodeEvent::LxmfReceived {
+            source_hash_hex: hex::encode(source_hash),
+            timestamp_unix: timestamp,
+            title: String::from_utf8_lossy(&title).into_owned(),
+            content: String::from_utf8_lossy(&content).into_owned(),
+            verified,
+            reply_quote,
+            image: image.map(|(name, bytes)| Attachment { name, bytes }),
+            files: files
+                .into_iter()
+                .map(|(name, bytes)| Attachment { name, bytes })
+                .collect(),
+            resource_rhash_hex,
+            via_relay,
+        },
+        CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
+            addr: fmt_transport_addr(&addr),
+        },
+        CoreEvent::PeerDisconnected { addr } => NodeEvent::PeerDisconnected {
+            addr: fmt_transport_addr(&addr),
+        },
+        CoreEvent::LinkEstablished { link_id, role } => NodeEvent::LinkEstablished {
+            link_id_hex: hex::encode(link_id),
+            role: role.into(),
+        },
+        CoreEvent::LinkIdentified { link_id, pubkey64 } => NodeEvent::LinkIdentified {
+            link_id_hex: hex::encode(link_id),
+            pubkey64_hex: hex::encode(pubkey64),
+        },
+        CoreEvent::SendReceipt { send_id, status } => NodeEvent::SendReceipt {
+            send_id,
+            status: status.into(),
+        },
+        CoreEvent::SecureSessionEstablished { dest_hash, role } => {
+            NodeEvent::SecureSessionEstablished {
+                dest_hex: hex::encode(dest_hash),
                 role: role.into(),
-            },
-            CoreEvent::LinkIdentified { link_id, pubkey64 } => NodeEvent::LinkIdentified {
-                link_id_hex: hex::encode(link_id),
-                pubkey64_hex: hex::encode(pubkey64),
-            },
-            CoreEvent::SendReceipt { send_id, status } => NodeEvent::SendReceipt {
-                send_id,
-                status: status.into(),
-            },
-            CoreEvent::SecureSessionEstablished { dest_hash, role } => {
-                NodeEvent::SecureSessionEstablished {
-                    dest_hex: hex::encode(dest_hash),
-                    role: role.into(),
-                }
             }
-            CoreEvent::SecureSessionFailed { dest_hash, reason } => {
-                NodeEvent::SecureSessionFailed {
-                    dest_hex: hex::encode(dest_hash),
-                    reason,
-                }
-            }
-            CoreEvent::ResourceSendProgress { send_id, progress } => {
-                NodeEvent::ResourceSendProgress { send_id, progress }
-            }
-            CoreEvent::ResourceReceiveProgress { rhash_hex, progress } => {
-                NodeEvent::ResourceReceiveProgress { rhash_hex, progress }
-            }
-            CoreEvent::ReadReceiptApplied {
-                peer_hash,
-                read_to_f64,
-                count,
-            } => NodeEvent::ReadReceiptApplied {
-                peer_hash_hex: hex::encode(peer_hash),
-                read_to_f64,
-                count,
-            },
-            CoreEvent::ReactionApplied {
-                peer_hash,
-                target_ts_f64,
-                emoji,
-                side,
-                count,
-            } => NodeEvent::ReactionApplied {
-                peer_hash_hex: hex::encode(peer_hash),
-                target_ts_f64,
-                emoji,
-                side: side.into(),
-                count,
-            },
-            CoreEvent::OutboxLxmfTimestampSet { send_id, ts_f64 } => {
-                NodeEvent::OutboxLxmfTimestampSet { send_id, ts_f64 }
-            }
-            CoreEvent::ChannelPostReceived {
-                roster_id_hex,
-                source_hash,
-                timestamp,
-                content,
-                relayed_from_hex,
-            } => NodeEvent::ChannelPostReceived {
-                roster_id_hex,
-                source_hash_hex: hex::encode(source_hash),
-                timestamp_unix: timestamp,
-                content: String::from_utf8_lossy(&content).into_owned(),
-                relayed_from_hex,
-            },
-            CoreEvent::EditApplied {
-                peer_hash,
-                target_ts_f64,
-                new_content,
-                edit_at_ms,
-                count,
-            } => NodeEvent::EditApplied {
-                peer_hash_hex: hex::encode(peer_hash),
-                target_ts_f64,
-                new_content: String::from_utf8_lossy(&new_content).into_owned(),
-                edit_at_ms,
-                count,
-            },
-            CoreEvent::DeleteApplied {
-                peer_hash,
-                target_ts_f64,
-                deleted_at_ms,
-                count,
-            } => NodeEvent::DeleteApplied {
-                peer_hash_hex: hex::encode(peer_hash),
-                target_ts_f64,
-                deleted_at_ms,
-                count,
-            },
-            CoreEvent::TypingReceived { peer_hash } => NodeEvent::TypingReceived {
-                peer_hash_hex: hex::encode(peer_hash),
-            },
-            CoreEvent::RosterMemberLeft {
-                roster_id_hex,
-                member_source_hash,
-            } => NodeEvent::RosterMemberLeft {
-                roster_id_hex,
-                member_source_hash_hex: hex::encode(member_source_hash),
-            },
-            CoreEvent::RosterMemberRemoved {
-                roster_id_hex,
-                member_identity_hex,
-            } => NodeEvent::RosterMemberRemoved {
-                roster_id_hex,
-                member_identity_hex,
-            },
-            CoreEvent::RosterRemovedSelf { roster_id_hex } => {
-                NodeEvent::RosterRemovedSelf { roster_id_hex }
-            }
-            CoreEvent::GroupCreated {
-                group_id,
-                members,
-                previous_membership,
-            } => NodeEvent::GroupCreated {
-                group_id_hex: hex::encode(&group_id),
-                members_hex: members.iter().map(hex::encode).collect(),
-                previous_membership,
-            },
-            CoreEvent::GroupMemberInviteFailed {
-                group_id,
-                member_source_hash,
-                reason,
-            } => NodeEvent::GroupMemberInviteFailed {
-                group_id_hex: hex::encode(&group_id),
-                member_source_hash_hex: hex::encode(member_source_hash),
-                reason,
-            },
-            CoreEvent::GroupMessageReceived {
-                group_id,
-                sender,
-                plaintext,
-            } => NodeEvent::GroupMessageReceived {
-                group_id_hex: hex::encode(&group_id),
-                sender_hex: hex::encode(sender),
-                plaintext,
-            },
-            CoreEvent::GroupMemberAdded {
-                group_id,
-                member_dest_hash,
-                new_epoch,
-            } => NodeEvent::GroupMemberAdded {
-                group_id_hex: hex::encode(&group_id),
-                member_dest_hash_hex: hex::encode(member_dest_hash),
-                new_epoch,
-            },
-            CoreEvent::GroupCommitApplied {
-                group_id,
-                new_epoch,
-            } => NodeEvent::GroupCommitApplied {
-                group_id_hex: hex::encode(&group_id),
-                new_epoch,
-            },
-            CoreEvent::GroupMemberRemoved {
-                group_id,
-                member_dest_hash,
-                new_epoch,
-            } => NodeEvent::GroupMemberRemoved {
-                group_id_hex: hex::encode(&group_id),
-                member_dest_hash_hex: hex::encode(member_dest_hash),
-                new_epoch,
-            },
-            CoreEvent::GroupLeft { group_id } => NodeEvent::GroupLeft {
-                group_id_hex: hex::encode(&group_id),
-            },
-            CoreEvent::GroupMemberLeft {
-                group_id,
-                member_identity_hash,
-            } => NodeEvent::GroupMemberLeft {
-                group_id_hex: hex::encode(&group_id),
-                member_identity_hash_hex: hex::encode(member_identity_hash),
-            },
-            CoreEvent::GroupKicked { group_id } => NodeEvent::GroupKicked {
-                group_id_hex: hex::encode(&group_id),
-            },
-            CoreEvent::GroupMemberBlocked {
-                group_id,
-                member_dest_hash,
-                inserted,
-            } => NodeEvent::GroupMemberBlocked {
-                group_id_hex: hex::encode(&group_id),
-                member_dest_hash_hex: hex::encode(member_dest_hash),
-                inserted,
-            },
-            CoreEvent::GroupMemberUnblocked {
-                group_id,
-                member_dest_hash,
-                removed,
-            } => NodeEvent::GroupMemberUnblocked {
-                group_id_hex: hex::encode(&group_id),
-                member_dest_hash_hex: hex::encode(member_dest_hash),
-                removed,
-            },
-            CoreEvent::GroupMemberBlockedReject {
-                group_id,
-                member_dest_hash,
-            } => NodeEvent::GroupMemberBlockedReject {
-                group_id_hex: hex::encode(&group_id),
-                member_dest_hash_hex: hex::encode(member_dest_hash),
-            },
-            CoreEvent::InviteTokenGenerated { group_id, token } => {
-                NodeEvent::InviteTokenGenerated {
-                    group_id_hex: hex::encode(&group_id),
-                    token_hex: hex::encode(token),
-                }
-            }
-            CoreEvent::QrInviteAccepted {
-                group_id,
-                scanner_dest_hash,
-            } => NodeEvent::QrInviteAccepted {
-                group_id_hex: hex::encode(&group_id),
-                scanner_dest_hash_hex: hex::encode(scanner_dest_hash),
-            },
-            CoreEvent::SessionDesyncDetected {
-                peer_credential_pk,
-                own_epoch,
-                peer_epoch,
-            } => NodeEvent::SessionDesyncDetected {
-                peer_credential_pk_hex: hex::encode(peer_credential_pk),
-                own_epoch,
-                peer_epoch,
-            },
-        };
-        Some(ev)
-    }
+        }
+        CoreEvent::SecureSessionFailed { dest_hash, reason } => NodeEvent::SecureSessionFailed {
+            dest_hex: hex::encode(dest_hash),
+            reason,
+        },
+        CoreEvent::ResourceSendProgress { send_id, progress } => {
+            NodeEvent::ResourceSendProgress { send_id, progress }
+        }
+        CoreEvent::ResourceReceiveProgress {
+            rhash_hex,
+            progress,
+        } => NodeEvent::ResourceReceiveProgress {
+            rhash_hex,
+            progress,
+        },
+        CoreEvent::ReadReceiptApplied {
+            peer_hash,
+            read_to_f64,
+            count,
+        } => NodeEvent::ReadReceiptApplied {
+            peer_hash_hex: hex::encode(peer_hash),
+            read_to_f64,
+            count,
+        },
+        CoreEvent::ReactionApplied {
+            peer_hash,
+            target_ts_f64,
+            emoji,
+            side,
+            count,
+        } => NodeEvent::ReactionApplied {
+            peer_hash_hex: hex::encode(peer_hash),
+            target_ts_f64,
+            emoji,
+            side: side.into(),
+            count,
+        },
+        CoreEvent::OutboxLxmfTimestampSet { send_id, ts_f64 } => {
+            NodeEvent::OutboxLxmfTimestampSet { send_id, ts_f64 }
+        }
+        CoreEvent::ChannelPostReceived {
+            roster_id_hex,
+            source_hash,
+            timestamp,
+            content,
+            relayed_from_hex,
+        } => NodeEvent::ChannelPostReceived {
+            roster_id_hex,
+            source_hash_hex: hex::encode(source_hash),
+            timestamp_unix: timestamp,
+            content: String::from_utf8_lossy(&content).into_owned(),
+            relayed_from_hex,
+        },
+        CoreEvent::EditApplied {
+            peer_hash,
+            target_ts_f64,
+            new_content,
+            edit_at_ms,
+            count,
+        } => NodeEvent::EditApplied {
+            peer_hash_hex: hex::encode(peer_hash),
+            target_ts_f64,
+            new_content: String::from_utf8_lossy(&new_content).into_owned(),
+            edit_at_ms,
+            count,
+        },
+        CoreEvent::DeleteApplied {
+            peer_hash,
+            target_ts_f64,
+            deleted_at_ms,
+            count,
+        } => NodeEvent::DeleteApplied {
+            peer_hash_hex: hex::encode(peer_hash),
+            target_ts_f64,
+            deleted_at_ms,
+            count,
+        },
+        CoreEvent::TypingReceived { peer_hash } => NodeEvent::TypingReceived {
+            peer_hash_hex: hex::encode(peer_hash),
+        },
+        CoreEvent::RosterMemberLeft {
+            roster_id_hex,
+            member_source_hash,
+        } => NodeEvent::RosterMemberLeft {
+            roster_id_hex,
+            member_source_hash_hex: hex::encode(member_source_hash),
+        },
+        CoreEvent::RosterMemberRemoved {
+            roster_id_hex,
+            member_identity_hex,
+        } => NodeEvent::RosterMemberRemoved {
+            roster_id_hex,
+            member_identity_hex,
+        },
+        CoreEvent::RosterRemovedSelf { roster_id_hex } => {
+            NodeEvent::RosterRemovedSelf { roster_id_hex }
+        }
+        CoreEvent::GroupCreated {
+            group_id,
+            members,
+            previous_membership,
+        } => NodeEvent::GroupCreated {
+            group_id_hex: hex::encode(&group_id),
+            members_hex: members.iter().map(hex::encode).collect(),
+            previous_membership,
+        },
+        CoreEvent::GroupMemberInviteFailed {
+            group_id,
+            member_source_hash,
+            reason,
+        } => NodeEvent::GroupMemberInviteFailed {
+            group_id_hex: hex::encode(&group_id),
+            member_source_hash_hex: hex::encode(member_source_hash),
+            reason,
+        },
+        CoreEvent::GroupMessageReceived {
+            group_id,
+            sender,
+            plaintext,
+        } => NodeEvent::GroupMessageReceived {
+            group_id_hex: hex::encode(&group_id),
+            sender_hex: hex::encode(sender),
+            plaintext,
+        },
+        CoreEvent::GroupMemberAdded {
+            group_id,
+            member_dest_hash,
+            new_epoch,
+        } => NodeEvent::GroupMemberAdded {
+            group_id_hex: hex::encode(&group_id),
+            member_dest_hash_hex: hex::encode(member_dest_hash),
+            new_epoch,
+        },
+        CoreEvent::GroupCommitApplied {
+            group_id,
+            new_epoch,
+        } => NodeEvent::GroupCommitApplied {
+            group_id_hex: hex::encode(&group_id),
+            new_epoch,
+        },
+        CoreEvent::GroupMemberRemoved {
+            group_id,
+            member_dest_hash,
+            new_epoch,
+        } => NodeEvent::GroupMemberRemoved {
+            group_id_hex: hex::encode(&group_id),
+            member_dest_hash_hex: hex::encode(member_dest_hash),
+            new_epoch,
+        },
+        CoreEvent::GroupLeft { group_id } => NodeEvent::GroupLeft {
+            group_id_hex: hex::encode(&group_id),
+        },
+        CoreEvent::GroupMemberLeft {
+            group_id,
+            member_identity_hash,
+        } => NodeEvent::GroupMemberLeft {
+            group_id_hex: hex::encode(&group_id),
+            member_identity_hash_hex: hex::encode(member_identity_hash),
+        },
+        CoreEvent::GroupKicked { group_id } => NodeEvent::GroupKicked {
+            group_id_hex: hex::encode(&group_id),
+        },
+        CoreEvent::GroupMemberBlocked {
+            group_id,
+            member_dest_hash,
+            inserted,
+        } => NodeEvent::GroupMemberBlocked {
+            group_id_hex: hex::encode(&group_id),
+            member_dest_hash_hex: hex::encode(member_dest_hash),
+            inserted,
+        },
+        CoreEvent::GroupMemberUnblocked {
+            group_id,
+            member_dest_hash,
+            removed,
+        } => NodeEvent::GroupMemberUnblocked {
+            group_id_hex: hex::encode(&group_id),
+            member_dest_hash_hex: hex::encode(member_dest_hash),
+            removed,
+        },
+        CoreEvent::GroupMemberBlockedReject {
+            group_id,
+            member_dest_hash,
+        } => NodeEvent::GroupMemberBlockedReject {
+            group_id_hex: hex::encode(&group_id),
+            member_dest_hash_hex: hex::encode(member_dest_hash),
+        },
+        CoreEvent::InviteTokenGenerated { group_id, token } => NodeEvent::InviteTokenGenerated {
+            group_id_hex: hex::encode(&group_id),
+            token_hex: hex::encode(token),
+        },
+        CoreEvent::QrInviteAccepted {
+            group_id,
+            scanner_dest_hash,
+        } => NodeEvent::QrInviteAccepted {
+            group_id_hex: hex::encode(&group_id),
+            scanner_dest_hash_hex: hex::encode(scanner_dest_hash),
+        },
+        CoreEvent::SessionDesyncDetected {
+            peer_credential_pk,
+            own_epoch,
+            peer_epoch,
+        } => NodeEvent::SessionDesyncDetected {
+            peer_credential_pk_hex: hex::encode(peer_credential_pk),
+            own_epoch,
+            peer_epoch,
+        },
+    };
+    Some(ev)
+}
 
 /// Состояние одного активного запуска node_loop. Хранится в `Mutex<Option<...>>`
 /// внутри `NodeApi`: `None` = NotRunning, `Some(...)` = AlreadyRunning.
@@ -1608,8 +1593,8 @@ impl NodeApi {
         if !self.config_dir.exists() {
             return Ok(Vec::new());
         }
-        let entries = std::fs::read_dir(&self.config_dir)
-            .map_err(|e| FfiError::Io(e.to_string()))?;
+        let entries =
+            std::fs::read_dir(&self.config_dir).map_err(|e| FfiError::Io(e.to_string()))?;
         let mut names = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
@@ -1748,11 +1733,7 @@ impl NodeApi {
 
     /// Удалить roster (каскадно снимает member'ов). Owner-driven: для канала =
     /// «закрыть»; для группы UI должен сначала уведомить members.
-    pub fn roster_delete(
-        &self,
-        identity: String,
-        roster_id_hex: String,
-    ) -> Result<(), FfiError> {
+    pub fn roster_delete(&self, identity: String, roster_id_hex: String) -> Result<(), FfiError> {
         let rid = parse_roster_id_hex(&roster_id_hex)?;
         let store = self.open_store(&identity)?;
         store
@@ -1866,9 +1847,9 @@ impl NodeApi {
             // при receive (prepare_relay_packets), используя этот hex как
             // membership-check + attribution для других members.
             let my_id_hex = hex::encode(owner_id); // owner_id = priv_id.public().to_bytes()
-            // Wait: owner_id назван в начале функции (`let owner_id =
-            // priv_id.public().to_bytes()`), но это identity ТЕКУЩЕЙ ноды.
-            // Для member-arm это и есть наш rel_from.
+                                                   // Wait: owner_id назван в начале функции (`let owner_id =
+                                                   // priv_id.public().to_bytes()`), но это identity ТЕКУЩЕЙ ноды.
+                                                   // Для member-arm это и есть наш rel_from.
             let cmd = CoreCommand::SendLxmf {
                 send_id: send_id.clone(),
                 recipient_hash: dest.hash,
@@ -1886,14 +1867,7 @@ impl NodeApi {
             // re-fan не сработает (rel_from обязателен для re-fan).
             // Member-side посты ВИДНЫ owner'у, но НЕ доходят до других
             // members — carry. Решение: G-S1b — `SendLxmf.rel_from_hex`.
-            let guard = self.state.lock().await;
-            let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-            state.commands_tx.try_send(cmd).map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".into())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
+            self.dispatch_command(cmd).await?;
             send_ids.push(send_id);
         }
         Ok(send_ids)
@@ -1955,11 +1929,7 @@ impl NodeApi {
     /// кап на каждую таблицу (inbox/outbox) отдельно. Возвращает плоский
     /// список, отсортированный по `timestamp_ms` ASC; Android группирует по
     /// `peer_hash_hex`. Пустой/несуществующий store → `Ok(vec![])`.
-    pub fn history(
-        &self,
-        identity: String,
-        limit: u32,
-    ) -> Result<Vec<HistoryItem>, FfiError> {
+    pub fn history(&self, identity: String, limit: u32) -> Result<Vec<HistoryItem>, FfiError> {
         let store_path = self.store_path(&identity)?;
         let store = min_store::Store::open(&store_path, self.dek_copy())
             .map_err(|e| FfiError::Store(e.to_string()))?;
@@ -1974,9 +1944,7 @@ impl NodeApi {
                 peer_hash_hex: hex::encode(e.from_hash),
                 mine: false,
                 text: String::from_utf8_lossy(&e.content).into_owned(),
-                title: e
-                    .title
-                    .map(|t| String::from_utf8_lossy(&t).into_owned()),
+                title: e.title.map(|t| String::from_utf8_lossy(&t).into_owned()),
                 timestamp_ms: e.received_at_ms,
                 status: MsgStatus::Delivered,
                 send_id: None,
@@ -2006,9 +1974,7 @@ impl NodeApi {
                 peer_hash_hex: hex::encode(e.dest_hash),
                 mine: true,
                 text: String::from_utf8_lossy(&content).into_owned(),
-                title: e
-                    .title
-                    .map(|t| String::from_utf8_lossy(&t).into_owned()),
+                title: e.title.map(|t| String::from_utf8_lossy(&t).into_owned()),
                 timestamp_ms: e.created_at_ms,
                 status: map_status(e.status),
                 send_id: e.send_id,
@@ -2125,7 +2091,12 @@ impl NodeApi {
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
-        *guard = Some(RunState { cancel, join, events_tx, commands_tx });
+        *guard = Some(RunState {
+            cancel,
+            join,
+            events_tx,
+            commands_tx,
+        });
         Ok(local_addr)
     }
 
@@ -2157,9 +2128,10 @@ impl NodeApi {
             .map_err(|e| FfiError::Store(e.to_string()))?;
 
         let config = self.load_config();
-        let client = min_transport::tcp_client::connect_persistent(&peer_addr, config.resolve_ifac())
-            .await
-            .map_err(|e| FfiError::Transport(e.to_string()))?;
+        let client =
+            min_transport::tcp_client::connect_persistent(&peer_addr, config.resolve_ifac())
+                .await
+                .map_err(|e| FfiError::Transport(e.to_string()))?;
         let resolved_peer = client.peer_addr().to_string();
 
         let cancel = CancellationToken::new();
@@ -2188,7 +2160,12 @@ impl NodeApi {
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
-        *guard = Some(RunState { cancel, join, events_tx, commands_tx });
+        *guard = Some(RunState {
+            cancel,
+            join,
+            events_tx,
+            commands_tx,
+        });
         Ok(resolved_peer)
     }
 
@@ -2274,7 +2251,12 @@ impl NodeApi {
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
-        *guard = Some(RunState { cancel, join, events_tx, commands_tx });
+        *guard = Some(RunState {
+            cancel,
+            join,
+            events_tx,
+            commands_tx,
+        });
         Ok(format!("udp://[{own_addr}%{ifindex}]"))
     }
 
@@ -2288,11 +2270,7 @@ impl NodeApi {
     /// long-poll'ом [`recv_ble_outbound`] и пишет через GATT.
     ///
     /// [`start_auto`]: NodeApi::start_auto
-    pub async fn start_ble(
-        &self,
-        identity: String,
-        aspect: String,
-    ) -> Result<String, FfiError> {
+    pub async fn start_ble(&self, identity: String, aspect: String) -> Result<String, FfiError> {
         let mut guard = self.state.lock().await;
         if guard.is_some() {
             return Err(FfiError::AlreadyRunning);
@@ -2343,7 +2321,12 @@ impl NodeApi {
         *self.events_rx.lock().await = Some(events_rx);
         *self.ble_inbound.lock().await = Some(port.inbound_tx);
         *self.ble_outbound.lock().await = Some(port.outbound_rx);
-        *guard = Some(RunState { cancel, join, events_tx, commands_tx });
+        *guard = Some(RunState {
+            cancel,
+            join,
+            events_tx,
+            commands_tx,
+        });
         Ok(format!("ble://{own_id_hex}"))
     }
 
@@ -2439,14 +2422,18 @@ impl NodeApi {
 
         let runtime_handle = self.runtime_handle()?;
         // Оба iface в одном node_loop — G9 (S2.5) гасит relay-петлю.
-        let transport =
-            MultiTransport::new(vec![Iface::Ble(ble_handle), Iface::Auto(auto_handle)]);
+        let transport = MultiTransport::new(vec![Iface::Ble(ble_handle), Iface::Auto(auto_handle)]);
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
         *self.ble_inbound.lock().await = Some(port.inbound_tx);
         *self.ble_outbound.lock().await = Some(port.outbound_rx);
-        *guard = Some(RunState { cancel, join, events_tx, commands_tx });
+        *guard = Some(RunState {
+            cancel,
+            join,
+            events_tx,
+            commands_tx,
+        });
         Ok(format!("ble://{own_id_hex}"))
     }
 
@@ -2535,8 +2522,6 @@ impl NodeApi {
         let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
         let send_id = send_id_hint.unwrap_or_else(generate_send_id);
 
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
         let cmd = CoreCommand::SendLxmf {
             send_id: send_id.clone(),
             recipient_hash,
@@ -2549,12 +2534,7 @@ impl NodeApi {
             channel_id_hex: None,
             rel_from_hex: None,
         };
-        state.commands_tx.try_send(cmd).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => {
-                FfiError::Transport("command buffer full".to_string())
-            }
-            mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-        })?;
+        self.dispatch_command(cmd).await?;
         Ok(send_id)
     }
 
@@ -2571,22 +2551,13 @@ impl NodeApi {
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(&peer_hash_hex)?;
         let send_id = generate_send_id();
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::SendEdit {
-                send_id: send_id.clone(),
-                recipient_hash,
-                target_ts_f64,
-                new_content,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".into())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
+        self.dispatch_command(CoreCommand::SendEdit {
+            send_id: send_id.clone(),
+            recipient_hash,
+            target_ts_f64,
+            new_content,
+        })
+        .await?;
         Ok(send_id)
     }
 
@@ -2598,21 +2569,12 @@ impl NodeApi {
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(&peer_hash_hex)?;
         let send_id = generate_send_id();
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::SendDelete {
-                send_id: send_id.clone(),
-                recipient_hash,
-                target_ts_f64,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".into())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
+        self.dispatch_command(CoreCommand::SendDelete {
+            send_id: send_id.clone(),
+            recipient_hash,
+            target_ts_f64,
+        })
+        .await?;
         Ok(send_id)
     }
 
@@ -2620,23 +2582,10 @@ impl NodeApi {
     /// Kotlin вызывает по тапу на Shield-индикатор chat-header'а.
     /// Idempotent: уже Established / Pending = no-op в core. Завершение
     /// придёт через `NodeEvent::SecureSessionEstablished/Failed`.
-    pub async fn establish_secure_session(
-        &self,
-        dest_hash_hex: String,
-    ) -> Result<(), FfiError> {
+    pub async fn establish_secure_session(&self, dest_hash_hex: String) -> Result<(), FfiError> {
         let dest_hash = parse_dest_hash(&dest_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::EstablishSecureSession { dest_hash })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::EstablishSecureSession { dest_hash })
+            .await
     }
 
     /// Contact-delete S3: hard-wipe всех per-peer-1:1 состояний по
@@ -2648,18 +2597,8 @@ impl NodeApi {
     /// caller'ом (Kotlin) — здесь только Rust-state.
     pub async fn forget_contact(&self, peer_hash_hex: String) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::ForgetContact { peer_hash })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::ForgetContact { peer_hash })
+            .await
     }
 
     /// A-S1 S4a: сбросить persisted MLS-state для пира — удаляет строку
@@ -2668,24 +2607,11 @@ impl NodeApi {
     /// строки уже нет. **Не инициирует** новый handshake автоматически;
     /// UI должен отдельно вызвать `establish_secure_session(dest_hash)`
     /// если нужен fresh BUNDLE_REQUEST.
-    pub async fn reset_ratchet(
-        &self,
-        peer_credential_pk_hex: String,
-    ) -> Result<(), FfiError> {
+    pub async fn reset_ratchet(&self, peer_credential_pk_hex: String) -> Result<(), FfiError> {
         let peer_credential_pk = hex::decode(&peer_credential_pk_hex)
             .map_err(|_| FfiError::InvalidArgument("peer_credential_pk_hex: not hex".into()))?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::ResetRatchet { peer_credential_pk })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::ResetRatchet { peer_credential_pk })
+            .await
     }
 
     /// MSGR-READ: отправить empty-content LXMF read-receipt пиру.
@@ -2702,21 +2628,11 @@ impl NodeApi {
         read_to_f64: f64,
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::SendReadReceipt {
-                peer_hash,
-                read_to_f64,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::SendReadReceipt {
+            peer_hash,
+            read_to_f64,
+        })
+        .await
     }
 
     /// MSGR-READ: high-level helper для UI «пользователь открыл чат с
@@ -2738,21 +2654,11 @@ impl NodeApi {
         let Some(read_to_f64) = cursor else {
             return Ok(()); // пустой inbox от peer'а — нечего acknowledge'ить
         };
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::SendReadReceipt {
-                peer_hash,
-                read_to_f64,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::SendReadReceipt {
+            peer_hash,
+            read_to_f64,
+        })
+        .await
     }
 
     /// MSGR-REACT: отправить emoji-реакцию на сообщение peer'а или
@@ -2769,22 +2675,12 @@ impl NodeApi {
         emoji: String,
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::SendReaction {
-                peer_hash,
-                target_ts_f64,
-                emoji,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::SendReaction {
+            peer_hash,
+            target_ts_f64,
+            emoji,
+        })
+        .await
     }
 
     /// MSGR-TYPING (meta-LXMF): пнуть пиру typing-marker. Send-side
@@ -2792,18 +2688,8 @@ impl NodeApi {
     /// здесь fire-and-forget HIT-only. Receiver видит → 8s indicator.
     pub async fn send_typing(&self, peer_hash_hex: String) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::SendTyping { peer_hash })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::SendTyping { peer_hash })
+            .await
     }
 
     /// GROUP-leave-wire S2: послать owner'у roster'а R сигнал «я выхожу».
@@ -2815,18 +2701,11 @@ impl NodeApi {
         roster_id_hex: String,
     ) -> Result<(), FfiError> {
         let owner_hash = parse_dest_hash(&owner_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::SendRosterLeave { owner_hash, roster_id_hex })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::SendRosterLeave {
+            owner_hash,
+            roster_id_hex,
+        })
+        .await
     }
 
     /// GROUP-remove-wire S2: owner посылает исключённому member'у сигнал
@@ -2839,22 +2718,12 @@ impl NodeApi {
         member_identity_hex: String,
     ) -> Result<(), FfiError> {
         let member_hash = parse_dest_hash(&member_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::SendRosterRemove {
-                member_hash,
-                roster_id_hex,
-                member_identity_hex,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::SendRosterRemove {
+            member_hash,
+            roster_id_hex,
+            member_identity_hex,
+        })
+        .await
     }
 
     /// GROUP-FS F11-S1: создать MLS-группу с собой как owner'ом. `name`
@@ -2875,18 +2744,11 @@ impl NodeApi {
         for h in &initial_members_hex {
             initial_members.push(parse_dest_hash(h)?);
         }
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::CreateGroup { name, initial_members })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::CreateGroup {
+            name,
+            initial_members,
+        })
+        .await
     }
 
     /// GROUP-FS F11-S1: добавить нового члена в существующую MLS-группу.
@@ -2901,25 +2763,14 @@ impl NodeApi {
         group_id_hex: String,
         member_dest_hash_hex: String,
     ) -> Result<(), FfiError> {
-        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
-            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
-        })?;
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
         let member_dest_hash = parse_dest_hash(&member_dest_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::AddGroupMember {
-                group_id,
-                member_dest_hash,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::AddGroupMember {
+            group_id,
+            member_dest_hash,
+        })
+        .await
     }
 
     /// GROUP-FS F11-S1: отправить application-сообщение в MLS-группу.
@@ -2934,25 +2785,15 @@ impl NodeApi {
         group_id_hex: String,
         plaintext: String,
     ) -> Result<String, FfiError> {
-        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
-            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
-        })?;
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
         let send_id = send_id_hint.unwrap_or_else(generate_send_id);
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::SendGroupMessage {
-                send_id: send_id.clone(),
-                group_id,
-                plaintext: plaintext.into_bytes(),
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
+        self.dispatch_command(CoreCommand::SendGroupMessage {
+            send_id: send_id.clone(),
+            group_id,
+            plaintext: plaintext.into_bytes(),
+        })
+        .await?;
         Ok(send_id)
     }
 
@@ -2970,25 +2811,14 @@ impl NodeApi {
         group_id_hex: String,
         member_dest_hash_hex: String,
     ) -> Result<(), FfiError> {
-        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
-            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
-        })?;
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
         let member_dest_hash = parse_dest_hash(&member_dest_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::RemoveGroupMember {
-                group_id,
-                member_dest_hash,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::RemoveGroupMember {
+            group_id,
+            member_dest_hash,
+        })
+        .await
     }
 
     /// GROUP-FS F8 S3: добровольно покинуть MLS-группу. Local-drop +
@@ -3000,21 +2830,10 @@ impl NodeApi {
     /// `GroupLeft`, на peer-side — `GroupMemberLeft`. См.
     /// `NodeCommand::LeaveGroup`.
     pub async fn leave_group(&self, group_id_hex: String) -> Result<(), FfiError> {
-        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
-            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
-        })?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::LeaveGroup { group_id })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
+        self.dispatch_command(CoreCommand::LeaveGroup { group_id })
+            .await
     }
 
     /// GROUP-FS F10 S1: добавить `member_dest_hash_hex` в admin-block list
@@ -3027,25 +2846,14 @@ impl NodeApi {
         group_id_hex: String,
         member_dest_hash_hex: String,
     ) -> Result<(), FfiError> {
-        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
-            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
-        })?;
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
         let member_dest_hash = parse_dest_hash(&member_dest_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::BlockGroupMember {
-                group_id,
-                member_dest_hash,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::BlockGroupMember {
+            group_id,
+            member_dest_hash,
+        })
+        .await
     }
 
     /// GROUP-FS F10 S1: убрать `member_dest_hash_hex` из admin-block list.
@@ -3055,49 +2863,24 @@ impl NodeApi {
         group_id_hex: String,
         member_dest_hash_hex: String,
     ) -> Result<(), FfiError> {
-        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
-            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
-        })?;
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
         let member_dest_hash = parse_dest_hash(&member_dest_hash_hex)?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::UnblockGroupMember {
-                group_id,
-                member_dest_hash,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::UnblockGroupMember {
+            group_id,
+            member_dest_hash,
+        })
+        .await
     }
 
     /// GROUP-FS F10 S4: запросить новый 32-байт QR-invite token. Owner-side.
     /// Ack: `NodeEvent::InviteTokenGenerated{group_id_hex, token_hex}`. UI
     /// собирает QR-URL `min://invite?gid=...&inviter=<self_hex>&token=<token_hex>`.
-    pub async fn generate_invite_token(
-        &self,
-        group_id_hex: String,
-    ) -> Result<(), FfiError> {
-        let group_id = hex::decode(group_id_hex.trim()).map_err(|e| {
-            FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}"))
-        })?;
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::GenerateInviteToken { group_id })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+    pub async fn generate_invite_token(&self, group_id_hex: String) -> Result<(), FfiError> {
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
+        self.dispatch_command(CoreCommand::GenerateInviteToken { group_id })
+            .await
     }
 
     /// GROUP-FS F10 S4: scanner-side accept. Сканер передаёт token из QR-кода
@@ -3109,9 +2892,8 @@ impl NodeApi {
         token_hex: String,
     ) -> Result<(), FfiError> {
         let inviter_dest_hash = parse_dest_hash(&inviter_dest_hash_hex)?;
-        let token_bytes = hex::decode(token_hex.trim()).map_err(|e| {
-            FfiError::InvalidArgument(format!("token_hex not valid hex: {e}"))
-        })?;
+        let token_bytes = hex::decode(token_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("token_hex not valid hex: {e}")))?;
         if token_bytes.len() != 32 {
             return Err(FfiError::InvalidArgument(format!(
                 "token must be 32 bytes (got {})",
@@ -3120,21 +2902,11 @@ impl NodeApi {
         }
         let mut token = [0u8; 32];
         token.copy_from_slice(&token_bytes);
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::AcceptInviteByQr {
-                inviter_dest_hash,
-                token,
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
-        Ok(())
+        self.dispatch_command(CoreCommand::AcceptInviteByQr {
+            inviter_dest_hash,
+            token,
+        })
+        .await
     }
 
     /// A-S4d: отправить LXMF поверх Established secure session.
@@ -3149,22 +2921,13 @@ impl NodeApi {
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
         let send_id = send_id_hint.unwrap_or_else(generate_send_id);
-        let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::SendLxmfSecure {
-                send_id: send_id.clone(),
-                recipient_hash,
-                title: title.into_bytes(),
-                content: content.into_bytes(),
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })?;
+        self.dispatch_command(CoreCommand::SendLxmfSecure {
+            send_id: send_id.clone(),
+            recipient_hash,
+            title: title.into_bytes(),
+            content: content.into_bytes(),
+        })
+        .await?;
         Ok(send_id)
     }
 
@@ -3231,11 +2994,7 @@ impl NodeApi {
     /// Kotlin: BLE-пир подключён, GATT-MTU согласован. `peer_id` —
     /// ровно 16B identity-hash (D2; Kotlin читает Identity-char или
     /// принимает 16B первым пакетом — см. design-doc §3).
-    pub async fn ble_peer_connected(
-        &self,
-        peer_id: Vec<u8>,
-        mtu: u16,
-    ) -> Result<(), FfiError> {
+    pub async fn ble_peer_connected(&self, peer_id: Vec<u8>, mtu: u16) -> Result<(), FfiError> {
         let peer = ble_peer_id(&peer_id)?;
         self.push_ble_inbound(BleInbound::PeerConnected { peer, mtu })
             .await
@@ -3250,13 +3009,10 @@ impl NodeApi {
 
     /// Kotlin: сырой GATT-чанк от пира (после identity-handshake).
     /// Реассембли + parse — в ядре (D1: Rust владеет фрагментацией).
-    pub async fn ingest_ble_chunk(
-        &self,
-        peer_id: Vec<u8>,
-        chunk: Vec<u8>,
-    ) -> Result<(), FfiError> {
+    pub async fn ingest_ble_chunk(&self, peer_id: Vec<u8>, chunk: Vec<u8>) -> Result<(), FfiError> {
         let from = ble_peer_id(&peer_id)?;
-        self.push_ble_inbound(BleInbound::Chunk { from, chunk }).await
+        self.push_ble_inbound(BleInbound::Chunk { from, chunk })
+            .await
     }
 
     /// Long-poll исходящий BLE-чанк (ядро → Kotlin-радио). `None` —
@@ -3279,6 +3035,25 @@ impl NodeApi {
 }
 
 impl NodeApi {
+    /// REFACTOR-1: единый helper для всех `NodeApi` send-методов — взять lock
+    /// на `state`, проверить `Running`, non-blocking `try_send` команды в
+    /// `commands_tx`. Семантика ошибок идентична inline-варианту: `Full →
+    /// Transport("command buffer full")`, `Closed → NotRunning`. Helper
+    /// возвращает `NotRunning` если узел не запущен; lock-aware методы с
+    /// best-effort семантикой (`lock_dek`/`unlock_dek`) держат собственный
+    /// `if let Some(state)` и НЕ используют этот helper.
+    async fn dispatch_command(&self, cmd: CoreCommand) -> Result<(), FfiError> {
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state.commands_tx.try_send(cmd).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => {
+                FfiError::Transport("command buffer full".to_string())
+            }
+            mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+        })?;
+        Ok(())
+    }
+
     /// Шаг 6 S3: Kotlin-радио → ядро. Один inbound `BleInbound`
     /// (non-blocking `try_send` — backpressure-drop как UDP). В
     /// приватном (НЕ `#[uniffi::export]`) блоке: `BleInbound` —
@@ -3371,12 +3146,13 @@ impl NodeApi {
         // байт-копия используется и для unseal, и для potential migration.
         let dek_opt = self.dek_copy();
         if at_rest::is_sealed(&buf) {
-            let dek = dek_opt
-                .as_ref()
-                .ok_or_else(|| FfiError::Identity("identity sealed, но DEK не предоставлен".into()))?;
+            let dek = dek_opt.as_ref().ok_or_else(|| {
+                FfiError::Identity("identity sealed, но DEK не предоставлен".into())
+            })?;
             let bytes = at_rest::unseal(&buf, dek, ID_AT_REST_DOMAIN)?;
-            let arr = <[u8; 64]>::try_from(bytes.as_slice())
-                .map_err(|_| FfiError::Identity(format!("sealed identity bad len {}", bytes.len())))?;
+            let arr = <[u8; 64]>::try_from(bytes.as_slice()).map_err(|_| {
+                FfiError::Identity(format!("sealed identity bad len {}", bytes.len()))
+            })?;
             return Ok(PrivateIdentity::from_private_bytes(&arr));
         }
         // legacy plaintext: ровно 64B (X25519||Ed25519).
@@ -3409,7 +3185,9 @@ impl NodeApi {
     /// plaintext entropy at-rest недопустим; мнемоника отдана лишь на create).
     fn write_sealed_entropy(&self, name: &str, phrase: &str, force: bool) -> Result<(), FfiError> {
         // SEC-9: dek_copy() — короткий Mutex lock.
-        let Some(dek) = self.dek_copy() else { return Ok(()) };
+        let Some(dek) = self.dek_copy() else {
+            return Ok(());
+        };
         let path = self.seed_path(name)?;
         if path.exists() && !force {
             return Err(FfiError::AlreadyExists(path.display().to_string()));
@@ -3431,8 +3209,7 @@ impl NodeApi {
     /// собственный Store внутри `min_node::NodeContext`.
     fn open_store(&self, identity: &str) -> Result<min_store::Store, FfiError> {
         let path = self.store_path(identity)?;
-        min_store::Store::open(&path, self.dek_copy())
-            .map_err(|e| FfiError::Store(e.to_string()))
+        min_store::Store::open(&path, self.dek_copy()).map_err(|e| FfiError::Store(e.to_string()))
     }
 
     /// Загрузить `config.toml` из `<config_dir>/config.toml`. Отсутствие
@@ -3456,10 +3233,7 @@ impl NodeApi {
     /// отпускается. Если `lock_dek()` уже сработал → `None`, FFI-sync
     /// Store открывается без DEK (passthrough mode без heap-residency).
     fn dek_copy(&self) -> Option<[u8; 32]> {
-        self.dek
-            .lock()
-            .ok()
-            .and_then(|g| g.as_deref().copied())
+        self.dek.lock().ok().and_then(|g| g.as_deref().copied())
     }
 
     fn runtime_handle(&self) -> Result<tokio::runtime::Handle, FfiError> {
@@ -3513,9 +3287,8 @@ fn fmt_transport_addr(addr: &TransportAddr) -> String {
 
 /// Распарсить hex-строку destination_hash в `[u8; 16]`. Ошибка → `InvalidArgument`.
 fn parse_dest_hash(hex_str: &str) -> Result<[u8; TRUNCATED_HASH_LEN], FfiError> {
-    let bytes = hex::decode(hex_str.trim()).map_err(|e| {
-        FfiError::InvalidArgument(format!("recipient_hash not valid hex: {e}"))
-    })?;
+    let bytes = hex::decode(hex_str.trim())
+        .map_err(|e| FfiError::InvalidArgument(format!("recipient_hash not valid hex: {e}")))?;
     if bytes.len() != TRUNCATED_HASH_LEN {
         return Err(FfiError::InvalidArgument(format!(
             "recipient_hash must be {TRUNCATED_HASH_LEN} bytes ({} hex chars), got {} bytes",
@@ -3607,13 +3380,9 @@ fn row_to_info(r: &RosterRow) -> RosterInfo {
 }
 
 fn parse_roster_id_hex(s: &str) -> Result<[u8; 16], FfiError> {
-    let v = hex::decode(s)
-        .map_err(|e| FfiError::InvalidArgument(format!("roster_id_hex: {e}")))?;
+    let v = hex::decode(s).map_err(|e| FfiError::InvalidArgument(format!("roster_id_hex: {e}")))?;
     <[u8; 16]>::try_from(v.as_slice()).map_err(|_| {
-        FfiError::InvalidArgument(format!(
-            "roster_id_hex: expected 16 bytes, got {}",
-            v.len()
-        ))
+        FfiError::InvalidArgument(format!("roster_id_hex: expected 16 bytes, got {}", v.len()))
     })
 }
 
@@ -3628,11 +3397,7 @@ fn parse_member_identity_hex(s: &str) -> Result<[u8; 64], FfiError> {
     })
 }
 
-fn build_identity_info(
-    name: &str,
-    id: &PrivateIdentity,
-    mnemonic: Option<String>,
-) -> IdentityInfo {
+fn build_identity_info(name: &str, id: &PrivateIdentity, mnemonic: Option<String>) -> IdentityInfo {
     let pub_id = id.public();
     let dest = Destination::single_input(&pub_id, LXMF_APP, LXMF_ASPECTS)
         .expect("lxmf/delivery destination is constant-valid");
@@ -3739,8 +3504,7 @@ mod backup_tests {
         // name_len > BACKUP_NAME_MAX (anti-DoS)
         let mut huge = good.clone();
         let nl_off = 1 + mnemonic::ENTROPY_LEN + 32;
-        huge[nl_off..nl_off + 2]
-            .copy_from_slice(&((BACKUP_NAME_MAX as u16) + 1).to_be_bytes());
+        huge[nl_off..nl_off + 2].copy_from_slice(&((BACKUP_NAME_MAX as u16) + 1).to_be_bytes());
         assert!(matches!(
             backup_bundle_decode(&huge).unwrap_err(),
             FfiError::InvalidArgument(_)
