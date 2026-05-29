@@ -435,8 +435,26 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             return true;
         }
         // SEC-1 P1: inviter_dest_hash = source_hash отправителя welcome'а.
-        // В F4/F6-модели только owner делает add_member ⇒ inviter == owner;
-        // SEC-5 strip уже отбросил unverified welcome до этого handler'а.
+        // В F4/F6-модели **direct** welcome'а только owner делает add_member
+        // ⇒ inviter == owner; SEC-5 strip уже отбросил unverified welcome
+        // до этого handler'а.
+        //
+        // ⚠️ **Carry `[SEC-1-P1-welcome-relay-records-relayer]`**: для welcome'а,
+        // зарелейненного member'ом (см. (4b) `mls_welcome_relay` handler выше —
+        // он rewrap'ит welcome через `build_mls_welcome(me=relayer, ...)`),
+        // `lxmf.source_hash` указывает на **relayer'а**, а не на оригинального
+        // owner'а. Welcomed-member в этом случае запишет relayer'а как
+        // owner_dest_hash; реальные owner-kicks этой жертве будут rejected,
+        // а forge-kicks от relayer'а — accepted.
+        //
+        // На данный момент это known-limitation MVP: receiver не может
+        // отличить direct от relay-rewrap (relay'я source-rewrite — by-design
+        // privacy того, кто доставил welcome). Полное закрытие требует либо
+        // (a) подписи owner'а внутри welcome-payload'а (доставаемой без
+        // openmls-state), либо (b) явного `original_owner` поля в wire
+        // welcome_relay'е, которое forward сохраняет в final mls_welcome.
+        // Direct-welcome path (наиболее частый) защищён; для relay-path
+        // forge остаётся возможным, но scope не хуже pre-SEC-1 baseline'а.
         match group_registry.handle_welcome(me, welcome_bytes, Some(lxmf.source_hash), store) {
             Ok(out) => {
                 emit(
@@ -539,6 +557,12 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // only current member может форварднуть. Forward = строим plain
     // `min:mls_welcome` к target_dest_hash (HIT-only). Failure'ы
     // (peek malformed / not member / no path к target) — silent drop.
+    //
+    // ⚠️ Carry `[SEC-1-P1-welcome-relay-records-relayer]` (см. (3)
+    // mls_welcome handler выше): relayer rewrap'ит welcome через
+    // `build_mls_welcome(me=relayer, ...)`, поэтому final recipient
+    // запишет relayer'а как owner_dest_hash в `GroupEntry`. Это known
+    // limitation P1 — relay-path scope не хуже pre-SEC-1 baseline'а.
     if let Some(ref relay) = lxmf.welcome_relay {
         let target = relay.target_dest_hash;
         // group_id явно в wire (Welcome не peek'аем — он шифрует
