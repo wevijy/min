@@ -45,8 +45,6 @@ fun SettingsScreen(
     onOpenAppLock: () -> Unit,
     onOpenRecovery: () -> Unit,
     onOpenBackup: () -> Unit,
-    onOpenRosters: () -> Unit,
-    onOpenGroups: () -> Unit,
     onOpenBlocked: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -88,8 +86,6 @@ fun SettingsScreen(
                 SettingsRow(MinIcons.Shield, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
                 SettingsRow(MinIcons.User, R.string.s_recovery, R.string.s_recovery_sub, onOpenRecovery)
                 SettingsRow(MinIcons.Copy, R.string.s_backup, R.string.s_backup_sub, onOpenBackup)
-                SettingsRow(MinIcons.User, R.string.s_rosters, R.string.s_rosters_sub, onOpenRosters)
-                SettingsRow(MinIcons.User, R.string.s_groups, R.string.s_groups_sub, onOpenGroups)
                 SettingsRow(MinIcons.Shield, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
                 SettingsToggleRow(
                     MinIcons.Eye,

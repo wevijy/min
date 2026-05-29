@@ -96,12 +96,22 @@ fun MinNavGraph(
             val openChat: (String, String) -> Unit = { hash, name ->
                 navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}")
             }
+            val openGroup: (String, String) -> Unit = { gid, name ->
+                navController.navigate("${Routes.GROUP_CHAT}/$gid/${Uri.encode(name)}")
+            }
+            val openChannel: (String, String) -> Unit = { rid, name ->
+                navController.navigate("${Routes.ROSTER_VIEW}/$rid/${Uri.encode(name)}")
+            }
             when (tab) {
                 "chats" -> ChatListScreen(
                     nodeVm = nodeVm,
                     current = tab,
                     onTab = { tab = it },
                     onOpenChat = openChat,
+                    onOpenGroup = openGroup,
+                    onOpenChannel = openChannel,
+                    onOpenRosters = { navController.navigate(Routes.ROSTERS) },
+                    onOpenGroups = { navController.navigate(Routes.GROUPS) },
                 )
                 "nearby" -> NearbyScreen(
                     nodeVm = nodeVm,
@@ -117,8 +127,6 @@ fun MinNavGraph(
                     onOpenAppLock = { navController.navigate(Routes.APPLOCK) },
                     onOpenRecovery = { navController.navigate(Routes.RECOVERY) },
                     onOpenBackup = { navController.navigate(Routes.BACKUP) },
-                    onOpenRosters = { navController.navigate(Routes.ROSTERS) },
-                    onOpenGroups = { navController.navigate(Routes.GROUPS) },
                     onOpenBlocked = { navController.navigate(Routes.BLOCKED) },
                 )
             }
@@ -147,6 +155,7 @@ fun MinNavGraph(
                 onOpenRoster = { id, name ->
                     navController.navigate("${Routes.ROSTER_VIEW}/$id/${Uri.encode(name)}")
                 },
+                nodeVm = nodeVm,
             )
         }
         composable(Routes.GROUPS) {
