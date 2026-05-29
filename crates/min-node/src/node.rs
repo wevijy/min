@@ -1888,10 +1888,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     out
                                                 })
                                             };
-                                            match ratchet_registry.on_link_message(
-                                                link_id, dk, &data.encrypted_token,
-                                                &me, peer_lookup, &mut store,
-                                            ) {
+                                            // OPT-2: on_link_message выполняет sync MLS decrypt +
+                                            // sync rusqlite save (persist_after_op → mls_state_save_cas).
+                                            // block_in_place переносит другие async-задачи с этого
+                                            // worker'а ⇒ runtime не залипает. Требует multi_thread
+                                            // runtime (см. CONTINUITY: min-cli / min-ffi оба
+                                            // multi_thread; интеграционные тесты multi_thread).
+                                            match tokio::task::block_in_place(|| {
+                                                ratchet_registry.on_link_message(
+                                                    link_id,
+                                                    dk,
+                                                    &data.encrypted_token,
+                                                    &me,
+                                                    peer_lookup,
+                                                    &mut store,
+                                                )
+                                            }) {
                                                 Ok(actions) => {
                                                     link_registry.note_inbound(
                                                         &link_id, std::time::Instant::now(),
@@ -3005,7 +3017,13 @@ async fn handle_command<T: Transport>(
                 .unwrap_or(0.0);
             let lxmf_wire =
                 min_lxmf::build_with_ttl(me, recipient_hash, timestamp, &content, None);
-            let action = match ratchet_registry.encrypt_app(&recipient_hash, &lxmf_wire, store) {
+            // OPT-2: encrypt_app выполняет sync MLS encrypt + sync rusqlite save
+            // (persist_after_op). block_in_place освобождает worker для других
+            // async-задач, не пиня runtime. Multi_thread runtime обязателен
+            // (см. CONTINUITY: min-cli / min-ffi оба multi_thread).
+            let action = match tokio::task::block_in_place(|| {
+                ratchet_registry.encrypt_app(&recipient_hash, &lxmf_wire, store)
+            }) {
                 Ok(a) => a,
                 Err(e) => {
                     emit(
