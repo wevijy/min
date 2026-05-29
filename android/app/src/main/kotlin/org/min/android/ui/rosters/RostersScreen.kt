@@ -72,7 +72,6 @@ fun RostersScreen(
     nodeVm: NodeViewModel,
     onBack: () -> Unit,
     onOpenRoster: (rosterIdHex: String, rosterName: String) -> Unit,
-    nodeVm: NodeViewModel? = null,
 ) {
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
@@ -96,7 +95,7 @@ fun RostersScreen(
                 // UX-unified: держим NodeUiState.rosters в синке после
                 // create/accept — иначе главный feed увидит изменение
                 // только после следующего roster-membership event'а.
-                nodeVm?.refreshRosters()
+                nodeVm.refreshRosters()
             } catch (t: Throwable) {
                 loadError = t.message ?: t::class.simpleName ?: "error"
             }

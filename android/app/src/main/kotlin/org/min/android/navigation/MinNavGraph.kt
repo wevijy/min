@@ -155,7 +155,6 @@ fun MinNavGraph(
                 onOpenRoster = { id, name ->
                     navController.navigate("${Routes.ROSTER_VIEW}/$id/${Uri.encode(name)}")
                 },
-                nodeVm = nodeVm,
             )
         }
         composable(Routes.GROUPS) {
