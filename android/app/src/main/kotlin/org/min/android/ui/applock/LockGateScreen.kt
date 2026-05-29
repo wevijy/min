@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import timber.log.Timber
 import org.min.android.AppLockCrypto
 import org.min.android.AppLockVault
@@ -49,15 +51,13 @@ import org.min.android.ui.theme.minColors
  * MSGR-APPLOCK A3 — экран-замок. Перекрывает весь UI пока PIN не
  * введён (gate решает MainActivity по [AppLockVault.isEnabled]).
  *
- * Throttle (security↔UX): после неверного ввода — экспоненциальная
- * пауза [AppLockCrypto.throttleDelayMs], счётчик `failed` in-memory.
- * Сброс не только при kill процесса, но и при КАЖДОЙ свежей
- * композиции gate'а (unlock→фон→relock = новый `remember`-scope ⇒
- * `failed=0`, недосчитанный countdown не переносится). Это
- * ОСОЗНАННО (НЕ забытый TODO на персистентность): одновременно
- * проще И мягче по UX, а модель угроз app-lock'а это допускает —
- * blob Keystore-sealed, offline-перебор требует hardware-key,
- * throttle тормозит лишь runtime-перебор на разблок. устройстве.
+ * Throttle (security↔UX, BUG-NEW-5): после неверного ввода —
+ * экспоненциальная пауза [AppLockCrypto.throttleDelayMs]. Счётчик
+ * `failedAttempts` persistent в [SharedPreferences] (переживает
+ * рестарт процесса и `am force-stop` — закрытие ADB-loop bypass).
+ * Сам sleep делается ВНУТРИ [AppLockVault.verify] (suspend),
+ * поэтому UI не может обойти throttle simple-restart'ом.
+ *
  * Биометрия = optional поверх PIN (auto-prompt + fallback-кнопка).
  *
  * «Забыли PIN?» — честно: recovery-flow НЕТ (PIN не восстановим, он
@@ -70,10 +70,12 @@ fun LockGateScreen(
     onUnlocked: () -> Unit,
 ) {
     var pin by remember { mutableStateOf("") }
-    var failed by remember { mutableIntStateOf(0) }
+    var failed by remember { mutableIntStateOf(vault.failedAttempts()) }
     var lockRemaining by remember { mutableIntStateOf(0) } // сек до разблокировки ввода
     var error by remember { mutableStateOf(false) }
     var showForgot by remember { mutableStateOf(false) }
+    var inFlight by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     // Throttle-таймер: тикаем lockRemaining → 0 (ввод заблокирован пока >0).
     LaunchedEffect(lockRemaining) {
@@ -83,18 +85,29 @@ fun LockGateScreen(
         }
     }
 
-    val locked = lockRemaining > 0
+    val locked = lockRemaining > 0 || inFlight
     val maxLen = 12
 
     fun submit() {
-        if (vault.verify(pin)) {
-            onUnlocked()
-        } else {
-            failed += 1
-            error = true
-            pin = ""
-            val delaySec = (AppLockCrypto.throttleDelayMs(failed) / 1000).toInt()
-            if (delaySec > 0) lockRemaining = delaySec
+        if (inFlight) return
+        inFlight = true
+        // Throttle живёт ВНУТРИ vault.verify (suspend) — закрывает
+        // ADB-loop bypass. UI лишь отражает оставшееся время.
+        val delaySec = (AppLockCrypto.throttleDelayMs(failed) / 1000).toInt()
+        if (delaySec > 0) lockRemaining = delaySec
+        scope.launch {
+            try {
+                val ok = vault.verify(pin)
+                if (ok) {
+                    onUnlocked()
+                } else {
+                    failed = vault.failedAttempts()
+                    error = true
+                    pin = ""
+                }
+            } finally {
+                inFlight = false
+            }
         }
     }
 

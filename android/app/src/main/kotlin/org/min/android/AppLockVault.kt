@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.delay
 import org.min.android.security.getOrCreateKeystoreMasterKey
 import timber.log.Timber
 
@@ -88,6 +89,7 @@ object AppLockSealer : ByteSealer {
 interface LockStore {
     fun string(key: String): String?
     fun bool(key: String): Boolean
+    fun int(key: String): Int
 
     /**
      * Атомарно записать набор ключей (один commit). `null`-строка =
@@ -98,6 +100,7 @@ interface LockStore {
     fun write(
         strings: Map<String, String?> = emptyMap(),
         bools: Map<String, Boolean> = emptyMap(),
+        ints: Map<String, Int> = emptyMap(),
     )
 }
 
@@ -115,6 +118,7 @@ interface LockStore {
 class AppLockVault(
     private val store: LockStore,
     private val sealer: ByteSealer,
+    private val sleeper: suspend (Long) -> Unit = { ms -> if (ms > 0) delay(ms) },
 ) {
     /** Замок включён (= PIN задан и активен). */
     fun isEnabled(): Boolean = store.bool(KEY_ENABLED)
@@ -125,10 +129,14 @@ class AppLockVault(
     /** Есть запечатанный credential. */
     fun hasCredential(): Boolean = store.string(KEY_CRED) != null
 
+    /** Текущий persistent-счётчик неудачных попыток (BUG-NEW-5). */
+    fun failedAttempts(): Int = store.int(KEY_FAILED)
+
     /**
      * Установить PIN и атомарно включить замок. `require` дублирует
      * политику [AppLockCrypto.isValidPin] на границе vault'а (не
-     * полагаемся, что caller провалидировал).
+     * полагаемся, что caller провалидировал). Сбрасывает счётчик
+     * неудачных попыток (новый PIN = новая история).
      */
     fun setPin(pin: String) {
         require(AppLockCrypto.isValidPin(pin)) { "PIN policy violation" }
@@ -136,14 +144,38 @@ class AppLockVault(
         store.write(
             strings = mapOf(KEY_CRED to blob),
             bools = mapOf(KEY_ENABLED to true),
+            ints = mapOf(KEY_FAILED to 0),
         )
     }
 
-    /** Проверить PIN. Нет credential'а / битый blob → `false`. */
-    fun verify(pin: String): Boolean {
+    /**
+     * Проверить PIN с persistent-throttle (BUG-NEW-5).
+     *
+     * Порядок ОСОЗНАННО (advisor): `increment+commit → sleep →
+     * hash+compare → reset-on-success`. Если бы инкрементировали ПОСЛЕ
+     * sleep'а, атакующий с ADB-доступом мог бы делать `am force-stop`
+     * во время задержки и счётчик никогда бы не рос — экспонента
+     * никогда бы не включалась. С нашим порядком: force-stop во
+     * время sleep'а оставляет счётчик увеличенным, следующая попытка
+     * получает бо́льшую задержку.
+     *
+     * Нет credential'а / битый blob → `false` БЕЗ инкремента (это не
+     * «неверный PIN», а отсутствие конфигурации).
+     */
+    suspend fun verify(pin: String): Boolean {
         val blob = store.string(KEY_CRED) ?: return false
         val cred = sealer.unseal(blob) ?: return false
-        return AppLockCrypto.verifyPin(pin, cred)
+        val prior = store.int(KEY_FAILED)
+        // 1) Инкрементируем СНАЧАЛА (закрываем ADB-loop bypass).
+        store.write(ints = mapOf(KEY_FAILED to prior + 1))
+        // 2) Спим по кривой ОТ prior (на самой первой попытке — 0).
+        sleeper(AppLockCrypto.throttleDelayMs(prior))
+        // 3) Проверяем; на успехе сбрасываем счётчик одним commit'ом.
+        val ok = AppLockCrypto.verifyPin(pin, cred)
+        if (ok) {
+            store.write(ints = mapOf(KEY_FAILED to 0))
+        }
+        return ok
     }
 
     /** Включить/выключить биометрию (только при уже заданном PIN). */
@@ -152,7 +184,8 @@ class AppLockVault(
     }
 
     /**
-     * Полностью отключить замок: атомарно стереть credential + флаги.
+     * Полностью отключить замок: атомарно стереть credential + флаги +
+     * счётчик неудачных попыток (PIN ушёл — счётчик dead state).
      * Также = «Забыли PIN?» (переустановка/сброс — recovery-flow
      * намеренно НЕТ, SEC-1 sealed; честно: сброс стирает замок).
      */
@@ -160,6 +193,7 @@ class AppLockVault(
         store.write(
             strings = mapOf(KEY_CRED to null),
             bools = mapOf(KEY_ENABLED to false, KEY_BIO to false),
+            ints = mapOf(KEY_FAILED to 0),
         )
     }
 
@@ -167,28 +201,36 @@ class AppLockVault(
         const val KEY_ENABLED = "applock_enabled"
         const val KEY_CRED = "applock_cred_sealed"
         const val KEY_BIO = "applock_biometric"
+        const val KEY_FAILED = "min_applock_failed_attempts"
 
         /** Боевой [LockStore] поверх [SharedPreferences] (атомарный edit). */
         fun sharedStore(prefs: SharedPreferences): LockStore = object : LockStore {
             override fun string(key: String): String? = prefs.getString(key, null)
             override fun bool(key: String): Boolean = prefs.getBoolean(key, false)
+            override fun int(key: String): Int = prefs.getInt(key, 0)
             // ApplySharedPref: `.commit()` ОСОЗНАННО (см. ниже —
-            // security-critical atomic-enable durable к kill). Не
-            // hot-path (setPin/disable, редко). Suppress документирует
-            // намеренность ревью (advisor-completion-review).
+            // security-critical atomic write durable к kill). BUG-NEW-5:
+            // failed-attempts увеличивается на ГОРЯЧЕМ пути verify(),
+            // поэтому теперь commit() вызывается на каждой попытке —
+            // это намеренно: только sync-write закрывает ADB-loop bypass
+            // (apply()-async можно было бы прервать `am force-stop` до
+            // фактической записи на диск). Стоимость 1 fsync на ввод PIN
+            // приемлема (это редкое user-действие, не loop).
             @SuppressLint("ApplySharedPref")
             override fun write(
                 strings: Map<String, String?>,
                 bools: Map<String, Boolean>,
+                ints: Map<String, Int>,
             ) {
                 val e = prefs.edit()
                 strings.forEach { (k, v) -> if (v == null) e.remove(k) else e.putString(k, v) }
                 bools.forEach { (k, v) -> e.putBoolean(k, v) }
+                ints.forEach { (k, v) -> e.putInt(k, v) }
                 // commit() (sync), НЕ apply(): security-critical
-                // atomic-enable. apply() планирует запись async — kill
-                // между schedule и flush мог бы оставить enabled-без-PIN
-                // (тот самый race, ради которого flow атомарен). Вызов
-                // редкий (setPin/disable) — sync-цена пренебрежима.
+                // atomic-enable + persistent failed-attempts. apply()
+                // планирует запись async — kill между schedule и flush
+                // мог бы оставить enabled-без-PIN или потерять
+                // failed-attempts increment (ADB-loop bypass).
                 e.commit()
             }
         }
