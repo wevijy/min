@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
 import uniffi.min_ffi.FfiRosterPolicy
@@ -59,9 +61,15 @@ import uniffi.min_ffi.RosterInfo
  * + создание + скан invite-QR (accept). Тап по строке → [RosterViewScreen]
  * (UI-3, feed + composer); members/invite/delete доступны там через
  * 3-dot menu в header.
+ *
+ * UX-bug-1: подписан на [NodeUiState.rostersChangedTick] — при incoming
+ * roster-membership-change событиях (`RosterMemberLeft` /
+ * `RosterMemberRemoved` / `RosterRemovedSelf`) экран перечитывает список,
+ * иначе запись могла «пропасть» из UI без перезахода в Settings.
  */
 @Composable
 fun RostersScreen(
+    nodeVm: NodeViewModel,
     onBack: () -> Unit,
     onOpenRoster: (rosterIdHex: String, rosterName: String) -> Unit,
 ) {
@@ -69,6 +77,7 @@ fun RostersScreen(
     val app = remember { MinApp.from(ctx) }
     val activeIdentity = app.activeIdentity ?: ""
     val scope = rememberCoroutineScope()
+    val state by nodeVm.state.collectAsState()
 
     var rosters by remember { mutableStateOf<List<RosterInfo>>(emptyList()) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -89,7 +98,7 @@ fun RostersScreen(
         }
     }
 
-    LaunchedEffect(activeIdentity) { reload() }
+    LaunchedEffect(activeIdentity, state.rostersChangedTick) { reload() }
 
     val scanPrompt = stringResource(R.string.rosters_scan_prompt)
     val scanError = stringResource(R.string.rosters_scan_invalid)

@@ -139,7 +139,10 @@ fun MinNavGraph(
             BlockedContactsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.ROSTERS) {
+            val activity = LocalContext.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             RostersScreen(
+                nodeVm = nodeVm,
                 onBack = { navController.popBackStack() },
                 onOpenRoster = { id, name ->
                     navController.navigate("${Routes.ROSTER_VIEW}/$id/${Uri.encode(name)}")
