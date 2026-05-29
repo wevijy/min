@@ -25,6 +25,7 @@ import org.min.android.InviteUri
 import org.min.android.MinApp
 import org.min.android.PrefSealer
 import org.min.android.SealingContactPrefs
+import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
@@ -307,11 +308,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadMyDestHash() {
         val identity = getApplication<MinApp>().activeIdentity ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                myDestHashHex = getApplication<MinApp>().nodeApi
-                    .identityLoad(identity).destinationHashHex
-            }.onFailure { Timber.w(it, "loadMyDestHash failed") }
+        viewModelScope.launchFfi("loadMyDestHash") {
+            myDestHashHex = getApplication<MinApp>().nodeApi
+                .identityLoad(identity).destinationHashHex
         }
     }
 
@@ -375,20 +374,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     /** F11-S4: добавить участника в существующую группу (admin/owner action). */
     fun addGroupMember(groupIdHex: String, memberDestHashHex: String) {
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.addGroupMember(groupIdHex, memberDestHashHex)
-            }.onFailure { Timber.w(it, "addGroupMember failed") }
+        viewModelScope.launchFfi("addGroupMember") {
+            nodeApi.addGroupMember(groupIdHex, memberDestHashHex)
         }
     }
 
     /** F8 S4: удалить участника из группы (owner-only действие). */
     fun removeGroupMember(groupIdHex: String, memberDestHashHex: String) {
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.removeGroupMember(groupIdHex, memberDestHashHex)
-            }.onFailure { Timber.w(it, "removeGroupMember failed") }
+        viewModelScope.launchFfi("removeGroupMember") {
+            nodeApi.removeGroupMember(groupIdHex, memberDestHashHex)
         }
     }
 
@@ -399,10 +394,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun leaveGroup(groupIdHex: String) {
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.leaveGroup(groupIdHex)
-            }.onFailure { Timber.w(it, "leaveGroup failed") }
+        viewModelScope.launchFfi("leaveGroup") {
+            nodeApi.leaveGroup(groupIdHex)
         }
     }
 
@@ -415,20 +408,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun blockGroupMember(groupIdHex: String, memberDestHashHex: String) {
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.blockGroupMember(groupIdHex, memberDestHashHex)
-            }.onFailure { Timber.w(it, "blockGroupMember failed") }
+        viewModelScope.launchFfi("blockGroupMember") {
+            nodeApi.blockGroupMember(groupIdHex, memberDestHashHex)
         }
     }
 
     /** F10 S2: снять блокировку с `member_dest_hash`; AddGroupMember снова разрешён. */
     fun unblockGroupMember(groupIdHex: String, memberDestHashHex: String) {
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.unblockGroupMember(groupIdHex, memberDestHashHex)
-            }.onFailure { Timber.w(it, "unblockGroupMember failed") }
+        viewModelScope.launchFfi("unblockGroupMember") {
+            nodeApi.unblockGroupMember(groupIdHex, memberDestHashHex)
         }
     }
 
@@ -439,10 +428,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun generateInviteToken(groupIdHex: String) {
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.generateInviteToken(groupIdHex)
-            }.onFailure { Timber.w(it, "generateInviteToken failed") }
+        viewModelScope.launchFfi("generateInviteToken") {
+            nodeApi.generateInviteToken(groupIdHex)
         }
     }
 
@@ -454,10 +441,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun acceptInviteByQr(inviterDestHashHex: String, tokenHex: String) {
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.acceptInviteByQr(inviterDestHashHex, tokenHex)
-            }.onFailure { Timber.w(it, "acceptInviteByQr failed") }
+        viewModelScope.launchFfi("acceptInviteByQr") {
+            nodeApi.acceptInviteByQr(inviterDestHashHex, tokenHex)
         }
     }
 
@@ -487,10 +472,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             st.copy(groupMessages = updated)
         }
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.sendGroupMessage(null, gid, text)
-            }.onFailure { Timber.w(it, "sendGroupMessage failed") }
+        viewModelScope.launchFfi("sendGroupMessage") {
+            nodeApi.sendGroupMessage(null, gid, text)
         }
     }
 
@@ -1201,10 +1184,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             list[i] = list[i].copy(editContent = newContent, editAtMs = now)
             publish()
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.sendEdit(peerHashHex, lxmfTimestampF64, newContent)
-            }.onFailure { Timber.w(it, "sendEdit failed") }
+        viewModelScope.launchFfi("sendEdit") {
+            nodeApi.sendEdit(peerHashHex, lxmfTimestampF64, newContent)
         }
     }
 
@@ -1220,10 +1201,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (now - last < TYPING_SEND_DEBOUNCE_MS) return
         lastTypingSentMs[peerHashHex] = now
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.sendTyping(peerHashHex) }
-                .onFailure { Timber.w(it, "sendTyping failed") }
-        }
+        viewModelScope.launchFfi("sendTyping") { nodeApi.sendTyping(peerHashHex) }
     }
 
     /**
@@ -1234,9 +1212,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun sendRosterLeave(ownerHashHex: String, rosterIdHex: String) {
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.sendRosterLeave(ownerHashHex, rosterIdHex) }
-                .onFailure { Timber.w(it, "sendRosterLeave failed") }
+        viewModelScope.launchFfi("sendRosterLeave") {
+            nodeApi.sendRosterLeave(ownerHashHex, rosterIdHex)
         }
     }
 
@@ -1251,10 +1228,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         memberIdentityHex: String,
     ) {
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.sendRosterRemove(memberHashHex, rosterIdHex, memberIdentityHex)
-            }.onFailure { Timber.w(it, "sendRosterRemove failed") }
+        viewModelScope.launchFfi("sendRosterRemove") {
+            nodeApi.sendRosterRemove(memberHashHex, rosterIdHex, memberIdentityHex)
         }
     }
 
@@ -1272,10 +1247,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             list[i] = list[i].copy(deletedAtMs = now)
             publish()
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.sendDelete(peerHashHex, lxmfTimestampF64)
-            }.onFailure { Timber.w(it, "sendDelete failed") }
+        viewModelScope.launchFfi("sendDelete") {
+            nodeApi.sendDelete(peerHashHex, lxmfTimestampF64)
         }
     }
 
@@ -1339,10 +1312,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 ))),
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.rosterPost(identity, rosterIdHex, content)
-            }.onFailure { Timber.w(it, "rosterPost failed") }
+        viewModelScope.launchFfi("rosterPost") {
+            nodeApi.rosterPost(identity, rosterIdHex, content)
         }
     }
 

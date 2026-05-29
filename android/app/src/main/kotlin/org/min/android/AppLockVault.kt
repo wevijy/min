@@ -2,15 +2,10 @@ package org.min.android
 
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
-import android.os.Build
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
-import java.security.KeyStore
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.min.android.security.getOrCreateKeystoreMasterKey
 import timber.log.Timber
 
 /**
@@ -49,7 +44,6 @@ interface ByteSealer {
  */
 object AppLockSealer : ByteSealer {
 
-    private const val KEYSTORE = "AndroidKeyStore"
     private const val MASTER_ALIAS = "min_applock_pin_master"
     private const val SENTINEL = "s1c_pin:"
     private const val GCM_TAG_BITS = 128
@@ -60,7 +54,7 @@ object AppLockSealer : ByteSealer {
         // ENCRYPT без GCMParameterSpec: с Keystore-ключом ручной IV
         // бросает InvalidAlgorithmParameterException — IV отдаёт
         // провайдер (как PrefSealer/IdentityDek.wrap).
-        cipher.init(Cipher.ENCRYPT_MODE, masterKey())
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreMasterKey(MASTER_ALIAS))
         val ct = cipher.doFinal(plaintext)
         return SENTINEL + Base64.encodeToString(cipher.iv + ct, Base64.NO_WRAP)
     }
@@ -72,42 +66,17 @@ object AppLockSealer : ByteSealer {
             val iv = packed.copyOfRange(0, GCM_IV_LEN)
             val ct = packed.copyOfRange(GCM_IV_LEN, packed.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, masterKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                getOrCreateKeystoreMasterKey(MASTER_ALIAS),
+                GCMParameterSpec(GCM_TAG_BITS, iv),
+            )
             cipher.doFinal(ct)
         } catch (e: Exception) {
             Timber.w(e, "APPLOCK: unseal failed, treating as no-PIN")
             null
         }
     }
-
-    private fun masterKey(): SecretKey {
-        val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (ks.getEntry(MASTER_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-        // StrongBox только API 28+ (minSdk=26): SDK_INT-guard вместо
-        // raw-вызова — корректнее pre-existing IdentityDek/PrefSealer
-        // (их NewApi-долг не чиним, surgical) и lint понимает guard.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                gen.init(specBuilder().setIsStrongBoxBacked(true).build())
-                return gen.generateKey()
-            } catch (_: Exception) {
-                // StrongBox отсутствует (эмулятор/устройство) → TEE-fallback.
-            }
-        }
-        gen.init(specBuilder().build())
-        return gen.generateKey()
-    }
-
-    private fun specBuilder(): KeyGenParameterSpec.Builder =
-        KeyGenParameterSpec.Builder(
-            MASTER_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setUserAuthenticationRequired(false)
 }
 
 /**

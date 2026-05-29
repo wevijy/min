@@ -1,16 +1,11 @@
 package org.min.android
 
 import android.content.Context
-import android.os.Build
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
-import java.security.KeyStore
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import java.security.SecureRandom
+import org.min.android.security.getOrCreateKeystoreMasterKey
 
 /**
  * SEC-1 device-DEK provider (Slice 3). Отдаёт 32-байтовый ключ шифрования
@@ -54,7 +49,6 @@ interface DeviceDekStore {
 
 object IdentityDek {
 
-    private const val KEYSTORE = "AndroidKeyStore"
     private const val MASTER_ALIAS = "min_sec1_dek_master"
     // internal: [RecoverySession] атомарно зануляет ИМЕННО эти ключи в
     // едином commit'е logout'а (один prefs-файл MinApp.PREFS).
@@ -121,43 +115,19 @@ object IdentityDek {
         return dek
     }
 
-    private fun masterKey(): SecretKey {
-        val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (ks.getEntry(MASTER_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-        // StrongBox только API 28+ (minSdk=26): SDK_INT-guard вместо
-        // raw-вызова (mirror AppLockVault) — lint понимает условие.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                gen.init(specBuilder().setIsStrongBoxBacked(true).build())
-                return gen.generateKey()
-            } catch (_: Exception) {
-                // StrongBox отсутствует (эмулятор/устройство) → TEE-fallback.
-            }
-        }
-        gen.init(specBuilder().build())
-        return gen.generateKey()
-    }
-
-    private fun specBuilder(): KeyGenParameterSpec.Builder =
-        KeyGenParameterSpec.Builder(
-            MASTER_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setUserAuthenticationRequired(false)
-
     private fun wrap(dek: ByteArray): Pair<ByteArray, ByteArray> {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, masterKey())
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreMasterKey(MASTER_ALIAS))
         return cipher.iv to cipher.doFinal(dek)
     }
 
     private fun unwrap(iv: ByteArray, ct: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, masterKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            getOrCreateKeystoreMasterKey(MASTER_ALIAS),
+            GCMParameterSpec(GCM_TAG_BITS, iv),
+        )
         return cipher.doFinal(ct)
     }
 }

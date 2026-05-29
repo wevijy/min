@@ -33,6 +33,7 @@ import org.min.android.MinApp
 import org.min.android.PrefSealer
 import org.min.android.R
 import org.min.android.SealingContactPrefs
+import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
@@ -276,28 +277,24 @@ class MinService : Service() {
             ACTION_START_LISTEN -> {
                 val addr = intent.getStringExtra(EXTRA_ADDR) ?: DEFAULT_LISTEN
                 if (identity != null) {
-                    scope.launch {
-                        runCatching { nodeApi.startListen(identity, addr, ASPECT) }
-                            .onFailure { Timber.w(it, "startListen failed") }
+                    scope.launchFfi("startListen") {
+                        nodeApi.startListen(identity, addr, ASPECT)
                     }
                 }
             }
             ACTION_START_CLIENT -> {
                 val addr = intent.getStringExtra(EXTRA_ADDR)
                 if (identity != null && addr != null) {
-                    scope.launch {
-                        runCatching { nodeApi.startClient(identity, addr, ASPECT) }
-                            .onFailure { Timber.w(it, "startClient failed") }
+                    scope.launchFfi("startClient") {
+                        nodeApi.startClient(identity, addr, ASPECT)
                     }
                 }
             }
             ACTION_START_BLE -> {
                 // Шаг 6 S4: BLE-only режим. startBle → "ble://<hex16>".
                 if (identity != null) {
-                    scope.launch {
-                        runCatching {
-                            spawnBleRadio(nodeApi.startBle(identity, ASPECT))
-                        }.onFailure { Timber.w(it, "startBle failed") }
+                    scope.launchFfi("startBle") {
+                        spawnBleRadio(nodeApi.startBle(identity, ASPECT))
                     }
                 }
             }
@@ -309,10 +306,8 @@ class MinService : Service() {
                 // link-local multicast иначе фильтруется чипом.
                 val device = intent.getStringExtra(EXTRA_DEVICE)
                 if (identity != null && device != null) {
-                    scope.launch {
-                        runCatching {
-                            spawnBleRadio(nodeApi.startBleAuto(identity, device, ASPECT))
-                        }.onFailure { Timber.w(it, "startBleAuto failed") }
+                    scope.launchFfi("startBleAuto") {
+                        spawnBleRadio(nodeApi.startBleAuto(identity, device, ASPECT))
                     }
                 }
             }
