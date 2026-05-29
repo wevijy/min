@@ -216,4 +216,81 @@ impl BleReassembler {
         }
         Ok(None)
     }
+
+    /// Удалить все partial-буферы для `peer`. Вызывается из
+    /// converter-task при `PeerDisconnected`, чтобы partial-фрагменты
+    /// давно дисконнект-нутых пиров не копились в HashMap
+    /// (SEC-2, fix BleReassembler leak).
+    pub fn clear_peer(&mut self, peer: SenderId) {
+        self.buffers.retain(|(p, _), _| *p != peer);
+    }
+
+    /// Сколько partial-буферов для `peer` сейчас в памяти
+    /// (test-only assert-helper).
+    #[cfg(test)]
+    pub(crate) fn buffer_count_for_peer(&self, peer: SenderId) -> usize {
+        self.buffers.keys().filter(|(p, _)| *p == peer).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SEC-2: `clear_peer` удаляет partial-буферы только указанного
+    /// пира и не трогает чужие.
+    #[test]
+    fn clear_peer_removes_only_target_peer_buffers() {
+        let peer_a: SenderId = [0xAA; 16];
+        let peer_b: SenderId = [0xBB; 16];
+        let mut reasm = BleReassembler::new();
+
+        // Заполняем partial для A: START фрагмент пакета 0..3 (total=3, seq=0).
+        // payload может быть любым — пакет не достроится без seq=1,2.
+        let frag_a_start = build_fragment(TYPE_START, 0, 3, &[0xA0, 0xA1]);
+        assert_eq!(reasm.receive_fragment(&frag_a_start, peer_a), Ok(None));
+
+        // Ещё один partial для A с другим total — создаст второй buffer-ключ.
+        let frag_a_other = build_fragment(TYPE_START, 0, 5, &[0xA2]);
+        assert_eq!(reasm.receive_fragment(&frag_a_other, peer_a), Ok(None));
+
+        // Partial для B: START total=2.
+        let frag_b_start = build_fragment(TYPE_START, 0, 2, &[0xB0]);
+        assert_eq!(reasm.receive_fragment(&frag_b_start, peer_b), Ok(None));
+
+        assert_eq!(reasm.buffer_count_for_peer(peer_a), 2);
+        assert_eq!(reasm.buffer_count_for_peer(peer_b), 1);
+
+        // Чистим A.
+        reasm.clear_peer(peer_a);
+
+        // A пуст, B нетронут.
+        assert_eq!(reasm.buffer_count_for_peer(peer_a), 0);
+        assert_eq!(reasm.buffer_count_for_peer(peer_b), 1);
+
+        // B всё ещё может собрать пакет: догоняем seq=1 (TYPE_END).
+        let frag_b_end = build_fragment(TYPE_END, 1, 2, &[0xB1]);
+        assert_eq!(
+            reasm.receive_fragment(&frag_b_end, peer_b),
+            Ok(Some(vec![0xB0, 0xB1]))
+        );
+        assert_eq!(reasm.buffer_count_for_peer(peer_b), 0);
+    }
+
+    /// `clear_peer` на пустом/незнакомом пире — no-op.
+    #[test]
+    fn clear_peer_unknown_is_noop() {
+        let mut reasm = BleReassembler::new();
+        reasm.clear_peer([0x42; 16]);
+        assert_eq!(reasm.buffer_count_for_peer([0x42; 16]), 0);
+    }
+
+    fn build_fragment(frag_type: u8, seq: u16, total: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEADER_SIZE + data.len());
+        out.push(frag_type);
+        out.extend_from_slice(&seq.to_be_bytes());
+        out.extend_from_slice(&total.to_be_bytes());
+        out.extend_from_slice(data);
+        out
+    }
 }
