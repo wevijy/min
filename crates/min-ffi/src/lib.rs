@@ -623,6 +623,100 @@ pub struct IdentityInfo {
     pub mnemonic: Option<String>,
 }
 
+/// SEC-BLE: публичные ключи identity, раздельно. Нужны Kotlin-стороне
+/// `BleRadioManager` для challenge/response handshake (mutual-auth):
+/// `ed25519_pub` идёт в AUTH_RESPONSE payload (peripheral), а получатель
+/// (central) пересчитывает `SHA256(x25519_pub || ed25519_pub)[:16]` для
+/// сверки с identity-hash, объявленным в Identity-char. Без X25519 нельзя
+/// закрыть identity-substitution attack.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct IdentityPublicKeys {
+    /// 32 байта raw Ed25519 verifying-key (`PublicIdentity::sign_pub_bytes`).
+    pub ed25519_pub: Vec<u8>,
+    /// 32 байта raw X25519 public-key (`PublicIdentity::encryption_pub_bytes`).
+    pub x25519_pub: Vec<u8>,
+}
+
+/// SEC-BLE: domain-separator для challenge-response подписи.
+/// Bind sig к min/BLE/v1 контексту — чтобы подпись с этого канала нельзя
+/// было воспроизвести как валидную в любом другом протоколе, где Ed25519
+/// ключ той же identity подписывает что-то ещё (announce, MLS, …).
+const BLE_AUTH_SIG_DOMAIN: &[u8] = b"min-ble-auth-v1";
+
+/// Полезная нагрузка подписи: `domain || ed_pub(32) || x25519_pub(32) || nonce(32)`.
+/// Bind ключей внутрь — чтобы attacker не мог пересадить sig в сценарий с другой
+/// claimed identity (relay-style). Длина фиксированная: dom_len + 32+32+nonce_len.
+fn ble_auth_sig_payload(ed_pub: &[u8; 32], x25519_pub: &[u8; 32], nonce: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(BLE_AUTH_SIG_DOMAIN.len() + 32 + 32 + nonce.len());
+    out.extend_from_slice(BLE_AUTH_SIG_DOMAIN);
+    out.extend_from_slice(ed_pub);
+    out.extend_from_slice(x25519_pub);
+    out.extend_from_slice(nonce);
+    out
+}
+
+/// SEC-BLE: stateless Ed25519 verify для challenge-response handshake.
+///
+/// Central-сторона BLE-радио передаёт сюда:
+/// - `peer_ed25519_pub` (32B) из AUTH_RESPONSE,
+/// - `peer_x25519_pub`  (32B) из AUTH_RESPONSE (для bound payload + sub-check),
+/// - `nonce` (32B), который сама сгенерировала и записала в AUTH_CHALLENGE,
+/// - `signature` (64B) из AUTH_RESPONSE.
+///
+/// Возвращает `true` если подпись валидна над
+/// `BLE_AUTH_SIG_DOMAIN || ed_pub || x25519_pub || nonce` (см.
+/// [`ble_auth_sig_payload`]). НЕ выполняет re-derive identity-hash —
+/// это отдельный шаг (`SHA256(x25519 || ed)[:16]`) на Kotlin-стороне:
+/// crypto-границу Rust не пересекает state знаниями о peer-hash.
+///
+/// Ошибки `InvalidArgument` — если длины ключей/sig/nonce не сошлись;
+/// **успешный return `false` =** валидный input, но подпись плохая
+/// (= drop peer на Kotlin-стороне).
+#[uniffi::export]
+pub fn identity_verify_ble_auth(
+    peer_ed25519_pub: Vec<u8>,
+    peer_x25519_pub: Vec<u8>,
+    nonce: Vec<u8>,
+    signature: Vec<u8>,
+) -> Result<bool, FfiError> {
+    let ed = <[u8; 32]>::try_from(peer_ed25519_pub.as_slice()).map_err(|_| {
+        FfiError::InvalidArgument(format!(
+            "peer_ed25519_pub must be 32 bytes (got {})",
+            peer_ed25519_pub.len()
+        ))
+    })?;
+    let xk = <[u8; 32]>::try_from(peer_x25519_pub.as_slice()).map_err(|_| {
+        FfiError::InvalidArgument(format!(
+            "peer_x25519_pub must be 32 bytes (got {})",
+            peer_x25519_pub.len()
+        ))
+    })?;
+    if nonce.len() != 32 {
+        return Err(FfiError::InvalidArgument(format!(
+            "nonce must be 32 bytes (got {})",
+            nonce.len()
+        )));
+    }
+    let sig = <[u8; 64]>::try_from(signature.as_slice()).map_err(|_| {
+        FfiError::InvalidArgument(format!(
+            "signature must be 64 bytes (got {})",
+            signature.len()
+        ))
+    })?;
+
+    // Восстановить PublicIdentity из (X25519 || Ed25519) — единственный
+    // путь дойти до Ed25519 verify через крейт-API (PublicIdentity::verify
+    // под капотом строит verify_strict). Любой parse-error = invalid input.
+    let mut pub_bytes = [0u8; 64];
+    pub_bytes[..32].copy_from_slice(&xk);
+    pub_bytes[32..].copy_from_slice(&ed);
+    let public = PublicIdentity::from_bytes(&pub_bytes)
+        .map_err(|e| FfiError::InvalidArgument(format!("invalid public key: {e}")))?;
+
+    let payload = ble_auth_sig_payload(&ed, &xk, &nonce);
+    Ok(public.verify(&payload, &sig))
+}
+
 /// Статус исходящего сообщения для history-readback. Зеркалит Android
 /// `MsgStatus` (Kotlin маппит как уже делает для `SendStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -1587,6 +1681,55 @@ impl NodeApi {
             )));
         }
         Ok(mnemonic::entropy_to_phrase(&entropy_bytes))
+    }
+
+    /// SEC-BLE: получить публичные ключи identity, раздельно (Ed25519 + X25519).
+    /// Kotlin BLE peripheral использует эти 64 байта в AUTH_RESPONSE payload
+    /// (sig(64) || ed_pub(32) || x25519_pub(32)). Identity подгружается с диска
+    /// и распечатывается device-DEK'ом точно так же, как в `identity_load`.
+    pub fn identity_public_keys(&self, name: String) -> Result<IdentityPublicKeys, FfiError> {
+        let path = self.identity_path(&name)?;
+        if !path.exists() {
+            return Err(FfiError::NotFound(name));
+        }
+        let id = self.read_identity(&path)?;
+        let pub_id = id.public();
+        Ok(IdentityPublicKeys {
+            ed25519_pub: pub_id.sign_pub_bytes().to_vec(),
+            x25519_pub: pub_id.encryption_pub_bytes().to_vec(),
+        })
+    }
+
+    /// SEC-BLE: подписать BLE-auth challenge собственной Ed25519-частью identity.
+    ///
+    /// `name` — имя identity (та же, что в `start_ble`). `nonce` — 32-байтовый
+    /// challenge, который peer прислал в AUTH_CHALLENGE WRITE. Возвращает
+    /// 64-байтовую Ed25519 подпись над bound-payload
+    /// `BLE_AUTH_SIG_DOMAIN || own_ed_pub || own_x25519_pub || nonce`
+    /// (см. [`ble_auth_sig_payload`]); тот же payload пересоберёт verifier
+    /// из [`identity_verify_ble_auth`]. Bind ключей внутрь sig'а закрывает
+    /// relay другой identity'и поверх того же канала.
+    pub fn identity_sign_ble_auth(
+        &self,
+        name: String,
+        nonce: Vec<u8>,
+    ) -> Result<Vec<u8>, FfiError> {
+        if nonce.len() != 32 {
+            return Err(FfiError::InvalidArgument(format!(
+                "nonce must be 32 bytes (got {})",
+                nonce.len()
+            )));
+        }
+        let path = self.identity_path(&name)?;
+        if !path.exists() {
+            return Err(FfiError::NotFound(name));
+        }
+        let id = self.read_identity(&path)?;
+        let pub_id = id.public();
+        let ed_pub = pub_id.sign_pub_bytes();
+        let xk_pub = pub_id.encryption_pub_bytes();
+        let payload = ble_auth_sig_payload(&ed_pub, &xk_pub, &nonce);
+        Ok(id.sign(&payload).to_vec())
     }
 
     pub fn identity_list(&self) -> Result<Vec<String>, FfiError> {

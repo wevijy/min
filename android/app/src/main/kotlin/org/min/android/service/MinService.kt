@@ -127,14 +127,15 @@ class MinService : Service() {
      * start_ble_auto. Общий хвост BLE-only и комбинированного режима
      * (DRY). Радио живёт в Service (FGS) — переживает бэкграунд.
      */
-    private fun spawnBleRadio(url: String) {
+    private fun spawnBleRadio(url: String, identityName: String) {
         val ownId = parseBleUrlId(url)
         if (ownId == null) {
             Timber.w("start_ble* вернул неожиданный url: %s", url)
             return
         }
         val pm = runCatching { nodeApi.blePowerMode() }.getOrDefault("balanced")
-        val radio = BleRadioManager(this, nodeApi, scope, pm)
+        // SEC-BLE: identityName нужен FFI sign'у challenge/response handshake'а.
+        val radio = BleRadioManager(this, nodeApi, scope, identityName, pm)
         bleRadio = radio
         radio.start(ownId)
     }
@@ -294,7 +295,7 @@ class MinService : Service() {
                 // Шаг 6 S4: BLE-only режим. startBle → "ble://<hex16>".
                 if (identity != null) {
                     scope.launchFfi("startBle") {
-                        spawnBleRadio(nodeApi.startBle(identity, ASPECT))
+                        spawnBleRadio(nodeApi.startBle(identity, ASPECT), identity)
                     }
                 }
             }
@@ -307,7 +308,7 @@ class MinService : Service() {
                 val device = intent.getStringExtra(EXTRA_DEVICE)
                 if (identity != null && device != null) {
                     scope.launchFfi("startBleAuto") {
-                        spawnBleRadio(nodeApi.startBleAuto(identity, device, ASPECT))
+                        spawnBleRadio(nodeApi.startBleAuto(identity, device, ASPECT), identity)
                     }
                 }
             }
