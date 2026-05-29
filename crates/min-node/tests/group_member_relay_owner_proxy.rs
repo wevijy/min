@@ -1,0 +1,309 @@
+//! SEC-1 P1 closure: welcome-relay owner-proxy v1.
+//!
+//! Сценарий: Alice (owner) добавляет Bob (member). Bob получает welcome,
+//! записывает owner_dest_hash = alice. Затем Alice добавляет Carol →
+//! получает welcome_for_carol + commit_for_bob. Bob применяет commit
+//! (теперь current member, локально знает owner=alice). Bob получает
+//! `min:mls_welcome_relay` (alice→bob, target=carol) → форвардит к Carol
+//! `build_mls_welcome_with_owner_override(... owner=alice)`. Carol
+//! handle_welcome'ит → записывает owner = alice (НЕ bob — это и есть
+//! фикс carry `[SEC-1-P1-welcome-relay-records-relayer]`).
+//!
+//! Без фикса: relayer строил `build_mls_welcome(me=bob, ...)`, и Carol
+//! записывала bob как owner_dest_hash. Forge-protection F9 mls_kicked
+//! на стороне Carol тогда пропускала бы fake-kicks от Bob (Bob != real
+//! owner Alice), а реальные kicks от Alice — отвергались.
+
+use min_identity::{Destination, PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
+use min_node::events::LxmfOutcome;
+use min_node::group_session::GroupRegistry;
+use min_node::handle_incoming_group_meta;
+use min_packet::DataPacket;
+use min_path::{PathEntry, PathTable};
+use min_transport::{Transport, TransportAddr};
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
+
+/// MockTransport — фиксирует все broadcast'ы Bob'а, чтобы достать его
+/// forwarded `min:mls_welcome` к Carol.
+struct MockTransport {
+    broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl MockTransport {
+    fn new() -> (Self, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        (
+            MockTransport {
+                broadcasts: log.clone(),
+            },
+            log,
+        )
+    }
+}
+
+impl Transport for MockTransport {
+    async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+        self.broadcasts.lock().unwrap().push(bytes);
+        1
+    }
+    async fn broadcast_except(&self, _except: TransportAddr, bytes: Vec<u8>) -> usize {
+        self.broadcasts.lock().unwrap().push(bytes);
+        1
+    }
+    async fn send_to(&self, _addr: TransportAddr, _bytes: Vec<u8>) -> std::io::Result<()> {
+        Ok(())
+    }
+    async fn recv(&mut self) -> Option<min_transport::TransportEvent> {
+        None
+    }
+}
+
+fn seed_path(
+    table: &mut PathTable,
+    target_pub: &PublicIdentity,
+    target_dest: [u8; TRUNCATED_HASH_LEN],
+) {
+    let entry = PathEntry {
+        public_identity: target_pub.clone(),
+        hops: 1,
+        transport_id: None,
+        app_data: Vec::new(),
+        last_seen: std::time::Instant::now(),
+    };
+    table.seed(target_dest, entry);
+}
+
+fn make_welcome_relay_outcome(
+    sender: &PrivateIdentity,
+    recipient: [u8; 16],
+    target_dest: [u8; 16],
+    welcome_bytes: &[u8],
+    group_id: &[u8],
+) -> LxmfOutcome {
+    let wire = min_lxmf::build_mls_welcome_relay(
+        sender,
+        recipient,
+        5.0,
+        &target_dest,
+        welcome_bytes,
+        group_id,
+    );
+    let parsed = min_lxmf::parse(&wire).expect("parse relay");
+    min_lxmf::verify(&parsed, &sender.public(), &wire).expect("verify relay");
+    LxmfOutcome::from_parsed(parsed, true)
+}
+
+#[tokio::test]
+async fn carol_records_alice_as_owner_after_bob_relay() {
+    // --- Identities + dest_hashes ---
+    // ВАЖНО: handle_welcome receiver-side записывает owner_dest_hash =
+    // source_hash отправителя welcome'а (= identity_hash, НЕ LXMF
+    // destination_hash). Это существующая конвенция handle_welcome'а в
+    // node.rs (см. (3) arm) — она же используется F9 mls_kicked'ом для
+    // sender-equals-owner-check. Здесь мы лишь следим что receiver
+    // выбирает override.unwrap_or(source_hash) корректно.
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let carol = PrivateIdentity::generate();
+    let alice_id: [u8; 16] = alice.public().hash();
+    let bob_id: [u8; 16] = bob.public().hash();
+    let carol_id: [u8; 16] = carol.public().hash();
+    let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let carol_dest = Destination::single_input(&carol.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+
+    // --- Alice creates group(Bob); Bob handle_welcome → owner=alice_id. ---
+    let mut alice_store = min_store::Store::open_in_memory().unwrap();
+    let mut alice_reg = GroupRegistry::new();
+    let gid = alice_reg
+        .create_group(&alice, &[bob_id], &mut alice_store, 1_000)
+        .unwrap();
+
+    let mut bob_store = min_store::Store::open_in_memory().unwrap();
+    let mut bob_reg = GroupRegistry::new();
+    let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+    let out_b = alice_reg
+        .handle_kp_response(bob_id, &bob_kp, &mut alice_store)
+        .unwrap()
+        .unwrap();
+    // Bob эмулирует receiver-side handle_welcome flow: owner = identity_hash
+    // Alice (= sender source_hash в реальном handler'е).
+    bob_reg
+        .handle_welcome(&bob, &out_b.welcome_bytes, Some(alice_id), &mut bob_store)
+        .unwrap();
+    assert_eq!(
+        bob_reg.group_owner_dest_hash(&gid),
+        Some(alice_id),
+        "Bob записал Alice (identity_hash) как owner после direct-welcome"
+    );
+
+    // --- Alice добавляет Carol → welcome_for_carol + commit_for_bob. ---
+    // ВАЖНО: Carol's registry создаём ДО handle_kp_request и переиспользуем
+    // в handle_welcome (openmls private init-key живёт в singleton-Identity
+    // внутри registry; отдельная registry для KP уничтожит keystore).
+    let mut carol_store = min_store::Store::open_in_memory().unwrap();
+    let mut carol_reg = GroupRegistry::new();
+    alice_reg
+        .register_pending_invite(&gid, carol_id, 2_000)
+        .unwrap();
+    let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
+    let out_c = alice_reg
+        .handle_kp_response(carol_id, &carol_kp, &mut alice_store)
+        .unwrap()
+        .unwrap();
+    // Bob применяет commit → теперь current member на новой epoch'е.
+    bob_reg
+        .apply_commit_for_group(&out_c.commit_bytes, &mut bob_store)
+        .unwrap()
+        .unwrap();
+    assert!(bob_reg.am_member_of(&gid));
+
+    // --- Bob получает welcome_relay (от Alice, target=Carol). ---
+    let mut bob_path = PathTable::new();
+    seed_path(&mut bob_path, &carol.public(), carol_dest);
+    seed_path(&mut bob_path, &alice.public(), alice_dest);
+
+    let (transport, broadcasts) = MockTransport::new();
+    let (events_tx, _events_rx) = mpsc::channel(16);
+
+    let outcome =
+        make_welcome_relay_outcome(&alice, bob_dest, carol_dest, &out_c.welcome_bytes, &gid);
+    let handled = handle_incoming_group_meta(
+        &Some(events_tx),
+        &mut bob_store,
+        &bob,
+        &transport,
+        &bob_path,
+        &mut bob_reg,
+        &outcome,
+    )
+    .await;
+    assert!(handled, "relay arm matched");
+
+    // --- Извлекаем Bob's forwarded packet, расшифровываем как Carol. ---
+    let pkts = broadcasts.lock().unwrap().clone();
+    assert_eq!(pkts.len(), 1, "ровно один forward packet к Carol");
+    let dp = DataPacket::from_bytes(&pkts[0]).expect("DataPacket::from_bytes");
+    assert_eq!(dp.destination_hash, carol_dest, "адрес = Carol");
+    let lxmf_wire = min_crypto::decrypt(&carol, &dp.encrypted_token).expect("Carol decrypt");
+    let lxmf = min_lxmf::parse(&lxmf_wire).expect("parse forwarded LXMF");
+    min_lxmf::verify(&lxmf, &bob.public(), &lxmf_wire)
+        .expect("verify forwarded LXMF (signed by Bob = relayer)");
+
+    // wire-уровень: source == Bob (relayer), но owner-override == Alice
+    // (identity_hash, как у Bob'а в его GroupEntry).
+    assert_eq!(lxmf.source_hash, bob_id, "wire-source = relayer Bob");
+    assert_eq!(
+        lxmf.mls_welcome_owner_override,
+        Some(alice_id),
+        "owner-override указывает на реального owner'а Alice"
+    );
+
+    // --- Carol обрабатывает welcome через тот же handler-семейство. ---
+    let (transport_c, _broadcasts_c) = MockTransport::new();
+    let (events_tx_c, _events_rx_c) = mpsc::channel(16);
+    let carol_path = PathTable::new();
+
+    let carol_outcome = LxmfOutcome::from_parsed(lxmf, true);
+    let handled = handle_incoming_group_meta(
+        &Some(events_tx_c),
+        &mut carol_store,
+        &carol,
+        &transport_c,
+        &carol_path,
+        &mut carol_reg,
+        &carol_outcome,
+    )
+    .await;
+    assert!(handled, "Carol mls_welcome arm matched");
+
+    // --- Главный assert SEC-1 P1: Carol записала Alice как owner. ---
+    assert_eq!(
+        carol_reg.group_owner_dest_hash(&gid),
+        Some(alice_id),
+        "Carol записала РЕАЛЬНОГО owner'а Alice (identity_hash), не relayer'а Bob",
+    );
+    assert_ne!(
+        carol_reg.group_owner_dest_hash(&gid),
+        Some(bob_id),
+        "Carol НЕ записала Bob (relayer) как owner",
+    );
+    let _ = (alice_dest, bob_dest); // silence unused — пригодились для read'абельности teста
+}
+
+#[tokio::test]
+async fn carol_falls_back_to_source_hash_when_override_absent() {
+    // Legacy/backward-compat: если welcome пришёл БЕЗ override (старый
+    // узел / direct от owner'а), receiver откатывается на source_hash.
+    // Здесь имитируем direct welcome от Alice → Carol (без relay-hop'а).
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let carol = PrivateIdentity::generate();
+    let alice_id: [u8; 16] = alice.public().hash();
+    let bob_id: [u8; 16] = bob.public().hash();
+    let carol_id: [u8; 16] = carol.public().hash();
+    let carol_dest = Destination::single_input(&carol.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+
+    let mut alice_store = min_store::Store::open_in_memory().unwrap();
+    let mut alice_reg = GroupRegistry::new();
+    let gid = alice_reg
+        .create_group(&alice, &[bob_id], &mut alice_store, 1_000)
+        .unwrap();
+    let mut bob_reg = GroupRegistry::new();
+    let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+    let _out_b = alice_reg
+        .handle_kp_response(bob_id, &bob_kp, &mut alice_store)
+        .unwrap()
+        .unwrap();
+    // Carol's registry persistent (openmls private init-key для KP).
+    let mut carol_store = min_store::Store::open_in_memory().unwrap();
+    let mut carol_reg = GroupRegistry::new();
+    alice_reg
+        .register_pending_invite(&gid, carol_id, 2_000)
+        .unwrap();
+    let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
+    let out_c = alice_reg
+        .handle_kp_response(carol_id, &carol_kp, &mut alice_store)
+        .unwrap()
+        .unwrap();
+
+    // Direct-welcome от Alice к Carol (no override).
+    let wire = min_lxmf::build_mls_welcome(&alice, carol_dest, 5.0, &out_c.welcome_bytes);
+    let parsed = min_lxmf::parse(&wire).unwrap();
+    assert!(
+        parsed.mls_welcome_owner_override.is_none(),
+        "direct build_mls_welcome НЕ выписывает override (byte-compat)"
+    );
+    min_lxmf::verify(&parsed, &alice.public(), &wire).unwrap();
+    let outcome = LxmfOutcome::from_parsed(parsed, true);
+
+    let (transport_c, _broadcasts_c) = MockTransport::new();
+    let (events_tx_c, _events_rx_c) = mpsc::channel(16);
+    let carol_path = PathTable::new();
+
+    let handled = handle_incoming_group_meta(
+        &Some(events_tx_c),
+        &mut carol_store,
+        &carol,
+        &transport_c,
+        &carol_path,
+        &mut carol_reg,
+        &outcome,
+    )
+    .await;
+    assert!(handled, "direct welcome arm matched");
+    assert_eq!(
+        carol_reg.group_owner_dest_hash(&gid),
+        Some(alice_id),
+        "fallback: owner == source_hash (identity_hash) == Alice (direct path)",
+    );
+}
