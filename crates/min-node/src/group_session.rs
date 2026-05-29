@@ -38,6 +38,19 @@ use thiserror::Error;
 /// path-update = future-work.
 pub const PENDING_INVITE_TTL_MS: i64 = 3_600_000;
 
+/// SEC-1 P1: LXMF dest_hash для `me` (owner-сторона `create_group`).
+///
+/// Зеркало приватного `my_lxmf_dest_hash` в `node.rs:3784` — деривация
+/// `lxmf/delivery` Destination'а из `PublicIdentity`. Вынесено сюда чтобы
+/// `create_group` мог записать owner_dest_hash в `GroupEntry` без зависимости
+/// от node.rs (group_session = lower layer). Failure-path (Destination
+/// derivation error) даёт zero-hash — defensive, mirror node.rs.
+fn my_lxmf_dest_hash_for_owner(me: &PrivateIdentity) -> [u8; 16] {
+    min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
+        .map(|d| d.hash)
+        .unwrap_or([0u8; 16])
+}
+
 /// GROUP-FS F6 S3: минимальный интервал между повторами Welcome/Commit
 /// fan-out'а. Owner перепосылает unack'd Welcome/Commit раз в 60s до
 /// либо ack'а (successful decrypt от target_epoch), либо expire.
@@ -225,6 +238,20 @@ struct GroupEntry {
     /// который выполнил BlockGroupMember. BTreeSet для детерминированной
     /// сериализации в blob (encode_entry_blob v2).
     blocked: BTreeSet<[u8; 16]>,
+    /// SEC-1 P1: LXMF dest_hash создателя группы (owner).
+    ///
+    /// `Some` для свежих entry, созданных через `create_group`/`handle_welcome`
+    /// после SEC-1 P1; источник:
+    /// - owner-сторона: `my_lxmf_dest_hash(me)` при `create_group`;
+    /// - welcomed member: `source_hash` пришедшего `min:mls_welcome`
+    ///   (отправитель welcome'а = только owner в текущей модели F4/F6,
+    ///   forge-protection SEC-5 strip verified до handler'а).
+    ///
+    /// `None` для legacy entry'ев, прочитанных из V1/V2-blob'а (см.
+    /// [`decode_entry_blob`]). Mls_kicked-handler в `node.rs` (F9 S3)
+    /// **fail-closed** при `None` — drop'ает kicked-hint вместо
+    /// небезопасного fall-back на «любой verified member».
+    owner_dest_hash: Option<[u8; 16]>,
 }
 
 /// F8 S1: результат `remove_member`. Caller (`node_loop`) fan-out'ит
@@ -266,21 +293,37 @@ const ENTRY_BLOB_MAGIC_V1: &[u8] = b"min-ge-v1\0";
 /// blob (`b""`) валиден в обеих версиях (decoder возвращает empty session).
 const ENTRY_BLOB_MAGIC_V2: &[u8] = b"min-ge-v2\0";
 
+/// SEC-1 P1: V3 формат с добавлением `owner_dest_hash` (LXMF dest_hash
+/// создателя группы) для production-grade проверки `min:mls_kicked`
+/// (carry `[F9-kicked-sender-must-be-owner]`).
+///
+/// V3 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
+/// blocked_entries([u8;16]*) | owner_present(u8) | [owner_dest_hash([u8;16])
+/// if owner_present==1] | session_len(u32) | session_blob`.
+///
+/// `owner_present` — флаг `Option<[u8;16]>`-семантики: 0 = None (нет
+/// owner-сведений, legacy/unknown), 1 = Some. Tombstone blob (`b""`)
+/// валиден во всех версиях (decoder возвращает empty session).
+const ENTRY_BLOB_MAGIC_V3: &[u8] = b"min-ge-v3\0";
+
 fn encode_entry_blob(
     session_blob: &[u8],
     map: &HashMap<[u8; 16], Vec<u8>>,
     blocked: &BTreeSet<[u8; 16]>,
+    owner_dest_hash: Option<[u8; 16]>,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(
-        ENTRY_BLOB_MAGIC_V2.len()
+        ENTRY_BLOB_MAGIC_V3.len()
             + 4
             + map.len() * 64
             + 4
             + blocked.len() * 16
+            + 1
+            + 16
             + 4
             + session_blob.len(),
     );
-    out.extend_from_slice(ENTRY_BLOB_MAGIC_V2);
+    out.extend_from_slice(ENTRY_BLOB_MAGIC_V3);
     let n = u32::try_from(map.len()).expect("map.len fits u32 (group bounded)");
     out.extend_from_slice(&n.to_be_bytes());
     // Детерминированный порядок (test-stability + reproducible blob): sort
@@ -299,16 +342,31 @@ fn encode_entry_blob(
     for dh in blocked {
         out.extend_from_slice(dh.as_slice());
     }
+    // SEC-1 P1: owner_dest_hash (V3+).
+    match owner_dest_hash {
+        Some(owner) => {
+            out.push(1u8);
+            out.extend_from_slice(&owner);
+        }
+        None => {
+            out.push(0u8);
+        }
+    }
     let sl = u32::try_from(session_blob.len()).expect("session blob fits u32");
     out.extend_from_slice(&sl.to_be_bytes());
     out.extend_from_slice(session_blob);
     out
 }
 
-/// F8 S1 (F10 S1 расширен): тип результата [`decode_entry_blob`] — тройка
-/// (session-blob, dest_hash→credential, blocked). Алиас вынесен из
-/// сигнатуры, чтобы удовлетворить `clippy::type_complexity`.
-type DecodedEntryBlob = (Vec<u8>, HashMap<[u8; 16], Vec<u8>>, BTreeSet<[u8; 16]>);
+/// F8 S1 (F10 S1 расширен, SEC-1 P1): тип результата [`decode_entry_blob`] —
+/// (session-blob, dest_hash→credential, blocked, owner_dest_hash). Алиас
+/// вынесен из сигнатуры, чтобы удовлетворить `clippy::type_complexity`.
+type DecodedEntryBlob = (
+    Vec<u8>,
+    HashMap<[u8; 16], Vec<u8>>,
+    BTreeSet<[u8; 16]>,
+    Option<[u8; 16]>,
+);
 
 /// Зеркало [`encode_entry_blob`]. Используется production restart-restore
 /// (см. [`GroupRegistry::restore_from_store`]) — на startup'е читаем sealed
@@ -322,10 +380,92 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
                 "decode_entry_blob: truncated u32".into(),
             ));
         }
-        Ok(u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]))
+        Ok(u32::from_be_bytes([
+            buf[pos],
+            buf[pos + 1],
+            buf[pos + 2],
+            buf[pos + 3],
+        ]))
     };
 
-    // V2 (current): magic + map + blocked + session.
+    // V3 (current, SEC-1 P1): magic + map + blocked + owner + session.
+    if blob.starts_with(ENTRY_BLOB_MAGIC_V3) {
+        let mut p = ENTRY_BLOB_MAGIC_V3.len();
+        let n = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut map = HashMap::with_capacity(n);
+        for _ in 0..n {
+            if blob.len() < p + 16 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v3: truncated dest_hash".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            let cl = read_u32(blob, p)? as usize;
+            p += 4;
+            if blob.len() < p + cl {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v3: truncated credential".into(),
+                ));
+            }
+            let cred = blob[p..p + cl].to_vec();
+            p += cl;
+            map.insert(dh, cred);
+        }
+        let nb = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut blocked = BTreeSet::new();
+        for _ in 0..nb {
+            if blob.len() < p + 16 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v3: truncated blocked dest_hash".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            blocked.insert(dh);
+        }
+        if blob.len() < p + 1 {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v3: truncated owner_present".into(),
+            ));
+        }
+        let owner_present = blob[p];
+        p += 1;
+        let owner = match owner_present {
+            0 => None,
+            1 => {
+                if blob.len() < p + 16 {
+                    return Err(GroupRegistryError::Registry(
+                        "decode_entry_blob v3: truncated owner_dest_hash".into(),
+                    ));
+                }
+                let mut o = [0u8; 16];
+                o.copy_from_slice(&blob[p..p + 16]);
+                p += 16;
+                Some(o)
+            }
+            other => {
+                return Err(GroupRegistryError::Registry(format!(
+                    "decode_entry_blob v3: bad owner_present flag {other}"
+                )));
+            }
+        };
+        let sl = read_u32(blob, p)? as usize;
+        p += 4;
+        if blob.len() < p + sl {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v3: truncated session blob".into(),
+            ));
+        }
+        let session_blob = blob[p..p + sl].to_vec();
+        return Ok((session_blob, map, blocked, owner));
+    }
+
+    // V2 (legacy F10-S1 эпоха): magic + map + blocked + session. owner = None.
     if blob.starts_with(ENTRY_BLOB_MAGIC_V2) {
         let mut p = ENTRY_BLOB_MAGIC_V2.len();
         let n = read_u32(blob, p)? as usize;
@@ -373,7 +513,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ));
         }
         let session_blob = blob[p..p + sl].to_vec();
-        return Ok((session_blob, map, blocked));
+        return Ok((session_blob, map, blocked, None));
     }
 
     // V1 (legacy F8-эпоха): magic + map + session. Blocked не было.
@@ -410,11 +550,11 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ));
         }
         let session_blob = blob[p..p + sl].to_vec();
-        return Ok((session_blob, map, BTreeSet::new()));
+        return Ok((session_blob, map, BTreeSet::new(), None));
     }
 
     // Legacy F4–F6 raw Session::snapshot (без магии).
-    Ok((blob.to_vec(), HashMap::new(), BTreeSet::new()))
+    Ok((blob.to_vec(), HashMap::new(), BTreeSet::new(), None))
 }
 
 #[derive(Debug, Clone)]
@@ -562,14 +702,15 @@ impl GroupRegistry {
             if row.blob.is_empty() {
                 continue;
             }
-            let (session_blob, dest_hash_map, blocked) = match decode_entry_blob(&row.blob) {
-                Ok(t) => t,
-                Err(e) => {
-                    tracing::warn!(group_id = %hex::encode(&gid), error = %e,
-                        "GROUP restore: decode_entry_blob failed, skipping");
-                    continue;
-                }
-            };
+            let (session_blob, dest_hash_map, blocked, owner_dest_hash) =
+                match decode_entry_blob(&row.blob) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        tracing::warn!(group_id = %hex::encode(&gid), error = %e,
+                            "GROUP restore: decode_entry_blob failed, skipping");
+                        continue;
+                    }
+                };
             // Tombstone-v2 (decoder valid но session_blob пустой) — тоже skip.
             if session_blob.is_empty() {
                 continue;
@@ -591,6 +732,7 @@ impl GroupRegistry {
                     dest_hash_map,
                     previous_membership: row.previous_membership,
                     blocked,
+                    owner_dest_hash,
                 },
             );
             restored += 1;
@@ -621,7 +763,14 @@ impl GroupRegistry {
         // F8 S1: пустая map (initial — invites ещё pending).
         let dest_hash_map: HashMap<[u8; 16], Vec<u8>> = HashMap::new();
         let blocked: BTreeSet<[u8; 16]> = BTreeSet::new();
-        let blob = encode_entry_blob(&session_blob, &dest_hash_map, &blocked);
+        // SEC-1 P1: owner = тот, кто создаёт группу = `me` (LXMF dest_hash).
+        let owner_dest_hash = my_lxmf_dest_hash_for_owner(me);
+        let blob = encode_entry_blob(
+            &session_blob,
+            &dest_hash_map,
+            &blocked,
+            Some(owner_dest_hash),
+        );
         let new_version = store
             .mls_group_save_cas(
                 &group_id,
@@ -642,6 +791,7 @@ impl GroupRegistry {
                 dest_hash_map,
                 previous_membership: false,
                 blocked,
+                owner_dest_hash: Some(owner_dest_hash),
             },
         );
 
@@ -727,7 +877,12 @@ impl GroupRegistry {
             .insert(source, new_member_credential.clone());
 
         let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map, &entry.blocked);
+        let blob = encode_entry_blob(
+            &session_blob,
+            &entry.dest_hash_map,
+            &entry.blocked,
+            entry.owner_dest_hash,
+        );
         let new_version = store
             .mls_group_save_cas(
                 &pending.group_id,
@@ -759,6 +914,7 @@ impl GroupRegistry {
         &mut self,
         me: &PrivateIdentity,
         welcome_bytes: &[u8],
+        inviter_dest_hash: Option<[u8; 16]>,
         store: &mut min_store::Store,
     ) -> Result<HandleWelcomeOut, GroupRegistryError> {
         self.ensure_identity(me)?;
@@ -781,7 +937,13 @@ impl GroupRegistry {
         // `[F8-admin-remove-opportunistic-map]` для накопления из трафика.
         let dest_hash_map: HashMap<[u8; 16], Vec<u8>> = HashMap::new();
         let blocked: BTreeSet<[u8; 16]> = BTreeSet::new();
-        let blob = encode_entry_blob(&session_blob, &dest_hash_map, &blocked);
+        // SEC-1 P1: welcomed-member берёт owner_dest_hash из source_hash
+        // отправителя welcome'а. В текущей F4/F6-модели только owner делает
+        // add_member, поэтому inviter == owner. SEC-5 strip отбрасывает
+        // unverified welcome'ы до handler'а ⇒ source_hash аутентичен.
+        // None допустим (legacy/тесты) — entry будет fail-closed на
+        // mls_kicked-handler'е.
+        let blob = encode_entry_blob(&session_blob, &dest_hash_map, &blocked, inviter_dest_hash);
 
         // F9: rejoin-aware save. Если row уже есть (мы ранее покидали группу
         // через leave_group → tombstone с prev=true), то новый Welcome
@@ -816,6 +978,7 @@ impl GroupRegistry {
                 dest_hash_map,
                 previous_membership,
                 blocked,
+                owner_dest_hash: inviter_dest_hash,
             },
         );
 
@@ -861,11 +1024,7 @@ impl GroupRegistry {
     /// `Some(group_id)`. Иначе → `None` (unknown / expired / уже consumed).
     /// Caller (node.rs handler `min:qr_invite`) при `Some` триггерит
     /// AddGroupMember(source_hash) стандартным kp_req-flow.
-    pub fn consume_invite_token(
-        &mut self,
-        token: &[u8],
-        now_ms: i64,
-    ) -> Option<Vec<u8>> {
+    pub fn consume_invite_token(&mut self, token: &[u8], now_ms: i64) -> Option<Vec<u8>> {
         if token.len() != 32 {
             return None;
         }
@@ -937,7 +1096,12 @@ impl GroupRegistry {
         let new_epoch = entry.session.current_epoch();
 
         let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map, &entry.blocked);
+        let blob = encode_entry_blob(
+            &session_blob,
+            &entry.dest_hash_map,
+            &entry.blocked,
+            entry.owner_dest_hash,
+        );
         let new_version = store
             .mls_group_save_cas(
                 &group_id,
@@ -1009,7 +1173,12 @@ impl GroupRegistry {
         entry.dest_hash_map.remove(&member_dest_hash);
 
         let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map, &entry.blocked);
+        let blob = encode_entry_blob(
+            &session_blob,
+            &entry.dest_hash_map,
+            &entry.blocked,
+            entry.owner_dest_hash,
+        );
         let new_version = store
             .mls_group_save_cas(
                 group_id,
@@ -1120,7 +1289,12 @@ impl GroupRegistry {
             return Ok(false); // idempotent: уже заблокирован
         }
         let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map, &entry.blocked);
+        let blob = encode_entry_blob(
+            &session_blob,
+            &entry.dest_hash_map,
+            &entry.blocked,
+            entry.owner_dest_hash,
+        );
         let epoch = entry.session.current_epoch();
         let new_version = store
             .mls_group_save_cas(
@@ -1157,7 +1331,12 @@ impl GroupRegistry {
             return Ok(false);
         }
         let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(&session_blob, &entry.dest_hash_map, &entry.blocked);
+        let blob = encode_entry_blob(
+            &session_blob,
+            &entry.dest_hash_map,
+            &entry.blocked,
+            entry.owner_dest_hash,
+        );
         let epoch = entry.session.current_epoch();
         let new_version = store
             .mls_group_save_cas(
@@ -1247,11 +1426,7 @@ impl GroupRegistry {
     /// дошёл до этого epoch'а» — значит наш fan-out этой epoch'и
     /// hit'нул хотя бы одного валидного receiver'а). Возвращает
     /// количество снятых entries.
-    pub fn ack_outstanding_for_group(
-        &mut self,
-        group_id: &[u8],
-        observed_epoch: u64,
-    ) -> usize {
+    pub fn ack_outstanding_for_group(&mut self, group_id: &[u8], observed_epoch: u64) -> usize {
         let Some(queue) = self.outstanding_fanouts.get_mut(group_id) else {
             return 0;
         };
@@ -1387,9 +1562,7 @@ impl GroupRegistry {
         h.update(welcome_bytes);
         let key: [u8; 32] = h.finalize().into();
         match self.recent_welcomes.get(&key) {
-            Some(&first_seen_ms)
-                if now_ms.saturating_sub(first_seen_ms) < WELCOME_DEDUP_TTL_MS =>
-            {
+            Some(&first_seen_ms) if now_ms.saturating_sub(first_seen_ms) < WELCOME_DEDUP_TTL_MS => {
                 true
             }
             _ => {
@@ -1415,6 +1588,19 @@ impl GroupRegistry {
     /// drop (стороннему атакеру нельзя превратить нас в relay-узел).
     pub fn am_member_of(&self, group_id: &[u8]) -> bool {
         self.groups.contains_key(group_id)
+    }
+
+    /// SEC-1 P1: LXMF dest_hash owner'а группы для production-grade проверки
+    /// `min:mls_kicked` (carry `[F9-kicked-sender-must-be-owner]`).
+    ///
+    /// Возвращает:
+    /// - `Some([u8;16])` — для свежей entry (создана `create_group` или
+    ///   `handle_welcome` после SEC-1 P1).
+    /// - `None` — для legacy V1/V2-blob'ов (decoder положил owner=None) ИЛИ
+    ///   для unknown group_id. Caller (mls_kicked-handler в node.rs) делает
+    ///   fail-closed на `None`.
+    pub fn group_owner_dest_hash(&self, group_id: &[u8]) -> Option<[u8; 16]> {
+        self.groups.get(group_id).and_then(|e| e.owner_dest_hash)
     }
 
     /// GROUP-FS F6 S4: количество дедуп-записей (тесты + диагностика).
@@ -1530,7 +1716,7 @@ mod tests {
 
         // 4. Bob: handle_welcome → join + save → одинаковый group_id.
         let welc = bob_reg
-            .handle_welcome(&bob, &out.welcome_bytes, &mut bob_store)
+            .handle_welcome(&bob, &out.welcome_bytes, None, &mut bob_store)
             .expect("handle_welcome");
         assert_eq!(welc.group_id, gid, "byte-equal group_id");
 
@@ -1617,19 +1803,17 @@ mod tests {
         let mut reg = GroupRegistry::new();
         let g = vec![0xCC; 8];
         for i in 0..(BUFFER_PER_GROUP_MAX + 5) {
-            reg.buffer_app_msg(
-                g.clone(),
-                vec![i as u8],
-                [0u8; 16],
-                1_000 + i as i64,
-            );
+            reg.buffer_app_msg(g.clone(), vec![i as u8], [0u8; 16], 1_000 + i as i64);
         }
         assert_eq!(reg.buffered_count(), BUFFER_PER_GROUP_MAX, "кап держится");
         let flushed = reg.flush_buffered_for_group(&g);
         assert_eq!(flushed.len(), BUFFER_PER_GROUP_MAX);
         // FIFO drop — первые 5 ct'ов выпали, остался хвост.
         assert_eq!(flushed.first().unwrap().ciphertext, vec![5u8]);
-        assert_eq!(flushed.last().unwrap().ciphertext, vec![(BUFFER_PER_GROUP_MAX + 4) as u8]);
+        assert_eq!(
+            flushed.last().unwrap().ciphertext,
+            vec![(BUFFER_PER_GROUP_MAX + 4) as u8]
+        );
     }
 
     #[test]
@@ -1713,7 +1897,9 @@ mod tests {
         let bob_dest = [4u8; 16];
         let mut store = min_store::Store::open_in_memory().unwrap();
         let mut reg = GroupRegistry::new();
-        let gid = reg.create_group(&me, &[bob_dest], &mut store, 1_000).unwrap();
+        let gid = reg
+            .create_group(&me, &[bob_dest], &mut store, 1_000)
+            .unwrap();
         assert!(reg.am_member_of(&gid), "наша группа");
         assert!(!reg.am_member_of(b"unknown-group-id"), "чужая → false");
     }
@@ -1760,23 +1946,25 @@ mod tests {
         map.insert([1u8; 16], vec![0xAA; 32]);
         map.insert([2u8; 16], vec![0xBB; 32]);
         let session_stub = b"opaque-session-snapshot-bytes";
-        let blob = encode_entry_blob(session_stub, &map, &BTreeSet::new());
-        let (sb, m, b) = decode_entry_blob(&blob).expect("decode");
+        let blob = encode_entry_blob(session_stub, &map, &BTreeSet::new(), None);
+        let (sb, m, b, o) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 2);
         assert_eq!(m.get(&[1u8; 16]), Some(&vec![0xAA; 32]));
         assert_eq!(m.get(&[2u8; 16]), Some(&vec![0xBB; 32]));
         assert!(b.is_empty(), "no F10 blocked entries");
+        assert!(o.is_none(), "owner_dest_hash=None when not supplied");
     }
 
     #[test]
     fn encode_decode_entry_blob_roundtrip_empty_map() {
         let session_stub = b"empty-map-snapshot";
-        let blob = encode_entry_blob(session_stub, &HashMap::new(), &BTreeSet::new());
-        let (sb, m, b) = decode_entry_blob(&blob).expect("decode");
+        let blob = encode_entry_blob(session_stub, &HashMap::new(), &BTreeSet::new(), None);
+        let (sb, m, b, o) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert!(m.is_empty());
         assert!(b.is_empty());
+        assert!(o.is_none());
     }
 
     #[test]
@@ -1785,10 +1973,11 @@ mod tests {
         // вернуть raw как session_blob, map=empty (carry-friendly без
         // forced миграции дев-state'ов).
         let legacy = b"legacy-raw-session-without-magic";
-        let (sb, m, b) = decode_entry_blob(legacy).expect("legacy fallback");
+        let (sb, m, b, o) = decode_entry_blob(legacy).expect("legacy fallback");
         assert_eq!(sb, legacy);
         assert!(m.is_empty());
         assert!(b.is_empty());
+        assert!(o.is_none(), "legacy raw blob ⇒ owner=None");
     }
 
     #[test]
@@ -1809,13 +1998,13 @@ mod tests {
         let mut blocked = BTreeSet::new();
         blocked.insert([9u8; 16]);
         blocked.insert([3u8; 16]);
-        let session_stub = b"v2-snapshot";
-        let blob = encode_entry_blob(session_stub, &map, &blocked);
+        let session_stub = b"v3-snapshot";
+        let blob = encode_entry_blob(session_stub, &map, &blocked, None);
         assert!(
-            blob.starts_with(ENTRY_BLOB_MAGIC_V2),
-            "новый encode пишет V2 magic"
+            blob.starts_with(ENTRY_BLOB_MAGIC_V3),
+            "новый encode пишет V3 magic (SEC-1 P1)"
         );
-        let (sb, m, b) = decode_entry_blob(&blob).expect("decode");
+        let (sb, m, b, _o) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 1);
         assert_eq!(b.len(), 2);
@@ -1837,11 +2026,39 @@ mod tests {
         let session_stub = b"v1-snapshot-bytes";
         v1.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v1.extend_from_slice(session_stub);
-        let (sb, m, b) = decode_entry_blob(&v1).expect("decode v1");
+        let (sb, m, b, o) = decode_entry_blob(&v1).expect("decode v1");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 1);
         assert!(b.is_empty(), "v1 blocked = empty by definition");
+        assert!(o.is_none(), "v1 ⇒ owner=None (legacy)");
         let _ = map;
+    }
+
+    // ===== SEC-1 P1 entry_blob V3 + owner_dest_hash unit tests =====
+
+    #[test]
+    fn sec1_encode_decode_entry_blob_v3_roundtrip_with_owner() {
+        let session_stub = b"v3-with-owner";
+        let owner = Some([0x7Fu8; 16]);
+        let blob = encode_entry_blob(session_stub, &HashMap::new(), &BTreeSet::new(), owner);
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V3));
+        let (sb, _m, _b, o) = decode_entry_blob(&blob).expect("decode v3");
+        assert_eq!(sb, session_stub);
+        assert_eq!(o, owner, "owner_dest_hash round-trip");
+    }
+
+    #[test]
+    fn sec1_decode_v2_blob_has_owner_none() {
+        // V2 blob (pre-SEC-1) — decoder возвращает owner=None для fail-closed.
+        let mut v2 = ENTRY_BLOB_MAGIC_V2.to_vec();
+        v2.extend_from_slice(&0u32.to_be_bytes()); // n_map=0
+        v2.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
+        let session_stub = b"v2-snapshot";
+        v2.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
+        v2.extend_from_slice(session_stub);
+        let (sb, _m, _b, o) = decode_entry_blob(&v2).expect("decode v2");
+        assert_eq!(sb, session_stub);
+        assert!(o.is_none(), "V2 ⇒ owner=None (legacy fail-closed)");
     }
 
     #[test]
@@ -1875,7 +2092,7 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        let (_, _, blocked) = decode_entry_blob(&row.blob).expect("decode row");
+        let (_, _, blocked, _) = decode_entry_blob(&row.blob).expect("decode row");
         assert!(blocked.contains(&target), "blocked persisted in blob");
 
         // Unblock.
@@ -1886,7 +2103,7 @@ mod tests {
         assert!(!reg.is_blocked(&gid, &target));
 
         let row2 = store.mls_group_load(&gid).unwrap().unwrap();
-        let (_, _, blocked2) = decode_entry_blob(&row2.blob).expect("decode row2");
+        let (_, _, blocked2, _) = decode_entry_blob(&row2.blob).expect("decode row2");
         assert!(blocked2.is_empty(), "blocked очищен в blob");
 
         // Idempotent unblock неизвестного.
@@ -2001,7 +2218,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let _ = bob_reg
-            .handle_welcome(&bob, &kp_out.welcome_bytes, &mut bob_store)
+            .handle_welcome(&bob, &kp_out.welcome_bytes, None, &mut bob_store)
             .unwrap();
 
         // Alice removes Bob.
@@ -2047,7 +2264,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let _ = bob_reg
-            .handle_welcome(&bob, &kp_out.welcome_bytes, &mut bob_store)
+            .handle_welcome(&bob, &kp_out.welcome_bytes, None, &mut bob_store)
             .unwrap();
 
         let _ = alice_reg
@@ -2156,12 +2373,12 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        // F10 S1: новый encode пишет V2 magic (расширение под blocked).
+        // SEC-1 P1: новый encode пишет V3 magic (расширение под owner_dest_hash).
         assert!(
-            row.blob.starts_with(ENTRY_BLOB_MAGIC_V2),
-            "blob префиксован ENTRY_MAGIC_V2 (F10 формат)"
+            row.blob.starts_with(ENTRY_BLOB_MAGIC_V3),
+            "blob префиксован ENTRY_MAGIC_V3 (SEC-1 P1 формат)"
         );
-        let (_, map, _) = decode_entry_blob(&row.blob).expect("decode");
+        let (_, map, _, _) = decode_entry_blob(&row.blob).expect("decode");
         assert_eq!(map.len(), 1, "alice persist'нула ровно 1 entry (bob)");
         assert!(map.contains_key(&bob_dest), "bob_dest → credential");
     }
@@ -2229,7 +2446,7 @@ mod tests {
             .unwrap()
             .unwrap();
         bob_reg
-            .handle_welcome(&bob, &kp_out.welcome_bytes, &mut bob_store)
+            .handle_welcome(&bob, &kp_out.welcome_bytes, None, &mut bob_store)
             .unwrap();
 
         let bob_row = bob_store
@@ -2268,15 +2485,12 @@ mod tests {
             .unwrap()
             .unwrap();
         bob_reg
-            .handle_welcome(&bob, &kp_out.welcome_bytes, &mut bob_store)
+            .handle_welcome(&bob, &kp_out.welcome_bytes, None, &mut bob_store)
             .unwrap();
 
         // Bob leaves → tombstone prev=true.
         bob_reg.leave_group(&gid, &mut bob_store).unwrap();
-        let row_post_leave = bob_store
-            .mls_group_load(&gid)
-            .unwrap()
-            .expect("tombstone");
+        let row_post_leave = bob_store.mls_group_load(&gid).unwrap().expect("tombstone");
         assert!(row_post_leave.previous_membership);
         let leave_version = row_post_leave.version;
 
@@ -2297,18 +2511,18 @@ mod tests {
             .unwrap()
             .unwrap();
         bob_reg
-            .handle_welcome(&bob, &kp_out2.welcome_bytes, &mut bob_store)
+            .handle_welcome(&bob, &kp_out2.welcome_bytes, None, &mut bob_store)
             .unwrap();
 
-        let row_post_rejoin = bob_store
-            .mls_group_load(&gid)
-            .unwrap()
-            .expect("rejoin row");
+        let row_post_rejoin = bob_store.mls_group_load(&gid).unwrap().expect("rejoin row");
         assert!(
             row_post_rejoin.previous_membership,
             "rejoin sticky: prev=true PRESERVED"
         );
-        assert!(!row_post_rejoin.blob.is_empty(), "blob непустой после rejoin");
+        assert!(
+            !row_post_rejoin.blob.is_empty(),
+            "blob непустой после rejoin"
+        );
         assert!(
             row_post_rejoin.version > leave_version,
             "version продвинут после rejoin (CAS expected=leave_version)"
@@ -2338,7 +2552,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let out1 = bob_reg
-            .handle_welcome(&bob, &kp_out.welcome_bytes, &mut bob_store)
+            .handle_welcome(&bob, &kp_out.welcome_bytes, None, &mut bob_store)
             .unwrap();
 
         bob_reg.leave_group(&gid, &mut bob_store).unwrap();
@@ -2355,7 +2569,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let out2 = bob_reg
-            .handle_welcome(&bob, &kp_out2.welcome_bytes, &mut bob_store)
+            .handle_welcome(&bob, &kp_out2.welcome_bytes, None, &mut bob_store)
             .unwrap();
 
         assert_eq!(out1.group_id, gid, "первый join group_id == создаваемому");
@@ -2372,12 +2586,12 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[], &mut alice_store, 1_000)
             .unwrap();
-        let token = alice_reg
-            .generate_invite_token(&gid, 1_000)
-            .expect("token");
+        let token = alice_reg.generate_invite_token(&gid, 1_000).expect("token");
         assert_eq!(alice_reg.pending_qr_token_count(), 1);
         // Один-shot consume → возвращает group_id.
-        let got = alice_reg.consume_invite_token(&token, 2_000).expect("consume");
+        let got = alice_reg
+            .consume_invite_token(&token, 2_000)
+            .expect("consume");
         assert_eq!(got, gid);
         // Second consume того же token → None (consumed).
         assert!(alice_reg.consume_invite_token(&token, 2_000).is_none());
@@ -2394,7 +2608,9 @@ mod tests {
             .unwrap();
         let random_token = [0xFFu8; 32];
         assert!(
-            alice_reg.consume_invite_token(&random_token, 2_000).is_none(),
+            alice_reg
+                .consume_invite_token(&random_token, 2_000)
+                .is_none(),
             "random token ⇒ None"
         );
     }
@@ -2407,13 +2623,13 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[], &mut alice_store, 1_000)
             .unwrap();
-        let token = alice_reg
-            .generate_invite_token(&gid, 1_000)
-            .expect("token");
+        let token = alice_reg.generate_invite_token(&gid, 1_000).expect("token");
         // PENDING_INVITE_TTL_MS = 1h; now_ms > expiry ⇒ stale.
         let after_expiry = 1_000 + PENDING_INVITE_TTL_MS + 1;
         assert!(
-            alice_reg.consume_invite_token(&token, after_expiry).is_none(),
+            alice_reg
+                .consume_invite_token(&token, after_expiry)
+                .is_none(),
             "expired token ⇒ None"
         );
     }
@@ -2434,9 +2650,7 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[], &mut alice_store, 1_000)
             .unwrap();
-        let _t = alice_reg
-            .generate_invite_token(&gid, 1_000)
-            .unwrap();
+        let _t = alice_reg.generate_invite_token(&gid, 1_000).unwrap();
         assert_eq!(alice_reg.pending_qr_token_count(), 1);
         let _ = alice_reg.gc_expired_pending(1_000 + PENDING_INVITE_TTL_MS + 1);
         assert_eq!(
@@ -2478,11 +2692,7 @@ mod tests {
             .create_group(&me, &[bob_dest], &mut store, 1_000)
             .expect("create");
         assert_eq!(reg1.group_count(), 1);
-        let persisted_version_before = reg1
-            .groups
-            .get(&gid)
-            .expect("entry")
-            .persisted_version;
+        let persisted_version_before = reg1.groups.get(&gid).expect("entry").persisted_version;
 
         // (2) Drop reg1 (simulate process restart) → fresh registry.
         drop(reg1);

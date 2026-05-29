@@ -434,7 +434,28 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             );
             return true;
         }
-        match group_registry.handle_welcome(me, welcome_bytes, store) {
+        // SEC-1 P1: inviter_dest_hash = source_hash отправителя welcome'а.
+        // В F4/F6-модели **direct** welcome'а только owner делает add_member
+        // ⇒ inviter == owner; SEC-5 strip уже отбросил unverified welcome
+        // до этого handler'а.
+        //
+        // ⚠️ **Carry `[SEC-1-P1-welcome-relay-records-relayer]`**: для welcome'а,
+        // зарелейненного member'ом (см. (4b) `mls_welcome_relay` handler выше —
+        // он rewrap'ит welcome через `build_mls_welcome(me=relayer, ...)`),
+        // `lxmf.source_hash` указывает на **relayer'а**, а не на оригинального
+        // owner'а. Welcomed-member в этом случае запишет relayer'а как
+        // owner_dest_hash; реальные owner-kicks этой жертве будут rejected,
+        // а forge-kicks от relayer'а — accepted.
+        //
+        // На данный момент это known-limitation MVP: receiver не может
+        // отличить direct от relay-rewrap (relay'я source-rewrite — by-design
+        // privacy того, кто доставил welcome). Полное закрытие требует либо
+        // (a) подписи owner'а внутри welcome-payload'а (доставаемой без
+        // openmls-state), либо (b) явного `original_owner` поля в wire
+        // welcome_relay'е, которое forward сохраняет в final mls_welcome.
+        // Direct-welcome path (наиболее частый) защищён; для relay-path
+        // forge остаётся возможным, но scope не хуже pre-SEC-1 baseline'а.
+        match group_registry.handle_welcome(me, welcome_bytes, Some(lxmf.source_hash), store) {
             Ok(out) => {
                 emit(
                     tx,
@@ -536,6 +557,12 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // only current member может форварднуть. Forward = строим plain
     // `min:mls_welcome` к target_dest_hash (HIT-only). Failure'ы
     // (peek malformed / not member / no path к target) — silent drop.
+    //
+    // ⚠️ Carry `[SEC-1-P1-welcome-relay-records-relayer]` (см. (3)
+    // mls_welcome handler выше): relayer rewrap'ит welcome через
+    // `build_mls_welcome(me=relayer, ...)`, поэтому final recipient
+    // запишет relayer'а как owner_dest_hash в `GroupEntry`. Это known
+    // limitation P1 — relay-path scope не хуже pre-SEC-1 baseline'а.
     if let Some(ref relay) = lxmf.welcome_relay {
         let target = relay.target_dest_hash;
         // group_id явно в wire (Welcome не peek'аем — он шифрует
@@ -617,9 +644,11 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // (4d) GROUP-FS F9 S3: incoming min:mls_kicked — owner notif «вас
     // удалили из группы». Forge-protection: must be current member
     // соответствующей группы (am_member_of); SEC-5 strip уже отбросил
-    // unverified. Carry `[F9-kicked-sender-must-be-owner]` — production-
-    // grade требует проверки sender==owner (сейчас любой verified-member
-    // может ложно «kick'нуть»; trade-off: MVP-honest-boundary).
+    // unverified. SEC-1 P1: + sender == owner_dest_hash (carry
+    // `[F9-kicked-sender-must-be-owner]` закрыт). Fail-closed: legacy
+    // entry'и без зафиксированного owner (owner_dest_hash=None из
+    // V1/V2-blob'а) дропают mls_kicked, чтобы не открыть дыру на
+    // обратной совместимости.
     //
     // Effect: tombstone-leave (мirror NodeCommand::LeaveGroup но без
     // fan-out) → previous_membership=true sticky + drop in-memory entry.
@@ -631,6 +660,27 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 "GROUP-FS F9 S3: mls_kicked для не-нашей группы — drop",
             );
             return true;
+        }
+        // SEC-1 P1: sender-is-owner check (fail-closed).
+        match group_registry.group_owner_dest_hash(group_id) {
+            Some(owner) if owner == lxmf.source_hash => { /* authentic kick */ }
+            Some(owner) => {
+                tracing::warn!(
+                    source = %hex::encode(lxmf.source_hash),
+                    owner = %hex::encode(owner),
+                    group = %hex::encode(group_id),
+                    "SEC-1 P1: mls_kicked sender != owner — drop (forge attempt)",
+                );
+                return true;
+            }
+            None => {
+                tracing::warn!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(group_id),
+                    "SEC-1 P1: mls_kicked для legacy entry без owner — drop (fail-closed)",
+                );
+                return true;
+            }
         }
         match group_registry.leave_group(group_id, store) {
             Ok(_) => {

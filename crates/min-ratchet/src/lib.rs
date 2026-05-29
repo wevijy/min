@@ -216,8 +216,11 @@ impl Identity {
                 .map_err(|_| lib_err("storage RwLock poisoned"))?;
             *values = snap.map;
         }
-        let signer = SignatureKeyPair::read(provider.storage(), &snap.pub_key, SignatureScheme::ED25519)
-            .ok_or_else(|| lib_err("snapshot: signer pubkey не найден в восстановленном storage"))?;
+        let signer =
+            SignatureKeyPair::read(provider.storage(), &snap.pub_key, SignatureScheme::ED25519)
+                .ok_or_else(|| {
+                    lib_err("snapshot: signer pubkey не найден в восстановленном storage")
+                })?;
         let credential: Credential = BasicCredential::new(snap.label.clone()).into();
         let credential_with_key = CredentialWithKey {
             credential,
@@ -373,7 +376,8 @@ impl Session {
         let gid = self.group.group_id().as_slice();
         let identity_bytes = self.identity.serialize_state()?;
         let gid_len = u32::try_from(gid.len()).map_err(|_| codec_err("group_id > u32"))?;
-        let mut out = Vec::with_capacity(state::SESSION_MAGIC.len() + 4 + gid.len() + identity_bytes.len());
+        let mut out =
+            Vec::with_capacity(state::SESSION_MAGIC.len() + 4 + gid.len() + identity_bytes.len());
         out.extend_from_slice(state::SESSION_MAGIC);
         out.extend_from_slice(&gid_len.to_be_bytes());
         out.extend_from_slice(gid);
@@ -392,7 +396,12 @@ impl Session {
             return Err(codec_err("session-snapshot: magic mismatch"));
         }
         let (gid_len_bytes, rest) = rest.split_at(4);
-        let gid_len = u32::from_be_bytes([gid_len_bytes[0], gid_len_bytes[1], gid_len_bytes[2], gid_len_bytes[3]]) as usize;
+        let gid_len = u32::from_be_bytes([
+            gid_len_bytes[0],
+            gid_len_bytes[1],
+            gid_len_bytes[2],
+            gid_len_bytes[3],
+        ]) as usize;
         if rest.len() < gid_len {
             return Err(codec_err("session-snapshot: truncated group_id"));
         }
@@ -427,10 +436,7 @@ impl Session {
     /// A-S2: добавляет PSK proposal в pending-список группы. При следующем
     /// [`Session::add_member`] этот proposal войдёт в commit и `Welcome`-
     /// сообщение, замешивая PSK-секрет в epoch-1 key-schedule.
-    pub fn propose_external_psk(
-        &mut self,
-        handle: &ExternalPskHandle,
-    ) -> Result<(), RatchetError> {
+    pub fn propose_external_psk(&mut self, handle: &ExternalPskHandle) -> Result<(), RatchetError> {
         self.group
             .propose_external_psk(
                 &self.identity.provider,
@@ -443,7 +449,10 @@ impl Session {
 
     /// Добавляет участника по его сериализованному KeyPackage.
     /// Локальный commit мерджится сразу (1:1 случай: единственный участник).
-    pub fn add_member(&mut self, keypackage_bytes: &[u8]) -> Result<WelcomeArtifacts, RatchetError> {
+    pub fn add_member(
+        &mut self,
+        keypackage_bytes: &[u8],
+    ) -> Result<WelcomeArtifacts, RatchetError> {
         let kp_in = KeyPackageIn::tls_deserialize_exact(keypackage_bytes).map_err(codec_err)?;
         let kp = kp_in
             .validate(self.identity.provider.crypto(), ProtocolVersion::Mls10)
@@ -483,10 +492,22 @@ impl Session {
                 })
             }
         };
-        let processed = self
-            .group
-            .process_message(&self.identity.provider, protocol_message)
-            .map_err(lib_err)?;
+        // SEC-1 P0: openmls 0.8.1 содержит `debug_assert!(false, ...)` в
+        // `private_message_in.rs:136` на путь AEAD-decrypt fail (crafted
+        // ciphertext с битым тегом панику­ет debug-сборку). Оборачиваем
+        // `process_message` в catch_unwind: panic → `RatchetError::Library`,
+        // caller (handler) тихо дропает событие через существующий `match`.
+        // `AssertUnwindSafe` нужен: `&mut MlsGroup` не реализует UnwindSafe.
+        // Безопасно: panic происходит ДО мутации MLS-state (внутри AEAD-
+        // verify), поэтому состояние группы остаётся консистентным.
+        let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.group
+                .process_message(&self.identity.provider, protocol_message)
+        }))
+        .map_err(|_| {
+            RatchetError::Library("openmls panic in process_message (apply_commit)".into())
+        })?
+        .map_err(lib_err)?;
         match processed.into_content() {
             ProcessedMessageContent::StagedCommitMessage(staged) => {
                 self.group
@@ -595,10 +616,17 @@ impl Session {
                 })
             }
         };
-        let processed = self
-            .group
-            .process_message(&self.identity.provider, protocol_message)
-            .map_err(lib_err)?;
+        // SEC-1 P0: см. комментарий в `apply_commit` — тот же panic-point
+        // в `process_message` на crafted PrivateMessage с битым AEAD-тегом.
+        // catch_unwind конвертирует panic в Err; node-handler (group_session
+        // F5 path) ловит Err и буферизует ct для retry после следующего
+        // Commit'а (existing flow), поэтому каскадного эффекта нет.
+        let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.group
+                .process_message(&self.identity.provider, protocol_message)
+        }))
+        .map_err(|_| RatchetError::Library("openmls panic in process_message (decrypt)".into()))?
+        .map_err(lib_err)?;
         match processed.into_content() {
             ProcessedMessageContent::ApplicationMessage(app) => Ok(app.into_bytes()),
             _ => Err(RatchetError::UnsupportedContent),
