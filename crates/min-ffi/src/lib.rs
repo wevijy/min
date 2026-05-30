@@ -1586,10 +1586,41 @@ pub struct NodeApi {
     ble_outbound: Mutex<Option<mpsc::Receiver<min_transport::BleOutbound>>>,
 }
 
+/// FT-net bug-1 diagnostics: один раз направляем `tracing` → Android logcat
+/// (tag `min`), чтобы discovery-логи `min_transport` (`"discovery started"` с
+/// ifname/mcast-адресом, `"peer alive"`) были видны в `adb logcat -s min` при
+/// 2-device проверке «устройства не видят друг друга». Дефолт-фильтр
+/// `info,min_transport=debug,min_node=debug`; переопределяется `RUST_LOG`.
+/// minSdk 26 ⇒ `paranoid-android` без `api-30` (базовый `__android_log_write`).
+#[cfg(target_os = "android")]
+fn init_android_tracing() {
+    use std::sync::Once;
+    use tracing_subscriber::prelude::*;
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+            tracing_subscriber::EnvFilter::new("info,min_transport=debug,min_node=debug")
+        });
+        let layer = paranoid_android::layer("min")
+            .with_ansi(false)
+            .with_filter(filter);
+        // `try_init` — не паникуем, если subscriber уже стоит (двойной new()).
+        let _ = tracing_subscriber::registry().with(layer).try_init();
+    });
+}
+
+/// На не-android (хост-тесты / `min-cli`) — no-op: CLI ставит свой fmt-subscriber.
+#[cfg(not(target_os = "android"))]
+fn init_android_tracing() {}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl NodeApi {
     #[uniffi::constructor]
     pub fn new(config_dir: String, dek: Option<Vec<u8>>) -> Arc<Self> {
+        // FT-net bug-1 diagnostics: один раз направляем tracing → logcat
+        // (no-op на не-android). NodeApi — app-scoped singleton ⇒ вызов
+        // на старте процесса, до discovery.
+        init_android_tracing();
         // DEK приходит из НАШЕГО Android Keystore (Slice 3) — всегда ровно
         // 32B (AES-256). Неверная длина = баг вызывающего → loud panic
         // (консистентно со стилем `.expect` ниже; не silent-downgrade

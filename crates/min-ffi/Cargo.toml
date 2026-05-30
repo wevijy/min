@@ -55,3 +55,7 @@ bindgen-cli = ["uniffi/cli"]
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen-cli"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+paranoid-android = { version = "0.2.2", default-features = false }
+tracing-subscriber.workspace = true
