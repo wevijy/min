@@ -22,9 +22,12 @@ import org.min.android.ui.groups.GroupsScreen
 import org.min.android.ui.identity.IdentityScreen
 import org.min.android.ui.nearby.NearbyScreen
 import org.min.android.ui.onboarding.OnboardingScreen
+import org.min.android.ui.about.AboutScreen
 import org.min.android.ui.applock.AppLockSettingsScreen
 import org.min.android.ui.backup.BackupSettingsScreen
+import org.min.android.ui.backup.RecoveryBackupSettingsScreen
 import org.min.android.ui.blocked.BlockedContactsScreen
+import org.min.android.ui.privacy.PrivacySettingsScreen
 import org.min.android.ui.recovery.RecoverySettingsScreen
 import org.min.android.ui.rosters.RosterViewScreen
 import org.min.android.ui.rosters.RostersScreen
@@ -38,8 +41,11 @@ object Routes {
     const val IDENTITY = "identity"
     const val NET = "net"
     const val APPLOCK = "applock"
+    const val PRIVACY = "privacy" // U6 FT-9: хаб (applock + blocked + scrsec)
     const val RECOVERY = "recovery" // IDEXPORT #1: set/change pass + logout
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
+    const val RECOVERY_BACKUP = "recovery_backup" // U6 FT-10: хаб (recovery + backup)
+    const val ABOUT = "about" // U6 FT-8: версия/лицензия
     const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: каналы/группы
     const val ROSTER_VIEW = "roster_view" // UI-3: roster_view/{id}/{name}
     const val BLOCKED = "blocked" // MSGR-BLOCK-unblock-ui: список заблокированных
@@ -124,10 +130,9 @@ fun MinNavGraph(
                     onTab = { tab = it },
                     onOpenIdentity = { navController.navigate(Routes.IDENTITY) },
                     onOpenNet = { navController.navigate(Routes.NET) },
-                    onOpenAppLock = { navController.navigate(Routes.APPLOCK) },
-                    onOpenRecovery = { navController.navigate(Routes.RECOVERY) },
-                    onOpenBackup = { navController.navigate(Routes.BACKUP) },
-                    onOpenBlocked = { navController.navigate(Routes.BLOCKED) },
+                    onOpenPrivacy = { navController.navigate(Routes.PRIVACY) },
+                    onOpenRecoveryBackup = { navController.navigate(Routes.RECOVERY_BACKUP) },
+                    onOpenAbout = { navController.navigate(Routes.ABOUT) },
                 )
             }
         }
@@ -137,11 +142,28 @@ fun MinNavGraph(
         composable(Routes.APPLOCK) {
             AppLockSettingsScreen(onBack = { navController.popBackStack() })
         }
+        composable(Routes.PRIVACY) {
+            PrivacySettingsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenAppLock = { navController.navigate(Routes.APPLOCK) },
+                onOpenBlocked = { navController.navigate(Routes.BLOCKED) },
+            )
+        }
         composable(Routes.RECOVERY) {
             RecoverySettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.BACKUP) {
             BackupSettingsScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.RECOVERY_BACKUP) {
+            RecoveryBackupSettingsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenRecovery = { navController.navigate(Routes.RECOVERY) },
+                onOpenBackup = { navController.navigate(Routes.BACKUP) },
+            )
+        }
+        composable(Routes.ABOUT) {
+            AboutScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.BLOCKED) {
             BlockedContactsScreen(onBack = { navController.popBackStack() })

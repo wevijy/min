@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -21,9 +25,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
@@ -32,13 +39,23 @@ import org.min.android.ui.components.QrImage
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
+import timber.log.Timber
+import org.min.android.AppLockCrypto
+import org.min.android.AppLockVault
+import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MinIcons
@@ -79,17 +96,41 @@ fun IdentityScreen(
                 val mnem by vm.mnemonic.collectAsState()
                 val renameState by vm.rename.collectAsState()
                 val clipboard = LocalClipboardManager.current
+                val ctx = LocalContext.current
+                // U6 FT-3 (SECURITY P1): backup-фраза за app-lock-gate.
+                // Перехватываем на onShow ДО vm.revealMnemonic() (т.е. до
+                // FFI-fetch фразы): при включённом замке фраза не покажется
+                // без свежей верификации PIN/биометрии. Замок выключен →
+                // поведение без изменений (нет ложного барьера). Шлюз НЕ
+                // содержит «Забыли PIN?»/disable-эскейпа (иначе bypass:
+                // снял замок → показал фразу без PIN). VM не трогаем.
+                // TODO(U6 FT-3, secondary): отдельный prompt «сохраните
+                // фразу» при установке PIN — не реализован (вне P1-дыры).
+                val vault = remember { AppLockVault.real(MinApp.from(ctx).prefs) }
+                var showGate by rememberSaveable { mutableStateOf(false) }
                 IdentityBody(
                     name = s.name,
                     hash = s.hashGrouped,
                     mnem = mnem,
                     renameState = renameState,
-                    onShow = { vm.revealMnemonic() },
+                    onShow = {
+                        if (vault.isEnabled()) showGate = true else vm.revealMnemonic()
+                    },
                     onHide = { vm.hideMnemonic() },
                     onCopy = { clipboard.setText(AnnotatedString(it)) },
                     onRename = { vm.renameProfile(it) },
                     onDismissRename = { vm.dismissRename() },
                 )
+                if (showGate) {
+                    BackupGateDialog(
+                        vault = vault,
+                        onSuccess = {
+                            showGate = false
+                            vm.revealMnemonic()
+                        },
+                        onDismiss = { showGate = false },
+                    )
+                }
             }
         }
     }
@@ -326,6 +367,130 @@ private fun MnemonicDialog(
             }
         }
     }
+}
+
+/**
+ * U6 FT-3 (SECURITY P1): шлюз перед показом backup-фразы при включённом
+ * app-lock. Реюзает подход [LockGateScreen] (suspend [AppLockVault.verify]
+ * с встроенным throttle + опциональный [BiometricPrompt]), но БЕЗ
+ * «Забыли PIN?»/disable-эскейпа: единственные выходы наружу — успешный
+ * `verify()` ИЛИ успешная биометрия. Отмена просто закрывает диалог
+ * (фраза не показывается). [verify] — suspend, кнопка заблокирована
+ * во время in-flight (не плодим параллельные попытки, как в applock).
+ *
+ * Биометрия: `ctx as? FragmentActivity` (MainActivity — FragmentActivity
+ * после applock-A4) → prompt работает; on-device не проверено
+ * (нет enrolled-отпечатка на эмуляторе) — honest-boundary, как в
+ * [LockGateScreen.promptBiometric].
+ */
+@Composable
+private fun BackupGateDialog(
+    vault: AppLockVault,
+    onSuccess: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    var pin by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf(false) }
+    var inFlight by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val bioTitle = stringResource(R.string.id_gate_title)
+    val bioCancel = stringResource(R.string.close)
+    val bioOk = remember {
+        vault.isBiometricEnabled() &&
+            BiometricManager.from(ctx).canAuthenticate(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK,
+            ) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+    fun promptBiometric() {
+        val activity = ctx as? FragmentActivity ?: run {
+            Timber.w("ID-GATE: biometric ctx is not FragmentActivity — PIN fallback")
+            return
+        }
+        val prompt = BiometricPrompt(
+            activity,
+            ContextCompat.getMainExecutor(ctx),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    result: BiometricPrompt.AuthenticationResult,
+                ) = onSuccess()
+            },
+        )
+        prompt.authenticate(
+            BiometricPrompt.PromptInfo.Builder()
+                .setTitle(bioTitle)
+                .setNegativeButtonText(bioCancel)
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                .build(),
+        )
+    }
+    LaunchedEffect(Unit) { if (bioOk) promptBiometric() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.id_gate_title)) },
+        text = {
+            Column {
+                Text(
+                    stringResource(R.string.id_gate_sub),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { s ->
+                        pin = s.filter { it.isDigit() }.take(12)
+                        wrong = false
+                    },
+                    label = { Text(stringResource(R.string.applock_enter_pin)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                )
+                if (wrong) {
+                    Text(
+                        stringResource(R.string.applock_wrong_pin),
+                        color = MaterialTheme.minColors.warn,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (bioOk) {
+                    TextButton(onClick = { promptBiometric() }) {
+                        Text(
+                            stringResource(R.string.applock_biometric_use),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = AppLockCrypto.isValidPin(pin) && !inFlight,
+                onClick = {
+                    if (inFlight) return@TextButton
+                    inFlight = true
+                    scope.launch {
+                        try {
+                            if (vault.verify(pin)) onSuccess() else {
+                                wrong = true
+                                pin = ""
+                            }
+                        } finally {
+                            inFlight = false
+                        }
+                    }
+                },
+            ) { Text(stringResource(R.string.applock_unlock)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        },
+    )
 }
 
 /**

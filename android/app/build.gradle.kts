@@ -18,8 +18,18 @@ val keystoreProps = Properties().apply {
 // versionCode/Name из единого источника, переопределяемы CI через
 // -PversionCode=N -PversionName=x.y.z. Схема: versionCode монотонно растёт
 // (Play отвергает дубликат), versionName = semver + фаза.
-val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 2
-val appVersionName = (project.findProperty("versionName") as String?) ?: "0.2.0-prod-hardening"
+val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 3
+val appVersionName = (project.findProperty("versionName") as String?) ?: "0.3.0-fieldfix"
+
+// Короткий git-SHA в BuildConfig: позволяет отличать установленный билд в UI
+// (stale sideload неразличим по статичному versionCode). Считается на этапе
+// configure с безопасным fallback "unknown" (нет git / detached / ошибка).
+val gitSha: String = try {
+    providers.exec { commandLine("git", "rev-parse", "--short", "HEAD") }
+        .standardOutput.asText.get().trim()
+} catch (e: Exception) {
+    "unknown"
+}
 
 android {
     namespace = "org.min.android"
@@ -31,6 +41,7 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
+        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -74,6 +85,9 @@ android {
     }
     buildFeatures {
         compose = true
+        // AGP 8 требует явный флаг для генерации BuildConfig (VERSION_NAME/
+        // VERSION_CODE/GIT_SHA — показываем версию билда на экране «О приложении»).
+        buildConfig = true
     }
 }
 
