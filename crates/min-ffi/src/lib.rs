@@ -2731,6 +2731,20 @@ impl NodeApi {
             .await
     }
 
+    /// FT-1: bootstrap identity-обмена при добавлении контакта через QR.
+    /// QR несёт только dest_hash (без pub-ключа), поэтому core делает
+    /// immediate self-announce (peer выучит наш pub-key → сможет
+    /// верифицировать наши входящие) + PathRequest на `dest_hash` (мы
+    /// выучим path/identity peer'а — он ответит self-announce'ом). Без
+    /// этого первое сообщение QR-контакту парк'ится в MISS до следующего
+    /// периодического announce-тика. Kotlin вызывает в `onConfirm`
+    /// NewChatDialog после QR-скана. Idempotent; light-weight (НЕ Link).
+    pub async fn resolve_contact(&self, dest_hash_hex: String) -> Result<(), FfiError> {
+        let dest_hash = parse_dest_hash(&dest_hash_hex)?;
+        self.dispatch_command(CoreCommand::ResolveContact { dest_hash })
+            .await
+    }
+
     /// Contact-delete S3: hard-wipe всех per-peer-1:1 состояний по
     /// `peer_hash_hex` (16B dest_hash в hex). Чистит inbox/outbox/
     /// known_destinations (Store) + in-memory `path_table` + running

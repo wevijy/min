@@ -1607,6 +1607,24 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * FT-1: bootstrap identity-обмена при добавлении контакта через QR.
+     * QR несёт только dest_hash (без pub-ключа), поэтому core делает
+     * self-announce (peer выучит наш pub-key → сможет верифицировать наши
+     * входящие) + PathRequest (мы выучим path/identity peer'а). Без этого
+     * первое сообщение QR-контакту парк'ится в MISS до периодического
+     * announce-тика. Fire-and-forget: ошибки — не fatal (повторный тик/
+     * PathRequest из send-пути всё равно резолвят); silent no-op если
+     * сервис ещё подключается.
+     */
+    fun resolveContact(peerHashHex: String) {
+        val binder = AppContainer.binder.value ?: return
+        viewModelScope.launch {
+            runCatching { binder.nodeApi.resolveContact(peerHashHex) }
+                .onFailure { e -> Timber.w(e, "resolveContact($peerHashHex) failed") }
+        }
+    }
+
+    /**
      * A-S4d: отправить LXMF поверх Established secure session (MLS-encrypt).
      * Если session не Established ⇒ core эмитит SendReceipt.Failed
      * (caller увидит как обычный fail через reduce). UX-инвариант: вызывать

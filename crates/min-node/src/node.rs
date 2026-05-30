@@ -1473,6 +1473,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     handle_command(
                         command,
                         &me,
+                        &identity_name,
+                        &my_lxmf_dest,
+                        &mut announce_limiter,
                         &mut path_table,
                         &mut store,
                         &transport,
@@ -2309,12 +2312,58 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 }
                             }
                             IncomingPacket::PathRequest(pr) => {
-                                tracing::debug!(
-                                    ?from,
-                                    target = %hex::encode(pr.target_hash),
-                                    tag = %hex::encode(pr.tag),
-                                    "PathRequest received (own-handling: relay-only, no response)",
-                                );
+                                // FT-1: PathRequest на НАШ destination → отвечаем
+                                // self-announce'ом. RNS-семантика: запросивший
+                                // (напр. отправитель QR-инициированного контакта,
+                                // у которого нет нашего pub-identity) так узнаёт
+                                // наш ключ → может зашифровать/верифицировать.
+                                // Без этого ответа MISS-парк отправителя не
+                                // резолвится между периодическими announce-тиками.
+                                // Reuse `build_self_announce` ⇒ байт-идентично
+                                // тиковому announce (wire не меняется). Флуд-защита
+                                // = общий `announce_limiter` rate-cap (tag_cache
+                                // тут НЕ использовать — relay-блок выше уже мог
+                                // consume'нуть тот же (target,tag) при mode≠Off).
+                                let now_pr = std::time::Instant::now();
+                                let for_delivery = pr.target_hash == my_lxmf_dest.hash;
+                                let for_propagation = my_propagation_dest
+                                    .as_ref()
+                                    .is_some_and(|d| pr.target_hash == d.hash);
+                                if for_delivery || for_propagation {
+                                    let dest = if for_delivery {
+                                        &my_lxmf_dest
+                                    } else {
+                                        my_propagation_dest
+                                            .as_ref()
+                                            .expect("for_propagation ⇒ Some")
+                                    };
+                                    let raw =
+                                        build_self_announce(&me, &identity_name, dest)
+                                            .to_bytes();
+                                    let bytes = raw.len() as u64;
+                                    if announce_limiter.can_send(now_pr, bytes) {
+                                        let n = transport.broadcast(raw).await;
+                                        announce_limiter.record_sent(now_pr, bytes);
+                                        tracing::info!(
+                                            ?from,
+                                            target = %hex::encode(pr.target_hash),
+                                            receivers = n,
+                                            "PathRequest for own dest → self-announce reply",
+                                        );
+                                    } else {
+                                        tracing::debug!(
+                                            target = %hex::encode(pr.target_hash),
+                                            "PathRequest answer skipped (announce rate-cap)",
+                                        );
+                                    }
+                                } else {
+                                    tracing::debug!(
+                                        ?from,
+                                        target = %hex::encode(pr.target_hash),
+                                        tag = %hex::encode(pr.tag),
+                                        "PathRequest received (not own — relay-only)",
+                                    );
+                                }
                             }
                             IncomingPacket::LinkProof(lp) => {
                                 // A-S4c2: ratchet-Link LP — отдельная map от
@@ -2600,6 +2649,9 @@ async fn initiate_ratchet_link<T: Transport>(
 async fn handle_command<T: Transport>(
     cmd: NodeCommand,
     me: &PrivateIdentity,
+    identity_name: &str,
+    my_lxmf_dest: &Destination,
+    announce_limiter: &mut AnnounceRateLimiter,
     path_table: &mut PathTable,
     store: &mut min_store::Store,
     transport: &T,
@@ -3100,6 +3152,37 @@ async fn handle_command<T: Transport>(
                     );
                 }
             }
+        }
+        NodeCommand::ResolveContact { dest_hash } => {
+            // FT-1: bootstrap identity-обмена при QR-add. (1) self-announce —
+            // peer узнаёт наш pub-key (verify на входящем); (2) PathRequest —
+            // мы узнаём path/identity peer'а (он ответит self-announce'ом через
+            // own-dest PathRequest-handler). HIT уже есть → PathRequest не нужен
+            // (path известен), но self-announce всё равно полезен, чтобы peer
+            // нас выучил, если он ещё нет. Light-weight: НЕ поднимает Link.
+            // Self-announce через общий `announce_limiter` (инвариант "rate-cap
+            // общий", node.rs тик/propagation) — не плодим uncapped announce.
+            let now_rc = std::time::Instant::now();
+            let raw = build_self_announce(me, identity_name, my_lxmf_dest).to_bytes();
+            let bytes = raw.len() as u64;
+            let n_ann = if announce_limiter.can_send(now_rc, bytes) {
+                let n = transport.broadcast(raw).await;
+                announce_limiter.record_sent(now_rc, bytes);
+                n
+            } else {
+                tracing::debug!("ResolveContact self-announce skipped (announce rate-cap)");
+                0
+            };
+            let had_path = path_table.get(&dest_hash).is_some();
+            if !had_path {
+                broadcast_path_request(dest_hash, transport).await;
+            }
+            info!(
+                dest = %hex::encode(dest_hash),
+                announce_receivers = n_ann,
+                had_path,
+                "ResolveContact: self-announce + (MISS) PathRequest broadcast"
+            );
         }
         NodeCommand::SendLxmfSecure {
             send_id,
