@@ -7,15 +7,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -25,7 +22,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -189,11 +185,19 @@ fun RostersScreen(
     if (showCreate) {
         CreateRosterDialog(
             onDismiss = { showCreate = false },
-            onCreate = { name, policy ->
+            onCreate = { name ->
                 scope.launch {
                     try {
                         val created = withContext(Dispatchers.IO) {
-                            app.nodeApi.rosterCreate(activeIdentity, name, policy)
+                            // FT-11: channel-creation entry — always CHANNEL.
+                            // GROUP-policy rosters still render/accept via QR
+                            // (rosterAccept carries policy); creating a "group"
+                            // is the MLS GroupsScreen flow, not here.
+                            app.nodeApi.rosterCreate(
+                                activeIdentity,
+                                name,
+                                FfiRosterPolicy.CHANNEL,
+                            )
                         }
                         showCreate = false
                         reload()
@@ -284,37 +288,23 @@ private fun RosterRow(r: RosterInfo, onClick: () -> Unit) {
 @Composable
 private fun CreateRosterDialog(
     onDismiss: () -> Unit,
-    onCreate: (String, FfiRosterPolicy) -> Unit,
+    onCreate: (String) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
-    var policy by remember { mutableStateOf(FfiRosterPolicy.CHANNEL) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rosters_create_title)) },
         text = {
-            Column {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it.take(64) },
-                    label = { Text(stringResource(R.string.rosters_name_label)) },
-                    singleLine = true,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                PolicyRadio(
-                    selected = policy == FfiRosterPolicy.CHANNEL,
-                    onSelect = { policy = FfiRosterPolicy.CHANNEL },
-                    label = stringResource(R.string.rosters_policy_channel),
-                )
-                PolicyRadio(
-                    selected = policy == FfiRosterPolicy.GROUP,
-                    onSelect = { policy = FfiRosterPolicy.GROUP },
-                    label = stringResource(R.string.rosters_policy_group),
-                )
-            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(64) },
+                label = { Text(stringResource(R.string.rosters_name_label)) },
+                singleLine = true,
+            )
         },
         confirmButton = {
             TextButton(
-                onClick = { onCreate(name.trim(), policy) },
+                onClick = { onCreate(name.trim()) },
                 enabled = name.trim().isNotEmpty(),
             ) {
                 Text(stringResource(R.string.rosters_create))
@@ -326,17 +316,4 @@ private fun CreateRosterDialog(
             }
         },
     )
-}
-
-@Composable
-private fun PolicyRadio(selected: Boolean, onSelect: () -> Unit, label: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectable(selected = selected, onClick = onSelect),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = onSelect)
-        Text(label, color = MaterialTheme.colorScheme.onSurface)
-    }
 }

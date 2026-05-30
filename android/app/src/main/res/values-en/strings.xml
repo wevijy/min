@@ -278,10 +278,8 @@
     <string name="rosters_title">Channels and groups</string>
     <string name="rosters_empty">None yet. Create one or accept an invite.</string>
     <string name="rosters_create">Create</string>
-    <string name="rosters_create_title">New channel or group</string>
+    <string name="rosters_create_title">New channel</string>
     <string name="rosters_name_label">Name</string>
-    <string name="rosters_policy_channel">Channel (only owner posts)</string>
-    <string name="rosters_policy_group">Group (all members post)</string>
     <string name="rosters_role_owner">Owner</string>
     <string name="rosters_role_admin">Admin</string>
     <string name="rosters_role_member">Member</string>
