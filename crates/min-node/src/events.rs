@@ -462,6 +462,16 @@ pub enum NodeCommand {
     /// MISS (path неизвестен) → SecureSessionFailed{reason="no path"};
     /// pathfinder-resume для secure-сессий = carry `[A-S4c2-miss-resume]`.
     EstablishSecureSession { dest_hash: [u8; 16] },
+    /// FT-1: проактивный bootstrap identity-обмена при добавлении контакта
+    /// через QR (QR несёт только dest_hash, без pub-ключа). Делает две вещи:
+    /// (1) immediate self-announce — чтобы peer (владелец QR) узнал наш
+    /// pub-identity и мог нас верифицировать на входящем (SEC-5 verify);
+    /// (2) PathRequest к `dest_hash` — чтобы мы узнали path/identity peer'а
+    /// (peer ответит self-announce'ом, см. own-dest PathRequest-handler).
+    /// Без bootstrap'а первое сообщение QR-контакту парк'ится в MISS до
+    /// следующего периодического announce-тика (или навсегда, если тик
+    /// разошёлся по времени). Idempotent; light-weight (НЕ поднимает Link).
+    ResolveContact { dest_hash: [u8; 16] },
     /// Contact-delete S2: hard-wipe всех per-peer-1:1 состояний.
     /// node_loop оркеструет: `store.forget_contact(peer_hash)` (inbox/
     /// outbox/known_destinations + proof_index cascade) + `path_table.

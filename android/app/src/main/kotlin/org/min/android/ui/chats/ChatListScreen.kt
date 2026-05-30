@@ -95,6 +95,12 @@ fun ChatListScreen(
                 // MSGR-VERIFY: QR-скан при личной встрече = trusted →
                 // авто-подтверждение идентичности (advisor).
                 if (verified) nodeVm.setContactVerified(hash, true)
+                // FT-1: QR несёт только dest_hash (без pub-ключа). Bootstrap
+                // identity-обмена (self-announce + PathRequest), чтобы первое
+                // сообщение QR-контакту не парк'илось в MISS и получатель мог
+                // верифицировать наши входящие. Manual-hash тоже резолвим —
+                // тот же MISS-риск, что и QR.
+                nodeVm.resolveContact(hash)
                 onOpenChat(hash, name.ifBlank { nodeVm.contactName(hash) ?: hash.take(8) })
             },
             onAcceptInvite = { invite ->
