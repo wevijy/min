@@ -188,6 +188,7 @@
     <string name="applock_biometric">Biometrics</string>
     <string name="applock_biometric_sub">Unlock with fingerprint/face</string>
     <string name="applock_biometric_unavailable">Not available on this device</string>
+    <string name="applock_biometric_needs_pin">Set a PIN first</string>
     <string name="applock_biometric_title">Unlock Min</string>
     <string name="applock_biometric_cancel">Use PIN</string>
     <string name="applock_biometric_use">Use biometrics</string>

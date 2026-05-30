@@ -191,6 +191,7 @@
     <string name="applock_biometric">Биометрия</string>
     <string name="applock_biometric_sub">Разблокировка отпечатком/лицом</string>
     <string name="applock_biometric_unavailable">Недоступно на этом устройстве</string>
+    <string name="applock_biometric_needs_pin">Сначала задайте PIN</string>
     <string name="applock_biometric_title">Разблокировать Min</string>
     <string name="applock_biometric_cancel">Ввести PIN</string>
     <string name="applock_biometric_use">Войти по биометрии</string>

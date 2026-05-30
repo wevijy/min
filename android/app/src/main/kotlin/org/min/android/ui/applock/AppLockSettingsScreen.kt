@@ -92,25 +92,32 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                     title = stringResource(R.string.applock_change),
                     onClick = { showChangeVerify = true },
                 )
-                MinRow(
-                    title = stringResource(R.string.applock_biometric),
-                    subtitle = stringResource(
-                        if (biometricAvailable) R.string.applock_biometric_sub
-                        else R.string.applock_biometric_unavailable,
-                    ),
-                    onClick = {},
-                    right = {
-                        Switch(
-                            checked = bio,
-                            enabled = biometricAvailable,
-                            onCheckedChange = { on ->
-                                vault.setBiometricEnabled(on)
-                                bio = vault.isBiometricEnabled()
-                            },
-                        )
-                    },
-                )
             }
+            // FT-6: биометрия-строка ВСЕГДА видима (обнаружимость), но
+            // включается только при заданном PIN И доступном железе.
+            // Иначе disabled с подсказкой ПОЧЕМУ (не молчаливо скрыта).
+            val bioToggleEnabled = enabled && biometricAvailable
+            MinRow(
+                title = stringResource(R.string.applock_biometric),
+                subtitle = stringResource(
+                    when {
+                        !enabled -> R.string.applock_biometric_needs_pin
+                        !biometricAvailable -> R.string.applock_biometric_unavailable
+                        else -> R.string.applock_biometric_sub
+                    },
+                ),
+                onClick = {},
+                right = {
+                    Switch(
+                        checked = bio,
+                        enabled = bioToggleEnabled,
+                        onCheckedChange = { on ->
+                            vault.setBiometricEnabled(on)
+                            bio = vault.isBiometricEnabled()
+                        },
+                    )
+                },
+            )
         }
         Text(
             stringResource(R.string.applock_footer),

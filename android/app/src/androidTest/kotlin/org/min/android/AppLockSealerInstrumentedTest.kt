@@ -3,6 +3,7 @@ package org.min.android
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,14 +66,31 @@ class AppLockSealerInstrumentedTest {
 
         // Свежий инстанс над тем же prefs — имитация рестарта процесса.
         val reopened = AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer)
-        assertTrue("верный PIN после рестарта", reopened.verify("2580"))
-        assertFalse("неверный PIN отвергнут через весь Keystore-стек", reopened.verify("0000"))
+        assertTrue("верный PIN после рестарта", runBlocking { reopened.verify("2580") })
+        assertFalse(
+            "неверный PIN отвергнут через весь Keystore-стек",
+            runBlocking { reopened.verify("0000") },
+        )
         assertTrue(reopened.isEnabled())
 
         // На диске — sentinel'ный ciphertext, НЕ plaintext-PIN.
         val onDisk = realPrefs().getString(AppLockVault.KEY_CRED, null)!!
         assertTrue(onDisk.startsWith("s1c_pin:"))
         assertFalse("PIN не лежит plaintext'ом", onDisk.contains("2580"))
+    }
+
+    @Test
+    fun pin_persists_across_vault_recreation_restart() {
+        // FT-5 regression: PIN+enabled должны переживать рестарт процесса.
+        // setPin через боевой Keystore-sealer + реальный SharedPreferences,
+        // затем свежий Vault поверх ТОГО ЖЕ prefs (имитация рестарта) —
+        // флаг enabled и verify обязаны сохраниться.
+        AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer).setPin("1379")
+
+        val restarted = AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer)
+        assertTrue("enabled переживает рестарт", restarted.isEnabled())
+        assertTrue("credential переживает рестарт", restarted.hasCredential())
+        assertTrue("верный PIN после рестарта", runBlocking { restarted.verify("1379") })
     }
 
     @Test
@@ -85,7 +103,7 @@ class AppLockSealerInstrumentedTest {
         assertFalse(realPrefs().getBoolean(AppLockVault.KEY_ENABLED, false))
         val reopened = AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer)
         assertFalse(reopened.isEnabled())
-        assertFalse(reopened.verify("4815"))
+        assertFalse(runBlocking { reopened.verify("4815") })
     }
 
     private companion object {
