@@ -33,6 +33,9 @@
     <string name="id_copy">Copy</string>
     <string name="id_backup_warn">Never share the backup phrase. Whoever has it is you, on the network.</string>
     <string name="id_change_name">Change name</string>
+    <string name="id_name_hint">Profile name</string>
+    <string name="id_save">Save</string>
+    <string name="id_rename_unavailable">Renaming is not available yet: it needs core (FFI) support. The name is your account identifier on the network.</string>
     <string name="id_backup_unavailable">Backup phrase is unavailable for this account (created on an older version or imported).</string>
 
     <!-- chats placeholder + temp nav -->

@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
@@ -23,7 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
 import android.net.Uri
@@ -76,14 +77,18 @@ fun IdentityScreen(
                 )
             is IdentityUi.Ready -> {
                 val mnem by vm.mnemonic.collectAsState()
+                val renameState by vm.rename.collectAsState()
                 val clipboard = LocalClipboardManager.current
                 IdentityBody(
                     name = s.name,
                     hash = s.hashGrouped,
                     mnem = mnem,
+                    renameState = renameState,
                     onShow = { vm.revealMnemonic() },
                     onHide = { vm.hideMnemonic() },
                     onCopy = { clipboard.setText(AnnotatedString(it)) },
+                    onRename = { vm.renameProfile(it) },
+                    onDismissRename = { vm.dismissRename() },
                 )
             }
         }
@@ -95,11 +100,19 @@ private fun IdentityBody(
     name: String,
     hash: String,
     mnem: MnemonicUi,
+    renameState: RenameUi,
     onShow: () -> Unit,
     onHide: () -> Unit,
     onCopy: (String) -> Unit,
+    onRename: (String) -> Unit,
+    onDismissRename: () -> Unit,
 ) {
-    var showQr by remember { mutableStateOf(false) }
+    // FT-2(a): scan-QR уводит в внешнюю CaptureActivity → MainActivity может
+    // быть пересоздан («Don't keep activities»/memory-pressure), и обычный
+    // remember сбрасывал showQr → свой QR пропадал после возврата. saveable
+    // переживает recreate.
+    var showQr by rememberSaveable { mutableStateOf(false) }
+    var showEditName by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -116,6 +129,17 @@ private fun IdentityBody(
         if (mnem is MnemonicUi.Shown) {
             MnemonicDialog(phrase = mnem.phrase, onCopy = onCopy, onDismiss = onHide)
         }
+        if (showEditName) {
+            EditNameDialog(
+                currentName = name,
+                renameState = renameState,
+                onSave = onRename,
+                onDismiss = {
+                    showEditName = false
+                    onDismissRename()
+                },
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -129,7 +153,7 @@ private fun IdentityBody(
                 color = MaterialTheme.colorScheme.onBackground,
                 style = MaterialTheme.typography.headlineSmall,
             )
-            TextButton(onClick = { /* placeholder — Phase 5 */ }) {
+            TextButton(onClick = { showEditName = true }) {
                 Text(
                     stringResource(R.string.id_change_name),
                     color = MaterialTheme.colorScheme.primary,
@@ -289,6 +313,77 @@ private fun MnemonicDialog(
                         Text(
                             stringResource(R.string.close),
                             color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * FT-4: смена имени профиля. Имя редактируется, но сохранение упирается в
+ * отсутствие FFI-метода переименования (см. [IdentityViewModel.renameProfile]).
+ * При [RenameUi.Blocked] показываем честное сообщение, что сохранение пока
+ * недоступно — не имитируем успешный сейв.
+ */
+@Composable
+private fun EditNameDialog(
+    currentName: String,
+    renameState: RenameUi,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by rememberSaveable { mutableStateOf(currentName) }
+    val trimmed = draft.trim()
+    val canSave = trimmed.isNotEmpty() && trimmed != currentName
+    Dialog(onDismissRequest = onDismiss) {
+        androidx.compose.material3.Surface(
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    stringResource(R.string.id_change_name),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Spacer(Modifier.height(16.dp))
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.id_name_hint)) },
+                )
+                if (renameState is RenameUi.Blocked) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.id_rename_unavailable),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(
+                            stringResource(R.string.close),
+                            color = MaterialTheme.minColors.text2,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(
+                        onClick = { onSave(trimmed) },
+                        enabled = canSave && renameState != RenameUi.Saving,
+                    ) {
+                        Text(
+                            stringResource(R.string.id_save),
+                            color = if (canSave) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.minColors.text2,
                         )
                     }
                 }

@@ -33,6 +33,9 @@
     <string name="id_copy">Скопировать</string>
     <string name="id_backup_warn">Не делитесь backup-фразой ни с кем. Кто-то с этой фразой = это вы в сети.</string>
     <string name="id_change_name">Изменить имя</string>
+    <string name="id_name_hint">Имя профиля</string>
+    <string name="id_save">Сохранить</string>
+    <string name="id_rename_unavailable">Смена имени пока недоступна: нужна поддержка со стороны ядра (FFI). Имя — это идентификатор аккаунта в сети.</string>
     <string name="id_backup_unavailable">Для этого аккаунта backup-фраза недоступна (создан в старой версии или импортирован).</string>
 
     <!-- chats placeholder + temp nav -->

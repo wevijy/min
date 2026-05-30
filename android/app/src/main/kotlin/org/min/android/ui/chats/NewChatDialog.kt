@@ -28,6 +28,7 @@ import androidx.compose.ui.res.stringResource
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.min.android.ContactHash
+import org.min.android.PortraitCaptureActivity
 import org.min.android.ContactUri
 import org.min.android.InviteUri
 import org.min.android.R
@@ -121,7 +122,11 @@ fun NewChatDialog(
                                 ScanOptions()
                                     .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                                     .setBeepEnabled(false)
-                                    .setOrientationLocked(false)
+                                    // FT-2: портретный capture + lock — иначе
+                                    // дефолтная CaptureActivity переворачивает
+                                    // экран в landscape (даже без автоповорота).
+                                    .setCaptureActivity(PortraitCaptureActivity::class.java)
+                                    .setOrientationLocked(true)
                                     .setPrompt(scanPrompt),
                             )
                         }) {

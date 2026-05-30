@@ -25,6 +25,19 @@ sealed interface MnemonicUi {
     data class Unavailable(val message: String) : MnemonicUi
 }
 
+/**
+ * FT-4: состояние смены имени профиля. Имя — первичный ключ identity в FFI
+ * (`identity_load`/`identity_mnemonic` ищут по нему, `<name>.identity`
+ * запечатан DEK'ом). FFI-метода переименования (`identity_rename`) нет —
+ * пока он не появится, `Blocked` честно сообщает, что сохранение недоступно
+ * (не делаем оптимистичную мутацию имени без персиста — это и есть баг FT-4).
+ */
+sealed interface RenameUi {
+    data object Idle : RenameUi
+    data object Saving : RenameUi
+    data class Blocked(val message: String) : RenameUi
+}
+
 /** Грузит активную identity (имя из prefs → `identityLoad` → destination hash). */
 class IdentityViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -33,6 +46,9 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _mnemonic = MutableStateFlow<MnemonicUi>(MnemonicUi.Hidden)
     val mnemonic: StateFlow<MnemonicUi> = _mnemonic.asStateFlow()
+
+    private val _rename = MutableStateFlow<RenameUi>(RenameUi.Idle)
+    val rename: StateFlow<RenameUi> = _rename.asStateFlow()
     private val activeName: String? = getApplication<MinApp>().activeIdentity
 
     /** Повторно показать backup-фразу из sealed-entropy (FFI identityMnemonic).
@@ -55,6 +71,31 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
 
     fun hideMnemonic() {
         _mnemonic.value = MnemonicUi.Hidden
+    }
+
+    /**
+     * FT-4: переименовать профиль. Аватар выводится из имени (см. `Avatar`),
+     * отдельного icon-хранилища нет — смена имени = смена и иконки.
+     *
+     * БЛОКЕР (вне worktree): в FFI (`NodeApi`) нет `identity_rename`. Имя —
+     * первичный ключ запечатанной DEK'ом identity (`<name>.identity`), его
+     * нельзя поменять Kotlin-side, не рискуя сделать identity нечитаемой и не
+     * рассинхронив `activeIdentity`-pref + QR + исходящий адрес. Поэтому здесь
+     * НЕ мутируем имя оптимистично, а честно отдаём `Blocked`. Ожидаемый
+     * core-API: `identityRename(oldName, newName): IdentityInfo` (rename+reseal
+     * + обновление внутреннего поля name), после чего Kotlin перепишет
+     * `activeIdentity`-pref.
+     */
+    fun renameProfile(@Suppress("UNUSED_PARAMETER") newName: String) {
+        if (activeName == null) return
+        _rename.value = RenameUi.Saving
+        // TODO(core/FFI): _rename = ... app.nodeApi.identityRename(activeName, newName)
+        //                 → on success: app.activeIdentity = newName; reload state.
+        _rename.value = RenameUi.Blocked("rename_unsupported")
+    }
+
+    fun dismissRename() {
+        _rename.value = RenameUi.Idle
     }
 
     init {
