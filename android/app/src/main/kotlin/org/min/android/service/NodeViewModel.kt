@@ -102,11 +102,12 @@ data class NodeUiState(
     val nearby: List<NearbyPeer> = emptyList(),
     val chats: List<ChatPreview> = emptyList(),
     val messages: Map<String, List<ChatMsg>> = emptyMap(),
-    val autoOn: Boolean = false,
-    // Шаг 6 S7: комбинированный BLE+Wi-Fi режим активен (drives
-    // disconnect-routing: teardown через MinService.shutdown, чтобы
-    // остановить и BleRadioManager, не только nodeApi).
-    val bleWifiOn: Boolean = false,
+    // FT-net bug-2: независимые тогглы транспортов. Любая комбинация
+    // (off/wifi/ble/both) маппится MinService.applyTransport в один
+    // FFI-режим (stop/start_auto/start_ble/start_ble_auto) — узел держит
+    // один node_loop за раз.
+    val wifiOn: Boolean = false,
+    val bleOn: Boolean = false,
     // FFI node-loop запущен (≠ «есть подключённый пир»). Драйвит
     // Connect/Disconnect: пир может отвалиться при живом loop'е (B4).
     val nodeRunning: Boolean = false,
@@ -1719,64 +1720,45 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Связь по Wi-Fi без ручного IP (AutoInterface, FFI `startAuto`).
-     * На Android приём IPv6 link-local multicast аппаратно фильтруется Wi-Fi
-     * чипом без удержанного [WifiManager.MulticastLock] — без него узел
-     * «запустится», но никого не обнаружит. Берём lock до startAuto.
+     * FT-net bug-2: независимое вкл/выкл транспортов Wi-Fi и BLE. Любая
+     * комбинация (off/wifi/ble/both) уходит в [MinService] через
+     * [MinService.ACTION_SET_TRANSPORT]; сервис (владелец [BleRadioManager],
+     * живёт в FGS) делает bare-stop текущего режима и старт целевого —
+     * один FFI node_loop за раз (start_auto / start_ble / start_ble_auto).
+     *
+     * Multicast-lock держим здесь (process-global; Wi-Fi link-local
+     * multicast иначе аппаратно фильтруется Wi-Fi чипом без удержанного
+     * [WifiManager.MulticastLock]): берём когда wifi в целевом наборе,
+     * отпускаем когда wifi из него уходит. Liveness придёт через events;
+     * ставим optimistic-state.
      */
-    fun startNearby() {
-        val binder = AppContainer.binder.value
-        val identity = getApplication<MinApp>().activeIdentity
-        if (binder == null || identity == null) {
-            _state.update { it.copy(error = "service/identity not ready") }
-            return
-        }
-        val ifname = pickWifiInterface()
-        if (ifname == null) {
-            _state.update { it.copy(error = "Wi-Fi-интерфейс не найден — включите Wi-Fi") }
-            return
-        }
-        acquireMulticast()
-        viewModelScope.launch {
-            runCatching { binder.nodeApi.startAuto(identity, ifname, ASPECT) }
-                .onSuccess { _state.update { it.copy(autoOn = true, nodeRunning = true, error = null) } }
-                .onFailure { e ->
-                    releaseMulticast()
-                    _state.update { it.copy(error = e.message) }
-                }
-        }
-    }
-
-    /**
-     * Шаг 6 S7: **комбинированный dual-transport** — узел держит BLE
-     * И Wi-Fi одновременно. Идёт через MinService (`ACTION_START_BLE_
-     * AUTO`), т.к. `BleRadioManager` обязан жить в FGS (переживает
-     * бэкграунд — VM-scoped радио умерло бы). Multicast-lock держим
-     * здесь (process-global; Wi-Fi link-local multicast иначе
-     * фильтруется чипом — как `startNearby`). Liveness UI получит
-     * через events; ставим optimistic-state.
-     */
-    fun startBleWifi() {
-        val binder = AppContainer.binder.value
-        val identity = getApplication<MinApp>().activeIdentity
-        if (binder == null || identity == null) {
-            _state.update { it.copy(error = "service/identity not ready") }
-            return
-        }
-        val ifname = pickWifiInterface()
-        if (ifname == null) {
-            _state.update { it.copy(error = "Wi-Fi-интерфейс не найден — включите Wi-Fi") }
-            return
-        }
-        acquireMulticast()
+    fun setTransport(wifi: Boolean, ble: Boolean) {
         val app = getApplication<MinApp>()
+        val identity = app.activeIdentity
+        if (AppContainer.binder.value == null || identity == null) {
+            _state.update { it.copy(error = "service/identity not ready") }
+            return
+        }
+        var device: String? = null
+        if (wifi) {
+            device = pickWifiInterface()
+            if (device == null) {
+                _state.update { it.copy(error = "Wi-Fi-интерфейс не найден — включите Wi-Fi") }
+                return
+            }
+            acquireMulticast()
+        } else {
+            releaseMulticast()
+        }
         app.startService(
             Intent(app, MinService::class.java)
-                .setAction(MinService.ACTION_START_BLE_AUTO)
-                .putExtra(MinService.EXTRA_DEVICE, ifname),
+                .setAction(MinService.ACTION_SET_TRANSPORT)
+                .putExtra(MinService.EXTRA_WIFI, wifi)
+                .putExtra(MinService.EXTRA_BLE, ble)
+                .putExtra(MinService.EXTRA_DEVICE, device),
         )
         _state.update {
-            it.copy(autoOn = true, bleWifiOn = true, nodeRunning = true, error = null)
+            it.copy(wifiOn = wifi, bleOn = ble, nodeRunning = wifi || ble, error = null)
         }
     }
 
@@ -1809,47 +1791,41 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun disconnect() {
-        val binder = AppContainer.binder.value ?: return
-        // S7: комбинированный режим тушим через MinService.shutdown()
-        // (ACTION_STOP) — иначе прямой nodeApi.stop() оставит
-        // BleRadioManager сканировать/advertise (утечка радио). Wi-Fi-
-        // only / client — прежний прямой путь (Surgical: не трогаем).
-        val combined = _state.value.bleWifiOn
-        viewModelScope.launch {
-            if (combined) {
-                val app = getApplication<MinApp>()
-                app.startService(
-                    Intent(app, MinService::class.java)
-                        .setAction(MinService.ACTION_STOP),
-                )
-            } else {
-                runCatching { binder.nodeApi.stop() }
-                    .onFailure { Timber.w(it, "disconnect stop failed") }
-            }
-            releaseMulticast()
-            nearbyMap.clear()
-            // Сбрасываем только сетевое состояние. chatMap/msgMap — это
-            // персистентный UX (peers перестают анонсить при отключении,
-            // но переписка должна оставаться на экране). Прежний
-            // `_state.value = NodeUiState()` визуально стирал чаты (B1).
-            _state.update {
-                it.copy(
-                    running = false,
-                    peers = emptySet(),
-                    nearby = emptyList(),
-                    autoOn = false,
-                    bleWifiOn = false,
-                    nodeRunning = false,
-                    error = null,
-                )
-            }
+        val app = getApplication<MinApp>()
+        if (AppContainer.binder.value == null) return
+        // FT-net bug-2: единый teardown любого режима (wifi/ble/both/client)
+        // через сервис — он владелец [BleRadioManager] и делает bare-stop
+        // (radio.stop + nodeApi.stop) без shutdown(), чтобы FGS/event-loop
+        // остались живы. ACTION_SET_TRANSPORT(false,false) == «всё выключить».
+        app.startService(
+            Intent(app, MinService::class.java)
+                .setAction(MinService.ACTION_SET_TRANSPORT)
+                .putExtra(MinService.EXTRA_WIFI, false)
+                .putExtra(MinService.EXTRA_BLE, false),
+        )
+        releaseMulticast()
+        nearbyMap.clear()
+        // Сбрасываем только сетевое состояние. chatMap/msgMap — это
+        // персистентный UX (peers перестают анонсить при отключении,
+        // но переписка должна оставаться на экране). Прежний
+        // `_state.value = NodeUiState()` визуально стирал чаты (B1).
+        _state.update {
+            it.copy(
+                running = false,
+                peers = emptySet(),
+                nearby = emptyList(),
+                wifiOn = false,
+                bleOn = false,
+                nodeRunning = false,
+                error = null,
+            )
         }
     }
 
     override fun onCleared() {
         // VM уничтожается (Activity finish) — отпускаем device-level
         // MulticastLock, иначе он течёт до смерти процесса (Wi-Fi-помеха
-        // другим приложениям) при cancel корутины startNearby до on*.
+        // другим приложениям), если wifi-транспорт был включён.
         releaseMulticast()
         super.onCleared()
     }

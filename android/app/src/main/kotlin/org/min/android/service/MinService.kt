@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.min.android.AppLockVault
@@ -90,6 +92,10 @@ class MinService : Service() {
         )
     }
 
+    // FT-net bug-2: сериализует смену транспорта — быстрые флипы тогглов
+    // (ACTION_SET_TRANSPORT) не должны гонять stop/start одного node_loop'а.
+    private val transportMutex = Mutex()
+
     @Volatile
     private var shuttingDown = false
 
@@ -138,6 +144,52 @@ class MinService : Service() {
         val radio = BleRadioManager(this, nodeApi, scope, identityName, pm)
         bleRadio = radio
         radio.start(ownId)
+    }
+
+    /**
+     * FT-net bug-2: применить целевой набор транспортов (независимые тогглы
+     * Wi-Fi/BLE). Маппинг на единственный FFI node_loop:
+     * off→stop · wifi→start_auto · ble→start_ble · both→start_ble_auto.
+     *
+     * Switch = **bare-stop** текущего режима (`bleRadio.stop` + `nodeApi.stop`)
+     * затем старт целевого. НЕ через [shutdown] — он ставит `shuttingDown=true`
+     * и [superviseEvents] вышел бы; bare-stop оставляет event-loop живым
+     * (`recv_event` вернёт `None` на закрытый канал → idle-poll 250ms до
+     * нового канала). Сериализуется [transportMutex] от гонок быстрых флипов.
+     * Multicast-lock держит caller ([NodeViewModel]) — берёт при wifi в наборе.
+     */
+    private suspend fun applyTransport(
+        identity: String,
+        wifi: Boolean,
+        ble: Boolean,
+        device: String?,
+    ) = transportMutex.withLock {
+        // 1. bare-stop текущего (любого) режима. NotRunning = уже стоит → ок.
+        runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
+        bleRadio = null
+        runCatching { nodeApi.stop() }
+            .onFailure { Timber.d(it, "node stop (switch) — вероятно NotRunning") }
+        peers.clear()
+        updateNotification()
+        // 2. старт целевого режима.
+        when {
+            wifi && ble -> {
+                if (device != null) {
+                    spawnBleRadio(nodeApi.startBleAuto(identity, device, ASPECT), identity)
+                } else {
+                    Timber.w("setTransport wifi+ble без device — пропуск старта")
+                }
+            }
+            ble -> spawnBleRadio(nodeApi.startBle(identity, ASPECT), identity)
+            wifi -> {
+                if (device != null) {
+                    nodeApi.startAuto(identity, device, ASPECT)
+                } else {
+                    Timber.w("setTransport wifi без device — пропуск старта")
+                }
+            }
+            else -> {} // off: остаёмся остановленными
+        }
     }
 
     override fun onCreate() {
@@ -299,16 +351,15 @@ class MinService : Service() {
                     }
                 }
             }
-            ACTION_START_BLE_AUTO -> {
-                // Шаг 6 S7: КОМБИНИРОВАННЫЙ dual-transport — узел держит
-                // BLE И Wi-Fi(AutoInterface) одновременно (FFI собирает
-                // MultiTransport[Ble,Auto]; G9 гасит relay-петлю).
-                // multicast-lock держит caller (NodeViewModel) — Wi-Fi
-                // link-local multicast иначе фильтруется чипом.
+            ACTION_SET_TRANSPORT -> {
+                // FT-net bug-2: независимые тогглы Wi-Fi/BLE. Любая комбинация
+                // → applyTransport (bare-stop + старт целевого режима).
+                val wifi = intent.getBooleanExtra(EXTRA_WIFI, false)
+                val ble = intent.getBooleanExtra(EXTRA_BLE, false)
                 val device = intent.getStringExtra(EXTRA_DEVICE)
-                if (identity != null && device != null) {
-                    scope.launchFfi("startBleAuto") {
-                        spawnBleRadio(nodeApi.startBleAuto(identity, device, ASPECT), identity)
+                if (identity != null) {
+                    scope.launchFfi("setTransport") {
+                        applyTransport(identity, wifi, ble, device)
                     }
                 }
             }
@@ -509,10 +560,13 @@ class MinService : Service() {
         const val ACTION_START_LISTEN = "org.min.android.START_LISTEN"
         const val ACTION_START_CLIENT = "org.min.android.START_CLIENT"
         const val ACTION_START_BLE = "org.min.android.START_BLE"
-        const val ACTION_START_BLE_AUTO = "org.min.android.START_BLE_AUTO"
+        // FT-net bug-2: независимые тогглы транспортов (off/wifi/ble/both).
+        const val ACTION_SET_TRANSPORT = "org.min.android.SET_TRANSPORT"
         const val ACTION_STOP = "org.min.android.STOP"
         const val EXTRA_ADDR = "addr"
         const val EXTRA_DEVICE = "device"
+        const val EXTRA_WIFI = "wifi"
+        const val EXTRA_BLE = "ble"
 
         // MSGR-NOTIFY N2: single-sender deep-link → конкретный чат.
         const val EXTRA_OPEN_CHAT_HASH = "open_chat_hash"

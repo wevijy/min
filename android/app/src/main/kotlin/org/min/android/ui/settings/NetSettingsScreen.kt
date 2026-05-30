@@ -66,17 +66,22 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             SectionLabel(stringResource(R.string.net_transports))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                // FT-net bug-2: живые независимые тогглы. Каждый флип шлёт
+                // целевой набор (wifi, ble) в setTransport → MinService
+                // applyTransport (stop+restart нужного FFI-режима).
                 TransportRow(
                     MinIcons.Wifi,
                     "Wi-Fi",
-                    on = ui.autoOn || ui.bleWifiOn,
-                    enabled = false,
+                    on = ui.wifiOn,
+                    enabled = true,
+                    onToggle = { nodeVm.setTransport(wifi = it, ble = ui.bleOn) },
                 )
                 TransportRow(
                     MinIcons.Bluetooth,
                     "Bluetooth",
-                    on = ui.bleWifiOn,
-                    enabled = false,
+                    on = ui.bleOn,
+                    enabled = true,
+                    onToggle = { nodeVm.setTransport(wifi = ui.wifiOn, ble = it) },
                 )
             }
 
@@ -87,36 +92,17 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(16.dp),
             ) {
-                if (ui.autoOn) {
-                    Text(
-                        stringResource(
-                            if (ui.bleWifiOn) R.string.net_blewifi_on
-                            else R.string.net_nearby_on,
-                        ),
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                } else {
-                    // Шаг 6 S7: комбинированный BLE+Wi-Fi (user-цель —
-                    // «включал bluetooth и wifi, сигнал любым»). Wi-Fi-
-                    // only оставлен отдельной кнопкой (graceful, если
-                    // BLE-радио/прав нет — BleRadioManager no-op'ит).
-                    PillButton(
-                        text = stringResource(R.string.net_blewifi_start),
-                        onClick = { nodeVm.startBleWifi() },
-                        modifier = Modifier.fillMaxWidth(),
-                        primary = true,
-                        enabled = !running,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    PillButton(
-                        text = stringResource(R.string.net_nearby_start),
-                        onClick = { nodeVm.startNearby() },
-                        modifier = Modifier.fillMaxWidth(),
-                        primary = false,
-                        enabled = !running,
-                    )
-                }
+                // FT-net bug-1 observability: когда любой транспорт включён,
+                // показываем счётчик обнаруженных рядом узлов (PeerConnected
+                // events) — пользователю видно, работает ли discovery при
+                // 2-device проверке. Иначе — подсказка включить транспорт.
+                val anyTransport = ui.wifiOn || ui.bleOn
+                Text(
+                    if (anyTransport) stringResource(R.string.svc_peers, ui.peers.size)
+                    else stringResource(R.string.net_transport_off_hint),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
 
             SectionLabel(stringResource(R.string.net_peer_label))
@@ -268,7 +254,13 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun TransportRow(icon: ImageVector, name: String, on: Boolean, enabled: Boolean) {
+private fun TransportRow(
+    icon: ImageVector,
+    name: String,
+    on: Boolean,
+    enabled: Boolean,
+    onToggle: ((Boolean) -> Unit)? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -296,6 +288,6 @@ private fun TransportRow(icon: ImageVector, name: String, on: Boolean, enabled: 
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.weight(1f),
         )
-        Toggle(on = on, enabled = enabled)
+        Toggle(on = on, enabled = enabled, onChange = onToggle)
     }
 }
