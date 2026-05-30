@@ -534,7 +534,7 @@ pub fn build_with_attachments(
     files: &[(String, Vec<u8>)],
 ) -> Vec<u8> {
     let title: &[u8] = b"";
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         title,
         content,
@@ -542,26 +542,8 @@ pub fn build_with_attachments(
         reply_quote,
         image,
         files,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -578,34 +560,12 @@ pub fn build_channel_post(
     content: &[u8],
     roster_id_hex: &str,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
         content,
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        Some(roster_id_hex),
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        channel_id_hex: Some(roster_id_hex),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -621,34 +581,13 @@ pub fn build_channel_post_relayed(
     roster_id_hex: &str,
     relayed_from_hex: &str,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
         content,
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        Some(roster_id_hex),
-        None,
-        None,
-        Some(relayed_from_hex),
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        channel_id_hex: Some(roster_id_hex),
+        relayed_from_hex: Some(relayed_from_hex),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -664,34 +603,11 @@ pub fn build_edit_message(
     target_ts: f64,
     new_content: &str,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        Some((target_ts, new_content)),
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        edit_meta: Some((target_ts, new_content)),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -704,34 +620,11 @@ pub fn build_delete_message(
     timestamp: f64,
     target_ts: f64,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        Some(target_ts),
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        delete_target_ts: Some(target_ts),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -746,34 +639,11 @@ pub fn build_read_receipt(
     timestamp: f64,
     read_to_f64: f64,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        Some(read_to_f64),
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        read_to: Some(read_to_f64),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -792,34 +662,11 @@ pub fn build_reaction(
     target_ts_f64: f64,
     emoji: &str,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        Some((target_ts_f64, emoji)),
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        reaction: Some((target_ts_f64, emoji)),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -832,34 +679,11 @@ pub fn build_typing(
     destination_hash: [u8; DESTINATION_LEN],
     timestamp: f64,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        true,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        typing: true,
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -873,34 +697,11 @@ pub fn build_roster_leave(
     timestamp: f64,
     roster_id_hex: &str,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        Some(roster_id_hex),
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        roster_leave_hex: Some(roster_id_hex),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -916,34 +717,11 @@ pub fn build_roster_remove(
     roster_id_hex: &str,
     member_identity_hex: &str,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        Some((roster_id_hex, member_identity_hex)),
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        roster_remove: Some((roster_id_hex, member_identity_hex)),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -957,34 +735,11 @@ pub fn build_kp_request(
     destination_hash: [u8; DESTINATION_LEN],
     timestamp: f64,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        true,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        kp_request: true,
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -1038,34 +793,12 @@ fn build_mls_welcome_inner(
     welcome_bytes: &[u8],
     owner_dest_hash_override: Option<&[u8; DESTINATION_LEN]>,
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        Some(welcome_bytes),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        owner_dest_hash_override,
-    );
+        mls_welcome: Some(welcome_bytes),
+        mls_welcome_owner_override: owner_dest_hash_override,
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -1085,34 +818,11 @@ pub fn build_mls_welcome_relay(
     welcome_bytes: &[u8],
     group_id: &[u8],
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        Some((target_dest_hash, welcome_bytes, group_id)),
-        None,
-        None,
-        None,
-        None,
-    );
+        welcome_relay: Some((target_dest_hash, welcome_bytes, group_id)),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -1130,34 +840,11 @@ pub fn build_mls_commit(
     timestamp: f64,
     commit_bytes: &[u8],
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        Some(commit_bytes),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        mls_commit: Some(commit_bytes),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -1177,34 +864,11 @@ pub fn build_mls_app_msg(
     group_id: &[u8],
     ciphertext: &[u8],
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        Some((group_id, ciphertext)),
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        group_msg: Some((group_id, ciphertext)),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -1220,34 +884,11 @@ pub fn build_mls_left(
     timestamp: f64,
     group_id: &[u8],
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(group_id),
-        None,
-        None,
-        None,
-    );
+        mls_left: Some(group_id),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -1262,34 +903,11 @@ pub fn build_mls_kicked(
     timestamp: f64,
     group_id: &[u8],
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(group_id),
-        None,
-        None,
-    );
+        mls_kicked: Some(group_id),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -1305,34 +923,11 @@ pub fn build_qr_invite(
     timestamp: f64,
     token: &[u8],
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(token),
-        None,
-    );
+        qr_invite_token: Some(token),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -1347,34 +942,11 @@ pub fn build_kp_response(
     timestamp: f64,
     kp_bytes: &[u8],
 ) -> Vec<u8> {
-    let payload = encode_payload(
+    let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        b"",
-        b"",
-        None,
-        None,
-        None,
-        &[],
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        false,
-        Some(kp_bytes),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
+        kp_response: Some(kp_bytes),
+        ..Default::default()
+    });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
@@ -1549,35 +1121,71 @@ pub fn parse_propagation_batch(buf: &[u8]) -> Result<(f64, Vec<Vec<u8>>), LxmfEr
 /// порядок детерминирован, НЕ зависит от наличия ttl). ttl-only ⇒
 /// байт-идентично E2 (regression). Byte-exact vs `RNS.vendor.umsgpack`
 /// (golden `lxmf_fields_compat`).
-#[allow(clippy::too_many_arguments)]
-fn encode_payload(
+/// Именованные аргументы для [`encode_payload`] (RORO). Все поля кроме
+/// `timestamp`/`title`/`content` опциональны и по умолчанию «выключены»
+/// (`None`/`false`/`&[]`), поэтому каждый `build_*` указывает только
+/// релевантные поля: `EncodePayloadArgs { timestamp, content, mls_commit:
+/// Some(..), ..Default::default() }`. Замена прежних 26 позиционных
+/// параметров — устраняет класс ошибок «перепутать соседний `Option<>`».
+#[derive(Default)]
+struct EncodePayloadArgs<'a> {
     timestamp: f64,
-    title: &[u8],
-    content: &[u8],
+    title: &'a [u8],
+    content: &'a [u8],
     ttl_secs: Option<u32>,
-    reply_quote: Option<&str>,
-    image: Option<(&str, &[u8])>,
-    files: &[(String, Vec<u8>)],
+    reply_quote: Option<&'a str>,
+    image: Option<(&'a str, &'a [u8])>,
+    files: &'a [(String, Vec<u8>)],
     read_to: Option<f64>,
-    reaction: Option<(f64, &str)>,
-    channel_id_hex: Option<&str>,
-    edit_meta: Option<(f64, &str)>,
+    reaction: Option<(f64, &'a str)>,
+    channel_id_hex: Option<&'a str>,
+    edit_meta: Option<(f64, &'a str)>,
     delete_target_ts: Option<f64>,
-    relayed_from_hex: Option<&str>,
+    relayed_from_hex: Option<&'a str>,
     typing: bool,
-    roster_leave_hex: Option<&str>,
-    roster_remove: Option<(&str, &str)>,
+    roster_leave_hex: Option<&'a str>,
+    roster_remove: Option<(&'a str, &'a str)>,
     kp_request: bool,
-    kp_response: Option<&[u8]>,
-    mls_welcome: Option<&[u8]>,
-    mls_commit: Option<&[u8]>,
-    group_msg: Option<(&[u8], &[u8])>,
-    welcome_relay: Option<(&[u8; DESTINATION_LEN], &[u8], &[u8])>,
-    mls_left: Option<&[u8]>,
-    mls_kicked: Option<&[u8]>,
-    qr_invite_token: Option<&[u8]>,
-    mls_welcome_owner_override: Option<&[u8; DESTINATION_LEN]>,
-) -> Vec<u8> {
+    kp_response: Option<&'a [u8]>,
+    mls_welcome: Option<&'a [u8]>,
+    mls_commit: Option<&'a [u8]>,
+    group_msg: Option<(&'a [u8], &'a [u8])>,
+    welcome_relay: Option<(&'a [u8; DESTINATION_LEN], &'a [u8], &'a [u8])>,
+    mls_left: Option<&'a [u8]>,
+    mls_kicked: Option<&'a [u8]>,
+    qr_invite_token: Option<&'a [u8]>,
+    mls_welcome_owner_override: Option<&'a [u8; DESTINATION_LEN]>,
+}
+
+fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
+    let EncodePayloadArgs {
+        timestamp,
+        title,
+        content,
+        ttl_secs,
+        reply_quote,
+        image,
+        files,
+        read_to,
+        reaction,
+        channel_id_hex,
+        edit_meta,
+        delete_target_ts,
+        relayed_from_hex,
+        typing,
+        roster_leave_hex,
+        roster_remove,
+        kp_request,
+        kp_response,
+        mls_welcome,
+        mls_commit,
+        group_msg,
+        welcome_relay,
+        mls_left,
+        mls_kicked,
+        qr_invite_token,
+        mls_welcome_owner_override,
+    } = args;
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
     rmp::encode::write_f64(&mut buf, timestamp).expect("write_f64");
