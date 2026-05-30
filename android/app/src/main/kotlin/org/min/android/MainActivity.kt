@@ -16,8 +16,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
@@ -128,7 +132,16 @@ class MainActivity : FragmentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    Box(modifier = Modifier.safeDrawingPadding()) {
+                    // FT-net bug-3: IME исключён из root-инсета — окно и так
+                    // ресайзится под клавиатуру (adjustResize); без exclude
+                    // ime-инсет применялся дважды (контент уезжал на ~2 высоты
+                    // клавиатуры вверх, оставляя пустую полосу). Системные бары
+                    // и cutout инсетим как раньше (FT-7 edge-to-edge цел).
+                    Box(
+                        modifier = Modifier.windowInsetsPadding(
+                            WindowInsets.safeDrawing.exclude(WindowInsets.ime),
+                        ),
+                    ) {
                     // MSGR-APPLOCK A3/A4: gate перекрывает ВЕСЬ UI пока
                     // PIN не введён. `lockEnabled` = snapshot-state поле
                     // Activity (обновляется в onStart → recomposition на

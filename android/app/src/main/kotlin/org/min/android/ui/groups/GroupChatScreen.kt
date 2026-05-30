@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -111,9 +109,10 @@ fun GroupChatScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .imePadding()
-            .navigationBarsPadding(),
+            .background(MaterialTheme.colorScheme.background),
+        // FT-net bug-3: ime/nav-инсеты НЕ здесь — root инсетит system bars
+        // (safeDrawing minus ime), а под клавиатуру окно ресайзится. Дубль
+        // imePadding+navigationBarsPadding давал пустую полосу (как ChatScreen).
     ) {
         ScreenHeader(
             title = groupName,
