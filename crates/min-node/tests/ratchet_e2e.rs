@@ -260,3 +260,143 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
     bcoll.abort();
 }
+
+/// A-S4c2-miss-resume: `EstablishSecureSession` вызывается, когда path к peer
+/// ещё НЕ известен (MISS на t=0 — `path_table` alice пуст до первого announce).
+/// Прежде это давало мгновенный `SecureSessionFailed{no path}`; теперь нода
+/// шлёт PathRequest, ставит dest в `pending_secure_establish` и **resume'ит**
+/// establish на `AnnounceReceived`. Обе стороны должны прийти к
+/// `SecureSessionEstablished` (HIT-путь покрыт sibling-тестом выше).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn secure_session_2node_miss_then_resume() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let alice_dest_hash = alice_lxmf.hash;
+    let bob_dest_hash = bob_lxmf.hash;
+
+    // --- node-B (responder) ---
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let addr = server.local_addr.to_string();
+    let store_b = Store::open(tmp_db("miss-b"), None).unwrap();
+    let cancel_b = CancellationToken::new();
+    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let ctx_b = NodeContext {
+        identity_name: "bob".to_string(),
+        me: bob,
+        my_lxmf_dest: bob_lxmf.clone(),
+        my_propagation_dest: None,
+        store: store_b,
+        seconds: 0,
+        config: fast_announce_config(),
+        events_tx: Some(evb_tx),
+        shutdown: Some(cancel_b.clone()),
+        commands: None,
+    };
+    let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
+
+    let (b_tx, mut b_rx) = mpsc::channel::<BMsg>(32);
+    let bcoll = tokio::spawn(async move {
+        while let Some(ev) = evb_rx.recv().await {
+            match ev {
+                NodeEvent::SecureSessionEstablished { dest_hash, role } => {
+                    let _ = b_tx
+                        .send(BMsg::SecureEstablished {
+                            dest: dest_hash,
+                            role,
+                        })
+                        .await;
+                }
+                NodeEvent::SecureSessionFailed { dest_hash, reason } => {
+                    let _ = b_tx
+                        .send(BMsg::SecureFailed {
+                            _dest: dest_hash,
+                            reason,
+                        })
+                        .await;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // --- node-A (initiator) ---
+    let client = connect_persistent(&addr, None).await.expect("connect");
+    let store_a = Store::open(tmp_db("miss-a"), None).unwrap();
+    let cancel_a = CancellationToken::new();
+    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
+    let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
+    let ctx_a = NodeContext {
+        identity_name: "alice".to_string(),
+        me: alice,
+        my_lxmf_dest: alice_lxmf,
+        my_propagation_dest: None,
+        store: store_a,
+        seconds: 0,
+        config: fast_announce_config(),
+        events_tx: Some(eva_tx),
+        shutdown: Some(cancel_a.clone()),
+        commands: Some(cmd_rx),
+    };
+    let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
+
+    // MISS: establish НЕМЕДЛЕННО — path_table alice пуст на t=0 (до первого
+    // announce bob'а). Нода шлёт PathRequest и ставит pending_secure_establish;
+    // resume сработает на AnnounceReceived(bob).
+    cmd_tx
+        .send(NodeCommand::EstablishSecureSession {
+            dest_hash: bob_dest_hash,
+        })
+        .await
+        .unwrap();
+
+    // node-A → Established (через MISS→PathRequest→announce(bob)→resume).
+    let alice_established = async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::SecureSessionEstablished { dest_hash, role })
+                    if dest_hash == bob_dest_hash =>
+                {
+                    assert_eq!(role, LinkRole::Initiator, "alice = Initiator");
+                    break;
+                }
+                Some(NodeEvent::SecureSessionFailed { reason, .. }) => {
+                    panic!("alice SecureSessionFailed: {reason}");
+                }
+                Some(_) => continue,
+                None => panic!("alice events closed"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), alice_established)
+        .await
+        .expect("alice SecureSessionEstablished via MISS-resume");
+
+    // node-B → Established (Responder, peer=alice).
+    let bob_established = async {
+        loop {
+            match b_rx.recv().await {
+                Some(BMsg::SecureEstablished { dest, role }) => {
+                    assert_eq!(dest, alice_dest_hash, "bob видит alice как peer");
+                    assert_eq!(role, LinkRole::Responder, "bob = Responder");
+                    break;
+                }
+                Some(BMsg::SecureFailed { reason, .. }) => {
+                    panic!("bob SecureSessionFailed: {reason}");
+                }
+                Some(_) => continue,
+                None => panic!("bob coll closed"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), bob_established)
+        .await
+        .expect("bob SecureSessionEstablished");
+
+    cancel_a.cancel();
+    cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), join_a).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
+    bcoll.abort();
+}

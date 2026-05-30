@@ -109,6 +109,11 @@ struct PendingRatchetLink {
 /// A-S4c2: TTL ожидания LP для ratchet-Link. Симметрично [`RESOURCE_LINK_TTL`].
 const RATCHET_LINK_TTL: Duration = Duration::from_secs(10);
 
+/// A-S4c2-miss-resume: TTL ожидания path-resolution для отложенного
+/// `EstablishSecureSession` (MISS). Path не резолвится за окно →
+/// `SecureSessionFailed`. Зеркало pathfinder PATH_REQUEST-семантики.
+const RATCHET_ESTABLISH_PATH_TTL: Duration = Duration::from_secs(15);
+
 /// Период wakeup-тика для проверки `pending_path` deadline'ов. Точные
 /// deadlines хранятся в `PathPhase` — тик лишь периодически просыпается
 /// и зачищает expired-записи. 500ms — компромисс между latency реакции
@@ -1359,6 +1364,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
     let mut pending_ratchet_links: HashMap<[u8; 16], PendingRatchetLink> = HashMap::new();
+    // A-S4c2-miss-resume: dest'ы с отложенным EstablishSecureSession, ждущие
+    // path-resolution (MISS). Resume на AnnounceReceived; TTL-эвикт в тике.
+    let mut pending_secure_establish: HashMap<[u8; 16], tokio::time::Instant> = HashMap::new();
     // GROUP-FS F4: MLS-группы registry (singleton pre-join Identity +
     // pending-invite TTL 1h + sealed mls_groups CAS-persist).
     let mut group_registry = crate::group_session::GroupRegistry::new();
@@ -1472,6 +1480,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         &mut pending_path,
                         &mut pending_links,
                         &mut pending_ratchet_links,
+                        &mut pending_secure_establish,
                         &mut ratchet_registry,
                         &mut group_registry,
                         &link_registry,
@@ -1635,6 +1644,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             reason: "ratchet Link handshake timeout (no LinkProof)".into(),
                         });
                     }
+                }
+                // A-S4c2-miss-resume: path не резолвился за TTL → честный Failed
+                // (вместо вечного ожидания resolve, который не придёт).
+                let expired_se: Vec<[u8; 16]> = pending_secure_establish
+                    .iter()
+                    .filter(|(_, started)| {
+                        now.duration_since(**started) > RATCHET_ESTABLISH_PATH_TTL
+                    })
+                    .map(|(k, _)| *k)
+                    .collect();
+                for dest_hash in expired_se {
+                    pending_secure_establish.remove(&dest_hash);
+                    emit(&events_tx, NodeEvent::SecureSessionFailed {
+                        dest_hash,
+                        reason: "no path к peer (PathRequest timeout)".into(),
+                    });
                 }
                 // A-S4c2: gc_expired эвиктит Pending* старше RATCHET_PENDING_TTL.
                 let now_std = std::time::Instant::now();
@@ -1882,6 +1907,30 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     &mut pending_links,
                                                 ).await;
                                             }
+                                        }
+                                    }
+                                    // A-S4c2-miss-resume: отложенный
+                                    // EstablishSecureSession ждал path к этому
+                                    // dest — теперь резолвлен, поднимаем Link.
+                                    if pending_secure_establish
+                                        .remove(&outcome.destination_hash)
+                                        .is_some()
+                                    {
+                                        if let Some(entry) =
+                                            path_table.get(&outcome.destination_hash)
+                                        {
+                                            let recipient_pub =
+                                                entry.public_identity.clone();
+                                            initiate_ratchet_link(
+                                                outcome.destination_hash,
+                                                recipient_pub,
+                                                &me,
+                                                &mut ratchet_registry,
+                                                &transport,
+                                                &mut pending_ratchet_links,
+                                                &events_tx,
+                                            )
+                                            .await;
                                         }
                                     }
                                     // Propagation delivery (Шаг 4.5 Phase 2b-3):
@@ -2500,6 +2549,48 @@ pub fn open_store(path: &std::path::Path) -> Result<min_store::Store> {
     min_store::Store::open(path, None).with_context(|| format!("open min-store {}", path.display()))
 }
 
+/// A-S4c2: общий шов «поднять direct-Link под PQXDH→MLS handshake».
+/// Зовётся из `EstablishSecureSession` (HIT) и из MISS-resume (после
+/// path-resolution на `AnnounceReceived`). На ошибке `start_initiator`
+/// эмитит `SecureSessionFailed`. Mirror R4b-integ HIT-large-attach initiator.
+async fn initiate_ratchet_link<T: Transport>(
+    dest_hash: [u8; 16],
+    recipient_pub: PublicIdentity,
+    me: &PrivateIdentity,
+    ratchet_registry: &mut RatchetRegistry,
+    transport: &T,
+    pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
+    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+) {
+    if let Err(e) = ratchet_registry.start_initiator(dest_hash, me) {
+        emit(
+            events_tx,
+            NodeEvent::SecureSessionFailed {
+                dest_hash,
+                reason: format!("start_initiator: {e}"),
+            },
+        );
+        return;
+    }
+    let built_lr =
+        crate::link_initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
+    let expected_link_id = built_lr.pending.expected_link_id;
+    transport.broadcast(built_lr.lr.to_bytes()).await;
+    pending_ratchet_links.insert(
+        expected_link_id,
+        PendingRatchetLink {
+            pending: built_lr.pending,
+            peer_dest_hash: dest_hash,
+            created_at: tokio::time::Instant::now(),
+        },
+    );
+    info!(
+        dest = %hex::encode(dest_hash),
+        link_id = %hex::encode(expected_link_id),
+        "A-S4c2: secure session → direct-Link initiated"
+    );
+}
+
 /// Диспатч входящей команды от caller'а. Stage-4 Phase 3b: PathTable hit →
 /// собираем DataPacket и отправляем; PathTable miss → broadcast PathRequest,
 /// заводим/дополняем `PendingResolve` в `pending_path` (Phase 3d: несколько
@@ -2516,6 +2607,7 @@ async fn handle_command<T: Transport>(
     pending_path: &mut HashMap<[u8; 16], PendingResolve>,
     pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
     pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
+    pending_secure_establish: &mut HashMap<[u8; 16], tokio::time::Instant>,
     ratchet_registry: &mut RatchetRegistry,
     group_registry: &mut crate::group_session::GroupRegistry,
     link_registry: &LinkRegistry,
@@ -2974,9 +3066,7 @@ async fn handle_command<T: Transport>(
             }
         }
         NodeCommand::EstablishSecureSession { dest_hash } => {
-            // A-S4c2: HIT-only слайс (carry [A-S4c2-miss-resume]). Если уже
-            // Established — игнор (idempotent); если уже Pending — Err
-            // (от start_initiator). MISS → честный Failed{no path}.
+            // A-S4c2: idempotent если уже Established.
             if ratchet_registry.is_established(&dest_hash) {
                 info!(
                     dest = %hex::encode(dest_hash),
@@ -2984,47 +3074,32 @@ async fn handle_command<T: Transport>(
                 );
                 return;
             }
-            let Some(path_entry) = path_table.get(&dest_hash) else {
-                emit(
-                    events_tx,
-                    NodeEvent::SecureSessionFailed {
+            // A-S4c2-miss-resume: HIT → сразу direct-Link initiator; MISS →
+            // PathRequest + pending_secure_establish, resume на AnnounceReceived
+            // (mirror LXMF pathfinder-resume вместо прежнего Failed{no path}).
+            match path_table.get(&dest_hash) {
+                Some(path_entry) => {
+                    let recipient_pub = path_entry.public_identity.clone();
+                    initiate_ratchet_link(
                         dest_hash,
-                        reason: "no path к peer (carry [A-S4c2-miss-resume])".into(),
-                    },
-                );
-                return;
-            };
-            let recipient_pub = path_entry.public_identity.clone();
-            if let Err(e) = ratchet_registry.start_initiator(dest_hash, me) {
-                emit(
-                    events_tx,
-                    NodeEvent::SecureSessionFailed {
-                        dest_hash,
-                        reason: format!("start_initiator: {e}"),
-                    },
-                );
-                return;
+                        recipient_pub,
+                        me,
+                        ratchet_registry,
+                        transport,
+                        pending_ratchet_links,
+                        events_tx,
+                    )
+                    .await;
+                }
+                None => {
+                    broadcast_path_request(dest_hash, transport).await;
+                    pending_secure_establish.insert(dest_hash, tokio::time::Instant::now());
+                    info!(
+                        dest = %hex::encode(dest_hash),
+                        "A-S4c2-miss-resume: no path — PathRequest broadcast, ждём resolve"
+                    );
+                }
             }
-            // Direct-Link initiator (mirror R4b-integ HIT-large-attach).
-            let built_lr = crate::link_initiator::build_direct_link_request(
-                dest_hash,
-                recipient_pub.to_bytes(),
-            );
-            let expected_link_id = built_lr.pending.expected_link_id;
-            transport.broadcast(built_lr.lr.to_bytes()).await;
-            pending_ratchet_links.insert(
-                expected_link_id,
-                PendingRatchetLink {
-                    pending: built_lr.pending,
-                    peer_dest_hash: dest_hash,
-                    created_at: tokio::time::Instant::now(),
-                },
-            );
-            info!(
-                dest = %hex::encode(dest_hash),
-                link_id = %hex::encode(expected_link_id),
-                "A-S4c2: secure session → direct-Link initiated"
-            );
         }
         NodeCommand::SendLxmfSecure {
             send_id,
