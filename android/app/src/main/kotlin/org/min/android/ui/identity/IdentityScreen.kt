@@ -130,6 +130,13 @@ private fun IdentityBody(
             MnemonicDialog(phrase = mnem.phrase, onCopy = onCopy, onDismiss = onHide)
         }
         if (showEditName) {
+            // FT-4: успешный rename → закрыть диалог и сбросить состояние.
+            androidx.compose.runtime.LaunchedEffect(renameState) {
+                if (renameState is RenameUi.Saved) {
+                    showEditName = false
+                    onDismissRename()
+                }
+            }
             EditNameDialog(
                 currentName = name,
                 renameState = renameState,

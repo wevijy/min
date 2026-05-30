@@ -1654,6 +1654,80 @@ impl NodeApi {
         Ok(build_identity_info(&name, &id, None))
     }
 
+    /// FT-4: переименовать identity (`old_name` → `new_name`). Имя — первичный
+    /// ключ: hashed-стем файла `<hashed_stem(name)>.{identity,seed}` и каталог
+    /// стора `<config_dir>/<name>/messages.db` деривятся из имени. Sealed-blob
+    /// **name-agnostic** (HKDF-домен — константа `ID_AT_REST_DOMAIN`, имя не в
+    /// AAD/KDF) — поэтому это чистый file-level rename, без decrypt/reseal.
+    ///
+    /// Переносимые артефакты: `.identity` + `.seed` (hashed-стем) + каталог
+    /// `<name>/` (messages.db, plaintext-имя; SEC-13 на стор-каталог — carry).
+    ///
+    /// КОНТРАКТ (caller): не должно быть активного писателя в
+    /// `<old_name>/messages.db` — останови node для этой identity до вызова.
+    /// На одной ФС rename каталога атомарен и сохраняет inode (открытый fd
+    /// node'а следует за переносом), но повторный `open_store(old_name)` после
+    /// rename пересоздаст пустой stale-каталог — поэтому после rename активной
+    /// identity node перезапускается под новым именем (Android-сторона).
+    ///
+    /// Ошибки: `InvalidArgument` (плохое имя), `NotFound` (нет `old_name`),
+    /// `AlreadyExists` (целевой `.identity`/каталог занят). Частичный сбой
+    /// rename'а откатывается best-effort (не транзакция, но без потери данных
+    /// на одной ФС).
+    pub fn identity_rename(
+        &self,
+        old_name: String,
+        new_name: String,
+    ) -> Result<IdentityInfo, FfiError> {
+        validate_identity_name(&old_name)?;
+        validate_identity_name(&new_name)?;
+        if old_name == new_name {
+            return self.identity_load(new_name);
+        }
+        // Привести legacy `{old}.identity`/`.seed` к hashed-стему, чтобы
+        // источник rename совпал с identity_file_path(old).
+        migrate_legacy_pair_if_needed(&self.config_dir, &old_name)?;
+
+        let old_id = identity_file_path(&self.config_dir, &old_name)?;
+        if !old_id.exists() {
+            return Err(FfiError::NotFound(old_name));
+        }
+        let new_id = identity_file_path(&self.config_dir, &new_name)?;
+        if new_id.exists() {
+            return Err(FfiError::AlreadyExists(new_name));
+        }
+        let old_seed = seed_file_path(&self.config_dir, &old_name)?;
+        let new_seed = seed_file_path(&self.config_dir, &new_name)?;
+        let old_db_dir = self.config_dir.join(&old_name);
+        let new_db_dir = self.config_dir.join(&new_name);
+        if new_db_dir.exists() {
+            return Err(FfiError::AlreadyExists(new_db_dir.display().to_string()));
+        }
+
+        let io = |e: std::io::Error| FfiError::Io(e.to_string());
+        // 1) identity-файл (presence-marker для identity_list) — первым.
+        std::fs::rename(&old_id, &new_id).map_err(io)?;
+        // 2) seed (может отсутствовать у legacy/imported identity).
+        if old_seed.exists() {
+            if let Err(e) = std::fs::rename(&old_seed, &new_seed) {
+                let _ = std::fs::rename(&new_id, &old_id); // rollback (1)
+                return Err(FfiError::Io(e.to_string()));
+            }
+        }
+        // 3) messages.db каталог (может отсутствовать, если чат ещё не открыт).
+        if old_db_dir.exists() {
+            if let Err(e) = std::fs::rename(&old_db_dir, &new_db_dir) {
+                if new_seed.exists() {
+                    let _ = std::fs::rename(&new_seed, &old_seed); // rollback (2)
+                }
+                let _ = std::fs::rename(&new_id, &old_id); // rollback (1)
+                return Err(FfiError::Io(e.to_string()));
+            }
+        }
+        let id = self.read_identity(&new_id)?;
+        Ok(build_identity_info(&new_name, &id, None))
+    }
+
     /// Повторно показать backup-мнемонику (identity создана моделью A и
     /// есть device-DEK). Legacy/imported (нет `.seed`) → `NotFound`.
     /// FFI-exported (в `#[uniffi::export]`-impl рядом с identity_load).

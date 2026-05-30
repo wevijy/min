@@ -1,6 +1,7 @@
 package org.min.android.ui.identity
 
 import android.app.Application
+import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
+import org.min.android.service.MinService
 
 sealed interface IdentityUi {
     data object Loading : IdentityUi
@@ -27,14 +29,15 @@ sealed interface MnemonicUi {
 
 /**
  * FT-4: состояние смены имени профиля. Имя — первичный ключ identity в FFI
- * (`identity_load`/`identity_mnemonic` ищут по нему, `<name>.identity`
- * запечатан DEK'ом). FFI-метода переименования (`identity_rename`) нет —
- * пока он не появится, `Blocked` честно сообщает, что сохранение недоступно
- * (не делаем оптимистичную мутацию имени без персиста — это и есть баг FT-4).
+ * (`identity_load`/`identity_mnemonic` ищут по нему). Переименование идёт через
+ * `identity_rename` (rename `.identity`+`.seed`+`<name>/messages.db`), после
+ * чего переписывается `activeIdentity`-pref. `Blocked` теперь = реальная ошибка
+ * FFI (например коллизия имени), а не «метода нет».
  */
 sealed interface RenameUi {
     data object Idle : RenameUi
     data object Saving : RenameUi
+    data object Saved : RenameUi
     data class Blocked(val message: String) : RenameUi
 }
 
@@ -49,7 +52,7 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _rename = MutableStateFlow<RenameUi>(RenameUi.Idle)
     val rename: StateFlow<RenameUi> = _rename.asStateFlow()
-    private val activeName: String? = getApplication<MinApp>().activeIdentity
+    private var activeName: String? = getApplication<MinApp>().activeIdentity
 
     /** Повторно показать backup-фразу из sealed-entropy (FFI identityMnemonic).
      * Legacy/imported identity (нет `.seed`) → Unavailable. */
@@ -74,24 +77,47 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * FT-4: переименовать профиль. Аватар выводится из имени (см. `Avatar`),
-     * отдельного icon-хранилища нет — смена имени = смена и иконки.
+     * FT-4: переименовать профиль через FFI `identityRename`. Аватар выводится
+     * из имени (см. `Avatar`), отдельного icon-хранилища нет — смена имени =
+     * смена и иконки.
      *
-     * БЛОКЕР (вне worktree): в FFI (`NodeApi`) нет `identity_rename`. Имя —
-     * первичный ключ запечатанной DEK'ом identity (`<name>.identity`), его
-     * нельзя поменять Kotlin-side, не рискуя сделать identity нечитаемой и не
-     * рассинхронив `activeIdentity`-pref + QR + исходящий адрес. Поэтому здесь
-     * НЕ мутируем имя оптимистично, а честно отдаём `Blocked`. Ожидаемый
-     * core-API: `identityRename(oldName, newName): IdentityInfo` (rename+reseal
-     * + обновление внутреннего поля name), после чего Kotlin перепишет
-     * `activeIdentity`-pref.
+     * Имя — первичный ключ identity: `identityRename` переносит `.identity`,
+     * `.seed` и каталог `<name>/messages.db` под hashed-стем нового имени
+     * (sealed-blob name-agnostic, без reseal). Перед переименованием квисним
+     * node (`ACTION_STOP`) — он держит `messages.db` под старым именем
+     * открытым; после успеха переписываем `activeIdentity`-pref, и node
+     * перезапустится под новым именем штатным reconnect-флоу.
+     *
+     * Граница (pending-device): on-device-проверка живого rename активной
+     * identity (узкая гонка «сообщение пришло в окно rename» на одной ФС не
+     * корраптит данные — каталог переезжает атомарно/inode-preserving).
      */
-    fun renameProfile(@Suppress("UNUSED_PARAMETER") newName: String) {
-        if (activeName == null) return
+    fun renameProfile(newName: String) {
+        val old = activeName ?: return
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty() || trimmed == old) return
         _rename.value = RenameUi.Saving
-        // TODO(core/FFI): _rename = ... app.nodeApi.identityRename(activeName, newName)
-        //                 → on success: app.activeIdentity = newName; reload state.
-        _rename.value = RenameUi.Blocked("rename_unsupported")
+        val app = getApplication<MinApp>()
+        viewModelScope.launch {
+            app.startService(
+                Intent(app, MinService::class.java).setAction(MinService.ACTION_STOP),
+            )
+            val r = withContext(Dispatchers.IO) {
+                runCatching { app.nodeApi.identityRename(old, trimmed) }
+            }
+            r.fold(
+                onSuccess = { info ->
+                    app.activeIdentity = info.name
+                    activeName = info.name
+                    val grouped = info.destinationHashHex.chunked(4).joinToString(" ")
+                    _state.value = IdentityUi.Ready(info.name, grouped)
+                    _rename.value = RenameUi.Saved
+                },
+                onFailure = { e ->
+                    _rename.value = RenameUi.Blocked(e.message ?: "rename failed")
+                },
+            )
+        }
     }
 
     fun dismissRename() {

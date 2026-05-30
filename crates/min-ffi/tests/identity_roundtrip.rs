@@ -192,6 +192,104 @@ fn identity_list_on_missing_dir_is_empty() {
     assert!(names.is_empty());
 }
 
+// ---- FT-4: identity_rename ----
+
+#[test]
+fn identity_rename_moves_identity_seed_and_db() {
+    // С device-DEK: создаём identity (пишет `.identity` + sealed `.seed`),
+    // вручную кладём `<old>/messages.db`, переименовываем и проверяем перенос
+    // всех трёх артефактов + сохранение identity-hash (rename, не reseed).
+    let dir = temp_dir("rename-move");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![3u8; 32]));
+
+    let created = api.identity_create("alice".to_string(), false, false).unwrap();
+    let db_dir = dir.join("alice");
+    std::fs::create_dir_all(&db_dir).unwrap();
+    std::fs::write(db_dir.join("messages.db"), b"sqlite-bytes").unwrap();
+
+    let renamed = api
+        .identity_rename("alice".to_string(), "alice2".to_string())
+        .unwrap();
+    assert_eq!(renamed.name, "alice2");
+    assert_eq!(
+        renamed.identity_hash_hex, created.identity_hash_hex,
+        "rename сохраняет ключ (не генерирует новый identity)"
+    );
+
+    // Новое имя грузится; старое — NotFound.
+    let loaded = api.identity_load("alice2".to_string()).unwrap();
+    assert_eq!(loaded.identity_hash_hex, created.identity_hash_hex);
+    let err = api.identity_load("alice".to_string()).unwrap_err();
+    assert!(matches!(err, FfiError::NotFound(_)), "got {err:?}");
+
+    // Sealed-мнемоника читается под новым именем (`.seed` переехал).
+    let phrase_after = api.identity_mnemonic("alice2".to_string()).unwrap();
+    assert_eq!(
+        phrase_after,
+        created.mnemonic.unwrap(),
+        "перенесённый `.seed` отдаёт ту же фразу"
+    );
+
+    // messages.db переехал; старый каталог исчез.
+    assert_eq!(
+        std::fs::read(dir.join("alice2").join("messages.db")).unwrap(),
+        b"sqlite-bytes"
+    );
+    assert!(!dir.join("alice").exists(), "старый стор-каталог удалён");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn identity_rename_missing_source_is_not_found() {
+    let dir = temp_dir("rename-missing");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let err = api
+        .identity_rename("ghost".to_string(), "whatever".to_string())
+        .unwrap_err();
+    assert!(matches!(err, FfiError::NotFound(_)), "got {err:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn identity_rename_onto_existing_is_already_exists() {
+    let dir = temp_dir("rename-collide");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    api.identity_create("alice".to_string(), false, false).unwrap();
+    api.identity_create("bob".to_string(), false, false).unwrap();
+    let err = api
+        .identity_rename("alice".to_string(), "bob".to_string())
+        .unwrap_err();
+    assert!(matches!(err, FfiError::AlreadyExists(_)), "got {err:?}");
+    // Источник не тронут после отказа.
+    assert!(api.identity_load("alice".to_string()).is_ok());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn identity_rename_same_name_is_noop_load() {
+    let dir = temp_dir("rename-noop");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let created = api.identity_create("alice".to_string(), false, false).unwrap();
+    let same = api
+        .identity_rename("alice".to_string(), "alice".to_string())
+        .unwrap();
+    assert_eq!(same.identity_hash_hex, created.identity_hash_hex);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn identity_rename_rejects_bad_target_name() {
+    let dir = temp_dir("rename-badname");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    api.identity_create("alice".to_string(), false, false).unwrap();
+    let err = api
+        .identity_rename("alice".to_string(), "../escape".to_string())
+        .unwrap_err();
+    assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // ---- IDEXPORT base-2: backup-mnemonic surface ----
 
 #[test]
