@@ -277,10 +277,8 @@
     <string name="rosters_title">Каналы и группы</string>
     <string name="rosters_empty">Пока ни одного. Создайте свой или примите приглашение.</string>
     <string name="rosters_create">Создать</string>
-    <string name="rosters_create_title">Новый канал или группа</string>
+    <string name="rosters_create_title">Новый канал</string>
     <string name="rosters_name_label">Название</string>
-    <string name="rosters_policy_channel">Канал (только владелец постит)</string>
-    <string name="rosters_policy_group">Группа (все участники постят)</string>
     <string name="rosters_role_owner">Владелец</string>
     <string name="rosters_role_admin">Админ</string>
     <string name="rosters_role_member">Участник</string>
