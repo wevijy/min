@@ -12,8 +12,10 @@ import android.os.Bundle
 import android.os.IBinder
 import android.view.WindowManager
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
@@ -99,6 +101,12 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // FT-7: edge-to-edge. targetSdk35 форсит edge-to-edge; делаем бары
+        // прозрачными ЯВНО (иначе непрозрачный windowBackground темы рисует
+        // белую полосу за статус-баром). Auto-detectDarkMode по uiMode
+        // совпадает с isSystemInDarkTheme в MinTheme → контраст иконок баров
+        // корректен в обоих режимах.
+        enableEdgeToEdge()
         // MSGR-SCRSEC: FLAG_SECURE на окне единственной Activity —
         // блокирует скриншоты/screen-record и затирает recents-
         // thumbnail. Privacy-first дефолт ON; Signal-style opt-out
@@ -112,11 +120,15 @@ class MainActivity : FragmentActivity() {
         setContent {
             MinTheme {
                 Surface(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .safeDrawingPadding(),
+                    // FT-7: Surface заполняет весь экран БЕЗ inset'а — брендовый
+                    // background рисуется edge-to-edge (в т.ч. за прозрачным
+                    // статус-баром, убирая белую полосу). safeDrawingPadding
+                    // переехал на внутренний Box → инсетится только контент
+                    // (нижний navigation-bar inset сохранён, он часть safeDrawing).
+                    modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
+                    Box(modifier = Modifier.safeDrawingPadding()) {
                     // MSGR-APPLOCK A3/A4: gate перекрывает ВЕСЬ UI пока
                     // PIN не введён. `lockEnabled` = snapshot-state поле
                     // Activity (обновляется в onStart → recomposition на
@@ -169,6 +181,7 @@ class MainActivity : FragmentActivity() {
                             deepLinkChat = pendingChat.value,
                             onDeepLinkConsumed = { pendingChat.value = null },
                         )
+                    }
                     }
                 }
             }
