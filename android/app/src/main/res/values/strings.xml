@@ -389,7 +389,7 @@
     <string name="new_conv_chat_title">Новый чат</string>
     <string name="new_conv_chat_sub">Личный 1:1 чат с контактом</string>
     <string name="new_conv_group_title">Новая группа</string>
-    <string name="new_conv_group_sub">Зашифрованная MLS-группа</string>
+    <string name="new_conv_group_sub">Приватная группа: пишут все, сквозное шифрование</string>
     <string name="new_conv_channel_title">Новый канал</string>
-    <string name="new_conv_channel_sub">Канал или roster-группа через QR</string>
+    <string name="new_conv_channel_sub">Канал: пишет владелец — подписчики читают</string>
 </resources>

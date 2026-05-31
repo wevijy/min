@@ -386,7 +386,7 @@
     <string name="new_conv_chat_title">New chat</string>
     <string name="new_conv_chat_sub">Direct 1:1 chat with a contact</string>
     <string name="new_conv_group_title">New group</string>
-    <string name="new_conv_group_sub">Encrypted MLS group</string>
+    <string name="new_conv_group_sub">Private group: everyone posts, end-to-end encrypted</string>
     <string name="new_conv_channel_title">New channel</string>
-    <string name="new_conv_channel_sub">Channel or roster group via QR</string>
+    <string name="new_conv_channel_sub">Channel: owner posts, subscribers read</string>
 </resources>

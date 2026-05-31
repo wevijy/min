@@ -56,6 +56,17 @@ UX-группировка экранов (`FT-9`/`FT-10`/`FT-11`).
 - `SEC-12` crypto-agility (wire algo-tag), `SEC-15` TOFU UI, `SEC-1c v2`
   (`KEY_LAST_ADDR`/`KEY_PROP_NODE` sealing), `IDEXPORT #2` social-recovery —
   каждый = отдельный дизайн-вопрос.
+- **`WIRE-CRYPTO-2` (план, decided 2026-05-31): переход с RNS-совместимого wire-
+  формата на собственный, более стойкий, СОЗНАТЕЛЬНО разменивая совместимость
+  с python-rns на устойчивость.** Триггер для `SEC-12` (algo-tag даёт
+  negotiation, чтобы катить новый suite, а старый держать decrypt-only).
+  Кандидаты: AEAD вместо AES-CBC+HMAC (ChaCha20-Poly1305/AES-GCM), PQ-гибрид
+  на wire (X25519+ML-KEM — то, что red-line сейчас держит только at-rest).
+  **Gate:** сначала эмпирически подтвердить, что работают личные чаты, MLS-
+  группы и каналы E2E (2 устройства); только потом ломать wire-compat. ⚠️
+  Прямо конфликтует с текущим red-line «Wire crypto = RNS 1.2.5 compat» —
+  при старте этой темы red-line пересматривается явным решением автора
+  (а не дрейфом). Zero-Beechat остаётся в силе.
 
 ### 5. Валидация на железе (нужны 2 физ-устройства, не autonomous)
 `BLE S6b` (scan/advertise/GATT/MTU/battery), `A-S4d` secure-session smoke,

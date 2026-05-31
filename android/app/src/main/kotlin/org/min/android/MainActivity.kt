@@ -207,6 +207,22 @@ class MainActivity : FragmentActivity() {
         // (возврат из фона / включили в Settings) → recomposition gate'а.
         // Relock делает ProcessLifecycleOwner ON_STOP (AppContainer.lock()).
         lockEnabled.value = appLockVault.isEnabled()
+        // SEC-9 bug-A фикс: ON_STOP ВСЕГДА зануляет DEK (защита от дампа
+        // памяти). Восстановление (`unlockDek`) было привязано ТОЛЬКО к
+        // LockGate.onUnlocked — т.е. срабатывало лишь когда задан PIN. Без
+        // PIN (дефолт) LockGate не показывается → DEK оставался None →
+        // любой `read_identity` (start_auto/start_ble транспорт-рестарт,
+        // history-load, send) падал «DEK не предоставлен»: ломалась и
+        // переписка, И discovery (узел не мог пере-стартовать announce).
+        // Фикс: когда app-lock ВЫКЛ — восстановить DEK прямо здесь (DEK из
+        // Android Keystore, PIN не нужен). Идемпотентно (unlockDek повторно =
+        // no-op). Если PIN ЗАДАН — НЕ трогаем: LockGate остаётся security-
+        // границей и сам зовёт unlockNodeDekAsync после ввода PIN.
+        if (!lockEnabled.value) {
+            IdentityDek.load(this)?.let { dek ->
+                MinApp.from(this).unlockNodeDekAsync(dek)
+            }
+        }
         // До онбординга / без identity узла нет — не биндим (Service не
         // создаётся, нет idle-FGS). Тот же предикат, что и FGS-старт в MinApp.
         if (MinApp.from(this).canRunNode()) bindNode()

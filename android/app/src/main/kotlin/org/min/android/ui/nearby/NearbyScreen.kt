@@ -60,7 +60,12 @@ fun NearbyScreen(
         }
         LazyColumn(modifier = Modifier.weight(1f)) {
             item {
-                GroupHeader(MaterialTheme.minColors.accent, stringResource(R.string.nearby_wifi), ui.nearby.size)
+                // Announce-события (источник `ui.nearby`) НЕ несут transport-
+                // тег, поэтому раздельные «Wi-Fi»/«Bluetooth» бакеты были
+                // дезинформацией (BLE всегда хардкод 0). Честно: одна секция
+                // «обнаружено рядом» со всеми найденными узлами независимо от
+                // того, по какому транспорту пришёл announce.
+                GroupHeader(MaterialTheme.minColors.accent, stringResource(R.string.net_nearby_label), ui.nearby.size)
             }
             if (ui.nearby.isEmpty()) {
                 item {
@@ -95,9 +100,6 @@ fun NearbyScreen(
                         },
                     )
                 }
-            }
-            item {
-                GroupHeader(MaterialTheme.colorScheme.primary, stringResource(R.string.nearby_ble), 0)
             }
             item {
                 GroupHeader(MaterialTheme.minColors.text3, stringResource(R.string.nearby_bignet), -1)

@@ -85,25 +85,11 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 )
             }
 
-            SectionLabel(stringResource(R.string.net_nearby_label))
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(16.dp),
-            ) {
-                // FT-net bug-1 observability: когда любой транспорт включён,
-                // показываем счётчик обнаруженных рядом узлов (PeerConnected
-                // events) — пользователю видно, работает ли discovery при
-                // 2-device проверке. Иначе — подсказка включить транспорт.
-                val anyTransport = ui.wifiOn || ui.bleOn
-                Text(
-                    if (anyTransport) stringResource(R.string.svc_peers, ui.peers.size)
-                    else stringResource(R.string.net_transport_off_hint),
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            // Счётчик «обнаружено рядом» убран отсюда намеренно (user): для
+            // списка найденных устройств есть отдельная вкладка «Поблизости».
+            // Дублировать число в плашке «Сеть» незачем — оно лишь сбивало
+            // (тут был `peers.size` = PeerConnected/транспорт-уровень, а в
+            // окне — `nearby.size` = обнаруженные announce-узлы; разные метрики).
 
             SectionLabel(stringResource(R.string.net_peer_label))
             Column(

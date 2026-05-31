@@ -18,8 +18,8 @@ val keystoreProps = Properties().apply {
 // versionCode/Name из единого источника, переопределяемы CI через
 // -PversionCode=N -PversionName=x.y.z. Схема: versionCode монотонно растёт
 // (Play отвергает дубликат), versionName = semver + фаза.
-val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 3
-val appVersionName = (project.findProperty("versionName") as String?) ?: "0.3.0-fieldfix"
+val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 4
+val appVersionName = (project.findProperty("versionName") as String?) ?: "0.3.1-fieldfix"
 
 // Короткий git-SHA в BuildConfig: позволяет отличать установленный билд в UI
 // (stale sideload неразличим по статичному versionCode). Считается на этапе
