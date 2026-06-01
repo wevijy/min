@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -147,7 +148,15 @@ fun ChatScreen(
     // запоминает активного пира для announce-resend (robustness).
     DisposableEffect(peerHashHex) {
         nodeVm.onChatOpened(peerHashHex)
-        onDispose { nodeVm.onChatClosed(peerHashHex) }
+        // SCRSEC-2 M3: слушаем скриншоты пока чат открыт (API34+; срабатывает
+        // лишь если экран НЕ FLAG_SECURE) → уведомляем пира (min:ss_taken).
+        (ctx as? MainActivity)?.startScreenshotDetection {
+            nodeVm.sendScreenshotTaken(peerHashHex)
+        }
+        onDispose {
+            nodeVm.onChatClosed(peerHashHex)
+            (ctx as? MainActivity)?.stopScreenshotDetection()
+        }
     }
     // SCRSEC-2: FLAG_SECURE на экране чата = B (self-block pref, в setScreenSecure)
     // ИЛИ собеседник попросил не скринить (его тоггл A, noScreenshotPeers). Re-key
@@ -349,6 +358,10 @@ fun ChatScreen(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
             ) {
                 items(messages, key = { it.id }) { msg ->
+                    if (msg.system) {
+                        SystemLine(msg.text)
+                        return@items
+                    }
                     Bubble(
                         msg,
                         ephemeral = ttlSel != null,
@@ -571,5 +584,26 @@ fun ChatScreen(
                 onDismiss = { showVoiceDialog = false },
             )
         }
+    }
+}
+
+/**
+ * SCRSEC-2 M3: сервис-строка чата (напр. «N сделал скриншот») — центрированный
+ * мелкий серый текст без bubble. Рендерится для [ChatMsg.system].
+ */
+@Composable
+private fun SystemLine(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp, horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.minColors.text3,
+            textAlign = TextAlign.Center,
+        )
     }
 }

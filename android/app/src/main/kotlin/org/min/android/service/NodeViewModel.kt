@@ -30,6 +30,7 @@ import org.min.android.PrefSealer
 import org.min.android.SealingContactPrefs
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
+import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
@@ -1084,6 +1085,19 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
+            is NodeEvent.ScreenshotTaken -> {
+                // SCRSEC-2 M3: peer сделал скриншот нашего чата. Вставляем
+                // сервис-строку в ленту (verified-only гарантирован SEC-5).
+                // Срабатывает лишь когда экран НЕ был заблокирован (A=OFF).
+                val peer = ev.peerHashHex
+                if (_state.value.blocked.contains(peer)) return
+                val now = System.currentTimeMillis()
+                val text = getApplication<MinApp>()
+                    .getString(R.string.chat_screenshot_taken, nameFor(peer))
+                val list = msgMap.getOrPut(peer) { mutableListOf() }
+                list.add(ChatMsg(id = "ss-$now-${list.size}", mine = false, text = text, timeMs = now, system = true))
+                publish()
+            }
             is NodeEvent.ChannelPostReceived -> {
                 // UI-3: append к posts для этого roster'а. Sender-verify
                 // уже сделан Rust-стороной (forge защищён). live-only;
@@ -1419,6 +1433,18 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val nodeApi = getApplication<MinApp>().nodeApi
         viewModelScope.launchFfi("sendScreenPolicy") {
             nodeApi.sendScreenPolicy(peerHashHex, ask)
+        }
+    }
+
+    /**
+     * SCRSEC-2 M3: уведомить пира, что я сделал скриншот нашего чата
+     * (`min:ss_taken`). Вызывается из ChatScreen по ScreenCaptureCallback.
+     * HIT-only opportunistic; failure silently dropped.
+     */
+    fun sendScreenshotTaken(peerHashHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launchFfi("sendScreenshotTaken") {
+            nodeApi.sendScreenshotTaken(peerHashHex)
         }
     }
 

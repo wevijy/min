@@ -1,6 +1,7 @@
 package org.min.android
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
@@ -311,6 +312,30 @@ class MainActivity : FragmentActivity() {
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
+    }
+
+    // SCRSEC-2 M3: детект скриншота окна через ScreenCaptureCallback (API 34+).
+    private var screenCaptureCb: Activity.ScreenCaptureCallback? = null
+
+    /**
+     * SCRSEC-2 M3: слушать скриншоты текущего окна (только API 34+). Callback
+     * срабатывает ЛИШЬ если окно НЕ FLAG_SECURE (иначе скрин физически
+     * невозможен) ⇒ это fallback-путь при A=OFF. ChatScreen вызывает на входе
+     * в чат; `onCapture` шлёт пиру `min:ss_taken`. Идемпотентно (один cb).
+     */
+    fun startScreenshotDetection(onCapture: () -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        if (screenCaptureCb != null) return
+        val cb = Activity.ScreenCaptureCallback { onCapture() }
+        screenCaptureCb = cb
+        registerScreenCaptureCallback(mainExecutor, cb)
+    }
+
+    /** SCRSEC-2 M3: перестать слушать скриншоты (выход из чата). */
+    fun stopScreenshotDetection() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        screenCaptureCb?.let { unregisterScreenCaptureCallback(it) }
+        screenCaptureCb = null
     }
 
     private fun maybeRequestNotifications() {

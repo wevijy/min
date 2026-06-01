@@ -66,6 +66,10 @@ data class ChatMsg(
     // Bubble рисует мелкую «↔↔» иконку рядом с timestamp. Source —
     // NodeEvent::LxmfReceived.viaRelay (FFI mirror). Transient как rhashHex.
     val viaRelay: Boolean = false,
+    // SCRSEC-2 M3: сервис-строка (не bubble) — напр. «N сделал скриншот».
+    // Рендерится центрированной серой строкой; `mine`/`status` неприменимы.
+    // Transient (in-memory, как остальной chat-state до persist-carry).
+    val system: Boolean = false,
 )
 
 /** Превью чата для списка. */
