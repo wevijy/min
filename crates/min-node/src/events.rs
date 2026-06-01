@@ -210,6 +210,16 @@ pub enum NodeEvent {
     /// показать «X печатает…» на 8 секунд (debounce); каждый новый
     /// TypingReceived продлевает таймер. Verified-only (SEC-5 strip).
     TypingReceived { peer_hash: [u8; 16] },
+    /// SCRSEC-2 A (screen-policy): peer прислал `min:noss`. `no_screenshot`
+    /// = текущее состояние тогла A пира. UI персистит per-conversation и
+    /// FLAG_SECURE'ит экран чата с этим пиром. Verified-only (SEC-5 strip).
+    ScreenPolicyReceived {
+        peer_hash: [u8; 16],
+        no_screenshot: bool,
+    },
+    /// SCRSEC-2 уведомление: peer сделал скриншот нашего чата (`min:ss_taken`).
+    /// UI показывает строку «N сделал скриншот». Verified-only (SEC-5 strip).
+    ScreenshotTaken { peer_hash: [u8; 16] },
     /// GROUP-leave-wire: owner получил от member'а сигнал «я выхожу из
     /// roster R». Sender верифицирован: `member_source_hash` совпадает с
     /// `hash(member_identity)` одного из `roster_list_members(R)`. node.rs
@@ -529,6 +539,19 @@ pub enum NodeCommand {
     SendTyping {
         peer_hash: [u8; 16],
     },
+    /// SCRSEC-2 A (screen-policy): послать пиру текущую политику A
+    /// (`min:noss=<no_screenshot>`). HIT-only opportunistic (volatile sync,
+    /// в propagation не сваливаем; path-miss → silent drop). Шлётся на
+    /// открытии чата + при флипе тогла A.
+    SendScreenPolicy {
+        peer_hash: [u8; 16],
+        no_screenshot: bool,
+    },
+    /// SCRSEC-2 уведомление: сообщить пиру «я сделал скриншот»
+    /// (`min:ss_taken=true`). HIT-only opportunistic (mirror SendTyping).
+    SendScreenshotTaken {
+        peer_hash: [u8; 16],
+    },
     /// GROUP-leave-wire: послать owner'у сигнал «я выхожу из roster R».
     /// Caller (Android) уже выполнил локально `roster_delete(R)` — node.rs
     /// здесь ТОЛЬКО строит meta-LXMF и broadcast'ит, без self-mutation.
@@ -806,6 +829,14 @@ pub struct LxmfOutcome {
     /// (one-shot) + trigger AddGroupMember(source_hash). SEC-5 strip:
     /// unverified ⇒ `None` (защита от форжа «я принял ваш invite»).
     pub qr_invite_token: Option<Vec<u8>>,
+    /// SCRSEC-2 A: `Some(true/false)` ⇒ peer прислал screen-policy (`min:noss`).
+    /// node.rs эмитит `ScreenPolicyReceived`, НЕ inbox_insert. SEC-5 strip:
+    /// unverified ⇒ `None` (нельзя форжем навязать чужой клиент FLAG_SECURE).
+    pub noss: Option<bool>,
+    /// SCRSEC-2 уведомление: `true` ⇒ peer сделал скриншот (`min:ss_taken`).
+    /// node.rs эмитит `ScreenshotTaken`, НЕ inbox_insert. SEC-5 strip:
+    /// unverified ⇒ `false` (нельзя форжем приписать пиру скриншот).
+    pub ss_taken: bool,
     /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
     /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
     /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
@@ -856,6 +887,8 @@ impl LxmfOutcome {
                 mls_left: lxmf.mls_left,
                 mls_kicked: lxmf.mls_kicked,
                 qr_invite_token: lxmf.qr_invite_token,
+                noss: lxmf.noss,
+                ss_taken: lxmf.ss_taken,
                 resource_rhash_hex: None,
                 via_relay: false,
             }
@@ -888,6 +921,8 @@ impl LxmfOutcome {
                 mls_left: None,
                 mls_kicked: None,
                 qr_invite_token: None,
+                noss: None,
+                ss_taken: false,
                 resource_rhash_hex: None,
                 via_relay: false,
             }

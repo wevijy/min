@@ -938,6 +938,23 @@ fn emit_lxmf_or_apply_receipt(
             emit(tx, NodeEvent::TypingReceived { peer_hash: lxmf.source_hash });
             return;
         }
+        // SCRSEC-2 A: peer прислал screen-policy (min:noss). Persist + FLAG_
+        // SECURE — на UI-стороне. SEC-5 обеспечивает verified-only до сюда.
+        if let Some(no_screenshot) = lxmf.noss {
+            emit(
+                tx,
+                NodeEvent::ScreenPolicyReceived {
+                    peer_hash: lxmf.source_hash,
+                    no_screenshot,
+                },
+            );
+            return;
+        }
+        // SCRSEC-2 уведомление: peer сделал скриншот (min:ss_taken).
+        if lxmf.ss_taken {
+            emit(tx, NodeEvent::ScreenshotTaken { peer_hash: lxmf.source_hash });
+            return;
+        }
         // GROUP-leave-wire S2: member выходит из roster. Я-owner-R?
         // sender — реальный member R? Если да → roster_remove_member +
         // RosterMemberLeft. Mirror C-S2 forge-protection: mismatch/unknown
@@ -3417,6 +3434,57 @@ async fn handle_command<T: Transport>(
                 "SendTyping: sent opportunistic",
             );
         }
+        NodeCommand::SendScreenPolicy { peer_hash, no_screenshot } => {
+            // SCRSEC-2 A: meta-LXMF с текущей политикой A. HIT-only
+            // opportunistic (volatile sync); path-miss → silent drop.
+            let path_entry = match path_table.get(&peer_hash) {
+                Some(p) => p,
+                None => {
+                    tracing::debug!(
+                        peer = %hex::encode(peer_hash),
+                        "SendScreenPolicy: no path — silent drop",
+                    );
+                    return;
+                }
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let signed_lxmf = min_lxmf::build_screen_policy(me, peer_hash, now_f64, no_screenshot);
+            send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
+            tracing::debug!(
+                peer = %hex::encode(peer_hash),
+                no_screenshot,
+                "SendScreenPolicy: sent opportunistic",
+            );
+        }
+        NodeCommand::SendScreenshotTaken { peer_hash } => {
+            // SCRSEC-2 уведомление: meta-LXMF «я сделал скриншот». HIT-only
+            // opportunistic (mirror SendTyping); path-miss → silent drop.
+            let path_entry = match path_table.get(&peer_hash) {
+                Some(p) => p,
+                None => {
+                    tracing::debug!(
+                        peer = %hex::encode(peer_hash),
+                        "SendScreenshotTaken: no path — silent drop",
+                    );
+                    return;
+                }
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let signed_lxmf = min_lxmf::build_screenshot_taken(me, peer_hash, now_f64);
+            send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
+            tracing::debug!(
+                peer = %hex::encode(peer_hash),
+                "SendScreenshotTaken: sent opportunistic",
+            );
+        }
         NodeCommand::SendRosterLeave { owner_hash, roster_id_hex } => {
             // GROUP-leave-wire S2: HIT-only opportunistic; Android уже
             // выполнил roster_delete локально, здесь только wire-нотификация
@@ -4864,6 +4932,8 @@ mod tests {
             mls_left: None,
             mls_kicked: None,
             qr_invite_token: None,
+            noss: None,
+            ss_taken: false,
             resource_rhash_hex: None,
             via_relay: false,
         }
@@ -4903,6 +4973,8 @@ mod tests {
             mls_left: None,
             mls_kicked: None,
             qr_invite_token: None,
+            noss: None,
+            ss_taken: false,
             resource_rhash_hex: None,
             via_relay: false,
         }
@@ -4945,6 +5017,8 @@ mod tests {
             mls_left: None,
             mls_kicked: None,
             qr_invite_token: None,
+            noss: None,
+            ss_taken: false,
             resource_rhash_hex: None,
             via_relay: false,
         }

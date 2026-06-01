@@ -97,6 +97,18 @@ pub const REL_FROM_HEX_LEN: usize = 64;
 /// Send-side throttled (Android: ≥5s между отправками); receive-side
 /// indicator visible 8s после последнего typing event.
 const MIN_TYPING_KEY: &str = "min:typing";
+/// SCRSEC-2 (screen-policy A): кооперативная просьба «не делай скриншот
+/// нашего чата». Значение — bool (`true` = просить FLAG_SECURE, `false` =
+/// снять). Шлётся standalone meta-LXMF на открытии чата + при флипе тогла;
+/// receiver персистит per-conversation. Честный Min ставит FLAG_SECURE на
+/// экран этого чата; камера/чужой клиент обходят (как секретные чаты
+/// Telegram). Verified-only (SEC-5 strip).
+const MIN_NOSS_KEY: &str = "min:noss";
+/// SCRSEC-2 (уведомление): «я сделал скриншот нашего чата» —
+/// boolean-marker (mirror `min:typing`). Receiver → строка «N сделал
+/// скриншот». Срабатывает только когда экран НЕ заблокирован (иначе скрин
+/// физически невозможен). Verified-only (SEC-5 strip).
+const MIN_SS_TAKEN_KEY: &str = "min:ss_taken";
 /// GROUP-leave-wire: hex roster_id (16 байт truncated dest_hash → 32 hex char) —
 /// member-инициированное «я ухожу» из roster'а. Получатель (owner)
 /// валидирует, что sender является member'ом, и удаляет его из roster'а.
@@ -400,6 +412,15 @@ pub struct LxmfMessage {
     /// при match — consume + trigger AddGroupMember(source_hash). Длина ≠
     /// [`QR_INVITE_TOKEN_LEN`] ⇒ `None` (forward-compat, parse не падает).
     pub qr_invite_token: Option<Vec<u8>>,
+    /// SCRSEC-2 A (screen-policy): `Some(true/false)` ⇒ peer сообщил свою
+    /// политику «не скриньте наш чат». `None` для обычных сообщений / не-Min /
+    /// малформ (forward-compat: не bool ⇒ `None`). Empty content/title.
+    /// Receiver персистит per-conversation и FLAG_SECURE'ит экран этого чата.
+    pub noss: Option<bool>,
+    /// SCRSEC-2 уведомление: `true` ⇒ peer сделал скриншот нашего чата
+    /// (boolean-marker, mirror `typing`). Empty content/title. Receiver emit'ит
+    /// `ScreenshotTaken`, НЕ inbox_insert. Forward-compat: нет/не bool ⇒ `false`.
+    pub ss_taken: bool,
 }
 
 /// GROUP-FS F6 S4: тройка `(target_dest_hash, welcome_bytes, group_id)`
@@ -682,6 +703,42 @@ pub fn build_typing(
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         typing: true,
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// SCRSEC-2 A (screen-policy): «пустой» LXMF с marker'ом
+/// `fields[0xFD]={"min:noss": <bool>}`. Title/content пустые. `no_screenshot`
+/// = текущее состояние тогла A отправителя (true = просить FLAG_SECURE,
+/// false = снять). Шлётся на открытии чата + при флипе тогла; receiver
+/// персистит per-conversation. Verified-only на receive (SEC-5 strip).
+pub fn build_screen_policy(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    no_screenshot: bool,
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        noss: Some(no_screenshot),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// SCRSEC-2 уведомление: «пустой» LXMF с marker'ом
+/// `fields[0xFD]={"min:ss_taken": true}` (mirror [`build_typing`]).
+/// Title/content пустые. Шлётся когда отправитель сделал скриншот чата с
+/// получателем (только при незаблокированном экране). Verified-only.
+pub fn build_screenshot_taken(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        ss_taken: true,
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)
@@ -1048,6 +1105,8 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         mls_left: p.fields.mls_left,
         mls_kicked: p.fields.mls_kicked,
         qr_invite_token: p.fields.qr_invite_token,
+        noss: p.fields.noss,
+        ss_taken: p.fields.ss_taken,
     })
 }
 
@@ -1173,6 +1232,8 @@ struct EncodePayloadArgs<'a> {
     mls_kicked: Option<&'a [u8]>,
     qr_invite_token: Option<&'a [u8]>,
     mls_welcome_owner_override: Option<&'a [u8; DESTINATION_LEN]>,
+    noss: Option<bool>,
+    ss_taken: bool,
 }
 
 fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
@@ -1203,6 +1264,8 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         mls_kicked,
         qr_invite_token,
         mls_welcome_owner_override,
+        noss,
+        ss_taken,
     } = args;
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1323,7 +1386,9 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         + u32::from(relay.is_some())
         + u32::from(left.is_some())
         + u32::from(kicked.is_some())
-        + u32::from(qr_tok.is_some());
+        + u32::from(qr_tok.is_some())
+        + u32::from(noss.is_some())
+        + u32::from(ss_taken);
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -1508,6 +1573,20 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
                 .expect("write min:mls_welcome_owner key");
             rmp::encode::write_bin(&mut buf, o).expect("write min:mls_welcome_owner value");
         }
+        // SCRSEC-2 A (21-й min:-key): noss — bool политики (true/false).
+        // В конце meta-map ⇒ все прежние комбинации без noss остаются
+        // байт-идентичны (regression-safe). Значение — реальный bool, чтобы
+        // выразить и включение, и снятие политики.
+        if let Some(b) = noss {
+            rmp::encode::write_str(&mut buf, MIN_NOSS_KEY).expect("write min:noss key");
+            rmp::encode::write_bool(&mut buf, b).expect("write min:noss value");
+        }
+        // SCRSEC-2 уведомление (22-й min:-key): ss_taken — bool true marker
+        // (mirror min:typing). В конце meta-map ⇒ regression-safe.
+        if ss_taken {
+            rmp::encode::write_str(&mut buf, MIN_SS_TAKEN_KEY).expect("write min:ss_taken key");
+            rmp::encode::write_bool(&mut buf, true).expect("write min:ss_taken value");
+        }
     }
     buf
 }
@@ -1538,6 +1617,8 @@ struct MinFields {
     mls_left: Option<Vec<u8>>,
     mls_kicked: Option<Vec<u8>>,
     qr_invite_token: Option<Vec<u8>>,
+    noss: Option<bool>,
+    ss_taken: bool,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -1626,6 +1707,8 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.mls_left = m.mls_left;
             out.mls_kicked = m.mls_kicked;
             out.qr_invite_token = m.qr_invite_token;
+            out.noss = m.noss;
+            out.ss_taken = m.ss_taken;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -1764,6 +1847,13 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.mls_kicked = parse_mls_kicked_slice(val);
         } else if key == MIN_QR_INVITE_KEY.as_bytes() {
             out.qr_invite_token = parse_qr_invite_slice(val);
+        } else if key == MIN_NOSS_KEY.as_bytes() {
+            // SCRSEC-2 A: bool политики (true/false). Не bool ⇒ None
+            // (forward-compat: чужой клиент с min:noss=str игнорируется).
+            out.noss = parse_bool_slice(val);
+        } else if key == MIN_SS_TAKEN_KEY.as_bytes() {
+            // SCRSEC-2 уведомление: ожидаем bool true (mirror min:typing).
+            out.ss_taken = parse_bool_slice(val).unwrap_or(false);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -3066,6 +3156,84 @@ mod tests {
                 "wire не должен содержать kp_* ключи"
             );
         }
+    }
+
+    // --- SCRSEC-2: min:noss (screen-policy A) + min:ss_taken (уведомление) ---
+
+    #[test]
+    fn build_screen_policy_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        for want in [true, false] {
+            let w = build_screen_policy(&alice, bob_dest, 1.0, want);
+            let m = parse(&w).expect("parse screen_policy");
+            assert_eq!(m.noss, Some(want));
+            assert!(m.title.is_empty() && m.content.is_empty());
+            // SEC-5 surface: meta-only, не задеваем соседние маркеры.
+            assert!(!m.ss_taken && !m.typing);
+            verify(&m, &alice.public(), &w).expect("verify signature");
+        }
+    }
+
+    #[test]
+    fn build_screenshot_taken_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let w = build_screenshot_taken(&alice, bob_dest, 1.0);
+        let m = parse(&w).expect("parse screenshot_taken");
+        assert!(m.ss_taken);
+        assert_eq!(m.noss, None);
+        assert!(m.title.is_empty() && m.content.is_empty());
+        verify(&m, &alice.public(), &w).expect("verify signature");
+    }
+
+    #[test]
+    fn no_scrsec_keys_byte_identical() {
+        // Regression: builders без scrsec не содержат min:noss / min:ss_taken
+        // ⇒ wire байт-идентичен прежнему (append-в-конце meta-map).
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; 16];
+        let plain = build(&alice, bob_dest, 1.0, b"hi");
+        let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
+        let typing = build_typing(&alice, bob_dest, 1.0);
+        for w in [&plain, &with_ttl, &typing] {
+            assert!(!w.windows(8).any(|s| s == b"min:noss"));
+            assert!(!w.windows(11).any(|s| s == b"min:ss_take"));
+        }
+    }
+
+    #[test]
+    fn scrsec_forward_compat_non_bool_ignored() {
+        // Чужой клиент с min:noss=str / min:ss_taken=str ⇒ noss=None,
+        // ss_taken=false (parse не падает, forward-compat).
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 2).unwrap();
+        rmp::encode::write_str(&mut f, "min:noss").unwrap();
+        rmp::encode::write_str(&mut f, "yes").unwrap();
+        rmp::encode::write_str(&mut f, "min:ss_taken").unwrap();
+        rmp::encode::write_str(&mut f, "yes").unwrap();
+        let m = parse(&wire_with_fields(b"", &f)).expect("parse");
+        assert_eq!(m.noss, None);
+        assert!(!m.ss_taken);
+    }
+
+    #[test]
+    fn scrsec_coexists_with_other_min_fields_any_order() {
+        // Адверсариальный wire: min:ttl_s + min:noss(false) в произвольном
+        // порядке (parse порядок-независим). Оба извлекаются.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 2).unwrap();
+        rmp::encode::write_str(&mut f, "min:noss").unwrap();
+        rmp::encode::write_bool(&mut f, false).unwrap();
+        rmp::encode::write_str(&mut f, "min:ttl_s").unwrap();
+        rmp::encode::write_uint(&mut f, 60).unwrap();
+        let m = parse(&wire_with_fields(b"", &f)).expect("parse");
+        assert_eq!(m.ttl_secs, Some(60));
+        assert_eq!(m.noss, Some(false));
     }
 
     #[test]

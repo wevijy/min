@@ -1092,6 +1092,17 @@ pub enum NodeEvent {
     TypingReceived {
         peer_hash_hex: String,
     },
+    /// SCRSEC-2 A: peer прислал screen-policy. UI персистит per-conversation
+    /// и FLAG_SECURE'ит экран чата с этим пиром. Verified-only.
+    ScreenPolicyReceived {
+        peer_hash_hex: String,
+        no_screenshot: bool,
+    },
+    /// SCRSEC-2 уведомление: peer сделал скриншот нашего чата. UI показывает
+    /// строку «N сделал скриншот». Verified-only.
+    ScreenshotTaken {
+        peer_hash_hex: String,
+    },
     /// GROUP-leave-wire S2: owner получил от member'а сигнал «я выхожу».
     /// node.rs уже выполнил `roster_remove_member`. UI обновляет список.
     /// `member_source_hash_hex` = truncated 16B dest_hash отправителя.
@@ -1398,6 +1409,16 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             count,
         },
         CoreEvent::TypingReceived { peer_hash } => NodeEvent::TypingReceived {
+            peer_hash_hex: hex::encode(peer_hash),
+        },
+        CoreEvent::ScreenPolicyReceived {
+            peer_hash,
+            no_screenshot,
+        } => NodeEvent::ScreenPolicyReceived {
+            peer_hash_hex: hex::encode(peer_hash),
+            no_screenshot,
+        },
+        CoreEvent::ScreenshotTaken { peer_hash } => NodeEvent::ScreenshotTaken {
             peer_hash_hex: hex::encode(peer_hash),
         },
         CoreEvent::RosterMemberLeft {
@@ -2951,6 +2972,30 @@ impl NodeApi {
     pub async fn send_typing(&self, peer_hash_hex: String) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         self.dispatch_command(CoreCommand::SendTyping { peer_hash })
+            .await
+    }
+
+    /// SCRSEC-2 A (screen-policy): сообщить пиру текущее состояние тогла A
+    /// (`no_screenshot`). Шлётся на открытии чата + при флипе тогла.
+    /// HIT-only opportunistic; path-miss → silent drop.
+    pub async fn send_screen_policy(
+        &self,
+        peer_hash_hex: String,
+        no_screenshot: bool,
+    ) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        self.dispatch_command(CoreCommand::SendScreenPolicy {
+            peer_hash,
+            no_screenshot,
+        })
+        .await
+    }
+
+    /// SCRSEC-2 уведомление: сообщить пиру «я сделал скриншот нашего чата».
+    /// HIT-only opportunistic (mirror send_typing).
+    pub async fn send_screenshot_taken(&self, peer_hash_hex: String) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        self.dispatch_command(CoreCommand::SendScreenshotTaken { peer_hash })
             .await
     }
 
