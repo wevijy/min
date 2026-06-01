@@ -3,7 +3,6 @@ package org.min.android.service
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.net.wifi.WifiManager
 import java.net.Inet6Address
 import java.net.NetworkInterface
 import androidx.compose.runtime.Immutable
@@ -254,7 +253,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val typingExpiresAtMs = mutableMapOf<String, Long>()
     // MSGR-TYPING: per-peer last-send-time для send-side debounce.
     private val lastTypingSentMs = mutableMapOf<String, Long>()
-    private var multicastLock: WifiManager.MulticastLock? = null
 
     // UX-B: персистентная адресная книга (alias по dest-hash). Тот же
     // prefs-файл, что MinApp (ключи namespaced "contact." — без коллизий).
@@ -1746,10 +1744,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(error = "Wi-Fi-интерфейс не найден — включите Wi-Fi") }
                 return
             }
-            acquireMulticast()
-        } else {
-            releaseMulticast()
         }
+        // FT-net2: MulticastLock держит MinService (FGS), а не эта Activity-
+        // scoped VM — иначе destroy фоновой Activity снимал бы lock у живого
+        // FGS-узла (приём multicast умирал, отправка нет).
         app.startService(
             Intent(app, MinService::class.java)
                 .setAction(MinService.ACTION_SET_TRANSPORT)
@@ -1775,21 +1773,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             ?.name
     }.getOrNull()
 
-    private fun acquireMulticast() {
-        if (multicastLock?.isHeld == true) return
-        val wifi = getApplication<MinApp>()
-            .getSystemService(Context.WIFI_SERVICE) as WifiManager
-        multicastLock = wifi.createMulticastLock("min-auto").apply {
-            setReferenceCounted(false)
-            acquire()
-        }
-    }
-
-    private fun releaseMulticast() {
-        multicastLock?.let { if (it.isHeld) it.release() }
-        multicastLock = null
-    }
-
     fun disconnect() {
         val app = getApplication<MinApp>()
         if (AppContainer.binder.value == null) return
@@ -1803,7 +1786,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 .putExtra(MinService.EXTRA_WIFI, false)
                 .putExtra(MinService.EXTRA_BLE, false),
         )
-        releaseMulticast()
+        // MulticastLock освобождает сам сервис в applyTransport(false,false).
         nearbyMap.clear()
         // Сбрасываем только сетевое состояние. chatMap/msgMap — это
         // персистентный UX (peers перестают анонсить при отключении,
@@ -1820,14 +1803,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 error = null,
             )
         }
-    }
-
-    override fun onCleared() {
-        // VM уничтожается (Activity finish) — отпускаем device-level
-        // MulticastLock, иначе он течёт до смерти процесса (Wi-Fi-помеха
-        // другим приложениям), если wifi-транспорт был включён.
-        releaseMulticast()
-        super.onCleared()
     }
 
     private companion object {

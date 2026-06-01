@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -60,6 +61,15 @@ class MinService : Service() {
     // Шаг 6 S4: BLE-радио (Kotlin GATT central+peripheral). Живёт пока
     // узел в BLE-режиме; teardown в shutdown() ДО nodeApi.stop().
     private var bleRadio: BleRadioManager? = null
+
+    // FT-net2 bug-2-discovery: Wi-Fi link-local multicast приём аппаратно
+    // фильтруется Wi-Fi-чипом без удержанного MulticastLock (отправка — нет).
+    // Lock держит СЕРВИС (FGS), а НЕ Activity-scoped NodeViewModel: узел живёт
+    // в FGS и переживает уничтожение Activity. Раньше lock освобождался в
+    // ViewModel.onCleared при destroy фоновой Activity → FGS-узел продолжал
+    // АНОНСИТЬ (lock не нужен), но переставал ПРИНИМАТЬ multicast → асимметрия
+    // «меня видят, я никого». Теперь lifetime(lock) = lifetime(wifi-транспорт).
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     // MSGR-NOTIFY N3: service-side read-only lookup имени контакта по
     // dest-hash для per-sender нотифа. Тот же prefs-файл (MinApp.PREFS) +
@@ -117,6 +127,36 @@ class MinService : Service() {
         bleRadio = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.w(it, "node stop failed") }
+        // Узел остановлен — приём multicast не нужен; не течём lock'ом за
+        // остановленным узлом (battery/Wi-Fi-помеха другим приложениям).
+        releaseMulticast()
+    }
+
+    /**
+     * FT-net2 bug-2-discovery: взять device-level MulticastLock (idempotent).
+     * Зовётся когда РЕАЛЬНО стартует wifi-содержащий режим (start_auto /
+     * start_ble_auto). `applicationContext` — Service base-context жив весь
+     * lifetime FGS. setReferenceCounted(false): один логический держатель.
+     */
+    private fun acquireMulticast() {
+        if (multicastLock?.isHeld == true) return
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        multicastLock = wifi.createMulticastLock("min-mcast").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+        Timber.i("MulticastLock acquired (wifi transport up)")
+    }
+
+    /** FT-net2 bug-2-discovery: отпустить MulticastLock (idempotent, no-op если нет). */
+    private fun releaseMulticast() {
+        multicastLock?.let {
+            if (it.isHeld) {
+                it.release()
+                Timber.i("MulticastLock released (wifi transport down)")
+            }
+        }
+        multicastLock = null
     }
 
     /** `ble://<hex32>` → 16B identity-hash; `null` если формат не тот. */
@@ -156,7 +196,8 @@ class MinService : Service() {
      * и [superviseEvents] вышел бы; bare-stop оставляет event-loop живым
      * (`recv_event` вернёт `None` на закрытый канал → idle-poll 250ms до
      * нового канала). Сериализуется [transportMutex] от гонок быстрых флипов.
-     * Multicast-lock держит caller ([NodeViewModel]) — берёт при wifi в наборе.
+     * Multicast-lock держит САМ сервис (FT-net2): release на каждом переходе,
+     * re-acquire только если реально стартовал wifi-содержащий режим.
      */
     private suspend fun applyTransport(
         identity: String,
@@ -170,12 +211,17 @@ class MinService : Service() {
         runCatching { nodeApi.stop() }
             .onFailure { Timber.d(it, "node stop (switch) — вероятно NotRunning") }
         peers.clear()
+        // Любой переход сначала отпускает lock; wifi-ветка ниже заберёт заново.
+        // Гарантирует: lock держится ⟺ wifi-режим реально запущен (не течёт на
+        // ble-only/off и на failed-start с device==null).
+        releaseMulticast()
         updateNotification()
         // 2. старт целевого режима.
         when {
             wifi && ble -> {
                 if (device != null) {
                     spawnBleRadio(nodeApi.startBleAuto(identity, device, ASPECT), identity)
+                    acquireMulticast()
                 } else {
                     Timber.w("setTransport wifi+ble без device — пропуск старта")
                 }
@@ -184,6 +230,7 @@ class MinService : Service() {
             wifi -> {
                 if (device != null) {
                     nodeApi.startAuto(identity, device, ASPECT)
+                    acquireMulticast()
                 } else {
                     Timber.w("setTransport wifi без device — пропуск старта")
                 }
