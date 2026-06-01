@@ -240,7 +240,11 @@ mod tests {
         let plaintext = min_crypto::decrypt(&bob, &parsed.encrypted_token).unwrap();
         let lxmf = min_lxmf::parse(&plaintext).unwrap();
         assert_eq!(lxmf.content, b"hello bob");
-        assert_eq!(lxmf.source_hash, alice.public().hash());
+        // source_hash = delivery-dest отправителя (python-LXMF compat), не identity-hash.
+        assert_eq!(
+            lxmf.source_hash,
+            Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap().hash,
+        );
         min_lxmf::verify(&lxmf, &alice.public(), &plaintext).unwrap();
     }
 
@@ -264,7 +268,11 @@ mod tests {
         assert_eq!(plaintext, raw, "байты LXMF неизменны при пересылке");
         let lxmf = min_lxmf::parse(&plaintext).unwrap();
         assert_eq!(lxmf.content, b"via propagation");
-        assert_eq!(lxmf.source_hash, alice.public().hash());
+        // source_hash = delivery-dest отправителя (python-LXMF compat), не identity-hash.
+        assert_eq!(
+            lxmf.source_hash,
+            Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap().hash,
+        );
         min_lxmf::verify(&lxmf, &alice.public(), &plaintext).unwrap();
     }
 

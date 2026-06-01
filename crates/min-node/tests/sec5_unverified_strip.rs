@@ -58,8 +58,12 @@ fn unverified_lxmf_strips_content_and_attachments() {
 
     let lxmf = out.lxmf.expect("LxmfOutcome эмитится и для unverified");
     assert!(!lxmf.verified, "PathTable пуст ⇒ verified=false");
-    // Metadata сохранены (caller-aware что пришло от X).
-    assert_eq!(lxmf.source_hash, alice.public().hash());
+    // Metadata сохранены (caller-aware что пришло от X). source_hash =
+    // delivery-dest отправителя (python-LXMF compat), не identity-hash.
+    assert_eq!(
+        lxmf.source_hash,
+        Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap().hash,
+    );
     assert_eq!(lxmf.timestamp, 1700.0);
     // SEC-5 strip: plaintext-поля пусты.
     assert!(lxmf.content.is_empty(), "content stripped");

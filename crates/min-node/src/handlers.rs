@@ -242,11 +242,11 @@ pub fn handle_incoming_data(
         }
     };
 
-    let source_pub: Option<PublicIdentity> =
-        table.destinations().find_map(|(_, entry)| {
-            (entry.public_identity.hash() == lxmf.source_hash)
-                .then(|| entry.public_identity.clone())
-        });
+    // source_hash теперь = LXMF delivery-dest отправителя (не identity-hash),
+    // а path_table键ован dest-hash → прямой lookup вместо скана по identity.
+    let source_pub: Option<PublicIdentity> = table
+        .get(&lxmf.source_hash)
+        .map(|entry| entry.public_identity.clone());
 
     let verified = match &source_pub {
         Some(pub_id) => min_lxmf::verify(&lxmf, pub_id, &plaintext).is_ok(),
@@ -363,9 +363,10 @@ pub fn ingest_link_lxmf(
         }
     };
 
-    let source_pub: Option<PublicIdentity> = table.destinations().find_map(|(_, entry)| {
-        (entry.public_identity.hash() == lxmf.source_hash).then(|| entry.public_identity.clone())
-    });
+    // source_hash = delivery-dest отправителя → прямой lookup в path_table.
+    let source_pub: Option<PublicIdentity> = table
+        .get(&lxmf.source_hash)
+        .map(|entry| entry.public_identity.clone());
     let verified = match &source_pub {
         Some(pub_id) => min_lxmf::verify(&lxmf, pub_id, raw_signed_lxmf).is_ok(),
         None => false,

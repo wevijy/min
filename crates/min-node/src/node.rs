@@ -201,15 +201,11 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
 
-    // Resolver `lxmf.source_hash`(=identity_hash) → (recipient_dest_hash,
-    // recipient_pub). PathTable indexed by destination_hash; mirror
-    // `ingest_link_lxmf:356-358` (iter+find by public_identity.hash()).
+    // source_hash теперь = delivery-dest отправителя (не identity-hash) и
+    // PathTable键ован dest-hash → прямой lookup; ключ == сам source_hash.
     let source_resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
-        .destinations()
-        .find_map(|(d, entry)| {
-            (entry.public_identity.hash() == lxmf.source_hash)
-                .then(|| (*d, entry.public_identity.clone()))
-        });
+        .get(&lxmf.source_hash)
+        .map(|entry| (lxmf.source_hash, entry.public_identity.clone()));
 
     // (1) Incoming kp_req: ответить свежим KeyPackage.
     if lxmf.kp_request {
@@ -972,7 +968,9 @@ fn emit_lxmf_or_apply_receipt(
                     if let Ok(owner_pub) =
                         min_identity::PublicIdentity::from_bytes(&row.owner_identity)
                     {
-                        if owner_pub.hash() == lxmf.source_hash {
+                        // source_hash = delivery-dest отправителя → сверяем с
+                        // delivery-dest владельца, не с его identity-hash.
+                        if lxmf_dest_hash_of(&owner_pub) == lxmf.source_hash {
                             // R-S4 persistence: пишем В roster_posts ДО emit.
                             // INSERT OR IGNORE снимает дубликаты при fan-out
                             // по нескольким путям. ts_unix → SystemTime::now
@@ -1163,7 +1161,8 @@ fn apply_incoming_roster_leave(
     };
     let matched = members.into_iter().find_map(|m| {
         let pk = min_identity::PublicIdentity::from_bytes(&m.member_identity).ok()?;
-        (pk.hash() == source_hash).then_some(m.member_identity)
+        // source_hash = delivery-dest отправителя → сверяем dest-hash члена.
+        (lxmf_dest_hash_of(&pk) == source_hash).then_some(m.member_identity)
     });
     let Some(member_identity) = matched else {
         return;
@@ -3983,7 +3982,16 @@ async fn handle_command<T: Transport>(
 
 /// GROUP-FS F4: LXMF dest_hash нашей identity (helper для GroupCreated event).
 fn my_lxmf_dest_hash(me: &PrivateIdentity) -> [u8; 16] {
-    min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
+    lxmf_dest_hash_of(&me.public())
+}
+
+/// LXMF delivery-destination hash произвольной public-identity. Совпадает с
+/// тем, что теперь едет в `lxmf.source_hash` (см. `min_lxmf::lxmf_source_hash`)
+/// и с announce-destination_hash этого узла. Используется при sender-проверке
+/// channel-post/roster-leave (source_hash сравнивается с dest-hash, НЕ
+/// identity-hash). Fail-closed: невалидный pubkey ⇒ нули (не матчит ничего).
+fn lxmf_dest_hash_of(pub_id: &min_identity::PublicIdentity) -> [u8; 16] {
+    min_identity::Destination::single_input(pub_id, "lxmf", &["delivery"])
         .map(|d| d.hash)
         .unwrap_or([0u8; 16])
 }
@@ -4953,7 +4961,12 @@ mod tests {
             .unwrap();
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        let outcome = fake_outcome_channel(owner.public().hash(), &rid_hex, b"hello");
+        // source_hash = LXMF delivery-dest владельца (python-LXMF compat),
+        // не identity-hash — owner-verify сверяет именно dest-hash.
+        let owner_dest = min_identity::Destination::single_input(&owner.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let outcome = fake_outcome_channel(owner_dest, &rid_hex, b"hello");
         emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
         let ev = rx.try_recv().expect("должно прийти событие");
         match ev {
@@ -4964,7 +4977,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(roster_id_hex, rid_hex);
-                assert_eq!(source_hash, owner.public().hash());
+                assert_eq!(source_hash, owner_dest);
                 assert_eq!(content, b"hello");
             }
             other => panic!("ожидали ChannelPostReceived, получили {other:?}"),
@@ -5032,12 +5045,17 @@ mod tests {
             .unwrap();
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        let outcome = fake_outcome_roster_leave(member.public().hash(), &rid_hex, true);
+        // source_hash = delivery-dest члена (python-LXMF compat), не identity-hash —
+        // roster_leave сверяет dest-hash против roster-members.
+        let member_dest = min_identity::Destination::single_input(&member.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let outcome = fake_outcome_roster_leave(member_dest, &rid_hex, true);
         emit_lxmf_or_apply_receipt(&Some(tx), &store, &owner, outcome);
         match rx.try_recv().expect("должно прийти событие") {
             NodeEvent::RosterMemberLeft { roster_id_hex, member_source_hash } => {
                 assert_eq!(roster_id_hex, rid_hex);
-                assert_eq!(member_source_hash, member.public().hash());
+                assert_eq!(member_source_hash, member_dest);
             }
             other => panic!("ожидали RosterMemberLeft, получили {other:?}"),
         }

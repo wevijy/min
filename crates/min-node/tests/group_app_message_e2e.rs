@@ -53,6 +53,7 @@ async fn group_app_message_2node_loopback() {
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let alice_id_hash = alice.public().hash();
+    let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
 
     // --- node-B (Bob) ---
@@ -188,7 +189,9 @@ async fn group_app_message_2node_loopback() {
     .await
     .expect("bob GroupMessageReceived 15s");
     assert_eq!(bob_rx.0, alice_group_id, "bob: byte-equal group_id");
-    assert_eq!(bob_rx.1, alice_id_hash, "bob: sender = alice identity");
+    // sender = LXMF delivery-dest отправителя (node.rs:837 `lxmf.source_hash`),
+    // не identity-hash (python-LXMF compat).
+    assert_eq!(bob_rx.1, alice_dest_hash, "bob: sender = alice delivery-dest");
     assert_eq!(bob_rx.2, plaintext, "bob: byte-equal plaintext");
 
     // 7. Alice должна получить SendReceipt{Delivered{Packet}} (fan-out

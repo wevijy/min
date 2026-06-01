@@ -197,9 +197,9 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     min_lxmf::verify(&lxmf, &bob.public(), &lxmf_wire)
         .expect("verify forwarded LXMF (signed by Bob = relayer)");
 
-    // wire-уровень: source == Bob (relayer), но owner-override == Alice
-    // (identity_hash, как у Bob'а в его GroupEntry).
-    assert_eq!(lxmf.source_hash, bob_id, "wire-source = relayer Bob");
+    // wire-уровень: source == Bob (relayer, delivery-dest), но owner-override
+    // == Alice (opaque-токен, как Bob записал в свой GroupEntry на L139).
+    assert_eq!(lxmf.source_hash, bob_dest, "wire-source = relayer Bob (delivery-dest)");
     assert_eq!(
         lxmf.mls_welcome_owner_override,
         Some(alice_id),
@@ -246,10 +246,12 @@ async fn carol_falls_back_to_source_hash_when_override_absent() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
-    let alice_id: [u8; 16] = alice.public().hash();
     let bob_id: [u8; 16] = bob.public().hash();
     let carol_id: [u8; 16] = carol.public().hash();
     let carol_dest = Destination::single_input(&carol.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
         .unwrap()
         .hash;
 
@@ -301,9 +303,11 @@ async fn carol_falls_back_to_source_hash_when_override_absent() {
     )
     .await;
     assert!(handled, "direct welcome arm matched");
+    // fallback: owner == source_hash welcome'а = delivery-dest Alice (не
+    // identity-hash) — теперь консистентно с announce/send/store.
     assert_eq!(
         carol_reg.group_owner_dest_hash(&gid),
-        Some(alice_id),
-        "fallback: owner == source_hash (identity_hash) == Alice (direct path)",
+        Some(alice_dest),
+        "fallback: owner == source_hash (delivery-dest) == Alice (direct path)",
     );
 }

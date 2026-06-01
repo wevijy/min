@@ -52,6 +52,7 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
     let bob = PrivateIdentity::generate();
     let client_lxmf =
         Destination::single_input(&client_pub, "lxmf", &["delivery"]).unwrap();
+    let client_dest_hash = client_lxmf.hash;
     let node_prop =
         Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
     let bob_lxmf =
@@ -188,7 +189,8 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
     assert_eq!(got_dest, bob_lxmf.hash);
     let inner = min_lxmf::parse(&lxmf_raw).unwrap();
     assert_eq!(inner.destination_hash, bob_lxmf.hash, "LXMF адресован bob");
-    assert_eq!(inner.source_hash, client_pub.hash(), "подписан клиентом");
+    // source_hash = delivery-dest клиента (python-LXMF compat), не identity-hash.
+    assert_eq!(inner.source_hash, client_dest_hash, "подписан клиентом");
     min_lxmf::verify(&inner, &client_pub, &lxmf_raw).unwrap();
     assert_eq!(inner.content, b"offline hi");
 

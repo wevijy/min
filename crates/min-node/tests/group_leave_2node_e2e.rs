@@ -73,7 +73,6 @@ async fn leave_group_2node_loopback() {
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let alice_dest = alice_lxmf.hash;
     let bob_dest = bob_lxmf.hash;
-    let alice_identity_hash = alice.public().hash();
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let bob_addr = server.local_addr.to_string();
@@ -180,7 +179,8 @@ async fn leave_group_2node_loopback() {
         })
         .await;
     assert_eq!(bob_seen_gid, alice_gid);
-    assert_eq!(bob_seen_member, alice_identity_hash);
+    // member = delivery-dest ушедшего (source_hash, python-LXMF compat), не identity-hash.
+    assert_eq!(bob_seen_member, alice_dest);
 
     // Cleanup.
     cancel_a.cancel();

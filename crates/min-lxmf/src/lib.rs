@@ -16,7 +16,7 @@
 
 use std::io::Cursor;
 
-use min_identity::{PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
+use min_identity::{Destination, PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -953,12 +953,28 @@ pub fn build_kp_response(
 /// Общий хвост сборки wire'а: hashed_part → message_hash → signed_part →
 /// signature → wire. Извлечён чтобы [`build_with_attachments`] и
 /// [`build_read_receipt`] не дублировали 15 строк.
+/// Хеш в source-поле LXMF = **LXMF delivery-destination отправителя**
+/// (`Destination::single_input(pub, "lxmf", ["delivery"]).hash`), ровно то,
+/// что python-LXMF кладёт в `source` (`LXMessage.source.hash`, где source —
+/// RNS.Destination "lxmf.delivery"). Раньше тут был identity-hash
+/// (`source.hash()`) — отклонение от wire-эталона, из-за которого announce
+/// (несёт dest-hash) и входящее сообщение (несло identity-hash)键овались
+/// разными hash → «2 односторонних чата». Теперь source == announce-dest →
+/// единый ключ пира на всех слоях (announce/send/receive/store).
+/// `single_input` падает только на невалидных aspect-именах — "lxmf"/"delivery"
+/// валидны всегда.
+fn lxmf_source_hash(source_pub: &PublicIdentity) -> [u8; DESTINATION_LEN] {
+    Destination::single_input(source_pub, "lxmf", &["delivery"])
+        .expect("lxmf/delivery — валидные aspect-имена")
+        .hash
+}
+
 fn assemble_signed_wire(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
     payload: &[u8],
 ) -> Vec<u8> {
-    let source_hash = source.hash();
+    let source_hash = lxmf_source_hash(&source.public());
 
     let mut hashed_part = Vec::with_capacity(DESTINATION_LEN * 2 + payload.len());
     hashed_part.extend_from_slice(&destination_hash);
@@ -1038,7 +1054,9 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
 /// Проверить подпись `msg` против `source_public`. `source_public.hash()` должен
 /// совпадать с `msg.source_hash`, иначе подпись отвергается даже если математика сошлась.
 pub fn verify(msg: &LxmfMessage, source_public: &PublicIdentity, wire: &[u8]) -> Result<(), LxmfError> {
-    if source_public.hash() != msg.source_hash {
+    // source_hash = LXMF delivery-dest отправителя (не identity-hash) — см.
+    // [`lxmf_source_hash`]. Сверяем dest-hash источника, не identity-hash.
+    if lxmf_source_hash(source_public) != msg.source_hash {
         return Err(LxmfError::BadSourceKey);
     }
     if wire.len() < HEADER_LEN {
@@ -2239,7 +2257,8 @@ mod tests {
         let wire = build(&alice, bob_dest, 1_700_000_000.5, b"hello, bob");
         let msg = parse(&wire).unwrap();
         assert_eq!(msg.destination_hash, bob_dest);
-        assert_eq!(msg.source_hash, alice.public().hash());
+        // source_hash = LXMF delivery-dest отправителя (как python-LXMF), не identity-hash.
+        assert_eq!(msg.source_hash, make_dest(&alice.public()));
         assert_eq!(msg.content, b"hello, bob");
         assert_eq!(msg.title, b"");
         assert!((msg.timestamp - 1_700_000_000.5).abs() < 1e-6);
