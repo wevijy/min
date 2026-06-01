@@ -93,9 +93,11 @@
     <string name="s_recovery_backup_sub">Пароль восстановления, экспорт аккаунта</string>
     <string name="privacy_title">Приватность</string>
     <string name="recovery_backup_title">Восстановление и резервная копия</string>
-    <!-- MSGR-SCRSEC v2: opt-out тоггл (privacy-first дефолт ON) -->
-    <string name="s_scrsec">Защита экрана</string>
-    <string name="s_scrsec_sub">Блокировать скриншоты, запись экрана и превью в «Недавних»</string>
+    <!-- SCRSEC-2: A (default ON) — попросить собеседников; B (default OFF) — скрыть свой экран -->
+    <string name="s_ask_noss">Защита чатов от скриншотов</string>
+    <string name="s_ask_noss_sub">Просить собеседников (в Min) не делать скриншоты ваших чатов. Не защищает от камеры и сторонних клиентов</string>
+    <string name="s_scrsec">Скрывать мой экран</string>
+    <string name="s_scrsec_sub">Блокировать скриншоты, запись экрана и превью в «Недавних» для меня самого</string>
 
     <!-- net settings -->
     <string name="net_title">Сеть</string>

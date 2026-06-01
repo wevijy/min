@@ -13,16 +13,14 @@ import com.journeyapps.barcodescanner.CaptureActivity
  */
 class PortraitCaptureActivity : CaptureActivity() {
     /**
-     * MSGR-SCRSEC item-5: QR-сканер — ОТДЕЛЬНАЯ Activity, вне окна
-     * [MainActivity] с его FLAG_SECURE. Без этого экран скана (камера +
-     * свой/чужой QR-контакт) оставался единственной поверхностью, доступной
-     * для скриншота/записи/recents-thumbnail при глобально включённой защите.
-     * Применяем тот же pref [MinApp.screenSecurity] (default ON) — покрытие
-     * FLAG_SECURE становится полным по всем Activity приложения.
+     * SCRSEC-2: QR-сканер — ОТДЕЛЬНАЯ Activity, вне окна [MainActivity].
+     * Это НЕ экран чата (per-conversation noss неприменим), поэтому следует
+     * базовому тоглу B [MinApp.selfScreenSecurity] (self-block, default OFF):
+     * включён B ⇒ камера+свой/чужой QR не скринятся, как и остальное приложение.
      */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (MinApp.from(this).screenSecurity) {
+        if (MinApp.from(this).selfScreenSecurity) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }

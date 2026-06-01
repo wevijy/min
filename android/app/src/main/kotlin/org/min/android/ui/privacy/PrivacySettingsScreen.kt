@@ -42,7 +42,10 @@ fun PrivacySettingsScreen(
     onOpenBlocked: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    var scrSec by remember { mutableStateOf(MinApp.from(ctx).screenSecurity) }
+    // SCRSEC-2: A (попросить собеседников, default ON) + B (скрыть свой
+    // экран, default OFF) — независимые тогглы.
+    var askNoss by remember { mutableStateOf(MinApp.from(ctx).askNoScreenshot) }
+    var selfScr by remember { mutableStateOf(MinApp.from(ctx).selfScreenSecurity) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -53,14 +56,26 @@ fun PrivacySettingsScreen(
             NavRow(MinIcons.Shield, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
             NavRow(MinIcons.Shield, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
             ToggleRow(
+                MinIcons.Shield,
+                R.string.s_ask_noss,
+                R.string.s_ask_noss_sub,
+                askNoss,
+            ) { on ->
+                // A: только persist; политика уедет пиру при следующем
+                // открытии чата (ChatScreen → onChatOpened → sendScreenPolicy).
+                MinApp.from(ctx).askNoScreenshot = on
+                askNoss = on
+            }
+            ToggleRow(
                 MinIcons.Eye,
                 R.string.s_scrsec,
                 R.string.s_scrsec_sub,
-                scrSec,
+                selfScr,
             ) { on ->
-                MinApp.from(ctx).screenSecurity = on
-                (ctx as? MainActivity)?.applyScreenSecurity()
-                scrSec = on
+                // B: локальный FLAG_SECURE — применяем сразу (база окна).
+                MinApp.from(ctx).selfScreenSecurity = on
+                (ctx as? MainActivity)?.setScreenSecure(false)
+                selfScr = on
             }
         }
     }

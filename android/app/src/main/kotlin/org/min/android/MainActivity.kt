@@ -111,12 +111,11 @@ class MainActivity : FragmentActivity() {
         // совпадает с isSystemInDarkTheme в MinTheme → контраст иконок баров
         // корректен в обоих режимах.
         enableEdgeToEdge()
-        // MSGR-SCRSEC: FLAG_SECURE на окне единственной Activity —
-        // блокирует скриншоты/screen-record и затирает recents-
-        // thumbnail. Privacy-first дефолт ON; Signal-style opt-out
-        // тоггл в Settings (MSGR-SCRSEC v2). Применяем до setContent,
-        // чтобы окно создалось уже secure при дефолте.
-        applyScreenSecurity()
+        // SCRSEC-2: базовый FLAG_SECURE окна = тоггл B (self-block, default
+        // OFF). Экран чата добавляет per-screen причину (peer-noss) через
+        // setScreenSecure(true). Применяем до setContent, чтобы окно создалось
+        // в корректном состоянии.
+        setScreenSecure(false)
         maybeRequestNotifications()
         maybeRequestBlePermissions()
         lockEnabled.value = appLockVault.isEnabled()
@@ -298,13 +297,16 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * MSGR-SCRSEC: применить FLAG_SECURE по pref (default ON). Идемпотентно
-     * — зовётся в onCreate и из Settings-тоггла. SettingsScreen — таб
-     * внутри Routes.MAIN (не отдельная Activity) → нет lifecycle-события
-     * для re-apply, поэтому тоггл вызывает этот метод live через cast.
+     * SCRSEC-2: пересчитать FLAG_SECURE окна. `secure = B (self-block pref) ||
+     * extraSecure`, где `extraSecure` — per-screen причина (на экране чата =
+     * собеседник попросил не скринить, `peerNoScreenshot`). Идемпотентно,
+     * зовётся из onCreate (`false` = база), Privacy-тогла B и DisposableEffect
+     * ChatScreen (вход/выход чата). Single-Activity ⇒ окно одно, флаг ставит
+     * активный экран; recents-thumbnail затирается тем же флагом.
      */
-    fun applyScreenSecurity() {
-        if (MinApp.from(this).screenSecurity) {
+    fun setScreenSecure(extraSecure: Boolean) {
+        val secure = MinApp.from(this).selfScreenSecurity || extraSecure
+        if (secure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)

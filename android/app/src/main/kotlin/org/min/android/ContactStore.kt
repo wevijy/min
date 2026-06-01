@@ -24,6 +24,7 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun ttlKey(hash: String) = "contact.$hash.ttl_s"
     private fun mutedKey(hash: String) = "contact.$hash.muted"
     private fun blockedKey(hash: String) = "contact.$hash.blocked"
+    private fun nossKey(hash: String) = "contact.$hash.noss"
 
     /** Сохранённый alias, либо `null` если не задан. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
@@ -115,6 +116,24 @@ class ContactStore(private val prefs: ContactPrefs) {
             prefs.putString(blockedKey(hash), "1")
         } else {
             prefs.remove(blockedKey(hash))
+        }
+    }
+
+    /**
+     * SCRSEC-2 A: попросил ли ЭТОТ собеседник (по своему тоглу A) не делать
+     * скриншоты нашего чата (`min:noss`). Привязан к **dest-hash** (как
+     * verified/muted): ротация identity = другой dest-hash = заново НЕ просил.
+     * При `true` UI ставит FLAG_SECURE на экран чата с этим пиром. Sealed
+     * at-rest (SEC-1c) — backing prefs обёрнут [SealingContactPrefs].
+     */
+    fun peerNoScreenshot(hash: String): Boolean = prefs.getString(nossKey(hash)) == "1"
+
+    /** Сохранить/снять noss-политику пира (из `ScreenPolicyReceived`). */
+    fun setPeerNoScreenshot(hash: String, noScreenshot: Boolean) {
+        if (noScreenshot) {
+            prefs.putString(nossKey(hash), "1")
+        } else {
+            prefs.remove(nossKey(hash))
         }
     }
 }

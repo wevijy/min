@@ -93,9 +93,11 @@
     <string name="s_recovery_backup_sub">Recovery password, account export</string>
     <string name="privacy_title">Privacy</string>
     <string name="recovery_backup_title">Recovery &amp; backup</string>
-    <!-- MSGR-SCRSEC v2: opt-out toggle (privacy-first default ON) -->
-    <string name="s_scrsec">Screen security</string>
-    <string name="s_scrsec_sub">Block screenshots, screen recording and the recents preview</string>
+    <!-- SCRSEC-2: A (default ON) — ask peers; B (default OFF) — hide own screen -->
+    <string name="s_ask_noss">Protect chats from screenshots</string>
+    <string name="s_ask_noss_sub">Ask peers (on Min) not to screenshot your chats. Does not protect against a camera or third-party clients</string>
+    <string name="s_scrsec">Hide my screen</string>
+    <string name="s_scrsec_sub">Block screenshots, screen recording and the recents preview for myself</string>
 
     <!-- net settings -->
     <string name="net_title">Network</string>

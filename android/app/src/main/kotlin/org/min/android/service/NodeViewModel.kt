@@ -161,6 +161,13 @@ data class NodeUiState(
      */
     val typingPeers: Set<String> = emptySet(),
     /**
+     * SCRSEC-2 A: peer_hash_hex'и собеседников, попросивших не скринить наш
+     * чат (их тоггл A, `min:noss`). ChatScreen ставит FLAG_SECURE на экран
+     * чата с пиром из этого set'а. Hydrate из [ContactStore.peerNoScreenshot]
+     * при загрузке истории; reducer `ScreenPolicyReceived` обновляет.
+     */
+    val noScreenshotPeers: Set<String> = emptySet(),
+    /**
      * GROUP-leave-wire/GROUP-remove-wire S3: монотонный счётчик инкрементов
      * на любое incoming roster-membership-change событие. RosterViewScreen /
      * MembersDialog подписываются на этот tick для повторного
@@ -253,6 +260,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val typingExpiresAtMs = mutableMapOf<String, Long>()
     // MSGR-TYPING: per-peer last-send-time для send-side debounce.
     private val lastTypingSentMs = mutableMapOf<String, Long>()
+    // SCRSEC-2 A: dest-hash открытого сейчас 1:1-чата (set из ChatScreen).
+    // Используется для ре-отправки screen-policy на AnnounceReceived, если
+    // первый send на chat-open уронился по path-miss (advisor#4 robustness).
+    private var activeChatPeer: String? = null
 
     // UX-B: персистентная адресная книга (alias по dest-hash). Тот же
     // prefs-файл, что MinApp (ключи namespaced "contact." — без коллизий).
@@ -693,6 +704,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             if (blockedPeers.isNotEmpty()) {
                 _state.update { it.copy(blocked = it.blocked + blockedPeers) }
             }
+            // SCRSEC-2 A: hydrate noScreenshotPeers из sealed-prefs — чат с
+            // ранее-попросившим пиром сразу FLAG_SECURE при открытии.
+            val nossPeers = items.asSequence()
+                .map { it.peerHashHex }
+                .distinct()
+                .filter { contactStore.peerNoScreenshot(it) }
+                .toSet()
+            if (nossPeers.isNotEmpty()) {
+                _state.update { it.copy(noScreenshotPeers = it.noScreenshotPeers + nossPeers) }
+            }
             // items уже отсортированы по timestamp ASC (FFI).
             items.forEach { h ->
                 if (h.peerHashHex in blockedPeers) return@forEach
@@ -827,6 +848,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     ChatPreview(ev.destinationHashHex, name, "", 0L, 0),
                 )
                 publish()
+                // SCRSEC-2 A (robustness, advisor#4): policy = persistent intent,
+                // не volatile typing — единичный send на chat-open мог урониться
+                // по path-miss. Ре-шлём, когда путь к АКТИВНОМУ чат-пиру разрешился
+                // (announce). Иначе «включил A, собеседник всё равно скринит».
+                if (ev.destinationHashHex == activeChatPeer) {
+                    sendScreenPolicyTo(ev.destinationHashHex)
+                }
             }
             is NodeEvent.LxmfReceived -> {
                 // MSGR-BLOCK: входящий от заблокированного — decrypt уже
@@ -1038,6 +1066,22 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         _state.update { st -> st.copy(typingPeers = st.typingPeers - peer) }
                         typingExpiresAtMs.remove(peer)
                     }
+                }
+            }
+            is NodeEvent.ScreenPolicyReceived -> {
+                // SCRSEC-2 A: peer прислал свою политику. Persist (sealed) +
+                // обновляем set ⇒ ChatScreen с этим пиром пере-вычислит
+                // FLAG_SECURE (DisposableEffect keyed на membership в set'е).
+                val peer = ev.peerHashHex
+                contactStore.setPeerNoScreenshot(peer, ev.noScreenshot)
+                _state.update { st ->
+                    st.copy(
+                        noScreenshotPeers = if (ev.noScreenshot) {
+                            st.noScreenshotPeers + peer
+                        } else {
+                            st.noScreenshotPeers - peer
+                        },
+                    )
                 }
             }
             is NodeEvent.ChannelPostReceived -> {
@@ -1348,6 +1392,34 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         lastTypingSentMs[peerHashHex] = now
         val nodeApi = getApplication<MinApp>().nodeApi
         viewModelScope.launchFfi("sendTyping") { nodeApi.sendTyping(peerHashHex) }
+    }
+
+    /**
+     * SCRSEC-2 A: ChatScreen открыт. Запоминаем активного пира (для
+     * announce-resend) и сразу шлём ему текущее состояние тогла A. Если пути
+     * нет — silent drop в node.rs; resend придёт на AnnounceReceived.
+     */
+    fun onChatOpened(peerHashHex: String) {
+        activeChatPeer = peerHashHex
+        sendScreenPolicyTo(peerHashHex)
+    }
+
+    /** SCRSEC-2 A: ChatScreen закрыт — снять активного пира. */
+    fun onChatClosed(peerHashHex: String) {
+        if (activeChatPeer == peerHashHex) activeChatPeer = null
+    }
+
+    /**
+     * SCRSEC-2 A: послать пиру текущее состояние тогла A ([MinApp.askNoScreenshot]).
+     * `true` ⇒ просим его Min поставить FLAG_SECURE на экран нашего чата;
+     * `false` ⇒ снять. HIT-only opportunistic; failure silently dropped.
+     */
+    private fun sendScreenPolicyTo(peerHashHex: String) {
+        val ask = getApplication<MinApp>().askNoScreenshot
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launchFfi("sendScreenPolicy") {
+            nodeApi.sendScreenPolicy(peerHashHex, ask)
+        }
     }
 
     /**

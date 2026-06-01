@@ -174,14 +174,28 @@ class MinApp : Application() {
         }
 
     /**
-     * MSGR-SCRSEC: FLAG_SECURE вкл/выкл. Privacy-first дефолт = `true`
-     * (скриншоты/запись экрана/recents-thumbnail заблокированы) —
-     * Signal-style opt-out. Не секрет (UI-настройка) → plain prefs,
-     * как [lastNodeAddress]. Применяет [MainActivity.applyScreenSecurity].
+     * SCRSEC-2 A (screen-policy): тоггл «просить собеседников не скринить
+     * мои чаты». Default ON (privacy-first). При открытии чата шлём это
+     * состояние пиру (`min:noss`); его Min ставит FLAG_SECURE на свой экран.
+     * Кооперативно — камера/чужой клиент обходят (как секретные чаты
+     * Telegram). Не секрет (UI-настройка) → plain prefs.
      */
-    var screenSecurity: Boolean
-        get() = prefs.getBoolean(KEY_SCRSEC, true)
-        set(value) = prefs.edit().putBoolean(KEY_SCRSEC, value).apply()
+    var askNoScreenshot: Boolean
+        get() = prefs.getBoolean(KEY_ASK_NOSS, true)
+        set(value) = prefs.edit().putBoolean(KEY_ASK_NOSS, value).apply()
+
+    /**
+     * SCRSEC-2 B (self-block): тоггл «скрывать МОЙ экран от скриншотов и
+     * записи» (локальный FLAG_SECURE, применяется [MainActivity.setScreenSecure]).
+     * Default OFF (opt-in) — отдельная от A вещь: A защищает контент от
+     * собеседника, B — личный выбор не скринить самому. Новый ключ: прежний
+     * `screen_security` (default-ON глобальный) намеренно НЕ переиспользуется —
+     * иначе явный opt-in старых установок продолжил бы блокировать сам себя,
+     * что противоречит цели SCRSEC-2 (deprecated, осиротевший ключ безвреден).
+     */
+    var selfScreenSecurity: Boolean
+        get() = prefs.getBoolean(KEY_SELF_SCRSEC, false)
+        set(value) = prefs.edit().putBoolean(KEY_SELF_SCRSEC, value).apply()
 
     companion object {
         const val PREFS = "min_prefs"
@@ -189,7 +203,8 @@ class MinApp : Application() {
         const val KEY_ACTIVE_ID = "active_identity"
         const val KEY_LAST_ADDR = "last_node_address"
         const val KEY_PROP_NODE = "propagation_node_hex"
-        const val KEY_SCRSEC = "screen_security"
+        const val KEY_ASK_NOSS = "ask_no_screenshot" // SCRSEC-2 A (default ON)
+        const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
 
         fun from(context: Context): MinApp = context.applicationContext as MinApp
     }

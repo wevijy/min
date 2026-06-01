@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,6 +49,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import org.min.android.ConnStatus
+import org.min.android.MainActivity
 import org.min.android.R
 import org.min.android.connStatusOf
 import org.min.android.service.NodeViewModel
@@ -140,6 +142,21 @@ fun ChatScreen(
         // MSGR-READ: уведомить пира что мы прочитали его сообщения.
         // FFI silent-дропает если NotRunning / no-path / пустой inbox.
         nodeVm.markChatRead(peerHashHex)
+    }
+    // SCRSEC-2 A: чат открыт/закрыт — VM шлёт пиру наш тоггл A (min:noss) и
+    // запоминает активного пира для announce-resend (robustness).
+    DisposableEffect(peerHashHex) {
+        nodeVm.onChatOpened(peerHashHex)
+        onDispose { nodeVm.onChatClosed(peerHashHex) }
+    }
+    // SCRSEC-2: FLAG_SECURE на экране чата = B (self-block pref, в setScreenSecure)
+    // ИЛИ собеседник попросил не скринить (его тоггл A, noScreenshotPeers). Re-key
+    // на изменение членства в set'е (ScreenPolicyReceived) ⇒ live пере-вычисление.
+    // onDispose возвращает окно к базе (B) при выходе из чата.
+    val peerNoScreenshot = peerHashHex in ui.noScreenshotPeers
+    DisposableEffect(peerNoScreenshot) {
+        (ctx as? MainActivity)?.setScreenSecure(peerNoScreenshot)
+        onDispose { (ctx as? MainActivity)?.setScreenSecure(false) }
     }
     // Ключ — id последнего сообщения (стабильно): новый/изменившийся last →
     // скролл вниз. `messages.size` нестабилен (новый List-instance с тем же
