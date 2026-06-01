@@ -1415,6 +1415,15 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun onChatOpened(peerHashHex: String) {
         activeChatPeer = peerHashHex
+        // SCRSEC-2 fail-secure (advisor#1): подтянуть ПЕРСИСТЕНТНУЮ политику
+        // пира в реактивный set. История могла не содержать пира (policy
+        // приходит на chat-open, до обмена сообщениями) или быть обрезана
+        // HISTORY_LIMIT ⇒ history-гидрация его пропустит, и экран открылся бы
+        // НЕзащищённым до live re-send. Set — источник для revocation (live
+        // min:noss=false удаляет и из set, и из persisted), поэтому корректно.
+        if (contactStore.peerNoScreenshot(peerHashHex)) {
+            _state.update { it.copy(noScreenshotPeers = it.noScreenshotPeers + peerHashHex) }
+        }
         sendScreenPolicyTo(peerHashHex)
     }
 
