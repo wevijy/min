@@ -20,6 +20,7 @@ interface ContactPrefs {
 class ContactStore(private val prefs: ContactPrefs) {
 
     private fun key(hash: String) = "contact.$hash"
+    private fun cachedNameKey(hash: String) = "contact.$hash.cached_name"
     private fun verifiedKey(hash: String) = "contact.$hash.verified"
     private fun ttlKey(hash: String) = "contact.$hash.ttl_s"
     private fun mutedKey(hash: String) = "contact.$hash.muted"
@@ -28,6 +29,25 @@ class ContactStore(private val prefs: ContactPrefs) {
 
     /** Сохранённый alias, либо `null` если не задан. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
+
+    /**
+     * FT-net3 bug-3a: последнее имя пира из его announce (`app_data`).
+     * Отдельно от user-alias [nameFor] — это сетевой артефакт, не ручная
+     * метка. Используется как fallback в `nameFor`, чтобы после рестарта
+     * чат не показывался hex-заглушкой до прихода нового announce (volatile
+     * `nearbyMap` пуст на старте). Sealed at-rest (SEC-1c).
+     */
+    fun cachedName(hash: String): String? = prefs.getString(cachedNameKey(hash))
+
+    /** Сохранить/очистить cached announce-имя (blank/null — удалить). */
+    fun setCachedName(hash: String, name: String?) {
+        val trimmed = name?.trim()
+        if (trimmed.isNullOrEmpty()) {
+            prefs.remove(cachedNameKey(hash))
+        } else {
+            prefs.putString(cachedNameKey(hash), trimmed)
+        }
+    }
 
     /** Задать/обновить alias. `null`/blank (после trim) — удалить запись. */
     fun setName(hash: String, name: String?) {

@@ -764,6 +764,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun nameFor(hash: String): String =
         nearbyMap[hash]?.name
             ?: contactStore.nameFor(hash)
+            ?: contactStore.cachedName(hash) // FT-net3 bug-3a: переживает рестарт
             ?: chatMap[hash]?.name
             ?: hash.take(8)
 
@@ -843,6 +844,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(peers = it.peers - ev.addr) }
             is NodeEvent.AnnounceReceived -> {
                 val name = ev.appData.ifBlank { ev.destinationHashHex.take(8) }
+                // FT-net3 bug-3a: персистим реальное announce-имя (не hex-
+                // заглушку), чтобы чат не сбрасывался на hash после рестарта.
+                if (ev.appData.isNotBlank()) {
+                    contactStore.setCachedName(ev.destinationHashHex, ev.appData)
+                }
                 nearbyMap[ev.destinationHashHex] = NearbyPeer(ev.destinationHashHex, name)
                 chatMap.putIfAbsent(
                     ev.destinationHashHex,
