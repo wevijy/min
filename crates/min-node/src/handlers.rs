@@ -288,7 +288,13 @@ pub fn handle_incoming_data(
                 || lxmf.reaction.is_some()
                 || lxmf.edit_ref.is_some()
                 || lxmf.delete_target_ts.is_some()
-                || lxmf.typing);
+                || lxmf.typing
+                // SCRSEC-2: screen-policy / screenshot-notify — пустые meta-LXMF
+                // (build_screen_policy/_screenshot_taken). node.rs эмитит
+                // ScreenPolicyReceived/ScreenshotTaken; в inbox НЕ кладём, иначе
+                // пустая строка на каждый chat-open/флип (FT-net3 bug-3).
+                || lxmf.noss.is_some()
+                || lxmf.ss_taken);
         let is_channel_post = lxmf.channel_id.is_some();
         if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
@@ -383,7 +389,13 @@ pub fn ingest_link_lxmf(
                 || lxmf.reaction.is_some()
                 || lxmf.edit_ref.is_some()
                 || lxmf.delete_target_ts.is_some()
-                || lxmf.typing);
+                || lxmf.typing
+                // SCRSEC-2: screen-policy / screenshot-notify — пустые meta-LXMF
+                // (build_screen_policy/_screenshot_taken). node.rs эмитит
+                // ScreenPolicyReceived/ScreenshotTaken; в inbox НЕ кладём, иначе
+                // пустая строка на каждый chat-open/флип (FT-net3 bug-3).
+                || lxmf.noss.is_some()
+                || lxmf.ss_taken);
         let is_channel_post = lxmf.channel_id.is_some();
         if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
@@ -963,6 +975,88 @@ mod channel_post_tests {
         let inbox = store.inbox_list(10).unwrap();
         assert_eq!(inbox.len(), 1, "обычный DM попадает в inbox");
         assert_eq!(inbox[0].content, b"normal dm");
+    }
+
+    /// SCRSEC-2 FT-net3 bug-3: screen-policy (`min:noss`) — пустой meta-LXMF.
+    /// Должен пройти как outcome (node.rs эмитит ScreenPolicyReceived), но НЕ
+    /// попасть в inbox — иначе пустая строка на каждый chat-open/флип.
+    #[test]
+    fn screen_policy_not_inserted_into_inbox() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        let raw = min_lxmf::build_screen_policy(&alice, bob_lxmf.hash, 1.0, true);
+        let (wire, _) =
+            crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
+                .unwrap();
+        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+
+        let mut nonce_tracker = NonceTracker::new();
+        let outcome = handle_incoming_data(
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            &mut nonce_tracker,
+            false,
+        );
+        let lxmf = outcome.lxmf.expect("lxmf разобран");
+        assert!(lxmf.verified, "Alice known via PathTable → verified");
+        assert_eq!(lxmf.noss, Some(true), "policy сохранена для emit");
+        let inbox = store.inbox_list(10).unwrap();
+        assert!(
+            inbox.is_empty(),
+            "screen-policy НЕ должен попадать в inbox; got {} строк",
+            inbox.len()
+        );
+    }
+
+    /// SCRSEC-2 FT-net3 bug-3: screenshot-notify (`min:ss_taken`) — тот же
+    /// инвариант (пустой meta-LXMF не засоряет inbox).
+    #[test]
+    fn screenshot_taken_not_inserted_into_inbox() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        let raw = min_lxmf::build_screenshot_taken(&alice, bob_lxmf.hash, 1.0);
+        let (wire, _) =
+            crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
+                .unwrap();
+        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+
+        let mut nonce_tracker = NonceTracker::new();
+        let outcome = handle_incoming_data(
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            &mut nonce_tracker,
+            false,
+        );
+        let lxmf = outcome.lxmf.expect("lxmf разобран");
+        assert!(lxmf.verified && lxmf.ss_taken, "verified + ss_taken флаг");
+        let inbox = store.inbox_list(10).unwrap();
+        assert!(
+            inbox.is_empty(),
+            "screenshot-notify НЕ должен попадать в inbox; got {} строк",
+            inbox.len()
+        );
     }
 }
 
