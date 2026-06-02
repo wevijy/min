@@ -362,6 +362,11 @@ fun ChatScreen(
                         SystemLine(msg.text)
                         return@items
                     }
+                    // FT-net3 bug-1: цитата удалённого НЕ должна раскрывать
+                    // его содержимое. Bubble рендерит плейсхолдер по deletedAtMs,
+                    // но захват реплая брал сырой msg.text ⇒ утечка в quote (и
+                    // на wire — pendingReply кормит и persist, и отправку).
+                    val deletedLabel = stringResource(R.string.chat_msg_deleted)
                     Bubble(
                         msg,
                         ephemeral = ttlSel != null,
@@ -376,7 +381,10 @@ fun ChatScreen(
                             msg.rhashHex?.let { ui.receiveProgress[it] }
                         },
                         onRetry = { nodeVm.retry(peerHashHex, msg) },
-                        onReply = { pendingReply = msg.text },
+                        onReply = {
+                            pendingReply =
+                                if (msg.deletedAtMs != null) deletedLabel else msg.text
+                        },
                         // MSGR-REACT (v9): React-меню доступно если у
                         // строки есть wire-ts (legacy/pre-v8 ⇒ null ⇒
                         // Bubble сам скроет item).
