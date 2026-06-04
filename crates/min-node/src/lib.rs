@@ -23,6 +23,7 @@ pub mod ratchet_session;
 pub mod relay;
 pub mod resource_session;
 pub mod sender;
+pub mod spool;
 pub mod stamp;
 
 pub use events::{

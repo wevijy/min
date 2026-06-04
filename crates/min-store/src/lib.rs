@@ -280,8 +280,53 @@ impl Store {
             tx.execute_batch(include_str!("migrations/0015_group_inbox.sql"))?;
             tx.execute("INSERT INTO schema_version (version) VALUES (15)", [])?;
         }
+        if current < 16 {
+            tx.execute_batch(include_str!("migrations/0016_inbound_spool.sql"))?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (16)", [])?;
+        }
         tx.commit()?;
         Ok(())
+    }
+}
+
+/// FT-net4 bug-2/7: sealed inbound spool — буфер входящих, пришедших пока DEK
+/// залочен (app в фоне). Хранит непрозрачные sealed-байты (шифрование
+/// seal-to-self на слое node, identity-pubkey) ⇒ методы НЕ трогают `seal_col`/
+/// DEK и работают при `locked=true` (в отличие от `inbox_insert`). Drain на
+/// foreground расшифровывает identity-privkey'ом и переносит в inbox.
+impl Store {
+    /// Дописать sealed-блоб в spool. Работает при locked (raw INSERT, без DEK).
+    /// `received_at` — ms-epoch (`now_ms`), для FIFO-порядка и наблюдаемости.
+    pub fn spool_append(&self, sealed: &[u8], received_at: i64) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO inbound_spool (sealed, received_at) VALUES (?1, ?2)",
+            rusqlite::params![sealed, received_at],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Все spool-записи в FIFO-порядке (по возрастанию id) как `(id, sealed)`.
+    /// Raw-байты — расшифровка на слое node (identity-privkey). Работает при locked.
+    pub fn spool_list(&self) -> Result<Vec<(i64, Vec<u8>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, sealed FROM inbound_spool ORDER BY id ASC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StoreError::from)
+    }
+
+    /// Удалить одну spool-запись после успешного переноса в inbox (drain).
+    pub fn spool_delete(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM inbound_spool WHERE id = ?1", rusqlite::params![id])?;
+        Ok(())
+    }
+
+    /// Число записей в spool (для UI-индикатора «N недоставленных»). Работает при locked.
+    pub fn spool_count(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM inbound_spool", [], |r| r.get(0))?)
     }
 }
 
@@ -381,6 +426,43 @@ mod sec9_lock_tests {
         let err = store.inbox_insert([0xAA; 16], None, b"after", 2_000).unwrap_err();
         assert!(matches!(err, StoreError::Locked));
     }
+
+    /// FT-net4 bug-2/7 keystone: spool пишется/читается/удаляется ПОКА Store
+    /// залочен (DEK обнулён) — ровно тот случай, где `inbox_insert` даёт Locked.
+    #[test]
+    fn spool_works_while_locked() {
+        let path = tmp_db_path("spool_locked.db");
+        let mut store = Store::open(&path, Some(dek())).unwrap();
+        store.lock();
+        assert!(store.is_locked());
+        // inbox_insert тут упал бы Locked, а spool_append — работает.
+        let id1 = store.spool_append(b"sealed-blob-1", 1_000).unwrap();
+        let id2 = store.spool_append(b"sealed-blob-2", 2_000).unwrap();
+        assert_eq!(store.spool_count().unwrap(), 2);
+        // FIFO: list по возрастанию id.
+        let rows = store.spool_list().unwrap();
+        assert_eq!(rows, vec![(id1, b"sealed-blob-1".to_vec()), (id2, b"sealed-blob-2".to_vec())]);
+        // Drain: удаление по id.
+        store.spool_delete(id1).unwrap();
+        assert_eq!(store.spool_count().unwrap(), 1);
+        assert_eq!(store.spool_list().unwrap(), vec![(id2, b"sealed-blob-2".to_vec())]);
+    }
+
+    /// Spool переживает рестарт (запись при locked, чтение после переоткрытия+unlock).
+    #[test]
+    fn spool_persists_across_reopen() {
+        let path = tmp_db_path("spool_persist.db");
+        {
+            let mut store = Store::open(&path, Some(dek())).unwrap();
+            store.lock();
+            store.spool_append(b"survives-restart", 1_000).unwrap();
+        }
+        // Переоткрытие (миграция 0016 идемпотентна, данные на диске).
+        let store = Store::open(&path, Some(dek())).unwrap();
+        let rows = store.spool_list().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, b"survives-restart");
+    }
 }
 
 /// Удобный helper — текущее unix время в миллисекундах.
@@ -403,7 +485,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 15);
+        assert_eq!(v, 16);
     }
 
     #[test]
@@ -449,7 +531,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 15);
+        assert_eq!(v, 16);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -483,7 +565,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 15);
+        assert_eq!(v, 16);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
@@ -526,7 +608,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 15);
+        assert_eq!(v, 16);
         // Колонки content/title существуют и NULL для legacy строки.
         let content: Option<Vec<u8>> = s
             .conn
@@ -583,7 +665,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 15);
+        assert_eq!(v, 16);
         // Старые данные v3 выжили.
         let payload: Vec<u8> = s
             .conn
@@ -648,7 +730,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 15);
+        assert_eq!(v, 16);
         // Старые v4-строки выжили.
         let payload: Vec<u8> = s
             .conn
@@ -725,7 +807,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 15);
+        assert_eq!(v, 16);
         // Старая v13-строка mls_state выжила.
         let mls_blob: Vec<u8> = s
             .conn
