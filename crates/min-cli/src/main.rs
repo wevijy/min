@@ -454,6 +454,7 @@ async fn run_client(
                     None,
                     &mut tracker,
                     false,
+                    true, // FT-net4: background_delivery (CLI без locked-store)
                 );
             }
             Ok(Some(IncomingPacket::LinkRequest(_))) => {

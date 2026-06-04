@@ -1313,6 +1313,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
     let mut link_registry = LinkRegistry::new();
 
+    // FT-net4 bug-2/7 (sealed inbound spool): фоновая доставка вкл./выкл.
+    // ВКЛ ⇒ входящее при locked-DEK копится в sealed spool, доезжает на unlock.
+    // M2: дефолт ON, неизменяемый. M3 заменит на `mut` + `NodeCommand::
+    // SetBackgroundDelivery` (FFI/Android Privacy-toggle plumbing).
+    let background_delivery = true;
+
     // C-S3 SEC-8 anti-replay: in-memory NonceTracker (10k/1h) + persist
     // в `nonce_journal`. На boot восстанавливаем кэш за TTL — captured-replay
     // в окне TTL отлавливается даже после рестарта.
@@ -2215,6 +2221,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         &path_table, Some(&store),
                                         &mut nonce_tracker,
                                         config.propagation.enforce_stamps,
+                                        background_delivery,
                                     );
                                     for p in outcome.proofs {
                                         if let Err(e) = transport.send_to(from, p).await {
@@ -2656,6 +2663,100 @@ async fn initiate_ratchet_link<T: Transport>(
     );
 }
 
+/// FT-net4 bug-2/7 (sealed inbound spool): на DEK-unlock (возврат на
+/// foreground) распечатать накопленный за фоновый период spool и перенести в
+/// inbox. Per-row: `unseal` приватным ключом identity → decode → `inbox_insert`
+/// (+meta) → `spool_delete` → emit `LxmfReceived`.
+///
+/// Порядок insert→delete→emit намеренный: `inbox_insert` НЕ дедупит, поэтому
+/// строку из spool удаляем ДО emit — упавший emit (`try_send`+warn, может
+/// молча дропнуть на overflow) восстановится при следующей загрузке inbox, а
+/// вот неудачный delete после успешного insert дал бы дубль на следующем drain.
+/// Corrupt-строка (unseal/decode fail) → `spool_delete` (poison-row не должна
+/// блокировать будущие drain'ы). `inbox_insert` всё ещё `Err` (напр. снова
+/// Locked гонкой) → строку ОСТАВЛЯЕМ (retry на следующем unlock).
+fn drain_inbound_spool(
+    store: &min_store::Store,
+    me: &PrivateIdentity,
+    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+) {
+    let rows = match store.spool_list() {
+        Ok(r) => r,
+        Err(e) => {
+            warn!(error = %e, "FT-net4: spool_list на drain failed — пропуск");
+            return;
+        }
+    };
+    if rows.is_empty() {
+        return;
+    }
+    info!(count = rows.len(), "FT-net4: drain inbound spool на unlock");
+    for (id, sealed) in rows {
+        let rec = match crate::spool::unseal(me, &sealed) {
+            Ok(r) => r,
+            Err(e) => {
+                warn!(error = %e, spool_id = id,
+                    "FT-net4: spool unseal/decode failed — удаляю poison-строку");
+                if let Err(e2) = store.spool_delete(id) {
+                    warn!(error = %e2, spool_id = id, "FT-net4: spool_delete (poison) failed");
+                }
+                continue;
+            }
+        };
+        let title: Option<&[u8]> = rec.title.as_deref();
+        match store.inbox_insert(rec.source_hash, title, &rec.content, rec.received_at) {
+            Ok(inbox_id) => {
+                if let Some(exp) = ttl_deadline(rec.received_at, rec.ttl_secs) {
+                    if let Err(e) = store.inbox_set_expires(inbox_id, Some(exp)) {
+                        warn!(error = %e, inbox_id, "FT-net4: drain set_expires failed");
+                    }
+                }
+                if let Some(q) = rec.reply_quote.as_deref() {
+                    if let Err(e) = store.inbox_set_reply_quote(inbox_id, Some(q)) {
+                        warn!(error = %e, inbox_id, "FT-net4: drain set_reply_quote failed");
+                    }
+                }
+                if let Err(e) = store.inbox_set_lxmf_timestamp(inbox_id, rec.lxmf_timestamp) {
+                    warn!(error = %e, inbox_id, "FT-net4: drain set_lxmf_timestamp failed");
+                }
+                // insert→delete→emit (idempotency, см. doc выше).
+                if let Err(e) = store.spool_delete(id) {
+                    warn!(error = %e, spool_id = id,
+                        "FT-net4: spool_delete после insert failed (возможен дубль)");
+                }
+                // reply_quote round-trip Vec<u8>→Option<String> для UI-события
+                // (persist выше через &[u8] — без потерь; невалидный UTF-8 → None).
+                let reply_quote = rec
+                    .reply_quote
+                    .as_deref()
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .map(|s| s.to_string());
+                emit(
+                    events_tx,
+                    NodeEvent::LxmfReceived {
+                        source_hash: rec.source_hash,
+                        timestamp: rec.lxmf_timestamp,
+                        title: rec.title.unwrap_or_default(),
+                        content: rec.content,
+                        verified: true,
+                        reply_quote,
+                        // SpoolRecord = direct-LXMF (текст); вложения вне M2.
+                        image: None,
+                        files: Vec::new(),
+                        resource_rhash_hex: None,
+                        // via_relay не сохранялся в spool (cosmetic UX-D-3).
+                        via_relay: false,
+                    },
+                );
+            }
+            Err(e) => {
+                warn!(error = %e, spool_id = id,
+                    "FT-net4: drain inbox_insert failed — оставляю строку для retry");
+            }
+        }
+    }
+}
+
 /// Диспатч входящей команды от caller'а. Stage-4 Phase 3b: PathTable hit →
 /// собираем DataPacket и отправляем; PathTable miss → broadcast PathRequest,
 /// заводим/дополняем `PendingResolve` в `pending_path` (Phase 3d: несколько
@@ -3080,6 +3181,9 @@ async fn handle_command<T: Transport>(
             // PIN/биометрии. Caller (Kotlin) re-unseal'ит Keystore-blob.
             store.unlock(dek);
             info!("SEC-9: Store unlocked — at-rest операции возобновлены");
+            // FT-net4 bug-2/7: DEK снова есть ⇒ распечатать spool, накопленный
+            // за фоновый период, и перенести входящее в inbox (+emit/notify).
+            drain_inbound_spool(store, me, events_tx);
         }
         NodeCommand::ForgetContact { peer_hash } => {
             // Contact-delete S2: атомарный hard-wipe per-peer state'а
@@ -4884,6 +4988,60 @@ mod tests {
         // Some(0) = «сжечь сразу»: дедлайн == now → sweep (строгий `<`)
         // удалит на следующем тике после now. Граничный, но валидный.
         assert_eq!(ttl_deadline(5_000, Some(0)), Some(5_000));
+    }
+
+    // FT-net4 bug-2/7 — drain_inbound_spool (private, тесты в crate).
+    #[test]
+    fn drain_inbound_spool_moves_to_inbox_and_clears() {
+        let me = min_identity::PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rec = crate::spool::SpoolRecord {
+            source_hash: [0x11; 16],
+            title: Some(b"T".to_vec()),
+            content: b"drained body".to_vec(),
+            received_at: min_store::now_ms(),
+            ttl_secs: None,
+            reply_quote: Some(b"q".to_vec()),
+            lxmf_timestamp: 1.5,
+        };
+        let sealed = crate::spool::seal_to_self(&me.public(), &rec);
+        store.spool_append(&sealed, rec.received_at).unwrap();
+        assert_eq!(store.spool_count().unwrap(), 1);
+
+        super::drain_inbound_spool(&store, &me, &None);
+
+        let inbox = store.inbox_list(10).unwrap();
+        assert_eq!(inbox.len(), 1, "drain перенёс запись в inbox");
+        assert_eq!(inbox[0].content, b"drained body");
+        assert_eq!(store.spool_count().unwrap(), 0, "spool опустошён");
+    }
+
+    #[test]
+    fn drain_skips_corrupt_row_keeps_others() {
+        let me = min_identity::PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        // Битая строка (не валидный sealed-blob) — drain должен её удалить,
+        // не блокируя доставку валидной.
+        store.spool_append(b"garbage-not-sealed", 1_000).unwrap();
+        let rec = crate::spool::SpoolRecord {
+            source_hash: [0x22; 16],
+            title: None,
+            content: b"good".to_vec(),
+            received_at: 2_000,
+            ttl_secs: None,
+            reply_quote: None,
+            lxmf_timestamp: 2.0,
+        };
+        let sealed = crate::spool::seal_to_self(&me.public(), &rec);
+        store.spool_append(&sealed, rec.received_at).unwrap();
+        assert_eq!(store.spool_count().unwrap(), 2);
+
+        super::drain_inbound_spool(&store, &me, &None);
+
+        assert_eq!(store.spool_count().unwrap(), 0, "обе строки убраны из spool");
+        let inbox = store.inbox_list(10).unwrap();
+        assert_eq!(inbox.len(), 1, "только валидная строка доставлена");
+        assert_eq!(inbox[0].content, b"good");
     }
 
     // MSGR-CHANNEL C-S2 — channel-post dispatcher unit tests.

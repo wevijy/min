@@ -142,6 +142,59 @@ pub fn handle_incoming_announce(
 /// Возвращает PROOF-байты + опциональный `LxmfOutcome` (если payload оказался
 /// корректным LXMF-сообщением, не обязательно verified).
 #[allow(clippy::too_many_arguments)]
+/// FT-net4 bug-2/7 (sealed inbound spool): `inbox_insert` упал. Если причина —
+/// `Locked` (DEK свёрнут в фоне) и включена фоновая доставка, не теряем
+/// сообщение: пакуем поля в [`crate::spool::SpoolRecord`], запечатываем СВОИМ
+/// публичным ключом (`seal_to_self` — для записи нужен лишь pubkey, безопасно
+/// при locked) и кладём raw в opaque `spool_append` (пишет при locked).
+/// `drain_inbound_spool` на foreground распечатает приватным ключом и перенесёт
+/// в inbox + emit. Возвращает `true`, если запись ушла в spool. Любая иная
+/// ошибка (или toggle OFF) — текущий warn+drop. Скоуп — только direct-LXMF
+/// (`handle_incoming_data`); Resource/attachment-путь (`ingest_link_lxmf`) —
+/// follow-up (`SpoolRecord` не несёт image/files). См.
+/// `plans/sealed-inbound-spool.md`.
+fn spool_locked_inbound(
+    store: &min_store::Store,
+    insert_err: &min_store::StoreError,
+    me: &PrivateIdentity,
+    background_delivery: bool,
+    lxmf: &min_lxmf::LxmfMessage,
+    received_at: i64,
+) -> bool {
+    if !matches!(insert_err, min_store::StoreError::Locked) {
+        warn!(error = %insert_err, "inbox_insert failed");
+        return false;
+    }
+    if !background_delivery {
+        warn!("inbox_insert Locked + фоновая доставка OFF — drop");
+        return false;
+    }
+    let title = if lxmf.title.is_empty() {
+        None
+    } else {
+        Some(lxmf.title.clone())
+    };
+    let reply_quote = lxmf.reply_quote.as_ref().map(|q| q.as_bytes().to_vec());
+    let rec = crate::spool::SpoolRecord {
+        source_hash: lxmf.source_hash,
+        title,
+        content: lxmf.content.clone(),
+        received_at,
+        ttl_secs: lxmf.ttl_secs,
+        reply_quote,
+        lxmf_timestamp: lxmf.timestamp,
+    };
+    let sealed = crate::spool::seal_to_self(&me.public(), &rec);
+    match store.spool_append(&sealed, received_at) {
+        Ok(_) => true,
+        Err(e) => {
+            warn!(error = %e, "spool_append failed (Locked-inbound drop)");
+            false
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn handle_incoming_data(
     data: &DataPacket,
     me: &PrivateIdentity,
@@ -151,6 +204,7 @@ pub fn handle_incoming_data(
     store: Option<&min_store::Store>,
     nonce_tracker: &mut NonceTracker,
     _enforce_stamps: bool,
+    background_delivery: bool,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
     let dest_is_delivery = data.destination_hash == *my_lxmf_dest_hash;
@@ -269,6 +323,11 @@ pub fn handle_incoming_data(
         "lxmf message"
     );
 
+    // FT-net4 bug-2/7: true ⇒ сообщение ушло в sealed spool (locked-DEK путь).
+    // Тогда live-outcome подавляем (`out.lxmf = None` ниже): единственный emit
+    // будет на `drain_inbound_spool` после unlock — иначе двойной LxmfReceived
+    // (live сейчас + drain на foreground).
+    let mut spooled = false;
     if verified {
         out.proofs.push(
             min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me).to_bytes(),
@@ -328,7 +387,44 @@ pub fn handle_incoming_data(
                             warn!(error = %e, inbox_id, "inbox set_lxmf_timestamp failed");
                         }
                     }
-                    Err(e) => warn!(error = %e, "inbox_insert failed"),
+                    // FT-net4 bug-2/7: Err(Locked) (фон, DEK свёрнут) + toggle ON
+                    // ⇒ в sealed spool вместо drop; иначе warn+drop (внутри хелпера).
+                    // ВАЖНО: спулим ТОЛЬКО plain text-DM. Исключаем два класса —
+                    // оба ушли бы в spool как text-only (SpoolRecord не несёт ни
+                    // group-полей, ни image/files) ⇒ silent-loss, тот же класс,
+                    // что и у ingest_link_lxmf (advisor):
+                    //  1. group-meta (kp/welcome/commit/group_msg/...) — empty-
+                    //     content долетают сюда; спул+suppress сломал бы
+                    //     `handle_incoming_group_meta` (node.rs гейтит
+                    //     `if let Some(lxmf)`), потеряв MLS-handshake в фоне.
+                    //  2. inline-вложения (image/files) — МАЛЕНЬКИЕ едут
+                    //     opportunistic (`build_lxmf_datapacket_with_attachments`
+                    //     → plain DataPacket), т.е. реально доходят сюда; спул
+                    //     выкинул бы картинку, drain выдал бы текст без неё.
+                    // Оба класса → НЕ спулим и НЕ подавляем out.lxmf (прежнее
+                    // поведение: live-emit, без persist — attachment-в-фоне =
+                    // тот же follow-up, что ingest_link_lxmf).
+                    Err(e) => {
+                        let is_group_related = lxmf.kp_request
+                            || lxmf.kp_response.is_some()
+                            || lxmf.mls_welcome.is_some()
+                            || lxmf.mls_commit.is_some()
+                            || lxmf.group_msg.is_some()
+                            || lxmf.welcome_relay.is_some()
+                            || lxmf.mls_left.is_some()
+                            || lxmf.mls_kicked.is_some()
+                            || lxmf.qr_invite_token.is_some();
+                        let has_attachment = lxmf.image.is_some() || !lxmf.files.is_empty();
+                        if is_group_related || has_attachment {
+                            warn!(error = %e,
+                                "inbox_insert Locked для group-meta/attachment — drop \
+                                 (не спулим; SpoolRecord несёт лишь text/title/quote)");
+                        } else {
+                            spooled = spool_locked_inbound(
+                                s, &e, me, background_delivery, &lxmf, received_at,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -341,7 +437,13 @@ pub fn handle_incoming_data(
     // verified=false (это metadata пути, не plaintext-content; SEC-5
     // НЕ нарушаем).
     outcome.via_relay = data.hops > 0;
-    out.lxmf = Some(outcome);
+    // FT-net4 bug-2/7: если ушло в spool (locked) — НЕ отдаём live-outcome,
+    // чтобы node.rs не эмитил LxmfReceived сейчас (drain эмитит на unlock).
+    // PROOF'ы (out.proofs) уже отправлены — sender видит доставку, retransmit
+    // не сработает; именно поэтому spool обязателен (single-shot opportunistic).
+    if !spooled {
+        out.lxmf = Some(outcome);
+    }
     out
 }
 
@@ -916,6 +1018,7 @@ mod channel_post_tests {
             Some(&store),
             &mut nonce_tracker,
             false,
+            true, // FT-net4: background_delivery (store не залочен в тесте)
         );
 
         // outcome.lxmf.channel_id == Some — это channel-post.
@@ -971,6 +1074,7 @@ mod channel_post_tests {
             Some(&store),
             &mut nonce_tracker,
             false,
+            true, // FT-net4: background_delivery (store не залочен в тесте)
         );
         let inbox = store.inbox_list(10).unwrap();
         assert_eq!(inbox.len(), 1, "обычный DM попадает в inbox");
@@ -1007,6 +1111,7 @@ mod channel_post_tests {
             Some(&store),
             &mut nonce_tracker,
             false,
+            true, // FT-net4: background_delivery (store не залочен в тесте)
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
@@ -1048,6 +1153,7 @@ mod channel_post_tests {
             Some(&store),
             &mut nonce_tracker,
             false,
+            true, // FT-net4: background_delivery (store не залочен в тесте)
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified && lxmf.ss_taken, "verified + ss_taken флаг");
@@ -1057,6 +1163,208 @@ mod channel_post_tests {
             "screenshot-notify НЕ должен попадать в inbox; got {} строк",
             inbox.len()
         );
+    }
+
+    /// FT-net4 bug-2/7: verified DM при locked-Store (DEK свёрнут, фон) +
+    /// фоновая доставка ON ⇒ `inbox_insert` даёт `Err(Locked)`, сообщение
+    /// уходит в sealed spool (НЕ drop), inbox остаётся пуст до unlock.
+    #[test]
+    fn locked_inbound_spooled_when_background_on() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        let (wire, _) = crate::sender::build_lxmf_datapacket(
+            &alice,
+            &bob.public(),
+            bob_lxmf.hash,
+            b"",
+            b"locked-while-bg",
+            1.0,
+            None,
+            None,
+        )
+        .unwrap();
+        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+
+        store.lock(); // фон: DEK обнулён → inbox_insert вернёт Locked
+        let mut nonce_tracker = NonceTracker::new();
+        let outcome = handle_incoming_data(
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            &mut nonce_tracker,
+            false,
+            true, // background_delivery ON
+        );
+        assert!(
+            outcome.lxmf.is_none(),
+            "spooled ⇒ live-outcome подавлен (LxmfReceived только на drain, без дубля)"
+        );
+        assert_eq!(
+            store.spool_count().unwrap(),
+            1,
+            "Locked + bg ON ⇒ сообщение в spool"
+        );
+    }
+
+    /// FT-net4 bug-2/7: тот же сценарий, но фоновая доставка OFF ⇒ текущий
+    /// hard-drop (spool пуст). Red-line максимальной паранойи: ноль in-flight
+    /// буфера на диске ценой потери фоновых сообщений.
+    #[test]
+    fn locked_inbound_dropped_when_background_off() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        let (wire, _) = crate::sender::build_lxmf_datapacket(
+            &alice,
+            &bob.public(),
+            bob_lxmf.hash,
+            b"",
+            b"locked-no-bg",
+            1.0,
+            None,
+            None,
+        )
+        .unwrap();
+        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+
+        store.lock();
+        let mut nonce_tracker = NonceTracker::new();
+        let _ = handle_incoming_data(
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            &mut nonce_tracker,
+            false,
+            false, // background_delivery OFF
+        );
+        assert_eq!(
+            store.spool_count().unwrap(),
+            0,
+            "Locked + bg OFF ⇒ drop, spool пуст"
+        );
+    }
+
+    /// FT-net4 bug-2/7 regression: group-meta (kp_req, empty content) при
+    /// locked-Store + bg ON НЕ должен попадать в spool (SpoolRecord не несёт
+    /// group-поля) И НЕ подавлять out.lxmf — иначе node.rs пропустил бы
+    /// `handle_incoming_group_meta` (гейт `if let Some(lxmf)`), сломав
+    /// MLS-handshake в фоне + всплыл бы пустой LxmfReceived на drain.
+    #[test]
+    fn locked_group_meta_not_spooled_outcome_preserved() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        // kp_req: empty content/title, kp_request=true (group-meta).
+        let raw = min_lxmf::build_kp_request(&alice, bob_lxmf.hash, 1.0);
+        let (wire, _) =
+            crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
+                .unwrap();
+        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+
+        store.lock();
+        let mut nonce_tracker = NonceTracker::new();
+        let outcome = handle_incoming_data(
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            &mut nonce_tracker,
+            false,
+            true, // bg ON — но group-meta всё равно не спулится
+        );
+        assert_eq!(
+            store.spool_count().unwrap(),
+            0,
+            "group-meta НЕ спулится (нет group-полей в SpoolRecord)"
+        );
+        assert!(
+            outcome.lxmf.is_some(),
+            "out.lxmf сохранён ⇒ node.rs вызовет handle_incoming_group_meta"
+        );
+        assert!(
+            outcome.lxmf.unwrap().kp_request,
+            "kp_request долетел до group-meta-диспатчера"
+        );
+    }
+
+    /// FT-net4 bug-2/7 regression: opportunistic DM с inline-вложением при
+    /// locked-Store + bg ON НЕ должен спулиться (SpoolRecord не несёт image/
+    /// files) — иначе drain выдал бы текст без картинки = silent attachment-
+    /// loss. out.lxmf сохранён (прежнее lossy поведение; attachment-в-фоне =
+    /// follow-up, как ingest_link_lxmf).
+    #[test]
+    fn locked_inline_attachment_not_spooled() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        // Маленькое вложение ⇒ opportunistic plain DataPacket (доходит сюда).
+        let (wire, _) = crate::sender::build_lxmf_datapacket_with_attachments(
+            &alice,
+            &bob.public(),
+            bob_lxmf.hash,
+            b"with pic",
+            1.0,
+            None,
+            None,
+            Some(("img.png", &[0x89, 0x50, 0x4E, 0x47])),
+            &[],
+        )
+        .unwrap();
+        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+
+        store.lock();
+        let mut nonce_tracker = NonceTracker::new();
+        let outcome = handle_incoming_data(
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            &mut nonce_tracker,
+            false,
+            true, // bg ON — но вложение всё равно не спулится
+        );
+        assert_eq!(
+            store.spool_count().unwrap(),
+            0,
+            "attachment-DM НЕ спулится (SpoolRecord без image/files)"
+        );
+        let lxmf = outcome.lxmf.expect("out.lxmf сохранён (не подавлен)");
+        assert!(lxmf.image.is_some(), "image долетел в live-outcome, не потерян");
     }
 }
 

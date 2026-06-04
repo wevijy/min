@@ -54,6 +54,7 @@ fn unverified_lxmf_strips_content_and_attachments() {
         Some(&store),
         &mut tracker,
         false,
+        true, // FT-net4: background_delivery (store не залочен в тесте)
     );
 
     let lxmf = out.lxmf.expect("LxmfOutcome эмитится и для unverified");
