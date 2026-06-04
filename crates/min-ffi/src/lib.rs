@@ -1103,6 +1103,13 @@ pub enum NodeEvent {
     ScreenshotTaken {
         peer_hash_hex: String,
     },
+    /// FT-net4 bug-2/7 (sealed inbound spool, M4): входящее DM ушло в sealed
+    /// spool, пока DEK залочен (приложение свёрнуто). Контент НЕ несём (доедет
+    /// на drain после unlock) — только `source_hash_hex` для контент-less
+    /// нотификации «новое сообщение [от X]». MinService (FGS) постит её в фоне.
+    BackgroundMessageSpooled {
+        source_hash_hex: String,
+    },
     /// GROUP-leave-wire S2: owner получил от member'а сигнал «я выхожу».
     /// node.rs уже выполнил `roster_remove_member`. UI обновляет список.
     /// `member_source_hash_hex` = truncated 16B dest_hash отправителя.
@@ -1421,6 +1428,11 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::ScreenshotTaken { peer_hash } => NodeEvent::ScreenshotTaken {
             peer_hash_hex: hex::encode(peer_hash),
         },
+        CoreEvent::BackgroundMessageSpooled { source_hash } => {
+            NodeEvent::BackgroundMessageSpooled {
+                source_hash_hex: hex::encode(source_hash),
+            }
+        }
         CoreEvent::RosterMemberLeft {
             roster_id_hex,
             member_source_hash,

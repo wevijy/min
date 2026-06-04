@@ -2240,6 +2240,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 "PROOF send_to failed");
                                         }
                                     }
+                                    // FT-net4 bug-2/7 (M4): входящее ушло в sealed
+                                    // spool (locked-DEK, фон) ⇒ контент-less нотиф-
+                                    // event. Взаимоисключимо с outcome.lxmf (при
+                                    // spool live-outcome подавлен). Реальная вставка
+                                    // + LxmfReceived — на drain (unlock).
+                                    if let Some(src) = outcome.spooled_sender {
+                                        emit(&events_tx,
+                                            NodeEvent::BackgroundMessageSpooled {
+                                                source_hash: src,
+                                            });
+                                    }
                                     if let Some(lxmf) = outcome.lxmf {
                                         let relay_pkts =
                                             prepare_relay_packets(&lxmf, &store, &me);

@@ -443,6 +443,13 @@ pub fn handle_incoming_data(
     // не сработает; именно поэтому spool обязателен (single-shot opportunistic).
     if !spooled {
         out.lxmf = Some(outcome);
+    } else {
+        // FT-net4 bug-2/7 (M4): сигналим node.rs эмитить контент-less
+        // BackgroundMessageSpooled (FGS-нотиф пока свёрнуто). source_hash =
+        // delivery-dest отправителя (для имени-lookup'а на нотиф-стороне).
+        // `outcome.source_hash` — metadata (не SEC-5-strip'ается), цел при
+        // verified=false; `lxmf` уже moved в `from_parsed`.
+        out.spooled_sender = Some(outcome.source_hash);
     }
     out
 }
@@ -1213,6 +1220,15 @@ mod channel_post_tests {
             store.spool_count().unwrap(),
             1,
             "Locked + bg ON ⇒ сообщение в spool"
+        );
+        // M4: spooled_sender = delivery-dest отправителя ⇒ node.rs эмитит
+        // контент-less BackgroundMessageSpooled (FGS-нотиф пока свёрнуто).
+        let alice_lxmf =
+            Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        assert_eq!(
+            outcome.spooled_sender,
+            Some(alice_lxmf.hash),
+            "spooled ⇒ spooled_sender = source_hash для нотификации"
         );
     }
 

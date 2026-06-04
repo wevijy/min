@@ -220,6 +220,14 @@ pub enum NodeEvent {
     /// SCRSEC-2 уведомление: peer сделал скриншот нашего чата (`min:ss_taken`).
     /// UI показывает строку «N сделал скриншот». Verified-only (SEC-5 strip).
     ScreenshotTaken { peer_hash: [u8; 16] },
+    /// FT-net4 bug-2/7 (sealed inbound spool, M4): входящее DM пришло, пока
+    /// DEK залочен (приложение свёрнуто), и ушло в sealed spool. Контент НЕ
+    /// несём (он доедет в чат на drain после unlock) — только `source_hash`
+    /// для нотификации «новое сообщение [от X]». FGS (`MinService`) ловит
+    /// это в фоне и постит контент-less уведомление через тот же missed-ID,
+    /// что снимается на возврат в foreground. Реальная вставка в inbox +
+    /// `LxmfReceived` — на `drain_inbound_spool` (unlock).
+    BackgroundMessageSpooled { source_hash: [u8; 16] },
     /// GROUP-leave-wire: owner получил от member'а сигнал «я выхожу из
     /// roster R». Sender верифицирован: `member_source_hash` совпадает с
     /// `hash(member_identity)` одного из `roster_list_members(R)`. node.rs
@@ -706,6 +714,11 @@ pub struct AnnounceOutcome {
 pub struct DataOutcome {
     pub proofs: Vec<Vec<u8>>,
     pub lxmf: Option<LxmfOutcome>,
+    /// FT-net4 bug-2/7 (M4): входящее ушло в sealed spool (locked-DEK, фон) —
+    /// `Some(source_hash)`. `lxmf` тогда подавлен (доезжает на drain), но
+    /// node.rs эмитит контент-less `BackgroundMessageSpooled` ⇒ FGS-нотиф
+    /// «новое сообщение» пока приложение свёрнуто. `None` ⇒ не спулилось.
+    pub spooled_sender: Option<[u8; 16]>,
 }
 
 #[derive(Debug, Clone)]
