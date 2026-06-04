@@ -197,6 +197,33 @@ class MinApp : Application() {
         get() = prefs.getBoolean(KEY_SELF_SCRSEC, false)
         set(value) = prefs.edit().putBoolean(KEY_SELF_SCRSEC, value).apply()
 
+    /**
+     * FT-net4 bug-2/7 (sealed inbound spool): тоггл «Доставка в фоне». Default
+     * ON (правильный дефолт — публичный seal-to-self spool ≈ строго доминирует
+     * «accept loss»: та же at-rest стойкость, без потери фоновых сообщений).
+     * ON ⇒ входящее при свёрнутом приложении (DEK залочен) копится в sealed
+     * spool и доезжает на возврат (drain на unlock); OFF ⇒ прежний hard-lock
+     * (drop, ноль in-flight буфера — для максимальной паранойи). Источник
+     * истины Kotlin-стороны; re-push в узел на старте транспорта и при смене
+     * тогла (Rust-дефолт тоже ON, но re-push держит OFF через рестарт).
+     */
+    var backgroundDelivery: Boolean
+        get() = prefs.getBoolean(KEY_BACKGROUND_DELIVERY, true)
+        set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_DELIVERY, value).apply()
+
+    /**
+     * FT-net4 bug-2/7: протолкнуть текущее значение тогла «Доставка в фоне» в
+     * живой узел. Fire-and-forget по образцу [lockNodeDekAsync]; NotRunning =
+     * best-effort (узел подхватит на следующем re-push при старте транспорта).
+     */
+    fun setBackgroundDeliveryAsync(enabled: Boolean) {
+        val api = _nodeApi ?: return
+        sec9Scope.launch {
+            runCatching { api.setBackgroundDelivery(enabled) }
+                .onFailure { Timber.w(it, "setBackgroundDelivery failed") }
+        }
+    }
+
     companion object {
         const val PREFS = "min_prefs"
         const val KEY_ONBOARDED = "onboarded"
@@ -205,6 +232,7 @@ class MinApp : Application() {
         const val KEY_PROP_NODE = "propagation_node_hex"
         const val KEY_ASK_NOSS = "ask_no_screenshot" // SCRSEC-2 A (default ON)
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
+        const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
 
         fun from(context: Context): MinApp = context.applicationContext as MinApp
     }

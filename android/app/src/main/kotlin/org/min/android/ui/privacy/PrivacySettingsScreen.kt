@@ -46,6 +46,8 @@ fun PrivacySettingsScreen(
     // экран, default OFF) — независимые тогглы.
     var askNoss by remember { mutableStateOf(MinApp.from(ctx).askNoScreenshot) }
     var selfScr by remember { mutableStateOf(MinApp.from(ctx).selfScreenSecurity) }
+    // FT-net4 bug-2/7: «Доставка в фоне» (default ON).
+    var bgDelivery by remember { mutableStateOf(MinApp.from(ctx).backgroundDelivery) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -76,6 +78,17 @@ fun PrivacySettingsScreen(
                 MinApp.from(ctx).selfScreenSecurity = on
                 (ctx as? MainActivity)?.setScreenSecure(false)
                 selfScr = on
+            }
+            ToggleRow(
+                MinIcons.Shield,
+                R.string.s_bg_delivery,
+                R.string.s_bg_delivery_sub,
+                bgDelivery,
+            ) { on ->
+                // FT-net4 bug-2/7: persist + сразу протолкнуть в живой узел.
+                MinApp.from(ctx).backgroundDelivery = on
+                MinApp.from(ctx).setBackgroundDeliveryAsync(on)
+                bgDelivery = on
             }
         }
     }

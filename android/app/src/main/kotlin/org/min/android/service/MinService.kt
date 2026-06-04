@@ -237,6 +237,10 @@ class MinService : Service() {
             }
             else -> {} // off: остаёмся остановленными
         }
+        // FT-net4 bug-2/7: re-push тогла «Доставка в фоне» после (ре)старта
+        // транспорта. Rust-дефолт ON, но без re-push выбор OFF не пережил бы
+        // рестарт узла. No-op для off-ветки (узел стоит → NotRunning best-effort).
+        MinApp.from(this).setBackgroundDeliveryAsync(MinApp.from(this).backgroundDelivery)
     }
 
     override fun onCreate() {
@@ -308,7 +312,12 @@ class MinService : Service() {
             when (ev) {
                 is NodeEvent.PeerConnected -> peers.add(ev.addr)
                 is NodeEvent.PeerDisconnected -> peers.remove(ev.addr)
-                is NodeEvent.LxmfReceived -> onInboundLxmf(ev)
+                is NodeEvent.LxmfReceived -> notifyMissed(ev.sourceHashHex)
+                // FT-net4 bug-2/7: входящее ушло в sealed spool, пока DEK
+                // залочен (приложение свёрнуто). Та же missed-нотификация
+                // (контент доедет в чат на drain после unlock); снимается на
+                // возврат в foreground (observeForegroundClear → cancel).
+                is NodeEvent.BackgroundMessageSpooled -> notifyMissed(ev.sourceHashHex)
                 else -> {}
             }
             updateNotification()
@@ -476,14 +485,14 @@ class MinService : Service() {
      * (generic «новые сообщения»). N2: один отправитель → tap deep-
      * link'ит прямо в его чат (intent-extra → nav-arg), несколько → app.
      */
-    private fun onInboundLxmf(ev: NodeEvent.LxmfReceived) {
+    private fun notifyMissed(sourceHashHex: String) {
         if (AppContainer.binder.value != null) return
         // MSGR-BLOCK (mute-only): сообщение принимается обычным путём
         // (event-loop → NodeViewModel reduce), но missed-нотификация от
         // заглушённого отправителя подавляется — НЕ record'им (не попадёт
         // ни в счётчик, ни в InboxStyle).
-        if (contacts.isMuted(ev.sourceHashHex)) return
-        missed.record(ev.sourceHashHex)
+        if (contacts.isMuted(sourceHashHex)) return
+        missed.record(sourceHashHex)
         val perSender = missed.bySender()
         // N2 atomicity: summary «N» из ТОГО ЖЕ снимка, что и строки —
         // без второго @Synchronized-вызова (race reset() между bySender()

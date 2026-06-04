@@ -98,6 +98,8 @@
     <string name="s_ask_noss_sub">Ask peers (on Min) not to screenshot your chats. Does not protect against a camera or third-party clients</string>
     <string name="s_scrsec">Hide my screen</string>
     <string name="s_scrsec_sub">Block screenshots, screen recording and the recents preview for myself</string>
+    <string name="s_bg_delivery">Background delivery</string>
+    <string name="s_bg_delivery_sub">Don\'t lose messages that arrive while the app is in the background — they are buffered encrypted and delivered when you return</string>
 
     <!-- net settings -->
     <string name="net_title">Network</string>

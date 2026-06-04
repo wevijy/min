@@ -98,6 +98,8 @@
     <string name="s_ask_noss_sub">Просить собеседников (в Min) не делать скриншоты ваших чатов. Не защищает от камеры и сторонних клиентов</string>
     <string name="s_scrsec">Скрывать мой экран</string>
     <string name="s_scrsec_sub">Блокировать скриншоты, запись экрана и превью в «Недавних» для меня самого</string>
+    <string name="s_bg_delivery">Доставка в фоне</string>
+    <string name="s_bg_delivery_sub">Не терять сообщения, пришедшие пока приложение свёрнуто — они зашифрованно копятся и доезжают при возврате</string>
 
     <!-- net settings -->
     <string name="net_title">Сеть</string>
