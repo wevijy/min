@@ -464,6 +464,17 @@ pub enum NodeCommand {
     /// PIN/биометрии. Caller (Kotlin `AppContainer.unlock`) передаёт DEK
     /// re-unsealed из Keystore.
     DekUnlock { dek: [u8; 32] },
+    /// FT-net4 bug-2/7 (sealed inbound spool): Privacy-тоггл «Доставка в
+    /// фоне». `true` ⇒ входящее при locked-DEK копится в sealed spool и
+    /// доезжает на unlock; `false` ⇒ прежний hard-lock (warn+drop, ноль
+    /// in-flight буфера на диске). Источник истины — Android prefs
+    /// (`KEY_BACKGROUND_DELIVERY`), re-push на каждом старте узла + при
+    /// смене тогла. Дефолт node_loop'а = ON; реальный read-side эффект
+    /// только при locked-DEK (фон), к этому моменту Android уже передал
+    /// значение. Перехватывается в `node_loop` (мутирует loop-local
+    /// `background_delivery`), НЕ в `handle_command`. См.
+    /// `plans/sealed-inbound-spool.md` (M3).
+    SetBackgroundDelivery { enabled: bool },
     /// A-S4c2 strict-explicit (НЕ auto-route на SendLxmf): инициировать
     /// PQXDH→MLS handshake к пиру. HIT (path известен) → direct-Link
     /// initiator → BUNDLE_REQUEST поверх Link. Дублирующий вызов к тому

@@ -1315,9 +1315,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
     // FT-net4 bug-2/7 (sealed inbound spool): фоновая доставка вкл./выкл.
     // ВКЛ ⇒ входящее при locked-DEK копится в sealed spool, доезжает на unlock.
-    // M2: дефолт ON, неизменяемый. M3 заменит на `mut` + `NodeCommand::
-    // SetBackgroundDelivery` (FFI/Android Privacy-toggle plumbing).
-    let background_delivery = true;
+    // Дефолт ON; M3: `NodeCommand::SetBackgroundDelivery` (Android Privacy-
+    // toggle) перехватывается в `cmd`-арме ниже и мутирует этот loop-local
+    // (читается только на receive-path, line ~2224 — не тянем &mut через
+    // god-сигнатуру `handle_command`).
+    let mut background_delivery = true;
 
     // C-S3 SEC-8 anti-replay: in-memory NonceTracker (10k/1h) + persist
     // в `nonce_journal`. На boot восстанавливаем кэш за TTL — captured-replay
@@ -1492,6 +1494,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
             cmd = cmd_fut => {
                 if let Some(command) = cmd {
+                    // FT-net4 bug-2/7 (M3): тоггл живёт как loop-local
+                    // (мутируется только здесь, читается на receive-path) —
+                    // перехватываем до dispatch, не протягивая &mut через
+                    // god-сигнатуру handle_command.
+                    if let NodeCommand::SetBackgroundDelivery { enabled } = command {
+                        background_delivery = enabled;
+                        info!(enabled, "FT-net4: background_delivery toggle применён");
+                        continue;
+                    }
                     handle_command(
                         command,
                         &me,
@@ -3184,6 +3195,13 @@ async fn handle_command<T: Transport>(
             // FT-net4 bug-2/7: DEK снова есть ⇒ распечатать spool, накопленный
             // за фоновый период, и перенести входящее в inbox (+emit/notify).
             drain_inbound_spool(store, me, events_tx);
+        }
+        NodeCommand::SetBackgroundDelivery { .. } => {
+            // FT-net4 bug-2/7 (M3): перехватывается в node_loop до dispatch
+            // (мутирует loop-local). Сюда не доходит; арм только для
+            // exhaustiveness. debug_assert ловит регресс в тестах, release
+            // — тихий no-op (узел переживает).
+            debug_assert!(false, "SetBackgroundDelivery должен перехватываться в node_loop");
         }
         NodeCommand::ForgetContact { peer_hash } => {
             // Contact-delete S2: атомарный hard-wipe per-peer state'а

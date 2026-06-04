@@ -3298,6 +3298,29 @@ impl NodeApi {
         Ok(())
     }
 
+    /// FT-net4 bug-2/7 (sealed inbound spool, M3): Privacy-тоггл «Доставка
+    /// в фоне». `true` ⇒ входящее при locked-DEK копится в sealed spool и
+    /// доезжает на unlock (`drain_inbound_spool`); `false` ⇒ прежний
+    /// hard-lock (drop). Android — источник истины (prefs
+    /// `KEY_BACKGROUND_DELIVERY`); re-push на каждом старте узла + при смене
+    /// тогла. Fire-and-forget по образцу `lock_dek`; NotRunning =
+    /// best-effort (узел подхватит на следующем re-push при старте).
+    pub async fn set_background_delivery(&self, enabled: bool) -> Result<(), FfiError> {
+        let guard = self.state.lock().await;
+        if let Some(state) = guard.as_ref() {
+            state
+                .commands_tx
+                .try_send(CoreCommand::SetBackgroundDelivery { enabled })
+                .map_err(|e| match e {
+                    mpsc::error::TrySendError::Full(_) => {
+                        FfiError::Transport("command buffer full".to_string())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+                })?;
+        }
+        Ok(())
+    }
+
     /// Kotlin: BLE-пир подключён, GATT-MTU согласован. `peer_id` —
     /// ровно 16B identity-hash (D2; Kotlin читает Identity-char или
     /// принимает 16B первым пакетом — см. design-doc §3).
