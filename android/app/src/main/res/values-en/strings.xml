@@ -28,7 +28,7 @@
     <string name="id_title">Account &amp; identity</string>
     <string name="id_your_id">Your identifier</string>
     <string name="id_show_qr">Show QR</string>
-    <string name="id_backup_phrase">Backup phrase (12 words)</string>
+    <string name="id_backup_phrase">Backup phrase</string>
     <string name="id_show">Show</string>
     <string name="id_copy">Copy</string>
     <string name="id_backup_warn">Never share the backup phrase. Whoever has it is you, on the network.</string>

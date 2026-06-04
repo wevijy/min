@@ -28,7 +28,7 @@
     <string name="id_title">Аккаунт и идентификатор</string>
     <string name="id_your_id">Ваш идентификатор</string>
     <string name="id_show_qr">Показать QR-код</string>
-    <string name="id_backup_phrase">Backup-фраза (12 слов)</string>
+    <string name="id_backup_phrase">Backup-фраза</string>
     <string name="id_show">Показать</string>
     <string name="id_copy">Скопировать</string>
     <string name="id_backup_warn">Не делитесь backup-фразой ни с кем. Кто-то с этой фразой = это вы в сети.</string>
