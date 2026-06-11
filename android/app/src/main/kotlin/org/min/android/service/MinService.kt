@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.IBinder
+import java.net.Inet6Address
+import java.net.NetworkInterface
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
@@ -111,6 +113,10 @@ class MinService : Service() {
 
     @Volatile
     private var reconnecting = false
+
+    /** FT-net4 bug-3: гард от дубль-reapply на серию actionless-intent'ов. */
+    @Volatile
+    private var transportArmed = false
 
     /**
      * Идемпотентная graceful-остановка node-loop. nodeApi app-scoped (decision A)
@@ -413,6 +419,12 @@ class MinService : Service() {
                 val wifi = intent.getBooleanExtra(EXTRA_WIFI, false)
                 val ble = intent.getBooleanExtra(EXTRA_BLE, false)
                 val device = intent.getStringExtra(EXTRA_DEVICE)
+                // FT-net4 bug-3: персистим целевой набор — переживает
+                // process-kill (reapply в else-ветке на null-intent).
+                MinApp.from(this).let { app ->
+                    app.wifiOn = wifi
+                    app.bleOn = ble
+                }
                 if (identity != null) {
                     scope.launchFfi("setTransport") {
                         applyTransport(identity, wifi, ble, device)
@@ -434,10 +446,52 @@ class MinService : Service() {
                     }
                 }
             }
-            else -> {} // null intent = restart after kill → idle
+            else -> {
+                // FT-net4 bug-3: null intent = START_STICKY-рестарт после kill,
+                // плюс штатный actionless startNodeService (cold-start/onboarding).
+                // Пере-армируем последний персистнутый набор транспортов; гард
+                // [transportArmed] гасит дубль-заходы (несколько actionless
+                // intent'ов подряд), сам applyTransport идемпотентен.
+                val app = MinApp.from(this)
+                val wifi = app.wifiOn
+                val ble = app.bleOn
+                if ((wifi || ble) && identity != null && !transportArmed) {
+                    transportArmed = true
+                    val device = if (wifi) pickWifiInterface() else null
+                    if (wifi && device == null) {
+                        Timber.w("transport reapply: wifi без интерфейса — пропуск")
+                        transportArmed = false
+                    } else {
+                        scope.launchFfi("reapplyTransport") {
+                            try {
+                                applyTransport(identity, wifi, ble, device)
+                            } finally {
+                                transportArmed = false
+                            }
+                        }
+                    }
+                }
+            }
         }
         return START_STICKY
     }
+
+    /**
+     * FT-net4 bug-3: копия [NodeViewModel.pickWifiInterface] для reapply-пути —
+     * device не персистится (link-local меняется), деривим на месте.
+     * Первый up/non-loopback интерфейс с fe80::* (Wi-Fi `wlan*` приоритетно).
+     */
+    private fun pickWifiInterface(): String? = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .filter { nif ->
+                nif.inetAddresses.toList()
+                    .any { it is Inet6Address && it.isLinkLocalAddress }
+            }
+            .sortedByDescending { it.name.startsWith("wlan") }
+            .firstOrNull()
+            ?.name
+    }.getOrNull()
 
     override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, this)
 

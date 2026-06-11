@@ -318,6 +318,18 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private var myDestHashHex: String? = null
 
     init {
+        // FT-net4 bug-3: гидрация тогглов транспорта из prefs — иначе reopen
+        // после process-restart показал бы OFF, и первый же флип одного тогла
+        // затёр бы второй (setTransport шлёт ОБА значения).
+        getApplication<MinApp>().let { app ->
+            val wifi = app.wifiOn
+            val ble = app.bleOn
+            if (wifi || ble) {
+                _state.update {
+                    it.copy(wifiOn = wifi, bleOn = ble, nodeRunning = true)
+                }
+            }
+        }
         loadHistory()
         refreshGroups()
         loadGroupHistory()
@@ -911,7 +923,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     name = nameFor(ev.sourceHashHex),
                     lastText = ev.content,
                     lastMs = now,
-                    unread = (prev?.unread ?: 0) + 1,
+                    // FT-net4 bug-4: сообщение в ОТКРЫТЫЙ чат уже прочитано —
+                    // не копим unread (markRead отрабатывал только на входе
+                    // в чат, и счётчик в Chats висел до повторного открытия).
+                    unread = if (ev.sourceHashHex == activeChatPeer) {
+                        0
+                    } else {
+                        (prev?.unread ?: 0) + 1
+                    },
                 )
                 publish()
             }

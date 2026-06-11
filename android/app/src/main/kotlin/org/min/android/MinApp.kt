@@ -224,6 +224,21 @@ class MinApp : Application() {
         }
     }
 
+    /**
+     * FT-net4 bug-3: целевой набор транспортов (тогглы Wi-Fi/BLE) персистится,
+     * чтобы START_STICKY-рестарт сервиса (null-intent) и cold-start процесса
+     * могли пере-армировать транспорт без ручного тапа. Источник истины —
+     * последний ACTION_SET_TRANSPORT; device НЕ персистим (link-local меняется,
+     * деривим заново при reapply).
+     */
+    var wifiOn: Boolean
+        get() = prefs.getBoolean(KEY_WIFI_ON, false)
+        set(value) = prefs.edit().putBoolean(KEY_WIFI_ON, value).apply()
+
+    var bleOn: Boolean
+        get() = prefs.getBoolean(KEY_BLE_ON, false)
+        set(value) = prefs.edit().putBoolean(KEY_BLE_ON, value).apply()
+
     companion object {
         const val PREFS = "min_prefs"
         const val KEY_ONBOARDED = "onboarded"
@@ -233,6 +248,8 @@ class MinApp : Application() {
         const val KEY_ASK_NOSS = "ask_no_screenshot" // SCRSEC-2 A (default ON)
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
+        const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default OFF)
+        const val KEY_BLE_ON = "ble_on" // FT-net4 bug-3 (default OFF)
 
         fun from(context: Context): MinApp = context.applicationContext as MinApp
     }

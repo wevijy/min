@@ -597,12 +597,23 @@ class BleRadioManager(
 
         @SuppressLint("MissingPermission")
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-            pendingMtu[gatt.device.address] = mtu.coerceIn(MIN_MTU, MAX_MTU)
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                pendingMtu[gatt.device.address] = mtu.coerceIn(MIN_MTU, MAX_MTU)
+            } else {
+                // MTU-негоциация провалилась — работаем на дефолтном MTU,
+                // bogus-значение не кэшируем.
+                Timber.w("BLE central: MTU negotiation failed status=%d", status)
+            }
             gatt.discoverServices()
         }
 
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                Timber.w("BLE central: service discovery failed status=%d — disconnect", status)
+                runCatching { gatt.disconnect() }
+                return
+            }
             val idCh = gatt.getService(SERVICE_UUID)
                 ?.getCharacteristic(IDENTITY_CHAR_UUID)
             if (idCh == null) {
@@ -623,6 +634,11 @@ class BleRadioManager(
             status: Int,
         ) {
             if (characteristic.uuid != IDENTITY_CHAR_UUID) return
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                Timber.w("BLE central: identity read failed status=%d — disconnect", status)
+                runCatching { gatt.disconnect() }
+                return
+            }
             @Suppress("DEPRECATION")
             val peerId = characteristic.value ?: return
             if (peerId.size != ID_LEN) {
@@ -641,6 +657,11 @@ class BleRadioManager(
             status: Int,
         ) {
             if (characteristic.uuid != IDENTITY_CHAR_UUID) return
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                Timber.w("BLE central: identity read failed status=%d — disconnect", status)
+                runCatching { gatt.disconnect() }
+                return
+            }
             if (value.size != ID_LEN) {
                 runCatching { gatt.disconnect() }
                 return
@@ -661,6 +682,14 @@ class BleRadioManager(
             if (descriptor.uuid != CCCD_UUID) return
             val char = descriptor.characteristic ?: return
             if (char.uuid != AUTH_RESPONSE_CHAR_UUID) return
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                // Подписка на AUTH_RESPONSE не встала — handshake не дойдёт;
+                // честно рвём соединение вместо тихого зависания.
+                Timber.w("BLE central: CCCD write failed status=%d — disconnect", status)
+                pendingChallengeNonce.remove(gatt.device.address)
+                runCatching { gatt.disconnect() }
+                return
+            }
             val nonce = pendingChallengeNonce.remove(gatt.device.address) ?: return
             val svc = gatt.getService(SERVICE_UUID) ?: return
             val authCh = svc.getCharacteristic(AUTH_CHALLENGE_CHAR_UUID) ?: run {
