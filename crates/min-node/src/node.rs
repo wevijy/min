@@ -2760,6 +2760,12 @@ fn drain_inbound_spool(
                         timestamp: rec.lxmf_timestamp,
                         title: rec.title.unwrap_or_default(),
                         content: rec.content,
+                        // SEC-инвариант: true БЕЗ ре-проверки Ed25519 — HMAC
+                        // seal'а гарантирует, что запись писал этот узел, а
+                        // spool_append зовётся ТОЛЬКО из verified-ветки
+                        // (spool_locked_inbound внутри `if verified`). Если
+                        // когда-нибудь spool начнёт принимать unverified —
+                        // этот флаг обязан стать полем SpoolRecord.
                         verified: true,
                         reply_quote,
                         // SpoolRecord = direct-LXMF (текст); вложения вне M2.

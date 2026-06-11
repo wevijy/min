@@ -153,6 +153,10 @@ pub fn handle_incoming_announce(
 /// (`handle_incoming_data`); Resource/attachment-путь (`ingest_link_lxmf`) —
 /// follow-up (`SpoolRecord` не несёт image/files). См.
 /// `plans/sealed-inbound-spool.md`.
+/// SEC flood-guard: максимум записей в `inbound_spool` (каждая — sealed DM
+/// ≤ нескольких КБ ⇒ суммарно ~единицы МБ). Переполнение = drop как до spool.
+const MAX_SPOOL_ROWS: i64 = 500;
+
 fn spool_locked_inbound(
     store: &min_store::Store,
     insert_err: &min_store::StoreError,
@@ -168,6 +172,20 @@ fn spool_locked_inbound(
     if !background_delivery {
         warn!("inbox_insert Locked + фоновая доставка OFF — drop");
         return false;
+    }
+    // SEC: flood-guard — без капа verified-пир мог бы заливать сообщения,
+    // пока приложение свёрнуто, и забить диск (unbounded inbound_spool).
+    // Err от spool_count = fail-closed drop (та же деградация, что и до spool).
+    match store.spool_count() {
+        Ok(n) if n >= MAX_SPOOL_ROWS => {
+            warn!(rows = n, "inbound_spool полон — drop (flood guard)");
+            return false;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            warn!(error = %e, "spool_count failed — drop (fail-closed)");
+            return false;
+        }
     }
     let title = if lxmf.title.is_empty() {
         None

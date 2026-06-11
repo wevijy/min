@@ -299,7 +299,9 @@ pub struct BackupContent {
 }
 
 fn validate_identity_name(name: &str) -> Result<(), FfiError> {
-    if name.is_empty() || name.contains('/') || name.contains('\\') {
+    // SEC: "."/".." — path-traversal (config_dir/../x) мимо фильтра сепараторов.
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".."
+    {
         return Err(FfiError::InvalidArgument(format!(
             "identity name must be non-empty and not contain path separators: {name:?}"
         )));
@@ -510,10 +512,13 @@ pub fn backup_export(
     }
 
     let db_path = base.join(&name).join("messages.db");
-    let db = match std::fs::read(&db_path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(FfiError::Io(e.to_string())),
+    // SEC: снапшот через VACUUM INTO (уважает SQLite-блокировки) — прямой
+    // fs::read при живом узле мог отдать torn-state mid-transaction
+    // (backup с битой/неполной БД).
+    let db = if db_path.exists() {
+        min_store::db_snapshot_bytes(&db_path).map_err(|e| FfiError::Io(e.to_string()))?
+    } else {
+        Vec::new()
     };
 
     let bundle = backup_bundle_encode(&entropy_v, &dek, &name, &db);

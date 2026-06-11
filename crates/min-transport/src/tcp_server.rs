@@ -145,7 +145,7 @@ impl ServerSender {
 /// Хендл сервера: отдаёт CLI канал событий и [`ServerSender`].
 pub struct ServerHandle {
     /// События со всех подключённых peer'ов.
-    pub events: mpsc::UnboundedReceiver<ServerEvent>,
+    pub events: mpsc::Receiver<ServerEvent>,
     /// Адрес, на котором сервер слушает.
     pub local_addr: SocketAddr,
     /// Клонируемый sender (через `.sender()`).
@@ -194,7 +194,9 @@ pub async fn serve(addr: &str, ifac: Option<IfacContext>) -> Result<ServerHandle
     let local_addr = listener.local_addr()?;
     info!(%local_addr, ifac = ifac.is_some(), "TCP server listening");
 
-    let (events_tx, events_rx) = mpsc::unbounded_channel::<ServerEvent>();
+    // SEC: bounded (зеркало CLIENT_EVENTS_CAPACITY tcp_client) — unbounded
+    // канал при медленном consumer'е и флуде пакетов рос бы без предела.
+    let (events_tx, events_rx) = mpsc::channel::<ServerEvent>(SERVER_EVENTS_CAPACITY);
     let peers: PeerMap = Arc::new(Mutex::new(HashMap::new()));
 
     let peers_for_accept = Arc::clone(&peers);
@@ -209,9 +211,13 @@ pub async fn serve(addr: &str, ifac: Option<IfacContext>) -> Result<ServerHandle
     })
 }
 
+/// SEC: ёмкость server-event-канала (backpressure: переполнение = drop
+/// пакета с warn, не unbounded-рост памяти).
+const SERVER_EVENTS_CAPACITY: usize = 1024;
+
 async fn accept_loop(
     listener: TcpListener,
-    events_tx: mpsc::UnboundedSender<ServerEvent>,
+    events_tx: mpsc::Sender<ServerEvent>,
     peers: PeerMap,
     ifac: Option<IfacContext>,
 ) {
@@ -234,11 +240,12 @@ async fn accept_loop(
             .expect("peers mutex poisoned")
             .insert(peer_addr, out_tx);
 
-        if events_tx
-            .send(ServerEvent::PeerConnected { from: peer_addr })
-            .is_err()
-        {
-            return;
+        match events_tx.try_send(ServerEvent::PeerConnected { from: peer_addr }) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                warn!(%peer_addr, "server events full — PeerConnected dropped");
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => return,
         }
 
         let events = events_tx.clone();
@@ -254,7 +261,7 @@ async fn accept_loop(
                 Err(e) => debug!(%peer_addr, error = %e, "peer connection ended"),
                 Ok(()) => debug!(%peer_addr, "peer connection ended"),
             }
-            let _ = events.send(ServerEvent::PeerDisconnected { from: peer_addr });
+            let _ = events.try_send(ServerEvent::PeerDisconnected { from: peer_addr });
         });
     }
 }
@@ -263,7 +270,7 @@ async fn accept_loop(
 async fn handle_peer(
     mut stream: TcpStream,
     peer_addr: SocketAddr,
-    events_tx: mpsc::UnboundedSender<ServerEvent>,
+    events_tx: mpsc::Sender<ServerEvent>,
     mut out_rx: mpsc::Receiver<Arc<Vec<u8>>>,
     ifac: Option<IfacContext>,
 ) -> Result<(), ClientError> {
@@ -312,7 +319,7 @@ async fn handle_peer(
 fn drain_frames(
     rx_buf: &mut Vec<u8>,
     peer_addr: SocketAddr,
-    events_tx: &mpsc::UnboundedSender<ServerEvent>,
+    events_tx: &mpsc::Sender<ServerEvent>,
     ifac: Option<&IfacContext>,
 ) -> Result<(), ClientError> {
     let frames: Vec<Vec<u8>> = split_hdlc_frames(rx_buf)
@@ -346,14 +353,19 @@ fn drain_frames(
             }
         };
         if let Some(packet) = try_parse_packet(&raw) {
-            if events_tx
-                .send(ServerEvent::Packet {
-                    from: peer_addr,
-                    packet: Box::new(packet),
-                })
-                .is_err()
-            {
-                return Err(ClientError::PeerClosed);
+            match events_tx.try_send(ServerEvent::Packet {
+                from: peer_addr,
+                packet: Box::new(packet),
+            }) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    // Backpressure: дропаем пакет (RNS best-effort датаграмма;
+                    // альтернатива — unbounded-память под флудом).
+                    warn!(%peer_addr, "server events full — packet dropped");
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    return Err(ClientError::PeerClosed);
+                }
             }
         } else {
             trace!(%peer_addr, "неизвестный тип пакета, пропускаем");

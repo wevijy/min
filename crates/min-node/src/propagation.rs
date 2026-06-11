@@ -57,6 +57,17 @@ pub fn ingest_propagation_batch(
     now_ms: i64,
     enforce_stamps: bool,
 ) -> usize {
+    // SEC: cap на размер батча — иначе клиент мог скормить propagation-ноде
+    // батч из сотен тысяч сообщений (parse+insert каждого = CPU/IO DoS).
+    const MAX_BATCH_INGEST: usize = 512;
+    if messages.len() > MAX_BATCH_INGEST {
+        tracing::warn!(
+            total = messages.len(),
+            cap = MAX_BATCH_INGEST,
+            "propagation ingest: batch обрезан (flood guard)"
+        );
+    }
+    let messages = &messages[..messages.len().min(MAX_BATCH_INGEST)];
     let mut stored = 0usize;
     for raw in messages {
         if enforce_stamps

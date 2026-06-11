@@ -53,9 +53,30 @@ pub enum StoreError {
     /// между concurrent save'ами. Caller обязан перечитать актуальный state.
     #[error("mls-state rollback (stored version {stored}, expected {expected})")]
     RollbackDetected { stored: u64, expected: u64 },
+    /// SEC (backup_export): io-ошибка вокруг снапшота БД (`db_snapshot_bytes`).
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// Консистентный байтовый снапшот SQLite-базы для `backup_export`.
+///
+/// `VACUUM INTO` уважает блокировки SQLite ⇒ корректен при живом writer'е
+/// (прямой `fs::read` мог захватить torn-state посреди транзакции узла —
+/// backup с битой БД). Временный файл кладётся рядом и удаляется сразу.
+pub fn db_snapshot_bytes(db_path: &Path) -> Result<Vec<u8>> {
+    let conn = Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let tmp = db_path.with_extension("export-tmp");
+    let _ = std::fs::remove_file(&tmp);
+    conn.execute("VACUUM INTO ?1", rusqlite::params![tmp.to_string_lossy()])?;
+    let bytes = std::fs::read(&tmp);
+    let _ = std::fs::remove_file(&tmp);
+    Ok(bytes?)
+}
 
 /// MSGR-REACT (v9): какой из двух reaction-слотов в строке (mine/theirs).
 /// Direction-relative: «mine» — реакция текущего устройства, «theirs» —

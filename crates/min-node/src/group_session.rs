@@ -393,7 +393,10 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let mut p = ENTRY_BLOB_MAGIC_V3.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
-        let mut map = HashMap::with_capacity(n);
+        // SEC: capacity ограничена фактической длиной blob (entry ≥ 20 байт) —
+        // иначе вредоносный n=0xFFFFFFFF аллоцировал бы гигабайты до цикла
+        // (сам цикл на bogus-n упрётся в truncation-Err).
+        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
         for _ in 0..n {
             if blob.len() < p + 16 {
                 return Err(GroupRegistryError::Registry(
@@ -470,7 +473,8 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let mut p = ENTRY_BLOB_MAGIC_V2.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
-        let mut map = HashMap::with_capacity(n);
+        // SEC: см. V3 — bound capacity длиной blob.
+        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
         for _ in 0..n {
             if blob.len() < p + 16 {
                 return Err(GroupRegistryError::Registry(
@@ -521,7 +525,8 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let mut p = ENTRY_BLOB_MAGIC_V1.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
-        let mut map = HashMap::with_capacity(n);
+        // SEC: см. V3 — bound capacity длиной blob.
+        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
         for _ in 0..n {
             if blob.len() < p + 16 {
                 return Err(GroupRegistryError::Registry(
