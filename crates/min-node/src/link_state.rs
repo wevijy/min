@@ -5,11 +5,10 @@
 //! применяет возвращённые [`TickAction`] (send keepalive/teardown packets,
 //! очистить ресурсы).
 //!
-//! **3e Task #31 integration scope:** responder-side (run_server) полностью.
-//! Initiator-side (`min link`) сейчас one-shot — после LP exits, registry на
-//! initiator'е не запускается. Поэтому `note_keepalive_sent`, `get` и
-//! `build_keepalive_packet` помечены `#[allow(dead_code)]` — будут wired когда
-//! `min link` станет long-running (отдельный шаг).
+//! **RNS-2 (wired):** node_loop шлёт initiator-probe `0xFF` по `TickAction::
+//! SendKeepalive` (+`note_keepalive_sent`), responder отвечает echo `0xFE`
+//! (`LinkDataOutcome::keepalive_reply` → `build_keepalive_reply_packet`).
+//! `#[allow(dead_code)]` остался для CLI-only хелперов (`min link` one-shot).
 #![allow(dead_code)]
 //!
 //! Reference: `RNS/Link.py::__watchdog_job` (строки ~750-810).
@@ -29,6 +28,12 @@ use zeroize::Zeroizing;
 
 /// Default keepalive interval. Reference: `Link.py::KEEPALIVE_MAX = 360`.
 pub const KEEPALIVE: Duration = Duration::from_secs(360);
+/// Payload keepalive-запроса (initiator → responder).
+/// Reference: `Link.py:849` `RNS.Packet(self, bytes([0xFF]), context=KEEPALIVE)`.
+pub const KEEPALIVE_PROBE: u8 = 0xFF;
+/// Payload keepalive-ответа (responder → initiator, echo).
+/// Reference: `Link.py:1151` `RNS.Packet(self, bytes([0xFE]), context=KEEPALIVE)`.
+pub const KEEPALIVE_REPLY: u8 = 0xFE;
 /// `Link.py::STALE_FACTOR = 2`.
 pub const STALE_FACTOR: u32 = 2;
 /// `STALE_TIME = STALE_FACTOR * KEEPALIVE` = 720 s.
@@ -46,8 +51,10 @@ pub enum LinkState {
 }
 
 /// Роль нашего узла в данной Link-сессии. Зеркало RNS `initiator: bool`.
-/// **Initiator** активно шлёт `KEEPALIVE`; **Responder** только слушает.
-/// Watchdog STALE/teardown работает у обеих сторон одинаково.
+/// **Initiator** активно шлёт `KEEPALIVE`-probe (`0xFF`); **Responder** не
+/// инициирует, но отвечает echo (`0xFE`) на каждый probe (RNS-2, mirror
+/// `Link.py:1149-1153`). Watchdog STALE/teardown работает у обеих сторон
+/// одинаково.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkRole {
     Initiator,
@@ -150,10 +157,15 @@ impl LinkRegistry {
     }
 
     /// Отметить что мы получили валидный пакет на этот link (любой context: data, keepalive).
-    /// Обновляет `last_inbound`. Возвращает `true` если сессия найдена.
+    /// Обновляет `last_inbound`; `Stale`-сессию возвращает в `Active` (mirror
+    /// `Link.py:983-984` — любой inbound оживляет STALE-link). `Closed` не
+    /// оживляет. Возвращает `true` если сессия найдена.
     pub fn note_inbound(&mut self, link_id: &[u8; 16], at: Instant) -> bool {
         if let Some(s) = self.sessions.get_mut(link_id) {
             s.last_inbound = at;
+            if s.state == LinkState::Stale {
+                s.state = LinkState::Active;
+            }
             true
         } else {
             false
@@ -244,8 +256,26 @@ pub fn build_keepalive_packet(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
 ) -> Result<DataPacket, min_crypto::TokenError> {
+    build_keepalive_with(link_id, derived_key, KEEPALIVE_PROBE)
+}
+
+/// Построить keepalive-ОТВЕТ (echo, payload `0xFE`): responder шлёт его
+/// initiator'у на каждый probe `0xFF` — иначе у initiator'а `last_inbound`
+/// не освежается и живой link уходит в STALE. Mirror `Link.py:1149-1153`.
+pub fn build_keepalive_reply_packet(
+    link_id: [u8; 16],
+    derived_key: &[u8; 64],
+) -> Result<DataPacket, min_crypto::TokenError> {
+    build_keepalive_with(link_id, derived_key, KEEPALIVE_REPLY)
+}
+
+fn build_keepalive_with(
+    link_id: [u8; 16],
+    derived_key: &[u8; 64],
+    payload: u8,
+) -> Result<DataPacket, min_crypto::TokenError> {
     let token = min_crypto::Token::from_derived_key_256(derived_key);
-    let cipher_inner = token.encrypt(&[0xFFu8]);
+    let cipher_inner = token.encrypt(&[payload]);
     let cipher = min_crypto::WireToken::wrap(
         &cipher_inner,
         min_crypto::WRAPPER_VERSION_V1,
@@ -425,6 +455,25 @@ mod tests {
         assert_eq!(teardowns, vec![[0xAB; 16]]);
         // Сессия удалена.
         assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn note_inbound_revives_stale_session() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        reg.insert(make_session(LinkRole::Responder, t0));
+
+        // Тишина STALE_TIME → Stale.
+        reg.tick(t0 + STALE_TIME);
+        assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
+
+        // Любой inbound до teardown → обратно Active (Link.py:983-984).
+        assert!(reg.note_inbound(&[0xAB; 16], t0 + STALE_TIME + Duration::from_secs(1)));
+        assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Active);
+
+        // И teardown по старому таймеру больше не случается.
+        let actions = reg.tick(t0 + STALE_TIME + STALE_GRACE);
+        assert!(actions.is_empty(), "{actions:?}");
     }
 
     #[test]

@@ -1747,8 +1747,27 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 for action in actions {
                     match action {
                         link_state::TickAction::SendKeepalive { link_id } => {
-                            tracing::warn!(link_id = %hex::encode(link_id),
-                                "watchdog requested keepalive on responder side — ignoring");
+                            // RNS-2: initiator-side keepalive probe (0xFF).
+                            // Peer-responder ответит echo 0xFE → наш
+                            // last_inbound освежится; мёртвый peer промолчит
+                            // → STALE → teardown. Mirror Link.py:846-851.
+                            let Some(key) = link_registry.derived_key(&link_id)
+                            else { continue };
+                            match link_state::build_keepalive_packet(link_id, &key) {
+                                Ok(pkt) => {
+                                    let _ = transport.broadcast(pkt.to_bytes()).await;
+                                    link_registry.note_keepalive_sent(
+                                        &link_id, std::time::Instant::now(),
+                                    );
+                                    tracing::debug!(
+                                        link_id = %hex::encode(link_id),
+                                        "keepalive probe sent");
+                                }
+                                Err(e) => {
+                                    warn!(error = %e,
+                                        "build_keepalive_packet failed");
+                                }
+                            }
                         }
                         link_state::TickAction::SendTeardown { link_id, derived_key } => {
                             match link_state::build_linkclose_packet(link_id, &derived_key) {
@@ -2274,6 +2293,41 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 NodeEvent::LinkIdentified {
                                                     link_id, pubkey64,
                                                 });
+                                        }
+                                        // RNS-2: echo-reply 0xFE на probe —
+                                        // иначе initiator-сторона peer'а
+                                        // считает живой link мёртвым (STALE
+                                        // через 720s). Mirror Link.py:1149-53.
+                                        if let Some(link_id) =
+                                            ld_outcome.keepalive_reply
+                                        {
+                                            if let Some(key) = link_registry
+                                                .derived_key(&link_id)
+                                            {
+                                                match link_state::
+                                                    build_keepalive_reply_packet(
+                                                        link_id, &key,
+                                                    )
+                                                {
+                                                    Ok(pkt) => {
+                                                        if let Err(e) = transport
+                                                            .send_to(from,
+                                                                pkt.to_bytes())
+                                                            .await
+                                                        {
+                                                            tracing::debug!(
+                                                                error = %e, ?from,
+                                                                "keepalive reply \
+                                                                 send_to failed");
+                                                        }
+                                                    }
+                                                    Err(e) => {
+                                                        warn!(error = %e,
+                                                            "build_keepalive_\
+                                                             reply_packet failed");
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 } else {

@@ -577,6 +577,10 @@ pub struct LinkDataOutcome {
     /// (signature над `link_id ‖ pubkey64` валидна). pubkey64 = X25519_pub(32)
     /// ‖ Ed25519_pub(32) — mirror RNS `Identity.get_public_key()`.
     pub identified: Option<([u8; 16], [u8; 64])>,
+    /// RNS-2: responder получил keepalive-probe (`0xFF`) — caller должен
+    /// отправить echo-reply (`build_keepalive_reply_packet`) обратно
+    /// initiator'у. Mirror `Link.py:1149-1153`.
+    pub keepalive_reply: Option<[u8; 16]>,
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
@@ -634,15 +638,41 @@ pub fn handle_incoming_link_data(
 
     match data.context {
         min_packet::CONTEXT_KEEPALIVE => {
-            if plain.as_slice() != [0xFFu8].as_slice() {
-                tracing::warn!(
-                    link_id = %hex::encode(link_id),
-                    "KEEPALIVE с неверным payload (ожидался 0xFF), игнор"
-                );
-                return outcome;
+            // RNS-2, mirror Link.py:974 + 1149-1153:
+            // - responder + probe 0xFF → refresh + echo-reply 0xFE;
+            // - reply 0xFE (любая роль) → refresh, без echo;
+            // - initiator + probe 0xFF → игнор БЕЗ refresh (исключение
+            //   в Link.py::receive — чужой probe не признак живости peer'а).
+            let role = registry.get(&link_id).map(|s| s.role);
+            match (role, plain.as_slice()) {
+                (Some(link_state::LinkRole::Responder), [link_state::KEEPALIVE_PROBE]) => {
+                    registry.note_inbound(&link_id, now);
+                    outcome.keepalive_reply = Some(link_id);
+                    tracing::debug!(
+                        link_id = %hex::encode(link_id),
+                        "KEEPALIVE probe received — echo reply"
+                    );
+                }
+                (Some(_), [link_state::KEEPALIVE_REPLY]) => {
+                    registry.note_inbound(&link_id, now);
+                    tracing::debug!(
+                        link_id = %hex::encode(link_id),
+                        "KEEPALIVE reply received"
+                    );
+                }
+                (Some(link_state::LinkRole::Initiator), [link_state::KEEPALIVE_PROBE]) => {
+                    tracing::debug!(
+                        link_id = %hex::encode(link_id),
+                        "KEEPALIVE probe на initiator-стороне, игнор"
+                    );
+                }
+                _ => {
+                    tracing::warn!(
+                        link_id = %hex::encode(link_id),
+                        "KEEPALIVE с неверным payload (ожидался 0xFF/0xFE), игнор"
+                    );
+                }
             }
-            registry.note_inbound(&link_id, now);
-            tracing::debug!(link_id = %hex::encode(link_id), "KEEPALIVE received");
         }
         min_packet::CONTEXT_LINKCLOSE => {
             if plain.as_slice() != link_id.as_slice() {
@@ -1415,15 +1445,24 @@ mod link_context_tests {
     use zeroize::Zeroizing;
 
     fn fresh_session(link_id: [u8; 16], key: [u8; 64]) -> link_state::LinkSession {
-        let now = Instant::now();
+        session_with_role(link_id, key, link_state::LinkRole::Responder)
+    }
+
+    fn session_with_role(
+        link_id: [u8; 16],
+        key: [u8; 64],
+        role: link_state::LinkRole,
+    ) -> link_state::LinkSession {
+        // last_inbound в прошлом — чтобы тесты могли отличить refresh от no-op.
+        let then = Instant::now() - std::time::Duration::from_secs(100);
         link_state::LinkSession {
             link_id,
             derived_key: Zeroizing::new(key),
-            role: link_state::LinkRole::Responder,
+            role,
             target_kind: link_state::LinkTargetKind::Delivery,
             state: link_state::LinkState::Active,
-            activated_at: now,
-            last_inbound: now,
+            activated_at: then,
+            last_inbound: then,
             last_keepalive_sent: None,
             verified_identity: None,
         }
@@ -1531,6 +1570,89 @@ mod link_context_tests {
             &cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, key,
         );
         min_packet::DataPacket::new_for_link(link_id, cipher, context)
+    }
+
+    #[test]
+    fn keepalive_probe_on_responder_echoes_reply_and_refreshes() {
+        // RNS-2: responder на probe 0xFF — note_inbound + keepalive_reply.
+        let link_id = [0xD1u8; 16];
+        let key = [0xD2u8; 64];
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(session_with_role(
+            link_id, key, link_state::LinkRole::Responder,
+        ));
+        let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
+
+        let pkt = encrypt_link_packet(
+            link_id, &key, &[link_state::KEEPALIVE_PROBE],
+            min_packet::CONTEXT_KEEPALIVE,
+        );
+        let mut nonce = NonceTracker::new();
+        let outcome = handle_incoming_link_data(
+            &pkt, &mut registry, None, &mut nonce, 0, false,
+        );
+
+        assert_eq!(outcome.keepalive_reply, Some(link_id), "echo-reply запрошен");
+        assert!(
+            registry.get(&link_id).unwrap().last_inbound > inserted_inbound,
+            "last_inbound освежён probe'ом"
+        );
+    }
+
+    #[test]
+    fn keepalive_reply_on_initiator_refreshes_no_echo() {
+        // RNS-2: initiator на reply 0xFE — note_inbound, БЕЗ нового echo
+        // (иначе бесконечный пинг-понг).
+        let link_id = [0xD3u8; 16];
+        let key = [0xD4u8; 64];
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(session_with_role(
+            link_id, key, link_state::LinkRole::Initiator,
+        ));
+        let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
+
+        let pkt = encrypt_link_packet(
+            link_id, &key, &[link_state::KEEPALIVE_REPLY],
+            min_packet::CONTEXT_KEEPALIVE,
+        );
+        let mut nonce = NonceTracker::new();
+        let outcome = handle_incoming_link_data(
+            &pkt, &mut registry, None, &mut nonce, 0, false,
+        );
+
+        assert_eq!(outcome, LinkDataOutcome::default(), "без echo на reply");
+        assert!(
+            registry.get(&link_id).unwrap().last_inbound > inserted_inbound,
+            "last_inbound освежён reply'ем"
+        );
+    }
+
+    #[test]
+    fn keepalive_probe_on_initiator_ignored_no_refresh() {
+        // Mirror Link.py:974: initiator НЕ считает чужой probe признаком
+        // живости и не отвечает.
+        let link_id = [0xD5u8; 16];
+        let key = [0xD6u8; 64];
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(session_with_role(
+            link_id, key, link_state::LinkRole::Initiator,
+        ));
+        let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
+
+        let pkt = encrypt_link_packet(
+            link_id, &key, &[link_state::KEEPALIVE_PROBE],
+            min_packet::CONTEXT_KEEPALIVE,
+        );
+        let mut nonce = NonceTracker::new();
+        let outcome = handle_incoming_link_data(
+            &pkt, &mut registry, None, &mut nonce, 0, false,
+        );
+
+        assert_eq!(outcome, LinkDataOutcome::default());
+        assert_eq!(
+            registry.get(&link_id).unwrap().last_inbound, inserted_inbound,
+            "probe на initiator-стороне не освежает last_inbound"
+        );
     }
 
     #[test]
