@@ -4,6 +4,7 @@
 //! в `min-cli`. Новые транспорты (BLE в Шаге 6) добавляют только impl `Transport`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -1304,6 +1305,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         mut commands,
     } = ctx;
 
+    // OPT-2-followup: ratchet-операции (MLS crypto + CAS-save) уходят в
+    // spawn_blocking, которому нужен 'static-клон identity. PrivateIdentity
+    // намеренно не Clone (key material) — Arc даёт shared-ref без копии
+    // ключей; `&me` в существующих call-сайтах коэрсится в &PrivateIdentity.
+    let me = Arc::new(me);
+
     let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
     let path_ttl = Duration::from_secs(config.path.ttl_secs);
     let our_transport_id = me.public().hash();
@@ -1503,6 +1510,34 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         info!(enabled, "FT-net4: background_delivery toggle применён");
                         continue;
                     }
+                    // OPT-2-followup: MLS encrypt + CAS-save уходят в
+                    // spawn_blocking, которому нужны owned Store/RatchetRegistry
+                    // — недостижимо через &mut в god-сигнатуре handle_command.
+                    // Перехват до dispatch (mirror SetBackgroundDelivery),
+                    // владение возвращается из хелпера.
+                    if let NodeCommand::SendLxmfSecure {
+                        send_id,
+                        recipient_hash,
+                        title: _title,
+                        content,
+                    } = command
+                    {
+                        let (st, reg) = handle_send_secure(
+                            send_id,
+                            recipient_hash,
+                            content,
+                            &me,
+                            store,
+                            ratchet_registry,
+                            &link_registry,
+                            &transport,
+                            &events_tx,
+                        )
+                        .await;
+                        store = st;
+                        ratchet_registry = reg;
+                        continue;
+                    }
                     handle_command(
                         command,
                         &me,
@@ -1519,7 +1554,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         &mut pending_secure_establish,
                         &mut ratchet_registry,
                         &mut group_registry,
-                        &link_registry,
                         &pathfinder_cfg,
                     ).await;
                 }
@@ -2005,31 +2039,48 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         if let Some(dk) =
                                             link_registry.derived_key(&link_id)
                                         {
-                                            let peer_lookup = |dh: &[u8; 16]| {
-                                                path_table.get(dh).map(|e| {
-                                                    let mut out = [0u8; 32];
-                                                    out.copy_from_slice(
-                                                        &e.public_identity.to_bytes()[32..],
+                                            // OPT-2-followup: on_link_message выполняет sync MLS
+                                            // decrypt + sync rusqlite save (persist_after_op →
+                                            // mls_state_save_cas) — уносим в spawn_blocking
+                                            // (block_in_place пинил worker и паниковал бы на
+                                            // current_thread runtime). Store/registry move-and-
+                                            // return через blocking-task; await инлайн сохраняет
+                                            // save-before-send порядок (A-S1-persist S3).
+                                            // peer_lookup не может ссылаться на path_table из
+                                            // 'static-замыкания — снапшот pubkey-половин
+                                            // (таблица мала: SEC-10 cap, mobile-mesh).
+                                            let peer_pubs: HashMap<[u8; 16], [u8; 32]> =
+                                                path_table
+                                                    .destinations()
+                                                    .map(|(dh, e)| {
+                                                        let mut out = [0u8; 32];
+                                                        out.copy_from_slice(
+                                                            &e.public_identity.to_bytes()[32..],
+                                                        );
+                                                        (*dh, out)
+                                                    })
+                                                    .collect();
+                                            let me_bg = Arc::clone(&me);
+                                            let token = data.encrypted_token;
+                                            let mut st = store;
+                                            let mut reg = ratchet_registry;
+                                            let (res, st_back, reg_back) =
+                                                tokio::task::spawn_blocking(move || {
+                                                    let r = reg.on_link_message(
+                                                        link_id,
+                                                        dk,
+                                                        &token,
+                                                        &me_bg,
+                                                        |dh| peer_pubs.get(dh).copied(),
+                                                        &mut st,
                                                     );
-                                                    out
+                                                    (r, st, reg)
                                                 })
-                                            };
-                                            // OPT-2: on_link_message выполняет sync MLS decrypt +
-                                            // sync rusqlite save (persist_after_op → mls_state_save_cas).
-                                            // block_in_place переносит другие async-задачи с этого
-                                            // worker'а ⇒ runtime не залипает. Требует multi_thread
-                                            // runtime (см. CONTINUITY: min-cli / min-ffi оба
-                                            // multi_thread; интеграционные тесты multi_thread).
-                                            match tokio::task::block_in_place(|| {
-                                                ratchet_registry.on_link_message(
-                                                    link_id,
-                                                    dk,
-                                                    &data.encrypted_token,
-                                                    &me,
-                                                    peer_lookup,
-                                                    &mut store,
-                                                )
-                                            }) {
+                                                .await
+                                                .expect("ratchet RX blocking task panicked");
+                                            store = st_back;
+                                            ratchet_registry = reg_back;
+                                            match res {
                                                 Ok(actions) => {
                                                     link_registry.note_inbound(
                                                         &link_id, std::time::Instant::now(),
@@ -2785,6 +2836,117 @@ fn drain_inbound_spool(
     }
 }
 
+/// A-S4c2 secure-send (`NodeCommand::SendLxmfSecure`), вынесен из
+/// `handle_command`: MLS encrypt + CAS-save синхронны и тяжёлые ⇒ уходят в
+/// `spawn_blocking`, которому нужны owned `Store`/`RatchetRegistry`
+/// (OPT-2-followup). Вызывается из cmd-арма `node_loop` (перехват до
+/// dispatch, mirror `SetBackgroundDelivery`); владение возвращается caller'у.
+/// await инлайн ⇒ save-before-send порядок (A-S1-persist S3) сохранён.
+///
+/// A-S4c2 scope: title не пробрасывается в LXMF wire (carry — UX заходит
+/// позже A-S4d). content + dest_hash достаточны для proof-of-flow gate.
+/// ttl/reply/attachments = carry. Strict-explicit: требует Established,
+/// NoSession → Failed, НЕ молчаливый fallback (carry [A-S4c2-auto-route]).
+#[allow(clippy::too_many_arguments)]
+async fn handle_send_secure<T: Transport>(
+    send_id: String,
+    recipient_hash: [u8; 16],
+    content: Vec<u8>,
+    me: &PrivateIdentity,
+    mut store: min_store::Store,
+    mut registry: RatchetRegistry,
+    link_registry: &LinkRegistry,
+    transport: &T,
+    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+) -> (min_store::Store, RatchetRegistry) {
+    if !registry.is_established(&recipient_hash) {
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: "no secure session to recipient \
+                             (вызовите EstablishSecureSession)"
+                        .into(),
+                },
+            },
+        );
+        return (store, registry);
+    }
+    // Build signed LXMF wire (как Resource-over-Link тело).
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let lxmf_wire = min_lxmf::build_with_ttl(me, recipient_hash, timestamp, &content, None);
+    let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
+        let r = registry.encrypt_app(&recipient_hash, &lxmf_wire, &mut store);
+        (r, store, registry)
+    })
+    .await
+    .expect("ratchet TX blocking task panicked");
+    let store = st_back;
+    let registry = reg_back;
+    let action = match res {
+        Ok(a) => a,
+        Err(e) => {
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Failed {
+                        reason: format!("ratchet encrypt: {e}"),
+                    },
+                },
+            );
+            return (store, registry);
+        }
+    };
+    let RatchetAction::SendOnLink {
+        link_id,
+        wrapper_flags,
+        plain,
+    } = action
+    else {
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: "ratchet encrypt: неожиданный action".into(),
+                },
+            },
+        );
+        return (store, registry);
+    };
+    let Some(link_key) = link_registry.derived_key(&link_id) else {
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: format!(
+                        "link {} session не активна (teardown?)",
+                        hex::encode(link_id)
+                    ),
+                },
+            },
+        );
+        return (store, registry);
+    };
+    let wrapped = wrap_for_ratchet(&plain, wrapper_flags, &link_key);
+    let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
+    transport.broadcast(pkt.to_bytes()).await;
+    emit(
+        events_tx,
+        NodeEvent::SendReceipt {
+            send_id,
+            status: SendStatus::Sending,
+        },
+    );
+    (store, registry)
+}
+
 /// Диспатч входящей команды от caller'а. Stage-4 Phase 3b: PathTable hit →
 /// собираем DataPacket и отправляем; PathTable miss → broadcast PathRequest,
 /// заводим/дополняем `PendingResolve` в `pending_path` (Phase 3d: несколько
@@ -2807,7 +2969,6 @@ async fn handle_command<T: Transport>(
     pending_secure_establish: &mut HashMap<[u8; 16], tokio::time::Instant>,
     ratchet_registry: &mut RatchetRegistry,
     group_registry: &mut crate::group_session::GroupRegistry,
-    link_registry: &LinkRegistry,
     pathfinder_cfg: &PathfinderConfig,
 ) {
     match cmd {
@@ -3339,101 +3500,13 @@ async fn handle_command<T: Transport>(
                 "ResolveContact: self-announce + (MISS) PathRequest broadcast"
             );
         }
-        NodeCommand::SendLxmfSecure {
-            send_id,
-            recipient_hash,
-            title: _title,
-            content,
-        } => {
-            // A-S4c2 scope: title не пробрасывается в LXMF wire (carry —
-            // UX заходит позже A-S4d). content + dest_hash достаточны для
-            // proof-of-flow gate. ttl/reply/attachments = carry.
-            // A-S4c2 strict-explicit: требует Established. NoSession → Failed,
-            // НЕ молчаливый fallback (carry [A-S4c2-auto-route]).
-            if !ratchet_registry.is_established(&recipient_hash) {
-                emit(
-                    events_tx,
-                    NodeEvent::SendReceipt {
-                        send_id,
-                        status: SendStatus::Failed {
-                            reason: "no secure session to recipient \
-                                     (вызовите EstablishSecureSession)"
-                                .into(),
-                        },
-                    },
-                );
-                return;
-            }
-            // Build signed LXMF wire (как Resource-over-Link тело).
-            let timestamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
-            let lxmf_wire =
-                min_lxmf::build_with_ttl(me, recipient_hash, timestamp, &content, None);
-            // OPT-2: encrypt_app выполняет sync MLS encrypt + sync rusqlite save
-            // (persist_after_op). block_in_place освобождает worker для других
-            // async-задач, не пиня runtime. Multi_thread runtime обязателен
-            // (см. CONTINUITY: min-cli / min-ffi оба multi_thread).
-            let action = match tokio::task::block_in_place(|| {
-                ratchet_registry.encrypt_app(&recipient_hash, &lxmf_wire, store)
-            }) {
-                Ok(a) => a,
-                Err(e) => {
-                    emit(
-                        events_tx,
-                        NodeEvent::SendReceipt {
-                            send_id,
-                            status: SendStatus::Failed {
-                                reason: format!("ratchet encrypt: {e}"),
-                            },
-                        },
-                    );
-                    return;
-                }
-            };
-            let RatchetAction::SendOnLink {
-                link_id,
-                wrapper_flags,
-                plain,
-            } = action
-            else {
-                emit(
-                    events_tx,
-                    NodeEvent::SendReceipt {
-                        send_id,
-                        status: SendStatus::Failed {
-                            reason: "ratchet encrypt: неожиданный action".into(),
-                        },
-                    },
-                );
-                return;
-            };
-            let Some(link_key) = link_registry.derived_key(&link_id) else {
-                emit(
-                    events_tx,
-                    NodeEvent::SendReceipt {
-                        send_id,
-                        status: SendStatus::Failed {
-                            reason: format!(
-                                "link {} session не активна (teardown?)",
-                                hex::encode(link_id)
-                            ),
-                        },
-                    },
-                );
-                return;
-            };
-            let wrapped = wrap_for_ratchet(&plain, wrapper_flags, &link_key);
-            let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
-            transport.broadcast(pkt.to_bytes()).await;
-            emit(
-                events_tx,
-                NodeEvent::SendReceipt {
-                    send_id,
-                    status: SendStatus::Sending,
-                },
-            );
+        NodeCommand::SendLxmfSecure { .. } => {
+            // OPT-2-followup: перехватывается в node_loop до dispatch
+            // (handle_send_secure — spawn_blocking требует owned Store/
+            // RatchetRegistry, недостижимо через &mut этой сигнатуры).
+            // Сюда не доходит; арм только для exhaustiveness. debug_assert
+            // ловит регресс в тестах, release — тихий no-op.
+            debug_assert!(false, "SendLxmfSecure должен перехватываться в node_loop");
         }
         NodeCommand::SendReadReceipt {
             peer_hash,
