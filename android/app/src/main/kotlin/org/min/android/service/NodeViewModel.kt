@@ -39,7 +39,6 @@ import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
-import uniffi.min_ffi.ReactionSide
 import uniffi.min_ffi.RosterInfo
 import uniffi.min_ffi.SendStatus
 
@@ -851,9 +850,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun reduce(ev: NodeEvent) {
         when (ev) {
             is NodeEvent.PeerConnected ->
-                _state.update { it.copy(running = true, peers = it.peers + ev.addr) }
+                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             is NodeEvent.PeerDisconnected ->
-                _state.update { it.copy(peers = it.peers - ev.addr) }
+                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             is NodeEvent.AnnounceReceived -> {
                 val name = ev.appData.ifBlank { ev.destinationHashHex.take(8) }
                 // FT-net3 bug-3a: персистим реальное announce-имя (не hex-
@@ -947,30 +946,18 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // MSGR-ATTACH-progress: убираем progress на финальный
                 // Delivered/Failed (Sending → progress продолжает
                 // прогрессировать через ResourceSendProgress events).
-                if (ev.status is SendStatus.Delivered || ev.status is SendStatus.Failed) {
-                    _state.update { it.copy(sendProgress = it.sendProgress - ev.sendId) }
-                }
+                _state.update { NodeStateReducer.applySendReceiptProgress(it, ev) }
                 publish()
             }
             is NodeEvent.ResourceSendProgress -> {
-                _state.update {
-                    it.copy(sendProgress = it.sendProgress + (ev.sendId to ev.progress))
-                }
+                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
             is NodeEvent.ResourceReceiveProgress -> {
                 // MSGR-ATTACH-progress-rx: progress >= 1.0 → следующее
                 // событие LxmfReceived принесёт payload, placeholder уже
                 // больше не нужен. Clear ту же запись (mirror Delivered
                 // для sender-side). Иначе апдейт прогресса.
-                _state.update {
-                    val cur = it.receiveProgress
-                    val next = if (ev.progress >= 1.0f) {
-                        cur - ev.rhashHex
-                    } else {
-                        cur + (ev.rhashHex to ev.progress)
-                    }
-                    it.copy(receiveProgress = next)
-                }
+                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
             is NodeEvent.OutboxLxmfTimestampSet -> {
                 // MSGR-REACT fresh-outbox-ts fix: Rust сообщает exact
@@ -994,17 +981,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // концах). Side определяет slot: Mine = текущее
                 // устройство, Theirs = peer. emoji="" ⇒ clear slot.
                 val list = msgMap[ev.peerHashHex] ?: return
-                val target = ev.targetTsF64
-                val i = list.indexOfFirst { m ->
-                    m.lxmfTimestampF64 != null
-                        && kotlin.math.abs(m.lxmfTimestampF64 - target) < 1e-9
-                }
-                if (i < 0) return // legacy/pre-v8 row либо ещё не в msgMap
-                val emoji = ev.emoji.ifEmpty { null }
-                list[i] = when (ev.side) {
-                    ReactionSide.MINE -> list[i].copy(reactionMineEmoji = emoji)
-                    ReactionSide.THEIRS -> list[i].copy(reactionTheirsEmoji = emoji)
-                }
+                val updated = NodeStateReducer.applyReaction(list, ev.targetTsF64, ev.side, ev.emoji)
+                if (updated === list) return // target не найден (legacy/pre-v8 либо ещё не в msgMap)
+                msgMap[ev.peerHashHex] = updated.toMutableList()
                 publish()
             }
             is NodeEvent.ReadReceiptApplied -> {
@@ -1020,60 +999,32 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 val target = ev.count.toInt()
                 if (target == 0) return
                 val list = msgMap[ev.peerHashHex] ?: return
-                val now = System.currentTimeMillis()
-                var marked = 0
-                for (i in list.indices) {
-                    val m = list[i]
-                    if (m.mine && m.readAtMs == null) {
-                        list[i] = m.copy(readAtMs = now)
-                        marked++
-                        if (marked >= target) break
-                    }
-                }
-                if (marked > 0) publish()
+                val updated = NodeStateReducer.applyReadReceipt(list, target, System.currentTimeMillis())
+                if (updated === list) return
+                msgMap[ev.peerHashHex] = updated.toMutableList()
+                publish()
             }
             is NodeEvent.SecureSessionEstablished -> {
-                _state.update {
-                    it.copy(
-                        secureSessions = it.secureSessions + ev.destHex,
-                        securePending = it.securePending - ev.destHex,
-                    )
-                }
+                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
             is NodeEvent.SecureSessionFailed -> {
-                _state.update {
-                    it.copy(
-                        securePending = it.securePending - ev.destHex,
-                        error = "Secure session: ${ev.reason}",
-                    )
-                }
+                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
             is NodeEvent.EditApplied -> {
                 // MSGR-EDITDEL: peer редактирует своё ранее присланное → находим
                 // ChatMsg по lxmf_timestamp_f64 == target_ts (тот же primitive
                 // что REACT), копируем editContent + editAtMs.
                 val list = msgMap[ev.peerHashHex] ?: return
-                val target = ev.targetTsF64
-                val i = list.indexOfFirst { m ->
-                    m.lxmfTimestampF64 != null
-                        && kotlin.math.abs(m.lxmfTimestampF64 - target) < 1e-9
-                }
-                if (i < 0) return
-                list[i] = list[i].copy(
-                    editContent = ev.newContent,
-                    editAtMs = ev.editAtMs,
-                )
+                val updated = NodeStateReducer.applyEdit(list, ev.targetTsF64, ev.newContent, ev.editAtMs)
+                if (updated === list) return
+                msgMap[ev.peerHashHex] = updated.toMutableList()
                 publish()
             }
             is NodeEvent.DeleteApplied -> {
                 val list = msgMap[ev.peerHashHex] ?: return
-                val target = ev.targetTsF64
-                val i = list.indexOfFirst { m ->
-                    m.lxmfTimestampF64 != null
-                        && kotlin.math.abs(m.lxmfTimestampF64 - target) < 1e-9
-                }
-                if (i < 0) return
-                list[i] = list[i].copy(deletedAtMs = ev.deletedAtMs)
+                val updated = NodeStateReducer.applyDelete(list, ev.targetTsF64, ev.deletedAtMs)
+                if (updated === list) return
+                msgMap[ev.peerHashHex] = updated.toMutableList()
                 publish()
             }
             is NodeEvent.TypingReceived -> {
@@ -1127,21 +1078,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // UI-3: append к posts для этого roster'а. Sender-verify
                 // уже сделан Rust-стороной (forge защищён). live-only;
                 // R-S4 carry — schema v11 roster_posts.
-                _state.update { st ->
-                    val cur = st.channelPosts[ev.rosterIdHex] ?: emptyList()
-                    val post = ChannelPost(
-                        id = "cp-${ev.timestampUnix}-${ev.sourceHashHex.take(8)}-${cur.size}",
-                        rosterIdHex = ev.rosterIdHex,
-                        sourceHashHex = ev.sourceHashHex,
-                        timestampUnix = ev.timestampUnix,
-                        content = ev.content,
-                        timeMs = System.currentTimeMillis(),
-                        relayedFromHex = ev.relayedFromHex,
-                    )
-                    st.copy(
-                        channelPosts = st.channelPosts + (ev.rosterIdHex to (cur + post)),
-                    )
-                }
+                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
             is NodeEvent.RosterMemberLeft -> {
                 // GROUP-leave-wire S3: owner получил уведомление member ушёл.
@@ -1331,23 +1268,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // F10 S2: incremental update — add to blocked-set. Idempotent
                 // (Set semantics); Rust эмит `inserted=false` если уже был, мы
                 // в любом случае oversize-safe.
-                val gid = ev.groupIdHex.lowercase()
-                val member = ev.memberDestHashHex.lowercase()
-                _state.update { st ->
-                    val current = st.groupBlocked[gid] ?: emptySet()
-                    st.copy(groupBlocked = st.groupBlocked + (gid to current + member))
-                }
+                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
             is NodeEvent.GroupMemberUnblocked -> {
-                val gid = ev.groupIdHex.lowercase()
-                val member = ev.memberDestHashHex.lowercase()
-                _state.update { st ->
-                    val current = st.groupBlocked[gid] ?: return@update st
-                    val updated = current - member
-                    val map = st.groupBlocked.toMutableMap()
-                    if (updated.isEmpty()) map.remove(gid) else map[gid] = updated
-                    st.copy(groupBlocked = map)
-                }
+                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
             is NodeEvent.GroupMemberBlockedReject -> {
                 // F10 S2: AddGroupMember был отбит admin-block check'ом на send-

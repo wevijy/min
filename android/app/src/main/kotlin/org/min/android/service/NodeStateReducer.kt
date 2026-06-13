@@ -1,0 +1,206 @@
+package org.min.android.service
+
+import org.min.android.ui.chat.ChatMsg
+import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.ReactionSide
+import uniffi.min_ffi.SendStatus
+
+/**
+ * DEBT-3: чистое ядро state-перехода [NodeViewModel].
+ *
+ * `reduce(state, event, nowMs) -> NodeUiState` (RORO) — детерминированная,
+ * без Android-зависимостей, тестируется без конструирования ViewModel.
+ *
+ * Граница (намеренно частичная — поведение сохраняется 1:1):
+ *  - ЗДЕСЬ живут только события, чей эффект — это переход полей самого
+ *    [NodeUiState] (peers/secureSessions/sendProgress/receiveProgress/
+ *    channelPosts/groupBlocked/…). Для не-обработанных событий [reduce]
+ *    возвращает `state` без изменений — их инлайн-ветки остаются в
+ *    [NodeViewModel.reduce] (FFI/store/нотификации/корутины).
+ *  - Сообщения чата хранятся в `NodeViewModel` как mutable `msgMap`
+ *    (`Map<peer, MutableList<ChatMsg>>`), вне [NodeUiState]. Поэтому
+ *    list-mutating события (LxmfReceived/SendReceipt-list-patch/Reaction/
+ *    Read/Edit/Delete/Typing/Screenshot/Announce) НЕ проходят через
+ *    [reduce]. Их чистая логика поиска-и-копирования вынесена сюда
+ *    отдельными pure-функциями ([applyReadReceipt]/[applyEdit]/
+ *    [applyDelete]/[applyReaction]) — ViewModel вызывает их, поведение
+ *    идентично, а тесты бьют по ним напрямую.
+ *
+ * `nowMs` инъектируется (а не `System.currentTimeMillis()` внутри),
+ * чтобы переход оставался чистой функцией и был детерминированно тестируем.
+ */
+object NodeStateReducer {
+
+    /**
+     * Чистый переход для событий, влияющих только на поля [NodeUiState].
+     * Не-обработанные варианты возвращают `state` неизменным (обрабатываются
+     * инлайн в [NodeViewModel.reduce] из-за побочных эффектов / mutable-списков).
+     */
+    fun reduce(state: NodeUiState, event: NodeEvent, nowMs: Long): NodeUiState =
+        when (event) {
+            is NodeEvent.PeerConnected ->
+                state.copy(running = true, peers = state.peers + event.addr)
+
+            is NodeEvent.PeerDisconnected ->
+                state.copy(peers = state.peers - event.addr)
+
+            is NodeEvent.ResourceSendProgress ->
+                state.copy(sendProgress = state.sendProgress + (event.sendId to event.progress))
+
+            is NodeEvent.ResourceReceiveProgress -> {
+                // MSGR-ATTACH-progress-rx: progress >= 1.0 → следующий
+                // LxmfReceived принесёт payload, placeholder уже не нужен.
+                val cur = state.receiveProgress
+                val next = if (event.progress >= 1.0f) {
+                    cur - event.rhashHex
+                } else {
+                    cur + (event.rhashHex to event.progress)
+                }
+                state.copy(receiveProgress = next)
+            }
+
+            is NodeEvent.SecureSessionEstablished ->
+                state.copy(
+                    secureSessions = state.secureSessions + event.destHex,
+                    securePending = state.securePending - event.destHex,
+                )
+
+            is NodeEvent.SecureSessionFailed ->
+                state.copy(
+                    securePending = state.securePending - event.destHex,
+                    error = "Secure session: ${event.reason}",
+                )
+
+            is NodeEvent.ChannelPostReceived -> {
+                // UI-3: append к posts для этого roster'а (live-only).
+                val cur = state.channelPosts[event.rosterIdHex] ?: emptyList()
+                val post = ChannelPost(
+                    id = "cp-${event.timestampUnix}-${event.sourceHashHex.take(8)}-${cur.size}",
+                    rosterIdHex = event.rosterIdHex,
+                    sourceHashHex = event.sourceHashHex,
+                    timestampUnix = event.timestampUnix,
+                    content = event.content,
+                    timeMs = nowMs,
+                    relayedFromHex = event.relayedFromHex,
+                )
+                state.copy(
+                    channelPosts = state.channelPosts + (event.rosterIdHex to (cur + post)),
+                )
+            }
+
+            is NodeEvent.GroupMemberBlocked -> {
+                // F10 S2: incremental add в blocked-set (idempotent, Set-семантика).
+                val gid = event.groupIdHex.lowercase()
+                val member = event.memberDestHashHex.lowercase()
+                val current = state.groupBlocked[gid] ?: emptySet()
+                state.copy(groupBlocked = state.groupBlocked + (gid to current + member))
+            }
+
+            is NodeEvent.GroupMemberUnblocked -> {
+                val gid = event.groupIdHex.lowercase()
+                val member = event.memberDestHashHex.lowercase()
+                val current = state.groupBlocked[gid] ?: return state
+                val updated = current - member
+                val map = state.groupBlocked.toMutableMap()
+                if (updated.isEmpty()) map.remove(gid) else map[gid] = updated
+                state.copy(groupBlocked = map)
+            }
+
+            else -> state
+        }
+
+    /**
+     * MSGR-ATTACH-progress: на финальный Delivered/Failed убираем запись
+     * прогресса отправки. Чистый срез [NodeEvent.SendReceipt] (патч самого
+     * msgMap-списка остаётся в ViewModel). Для не-финальных статусов — no-op.
+     */
+    fun applySendReceiptProgress(state: NodeUiState, event: NodeEvent.SendReceipt): NodeUiState =
+        if (event.status is SendStatus.Delivered || event.status is SendStatus.Failed) {
+            state.copy(sendProgress = state.sendProgress - event.sendId)
+        } else {
+            state
+        }
+
+    /**
+     * MSGR-READ: пометить наши (mine) сообщения прочитанными. Идём по тому же
+     * chronologically-ascending порядку, что и store, и помечаем первые
+     * `count` ещё-непрочитанных mine-строк `readAtMs = nowMs`. Возвращает
+     * новый список ИЛИ исходный инстанс, если ничего не помечено (caller так
+     * решает, надо ли publish()). `count == 0` ⇒ no-op (idempotent re-mark).
+     */
+    fun applyReadReceipt(list: List<ChatMsg>, count: Int, nowMs: Long): List<ChatMsg> {
+        if (count <= 0) return list
+        var marked = 0
+        val out = list.toMutableList()
+        for (i in out.indices) {
+            val m = out[i]
+            if (m.mine && m.readAtMs == null) {
+                out[i] = m.copy(readAtMs = nowMs)
+                marked++
+                if (marked >= count) break
+            }
+        }
+        return if (marked > 0) out else list
+    }
+
+    /**
+     * MSGR-EDITDEL: применить edit к сообщению с `lxmfTimestampF64 == targetTsF64`
+     * (cmp с эпсилоном 1e-9, как REACT). Если target не найден — исходный список.
+     */
+    fun applyEdit(
+        list: List<ChatMsg>,
+        targetTsF64: Double,
+        newContent: String,
+        editAtMs: Long,
+    ): List<ChatMsg> {
+        val i = indexOfTimestamp(list, targetTsF64)
+        if (i < 0) return list
+        val out = list.toMutableList()
+        out[i] = out[i].copy(editContent = newContent, editAtMs = editAtMs)
+        return out
+    }
+
+    /**
+     * MSGR-EDITDEL: пометить сообщение `targetTsF64` удалённым (`deletedAtMs`).
+     * Если target не найден — исходный список.
+     */
+    fun applyDelete(list: List<ChatMsg>, targetTsF64: Double, deletedAtMs: Long): List<ChatMsg> {
+        val i = indexOfTimestamp(list, targetTsF64)
+        if (i < 0) return list
+        val out = list.toMutableList()
+        out[i] = out[i].copy(deletedAtMs = deletedAtMs)
+        return out
+    }
+
+    /**
+     * MSGR-REACT: применить реакцию к сообщению `targetTsF64`. `side` задаёт
+     * слот (MINE=наше устройство, THEIRS=peer). Пустой `emoji` ⇒ снять слот.
+     * Если target не найден — исходный список.
+     */
+    fun applyReaction(
+        list: List<ChatMsg>,
+        targetTsF64: Double,
+        side: ReactionSide,
+        emoji: String,
+    ): List<ChatMsg> {
+        val i = indexOfTimestamp(list, targetTsF64)
+        if (i < 0) return list
+        val resolved = emoji.ifEmpty { null }
+        val out = list.toMutableList()
+        out[i] = when (side) {
+            ReactionSide.MINE -> out[i].copy(reactionMineEmoji = resolved)
+            ReactionSide.THEIRS -> out[i].copy(reactionTheirsEmoji = resolved)
+        }
+        return out
+    }
+
+    /**
+     * Индекс сообщения с `lxmfTimestampF64 == target` (эпсилон 1e-9) или -1.
+     * `null`-ts строки (legacy/pre-v8) пропускаются.
+     */
+    private fun indexOfTimestamp(list: List<ChatMsg>, target: Double): Int =
+        list.indexOfFirst { m ->
+            m.lxmfTimestampF64 != null &&
+                kotlin.math.abs(m.lxmfTimestampF64 - target) < 1e-9
+        }
+}

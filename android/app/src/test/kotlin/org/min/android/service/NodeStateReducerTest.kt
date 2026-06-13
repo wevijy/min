@@ -1,0 +1,181 @@
+package org.min.android.service
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.min.android.ui.chat.ChatMsg
+import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.ReactionSide
+import uniffi.min_ffi.SendStatus
+
+/**
+ * DEBT-3: регресс-сеть на чистое ядро [NodeStateReducer]. Бьёт по
+ * вынесенным переходам [NodeUiState] и по pure list-хелперам без
+ * конструирования [NodeViewModel] / Android-окружения.
+ */
+class NodeStateReducerTest {
+
+    private companion object {
+        const val NOW = 1_700_000_000_000L
+        const val PEER = "aa11bb22"
+        const val GID = "ff00ff00"
+        const val MEMBER = "ccddeeff"
+    }
+
+    private fun mine(ts: Double, read: Long? = null) = ChatMsg(
+        id = "m-$ts",
+        mine = true,
+        text = "out-$ts",
+        timeMs = 1L,
+        lxmfTimestampF64 = ts,
+        readAtMs = read,
+    )
+
+    private fun theirs(ts: Double) = ChatMsg(
+        id = "i-$ts",
+        mine = false,
+        text = "in-$ts",
+        timeMs = 1L,
+        lxmfTimestampF64 = ts,
+    )
+
+    // --- pure NodeUiState transitions -------------------------------------
+
+    @Test
+    fun peer_connected_adds_peer_and_sets_running() {
+        val next = NodeStateReducer.reduce(NodeUiState(), NodeEvent.PeerConnected(PEER), NOW)
+        assertTrue(next.running)
+        assertEquals(setOf(PEER), next.peers)
+    }
+
+    @Test
+    fun peer_disconnected_removes_peer() {
+        val start = NodeUiState(peers = setOf(PEER, "other"))
+        val next = NodeStateReducer.reduce(start, NodeEvent.PeerDisconnected(PEER), NOW)
+        assertEquals(setOf("other"), next.peers)
+    }
+
+    @Test
+    fun secure_session_established_moves_pending_to_established() {
+        val start = NodeUiState(securePending = setOf(PEER))
+        val next = NodeStateReducer.reduce(
+            start,
+            NodeEvent.SecureSessionEstablished(PEER, uniffi.min_ffi.LinkRole.INITIATOR),
+            NOW,
+        )
+        assertEquals(setOf(PEER), next.secureSessions)
+        assertTrue(next.securePending.isEmpty())
+    }
+
+    @Test
+    fun resource_receive_progress_clears_entry_on_complete() {
+        val start = NodeUiState(receiveProgress = mapOf("rh" to 0.4f))
+        val mid = NodeStateReducer.reduce(start, NodeEvent.ResourceReceiveProgress("rh", 0.7f), NOW)
+        assertEquals(0.7f, mid.receiveProgress["rh"])
+        val done = NodeStateReducer.reduce(mid, NodeEvent.ResourceReceiveProgress("rh", 1.0f), NOW)
+        assertNull(done.receiveProgress["rh"])
+    }
+
+    @Test
+    fun channel_post_received_appends_with_injected_now() {
+        val ev = NodeEvent.ChannelPostReceived(GID, "src1234567890", 1234.5, "hello", null)
+        val next = NodeStateReducer.reduce(NodeUiState(), ev, NOW)
+        val posts = next.channelPosts[GID]!!
+        assertEquals(1, posts.size)
+        assertEquals(NOW, posts[0].timeMs)
+        assertEquals("hello", posts[0].content)
+    }
+
+    @Test
+    fun group_member_blocked_then_unblocked_removes_empty_key() {
+        val blocked = NodeStateReducer.reduce(
+            NodeUiState(),
+            NodeEvent.GroupMemberBlocked(GID, MEMBER, true),
+            NOW,
+        )
+        assertEquals(setOf(MEMBER), blocked.groupBlocked[GID])
+        val unblocked = NodeStateReducer.reduce(
+            blocked,
+            NodeEvent.GroupMemberUnblocked(GID, MEMBER, true),
+            NOW,
+        )
+        assertNull(unblocked.groupBlocked[GID])
+    }
+
+    @Test
+    fun unhandled_event_returns_state_unchanged() {
+        val start = NodeUiState(peers = setOf(PEER))
+        val next = NodeStateReducer.reduce(start, NodeEvent.TypingReceived(PEER), NOW)
+        assertSame(start, next)
+    }
+
+    // --- SendReceipt progress slice ---------------------------------------
+
+    @Test
+    fun send_receipt_clears_progress_on_delivered() {
+        val start = NodeUiState(sendProgress = mapOf("s1" to 0.5f, "s2" to 0.9f))
+        val ev = NodeEvent.SendReceipt("s1", SendStatus.Delivered(uniffi.min_ffi.FfiProofKind.LXMF))
+        val next = NodeStateReducer.applySendReceiptProgress(start, ev)
+        assertNull(next.sendProgress["s1"])
+        assertEquals(0.9f, next.sendProgress["s2"])
+    }
+
+    @Test
+    fun send_receipt_keeps_progress_while_sending() {
+        val start = NodeUiState(sendProgress = mapOf("s1" to 0.5f))
+        val ev = NodeEvent.SendReceipt("s1", SendStatus.Sending)
+        val next = NodeStateReducer.applySendReceiptProgress(start, ev)
+        assertSame(start, next)
+    }
+
+    // --- pure list transforms ---------------------------------------------
+
+    @Test
+    fun read_receipt_marks_first_n_unread_mine() {
+        val list = listOf(mine(1.0), theirs(2.0), mine(3.0), mine(4.0))
+        val out = NodeStateReducer.applyReadReceipt(list, count = 2, nowMs = NOW)
+        assertEquals(NOW, out[0].readAtMs)
+        assertNull(out[1].readAtMs) // theirs untouched
+        assertEquals(NOW, out[2].readAtMs)
+        assertNull(out[3].readAtMs) // beyond count
+    }
+
+    @Test
+    fun read_receipt_zero_count_is_noop_same_instance() {
+        val list = listOf(mine(1.0))
+        assertSame(list, NodeStateReducer.applyReadReceipt(list, count = 0, nowMs = NOW))
+    }
+
+    @Test
+    fun edit_applied_patches_matching_timestamp() {
+        val list = listOf(theirs(10.0), theirs(20.0))
+        val out = NodeStateReducer.applyEdit(list, targetTsF64 = 20.0, newContent = "edited", editAtMs = NOW)
+        assertNull(out[0].editContent)
+        assertEquals("edited", out[1].editContent)
+        assertEquals(NOW, out[1].editAtMs)
+    }
+
+    @Test
+    fun edit_applied_missing_target_returns_same_instance() {
+        val list = listOf(theirs(10.0))
+        assertSame(list, NodeStateReducer.applyEdit(list, 999.0, "x", NOW))
+    }
+
+    @Test
+    fun delete_applied_marks_deleted_at() {
+        val list = listOf(theirs(10.0))
+        val out = NodeStateReducer.applyDelete(list, targetTsF64 = 10.0, deletedAtMs = NOW)
+        assertEquals(NOW, out[0].deletedAtMs)
+    }
+
+    @Test
+    fun reaction_mine_sets_then_clears_slot() {
+        val list = listOf(theirs(10.0))
+        val set = NodeStateReducer.applyReaction(list, 10.0, ReactionSide.MINE, "👍")
+        assertEquals("👍", set[0].reactionMineEmoji)
+        val cleared = NodeStateReducer.applyReaction(set, 10.0, ReactionSide.MINE, "")
+        assertNull(cleared[0].reactionMineEmoji)
+    }
+}
