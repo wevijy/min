@@ -39,9 +39,19 @@ val repoRoot = rootProject.projectDir.parentFile
 // проверять по `file`/timestamp .so (см. M2.6 verify).
 val buildMode =
     if (gradle.startParameter.taskNames.any { it.contains("Release") }) "release" else "debug"
+
+// jniLibs-каталог = выход syncNativeLibs (вход generateBindings).
+val jniLibsDir = file("src/main/jniLibs")
+
 val syncNativeLibs by tasks.registering(Exec::class) {
     workingDir = repoRoot
     commandLine("bash", "scripts/build-android.sh", buildMode, "all")
+    // Up-to-date: .so зависит от Rust-исходников + lock + режима сборки.
+    inputs.dir(repoRoot.resolve("crates")).withPropertyName("rustSources")
+    inputs.file(repoRoot.resolve("Cargo.toml")).withPropertyName("cargoToml")
+    inputs.file(repoRoot.resolve("Cargo.lock")).withPropertyName("cargoLock")
+    inputs.property("buildMode", buildMode)
+    outputs.dir(jniLibsDir).withPropertyName("jniLibs")
 }
 
 // Сгенерировать Kotlin-bindings из .so (namespace = min_ffi по crate-имени).
@@ -56,6 +66,9 @@ val generateBindings by tasks.registering(Exec::class) {
         "--language", "kotlin",
         "--out-dir", "android/min-core/src/main/kotlin",
     )
+    // Up-to-date: bindings зависят от arm64-.so; выход = сгенерированный пакет uniffi/.
+    inputs.file(jniLibsDir.resolve("arm64-v8a/libmin_ffi.so")).withPropertyName("arm64So")
+    outputs.dir(file("src/main/kotlin/uniffi")).withPropertyName("generatedBindings")
 }
 
 tasks.named("preBuild").configure {
