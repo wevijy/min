@@ -186,6 +186,18 @@ const MIN_MLS_LEFT_KEY: &str = "min:mls_left";
 /// (отправитель должен быть current member группы) гарантирует, что
 /// случайный пир не может «выкинуть» нас одним ack-only-LXMF.
 const MIN_MLS_KICKED_KEY: &str = "min:mls_kicked";
+/// GROUP-ROLES S2 (Min-extension): signed admin-действие смены роли участника.
+/// Носитель Path 2 (`plans/group-roles-permissions.md` §4-5). Форма —
+/// msgpack `array[bin group_id, bin target_dest_hash(16), uint new_role]`
+/// (зеркало `min:mls_welcome_relay` array-pair). `new_role` едет СЫРЫМ
+/// `u8` (wire-байт `Role::to_u8`: Owner=0/Admin=1/Member=2); этот слой не
+/// знает `Role` (нет dep на min-node) — конверсия + fail-closed на
+/// неизвестный/reserved байт = receive-handler S3 (`node.rs`). Reserved-байт
+/// (3=Moderator/4=Observer) ПРОХОДИТ codec (forward-compat), S3 дропает.
+/// Verified-only: SEC-5 strip в `from_parsed` (S3) — актор = `source_hash`,
+/// подпись неявно проверена. `min:` namespace ⇒ python-LXMF игнорит (red-line
+/// «wire = RNS/LXMF compat» цел).
+const MIN_ROLE_CHANGE_KEY: &str = "min:role_change";
 /// GROUP-FS F10 S4 (Min-extension): QR-invite acceptance — scanner шлёт
 /// inviter'у 32-байт token из `min://invite?token=…` QR-кода. Inviter
 /// (owner/admin) валидирует token против pending-table сгенерированных
@@ -421,6 +433,12 @@ pub struct LxmfMessage {
     /// (boolean-marker, mirror `typing`). Empty content/title. Receiver emit'ит
     /// `ScreenshotTaken`, НЕ inbox_insert. Forward-compat: нет/не bool ⇒ `false`.
     pub ss_taken: bool,
+    /// GROUP-ROLES S2: `Some(RoleChangeRef)` ⇒ signed admin-действие смены
+    /// роли (`min:role_change`). Empty content/title. `new_role` — сырой
+    /// wire-байт; семантику (`Role::from_u8` + иерархия `can`) + verified-only
+    /// strip применяет receive-handler S3 (`node.rs`). `None` для обычных
+    /// сообщений / не-Min / малформ (forward-compat: parse не падает).
+    pub role_change: Option<RoleChangeRef>,
 }
 
 /// GROUP-FS F6 S4: тройка `(target_dest_hash, welcome_bytes, group_id)`
@@ -438,6 +456,21 @@ pub struct WelcomeRelayRef {
     pub target_dest_hash: [u8; DESTINATION_LEN],
     pub welcome_bytes: Vec<u8>,
     pub group_id: Vec<u8>,
+}
+
+/// GROUP-ROLES S2: тройка `(group_id, target_dest_hash, new_role)` из
+/// `fields[0xFD]["min:role_change"]`. Носитель signed admin-действия смены
+/// роли (Path 2). `new_role` — СЫРОЙ wire-байт (`Role::to_u8`), НЕ
+/// валидируется здесь: codec-слой не знает семантику `Role` (нет dep на
+/// min-node), reserved/неизвестный байт проходит forward-compat и
+/// fail-closed'ится в receive-handler S3. Cap'ы by construction parse:
+/// `group_id` непустой ≤ [`MAX_GROUP_ID_BYTES`], `target` ровно
+/// [`DESTINATION_LEN`] байт.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoleChangeRef {
+    pub group_id: Vec<u8>,
+    pub target_dest_hash: [u8; DESTINATION_LEN],
+    pub new_role: u8,
 }
 
 /// GROUP-remove-wire: пара (roster_id_hex, member_identity_hex). Atomic:
@@ -968,6 +1001,29 @@ pub fn build_mls_kicked(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// GROUP-ROLES S2: signed смена роли — owner/admin шлёт каждому члену группы
+/// (fan-out caller per-member, mirror `build_mls_kicked`). `fields[0xFD]=
+/// {"min:role_change": [<group_id>, <target_dest_hash>, <new_role u8>]}`.
+/// Title/content пустые. `new_role` = `Role::to_u8` (0/1/2). `group_id`
+/// пустой/оверсайз ⇒ молча НЕ выписывается (forward-compat; target гарантирован
+/// типом). Receiver (S3) verify'ит подпись (актор = source_hash), проверяет
+/// `can(actor, PromoteDemote, target)` + иерархию `new_role ≤ actor`, иначе drop.
+pub fn build_role_change(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    group_id: &[u8],
+    target_dest_hash: &[u8; DESTINATION_LEN],
+    new_role: u8,
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        role_change: Some((group_id, target_dest_hash, new_role)),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// GROUP-FS F10 S4: invite-acceptance — scanner шлёт inviter'у 32-байт token
 /// из `min://invite` QR-кода. `fields[0xFD]={"min:qr_invite": <token>}`.
 /// Title/content пустые. Длина токена ≠ [`QR_INVITE_TOKEN_LEN`] ⇒ молча НЕ
@@ -1107,6 +1163,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         qr_invite_token: p.fields.qr_invite_token,
         noss: p.fields.noss,
         ss_taken: p.fields.ss_taken,
+        role_change: p.fields.role_change,
     })
 }
 
@@ -1234,6 +1291,8 @@ struct EncodePayloadArgs<'a> {
     mls_welcome_owner_override: Option<&'a [u8; DESTINATION_LEN]>,
     noss: Option<bool>,
     ss_taken: bool,
+    /// GROUP-ROLES S2: `(group_id, target_dest_hash, new_role u8)`.
+    role_change: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], u8)>,
 }
 
 fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
@@ -1266,6 +1325,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         mls_welcome_owner_override,
         noss,
         ss_taken,
+        role_change,
     } = args;
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1366,6 +1426,11 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // молча НЕ выписываем (sender-баг = wire-degradation; не сильный crash).
     let qr_tok: Option<&[u8]> = qr_invite_token
         .filter(|t| t.len() == QR_INVITE_TOKEN_LEN);
+    // GROUP-ROLES S2: role_change — group_id непустой ≤ MAX_GROUP_ID_BYTES
+    // (target длина гарантирована типом; new_role — любой u8, семантику
+    // проверяет S3). Невалид ⇒ молча НЕ выписываем (forward-compat).
+    let role_chg: Option<(&[u8], &[u8; DESTINATION_LEN], u8)> = role_change
+        .filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
@@ -1388,7 +1453,8 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         + u32::from(kicked.is_some())
         + u32::from(qr_tok.is_some())
         + u32::from(noss.is_some())
-        + u32::from(ss_taken);
+        + u32::from(ss_taken)
+        + u32::from(role_chg.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -1587,6 +1653,19 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
             rmp::encode::write_str(&mut buf, MIN_SS_TAKEN_KEY).expect("write min:ss_taken key");
             rmp::encode::write_bool(&mut buf, true).expect("write min:ss_taken value");
         }
+        // GROUP-ROLES S2: role_change — array[bin group_id, bin target_dest_hash,
+        // uint new_role]. В конце meta-map ⇒ все прежние комбинации без
+        // role_change остаются байт-идентичны (regression-safe; mirror F6 S4
+        // welcome_relay array-pattern). new_role — uint (НЕ строка), чтобы S3
+        // читал его как `Role::to_u8` байт.
+        if let Some((g, target, role)) = role_chg {
+            rmp::encode::write_str(&mut buf, MIN_ROLE_CHANGE_KEY)
+                .expect("write min:role_change key");
+            rmp::encode::write_array_len(&mut buf, 3).expect("write_array_len role_change");
+            rmp::encode::write_bin(&mut buf, g).expect("write role_change group_id");
+            rmp::encode::write_bin(&mut buf, target).expect("write role_change target");
+            rmp::encode::write_uint(&mut buf, u64::from(role)).expect("write role_change new_role");
+        }
     }
     buf
 }
@@ -1619,6 +1698,7 @@ struct MinFields {
     qr_invite_token: Option<Vec<u8>>,
     noss: Option<bool>,
     ss_taken: bool,
+    role_change: Option<RoleChangeRef>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -1709,6 +1789,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.qr_invite_token = m.qr_invite_token;
             out.noss = m.noss;
             out.ss_taken = m.ss_taken;
+            out.role_change = m.role_change;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -1854,6 +1935,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
         } else if key == MIN_SS_TAKEN_KEY.as_bytes() {
             // SCRSEC-2 уведомление: ожидаем bool true (mirror min:typing).
             out.ss_taken = parse_bool_slice(val).unwrap_or(false);
+        } else if key == MIN_ROLE_CHANGE_KEY.as_bytes() {
+            out.role_change = parse_role_change_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -2031,6 +2114,41 @@ fn parse_mls_kicked_slice(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     Some(raw)
+}
+
+/// GROUP-ROLES S2: `[bin group_id, bin target_dest_hash(16), uint new_role]`
+/// → [`RoleChangeRef`]. Любой структурный сбой ⇒ `None` (forward-compat,
+/// parse не падает). Cap'ы: `group_id` непустой ≤ [`MAX_GROUP_ID_BYTES`];
+/// `target` ровно [`DESTINATION_LEN`] байт; `new_role` влезает в `u8`
+/// (uint вне 0..=255 / отрицательный ⇒ `None`). **`new_role` НЕ валидируется
+/// по `Role`** — codec не знает семантику; reserved/неизвестный байт проходит,
+/// fail-closed на S3 (`Role::from_u8`).
+fn parse_role_change_slice(bytes: &[u8]) -> Option<RoleChangeRef> {
+    // declared-span gate (group_id + target + role uint + msgpack headers).
+    if bytes.len() as u64 > MAX_GROUP_ID_BYTES + DESTINATION_LEN as u64 + 32 {
+        return None;
+    }
+    let mut c = Cursor::new(bytes);
+    if rmp::decode::read_array_len(&mut c).ok()? != 3 {
+        return None;
+    }
+    let gid = read_bin_or_str(&mut c).ok()?;
+    if gid.is_empty() || (gid.len() as u64) > MAX_GROUP_ID_BYTES {
+        return None;
+    }
+    let target_raw = read_bin_or_str(&mut c).ok()?;
+    if target_raw.len() != DESTINATION_LEN {
+        return None;
+    }
+    let role_u64 = rmp::decode::read_int::<u64, _>(&mut c).ok()?;
+    let new_role = u8::try_from(role_u64).ok()?;
+    let mut target_dest_hash = [0u8; DESTINATION_LEN];
+    target_dest_hash.copy_from_slice(&target_raw);
+    Some(RoleChangeRef {
+        group_id: gid,
+        target_dest_hash,
+        new_role,
+    })
 }
 
 /// GROUP-FS F10 S4: bin → 32-байт QR-invite token. Длина ≠
@@ -3679,6 +3797,159 @@ mod tests {
             assert!(
                 !w.windows(15).any(|s| s == b"min:mls_kicked"),
                 "wire НЕ должен содержать min:mls_kicked"
+            );
+        }
+    }
+
+    // ===== GROUP-ROLES S2 unit tests: min:role_change =====
+
+    #[test]
+    fn build_role_change_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate(); // актор (owner/admin)
+        let dest = [5u8; 16]; // адресат fan-out'а
+        let target = [0x11u8; 16]; // чью роль меняют
+        let gid = b"sample-mls-group-id-bytes".to_vec();
+        let w = build_role_change(&alice, dest, 7.0, &gid, &target, 1 /* Admin */);
+        let m = parse(&w).expect("parse");
+        let rc = m.role_change.clone().expect("role_change parsed");
+        assert_eq!(rc.group_id, gid);
+        assert_eq!(rc.target_dest_hash, target);
+        assert_eq!(rc.new_role, 1);
+        assert!(m.title.is_empty() && m.content.is_empty());
+        assert!(m.mls_kicked.is_none(), "role_change не должен спутаться с kicked");
+        verify(&m, &alice.public(), &w).expect("signature verifies");
+    }
+
+    #[test]
+    fn role_change_golden_bytes() {
+        // Golden: байт-точная форма meta-фрагмента role_change. Пинит
+        // fixstr-ключ, array(3), bin8-framing и — главное — new_role как
+        // positive-fixint (0x02 Member), НЕ строку (`feedback_byte_constants_
+        // not_string_literals`). Ожидаемые байты выписаны независимо (литерал),
+        // не через encode_payload ⇒ non-circular.
+        let alice = PrivateIdentity::generate();
+        let dest = [5u8; 16];
+        let target = [0xABu8; 16];
+        let w = build_role_change(&alice, dest, 1.0, b"gid8", &target, 2 /* Member */);
+        let mut expected = vec![
+            0xAF, // fixstr len 15
+            b'm', b'i', b'n', b':', b'r', b'o', b'l', b'e', b'_', b'c', b'h', b'a', b'n', b'g',
+            b'e', 0x93, // array len 3
+            0xC4, 0x04, b'g', b'i', b'd', b'8', // bin8(4) group_id
+            0xC4, 0x10, // bin8(16) target_dest_hash
+        ];
+        expected.extend_from_slice(&target);
+        expected.push(0x02); // positive fixint new_role=2 (Member), НЕ str
+        assert!(
+            w.windows(expected.len()).any(|s| s == expected.as_slice()),
+            "golden byte-exact role_change-фрагмент не найден в wire"
+        );
+    }
+
+    #[test]
+    fn build_role_change_oversize_gid_dropped_at_encode() {
+        let alice = PrivateIdentity::generate();
+        let dest = [5u8; 16];
+        let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
+        let w = build_role_change(&alice, dest, 1.0, &huge, &[1u8; 16], 1);
+        let m = parse(&w).expect("parse");
+        assert!(m.role_change.is_none(), "oversize gid → encode drop");
+        assert!(!w.windows(15).any(|s| s == b"min:role_change"));
+    }
+
+    #[test]
+    fn build_role_change_empty_gid_dropped_at_encode() {
+        let alice = PrivateIdentity::generate();
+        let dest = [5u8; 16];
+        let w = build_role_change(&alice, dest, 1.0, &[], &[1u8; 16], 1);
+        let m = parse(&w).expect("parse");
+        assert!(m.role_change.is_none(), "empty gid → encode drop");
+    }
+
+    #[test]
+    fn role_change_reserved_role_byte_passthrough_at_decode() {
+        // Forward-compat: reserved/неизвестный role-байт (3=Moderator) ПРОХОДИТ
+        // codec как сырой u8 — fail-closed остаётся на S3 (Role::from_u8).
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:role_change").unwrap();
+        rmp::encode::write_array_len(&mut f, 3).unwrap();
+        rmp::encode::write_bin(&mut f, b"gid").unwrap();
+        rmp::encode::write_bin(&mut f, &[7u8; 16]).unwrap();
+        rmp::encode::write_uint(&mut f, 3).unwrap(); // reserved
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse не падает");
+        assert_eq!(m.role_change.expect("present").new_role, 3);
+    }
+
+    #[test]
+    fn role_change_bad_target_length_dropped_at_decode() {
+        // target=8 байт вместо 16 ⇒ малформ ⇒ None.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:role_change").unwrap();
+        rmp::encode::write_array_len(&mut f, 3).unwrap();
+        rmp::encode::write_bin(&mut f, b"gid").unwrap();
+        rmp::encode::write_bin(&mut f, &[0u8; 8]).unwrap(); // bad len!
+        rmp::encode::write_uint(&mut f, 1).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        assert!(m.role_change.is_none(), "bad target len → None");
+    }
+
+    #[test]
+    fn role_change_oversize_gid_dropped_at_decode() {
+        // Adversarial: sender проигнорировал cap.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:role_change").unwrap();
+        rmp::encode::write_array_len(&mut f, 3).unwrap();
+        let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
+        rmp::encode::write_bin(&mut f, &huge).unwrap();
+        rmp::encode::write_bin(&mut f, &[1u8; 16]).unwrap();
+        rmp::encode::write_uint(&mut f, 1).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse не падает");
+        assert!(m.role_change.is_none());
+    }
+
+    #[test]
+    fn role_change_role_too_big_dropped_at_decode() {
+        // new_role не влезает в u8 (300) ⇒ None (forward-compat).
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:role_change").unwrap();
+        rmp::encode::write_array_len(&mut f, 3).unwrap();
+        rmp::encode::write_bin(&mut f, b"gid").unwrap();
+        rmp::encode::write_bin(&mut f, &[1u8; 16]).unwrap();
+        rmp::encode::write_uint(&mut f, 300).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse не падает");
+        assert!(m.role_change.is_none(), "role > 255 → None");
+    }
+
+    #[test]
+    fn no_role_change_key_byte_identical() {
+        // Regression: role_change-ключ добавляется ТОЛЬКО когда set; прежние
+        // builders без role_change → wire НЕ содержит min:role_change.
+        let alice = PrivateIdentity::generate();
+        let dest = [3u8; 16];
+        let plain = build(&alice, dest, 1.0, b"hi");
+        let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
+        let kicked = build_mls_kicked(&alice, dest, 1.0, b"gid");
+        let typing = build_typing(&alice, dest, 1.0);
+        for w in [&plain, &with_ttl, &kicked, &typing] {
+            assert!(
+                !w.windows(15).any(|s| s == b"min:role_change"),
+                "wire НЕ должен содержать min:role_change"
             );
         }
     }
