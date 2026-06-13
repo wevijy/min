@@ -29,6 +29,8 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use min_identity::PrivateIdentity;
 use min_ratchet::{Identity, RatchetError, Session, WelcomeArtifacts};
+
+use crate::roles::{Openness, Role, RoleTable};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -252,6 +254,19 @@ struct GroupEntry {
     /// **fail-closed** при `None` — drop'ает kicked-hint вместо
     /// небезопасного fall-back на «любой verified member».
     owner_dest_hash: Option<[u8; 16]>,
+    /// GROUP-ROLES S1: per-group таблица ролей `member_dest_hash → Role`
+    /// (Owner/Admin/Member). Носитель авторизации (см. [`crate::roles`]).
+    /// На owner-стороне держится в синхроне с [`GroupEntry::dest_hash_map`]
+    /// (insert Member на add, remove на kick). На welcomed-стороне содержит
+    /// лишь `{owner → Owner}` (другие роли приедут signed `min:role_change`,
+    /// слайс S3). Persisted в blob V4; для legacy V1-V3 синтезируется
+    /// миграцией ([`derive_role_table`]). Enforcement (`can`) подключается
+    /// в S3 — в S1 поле только хранится round-trip без поведенческой связи.
+    role_table: RoleTable,
+    /// GROUP-ROLES S1: открытость группы (invite-право Member). Дефолт
+    /// `Closed` (текущее поведение invite owner-driven). Флип open↔closed —
+    /// будущий слайс (open question §8 дизайн-дока). Persisted в blob V4.
+    openness: Openness,
 }
 
 /// F8 S1: результат `remove_member`. Caller (`node_loop`) fan-out'ит
@@ -306,24 +321,60 @@ const ENTRY_BLOB_MAGIC_V2: &[u8] = b"min-ge-v2\0";
 /// валиден во всех версиях (decoder возвращает empty session).
 const ENTRY_BLOB_MAGIC_V3: &[u8] = b"min-ge-v3\0";
 
+/// GROUP-ROLES S1: V4 формат с добавлением `openness` + `role_table`
+/// (Owner/Admin/Member per-member).
+///
+/// V4 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
+/// blocked_entries([u8;16]*) | owner_present(u8) | [owner_dest_hash([u8;16])
+/// if owner_present==1] | openness(u8) | n_roles(u32) |
+/// role_entries([u8;16]+role(u8))* | session_len(u32) | session_blob`.
+///
+/// `openness`: 0=Closed, 1=Open. `role(u8)`: 0=Owner/1=Admin/2=Member
+/// ([`Role::to_u8`]). Неизвестный role-байт ⇒ запись пропускается (fail-open
+/// до Member на следующем `role_change`; decode не падает — forward-compat
+/// под зарезервированные 3/4). Tombstone blob (`b""`) валиден во всех версиях.
+const ENTRY_BLOB_MAGIC_V4: &[u8] = b"min-ge-v4\0";
+
+/// GROUP-ROLES S1: миграция V1-V3 → V4 role_table. Существующий owner →
+/// `Owner`; прочие известные dest_hash (ключи `dest_hash_map`) → `Member`.
+/// Owner вставляется последним ⇒ перекрывает Member, если owner попал и в map.
+fn derive_role_table(
+    owner_dest_hash: Option<[u8; 16]>,
+    map: &HashMap<[u8; 16], Vec<u8>>,
+) -> RoleTable {
+    let mut table = RoleTable::new();
+    for dh in map.keys() {
+        table.insert(*dh, Role::Member);
+    }
+    if let Some(owner) = owner_dest_hash {
+        table.insert(owner, Role::Owner);
+    }
+    table
+}
+
 fn encode_entry_blob(
     session_blob: &[u8],
     map: &HashMap<[u8; 16], Vec<u8>>,
     blocked: &BTreeSet<[u8; 16]>,
     owner_dest_hash: Option<[u8; 16]>,
+    role_table: &RoleTable,
+    openness: Openness,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(
-        ENTRY_BLOB_MAGIC_V3.len()
+        ENTRY_BLOB_MAGIC_V4.len()
             + 4
             + map.len() * 64
             + 4
             + blocked.len() * 16
             + 1
             + 16
+            + 1
+            + 4
+            + role_table.len() * 17
             + 4
             + session_blob.len(),
     );
-    out.extend_from_slice(ENTRY_BLOB_MAGIC_V3);
+    out.extend_from_slice(ENTRY_BLOB_MAGIC_V4);
     let n = u32::try_from(map.len()).expect("map.len fits u32 (group bounded)");
     out.extend_from_slice(&n.to_be_bytes());
     // Детерминированный порядок (test-stability + reproducible blob): sort
@@ -352,6 +403,15 @@ fn encode_entry_blob(
             out.push(0u8);
         }
     }
+    // GROUP-ROLES S1 (V4): openness + role_table.
+    out.push(openness.to_u8());
+    let nr = u32::try_from(role_table.len()).expect("role_table.len fits u32");
+    out.extend_from_slice(&nr.to_be_bytes());
+    // BTreeMap ⇒ детерминированный итератор (как blocked).
+    for (dh, role) in role_table {
+        out.extend_from_slice(dh.as_slice());
+        out.push(role.to_u8());
+    }
     let sl = u32::try_from(session_blob.len()).expect("session blob fits u32");
     out.extend_from_slice(&sl.to_be_bytes());
     out.extend_from_slice(session_blob);
@@ -366,6 +426,8 @@ type DecodedEntryBlob = (
     HashMap<[u8; 16], Vec<u8>>,
     BTreeSet<[u8; 16]>,
     Option<[u8; 16]>,
+    RoleTable,
+    Openness,
 );
 
 /// Зеркало [`encode_entry_blob`]. Используется production restart-restore
@@ -388,7 +450,119 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         ]))
     };
 
-    // V3 (current, SEC-1 P1): magic + map + blocked + owner + session.
+    // V4 (current, GROUP-ROLES S1): V3 + openness + role_table.
+    if blob.starts_with(ENTRY_BLOB_MAGIC_V4) {
+        let mut p = ENTRY_BLOB_MAGIC_V4.len();
+        let n = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
+        for _ in 0..n {
+            if blob.len() < p + 16 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v4: truncated dest_hash".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            let cl = read_u32(blob, p)? as usize;
+            p += 4;
+            if blob.len() < p + cl {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v4: truncated credential".into(),
+                ));
+            }
+            let cred = blob[p..p + cl].to_vec();
+            p += cl;
+            map.insert(dh, cred);
+        }
+        let nb = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut blocked = BTreeSet::new();
+        for _ in 0..nb {
+            if blob.len() < p + 16 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v4: truncated blocked dest_hash".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            blocked.insert(dh);
+        }
+        if blob.len() < p + 1 {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v4: truncated owner_present".into(),
+            ));
+        }
+        let owner_present = blob[p];
+        p += 1;
+        let owner = match owner_present {
+            0 => None,
+            1 => {
+                if blob.len() < p + 16 {
+                    return Err(GroupRegistryError::Registry(
+                        "decode_entry_blob v4: truncated owner_dest_hash".into(),
+                    ));
+                }
+                let mut o = [0u8; 16];
+                o.copy_from_slice(&blob[p..p + 16]);
+                p += 16;
+                Some(o)
+            }
+            other => {
+                return Err(GroupRegistryError::Registry(format!(
+                    "decode_entry_blob v4: bad owner_present flag {other}"
+                )));
+            }
+        };
+        // openness (u8).
+        if blob.len() < p + 1 {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v4: truncated openness".into(),
+            ));
+        }
+        let openness = Openness::from_u8(blob[p]).ok_or_else(|| {
+            GroupRegistryError::Registry(format!(
+                "decode_entry_blob v4: bad openness flag {}",
+                blob[p]
+            ))
+        })?;
+        p += 1;
+        // role_table.
+        let nr = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut role_table = RoleTable::new();
+        for _ in 0..nr {
+            if blob.len() < p + 17 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v4: truncated role entry".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            let role_byte = blob[p];
+            p += 1;
+            // Forward-compat: неизвестный/зарезервированный role-байт (3/4)
+            // — пропускаем запись (роль приедет signed `role_change`, S3),
+            // НЕ роняем blob.
+            if let Some(role) = Role::from_u8(role_byte) {
+                role_table.insert(dh, role);
+            }
+        }
+        let sl = read_u32(blob, p)? as usize;
+        p += 4;
+        if blob.len() < p + sl {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v4: truncated session blob".into(),
+            ));
+        }
+        let session_blob = blob[p..p + sl].to_vec();
+        return Ok((session_blob, map, blocked, owner, role_table, openness));
+    }
+
+    // V3 (legacy SEC-1 P1): magic + map + blocked + owner + session.
     if blob.starts_with(ENTRY_BLOB_MAGIC_V3) {
         let mut p = ENTRY_BLOB_MAGIC_V3.len();
         let n = read_u32(blob, p)? as usize;
@@ -465,7 +639,9 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ));
         }
         let session_blob = blob[p..p + sl].to_vec();
-        return Ok((session_blob, map, blocked, owner));
+        // V3→V4 миграция: роли синтезируются из owner+map, openness=Closed.
+        let role_table = derive_role_table(owner, &map);
+        return Ok((session_blob, map, blocked, owner, role_table, Openness::Closed));
     }
 
     // V2 (legacy F10-S1 эпоха): magic + map + blocked + session. owner = None.
@@ -517,7 +693,8 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ));
         }
         let session_blob = blob[p..p + sl].to_vec();
-        return Ok((session_blob, map, blocked, None));
+        let role_table = derive_role_table(None, &map);
+        return Ok((session_blob, map, blocked, None, role_table, Openness::Closed));
     }
 
     // V1 (legacy F8-эпоха): magic + map + session. Blocked не было.
@@ -555,11 +732,19 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ));
         }
         let session_blob = blob[p..p + sl].to_vec();
-        return Ok((session_blob, map, BTreeSet::new(), None));
+        let role_table = derive_role_table(None, &map);
+        return Ok((session_blob, map, BTreeSet::new(), None, role_table, Openness::Closed));
     }
 
     // Legacy F4–F6 raw Session::snapshot (без магии).
-    Ok((blob.to_vec(), HashMap::new(), BTreeSet::new(), None))
+    Ok((
+        blob.to_vec(),
+        HashMap::new(),
+        BTreeSet::new(),
+        None,
+        RoleTable::new(),
+        Openness::Closed,
+    ))
 }
 
 #[derive(Debug, Clone)]
@@ -707,7 +892,7 @@ impl GroupRegistry {
             if row.blob.is_empty() {
                 continue;
             }
-            let (session_blob, dest_hash_map, blocked, owner_dest_hash) =
+            let (session_blob, dest_hash_map, blocked, owner_dest_hash, role_table, openness) =
                 match decode_entry_blob(&row.blob) {
                     Ok(t) => t,
                     Err(e) => {
@@ -738,6 +923,8 @@ impl GroupRegistry {
                     previous_membership: row.previous_membership,
                     blocked,
                     owner_dest_hash,
+                    role_table,
+                    openness,
                 },
             );
             restored += 1;
@@ -770,11 +957,17 @@ impl GroupRegistry {
         let blocked: BTreeSet<[u8; 16]> = BTreeSet::new();
         // SEC-1 P1: owner = тот, кто создаёт группу = `me` (LXMF dest_hash).
         let owner_dest_hash = my_lxmf_dest_hash_for_owner(me);
+        // GROUP-ROLES S1: создатель = Owner; openness=Closed дефолт.
+        let mut role_table = RoleTable::new();
+        role_table.insert(owner_dest_hash, Role::Owner);
+        let openness = Openness::Closed;
         let blob = encode_entry_blob(
             &session_blob,
             &dest_hash_map,
             &blocked,
             Some(owner_dest_hash),
+            &role_table,
+            openness,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -797,6 +990,8 @@ impl GroupRegistry {
                 previous_membership: false,
                 blocked,
                 owner_dest_hash: Some(owner_dest_hash),
+                role_table,
+                openness,
             },
         );
 
@@ -880,6 +1075,9 @@ impl GroupRegistry {
         entry
             .dest_hash_map
             .insert(source, new_member_credential.clone());
+        // GROUP-ROLES S1: новый член = Member (or_insert — не клобберит,
+        // если роль уже задана прежним role_change при re-add).
+        entry.role_table.entry(source).or_insert(Role::Member);
 
         let session_blob = entry.session.snapshot()?;
         let blob = encode_entry_blob(
@@ -887,6 +1085,8 @@ impl GroupRegistry {
             &entry.dest_hash_map,
             &entry.blocked,
             entry.owner_dest_hash,
+            &entry.role_table,
+            entry.openness,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -948,7 +1148,22 @@ impl GroupRegistry {
         // unverified welcome'ы до handler'а ⇒ source_hash аутентичен.
         // None допустим (legacy/тесты) — entry будет fail-closed на
         // mls_kicked-handler'е.
-        let blob = encode_entry_blob(&session_blob, &dest_hash_map, &blocked, inviter_dest_hash);
+        // GROUP-ROLES S1: welcomed-member знает только owner (из inviter =
+        // owner в F4/F6) ⇒ role_table = {owner → Owner}. Остальные роли
+        // приедут signed `min:role_change` (S3). openness=Closed дефолт.
+        let mut role_table = RoleTable::new();
+        if let Some(owner) = inviter_dest_hash {
+            role_table.insert(owner, Role::Owner);
+        }
+        let openness = Openness::Closed;
+        let blob = encode_entry_blob(
+            &session_blob,
+            &dest_hash_map,
+            &blocked,
+            inviter_dest_hash,
+            &role_table,
+            openness,
+        );
 
         // F9: rejoin-aware save. Если row уже есть (мы ранее покидали группу
         // через leave_group → tombstone с prev=true), то новый Welcome
@@ -984,6 +1199,8 @@ impl GroupRegistry {
                 previous_membership,
                 blocked,
                 owner_dest_hash: inviter_dest_hash,
+                role_table,
+                openness,
             },
         );
 
@@ -1106,6 +1323,8 @@ impl GroupRegistry {
             &entry.dest_hash_map,
             &entry.blocked,
             entry.owner_dest_hash,
+            &entry.role_table,
+            entry.openness,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -1176,6 +1395,8 @@ impl GroupRegistry {
 
         // Map: удалить освободившийся dest_hash.
         entry.dest_hash_map.remove(&member_dest_hash);
+        // GROUP-ROLES S1: снять роль удалённого члена (consistency).
+        entry.role_table.remove(&member_dest_hash);
 
         let session_blob = entry.session.snapshot()?;
         let blob = encode_entry_blob(
@@ -1183,6 +1404,8 @@ impl GroupRegistry {
             &entry.dest_hash_map,
             &entry.blocked,
             entry.owner_dest_hash,
+            &entry.role_table,
+            entry.openness,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -1299,6 +1522,8 @@ impl GroupRegistry {
             &entry.dest_hash_map,
             &entry.blocked,
             entry.owner_dest_hash,
+            &entry.role_table,
+            entry.openness,
         );
         let epoch = entry.session.current_epoch();
         let new_version = store
@@ -1341,6 +1566,8 @@ impl GroupRegistry {
             &entry.dest_hash_map,
             &entry.blocked,
             entry.owner_dest_hash,
+            &entry.role_table,
+            entry.openness,
         );
         let epoch = entry.session.current_epoch();
         let new_version = store
@@ -1990,8 +2217,15 @@ mod tests {
         map.insert([1u8; 16], vec![0xAA; 32]);
         map.insert([2u8; 16], vec![0xBB; 32]);
         let session_stub = b"opaque-session-snapshot-bytes";
-        let blob = encode_entry_blob(session_stub, &map, &BTreeSet::new(), None);
-        let (sb, m, b, o) = decode_entry_blob(&blob).expect("decode");
+        let blob = encode_entry_blob(
+            session_stub,
+            &map,
+            &BTreeSet::new(),
+            None,
+            &RoleTable::new(),
+            Openness::Closed,
+        );
+        let (sb, m, b, o, _r, _op) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 2);
         assert_eq!(m.get(&[1u8; 16]), Some(&vec![0xAA; 32]));
@@ -2003,8 +2237,15 @@ mod tests {
     #[test]
     fn encode_decode_entry_blob_roundtrip_empty_map() {
         let session_stub = b"empty-map-snapshot";
-        let blob = encode_entry_blob(session_stub, &HashMap::new(), &BTreeSet::new(), None);
-        let (sb, m, b, o) = decode_entry_blob(&blob).expect("decode");
+        let blob = encode_entry_blob(
+            session_stub,
+            &HashMap::new(),
+            &BTreeSet::new(),
+            None,
+            &RoleTable::new(),
+            Openness::Closed,
+        );
+        let (sb, m, b, o, _r, _op) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert!(m.is_empty());
         assert!(b.is_empty());
@@ -2017,7 +2258,7 @@ mod tests {
         // вернуть raw как session_blob, map=empty (carry-friendly без
         // forced миграции дев-state'ов).
         let legacy = b"legacy-raw-session-without-magic";
-        let (sb, m, b, o) = decode_entry_blob(legacy).expect("legacy fallback");
+        let (sb, m, b, o, _r, _op) = decode_entry_blob(legacy).expect("legacy fallback");
         assert_eq!(sb, legacy);
         assert!(m.is_empty());
         assert!(b.is_empty());
@@ -2042,13 +2283,20 @@ mod tests {
         let mut blocked = BTreeSet::new();
         blocked.insert([9u8; 16]);
         blocked.insert([3u8; 16]);
-        let session_stub = b"v3-snapshot";
-        let blob = encode_entry_blob(session_stub, &map, &blocked, None);
-        assert!(
-            blob.starts_with(ENTRY_BLOB_MAGIC_V3),
-            "новый encode пишет V3 magic (SEC-1 P1)"
+        let session_stub = b"v4-snapshot";
+        let blob = encode_entry_blob(
+            session_stub,
+            &map,
+            &blocked,
+            None,
+            &RoleTable::new(),
+            Openness::Closed,
         );
-        let (sb, m, b, _o) = decode_entry_blob(&blob).expect("decode");
+        assert!(
+            blob.starts_with(ENTRY_BLOB_MAGIC_V4),
+            "новый encode пишет V4 magic (GROUP-ROLES S1)"
+        );
+        let (sb, m, b, _o, _r, _op) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 1);
         assert_eq!(b.len(), 2);
@@ -2070,7 +2318,7 @@ mod tests {
         let session_stub = b"v1-snapshot-bytes";
         v1.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v1.extend_from_slice(session_stub);
-        let (sb, m, b, o) = decode_entry_blob(&v1).expect("decode v1");
+        let (sb, m, b, o, _r, _op) = decode_entry_blob(&v1).expect("decode v1");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 1);
         assert!(b.is_empty(), "v1 blocked = empty by definition");
@@ -2082,11 +2330,18 @@ mod tests {
 
     #[test]
     fn sec1_encode_decode_entry_blob_v3_roundtrip_with_owner() {
-        let session_stub = b"v3-with-owner";
+        let session_stub = b"v4-with-owner";
         let owner = Some([0x7Fu8; 16]);
-        let blob = encode_entry_blob(session_stub, &HashMap::new(), &BTreeSet::new(), owner);
-        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V3));
-        let (sb, _m, _b, o) = decode_entry_blob(&blob).expect("decode v3");
+        let blob = encode_entry_blob(
+            session_stub,
+            &HashMap::new(),
+            &BTreeSet::new(),
+            owner,
+            &RoleTable::new(),
+            Openness::Closed,
+        );
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V4));
+        let (sb, _m, _b, o, _r, _op) = decode_entry_blob(&blob).expect("decode v4");
         assert_eq!(sb, session_stub);
         assert_eq!(o, owner, "owner_dest_hash round-trip");
     }
@@ -2100,9 +2355,105 @@ mod tests {
         let session_stub = b"v2-snapshot";
         v2.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v2.extend_from_slice(session_stub);
-        let (sb, _m, _b, o) = decode_entry_blob(&v2).expect("decode v2");
+        let (sb, _m, _b, o, _r, _op) = decode_entry_blob(&v2).expect("decode v2");
         assert_eq!(sb, session_stub);
         assert!(o.is_none(), "V2 ⇒ owner=None (legacy fail-closed)");
+    }
+
+    // ===== GROUP-ROLES S1 entry_blob V4 (role_table + openness) =====
+
+    #[test]
+    fn roles_s1_encode_decode_v4_roundtrip_roles_and_openness() {
+        let mut role_table = RoleTable::new();
+        role_table.insert([0x10; 16], Role::Owner);
+        role_table.insert([0x20; 16], Role::Admin);
+        role_table.insert([0x30; 16], Role::Member);
+        let mut map = HashMap::new();
+        map.insert([0x20; 16], vec![0xAB; 8]);
+        let session_stub = b"v4-roles-snapshot";
+        let blob = encode_entry_blob(
+            session_stub,
+            &map,
+            &BTreeSet::new(),
+            Some([0x10; 16]),
+            &role_table,
+            Openness::Open,
+        );
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V4));
+        let (sb, _m, _b, o, rt, op) = decode_entry_blob(&blob).expect("decode v4");
+        assert_eq!(sb, session_stub);
+        assert_eq!(o, Some([0x10; 16]));
+        assert_eq!(op, Openness::Open, "openness round-trip");
+        assert_eq!(rt, role_table, "role_table round-trip exact");
+    }
+
+    #[test]
+    fn roles_s1_v3_to_v4_migration_synthesizes_roles() {
+        // Собрать V3-blob руками: owner=X, map={A,B}. Декодер должен
+        // синтезировать role_table: X→Owner, A/B→Member, openness=Closed.
+        let owner = [0x7A; 16];
+        let a = [0x01; 16];
+        let b = [0x02; 16];
+        let mut v3 = ENTRY_BLOB_MAGIC_V3.to_vec();
+        v3.extend_from_slice(&2u32.to_be_bytes()); // n_map=2
+        for dh in [a, b] {
+            v3.extend_from_slice(&dh);
+            v3.extend_from_slice(&4u32.to_be_bytes());
+            v3.extend_from_slice(&[0xCC; 4]);
+        }
+        v3.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
+        v3.push(1u8); // owner_present=1
+        v3.extend_from_slice(&owner);
+        let session_stub = b"v3-migrate-snapshot";
+        v3.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
+        v3.extend_from_slice(session_stub);
+
+        let (sb, _m, _b, o, rt, op) = decode_entry_blob(&v3).expect("decode v3");
+        assert_eq!(sb, session_stub);
+        assert_eq!(o, Some(owner));
+        assert_eq!(op, Openness::Closed, "миграция ⇒ Closed по умолчанию");
+        assert_eq!(rt.get(&owner), Some(&Role::Owner));
+        assert_eq!(rt.get(&a), Some(&Role::Member));
+        assert_eq!(rt.get(&b), Some(&Role::Member));
+        assert_eq!(rt.len(), 3);
+    }
+
+    #[test]
+    fn roles_s1_v4_forward_compat_skips_reserved_role_byte() {
+        // role-байт 3 (зарезервированный Moderator) ⇒ запись пропущена,
+        // blob не падает (forward-compat); известные роли остаются.
+        let mut v4 = ENTRY_BLOB_MAGIC_V4.to_vec();
+        v4.extend_from_slice(&0u32.to_be_bytes()); // n_map=0
+        v4.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
+        v4.push(0u8); // owner_present=0
+        v4.push(Openness::Closed.to_u8()); // openness
+        v4.extend_from_slice(&2u32.to_be_bytes()); // n_roles=2
+        v4.extend_from_slice(&[0x55; 16]);
+        v4.push(3u8); // reserved/unknown → skip
+        v4.extend_from_slice(&[0x66; 16]);
+        v4.push(Role::Admin.to_u8()); // known → kept
+        let session_stub = b"fwd-compat";
+        v4.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
+        v4.extend_from_slice(session_stub);
+
+        let (sb, _m, _b, _o, rt, _op) = decode_entry_blob(&v4).expect("decode v4 fwd");
+        assert_eq!(sb, session_stub);
+        assert_eq!(rt.len(), 1, "неизвестный role-байт пропущен");
+        assert_eq!(rt.get(&[0x66; 16]), Some(&Role::Admin));
+        assert!(!rt.contains_key(&[0x55; 16]));
+    }
+
+    #[test]
+    fn roles_s1_v4_rejects_truncated_role_entry() {
+        // n_roles=1, но запись обрезана (нет role-байта) → Err.
+        let mut bad = ENTRY_BLOB_MAGIC_V4.to_vec();
+        bad.extend_from_slice(&0u32.to_be_bytes()); // n_map=0
+        bad.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
+        bad.push(0u8); // owner_present=0
+        bad.push(0u8); // openness=Closed
+        bad.extend_from_slice(&1u32.to_be_bytes()); // n_roles=1
+        bad.extend_from_slice(&[0x55; 16]); // dest_hash, но role-байт отсутствует
+        assert!(decode_entry_blob(&bad).is_err(), "truncated role entry → Err");
     }
 
     #[test]
@@ -2136,7 +2487,7 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        let (_, _, blocked, _) = decode_entry_blob(&row.blob).expect("decode row");
+        let (_, _, blocked, _, _, _) = decode_entry_blob(&row.blob).expect("decode row");
         assert!(blocked.contains(&target), "blocked persisted in blob");
 
         // Unblock.
@@ -2147,7 +2498,7 @@ mod tests {
         assert!(!reg.is_blocked(&gid, &target));
 
         let row2 = store.mls_group_load(&gid).unwrap().unwrap();
-        let (_, _, blocked2, _) = decode_entry_blob(&row2.blob).expect("decode row2");
+        let (_, _, blocked2, _, _, _) = decode_entry_blob(&row2.blob).expect("decode row2");
         assert!(blocked2.is_empty(), "blocked очищен в blob");
 
         // Idempotent unblock неизвестного.
@@ -2417,14 +2768,17 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        // SEC-1 P1: новый encode пишет V3 magic (расширение под owner_dest_hash).
+        // GROUP-ROLES S1: новый encode пишет V4 magic (openness + role_table).
         assert!(
-            row.blob.starts_with(ENTRY_BLOB_MAGIC_V3),
-            "blob префиксован ENTRY_MAGIC_V3 (SEC-1 P1 формат)"
+            row.blob.starts_with(ENTRY_BLOB_MAGIC_V4),
+            "blob префиксован ENTRY_MAGIC_V4 (GROUP-ROLES S1 формат)"
         );
-        let (_, map, _, _) = decode_entry_blob(&row.blob).expect("decode");
+        let (_, map, _, _, role_table, _) = decode_entry_blob(&row.blob).expect("decode");
         assert_eq!(map.len(), 1, "alice persist'нула ровно 1 entry (bob)");
         assert!(map.contains_key(&bob_dest), "bob_dest → credential");
+        // bob добавлен как Member; alice (owner) тоже в таблице как Owner.
+        assert_eq!(role_table.get(&bob_dest), Some(&Role::Member));
+        assert_eq!(role_table.values().filter(|r| **r == Role::Owner).count(), 1);
     }
 
     // ===== F9 S1 unit tests =====

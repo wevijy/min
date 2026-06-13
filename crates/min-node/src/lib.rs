@@ -21,6 +21,7 @@ pub mod pathfinder;
 pub mod propagation;
 pub mod ratchet_session;
 pub mod relay;
+pub mod roles;
 pub mod resource_session;
 pub mod sender;
 pub mod spool;
