@@ -25,12 +25,22 @@
 //! Commit fan-out существующим членам — НЕ F4 (в 2-node first-invite
 //! «существующих» нет). Это F6 (multi-recipient distribution).
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use min_identity::PrivateIdentity;
 use min_ratchet::{Identity, RatchetError, Session, WelcomeArtifacts};
 
-use crate::roles::{can, Action, GroupCtx, GroupKind, Openness, Role, RoleTable};
+use crate::roles::{can, Action, GroupCtx, GroupKind, Openness, Role};
+
+/// GROUP-ROLES S6a: per-member роль + LWW-ordering токен. `ts` = подписанный
+/// LXMF `timestamp` того `min:role_change`, что установил роль (msgpack_payload[0]
+/// под Ed25519-подписью ⇒ relayer/replayer не подделает). Конвергенция/replay-
+/// защита ([`GroupRegistry::apply_role_change`]): входящий change применяется ⇔
+/// доминирует над хранимым — строго новее по `ts`, либо на точном равенстве `ts`
+/// побеждает более ограничительная роль (least-privilege tiebreak, детерминизм
+/// без хранения актора). Legacy/migrated роли = `ts 0.0` (любой реальный signed
+/// change их перекрывает). roles.rs остаётся чистой политикой (без I/O/ordering).
+type StoredRoleTable = BTreeMap<[u8; 16], (Role, f64)>;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -262,7 +272,7 @@ struct GroupEntry {
     /// слайс S3). Persisted в blob V4; для legacy V1-V3 синтезируется
     /// миграцией ([`derive_role_table`]). Enforcement (`can`) подключается
     /// в S3 — в S1 поле только хранится round-trip без поведенческой связи.
-    role_table: RoleTable,
+    role_table: StoredRoleTable,
     /// GROUP-ROLES S1: открытость группы (invite-право Member). Дефолт
     /// `Closed` (текущее поведение invite owner-driven). Флип open↔closed —
     /// будущий слайс (open question §8 дизайн-дока). Persisted в blob V4.
@@ -356,19 +366,35 @@ const ENTRY_BLOB_MAGIC_V3: &[u8] = b"min-ge-v3\0";
 /// под зарезервированные 3/4). Tombstone blob (`b""`) валиден во всех версиях.
 const ENTRY_BLOB_MAGIC_V4: &[u8] = b"min-ge-v4\0";
 
-/// GROUP-ROLES S1: миграция V1-V3 → V4 role_table. Существующий owner →
-/// `Owner`; прочие известные dest_hash (ключи `dest_hash_map`) → `Member`.
-/// Owner вставляется последним ⇒ перекрывает Member, если owner попал и в map.
+/// GROUP-ROLES S6a: V5 формат — role entry расширен LWW-токеном `ts` (f64
+/// LXMF-timestamp, 8 байт `to_bits` LE) после role-байта.
+///
+/// V5 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
+/// blocked_entries([u8;16]*) | owner_present(u8) | [owner_dest_hash([u8;16])
+/// if owner_present==1] | openness(u8) | n_roles(u32) |
+/// role_entries([u8;16] + role(u8) + ts_bits(u64 LE))* | session_len(u32) |
+/// session_blob`.
+///
+/// Отличие от V4 — только +8 байт `ts` на role-запись (25 vs 17). V4-blob'ы
+/// читаются legacy-веткой [`decode_entry_blob`] с `ts=0.0`. Tombstone (`b""`)
+/// валиден во всех версиях.
+const ENTRY_BLOB_MAGIC_V5: &[u8] = b"min-ge-v5\0";
+
+/// GROUP-ROLES S1 (S6a: +ts): миграция V1-V4 → V5 role_table. Существующий
+/// owner → `Owner`; прочие известные dest_hash (ключи `dest_hash_map`) →
+/// `Member`. Owner вставляется последним ⇒ перекрывает Member, если owner
+/// попал и в map. Все migrated-роли получают `ts 0.0` (S6a LWW-baseline —
+/// любой реальный signed `role_change` с `ts>0` их перекроет).
 fn derive_role_table(
     owner_dest_hash: Option<[u8; 16]>,
     map: &HashMap<[u8; 16], Vec<u8>>,
-) -> RoleTable {
-    let mut table = RoleTable::new();
+) -> StoredRoleTable {
+    let mut table = StoredRoleTable::new();
     for dh in map.keys() {
-        table.insert(*dh, Role::Member);
+        table.insert(*dh, (Role::Member, 0.0));
     }
     if let Some(owner) = owner_dest_hash {
-        table.insert(owner, Role::Owner);
+        table.insert(owner, (Role::Owner, 0.0));
     }
     table
 }
@@ -378,11 +404,11 @@ fn encode_entry_blob(
     map: &HashMap<[u8; 16], Vec<u8>>,
     blocked: &BTreeSet<[u8; 16]>,
     owner_dest_hash: Option<[u8; 16]>,
-    role_table: &RoleTable,
+    role_table: &StoredRoleTable,
     openness: Openness,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(
-        ENTRY_BLOB_MAGIC_V4.len()
+        ENTRY_BLOB_MAGIC_V5.len()
             + 4
             + map.len() * 64
             + 4
@@ -391,11 +417,11 @@ fn encode_entry_blob(
             + 16
             + 1
             + 4
-            + role_table.len() * 17
+            + role_table.len() * 25
             + 4
             + session_blob.len(),
     );
-    out.extend_from_slice(ENTRY_BLOB_MAGIC_V4);
+    out.extend_from_slice(ENTRY_BLOB_MAGIC_V5);
     let n = u32::try_from(map.len()).expect("map.len fits u32 (group bounded)");
     out.extend_from_slice(&n.to_be_bytes());
     // Детерминированный порядок (test-stability + reproducible blob): sort
@@ -424,14 +450,16 @@ fn encode_entry_blob(
             out.push(0u8);
         }
     }
-    // GROUP-ROLES S1 (V4): openness + role_table.
+    // GROUP-ROLES S1 (V4): openness + role_table; S6a (V5): +ts на запись.
     out.push(openness.to_u8());
     let nr = u32::try_from(role_table.len()).expect("role_table.len fits u32");
     out.extend_from_slice(&nr.to_be_bytes());
     // BTreeMap ⇒ детерминированный итератор (как blocked).
-    for (dh, role) in role_table {
+    for (dh, (role, ts)) in role_table {
         out.extend_from_slice(dh.as_slice());
         out.push(role.to_u8());
+        // LWW-токен: f64 bits LE (детерминированно, сравнение как f64 при decode).
+        out.extend_from_slice(&ts.to_bits().to_le_bytes());
     }
     let sl = u32::try_from(session_blob.len()).expect("session blob fits u32");
     out.extend_from_slice(&sl.to_be_bytes());
@@ -447,7 +475,7 @@ type DecodedEntryBlob = (
     HashMap<[u8; 16], Vec<u8>>,
     BTreeSet<[u8; 16]>,
     Option<[u8; 16]>,
-    RoleTable,
+    StoredRoleTable,
     Openness,
 );
 
@@ -471,7 +499,125 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         ]))
     };
 
-    // V4 (current, GROUP-ROLES S1): V3 + openness + role_table.
+    // V5 (current, GROUP-ROLES S6a): V4 + per-role LWW-токен ts (f64 bits LE).
+    if blob.starts_with(ENTRY_BLOB_MAGIC_V5) {
+        let mut p = ENTRY_BLOB_MAGIC_V5.len();
+        let n = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
+        for _ in 0..n {
+            if blob.len() < p + 16 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v5: truncated dest_hash".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            let cl = read_u32(blob, p)? as usize;
+            p += 4;
+            if blob.len() < p + cl {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v5: truncated credential".into(),
+                ));
+            }
+            let cred = blob[p..p + cl].to_vec();
+            p += cl;
+            map.insert(dh, cred);
+        }
+        let nb = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut blocked = BTreeSet::new();
+        for _ in 0..nb {
+            if blob.len() < p + 16 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v5: truncated blocked dest_hash".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            blocked.insert(dh);
+        }
+        if blob.len() < p + 1 {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v5: truncated owner_present".into(),
+            ));
+        }
+        let owner_present = blob[p];
+        p += 1;
+        let owner = match owner_present {
+            0 => None,
+            1 => {
+                if blob.len() < p + 16 {
+                    return Err(GroupRegistryError::Registry(
+                        "decode_entry_blob v5: truncated owner_dest_hash".into(),
+                    ));
+                }
+                let mut o = [0u8; 16];
+                o.copy_from_slice(&blob[p..p + 16]);
+                p += 16;
+                Some(o)
+            }
+            other => {
+                return Err(GroupRegistryError::Registry(format!(
+                    "decode_entry_blob v5: bad owner_present flag {other}"
+                )));
+            }
+        };
+        // openness (u8).
+        if blob.len() < p + 1 {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v5: truncated openness".into(),
+            ));
+        }
+        let openness = Openness::from_u8(blob[p]).ok_or_else(|| {
+            GroupRegistryError::Registry(format!(
+                "decode_entry_blob v5: bad openness flag {}",
+                blob[p]
+            ))
+        })?;
+        p += 1;
+        // role_table (S6a: каждая запись 25 байт — dest_hash + role + ts_bits).
+        let nr = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut role_table = StoredRoleTable::new();
+        for _ in 0..nr {
+            if blob.len() < p + 25 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v5: truncated role entry".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            let role_byte = blob[p];
+            p += 1;
+            let mut ts_bytes = [0u8; 8];
+            ts_bytes.copy_from_slice(&blob[p..p + 8]);
+            p += 8;
+            let ts = f64::from_bits(u64::from_le_bytes(ts_bytes));
+            // NaN/Inf не возникают из валидного encode (LXMF ts конечен,
+            // migration=0.0); защитно нормализуем мусор к 0.0 (oldest).
+            let ts = if ts.is_finite() { ts } else { 0.0 };
+            // Forward-compat: неизвестный/зарезервированный role-байт (3/4) —
+            // пропускаем запись (роль приедет signed `role_change`), НЕ роняем blob.
+            if let Some(role) = Role::from_u8(role_byte) {
+                role_table.insert(dh, (role, ts));
+            }
+        }
+        let sl = read_u32(blob, p)? as usize;
+        p += 4;
+        if blob.len() < p + sl {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v5: truncated session blob".into(),
+            ));
+        }
+        let session_blob = blob[p..p + sl].to_vec();
+        return Ok((session_blob, map, blocked, owner, role_table, openness));
+    }
+
+    // V4 (legacy, GROUP-ROLES S1; S6a: декодим с ts=0.0): V3 + openness + role_table.
     if blob.starts_with(ENTRY_BLOB_MAGIC_V4) {
         let mut p = ENTRY_BLOB_MAGIC_V4.len();
         let n = read_u32(blob, p)? as usize;
@@ -553,7 +699,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         // role_table.
         let nr = read_u32(blob, p)? as usize;
         p += 4;
-        let mut role_table = RoleTable::new();
+        let mut role_table = StoredRoleTable::new();
         for _ in 0..nr {
             if blob.len() < p + 17 {
                 return Err(GroupRegistryError::Registry(
@@ -567,9 +713,9 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             p += 1;
             // Forward-compat: неизвестный/зарезервированный role-байт (3/4)
             // — пропускаем запись (роль приедет signed `role_change`, S3),
-            // НЕ роняем blob.
+            // НЕ роняем blob. S6a: V4-записи без ts ⇒ baseline ts=0.0.
             if let Some(role) = Role::from_u8(role_byte) {
-                role_table.insert(dh, role);
+                role_table.insert(dh, (role, 0.0));
             }
         }
         let sl = read_u32(blob, p)? as usize;
@@ -763,7 +909,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         HashMap::new(),
         BTreeSet::new(),
         None,
-        RoleTable::new(),
+        StoredRoleTable::new(),
         Openness::Closed,
     ))
 }
@@ -979,8 +1125,9 @@ impl GroupRegistry {
         // SEC-1 P1: owner = тот, кто создаёт группу = `me` (LXMF dest_hash).
         let owner_dest_hash = my_lxmf_dest_hash_for_owner(me);
         // GROUP-ROLES S1: создатель = Owner; openness=Closed дефолт.
-        let mut role_table = RoleTable::new();
-        role_table.insert(owner_dest_hash, Role::Owner);
+        // S6a: owner закреплён owner-pin'ом ⇒ его ts не участвует в LWW (baseline 0.0).
+        let mut role_table = StoredRoleTable::new();
+        role_table.insert(owner_dest_hash, (Role::Owner, 0.0));
         let openness = Openness::Closed;
         let blob = encode_entry_blob(
             &session_blob,
@@ -1098,7 +1245,7 @@ impl GroupRegistry {
             .insert(source, new_member_credential.clone());
         // GROUP-ROLES S1: новый член = Member (or_insert — не клобберит,
         // если роль уже задана прежним role_change при re-add).
-        entry.role_table.entry(source).or_insert(Role::Member);
+        entry.role_table.entry(source).or_insert((Role::Member, 0.0));
 
         let session_blob = entry.session.snapshot()?;
         let blob = encode_entry_blob(
@@ -1172,9 +1319,9 @@ impl GroupRegistry {
         // GROUP-ROLES S1: welcomed-member знает только owner (из inviter =
         // owner в F4/F6) ⇒ role_table = {owner → Owner}. Остальные роли
         // приедут signed `min:role_change` (S3). openness=Closed дефолт.
-        let mut role_table = RoleTable::new();
+        let mut role_table = StoredRoleTable::new();
         if let Some(owner) = inviter_dest_hash {
-            role_table.insert(owner, Role::Owner);
+            role_table.insert(owner, (Role::Owner, 0.0));
         }
         let openness = Openness::Closed;
         let blob = encode_entry_blob(
@@ -1468,8 +1615,20 @@ impl GroupRegistry {
     ///
     /// **Граница S3:** enforcement против ТОЛЬКО локального role-знания.
     /// Полная синхронизация role_table между всеми членами (welcomed-сторона
-    /// знает лишь `{owner→Owner}`) — слайсы S4 (fan-out) / S5 (anchor) / S6
-    /// (convergence). Реплей-защита дубликата `role_change` — S6.
+    /// знает лишь `{owner→Owner}`) — слайсы S4 (fan-out) / S5 (anchor).
+    ///
+    /// **S6a (convergence/replay):** `ts` = подписанный LXMF-timestamp этого
+    /// `role_change` (receive передаёт `lxmf.timestamp`, send — общий `now_f64`).
+    /// После authz применяем смену ⇔ входящий **доминирует** над хранимым
+    /// `(role, last_ts)`: `ts > last_ts`, либо на равном `ts` — более
+    /// ограничительная роль (least-privilege tiebreak ⇒ детерминированная
+    /// конвергенция без хранения актора). Stale/replay (не доминирует) ⇒
+    /// `Ok(None)` без event. Доминирующий-же-роль-новее-ts → persist `ts`
+    /// (без event) — держит LWW-регистр на максимуме, чтобы порядок прихода
+    /// не влиял на финальное состояние.
+    // S6a: +`ts` довёл до 8 параметров; bundling в RORO-struct = churn 2
+    // call-site'ов + тестов без выигрыша читаемости (как прочие node.rs-хендлеры).
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_role_change(
         &mut self,
         group_id: &[u8],
@@ -1477,6 +1636,7 @@ impl GroupRegistry {
         actor_identity: &[u8; 16],
         target_dest: &[u8; 16],
         new_role_byte: u8,
+        ts: f64,
         store: &mut min_store::Store,
     ) -> Result<Option<Role>, RoleChangeReject> {
         let entry = self
@@ -1498,20 +1658,21 @@ impl GroupRegistry {
             entry
                 .role_table
                 .get(actor_dest)
-                .copied()
+                .map(|(r, _)| *r)
                 .unwrap_or(Role::Member)
         };
 
         // target: owner-pin защищает owner от понижения (даже если ключ в
-        // role_table = identity_hash). Иначе дефолт Member.
-        let target_role = if entry.owner_dest_hash == Some(*target_dest) {
-            Role::Owner
+        // role_table = identity_hash). Иначе дефолт Member. S6a: тянем и
+        // хранимый `last_ts` (дефолт 0.0 для отсутствующих/owner-pin) для LWW.
+        let (target_role, stored_ts) = if entry.owner_dest_hash == Some(*target_dest) {
+            (Role::Owner, 0.0)
         } else {
             entry
                 .role_table
                 .get(target_dest)
                 .copied()
-                .unwrap_or(Role::Member)
+                .unwrap_or((Role::Member, 0.0))
         };
 
         // ctx: PromoteDemote игнорит openness/kind, но передаём реальную
@@ -1528,14 +1689,23 @@ impl GroupRegistry {
             return Err(RoleChangeReject::NewRoleAboveActor);
         }
 
-        // No-op: target уже в этой роли — persist/event не нужны.
-        if target_role == new_role {
+        // S6a LWW/replay: применяем ⇔ входящий доминирует над хранимым
+        // `(role, last_ts)` — строго новее по ts, либо на равном ts более
+        // ограничительная роль (least-privilege tiebreak; ранги уникальны 0/1/2
+        // ⇒ равный ранг = та же роль = no-change). Не доминирует (stale/replay/
+        // дубликат) ⇒ Ok(None) без мутации. Доминирующий-же-роль-новее-ts
+        // персистится (ts-bump, без event) — иначе порядок прихода расходил бы
+        // финальное состояние между узлами (см. S6a-тесты конвергенции).
+        let dominates =
+            ts > stored_ts || (ts == stored_ts && new_role.rank() < target_role.rank());
+        if !dominates {
             return Ok(None);
         }
+        let role_changed = new_role != target_role;
 
-        entry.role_table.insert(*target_dest, new_role);
+        entry.role_table.insert(*target_dest, (new_role, ts));
         // Session не менялся — re-snapshot даёт те же байты; CAS перезаписывает
-        // entry blob V4 с обновлённой role_table на той же epoch.
+        // entry blob V5 с обновлённой role_table на той же epoch.
         let session_blob = entry
             .session
             .snapshot()
@@ -1560,7 +1730,9 @@ impl GroupRegistry {
             .map_err(|e| RoleChangeReject::Persist(format!("mls_group_save_cas: {e}")))?;
         entry.persisted_version = new_version;
 
-        Ok(Some(new_role))
+        // Event только если роль реально изменилась (ts-bump той же роли —
+        // тихий persist, node.rs не эмитит GroupRoleChanged).
+        Ok(if role_changed { Some(new_role) } else { None })
     }
 
     /// GROUP-ROLES S4: эффективная роль `dest` в группе по локальной
@@ -1572,7 +1744,13 @@ impl GroupRegistry {
         if entry.owner_dest_hash == Some(*dest) {
             return Some(Role::Owner);
         }
-        Some(entry.role_table.get(dest).copied().unwrap_or(Role::Member))
+        Some(
+            entry
+                .role_table
+                .get(dest)
+                .map(|(r, _)| *r)
+                .unwrap_or(Role::Member),
+        )
     }
 
     /// GROUP-ROLES S4: credentials (Ed25519 sign-pubkey) всех членов группы
@@ -2116,7 +2294,7 @@ mod tests {
             .get_mut(&gid)
             .unwrap()
             .role_table
-            .insert(member_dest, Role::Member);
+            .insert(member_dest, (Role::Member, 0.0));
         (owner, reg, store, gid, owner_dest, member_dest)
     }
 
@@ -2130,14 +2308,12 @@ mod tests {
                 &owner_dest,
                 &member_dest,
                 Role::Admin.to_u8(),
+                1_000.0,
                 &mut store,
             )
             .expect("authorized promote");
         assert_eq!(res, Some(Role::Admin));
-        assert_eq!(
-            reg.groups.get(&gid).unwrap().role_table.get(&member_dest),
-            Some(&Role::Admin),
-        );
+        assert_eq!(reg.role_of(&gid, &member_dest), Some(Role::Admin));
     }
 
     #[test]
@@ -2153,13 +2329,14 @@ mod tests {
                 &attacker,
                 &member_dest,
                 Role::Admin.to_u8(),
+                1_000.0,
                 &mut store,
             )
             .unwrap_err();
         assert!(matches!(err, RoleChangeReject::NotAuthorized));
         assert_eq!(
-            reg.groups.get(&gid).unwrap().role_table.get(&member_dest),
-            Some(&Role::Member),
+            reg.role_of(&gid, &member_dest),
+            Some(Role::Member),
             "форж не изменил роль",
         );
     }
@@ -2173,7 +2350,7 @@ mod tests {
             .get_mut(&gid)
             .unwrap()
             .role_table
-            .insert(admin_dest, Role::Admin);
+            .insert(admin_dest, (Role::Admin, 0.0));
         let err = reg
             .apply_role_change(
                 &gid,
@@ -2181,6 +2358,7 @@ mod tests {
                 &admin_dest,
                 &member_dest,
                 Role::Owner.to_u8(),
+                1_000.0,
                 &mut store,
             )
             .unwrap_err();
@@ -2196,8 +2374,8 @@ mod tests {
         let admin_b = [0x2bu8; 16];
         {
             let rt = &mut reg.groups.get_mut(&gid).unwrap().role_table;
-            rt.insert(admin_a, Role::Admin);
-            rt.insert(admin_b, Role::Admin);
+            rt.insert(admin_a, (Role::Admin, 0.0));
+            rt.insert(admin_b, (Role::Admin, 0.0));
         }
         let err = reg
             .apply_role_change(
@@ -2206,6 +2384,7 @@ mod tests {
                 &admin_a,
                 &admin_b,
                 Role::Member.to_u8(),
+                1_000.0,
                 &mut store,
             )
             .unwrap_err();
@@ -2221,7 +2400,7 @@ mod tests {
             .get_mut(&gid)
             .unwrap()
             .role_table
-            .insert(admin_dest, Role::Admin);
+            .insert(admin_dest, (Role::Admin, 0.0));
         let err = reg
             .apply_role_change(
                 &gid,
@@ -2229,6 +2408,7 @@ mod tests {
                 &admin_dest,
                 &owner_dest,
                 Role::Member.to_u8(),
+                1_000.0,
                 &mut store,
             )
             .unwrap_err();
@@ -2241,7 +2421,7 @@ mod tests {
         // авторизации.
         let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
         let err = reg
-            .apply_role_change(&gid, &owner_dest, &owner_dest, &member_dest, 3, &mut store)
+            .apply_role_change(&gid, &owner_dest, &owner_dest, &member_dest, 3, 1_000.0, &mut store)
             .unwrap_err();
         assert!(matches!(err, RoleChangeReject::ReservedRole(3)));
     }
@@ -2256,6 +2436,7 @@ mod tests {
                 &owner_dest,
                 &member_dest,
                 Role::Member.to_u8(),
+                1_000.0,
                 &mut store,
             )
             .expect("ok");
@@ -2272,6 +2453,7 @@ mod tests {
                 &owner_dest,
                 &member_dest,
                 Role::Admin.to_u8(),
+                1_000.0,
                 &mut store,
             )
             .unwrap_err();
@@ -2287,6 +2469,7 @@ mod tests {
             &owner_dest,
             &member_dest,
             Role::Admin.to_u8(),
+            1_000.0,
             &mut store,
         )
         .expect("ok");
@@ -2295,8 +2478,8 @@ mod tests {
         let mut reg2 = GroupRegistry::new();
         reg2.restore_from_store(&owner, &store).expect("restore");
         assert_eq!(
-            reg2.groups.get(&gid).unwrap().role_table.get(&member_dest),
-            Some(&Role::Admin),
+            reg2.role_of(&gid, &member_dest),
+            Some(Role::Admin),
             "роль пережила persist+restore",
         );
     }
@@ -2317,10 +2500,163 @@ mod tests {
             &owner_dest,
             &member_dest,
             Role::Admin.to_u8(),
+            1_000.0,
             &mut store,
         )
         .expect("promote");
         assert_eq!(reg.role_of(&gid, &member_dest), Some(Role::Admin));
+    }
+
+    /// S6a helper: применить последовательность `(role_byte, ts)` от owner к
+    /// member на СВЕЖЕЙ группе и вернуть финальную роль member'а. Используется
+    /// для проверки конвергенции (порядок прихода не должен влиять на исход).
+    fn final_member_role_after(seq: &[(u8, f64)]) -> Role {
+        let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
+        for (role, ts) in seq {
+            let _ = reg.apply_role_change(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &member_dest,
+                *role,
+                *ts,
+                &mut store,
+            );
+        }
+        reg.role_of(&gid, &member_dest).unwrap()
+    }
+
+    #[test]
+    fn role_change_replay_dropped_no_persist() {
+        // S6a: тот же signed change (идентичный ts) повторно ⇒ replay-drop —
+        // Ok(None), роль не меняется, persist НЕ происходит (версия стоит).
+        let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
+        let first = reg
+            .apply_role_change(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &member_dest,
+                Role::Admin.to_u8(),
+                1_000.0,
+                &mut store,
+            )
+            .expect("first apply");
+        assert_eq!(first, Some(Role::Admin));
+        let ver = reg.groups.get(&gid).unwrap().persisted_version;
+        let replay = reg
+            .apply_role_change(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &member_dest,
+                Role::Admin.to_u8(),
+                1_000.0,
+                &mut store,
+            )
+            .expect("replay ⇒ Ok(None)");
+        assert_eq!(replay, None, "replay не эмитит event");
+        assert_eq!(reg.role_of(&gid, &member_dest), Some(Role::Admin));
+        assert_eq!(
+            reg.groups.get(&gid).unwrap().persisted_version,
+            ver,
+            "replay не персистит (версия не двигается)",
+        );
+    }
+
+    #[test]
+    fn role_change_stale_ts_dropped() {
+        // S6a: change со СТАРЫМ ts (< хранимого) ⇒ stale-drop, состояние цело.
+        let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
+        reg.apply_role_change(
+            &gid,
+            &owner_dest,
+            &owner_dest,
+            &member_dest,
+            Role::Admin.to_u8(),
+            2_000.0,
+            &mut store,
+        )
+        .expect("promote@2000");
+        let stale = reg
+            .apply_role_change(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &member_dest,
+                Role::Member.to_u8(),
+                1_000.0,
+                &mut store,
+            )
+            .expect("stale ⇒ Ok(None)");
+        assert_eq!(stale, None);
+        assert_eq!(
+            reg.role_of(&gid, &member_dest),
+            Some(Role::Admin),
+            "stale-демоут не понизил роль",
+        );
+    }
+
+    #[test]
+    fn role_change_newer_ts_wins_lww() {
+        // S6a: change с БОЛЬШИМ ts применяется (LWW «later wins»).
+        let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
+        reg.apply_role_change(
+            &gid,
+            &owner_dest,
+            &owner_dest,
+            &member_dest,
+            Role::Admin.to_u8(),
+            1_000.0,
+            &mut store,
+        )
+        .expect("promote@1000");
+        let demote = reg
+            .apply_role_change(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &member_dest,
+                Role::Member.to_u8(),
+                2_000.0,
+                &mut store,
+            )
+            .expect("demote@2000");
+        assert_eq!(demote, Some(Role::Member), "новее по ts ⇒ применяется");
+        assert_eq!(reg.role_of(&gid, &member_dest), Some(Role::Member));
+    }
+
+    #[test]
+    fn role_change_converges_regardless_of_arrival_order() {
+        // S6a: два узла видят одни и те же signed-changes в РАЗНОМ порядке —
+        // финал идентичен (LWW по подписанному ts). Ключевое свойство S6a.
+        let forward = final_member_role_after(&[
+            (Role::Admin.to_u8(), 1_000.0),
+            (Role::Member.to_u8(), 2_000.0),
+        ]);
+        let reverse = final_member_role_after(&[
+            (Role::Member.to_u8(), 2_000.0),
+            (Role::Admin.to_u8(), 1_000.0),
+        ]);
+        assert_eq!(forward, reverse, "конвергенция: порядок прихода не влияет");
+        assert_eq!(forward, Role::Member, "побеждает change с большим ts");
+    }
+
+    #[test]
+    fn role_change_equal_ts_tiebreak_least_privilege() {
+        // S6a: конкурентные changes с ОДИНАКОВЫМ ts ⇒ детерминированно
+        // побеждает более ограничительная роль (least-privilege tiebreak),
+        // независимо от порядка прихода.
+        let ab = final_member_role_after(&[
+            (Role::Admin.to_u8(), 5_000.0),
+            (Role::Member.to_u8(), 5_000.0),
+        ]);
+        let ba = final_member_role_after(&[
+            (Role::Member.to_u8(), 5_000.0),
+            (Role::Admin.to_u8(), 5_000.0),
+        ]);
+        assert_eq!(ab, Role::Member);
+        assert_eq!(ba, Role::Member, "tie ⇒ least privilege в обоих порядках");
     }
 
     #[test]
@@ -2620,7 +2956,7 @@ mod tests {
             &map,
             &BTreeSet::new(),
             None,
-            &RoleTable::new(),
+            &StoredRoleTable::new(),
             Openness::Closed,
         );
         let (sb, m, b, o, _r, _op) = decode_entry_blob(&blob).expect("decode");
@@ -2640,7 +2976,7 @@ mod tests {
             &HashMap::new(),
             &BTreeSet::new(),
             None,
-            &RoleTable::new(),
+            &StoredRoleTable::new(),
             Openness::Closed,
         );
         let (sb, m, b, o, _r, _op) = decode_entry_blob(&blob).expect("decode");
@@ -2687,12 +3023,12 @@ mod tests {
             &map,
             &blocked,
             None,
-            &RoleTable::new(),
+            &StoredRoleTable::new(),
             Openness::Closed,
         );
         assert!(
-            blob.starts_with(ENTRY_BLOB_MAGIC_V4),
-            "новый encode пишет V4 magic (GROUP-ROLES S1)"
+            blob.starts_with(ENTRY_BLOB_MAGIC_V5),
+            "новый encode пишет V5 magic (GROUP-ROLES S6a)"
         );
         let (sb, m, b, _o, _r, _op) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
@@ -2735,11 +3071,11 @@ mod tests {
             &HashMap::new(),
             &BTreeSet::new(),
             owner,
-            &RoleTable::new(),
+            &StoredRoleTable::new(),
             Openness::Closed,
         );
-        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V4));
-        let (sb, _m, _b, o, _r, _op) = decode_entry_blob(&blob).expect("decode v4");
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V5));
+        let (sb, _m, _b, o, _r, _op) = decode_entry_blob(&blob).expect("decode v5");
         assert_eq!(sb, session_stub);
         assert_eq!(o, owner, "owner_dest_hash round-trip");
     }
@@ -2758,17 +3094,20 @@ mod tests {
         assert!(o.is_none(), "V2 ⇒ owner=None (legacy fail-closed)");
     }
 
-    // ===== GROUP-ROLES S1 entry_blob V4 (role_table + openness) =====
+    // ===== GROUP-ROLES S1/S6a entry_blob V5 (role_table + openness + ts) =====
 
     #[test]
-    fn roles_s1_encode_decode_v4_roundtrip_roles_and_openness() {
-        let mut role_table = RoleTable::new();
-        role_table.insert([0x10; 16], Role::Owner);
-        role_table.insert([0x20; 16], Role::Admin);
-        role_table.insert([0x30; 16], Role::Member);
+    fn roles_s6a_encode_decode_v5_roundtrip_roles_openness_ts() {
+        // S6a: per-role ts (LWW-токен) переживает encode→decode байт-точно
+        // (хранится через to_bits/from_bits). Owner ts=0.0 (owner-pin), прочие
+        // — реальные/синтетические значения.
+        let mut role_table = StoredRoleTable::new();
+        role_table.insert([0x10; 16], (Role::Owner, 0.0));
+        role_table.insert([0x20; 16], (Role::Admin, 1_700_000_000.5));
+        role_table.insert([0x30; 16], (Role::Member, 42.0));
         let mut map = HashMap::new();
         map.insert([0x20; 16], vec![0xAB; 8]);
-        let session_stub = b"v4-roles-snapshot";
+        let session_stub = b"v5-roles-snapshot";
         let blob = encode_entry_blob(
             session_stub,
             &map,
@@ -2777,12 +3116,12 @@ mod tests {
             &role_table,
             Openness::Open,
         );
-        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V4));
-        let (sb, _m, _b, o, rt, op) = decode_entry_blob(&blob).expect("decode v4");
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V5));
+        let (sb, _m, _b, o, rt, op) = decode_entry_blob(&blob).expect("decode v5");
         assert_eq!(sb, session_stub);
         assert_eq!(o, Some([0x10; 16]));
         assert_eq!(op, Openness::Open, "openness round-trip");
-        assert_eq!(rt, role_table, "role_table round-trip exact");
+        assert_eq!(rt, role_table, "role_table+ts round-trip exact");
     }
 
     #[test]
@@ -2810,9 +3149,10 @@ mod tests {
         assert_eq!(sb, session_stub);
         assert_eq!(o, Some(owner));
         assert_eq!(op, Openness::Closed, "миграция ⇒ Closed по умолчанию");
-        assert_eq!(rt.get(&owner), Some(&Role::Owner));
-        assert_eq!(rt.get(&a), Some(&Role::Member));
-        assert_eq!(rt.get(&b), Some(&Role::Member));
+        // S6a: migrated роли = baseline ts 0.0 (любой signed change перекроет).
+        assert_eq!(rt.get(&owner), Some(&(Role::Owner, 0.0)));
+        assert_eq!(rt.get(&a), Some(&(Role::Member, 0.0)));
+        assert_eq!(rt.get(&b), Some(&(Role::Member, 0.0)));
         assert_eq!(rt.len(), 3);
     }
 
@@ -2837,7 +3177,8 @@ mod tests {
         let (sb, _m, _b, _o, rt, _op) = decode_entry_blob(&v4).expect("decode v4 fwd");
         assert_eq!(sb, session_stub);
         assert_eq!(rt.len(), 1, "неизвестный role-байт пропущен");
-        assert_eq!(rt.get(&[0x66; 16]), Some(&Role::Admin));
+        // S6a: V4-blob (legacy, 17-байт role-запись) декодится с ts=0.0.
+        assert_eq!(rt.get(&[0x66; 16]), Some(&(Role::Admin, 0.0)));
         assert!(!rt.contains_key(&[0x55; 16]));
     }
 
@@ -3166,17 +3507,23 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        // GROUP-ROLES S1: новый encode пишет V4 magic (openness + role_table).
+        // GROUP-ROLES S6a: новый encode пишет V5 magic (openness + role_table + ts).
         assert!(
-            row.blob.starts_with(ENTRY_BLOB_MAGIC_V4),
-            "blob префиксован ENTRY_MAGIC_V4 (GROUP-ROLES S1 формат)"
+            row.blob.starts_with(ENTRY_BLOB_MAGIC_V5),
+            "blob префиксован ENTRY_MAGIC_V5 (GROUP-ROLES S6a формат)"
         );
         let (_, map, _, _, role_table, _) = decode_entry_blob(&row.blob).expect("decode");
         assert_eq!(map.len(), 1, "alice persist'нула ровно 1 entry (bob)");
         assert!(map.contains_key(&bob_dest), "bob_dest → credential");
-        // bob добавлен как Member; alice (owner) тоже в таблице как Owner.
-        assert_eq!(role_table.get(&bob_dest), Some(&Role::Member));
-        assert_eq!(role_table.values().filter(|r| **r == Role::Owner).count(), 1);
+        // bob добавлен как Member (ts=0.0 baseline); alice (owner) — Owner.
+        assert_eq!(role_table.get(&bob_dest), Some(&(Role::Member, 0.0)));
+        assert_eq!(
+            role_table
+                .values()
+                .filter(|&&(role, _)| role == Role::Owner)
+                .count(),
+            1
+        );
     }
 
     // ===== F9 S1 unit tests =====

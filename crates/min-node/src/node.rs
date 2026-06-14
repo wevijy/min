@@ -809,6 +809,9 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             &lxmf.source_hash,
             &rc.target_dest_hash,
             rc.new_role,
+            // S6a: подписанный LXMF-timestamp = LWW-токен (под Ed25519-подписью
+            // ⇒ relayer/replayer не подделает; convergence + replay-drop).
+            lxmf.timestamp,
             store,
         ) {
             Ok(Some(applied)) => {
@@ -832,7 +835,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 tracing::debug!(
                     group = %hex::encode(group_id),
                     target = %hex::encode(rc.target_dest_hash),
-                    "GROUP-ROLES S3: role_change no-op (target уже в этой роли)",
+                    "GROUP-ROLES S3/S6a: role_change no-op (та же роль / stale-ts / replay — не доминирует)",
                 );
             }
             Err(reason) => {
@@ -4441,12 +4444,20 @@ async fn handle_command<T: Transport>(
             // на reject/unknown-group — silent warn (MVP без RoleChangeFailed).
             let actor_dest = lxmf_dest_hash_of(&me.public());
             let actor_identity = me.public().hash();
+            // S6a: единый ts для self-apply и fan-out ⇒ все узлы сходятся к
+            // идентичному `(role, ts)` (LWW). Подписывается внутри
+            // build_role_change как LXMF-timestamp.
+            let now_f64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
             match group_registry.apply_role_change(
                 &group_id,
                 &actor_dest,
                 &actor_identity,
                 &target_dest_hash,
                 new_role,
+                now_f64,
                 store,
             ) {
                 Ok(Some(applied)) => {
@@ -4461,11 +4472,8 @@ async fn handle_command<T: Transport>(
                     );
                     // Fan-out signed min:role_change оставшимся членам
                     // (HIT-only opportunistic, mirror F8 mls_left). Path-miss
-                    // = silent drop: S6 convergence/anchor лечит расхождение.
-                    let now_f64 = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_secs_f64())
-                        .unwrap_or(0.0);
+                    // = silent drop: S5 anchor / S6a-конвергенция лечат
+                    // расхождение. `now_f64` (выше) = тот же ts, что в self-apply.
                     let role_byte = applied.to_u8();
                     for cred in group_registry.other_members_credentials(&group_id) {
                         let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
