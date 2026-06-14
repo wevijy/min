@@ -371,7 +371,15 @@ pub fn handle_incoming_data(
                 // ScreenPolicyReceived/ScreenshotTaken; в inbox НЕ кладём, иначе
                 // пустая строка на каждый chat-open/флип (FT-net3 bug-3).
                 || lxmf.noss.is_some()
-                || lxmf.ss_taken);
+                || lxmf.ss_taken
+                // GROUP-ROLES S2-S6c: signed role/admin-block meta-LXMF
+                // (build_role_change/_member_block) — empty content/title,
+                // fan-out на личный delivery-dest каждого члена. node.rs
+                // apply_role_change/_member_block консумит через handle_
+                // incoming_group_meta; в inbox НЕ кладём, иначе пустая строка
+                // на каждый role-change/block fan-out (FT-net regression v11).
+                || lxmf.role_change.is_some()
+                || lxmf.member_block.is_some());
         let is_channel_post = lxmf.channel_id.is_some();
         if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
@@ -522,7 +530,11 @@ pub fn ingest_link_lxmf(
                 // ScreenPolicyReceived/ScreenshotTaken; в inbox НЕ кладём, иначе
                 // пустая строка на каждый chat-open/флип (FT-net3 bug-3).
                 || lxmf.noss.is_some()
-                || lxmf.ss_taken);
+                || lxmf.ss_taken
+                // GROUP-ROLES S2-S6c: signed role/admin-block meta-LXMF —
+                // зеркало handle_incoming_data выше (FT-net regression v11).
+                || lxmf.role_change.is_some()
+                || lxmf.member_block.is_some());
         let is_channel_post = lxmf.channel_id.is_some();
         if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
@@ -1216,6 +1228,96 @@ mod channel_post_tests {
         assert!(
             inbox.is_empty(),
             "screenshot-notify НЕ должен попадать в inbox; got {} строк",
+            inbox.len()
+        );
+    }
+
+    /// GROUP-ROLES FT-net regression (v11): signed `min:role_change` fan-out
+    /// летит на личный delivery-dest каждого члена (пустой content/title).
+    /// Тот же инвариант, что screen-policy/ss_taken — meta-LXMF не засоряет
+    /// inbox (иначе «пустые сообщения» на каждый role-change).
+    #[test]
+    fn role_change_not_inserted_into_inbox() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        let group_id = [0x42u8; 16];
+        let target = [0x07u8; 16];
+        let raw = min_lxmf::build_role_change(&alice, bob_lxmf.hash, 1.0, &group_id, &target, 1);
+        let (wire, _) =
+            crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
+                .unwrap();
+        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+
+        let mut nonce_tracker = NonceTracker::new();
+        let outcome = handle_incoming_data(
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            &mut nonce_tracker,
+            false,
+            true,
+        );
+        let lxmf = outcome.lxmf.expect("lxmf разобран");
+        assert!(lxmf.verified, "Alice known via PathTable → verified");
+        assert!(lxmf.role_change.is_some(), "role_change сохранён для consume");
+        let inbox = store.inbox_list(10).unwrap();
+        assert!(
+            inbox.is_empty(),
+            "role_change НЕ должен попадать в inbox; got {} строк",
+            inbox.len()
+        );
+    }
+
+    /// GROUP-ROLES FT-net regression (v11): signed `min:member_block` —
+    /// зеркало role_change (admin-block fan-out, пустой meta-LXMF).
+    #[test]
+    fn member_block_not_inserted_into_inbox() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        let group_id = [0x42u8; 16];
+        let target = [0x07u8; 16];
+        let raw = min_lxmf::build_member_block(&alice, bob_lxmf.hash, 1.0, &group_id, &target, true);
+        let (wire, _) =
+            crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
+                .unwrap();
+        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+
+        let mut nonce_tracker = NonceTracker::new();
+        let outcome = handle_incoming_data(
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            &mut nonce_tracker,
+            false,
+            true,
+        );
+        let lxmf = outcome.lxmf.expect("lxmf разобран");
+        assert!(lxmf.verified, "Alice known via PathTable → verified");
+        assert!(lxmf.member_block.is_some(), "member_block сохранён для consume");
+        let inbox = store.inbox_list(10).unwrap();
+        assert!(
+            inbox.is_empty(),
+            "member_block НЕ должен попадать в inbox; got {} строк",
             inbox.len()
         );
     }
