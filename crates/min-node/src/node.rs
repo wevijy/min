@@ -479,8 +479,27 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             // (baseline `[SEC-1-P1-welcome-relay-records-relayer]`, не форж).
             None => lxmf.source_hash,
         };
+        // GROUP-ROLES S6b: TOFU-pin против member-self-substitution. Если мы
+        // присоединяемся по отсканированному QR (есть активное ожидание), то
+        // owner Welcome'а ОБЯЗАН быть тем inviter'ом, которому мы доверяем
+        // out-of-band. Член-relayer, подменивший anchor своим ключом (или
+        // приславший unsigned-relay от себя), даст owner_for_entry ≠ ожидаемого
+        // ⇒ fail-closed drop. Без активных ожиданий (не-QR join) — allow
+        // (fallback на SEC-5 source-verify / S5 baseline).
+        if !group_registry.welcome_owner_allowed(&owner_for_entry) {
+            warn!(
+                source = %hex::encode(lxmf.source_hash),
+                claimed_owner = %hex::encode(owner_for_entry),
+                "GROUP-ROLES S6b: welcome owner не совпал с TOFU-pinned inviter'ом — \
+                 fail-closed drop (возможна member-self-substitution подмена owner'а)",
+            );
+            return true;
+        }
         match group_registry.handle_welcome(me, welcome_bytes, Some(owner_for_entry), store) {
             Ok(out) => {
+                // GROUP-ROLES S6b: join состоялся — consume TOFU-ожидание
+                // (one-shot, mirror pending_invites). No-op если не QR-join.
+                group_registry.consume_expected_welcome_owner(&owner_for_entry);
                 emit(
                     tx,
                     NodeEvent::GroupCreated {
@@ -4488,9 +4507,15 @@ async fn handle_command<T: Transport>(
             let recipient_pub = path_entry.public_identity.clone();
             let signed = min_lxmf::build_qr_invite(me, inviter_dest_hash, now_f64, &token);
             send_opportunistic(transport, inviter_dest_hash, &recipient_pub, &signed).await;
+            // GROUP-ROLES S6b: TOFU-pin. Запоминаем inviter как доверенного
+            // welcome-owner'а — входящий Welcome с self-certifying anchor
+            // должен вывести owner_dest == этот inviter, иначе fail-closed drop
+            // (член-relayer не подменит owner'а в нашей view). Сегодня
+            // inviter == owner (add_member owner-only).
+            group_registry.expect_welcome_owner(inviter_dest_hash, min_store::now_ms());
             tracing::debug!(
                 inviter = %hex::encode(inviter_dest_hash),
-                "GROUP-FS F10 S4: qr_invite acceptance sent",
+                "GROUP-FS F10 S4: qr_invite acceptance sent (S6b owner-pin armed)",
             );
         }
         NodeCommand::ChangeGroupRole { group_id, target_dest_hash, new_role } => {

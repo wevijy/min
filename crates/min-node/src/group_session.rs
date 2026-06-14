@@ -1167,6 +1167,16 @@ pub struct GroupRegistry {
     /// One-shot: consume на incoming `min:qr_invite` от scanner'а.
     /// GC через `gc()` на TTL (mirror pending_invites).
     pending_qr_tokens: HashMap<[u8; 32], PendingQrToken>,
+    /// GROUP-ROLES S6b: scanner-side TOFU-pin ожидаемых welcome-owner'ов.
+    /// Key = `inviter_dest_hash` из отсканированного QR (тот, кому новичок
+    /// доверяет out-of-band); value = expiry. Заполняется на `AcceptInviteByQr`.
+    /// На incoming Welcome с self-certifying anchor (`min:welcome_owner_sig`)
+    /// выведенный owner_dest ОБЯЗАН быть среди ожидаемых, иначе fail-closed
+    /// drop (member-relayer подменил бы anchor своим ключом). Consume на
+    /// успешный join; GC по TTL (mirror pending_invites). Сегодня
+    /// `inviter == owner` (add_member owner-only) ⇒ пин корректен и полон;
+    /// admin-invite (inviter≠owner) — будущий revisit (owner-grant delegation).
+    expected_welcome_owners: HashMap<[u8; 16], i64>,
 }
 
 impl Default for GroupRegistry {
@@ -1185,7 +1195,37 @@ impl GroupRegistry {
             buffered_app_msgs: HashMap::new(),
             recent_welcomes: HashMap::new(),
             pending_qr_tokens: HashMap::new(),
+            expected_welcome_owners: HashMap::new(),
         }
+    }
+
+    /// GROUP-ROLES S6b: запомнить inviter из отсканированного QR как
+    /// доверенного welcome-owner'а (TOFU). Идемпотентно обновляет expiry.
+    /// `now_ms` — момент scan'а; TTL = `PENDING_INVITE_TTL_MS` (mirror
+    /// pending-invite). Вызывается из `AcceptInviteByQr` после отправки token'а.
+    pub fn expect_welcome_owner(&mut self, inviter_dest: [u8; 16], now_ms: i64) {
+        let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
+        self.expected_welcome_owners.insert(inviter_dest, expires_at_ms);
+    }
+
+    /// GROUP-ROLES S6b: TOFU-решение по welcome-owner'у (pure, тестируемо).
+    /// `true` ⇔ нет активных ожиданий (не-QR join — fallback на SEC-5
+    /// source-verify / прежний S5 baseline) ЛИБО `owner_dest` среди ожидаемых
+    /// inviter'ов. `false` ⇒ член-relayer подменил anchor → fail-closed drop.
+    pub fn welcome_owner_allowed(&self, owner_dest: &[u8; 16]) -> bool {
+        self.expected_welcome_owners.is_empty()
+            || self.expected_welcome_owners.contains_key(owner_dest)
+    }
+
+    /// GROUP-ROLES S6b: consume ожидание после успешного join (one-shot,
+    /// зеркало pending_invites). No-op если ожидания не было.
+    pub fn consume_expected_welcome_owner(&mut self, owner_dest: &[u8; 16]) {
+        self.expected_welcome_owners.remove(owner_dest);
+    }
+
+    /// Number of active welcome-owner ожиданий (тесты + диагностика).
+    pub fn expected_welcome_owner_count(&self) -> usize {
+        self.expected_welcome_owners.len()
     }
 
     /// Lazy-init pre-join singleton-Identity.
@@ -2188,6 +2228,9 @@ impl GroupRegistry {
         // owner просто перегенерирует token, scanner получит "invalid token").
         self.pending_qr_tokens
             .retain(|_, qr| now_ms < qr.expires_at_ms);
+        // GROUP-ROLES S6b: prune expired welcome-owner ожидания (mirror).
+        self.expected_welcome_owners
+            .retain(|_, &mut expiry| now_ms < expiry);
         expired
     }
 
@@ -4083,6 +4126,57 @@ mod tests {
         // Second consume того же token → None (consumed).
         assert!(alice_reg.consume_invite_token(&token, 2_000).is_none());
         assert_eq!(alice_reg.pending_qr_token_count(), 0);
+    }
+
+    // ===== GROUP-ROLES S6b: welcome-owner TOFU-pin =====
+
+    #[test]
+    fn s6b_no_expectation_allows_any_owner() {
+        // Не-QR join (нет ожиданий) → fallback: разрешаем любого owner'а
+        // (опора на SEC-5 source-verify / S5 baseline). Non-regression для
+        // существующих welcome-relay тестов.
+        let reg = GroupRegistry::new();
+        assert!(reg.welcome_owner_allowed(&[0xAA; 16]));
+        assert!(reg.welcome_owner_allowed(&[0x00; 16]));
+    }
+
+    #[test]
+    fn s6b_expected_owner_allowed_other_rejected() {
+        let mut reg = GroupRegistry::new();
+        let inviter = [0x11; 16];
+        let relayer = [0x22; 16]; // член-relayer пытается подменить anchor
+        reg.expect_welcome_owner(inviter, 1_000);
+        assert_eq!(reg.expected_welcome_owner_count(), 1);
+        // Честный welcome: owner == inviter → allow.
+        assert!(reg.welcome_owner_allowed(&inviter));
+        // Подмена: relayer вписал себя owner'ом → fail-closed reject.
+        assert!(!reg.welcome_owner_allowed(&relayer));
+    }
+
+    #[test]
+    fn s6b_consume_on_join_clears_pin() {
+        let mut reg = GroupRegistry::new();
+        let inviter = [0x33; 16];
+        reg.expect_welcome_owner(inviter, 1_000);
+        reg.consume_expected_welcome_owner(&inviter);
+        assert_eq!(reg.expected_welcome_owner_count(), 0);
+        // После consume ожиданий нет → снова allow-any (fallback).
+        assert!(reg.welcome_owner_allowed(&[0x44; 16]));
+    }
+
+    #[test]
+    fn s6b_expired_pin_pruned_by_gc() {
+        let mut reg = GroupRegistry::new();
+        let inviter = [0x55; 16];
+        reg.expect_welcome_owner(inviter, 1_000);
+        // До истечения TTL пин активен.
+        let _ = reg.gc_expired_pending(1_000 + PENDING_INVITE_TTL_MS - 1);
+        assert_eq!(reg.expected_welcome_owner_count(), 1);
+        assert!(!reg.welcome_owner_allowed(&[0x66; 16]));
+        // По истечении TTL — pruned ⇒ allow-any (ожидание протухло).
+        let _ = reg.gc_expired_pending(1_000 + PENDING_INVITE_TTL_MS);
+        assert_eq!(reg.expected_welcome_owner_count(), 0);
+        assert!(reg.welcome_owner_allowed(&[0x66; 16]));
     }
 
     #[test]
