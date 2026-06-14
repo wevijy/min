@@ -44,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
+import org.min.android.PortraitCaptureActivity
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
@@ -135,7 +136,11 @@ fun RostersScreen(
                         ScanOptions()
                             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                             .setBeepEnabled(false)
-                            .setOrientationLocked(false)
+                            // FT-2: портретный capture + lock — иначе дефолтная
+                            // CaptureActivity переворачивает экран в landscape
+                            // (каналы/группы; зеркало NewChatDialog).
+                            .setCaptureActivity(PortraitCaptureActivity::class.java)
+                            .setOrientationLocked(true)
                             .setPrompt(scanPrompt),
                     )
                 }) {
