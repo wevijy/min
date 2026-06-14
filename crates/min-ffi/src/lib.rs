@@ -3163,6 +3163,32 @@ impl NodeApi {
         .await
     }
 
+    /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).
+    /// `group_id_hex` — `Session::group_id_bytes` (hex); `target_dest_hash_hex`
+    /// — LXMF dest-hash участника; `new_role` = `Role::to_u8`
+    /// (0=Owner/1=Admin/2=Member). node_loop авторизует через
+    /// `apply_role_change` (actor=self: owner-pin / локальная RoleTable), при
+    /// успехе персистит blob V4 + emit `GroupRoleChanged` + opportunistic
+    /// fan-out signed `min:role_change` оставшимся членам. На reject
+    /// (не-авторизован / reserved-байт / unknown group) — silent log без
+    /// события. См. `NodeCommand::ChangeGroupRole`.
+    pub async fn change_group_role(
+        &self,
+        group_id_hex: String,
+        target_dest_hash_hex: String,
+        new_role: u8,
+    ) -> Result<(), FfiError> {
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
+        let target_dest_hash = parse_dest_hash(&target_dest_hash_hex)?;
+        self.dispatch_command(CoreCommand::ChangeGroupRole {
+            group_id,
+            target_dest_hash,
+            new_role,
+        })
+        .await
+    }
+
     /// GROUP-FS F8 S3: добровольно покинуть MLS-группу. Local-drop +
     /// best-effort `min:mls_left` hint оставшимся через path_table.
     /// Honest-boundary: openmls 0.8 не экспортит SelfRemove → epoch

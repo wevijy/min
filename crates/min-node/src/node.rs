@@ -4383,6 +4383,92 @@ async fn handle_command<T: Transport>(
                 "GROUP-FS F10 S4: qr_invite acceptance sent",
             );
         }
+        NodeCommand::ChangeGroupRole { group_id, target_dest_hash, new_role } => {
+            // GROUP-ROLES S4: admin-действие смены роли. actor=self —
+            // owner-pin покрывает owner (owner_dest_hash == наш LXMF dest),
+            // иначе локальная RoleTable. apply_role_change enforce'ит
+            // can()+иерархию+`new_role≤actor` и атомарно персистит blob V4;
+            // на reject/unknown-group — silent warn (MVP без RoleChangeFailed).
+            let actor_dest = lxmf_dest_hash_of(&me.public());
+            let actor_identity = me.public().hash();
+            match group_registry.apply_role_change(
+                &group_id,
+                &actor_dest,
+                &actor_identity,
+                &target_dest_hash,
+                new_role,
+                store,
+            ) {
+                Ok(Some(applied)) => {
+                    // Self-view UI feedback сразу (как S3 receive-side).
+                    emit(
+                        events_tx,
+                        NodeEvent::GroupRoleChanged {
+                            group_id: group_id.clone(),
+                            target_dest_hash,
+                            new_role: applied.to_u8(),
+                        },
+                    );
+                    // Fan-out signed min:role_change оставшимся членам
+                    // (HIT-only opportunistic, mirror F8 mls_left). Path-miss
+                    // = silent drop: S6 convergence/anchor лечит расхождение.
+                    let now_f64 = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs_f64())
+                        .unwrap_or(0.0);
+                    let role_byte = applied.to_u8();
+                    for cred in group_registry.other_members_credentials(&group_id) {
+                        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+                            .destinations()
+                            .find_map(|(d, entry)| {
+                                (entry.public_identity.sign_pub_bytes().as_slice()
+                                    == cred.as_slice())
+                                    .then(|| (*d, entry.public_identity.clone()))
+                            });
+                        let Some((dest_hash, member_pub)) = resolved else {
+                            tracing::debug!(
+                                cred = %hex::encode(&cred),
+                                group = %hex::encode(&group_id),
+                                "GROUP-ROLES S4: role_change fan-out — no path, silent drop",
+                            );
+                            continue;
+                        };
+                        let signed_lxmf = min_lxmf::build_role_change(
+                            me,
+                            dest_hash,
+                            now_f64,
+                            &group_id,
+                            &target_dest_hash,
+                            role_byte,
+                        );
+                        send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
+                        tracing::debug!(
+                            peer = %hex::encode(dest_hash),
+                            group = %hex::encode(&group_id),
+                            target = %hex::encode(target_dest_hash),
+                            new_role = role_byte,
+                            "GROUP-ROLES S4: role_change fan-out sent opportunistic",
+                        );
+                    }
+                }
+                Ok(None) => {
+                    tracing::debug!(
+                        group = %hex::encode(&group_id),
+                        target = %hex::encode(target_dest_hash),
+                        "GROUP-ROLES S4: ChangeGroupRole no-op (target уже в этой роли)",
+                    );
+                }
+                Err(reason) => {
+                    warn!(
+                        group = %hex::encode(&group_id),
+                        target = %hex::encode(target_dest_hash),
+                        new_role,
+                        reason = ?reason,
+                        "GROUP-ROLES S4: ChangeGroupRole rejected (fail-closed)",
+                    );
+                }
+            }
+        }
     }
 }
 

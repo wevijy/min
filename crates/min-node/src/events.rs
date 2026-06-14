@@ -698,6 +698,24 @@ pub enum NodeCommand {
         inviter_dest_hash: [u8; 16],
         token: [u8; 32],
     },
+    /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).
+    /// node_loop вызывает [`crate::group_session::GroupRegistry::apply_role_change`]
+    /// с actor=self (owner-pin / локальная RoleTable авторизуют), при успехе
+    /// emit `GroupRoleChanged` + opportunistic fan-out signed `min:role_change`
+    /// каждому known оставшемуся члену через path_table (HIT-only, mirror
+    /// `LeaveGroup`/`RemoveGroupMember`). Reject (не-авторизован / reserved-байт
+    /// / unknown group) — silent warn без события. No-op (target уже в роли) —
+    /// без fan-out. `new_role` = `Role::to_u8` (0=Owner/1=Admin/2=Member).
+    ///
+    /// **Граница S4:** receiver применит наш `role_change` лишь если в ЕГО
+    /// локальной RoleTable мы достаточно привилегированы (owner — всегда;
+    /// admin — только на узлах, уже знающих нас как admin). Полная синхро
+    /// role_table = S5 (anchor) / S6 (convergence).
+    ChangeGroupRole {
+        group_id: Vec<u8>,
+        target_dest_hash: [u8; 16],
+        new_role: u8,
+    },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был

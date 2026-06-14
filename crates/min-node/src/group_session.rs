@@ -1563,6 +1563,29 @@ impl GroupRegistry {
         Ok(Some(new_role))
     }
 
+    /// GROUP-ROLES S4: эффективная роль `dest` в группе по локальной
+    /// `RoleTable` (owner-pin против `owner_dest_hash`, иначе таблица, дефолт
+    /// `Member`). Unknown group ⇒ `None`. Read-only — для UI affordances (S7)
+    /// и assert'ов; авторизация остаётся в [`Self::apply_role_change`].
+    pub fn role_of(&self, group_id: &[u8], dest: &[u8; 16]) -> Option<Role> {
+        let entry = self.groups.get(group_id)?;
+        if entry.owner_dest_hash == Some(*dest) {
+            return Some(Role::Owner);
+        }
+        Some(entry.role_table.get(dest).copied().unwrap_or(Role::Member))
+    }
+
+    /// GROUP-ROLES S4: credentials (Ed25519 sign-pubkey) всех членов группы
+    /// КРОМЕ self — fan-out targets для opportunistic-рассылки signed
+    /// `min:role_change` (mirror `leave_group`/`remove_member`). Unknown
+    /// group ⇒ пустой вектор (caller просто ничего не шлёт).
+    pub fn other_members_credentials(&self, group_id: &[u8]) -> Vec<Vec<u8>> {
+        self.groups
+            .get(group_id)
+            .map(|e| e.session.other_members_credentials())
+            .unwrap_or_default()
+    }
+
     /// GROUP-FS F8 S2: добровольно покинуть группу.
     ///
     /// **Honest-boundary**: openmls 0.8 не экспортит SelfRemove proposal
@@ -2276,6 +2299,35 @@ mod tests {
             Some(&Role::Admin),
             "роль пережила persist+restore",
         );
+    }
+
+    #[test]
+    fn role_of_owner_member_unknown() {
+        // S4 accessor: owner-pin → Owner; член из таблицы → его роль;
+        // неизвестный dest в known-группе → дефолт Member; unknown group → None.
+        let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
+        assert_eq!(reg.role_of(&gid, &owner_dest), Some(Role::Owner));
+        assert_eq!(reg.role_of(&gid, &member_dest), Some(Role::Member));
+        assert_eq!(reg.role_of(&gid, &[0xEEu8; 16]), Some(Role::Member));
+        assert_eq!(reg.role_of(b"nope", &owner_dest), None);
+        // После promote отражает новую роль.
+        reg.apply_role_change(
+            &gid,
+            &owner_dest,
+            &owner_dest,
+            &member_dest,
+            Role::Admin.to_u8(),
+            &mut store,
+        )
+        .expect("promote");
+        assert_eq!(reg.role_of(&gid, &member_dest), Some(Role::Admin));
+    }
+
+    #[test]
+    fn other_members_credentials_unknown_group_empty() {
+        // S4 fan-out accessor: unknown group ⇒ пустой вектор (caller no-op).
+        let (_o, reg, _store, _gid, _owner_dest, _member_dest) = roles_setup();
+        assert!(reg.other_members_credentials(b"nope").is_empty());
     }
 
     #[test]
