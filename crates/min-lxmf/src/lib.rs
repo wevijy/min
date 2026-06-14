@@ -161,6 +161,18 @@ pub const MAX_WELCOME_BYTES: u64 = 8192;
 /// v1 = proxy без cryptographic signature; TODO P1: подпись owner'а над
 /// `(group_id || welcome_bytes_hash)` для полного SEC-1 closure.
 const MIN_MLS_WELCOME_OWNER_KEY: &str = "min:mls_welcome_owner";
+/// GROUP-ROLES S5 (welcome-owner anchor): self-certifying owner-stamp для
+/// relay-пути. `fields[0xFD]["min:welcome_owner_sig"]` = msgpack
+/// `array[bin owner_pubkey(64), bin owner_sig(64)]`. Owner подписывает
+/// `DOMAIN ‖ sha256(welcome_bytes)` (см. min-node `welcome_owner_anchor_msg`)
+/// при построении welcome-relay; подпись+pubkey едут через relayer'а
+/// НЕИЗМЕННЫМИ. Receiver: `verify(sig)` под embedded pubkey → деривит
+/// owner_dest = `lxmf_dest_hash_of(pubkey)` как ДОВЕРЕННЫЙ anchor (relayer
+/// без owner-ключа подделать не может ⇒ закрывает `owner-sig-welcome-relay`).
+/// Каждая половина ровно 64 байта; иначе ⇒ `None` (forward-compat). min-lxmf
+/// несёт байты непрозрачно (семантику подписи проверяет min-node — mirror
+/// `role_change` `new_role` сырым u8).
+const MIN_WELCOME_OWNER_SIG_KEY: &str = "min:welcome_owner_sig";
 /// GROUP-FS F6: MLS Commit — `bin` сериализованного `MlsMessageOut`
 /// (`Session::add_member().commit` / `Session::remove_member_by_identity().commit`
 /// → `tls_serialize_detached`). Размер сравним с Welcome для small groups
@@ -290,6 +302,16 @@ pub struct ReactionRef {
     pub emoji: String,
 }
 
+/// GROUP-ROLES S5: self-certifying owner-anchor для welcome-relay.
+/// `owner_pubkey` = полный 64-байт `PublicIdentity` owner'а; `owner_sig` =
+/// Ed25519-подпись над `DOMAIN ‖ sha256(welcome_bytes)`. min-lxmf хранит
+/// байты непрозрачно; verify + derive owner_dest — в min-node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WelcomeOwnerAnchor {
+    pub owner_pubkey: [u8; 64],
+    pub owner_sig: [u8; 64],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LxmfMessage {
     pub destination_hash: [u8; DESTINATION_LEN],
@@ -388,6 +410,12 @@ pub struct LxmfMessage {
     /// `None` для direct-welcome'а от owner'а (legacy path). Wire-cap:
     /// ровно [`DESTINATION_LEN`] байт; иная длина ⇒ `None` (forward-compat).
     pub mls_welcome_owner_override: Option<[u8; DESTINATION_LEN]>,
+    /// GROUP-ROLES S5: self-certifying owner-anchor (`min:welcome_owner_sig`).
+    /// `Some(WelcomeOwnerAnchor)` ⇒ relay-welcome несёт owner-pubkey(64) +
+    /// owner-подпись над `DOMAIN ‖ sha256(welcome_bytes)`. min-node верифицирует
+    /// и при успехе деривит ДОВЕРЕННЫЙ owner_dest из pubkey (override-поле выше
+    /// становится unsigned-hint). `None` для direct-welcome / legacy.
+    pub welcome_owner_sig: Option<WelcomeOwnerAnchor>,
     /// GROUP-FS F6: `Some(commit_bytes)` ⇒ MLS Commit для existing-
     /// members (fan-out от owner/admin). Empty content/title.
     /// `commit_bytes` = `tls_serialize_detached` от `MlsMessageOut`
@@ -845,7 +873,7 @@ pub fn build_mls_welcome(
     timestamp: f64,
     welcome_bytes: &[u8],
 ) -> Vec<u8> {
-    build_mls_welcome_inner(source, destination_hash, timestamp, welcome_bytes, None)
+    build_mls_welcome_inner(source, destination_hash, timestamp, welcome_bytes, None, None)
 }
 
 /// SEC-1 P1 (welcome-relay owner-proxy v1): как [`build_mls_welcome`], но
@@ -873,6 +901,34 @@ pub fn build_mls_welcome_with_owner_override(
         timestamp,
         welcome_bytes,
         Some(owner_dest_hash_override),
+        None,
+    )
+}
+
+/// GROUP-ROLES S5: как [`build_mls_welcome_with_owner_override`], но с
+/// **self-certifying owner-anchor** (`min:welcome_owner_sig` = owner-pubkey +
+/// подпись над `DOMAIN ‖ sha256(welcome_bytes)`). Relayer форвардит anchor,
+/// полученный от owner'а, НЕИЗМЕННЫМ — подделать не может (нет owner-ключа).
+/// Receiver (`handle_welcome`-arm) верифицирует подпись и деривит ДОВЕРЕННЫЙ
+/// owner_dest из pubkey ⇒ закрывает `owner-sig-welcome-relay`. `owner_override`
+/// остаётся unsigned-hint (back-compat для legacy-receiver'ов).
+#[allow(clippy::too_many_arguments)]
+pub fn build_mls_welcome_owner_proxy_anchored(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    welcome_bytes: &[u8],
+    owner_dest_hash_override: &[u8; DESTINATION_LEN],
+    owner_pubkey: &[u8; 64],
+    owner_sig: &[u8; 64],
+) -> Vec<u8> {
+    build_mls_welcome_inner(
+        source,
+        destination_hash,
+        timestamp,
+        welcome_bytes,
+        Some(owner_dest_hash_override),
+        Some((owner_pubkey, owner_sig)),
     )
 }
 
@@ -882,11 +938,13 @@ fn build_mls_welcome_inner(
     timestamp: f64,
     welcome_bytes: &[u8],
     owner_dest_hash_override: Option<&[u8; DESTINATION_LEN]>,
+    owner_anchor: Option<(&[u8; 64], &[u8; 64])>,
 ) -> Vec<u8> {
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         mls_welcome: Some(welcome_bytes),
         mls_welcome_owner_override: owner_dest_hash_override,
+        welcome_owner_sig: owner_anchor,
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)
@@ -908,9 +966,57 @@ pub fn build_mls_welcome_relay(
     welcome_bytes: &[u8],
     group_id: &[u8],
 ) -> Vec<u8> {
+    build_mls_welcome_relay_inner(
+        source,
+        destination_hash,
+        timestamp,
+        target_dest_hash,
+        welcome_bytes,
+        group_id,
+        None,
+    )
+}
+
+/// GROUP-ROLES S5: как [`build_mls_welcome_relay`], но несёт **owner-anchor**
+/// (`min:welcome_owner_sig`), который relayer перешлёт новичку неизменным.
+/// Owner подписывает `DOMAIN ‖ sha256(welcome_bytes)` (min-node
+/// `welcome_owner_anchor_msg`) ⇒ relayer не может подменить owner'а.
+#[allow(clippy::too_many_arguments)]
+pub fn build_mls_welcome_relay_anchored(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    target_dest_hash: &[u8; DESTINATION_LEN],
+    welcome_bytes: &[u8],
+    group_id: &[u8],
+    owner_pubkey: &[u8; 64],
+    owner_sig: &[u8; 64],
+) -> Vec<u8> {
+    build_mls_welcome_relay_inner(
+        source,
+        destination_hash,
+        timestamp,
+        target_dest_hash,
+        welcome_bytes,
+        group_id,
+        Some((owner_pubkey, owner_sig)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_mls_welcome_relay_inner(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    target_dest_hash: &[u8; DESTINATION_LEN],
+    welcome_bytes: &[u8],
+    group_id: &[u8],
+    owner_anchor: Option<(&[u8; 64], &[u8; 64])>,
+) -> Vec<u8> {
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         welcome_relay: Some((target_dest_hash, welcome_bytes, group_id)),
+        welcome_owner_sig: owner_anchor,
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)
@@ -1155,6 +1261,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         kp_response: p.fields.kp_response,
         mls_welcome: p.fields.mls_welcome,
         mls_welcome_owner_override: p.fields.mls_welcome_owner_override,
+        welcome_owner_sig: p.fields.welcome_owner_sig,
         mls_commit: p.fields.mls_commit,
         group_msg: p.fields.group_msg,
         welcome_relay: p.fields.welcome_relay,
@@ -1293,6 +1400,9 @@ struct EncodePayloadArgs<'a> {
     ss_taken: bool,
     /// GROUP-ROLES S2: `(group_id, target_dest_hash, new_role u8)`.
     role_change: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], u8)>,
+    /// GROUP-ROLES S5: welcome-owner anchor `(owner_pubkey 64, owner_sig 64)`.
+    /// Выписывается только вместе с welcome ИЛИ welcome_relay.
+    welcome_owner_sig: Option<(&'a [u8; 64], &'a [u8; 64])>,
 }
 
 fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
@@ -1326,6 +1436,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         noss,
         ss_taken,
         role_change,
+        welcome_owner_sig,
     } = args;
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1431,6 +1542,11 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // проверяет S3). Невалид ⇒ молча НЕ выписываем (forward-compat).
     let role_chg: Option<(&[u8], &[u8; DESTINATION_LEN], u8)> = role_change
         .filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
+    // GROUP-ROLES S5: owner-anchor выписывается ТОЛЬКО когда есть welcome или
+    // welcome_relay для заякоривания (без них поле бессмысленно). Длины
+    // гарантированы типом ([u8;64]). В конце meta-map ⇒ regression-safe.
+    let owner_anchor: Option<(&[u8; 64], &[u8; 64])> =
+        welcome_owner_sig.filter(|_| welcome.is_some() || relay.is_some());
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
         + u32::from(read_to.is_some())
@@ -1454,7 +1570,8 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         + u32::from(qr_tok.is_some())
         + u32::from(noss.is_some())
         + u32::from(ss_taken)
-        + u32::from(role_chg.is_some());
+        + u32::from(role_chg.is_some())
+        + u32::from(owner_anchor.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -1666,6 +1783,16 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
             rmp::encode::write_bin(&mut buf, target).expect("write role_change target");
             rmp::encode::write_uint(&mut buf, u64::from(role)).expect("write role_change new_role");
         }
+        // GROUP-ROLES S5: welcome_owner_sig — array[bin owner_pubkey(64),
+        // bin owner_sig(64)]. В конце meta-map ⇒ regression-safe (golden
+        // welcome_lxmf_golden / welcome_relay_golden без anchor байт-идентичны).
+        if let Some((pubkey, sig)) = owner_anchor {
+            rmp::encode::write_str(&mut buf, MIN_WELCOME_OWNER_SIG_KEY)
+                .expect("write min:welcome_owner_sig key");
+            rmp::encode::write_array_len(&mut buf, 2).expect("write_array_len owner_sig");
+            rmp::encode::write_bin(&mut buf, pubkey).expect("write owner_sig pubkey");
+            rmp::encode::write_bin(&mut buf, sig).expect("write owner_sig sig");
+        }
     }
     buf
 }
@@ -1690,6 +1817,7 @@ struct MinFields {
     kp_response: Option<Vec<u8>>,
     mls_welcome: Option<Vec<u8>>,
     mls_welcome_owner_override: Option<[u8; DESTINATION_LEN]>,
+    welcome_owner_sig: Option<WelcomeOwnerAnchor>,
     mls_commit: Option<Vec<u8>>,
     group_msg: Option<GroupMessageRef>,
     welcome_relay: Option<WelcomeRelayRef>,
@@ -1781,6 +1909,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.kp_response = m.kp_response;
             out.mls_welcome = m.mls_welcome;
             out.mls_welcome_owner_override = m.mls_welcome_owner_override;
+            out.welcome_owner_sig = m.welcome_owner_sig;
             out.mls_commit = m.mls_commit;
             out.group_msg = m.group_msg;
             out.welcome_relay = m.welcome_relay;
@@ -1916,6 +2045,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.mls_welcome = parse_welcome_slice(val);
         } else if key == MIN_MLS_WELCOME_OWNER_KEY.as_bytes() {
             out.mls_welcome_owner_override = parse_welcome_owner_slice(val);
+        } else if key == MIN_WELCOME_OWNER_SIG_KEY.as_bytes() {
+            out.welcome_owner_sig = parse_welcome_owner_sig_slice(val);
         } else if key == MIN_MLS_COMMIT_KEY.as_bytes() {
             out.mls_commit = parse_commit_slice(val);
         } else if key == MIN_MLS_APP_MSG_KEY.as_bytes() {
@@ -2148,6 +2279,37 @@ fn parse_role_change_slice(bytes: &[u8]) -> Option<RoleChangeRef> {
         group_id: gid,
         target_dest_hash,
         new_role,
+    })
+}
+
+/// GROUP-ROLES S5: msgpack-array[bin owner_pubkey(64), bin owner_sig(64)] →
+/// [`WelcomeOwnerAnchor`]. Обе половины ровно 64 байта; любое отклонение
+/// (не array / неверная длина / переразмер) ⇒ `None` (forward-compat).
+/// Семантику подписи (verify под pubkey) проверяет min-node.
+fn parse_welcome_owner_sig_slice(bytes: &[u8]) -> Option<WelcomeOwnerAnchor> {
+    // declared-span gate: 2×64 payload + msgpack headers (array + 2 bin8).
+    if bytes.len() > 64 + 64 + 16 {
+        return None;
+    }
+    let mut c = Cursor::new(bytes);
+    if rmp::decode::read_array_len(&mut c).ok()? != 2 {
+        return None;
+    }
+    let pubkey_raw = read_bin_or_str(&mut c).ok()?;
+    if pubkey_raw.len() != 64 {
+        return None;
+    }
+    let sig_raw = read_bin_or_str(&mut c).ok()?;
+    if sig_raw.len() != 64 {
+        return None;
+    }
+    let mut owner_pubkey = [0u8; 64];
+    owner_pubkey.copy_from_slice(&pubkey_raw);
+    let mut owner_sig = [0u8; 64];
+    owner_sig.copy_from_slice(&sig_raw);
+    Some(WelcomeOwnerAnchor {
+        owner_pubkey,
+        owner_sig,
     })
 }
 
@@ -3581,6 +3743,53 @@ mod tests {
         assert!(m.title.is_empty() && m.content.is_empty());
         assert!(m.mls_welcome.is_none(), "relay не должен populate mls_welcome");
         verify(&m, &alice.public(), &w).expect("verify signature");
+    }
+
+    #[test]
+    fn welcome_owner_anchor_roundtrip_and_regression() {
+        // GROUP-ROLES S5: anchored relay несёт min:welcome_owner_sig; plain
+        // relay — нет (regression byte-safe: ключ отсутствует).
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [4u8; 16];
+        let carol = [9u8; 16];
+        let welcome: Vec<u8> = (0..300u32).map(|i| i as u8).collect();
+        let gid = b"gid-roles-s5".to_vec();
+        let pubkey = [0xABu8; 64];
+        let sig = [0xCDu8; 64];
+
+        let plain = build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &welcome, &gid);
+        let mp = parse(&plain).expect("parse plain");
+        assert!(mp.welcome_owner_sig.is_none(), "plain relay без anchor");
+        assert!(!plain.windows(21).any(|s| s == b"min:welcome_owner_sig"));
+
+        let anchored = build_mls_welcome_relay_anchored(
+            &alice, bob_dest, 1.0, &carol, &welcome, &gid, &pubkey, &sig,
+        );
+        let ma = parse(&anchored).expect("parse anchored");
+        let a = ma.welcome_owner_sig.clone().expect("anchor parsed");
+        assert_eq!(a.owner_pubkey, pubkey);
+        assert_eq!(a.owner_sig, sig);
+        // welcome_relay сосуществует с anchor.
+        assert!(ma.welcome_relay.is_some());
+        verify(&ma, &alice.public(), &anchored).expect("verify");
+    }
+
+    #[test]
+    fn welcome_owner_anchor_malformed_dropped() {
+        // Битая длина любой половины ⇒ welcome_owner_sig=None (forward-compat).
+        // Прямой вызов parse_welcome_owner_sig_slice на разных малформах.
+        assert!(parse_welcome_owner_sig_slice(&[0x01, 0x02, 0x03]).is_none());
+        // Array из 1 элемента (не 2) ⇒ None.
+        let mut buf = Vec::new();
+        rmp::encode::write_array_len(&mut buf, 1).unwrap();
+        rmp::encode::write_bin(&mut buf, &[0u8; 64]).unwrap();
+        assert!(parse_welcome_owner_sig_slice(&buf).is_none());
+        // Array[2] но pubkey 32 байта (не 64) ⇒ None.
+        let mut buf2 = Vec::new();
+        rmp::encode::write_array_len(&mut buf2, 2).unwrap();
+        rmp::encode::write_bin(&mut buf2, &[0u8; 32]).unwrap();
+        rmp::encode::write_bin(&mut buf2, &[0u8; 64]).unwrap();
+        assert!(parse_welcome_owner_sig_slice(&buf2).is_none());
     }
 
     #[test]

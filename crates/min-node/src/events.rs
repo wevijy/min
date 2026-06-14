@@ -836,6 +836,12 @@ pub struct LxmfOutcome {
     /// `source_hash`. SEC-5 strip: unverified ⇒ `None` (атакер не может
     /// форс'ить нас записать любой dest_hash как owner'а).
     pub mls_welcome_owner_override: Option<[u8; 16]>,
+    /// GROUP-ROLES S5: self-certifying owner-anchor для welcome-relay
+    /// (`min:welcome_owner_sig` = owner-pubkey(64) + owner-подпись над
+    /// `DOMAIN ‖ sha256(welcome_bytes)`). node.rs верифицирует и при успехе
+    /// деривит ДОВЕРЕННЫЙ owner_dest из pubkey (закрывает forgery в
+    /// `owner-sig-welcome-relay`). SEC-5 strip: unverified ⇒ `None`.
+    pub welcome_owner_sig: Option<min_lxmf::WelcomeOwnerAnchor>,
     /// GROUP-FS F6: `Some(commit_bytes)` ⇒ owner/admin шлёт нам MLS Commit
     /// (`min:mls_commit`). node.rs `Session::apply_commit` → продвинуть
     /// epoch локальной группы. SEC-5 strip: unverified ⇒ `None` (атакер
@@ -942,6 +948,7 @@ impl LxmfOutcome {
                 kp_response: lxmf.kp_response,
                 mls_welcome: lxmf.mls_welcome,
                 mls_welcome_owner_override: lxmf.mls_welcome_owner_override,
+                welcome_owner_sig: lxmf.welcome_owner_sig,
                 mls_commit: lxmf.mls_commit,
                 group_msg: lxmf.group_msg,
                 welcome_relay: lxmf.welcome_relay,
@@ -977,6 +984,7 @@ impl LxmfOutcome {
                 kp_response: None,
                 mls_welcome: None,
                 mls_welcome_owner_override: None,
+                welcome_owner_sig: None,
                 mls_commit: None,
                 group_msg: None,
                 welcome_relay: None,
