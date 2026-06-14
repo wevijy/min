@@ -347,6 +347,17 @@ pub enum NodeEvent {
     GroupKicked {
         group_id: Vec<u8>,
     },
+    /// GROUP-ROLES S3: эмит после применённого incoming `min:role_change`
+    /// (verified actor с достаточными правами + иерархия прошли `can`;
+    /// роль `target_dest_hash` записана в blob V4 и заперсищена). UI
+    /// обновляет roster-бейдж участника. `new_role` — стабильный wire-байт
+    /// ([`crate::roles::Role::to_u8`]): 0=Owner/1=Admin/2=Member. Drop'нутые
+    /// (форж/недостаточные права/reserved-байт) события сюда НЕ доходят.
+    GroupRoleChanged {
+        group_id: Vec<u8>,
+        target_dest_hash: [u8; 16],
+        new_role: u8,
+    },
     /// GROUP-FS F10 S1: ack-эмит после успешного `BlockGroupMember`.
     /// UI добавляет dest_hash в local blocklist (sync через инкрементальный
     /// поток событий; carry `[F10-list-blocked-ffi]` — sync-query FFI
@@ -861,6 +872,14 @@ pub struct LxmfOutcome {
     /// node.rs эмитит `ScreenshotTaken`, НЕ inbox_insert. SEC-5 strip:
     /// unverified ⇒ `false` (нельзя форжем приписать пиру скриншот).
     pub ss_taken: bool,
+    /// GROUP-ROLES S3: `Some(RoleChangeRef)` ⇒ verified signed `min:role_change`
+    /// (admin-действие смены роли). node.rs (`handle_incoming_group_meta`)
+    /// проверяет `can(actor, PromoteDemote, target)` + иерархию против локальной
+    /// `RoleTable` и при успехе apply+persist+emit `GroupRoleChanged`, иначе
+    /// fail-closed drop. SEC-5 strip: unverified ⇒ `None` (подпись актора —
+    /// предпосылка авторизации; нельзя форжем повысить себя). `new_role` —
+    /// сырой wire-байт; `Role::from_u8` + reserved-fail-closed = S3-handler.
+    pub role_change: Option<min_lxmf::RoleChangeRef>,
     /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
     /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
     /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
@@ -913,6 +932,7 @@ impl LxmfOutcome {
                 qr_invite_token: lxmf.qr_invite_token,
                 noss: lxmf.noss,
                 ss_taken: lxmf.ss_taken,
+                role_change: lxmf.role_change,
                 resource_rhash_hex: None,
                 via_relay: false,
             }
@@ -947,6 +967,7 @@ impl LxmfOutcome {
                 qr_invite_token: None,
                 noss: None,
                 ss_taken: false,
+                role_change: None,
                 resource_rhash_hex: None,
                 via_relay: false,
             }

@@ -727,6 +727,78 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         return true;
     }
 
+    // (4d-bis) GROUP-ROLES S3: incoming min:role_change — verified signed
+    // admin-действие смены роли участника. Forge/authz-protection:
+    // (1) мы member группы (am_member_of); (2) sender path-attributable
+    // (source_resolved даёт LXMF dest для actor-role lookup); (3) сам
+    // can()+иерархия enforced внутри apply_role_change против локальной
+    // RoleTable (actor дефолт Member ⇒ непривилегированный/форж «я админ»
+    // дропается; reserved role-байт fail-closed). SEC-5 strip уже отбросил
+    // unverified на уровне from_parsed (role_change=None для !verified).
+    if let Some(ref rc) = lxmf.role_change {
+        let group_id = &rc.group_id;
+        if !group_registry.am_member_of(group_id) {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(group_id),
+                "GROUP-ROLES S3: role_change для не-нашей группы — drop",
+            );
+            return true;
+        }
+        let Some((actor_dest, _)) = source_resolved.as_ref() else {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(group_id),
+                "GROUP-ROLES S3: role_change без path для sender — drop (cannot attribute)",
+            );
+            return true;
+        };
+        match group_registry.apply_role_change(
+            group_id,
+            actor_dest,
+            &lxmf.source_hash,
+            &rc.target_dest_hash,
+            rc.new_role,
+            store,
+        ) {
+            Ok(Some(applied)) => {
+                emit(
+                    tx,
+                    NodeEvent::GroupRoleChanged {
+                        group_id: group_id.clone(),
+                        target_dest_hash: rc.target_dest_hash,
+                        new_role: applied.to_u8(),
+                    },
+                );
+                tracing::debug!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(group_id),
+                    target = %hex::encode(rc.target_dest_hash),
+                    new_role = applied.to_u8(),
+                    "GROUP-ROLES S3: role_change applied",
+                );
+            }
+            Ok(None) => {
+                tracing::debug!(
+                    group = %hex::encode(group_id),
+                    target = %hex::encode(rc.target_dest_hash),
+                    "GROUP-ROLES S3: role_change no-op (target уже в этой роли)",
+                );
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(group_id),
+                    target = %hex::encode(rc.target_dest_hash),
+                    new_role = rc.new_role,
+                    reason = ?reason,
+                    "GROUP-ROLES S3: role_change rejected — drop (fail-closed)",
+                );
+            }
+        }
+        return true;
+    }
+
     // (4e) GROUP-FS F10 S4: incoming `min:qr_invite` от scanner'а. Owner-side
     // консьюм token'а: если valid + not expired + scanner НЕ в admin-block —
     // запускаем стандартный AddGroupMember flow (register_pending_invite +
@@ -5254,6 +5326,7 @@ mod tests {
             qr_invite_token: None,
             noss: None,
             ss_taken: false,
+            role_change: None,
             resource_rhash_hex: None,
             via_relay: false,
         }
@@ -5295,6 +5368,7 @@ mod tests {
             qr_invite_token: None,
             noss: None,
             ss_taken: false,
+            role_change: None,
             resource_rhash_hex: None,
             via_relay: false,
         }
@@ -5339,6 +5413,7 @@ mod tests {
             qr_invite_token: None,
             noss: None,
             ss_taken: false,
+            role_change: None,
             resource_rhash_hex: None,
             via_relay: false,
         }

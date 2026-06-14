@@ -1214,6 +1214,15 @@ pub enum NodeEvent {
     GroupKicked {
         group_id_hex: String,
     },
+    /// GROUP-ROLES S3: эмит на применённый incoming `min:role_change`. Роль
+    /// `target_dest_hash_hex` сменилась на `new_role` (0=Owner/1=Admin/
+    /// 2=Member). UI обновляет roster-бейдж участника. Drop'нутые (форж/
+    /// недостаточные права/reserved-байт) сюда не приходят.
+    GroupRoleChanged {
+        group_id_hex: String,
+        target_dest_hash_hex: String,
+        new_role: u8,
+    },
     /// GROUP-FS F10 S1: ack после `block_group_member`. UI добавляет
     /// `member_dest_hash_hex` в локальный blocklist (incremental cache).
     /// `inserted=false` ⇒ idempotent (был уже blocked); UI ignores.
@@ -1519,6 +1528,15 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         },
         CoreEvent::GroupKicked { group_id } => NodeEvent::GroupKicked {
             group_id_hex: hex::encode(&group_id),
+        },
+        CoreEvent::GroupRoleChanged {
+            group_id,
+            target_dest_hash,
+            new_role,
+        } => NodeEvent::GroupRoleChanged {
+            group_id_hex: hex::encode(&group_id),
+            target_dest_hash_hex: hex::encode(target_dest_hash),
+            new_role,
         },
         CoreEvent::GroupMemberBlocked {
             group_id,

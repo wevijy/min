@@ -30,7 +30,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use min_identity::PrivateIdentity;
 use min_ratchet::{Identity, RatchetError, Session, WelcomeArtifacts};
 
-use crate::roles::{Openness, Role, RoleTable};
+use crate::roles::{can, Action, GroupCtx, GroupKind, Openness, Role, RoleTable};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -294,6 +294,27 @@ pub struct LeaveOutcome {
     /// Credentials оставшихся членов (excluding self) на момент leave —
     /// fan-out targets. Path resolution через path_table в node.rs.
     pub fanout_targets: Vec<Vec<u8>>,
+}
+
+/// GROUP-ROLES S3: причина fail-closed-дропа incoming `min:role_change`.
+/// Возвращается [`GroupRegistry::apply_role_change`]; node.rs логирует и
+/// дропает (warn). Все варианты ⇒ роль НЕ применена и НЕ заперсищена.
+#[derive(Debug)]
+pub enum RoleChangeReject {
+    /// `group_id` неизвестен локально (мы не члены). node.rs обычно ловит
+    /// это раньше через `am_member_of`, но метод самодостаточен.
+    UnknownGroup,
+    /// `new_role` wire-байт вне MVP-набора (reserved 3/4 или мусор) —
+    /// `Role::from_u8` вернул `None`. Forward-compat fail-closed.
+    ReservedRole(u8),
+    /// Актор (по локальной `RoleTable`, дефолт Member) не вправе менять
+    /// роль `target` при данной иерархии (`can` вернул `false`).
+    NotAuthorized,
+    /// Запрошенная роль выше ранга актора (`new_role > actor`) — нельзя
+    /// повысить кого-то выше себя (§5 дизайн-дока, поверх `can`).
+    NewRoleAboveActor,
+    /// CAS-persist blob V4 не удался (версия разъехалась / store-ошибка).
+    Persist(String),
 }
 
 /// F8 S1: magic+v1 prefix для sealed entry blob (session snapshot +
@@ -1428,6 +1449,120 @@ impl GroupRegistry {
         })
     }
 
+    /// GROUP-ROLES S3: применить incoming verified `min:role_change`.
+    /// `Ok(Some(role))` — роль изменена+заперсищена (node.rs emit
+    /// `GroupRoleChanged`); `Ok(None)` — no-op (target уже в этой роли,
+    /// persist пропущен); `Err(RoleChangeReject)` — fail-closed drop (warn).
+    ///
+    /// Авторизация (§5 дизайн-дока) поверх **локальной** `RoleTable`:
+    /// 1. `Role::from_u8(new_role_byte)` — reserved/мусор ⇒ drop.
+    /// 2. `actor_role`: owner-pin (`owner_dest_hash` против LXMF dest ИЛИ
+    ///    identity_hash — mixed-semantics, mirror [`Self::is_member`]) ⇒
+    ///    `Owner`; иначе `RoleTable.get(actor_dest)`, дефолт `Member`
+    ///    (least-privilege ⇒ неизвестный отправитель не авторизован — это и
+    ///    есть fail-closed на форж «я админ»).
+    /// 3. `target_role`: owner-pin защищает owner от понижения; иначе
+    ///    `RoleTable.get(target_dest)`, дефолт `Member`.
+    /// 4. `can(actor, PromoteDemote, Some(target))` (иерархия «target строго
+    ///    ниже актора») + `new_role ≤ actor` (нельзя поднять выше себя).
+    ///
+    /// **Граница S3:** enforcement против ТОЛЬКО локального role-знания.
+    /// Полная синхронизация role_table между всеми членами (welcomed-сторона
+    /// знает лишь `{owner→Owner}`) — слайсы S4 (fan-out) / S5 (anchor) / S6
+    /// (convergence). Реплей-защита дубликата `role_change` — S6.
+    pub fn apply_role_change(
+        &mut self,
+        group_id: &[u8],
+        actor_dest: &[u8; 16],
+        actor_identity: &[u8; 16],
+        target_dest: &[u8; 16],
+        new_role_byte: u8,
+        store: &mut min_store::Store,
+    ) -> Result<Option<Role>, RoleChangeReject> {
+        let entry = self
+            .groups
+            .get_mut(group_id)
+            .ok_or(RoleChangeReject::UnknownGroup)?;
+
+        let new_role =
+            Role::from_u8(new_role_byte).ok_or(RoleChangeReject::ReservedRole(new_role_byte))?;
+
+        // actor: owner-pin покрывает mixed `owner_dest_hash` семантику (LXMF
+        // dest на create-side, identity_hash на welcome-side). Иначе дефолт
+        // Member ⇒ неизвестный/непривилегированный отправитель не авторизован.
+        let actor_role = if entry.owner_dest_hash == Some(*actor_dest)
+            || entry.owner_dest_hash == Some(*actor_identity)
+        {
+            Role::Owner
+        } else {
+            entry
+                .role_table
+                .get(actor_dest)
+                .copied()
+                .unwrap_or(Role::Member)
+        };
+
+        // target: owner-pin защищает owner от понижения (даже если ключ в
+        // role_table = identity_hash). Иначе дефолт Member.
+        let target_role = if entry.owner_dest_hash == Some(*target_dest) {
+            Role::Owner
+        } else {
+            entry
+                .role_table
+                .get(target_dest)
+                .copied()
+                .unwrap_or(Role::Member)
+        };
+
+        // ctx: PromoteDemote игнорит openness/kind, но передаём реальную
+        // openness честно (kind не в blob V4 — Group placeholder, не влияет).
+        let ctx = GroupCtx {
+            openness: entry.openness,
+            kind: GroupKind::Group,
+        };
+        if !can(actor_role, Action::PromoteDemote, Some(target_role), ctx) {
+            return Err(RoleChangeReject::NotAuthorized);
+        }
+        // §5: нельзя присвоить роль выше своего ранга.
+        if new_role.rank() > actor_role.rank() {
+            return Err(RoleChangeReject::NewRoleAboveActor);
+        }
+
+        // No-op: target уже в этой роли — persist/event не нужны.
+        if target_role == new_role {
+            return Ok(None);
+        }
+
+        entry.role_table.insert(*target_dest, new_role);
+        // Session не менялся — re-snapshot даёт те же байты; CAS перезаписывает
+        // entry blob V4 с обновлённой role_table на той же epoch.
+        let session_blob = entry
+            .session
+            .snapshot()
+            .map_err(|e| RoleChangeReject::Persist(format!("snapshot: {e}")))?;
+        let blob = encode_entry_blob(
+            &session_blob,
+            &entry.dest_hash_map,
+            &entry.blocked,
+            entry.owner_dest_hash,
+            &entry.role_table,
+            entry.openness,
+        );
+        let new_version = store
+            .mls_group_save_cas(
+                group_id,
+                &entry.credential_pk,
+                &blob,
+                entry.session.current_epoch(),
+                entry.previous_membership,
+                entry.persisted_version,
+            )
+            .map_err(|e| RoleChangeReject::Persist(format!("mls_group_save_cas: {e}")))?;
+        entry.persisted_version = new_version;
+
+        Ok(Some(new_role))
+    }
+
     /// GROUP-FS F8 S2: добровольно покинуть группу.
     ///
     /// **Honest-boundary**: openmls 0.8 не экспортит SelfRemove proposal
@@ -1930,6 +2065,217 @@ mod tests {
         assert_eq!(reg.pending_count(), 1);
         let loaded = store.mls_group_load(&group_id).expect("load");
         assert!(loaded.is_some(), "group persisted to mls_groups");
+    }
+
+    // ---- GROUP-ROLES S3: apply_role_change enforcement ----
+
+    /// Setup: owner создаёт группу; в role_table вручную сажаем `member_dest`
+    /// как Member (как сделал бы `handle_kp_response`). Доступ к приватному
+    /// `groups` — мы внутри `mod tests`. Возвращает owner для restore-теста.
+    #[allow(clippy::type_complexity)]
+    fn roles_setup() -> (
+        PrivateIdentity,
+        GroupRegistry,
+        min_store::Store,
+        Vec<u8>,
+        [u8; 16],
+        [u8; 16],
+    ) {
+        let owner = PrivateIdentity::generate();
+        let member_dest = [0x11u8; 16];
+        let mut store = min_store::Store::open_in_memory().expect("store");
+        let mut reg = GroupRegistry::new();
+        let gid = reg
+            .create_group(&owner, &[], &mut store, 1_000)
+            .expect("create_group");
+        let owner_dest = reg.group_owner_dest_hash(&gid).expect("owner pin");
+        reg.groups
+            .get_mut(&gid)
+            .unwrap()
+            .role_table
+            .insert(member_dest, Role::Member);
+        (owner, reg, store, gid, owner_dest, member_dest)
+    }
+
+    #[test]
+    fn role_change_owner_promotes_member_to_admin() {
+        let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
+        let res = reg
+            .apply_role_change(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &member_dest,
+                Role::Admin.to_u8(),
+                &mut store,
+            )
+            .expect("authorized promote");
+        assert_eq!(res, Some(Role::Admin));
+        assert_eq!(
+            reg.groups.get(&gid).unwrap().role_table.get(&member_dest),
+            Some(&Role::Admin),
+        );
+    }
+
+    #[test]
+    fn role_change_member_forge_admin_rejected() {
+        // Отправитель не в role_table ⇒ дефолт Member ⇒ форж «я админ»
+        // fail-closed; role_table не тронут.
+        let (_o, mut reg, mut store, gid, _owner_dest, member_dest) = roles_setup();
+        let attacker = [0x99u8; 16];
+        let err = reg
+            .apply_role_change(
+                &gid,
+                &attacker,
+                &attacker,
+                &member_dest,
+                Role::Admin.to_u8(),
+                &mut store,
+            )
+            .unwrap_err();
+        assert!(matches!(err, RoleChangeReject::NotAuthorized));
+        assert_eq!(
+            reg.groups.get(&gid).unwrap().role_table.get(&member_dest),
+            Some(&Role::Member),
+            "форж не изменил роль",
+        );
+    }
+
+    #[test]
+    fn role_change_admin_cannot_create_owner() {
+        // Admin actor: new_role=Owner выше его ранга ⇒ NewRoleAboveActor.
+        let (_o, mut reg, mut store, gid, _owner_dest, member_dest) = roles_setup();
+        let admin_dest = [0x22u8; 16];
+        reg.groups
+            .get_mut(&gid)
+            .unwrap()
+            .role_table
+            .insert(admin_dest, Role::Admin);
+        let err = reg
+            .apply_role_change(
+                &gid,
+                &admin_dest,
+                &admin_dest,
+                &member_dest,
+                Role::Owner.to_u8(),
+                &mut store,
+            )
+            .unwrap_err();
+        assert!(matches!(err, RoleChangeReject::NewRoleAboveActor));
+    }
+
+    #[test]
+    fn role_change_admin_cannot_demote_peer_admin() {
+        // PromoteDemote строгая иерархия (target < actor): Admin vs Admin ⇒
+        // NotAuthorized.
+        let (_o, mut reg, mut store, gid, _owner_dest, _member_dest) = roles_setup();
+        let admin_a = [0x2au8; 16];
+        let admin_b = [0x2bu8; 16];
+        {
+            let rt = &mut reg.groups.get_mut(&gid).unwrap().role_table;
+            rt.insert(admin_a, Role::Admin);
+            rt.insert(admin_b, Role::Admin);
+        }
+        let err = reg
+            .apply_role_change(
+                &gid,
+                &admin_a,
+                &admin_a,
+                &admin_b,
+                Role::Member.to_u8(),
+                &mut store,
+            )
+            .unwrap_err();
+        assert!(matches!(err, RoleChangeReject::NotAuthorized));
+    }
+
+    #[test]
+    fn role_change_owner_undemotable() {
+        // target=owner (Owner.rank не < actor.rank) ⇒ никто не понижает owner.
+        let (_o, mut reg, mut store, gid, owner_dest, _member_dest) = roles_setup();
+        let admin_dest = [0x33u8; 16];
+        reg.groups
+            .get_mut(&gid)
+            .unwrap()
+            .role_table
+            .insert(admin_dest, Role::Admin);
+        let err = reg
+            .apply_role_change(
+                &gid,
+                &admin_dest,
+                &admin_dest,
+                &owner_dest,
+                Role::Member.to_u8(),
+                &mut store,
+            )
+            .unwrap_err();
+        assert!(matches!(err, RoleChangeReject::NotAuthorized));
+    }
+
+    #[test]
+    fn role_change_reserved_byte_fail_closed() {
+        // Reserved/неизвестный role-байт (3=Moderator) ⇒ drop до всякой
+        // авторизации.
+        let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
+        let err = reg
+            .apply_role_change(&gid, &owner_dest, &owner_dest, &member_dest, 3, &mut store)
+            .unwrap_err();
+        assert!(matches!(err, RoleChangeReject::ReservedRole(3)));
+    }
+
+    #[test]
+    fn role_change_noop_same_role() {
+        let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
+        let res = reg
+            .apply_role_change(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &member_dest,
+                Role::Member.to_u8(),
+                &mut store,
+            )
+            .expect("ok");
+        assert_eq!(res, None, "target уже Member — no-op (persist пропущен)");
+    }
+
+    #[test]
+    fn role_change_unknown_group() {
+        let (_o, mut reg, mut store, _gid, owner_dest, member_dest) = roles_setup();
+        let err = reg
+            .apply_role_change(
+                b"nope",
+                &owner_dest,
+                &owner_dest,
+                &member_dest,
+                Role::Admin.to_u8(),
+                &mut store,
+            )
+            .unwrap_err();
+        assert!(matches!(err, RoleChangeReject::UnknownGroup));
+    }
+
+    #[test]
+    fn role_change_persists_across_restore() {
+        let (owner, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
+        reg.apply_role_change(
+            &gid,
+            &owner_dest,
+            &owner_dest,
+            &member_dest,
+            Role::Admin.to_u8(),
+            &mut store,
+        )
+        .expect("ok");
+        // Свежий registry, восстановленный из sealed store, видит Admin —
+        // роль пережила CAS-persist blob V4.
+        let mut reg2 = GroupRegistry::new();
+        reg2.restore_from_store(&owner, &store).expect("restore");
+        assert_eq!(
+            reg2.groups.get(&gid).unwrap().role_table.get(&member_dest),
+            Some(&Role::Admin),
+            "роль пережила persist+restore",
+        );
     }
 
     #[test]
