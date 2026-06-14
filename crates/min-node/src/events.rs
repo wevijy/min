@@ -904,6 +904,13 @@ pub struct LxmfOutcome {
     /// предпосылка авторизации; нельзя форжем повысить себя). `new_role` —
     /// сырой wire-байт; `Role::from_u8` + reserved-fail-closed = S3-handler.
     pub role_change: Option<min_lxmf::RoleChangeRef>,
+    /// GROUP-ROLES S6c: `Some(MemberBlockRef)` ⇒ verified signed
+    /// `min:member_block` (admin-block/unblock, `[F10-admin-block-sync]`).
+    /// node.rs проверяет `can(actor, Kick, target)`+иерархию против локальной
+    /// `RoleTable`, LWW по подписанному ts; при успехе apply+persist+emit
+    /// `GroupMemberBlocked`/`GroupMemberUnblocked`, иначе fail-closed drop.
+    /// SEC-5 strip: unverified ⇒ `None`.
+    pub member_block: Option<min_lxmf::MemberBlockRef>,
     /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
     /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
     /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
@@ -958,6 +965,7 @@ impl LxmfOutcome {
                 noss: lxmf.noss,
                 ss_taken: lxmf.ss_taken,
                 role_change: lxmf.role_change,
+                member_block: lxmf.member_block,
                 resource_rhash_hex: None,
                 via_relay: false,
             }
@@ -994,6 +1002,7 @@ impl LxmfOutcome {
                 noss: None,
                 ss_taken: false,
                 role_change: None,
+                member_block: None,
                 resource_rhash_hex: None,
                 via_relay: false,
             }

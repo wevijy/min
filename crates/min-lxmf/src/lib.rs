@@ -210,6 +210,17 @@ const MIN_MLS_KICKED_KEY: &str = "min:mls_kicked";
 /// подпись неявно проверена. `min:` namespace ⇒ python-LXMF игнорит (red-line
 /// «wire = RNS/LXMF compat» цел).
 const MIN_ROLE_CHANGE_KEY: &str = "min:role_change";
+/// GROUP-ROLES S6c (Min-extension): signed admin-action блокировки участника
+/// группы (`[F10-admin-block-sync]`). Синхронизирует admin-block между узлами
+/// поверх той же signed-meta машины, что `min:role_change`. Форма — msgpack
+/// `array[bin group_id, bin target_dest_hash(16), bool blocked]` (`true`=block,
+/// `false`=unblock). LWW-ordering = подписанный LXMF-timestamp (как S6a
+/// role-конвергенция) ⇒ wire несёт только состояние, не ts. Authz (актор
+/// owner/admin) + конвергенция = receive-handler (`node.rs`,
+/// `apply_member_block`); этот слой семантику не знает. Verified-only: SEC-5
+/// strip в `from_parsed`. `min:` namespace ⇒ python-LXMF игнорит (red-line
+/// «wire = RNS/LXMF compat» цел).
+const MIN_MEMBER_BLOCK_KEY: &str = "min:member_block";
 /// GROUP-FS F10 S4 (Min-extension): QR-invite acceptance — scanner шлёт
 /// inviter'у 32-байт token из `min://invite?token=…` QR-кода. Inviter
 /// (owner/admin) валидирует token против pending-table сгенерированных
@@ -467,6 +478,12 @@ pub struct LxmfMessage {
     /// strip применяет receive-handler S3 (`node.rs`). `None` для обычных
     /// сообщений / не-Min / малформ (forward-compat: parse не падает).
     pub role_change: Option<RoleChangeRef>,
+    /// GROUP-ROLES S6c: `Some(MemberBlockRef)` ⇒ signed admin-block-действие
+    /// (`min:member_block`, `[F10-admin-block-sync]`). Empty content/title.
+    /// Authz + LWW по подписанному ts применяет receive-handler (`node.rs`);
+    /// verified-only strip в `from_parsed`. `None` для обычных / не-Min /
+    /// малформ.
+    pub member_block: Option<MemberBlockRef>,
 }
 
 /// GROUP-FS F6 S4: тройка `(target_dest_hash, welcome_bytes, group_id)`
@@ -499,6 +516,20 @@ pub struct RoleChangeRef {
     pub group_id: Vec<u8>,
     pub target_dest_hash: [u8; DESTINATION_LEN],
     pub new_role: u8,
+}
+
+/// GROUP-ROLES S6c: тройка `(group_id, target_dest_hash, blocked)` из
+/// `fields[0xFD]["min:member_block"]`. Носитель signed admin-block-действия
+/// (`[F10-admin-block-sync]`). `blocked`: `true`=заблокировать, `false`=снять.
+/// Authz (актор owner/admin, иерархия Kick) + LWW-конвергенция по подписанному
+/// LXMF-ts — receive-handler (`node.rs`); codec семантику не знает. Cap'ы by
+/// construction parse: `group_id` непустой ≤ [`MAX_GROUP_ID_BYTES`], `target`
+/// ровно [`DESTINATION_LEN`] байт.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemberBlockRef {
+    pub group_id: Vec<u8>,
+    pub target_dest_hash: [u8; DESTINATION_LEN],
+    pub blocked: bool,
 }
 
 /// GROUP-remove-wire: пара (roster_id_hex, member_identity_hex). Atomic:
@@ -1130,6 +1161,29 @@ pub fn build_role_change(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// GROUP-ROLES S6c: signed admin-block — owner/admin шлёт каждому члену группы
+/// (fan-out caller per-member, mirror [`build_role_change`]). `fields[0xFD]=
+/// {"min:member_block": [<group_id>, <target_dest_hash>, <blocked bool>]}`.
+/// Title/content пустые. `blocked` — `true`=block, `false`=unblock. `group_id`
+/// пустой/оверсайз ⇒ молча НЕ выписывается (forward-compat; target гарантирован
+/// типом). Receiver authz'ит (актор = `source_hash`, `can(actor, Kick, target)`)
+/// + LWW по подписанному ts, иначе drop.
+pub fn build_member_block(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    group_id: &[u8],
+    target_dest_hash: &[u8; DESTINATION_LEN],
+    blocked: bool,
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        member_block: Some((group_id, target_dest_hash, blocked)),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// GROUP-FS F10 S4: invite-acceptance — scanner шлёт inviter'у 32-байт token
 /// из `min://invite` QR-кода. `fields[0xFD]={"min:qr_invite": <token>}`.
 /// Title/content пустые. Длина токена ≠ [`QR_INVITE_TOKEN_LEN`] ⇒ молча НЕ
@@ -1271,6 +1325,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         noss: p.fields.noss,
         ss_taken: p.fields.ss_taken,
         role_change: p.fields.role_change,
+        member_block: p.fields.member_block,
     })
 }
 
@@ -1400,6 +1455,8 @@ struct EncodePayloadArgs<'a> {
     ss_taken: bool,
     /// GROUP-ROLES S2: `(group_id, target_dest_hash, new_role u8)`.
     role_change: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], u8)>,
+    /// GROUP-ROLES S6c: `(group_id, target_dest_hash, blocked)`.
+    member_block: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], bool)>,
     /// GROUP-ROLES S5: welcome-owner anchor `(owner_pubkey 64, owner_sig 64)`.
     /// Выписывается только вместе с welcome ИЛИ welcome_relay.
     welcome_owner_sig: Option<(&'a [u8; 64], &'a [u8; 64])>,
@@ -1436,6 +1493,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         noss,
         ss_taken,
         role_change,
+        member_block,
         welcome_owner_sig,
     } = args;
     let mut buf = Vec::new();
@@ -1542,6 +1600,10 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // проверяет S3). Невалид ⇒ молча НЕ выписываем (forward-compat).
     let role_chg: Option<(&[u8], &[u8; DESTINATION_LEN], u8)> = role_change
         .filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
+    // GROUP-ROLES S6c: member_block — те же cap'ы, что role_change (group_id
+    // непустой ≤ MAX_GROUP_ID_BYTES; target гарантирован типом; blocked — bool).
+    let mb_chg: Option<(&[u8], &[u8; DESTINATION_LEN], bool)> = member_block
+        .filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
     // GROUP-ROLES S5: owner-anchor выписывается ТОЛЬКО когда есть welcome или
     // welcome_relay для заякоривания (без них поле бессмысленно). Длины
     // гарантированы типом ([u8;64]). В конце meta-map ⇒ regression-safe.
@@ -1571,6 +1633,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         + u32::from(noss.is_some())
         + u32::from(ss_taken)
         + u32::from(role_chg.is_some())
+        + u32::from(mb_chg.is_some())
         + u32::from(owner_anchor.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
@@ -1783,6 +1846,19 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
             rmp::encode::write_bin(&mut buf, target).expect("write role_change target");
             rmp::encode::write_uint(&mut buf, u64::from(role)).expect("write role_change new_role");
         }
+        // GROUP-ROLES S6c: member_block — array[bin group_id, bin
+        // target_dest_hash, bool blocked]. В конце meta-map ⇒ все прежние
+        // комбинации без member_block остаются байт-идентичны (regression-safe;
+        // mirror role_change array-pattern). blocked — реальный bool (0xC3/0xC2),
+        // чтобы выразить и block, и unblock одним ключом.
+        if let Some((g, target, blocked)) = mb_chg {
+            rmp::encode::write_str(&mut buf, MIN_MEMBER_BLOCK_KEY)
+                .expect("write min:member_block key");
+            rmp::encode::write_array_len(&mut buf, 3).expect("write_array_len member_block");
+            rmp::encode::write_bin(&mut buf, g).expect("write member_block group_id");
+            rmp::encode::write_bin(&mut buf, target).expect("write member_block target");
+            rmp::encode::write_bool(&mut buf, blocked).expect("write member_block blocked");
+        }
         // GROUP-ROLES S5: welcome_owner_sig — array[bin owner_pubkey(64),
         // bin owner_sig(64)]. В конце meta-map ⇒ regression-safe (golden
         // welcome_lxmf_golden / welcome_relay_golden без anchor байт-идентичны).
@@ -1827,6 +1903,7 @@ struct MinFields {
     noss: Option<bool>,
     ss_taken: bool,
     role_change: Option<RoleChangeRef>,
+    member_block: Option<MemberBlockRef>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -1919,6 +1996,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.noss = m.noss;
             out.ss_taken = m.ss_taken;
             out.role_change = m.role_change;
+            out.member_block = m.member_block;
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -2068,6 +2146,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.ss_taken = parse_bool_slice(val).unwrap_or(false);
         } else if key == MIN_ROLE_CHANGE_KEY.as_bytes() {
             out.role_change = parse_role_change_slice(val);
+        } else if key == MIN_MEMBER_BLOCK_KEY.as_bytes() {
+            out.member_block = parse_member_block_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —
@@ -2279,6 +2359,38 @@ fn parse_role_change_slice(bytes: &[u8]) -> Option<RoleChangeRef> {
         group_id: gid,
         target_dest_hash,
         new_role,
+    })
+}
+
+/// GROUP-ROLES S6c: `[bin group_id, bin target_dest_hash(16), bool blocked]`
+/// → [`MemberBlockRef`]. Любой структурный сбой ⇒ `None` (forward-compat,
+/// parse не падает). Cap'ы: `group_id` непустой ≤ [`MAX_GROUP_ID_BYTES`];
+/// `target` ровно [`DESTINATION_LEN`] байт; `blocked` — строго msgpack bool
+/// (не bool ⇒ `None`). Семантику (authz/LWW) проверяет receive-handler.
+fn parse_member_block_slice(bytes: &[u8]) -> Option<MemberBlockRef> {
+    // declared-span gate (group_id + target + bool + msgpack headers).
+    if bytes.len() as u64 > MAX_GROUP_ID_BYTES + DESTINATION_LEN as u64 + 32 {
+        return None;
+    }
+    let mut c = Cursor::new(bytes);
+    if rmp::decode::read_array_len(&mut c).ok()? != 3 {
+        return None;
+    }
+    let gid = read_bin_or_str(&mut c).ok()?;
+    if gid.is_empty() || (gid.len() as u64) > MAX_GROUP_ID_BYTES {
+        return None;
+    }
+    let target_raw = read_bin_or_str(&mut c).ok()?;
+    if target_raw.len() != DESTINATION_LEN {
+        return None;
+    }
+    let blocked = rmp::decode::read_bool(&mut c).ok()?;
+    let mut target_dest_hash = [0u8; DESTINATION_LEN];
+    target_dest_hash.copy_from_slice(&target_raw);
+    Some(MemberBlockRef {
+        group_id: gid,
+        target_dest_hash,
+        blocked,
     })
 }
 
@@ -4159,6 +4271,144 @@ mod tests {
             assert!(
                 !w.windows(15).any(|s| s == b"min:role_change"),
                 "wire НЕ должен содержать min:role_change"
+            );
+        }
+    }
+
+    // ===== GROUP-ROLES S6c unit tests: min:member_block =====
+
+    #[test]
+    fn build_member_block_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate(); // актор (owner/admin)
+        let dest = [5u8; 16]; // адресат fan-out'а
+        let target = [0x11u8; 16]; // кого блокируют
+        let gid = b"sample-mls-group-id-bytes".to_vec();
+        // block=true
+        let w = build_member_block(&alice, dest, 7.0, &gid, &target, true);
+        let m = parse(&w).expect("parse");
+        let mb = m.member_block.clone().expect("member_block parsed");
+        assert_eq!(mb.group_id, gid);
+        assert_eq!(mb.target_dest_hash, target);
+        assert!(mb.blocked);
+        assert!(m.title.is_empty() && m.content.is_empty());
+        assert!(m.role_change.is_none(), "member_block не путается с role_change");
+        verify(&m, &alice.public(), &w).expect("signature verifies");
+        // unblock=false тоже round-trip'ит (один ключ выражает оба).
+        let w2 = build_member_block(&alice, dest, 8.0, &gid, &target, false);
+        let m2 = parse(&w2).expect("parse");
+        assert!(!m2.member_block.expect("present").blocked, "unblock = false");
+    }
+
+    #[test]
+    fn member_block_golden_bytes() {
+        // Golden: байт-точная форма meta-фрагмента member_block. Пинит
+        // fixstr-ключ, array(3), bin8-framing и — главное — blocked как
+        // msgpack bool 0xC3 (true), НЕ строку/uint. Литерал, non-circular.
+        let alice = PrivateIdentity::generate();
+        let dest = [5u8; 16];
+        let target = [0xABu8; 16];
+        let w = build_member_block(&alice, dest, 1.0, b"gid8", &target, true);
+        // "min:member_block" = 16 символов ⇒ fixstr 0xB0 (0xA0|16).
+        let mut expected = vec![
+            0xB0, // fixstr len 16
+            b'm', b'i', b'n', b':', b'm', b'e', b'm', b'b', b'e', b'r', b'_', b'b', b'l', b'o',
+            b'c', b'k', 0x93, // array len 3
+            0xC4, 0x04, b'g', b'i', b'd', b'8', // bin8(4) group_id
+            0xC4, 0x10, // bin8(16) target_dest_hash
+        ];
+        expected.extend_from_slice(&target);
+        expected.push(0xC3); // msgpack bool true, НЕ str/uint
+        assert!(
+            w.windows(expected.len()).any(|s| s == expected.as_slice()),
+            "golden byte-exact member_block-фрагмент не найден в wire"
+        );
+    }
+
+    #[test]
+    fn build_member_block_oversize_gid_dropped_at_encode() {
+        let alice = PrivateIdentity::generate();
+        let dest = [5u8; 16];
+        let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
+        let w = build_member_block(&alice, dest, 1.0, &huge, &[1u8; 16], true);
+        let m = parse(&w).expect("parse");
+        assert!(m.member_block.is_none(), "oversize gid → encode drop");
+        assert!(!w.windows(16).any(|s| s == b"min:member_block"));
+    }
+
+    #[test]
+    fn build_member_block_empty_gid_dropped_at_encode() {
+        let alice = PrivateIdentity::generate();
+        let dest = [5u8; 16];
+        let w = build_member_block(&alice, dest, 1.0, &[], &[1u8; 16], true);
+        let m = parse(&w).expect("parse");
+        assert!(m.member_block.is_none(), "empty gid → encode drop");
+    }
+
+    #[test]
+    fn member_block_bad_target_length_dropped_at_decode() {
+        // target=8 байт вместо 16 ⇒ малформ ⇒ None.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:member_block").unwrap();
+        rmp::encode::write_array_len(&mut f, 3).unwrap();
+        rmp::encode::write_bin(&mut f, b"gid").unwrap();
+        rmp::encode::write_bin(&mut f, &[0u8; 8]).unwrap(); // bad len!
+        rmp::encode::write_bool(&mut f, true).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        assert!(m.member_block.is_none(), "bad target len → None");
+    }
+
+    #[test]
+    fn member_block_oversize_gid_dropped_at_decode() {
+        // Adversarial: sender проигнорировал cap.
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:member_block").unwrap();
+        rmp::encode::write_array_len(&mut f, 3).unwrap();
+        let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
+        rmp::encode::write_bin(&mut f, &huge).unwrap();
+        rmp::encode::write_bin(&mut f, &[1u8; 16]).unwrap();
+        rmp::encode::write_bool(&mut f, true).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse не падает");
+        assert!(m.member_block.is_none());
+    }
+
+    #[test]
+    fn member_block_non_bool_dropped_at_decode() {
+        // blocked-поле не bool (uint) ⇒ малформ ⇒ None (forward-compat).
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:member_block").unwrap();
+        rmp::encode::write_array_len(&mut f, 3).unwrap();
+        rmp::encode::write_bin(&mut f, b"gid").unwrap();
+        rmp::encode::write_bin(&mut f, &[1u8; 16]).unwrap();
+        rmp::encode::write_uint(&mut f, 1).unwrap(); // НЕ bool
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse не падает");
+        assert!(m.member_block.is_none(), "non-bool blocked → None");
+    }
+
+    #[test]
+    fn no_member_block_key_byte_identical() {
+        // Regression: member_block-ключ добавляется ТОЛЬКО когда set; прежние
+        // builders без member_block → wire НЕ содержит min:member_block.
+        let alice = PrivateIdentity::generate();
+        let dest = [3u8; 16];
+        let plain = build(&alice, dest, 1.0, b"hi");
+        let kicked = build_mls_kicked(&alice, dest, 1.0, b"gid");
+        let role = build_role_change(&alice, dest, 1.0, b"gid", &[1u8; 16], 1);
+        for w in [&plain, &kicked, &role] {
+            assert!(
+                !w.windows(16).any(|s| s == b"min:member_block"),
+                "wire НЕ должен содержать min:member_block"
             );
         }
     }

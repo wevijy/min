@@ -41,6 +41,22 @@ use crate::roles::{can, Action, GroupCtx, GroupKind, Openness, Role};
 /// без хранения актора). Legacy/migrated роли = `ts 0.0` (любой реальный signed
 /// change их перекрывает). roles.rs остаётся чистой политикой (без I/O/ordering).
 type StoredRoleTable = BTreeMap<[u8; 16], (Role, f64)>;
+
+/// GROUP-ROLES S6c: per-target LWW-регистр admin-block (`[F10-admin-block-sync]`).
+/// `member_dest_hash → (blocked, last_ts)`. Presence c `true` = заблокирован,
+/// `false` = tombstone (разблокирован на `ts`) — tombstone обязателен, иначе
+/// replayed старый block после unblock'а перезаблокировал бы. `ts` = подписанный
+/// LXMF-timestamp действия (S6a-паттерн). BTreeMap ⇒ детерминированная
+/// сериализация (как [`StoredRoleTable`]).
+type BlockTable = BTreeMap<[u8; 16], (bool, f64)>;
+
+/// GROUP-ROLES S6c: миграция legacy `blocked` (bare `BTreeSet` dest_hash из
+/// blob V1-V5, где LWW ещё не было) → [`BlockTable`]: каждый = `(true, 0.0)`
+/// (заблокирован, baseline-ts ⇒ любое реальное signed-действие с `ts>0`
+/// перекроет).
+fn migrate_blocked_set(set: BTreeSet<[u8; 16]>) -> BlockTable {
+    set.into_iter().map(|dh| (dh, (true, 0.0))).collect()
+}
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -243,13 +259,14 @@ struct GroupEntry {
     /// сайты передают это поле в store, что предотвращает молчаливый
     /// reset через UPSERT.
     previous_membership: bool,
-    /// GROUP-FS F10 S1: admin-block list — dest_hash LXMF-адреса, kp_req'ы
-    /// и попытки add_member которых owner молча отбрасывает. **Per-node-
-    /// local** (синхронизация между admin'ами/welcomed = carry
-    /// `[F10-admin-block-sync]`); сейчас работает только у того узла,
-    /// который выполнил BlockGroupMember. BTreeSet для детерминированной
-    /// сериализации в blob (encode_entry_blob v2).
-    blocked: BTreeSet<[u8; 16]>,
+    /// GROUP-FS F10 S1 / S6c: admin-block — dest_hash LXMF-адреса, kp_req'ы
+    /// и попытки add_member которых owner/admin молча отбрасывают. **S6c
+    /// (`[F10-admin-block-sync]`):** per-target LWW-регистр `(blocked, ts)`
+    /// — больше НЕ per-node-local: signed `min:member_block` синхронизирует
+    /// между узлами + конвергенция по подписанному ts (как S6a role_change).
+    /// `(true, ts)` = заблокирован, `(false, ts)` = tombstone unblock. Persisted
+    /// в blob V6; legacy V1-V5 мигрируют через [`migrate_blocked_set`].
+    blocked: BlockTable,
     /// SEC-1 P1: LXMF dest_hash создателя группы (owner).
     ///
     /// `Some` для свежих entry, созданных через `create_group`/`handle_welcome`
@@ -327,6 +344,20 @@ pub enum RoleChangeReject {
     Persist(String),
 }
 
+/// GROUP-ROLES S6c: причина fail-closed-дропа admin-block-действия.
+/// Возвращается [`GroupRegistry::apply_member_block`]; node.rs логирует и
+/// дропает (warn). Все варианты ⇒ block НЕ применён и НЕ заперсищен.
+#[derive(Debug)]
+pub enum MemberBlockReject {
+    /// `group_id` неизвестен локально (мы не члены).
+    UnknownGroup,
+    /// Актор (по локальной `RoleTable`, дефолт Member) не вправе блокировать
+    /// `target` при данной иерархии (`can(actor, Kick, target)` = `false`).
+    NotAuthorized,
+    /// CAS-persist blob V6 не удался (версия разъехалась / store-ошибка).
+    Persist(String),
+}
+
 /// F8 S1: magic+v1 prefix для sealed entry blob (session snapshot +
 /// dest_hash_map). V1 layout: `MAGIC(10) | n_map(u32 BE) | map_entries |
 /// session_len(u32 BE) | session_blob`. Сохраняем для backward-compat
@@ -380,6 +411,21 @@ const ENTRY_BLOB_MAGIC_V4: &[u8] = b"min-ge-v4\0";
 /// валиден во всех версиях.
 const ENTRY_BLOB_MAGIC_V5: &[u8] = b"min-ge-v5\0";
 
+/// GROUP-ROLES S6c: V6 формат — blocked-секция расширена per-target LWW
+/// `(blocked, ts)` (`[F10-admin-block-sync]`). Запись = `dest_hash[16] +
+/// blocked(u8 0/1) + ts_bits(u64 LE)` = 25 байт (vs 16 в V1-V5).
+///
+/// V6 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
+/// blocked_entries([u8;16] + blocked(u8) + ts_bits(u64 LE))* | owner_present(u8)
+/// | [owner_dest_hash([u8;16]) if owner_present==1] | openness(u8) |
+/// n_roles(u32) | role_entries([u8;16] + role(u8) + ts_bits(u64 LE))* |
+/// session_len(u32) | session_blob`.
+///
+/// Отличие от V5 — только blocked-запись 25 vs 16 байт. V5-blob'ы читаются
+/// legacy-веткой [`decode_entry_blob`] с миграцией `(true, 0.0)`. Tombstone
+/// (`b""`) валиден во всех версиях.
+const ENTRY_BLOB_MAGIC_V6: &[u8] = b"min-ge-v6\0";
+
 /// GROUP-ROLES S1 (S6a: +ts): миграция V1-V4 → V5 role_table. Существующий
 /// owner → `Owner`; прочие известные dest_hash (ключи `dest_hash_map`) →
 /// `Member`. Owner вставляется последним ⇒ перекрывает Member, если owner
@@ -402,17 +448,17 @@ fn derive_role_table(
 fn encode_entry_blob(
     session_blob: &[u8],
     map: &HashMap<[u8; 16], Vec<u8>>,
-    blocked: &BTreeSet<[u8; 16]>,
+    blocked: &BlockTable,
     owner_dest_hash: Option<[u8; 16]>,
     role_table: &StoredRoleTable,
     openness: Openness,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(
-        ENTRY_BLOB_MAGIC_V5.len()
+        ENTRY_BLOB_MAGIC_V6.len()
             + 4
             + map.len() * 64
             + 4
-            + blocked.len() * 16
+            + blocked.len() * 25
             + 1
             + 16
             + 1
@@ -421,7 +467,7 @@ fn encode_entry_blob(
             + 4
             + session_blob.len(),
     );
-    out.extend_from_slice(ENTRY_BLOB_MAGIC_V5);
+    out.extend_from_slice(ENTRY_BLOB_MAGIC_V6);
     let n = u32::try_from(map.len()).expect("map.len fits u32 (group bounded)");
     out.extend_from_slice(&n.to_be_bytes());
     // Детерминированный порядок (test-stability + reproducible blob): sort
@@ -434,11 +480,15 @@ fn encode_entry_blob(
         out.extend_from_slice(&cl.to_be_bytes());
         out.extend_from_slice(cred);
     }
-    // F10 S1: blocked list (BTreeSet ⇒ детерминированный итератор).
+    // F10 S1 / S6c: blocked LWW-регистр (BTreeMap ⇒ детерминированный
+    // итератор). Каждая запись 25 байт: dest_hash[16] + blocked(u8 0/1) +
+    // ts_bits(u64 LE) — зеркало role_table-записи.
     let nb = u32::try_from(blocked.len()).expect("blocked.len fits u32");
     out.extend_from_slice(&nb.to_be_bytes());
-    for dh in blocked {
+    for (dh, (blk, ts)) in blocked {
         out.extend_from_slice(dh.as_slice());
+        out.push(u8::from(*blk));
+        out.extend_from_slice(&ts.to_bits().to_le_bytes());
     }
     // SEC-1 P1: owner_dest_hash (V3+).
     match owner_dest_hash {
@@ -473,7 +523,7 @@ fn encode_entry_blob(
 type DecodedEntryBlob = (
     Vec<u8>,
     HashMap<[u8; 16], Vec<u8>>,
-    BTreeSet<[u8; 16]>,
+    BlockTable,
     Option<[u8; 16]>,
     StoredRoleTable,
     Openness,
@@ -499,7 +549,129 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         ]))
     };
 
-    // V5 (current, GROUP-ROLES S6a): V4 + per-role LWW-токен ts (f64 bits LE).
+    // V6 (current, GROUP-ROLES S6c): V5 + blocked LWW-регистр (25-байт запись:
+    // dest_hash + blocked(u8 0/1) + ts_bits(u64 LE)).
+    if blob.starts_with(ENTRY_BLOB_MAGIC_V6) {
+        let mut p = ENTRY_BLOB_MAGIC_V6.len();
+        let n = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
+        for _ in 0..n {
+            if blob.len() < p + 16 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v6: truncated dest_hash".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            let cl = read_u32(blob, p)? as usize;
+            p += 4;
+            if blob.len() < p + cl {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v6: truncated credential".into(),
+                ));
+            }
+            let cred = blob[p..p + cl].to_vec();
+            p += cl;
+            map.insert(dh, cred);
+        }
+        let nb = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut blocked = BlockTable::new();
+        for _ in 0..nb {
+            if blob.len() < p + 25 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v6: truncated blocked entry".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            let blk = blob[p] != 0;
+            p += 1;
+            let mut ts_bytes = [0u8; 8];
+            ts_bytes.copy_from_slice(&blob[p..p + 8]);
+            p += 8;
+            let ts = f64::from_bits(u64::from_le_bytes(ts_bytes));
+            // NaN/Inf не из валидного encode; защитно → 0.0 (oldest).
+            let ts = if ts.is_finite() { ts } else { 0.0 };
+            blocked.insert(dh, (blk, ts));
+        }
+        if blob.len() < p + 1 {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v6: truncated owner_present".into(),
+            ));
+        }
+        let owner_present = blob[p];
+        p += 1;
+        let owner = match owner_present {
+            0 => None,
+            1 => {
+                if blob.len() < p + 16 {
+                    return Err(GroupRegistryError::Registry(
+                        "decode_entry_blob v6: truncated owner_dest_hash".into(),
+                    ));
+                }
+                let mut o = [0u8; 16];
+                o.copy_from_slice(&blob[p..p + 16]);
+                p += 16;
+                Some(o)
+            }
+            other => {
+                return Err(GroupRegistryError::Registry(format!(
+                    "decode_entry_blob v6: bad owner_present flag {other}"
+                )));
+            }
+        };
+        if blob.len() < p + 1 {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v6: truncated openness".into(),
+            ));
+        }
+        let openness = Openness::from_u8(blob[p]).ok_or_else(|| {
+            GroupRegistryError::Registry(format!(
+                "decode_entry_blob v6: bad openness flag {}",
+                blob[p]
+            ))
+        })?;
+        p += 1;
+        let nr = read_u32(blob, p)? as usize;
+        p += 4;
+        let mut role_table = StoredRoleTable::new();
+        for _ in 0..nr {
+            if blob.len() < p + 25 {
+                return Err(GroupRegistryError::Registry(
+                    "decode_entry_blob v6: truncated role entry".into(),
+                ));
+            }
+            let mut dh = [0u8; 16];
+            dh.copy_from_slice(&blob[p..p + 16]);
+            p += 16;
+            let role_byte = blob[p];
+            p += 1;
+            let mut ts_bytes = [0u8; 8];
+            ts_bytes.copy_from_slice(&blob[p..p + 8]);
+            p += 8;
+            let ts = f64::from_bits(u64::from_le_bytes(ts_bytes));
+            let ts = if ts.is_finite() { ts } else { 0.0 };
+            if let Some(role) = Role::from_u8(role_byte) {
+                role_table.insert(dh, (role, ts));
+            }
+        }
+        let sl = read_u32(blob, p)? as usize;
+        p += 4;
+        if blob.len() < p + sl {
+            return Err(GroupRegistryError::Registry(
+                "decode_entry_blob v6: truncated session blob".into(),
+            ));
+        }
+        let session_blob = blob[p..p + sl].to_vec();
+        return Ok((session_blob, map, blocked, owner, role_table, openness));
+    }
+
+    // V5 (legacy, GROUP-ROLES S6a; S6c: blocked мигрируем (true, 0.0)): V4 +
+    // per-role LWW-токен ts (f64 bits LE).
     if blob.starts_with(ENTRY_BLOB_MAGIC_V5) {
         let mut p = ENTRY_BLOB_MAGIC_V5.len();
         let n = read_u32(blob, p)? as usize;
@@ -614,7 +786,15 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ));
         }
         let session_blob = blob[p..p + sl].to_vec();
-        return Ok((session_blob, map, blocked, owner, role_table, openness));
+        // S6c: legacy blocked (set) → BlockTable (true, 0.0).
+        return Ok((
+            session_blob,
+            map,
+            migrate_blocked_set(blocked),
+            owner,
+            role_table,
+            openness,
+        ));
     }
 
     // V4 (legacy, GROUP-ROLES S1; S6a: декодим с ts=0.0): V3 + openness + role_table.
@@ -726,7 +906,15 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ));
         }
         let session_blob = blob[p..p + sl].to_vec();
-        return Ok((session_blob, map, blocked, owner, role_table, openness));
+        // S6c: legacy blocked (set) → BlockTable (true, 0.0).
+        return Ok((
+            session_blob,
+            map,
+            migrate_blocked_set(blocked),
+            owner,
+            role_table,
+            openness,
+        ));
     }
 
     // V3 (legacy SEC-1 P1): magic + map + blocked + owner + session.
@@ -808,7 +996,15 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let session_blob = blob[p..p + sl].to_vec();
         // V3→V4 миграция: роли синтезируются из owner+map, openness=Closed.
         let role_table = derive_role_table(owner, &map);
-        return Ok((session_blob, map, blocked, owner, role_table, Openness::Closed));
+        // S6c: legacy blocked (set) → BlockTable (true, 0.0).
+        return Ok((
+            session_blob,
+            map,
+            migrate_blocked_set(blocked),
+            owner,
+            role_table,
+            Openness::Closed,
+        ));
     }
 
     // V2 (legacy F10-S1 эпоха): magic + map + blocked + session. owner = None.
@@ -861,7 +1057,15 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         }
         let session_blob = blob[p..p + sl].to_vec();
         let role_table = derive_role_table(None, &map);
-        return Ok((session_blob, map, blocked, None, role_table, Openness::Closed));
+        // S6c: legacy blocked (set) → BlockTable (true, 0.0).
+        return Ok((
+            session_blob,
+            map,
+            migrate_blocked_set(blocked),
+            None,
+            role_table,
+            Openness::Closed,
+        ));
     }
 
     // V1 (legacy F8-эпоха): magic + map + session. Blocked не было.
@@ -900,14 +1104,14 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         }
         let session_blob = blob[p..p + sl].to_vec();
         let role_table = derive_role_table(None, &map);
-        return Ok((session_blob, map, BTreeSet::new(), None, role_table, Openness::Closed));
+        return Ok((session_blob, map, BlockTable::new(), None, role_table, Openness::Closed));
     }
 
     // Legacy F4–F6 raw Session::snapshot (без магии).
     Ok((
         blob.to_vec(),
         HashMap::new(),
-        BTreeSet::new(),
+        BlockTable::new(),
         None,
         StoredRoleTable::new(),
         Openness::Closed,
@@ -1121,7 +1325,7 @@ impl GroupRegistry {
         let session_blob = session.snapshot()?;
         // F8 S1: пустая map (initial — invites ещё pending).
         let dest_hash_map: HashMap<[u8; 16], Vec<u8>> = HashMap::new();
-        let blocked: BTreeSet<[u8; 16]> = BTreeSet::new();
+        let blocked: BlockTable = BlockTable::new();
         // SEC-1 P1: owner = тот, кто создаёт группу = `me` (LXMF dest_hash).
         let owner_dest_hash = my_lxmf_dest_hash_for_owner(me);
         // GROUP-ROLES S1: создатель = Owner; openness=Closed дефолт.
@@ -1309,7 +1513,7 @@ impl GroupRegistry {
         // но не их LXMF dest_hashes — map пуст. Carry
         // `[F8-admin-remove-opportunistic-map]` для накопления из трафика.
         let dest_hash_map: HashMap<[u8; 16], Vec<u8>> = HashMap::new();
-        let blocked: BTreeSet<[u8; 16]> = BTreeSet::new();
+        let blocked: BlockTable = BlockTable::new();
         // SEC-1 P1: welcomed-member берёт owner_dest_hash из source_hash
         // отправителя welcome'а. В текущей F4/F6-модели только owner делает
         // add_member, поэтому inviter == owner. SEC-5 strip отбрасывает
@@ -1828,75 +2032,100 @@ impl GroupRegistry {
         Ok(LeaveOutcome { fanout_targets })
     }
 
-    /// GROUP-FS F10 S1: добавить dest_hash в admin-block list группы.
-    /// Atomic: persist blob (CAS) и обновление in-memory выполняются
-    /// вместе; idempotent (вторичная вставка — no-op). Owner-only de
-    /// facto на данный момент: per-node-local (carry
-    /// `[F10-admin-block-sync]` — другие admin'ы/welcomed не узнают).
-    /// Effect: последующие `min:kp_req` от `dest_hash` silent-drop'аются
-    /// в node.rs (F10 S2); попытка `add_group_member` от UI с этим
-    /// dest_hash → reject + `GroupMemberBlockedReject` event.
-    pub fn block_group_member(
+    /// GROUP-ROLES S6c: применить admin-block/unblock участника
+    /// (`[F10-admin-block-sync]`). Единое ядро для wire-receive (актор =
+    /// `source_hash` входящего signed `min:member_block`) И local-команды
+    /// (актор = self) — mirror [`Self::apply_role_change`].
+    ///
+    /// `Ok(Some(blocked))` — состояние block изменилось+заперсищено (node.rs
+    /// emit `GroupMemberBlocked`/`GroupMemberUnblocked`); `Ok(None)` — no-op
+    /// (уже в этом состоянии / stale-ts / replay — не доминирует);
+    /// `Err(MemberBlockReject)` — fail-closed drop (warn).
+    ///
+    /// **Авторизация:** block = moderation-действие ранга `Kick`. Поверх
+    /// **локальной** `RoleTable`:
+    /// 1. `actor_role`: owner-pin (`owner_dest_hash` против LXMF dest ИЛИ
+    ///    identity_hash) ⇒ `Owner`; иначе `RoleTable.get(actor_dest)`, дефолт
+    ///    `Member` (least-privilege ⇒ форж «я admin» fail-closed).
+    /// 2. `target_role`: owner-pin защищает owner от блокировки admin'ом;
+    ///    иначе дефолт `Member` (блокируемый часто не-член).
+    /// 3. `can(actor, Kick, Some(target))` — иерархия «target ≤ actor».
+    ///
+    /// **LWW/replay (S6c, как S6a):** `ts` = подписанный LXMF-timestamp
+    /// действия (receive передаёт `lxmf.timestamp`, send — общий `now_f64`).
+    /// Применяем ⇔ доминирует над хранимым `(blocked, last_ts)`: `ts >
+    /// last_ts`, либо на равном `ts` — **block (true) перекрывает unblock**
+    /// (fail-secure tiebreak ⇒ детерминированная конвергенция). Stale/replay
+    /// ⇒ `Ok(None)`. Доминирующий-же-state-новее-ts → ts-bump persist (без
+    /// event) — держит регистр на максимуме (порядок прихода не расходит узлы).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_member_block(
         &mut self,
         group_id: &[u8],
-        member_dest_hash: [u8; 16],
+        actor_dest: &[u8; 16],
+        actor_identity: &[u8; 16],
+        target_dest: &[u8; 16],
+        blocked: bool,
+        ts: f64,
         store: &mut min_store::Store,
-    ) -> Result<bool, GroupRegistryError> {
-        let entry = self.groups.get_mut(group_id).ok_or_else(|| {
-            GroupRegistryError::Registry(format!(
-                "block_group_member: unknown group_id={}",
-                hex::encode(group_id)
-            ))
-        })?;
-        let inserted = entry.blocked.insert(member_dest_hash);
-        if !inserted {
-            return Ok(false); // idempotent: уже заблокирован
-        }
-        let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(
-            &session_blob,
-            &entry.dest_hash_map,
-            &entry.blocked,
-            entry.owner_dest_hash,
-            &entry.role_table,
-            entry.openness,
-        );
-        let epoch = entry.session.current_epoch();
-        let new_version = store
-            .mls_group_save_cas(
-                group_id,
-                &entry.credential_pk,
-                &blob,
-                epoch,
-                entry.previous_membership,
-                /* expected_version = */ entry.persisted_version,
-            )
-            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
-        entry.persisted_version = new_version;
-        Ok(true)
-    }
+    ) -> Result<Option<bool>, MemberBlockReject> {
+        let entry = self
+            .groups
+            .get_mut(group_id)
+            .ok_or(MemberBlockReject::UnknownGroup)?;
 
-    /// GROUP-FS F10 S1: убрать dest_hash из admin-block list. Зеркало
-    /// [`block_group_member`]: idempotent (return false если не был
-    /// заблокирован), atomic persist + in-memory. После unblock kp_req
-    /// от этого dest_hash снова принимается.
-    pub fn unblock_group_member(
-        &mut self,
-        group_id: &[u8],
-        member_dest_hash: [u8; 16],
-        store: &mut min_store::Store,
-    ) -> Result<bool, GroupRegistryError> {
-        let entry = self.groups.get_mut(group_id).ok_or_else(|| {
-            GroupRegistryError::Registry(format!(
-                "unblock_group_member: unknown group_id={}",
-                hex::encode(group_id)
-            ))
-        })?;
-        let removed = entry.blocked.remove(&member_dest_hash);
-        if !removed {
-            return Ok(false);
+        // actor: owner-pin (mixed LXMF dest / identity_hash, mirror is_member),
+        // иначе дефолт Member ⇒ непривилегированный/форж не авторизован.
+        let actor_role = if entry.owner_dest_hash == Some(*actor_dest)
+            || entry.owner_dest_hash == Some(*actor_identity)
+        {
+            Role::Owner
+        } else {
+            entry
+                .role_table
+                .get(actor_dest)
+                .map(|(r, _)| *r)
+                .unwrap_or(Role::Member)
+        };
+
+        // target: owner-pin защищает owner; иначе дефолт Member (блокируемый
+        // обычно не-член группы — kp_req-спамер).
+        let target_role = if entry.owner_dest_hash == Some(*target_dest) {
+            Role::Owner
+        } else {
+            entry
+                .role_table
+                .get(target_dest)
+                .map(|(r, _)| *r)
+                .unwrap_or(Role::Member)
+        };
+
+        let ctx = GroupCtx {
+            openness: entry.openness,
+            kind: GroupKind::Group,
+        };
+        if !can(actor_role, Action::Kick, Some(target_role), ctx) {
+            return Err(MemberBlockReject::NotAuthorized);
         }
-        let session_blob = entry.session.snapshot()?;
+
+        // LWW/replay: применяем ⇔ доминирует над хранимым `(blocked, last_ts)`.
+        // Дефолт отсутствующего = `(false, 0.0)` (не заблокирован, baseline).
+        // Tiebreak на равном ts: block (true) перекрывает unblock (fail-secure)
+        // ⇒ детерминизм без хранения актора.
+        let (stored_blocked, stored_ts) =
+            entry.blocked.get(target_dest).copied().unwrap_or((false, 0.0));
+        let dominates =
+            ts > stored_ts || (ts == stored_ts && blocked && !stored_blocked);
+        if !dominates {
+            return Ok(None);
+        }
+        let state_changed = blocked != stored_blocked;
+
+        entry.blocked.insert(*target_dest, (blocked, ts));
+        let session_blob = entry
+            .session
+            .snapshot()
+            .map_err(|e| MemberBlockReject::Persist(format!("snapshot: {e}")))?;
         let blob = encode_entry_blob(
             &session_blob,
             &entry.dest_hash_map,
@@ -1905,19 +2134,21 @@ impl GroupRegistry {
             &entry.role_table,
             entry.openness,
         );
-        let epoch = entry.session.current_epoch();
         let new_version = store
             .mls_group_save_cas(
                 group_id,
                 &entry.credential_pk,
                 &blob,
-                epoch,
+                entry.session.current_epoch(),
                 entry.previous_membership,
-                /* expected_version = */ entry.persisted_version,
+                entry.persisted_version,
             )
-            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
+            .map_err(|e| MemberBlockReject::Persist(format!("mls_group_save_cas: {e}")))?;
         entry.persisted_version = new_version;
-        Ok(true)
+
+        // Event только если состояние реально изменилось (ts-bump того же
+        // state — тихий persist).
+        Ok(if state_changed { Some(blocked) } else { None })
     }
 
     /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` для группы. Возвращает
@@ -1927,7 +2158,7 @@ impl GroupRegistry {
     pub fn is_blocked(&self, group_id: &[u8], dest_hash: &[u8; 16]) -> bool {
         self.groups
             .get(group_id)
-            .is_some_and(|e| e.blocked.contains(dest_hash))
+            .is_some_and(|e| e.blocked.get(dest_hash).is_some_and(|(b, _)| *b))
     }
 
     /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` хотя бы в одной из
@@ -1935,7 +2166,9 @@ impl GroupRegistry {
     /// silent-drop: если sender заблокирован где-то у нас — не отвечаем
     /// kp_resp (anti-spam, не даём атакеру наш KP даже косвенно).
     pub fn is_blocked_anywhere(&self, dest_hash: &[u8; 16]) -> bool {
-        self.groups.values().any(|e| e.blocked.contains(dest_hash))
+        self.groups
+            .values()
+            .any(|e| e.blocked.get(dest_hash).is_some_and(|(b, _)| *b))
     }
 
     /// Tick prune expired pending-invites. Возвращает `[(source_hash,
@@ -2954,7 +3187,7 @@ mod tests {
         let blob = encode_entry_blob(
             session_stub,
             &map,
-            &BTreeSet::new(),
+            &BlockTable::new(),
             None,
             &StoredRoleTable::new(),
             Openness::Closed,
@@ -2974,7 +3207,7 @@ mod tests {
         let blob = encode_entry_blob(
             session_stub,
             &HashMap::new(),
-            &BTreeSet::new(),
+            &BlockTable::new(),
             None,
             &StoredRoleTable::new(),
             Openness::Closed,
@@ -3014,9 +3247,10 @@ mod tests {
     fn f10_encode_decode_entry_blob_v2_roundtrip_with_blocked() {
         let mut map = HashMap::new();
         map.insert([1u8; 16], vec![0xAA; 32]);
-        let mut blocked = BTreeSet::new();
-        blocked.insert([9u8; 16]);
-        blocked.insert([3u8; 16]);
+        // S6c: blocked = BlockTable (LWW); тут оба заблокированы с ts.
+        let mut blocked = BlockTable::new();
+        blocked.insert([9u8; 16], (true, 5.0));
+        blocked.insert([3u8; 16], (true, 7.0));
         let session_stub = b"v4-snapshot";
         let blob = encode_entry_blob(
             session_stub,
@@ -3027,15 +3261,15 @@ mod tests {
             Openness::Closed,
         );
         assert!(
-            blob.starts_with(ENTRY_BLOB_MAGIC_V5),
-            "новый encode пишет V5 magic (GROUP-ROLES S6a)"
+            blob.starts_with(ENTRY_BLOB_MAGIC_V6),
+            "новый encode пишет V6 magic (GROUP-ROLES S6c)"
         );
         let (sb, m, b, _o, _r, _op) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 1);
         assert_eq!(b.len(), 2);
-        assert!(b.contains(&[3u8; 16]));
-        assert!(b.contains(&[9u8; 16]));
+        assert_eq!(b.get(&[3u8; 16]), Some(&(true, 7.0)), "blocked+ts round-trip");
+        assert_eq!(b.get(&[9u8; 16]), Some(&(true, 5.0)));
     }
 
     #[test]
@@ -3069,13 +3303,13 @@ mod tests {
         let blob = encode_entry_blob(
             session_stub,
             &HashMap::new(),
-            &BTreeSet::new(),
+            &BlockTable::new(),
             owner,
             &StoredRoleTable::new(),
             Openness::Closed,
         );
-        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V5));
-        let (sb, _m, _b, o, _r, _op) = decode_entry_blob(&blob).expect("decode v5");
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V6));
+        let (sb, _m, _b, o, _r, _op) = decode_entry_blob(&blob).expect("decode v6");
         assert_eq!(sb, session_stub);
         assert_eq!(o, owner, "owner_dest_hash round-trip");
     }
@@ -3111,13 +3345,13 @@ mod tests {
         let blob = encode_entry_blob(
             session_stub,
             &map,
-            &BTreeSet::new(),
+            &BlockTable::new(),
             Some([0x10; 16]),
             &role_table,
             Openness::Open,
         );
-        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V5));
-        let (sb, _m, _b, o, rt, op) = decode_entry_blob(&blob).expect("decode v5");
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V6));
+        let (sb, _m, _b, o, rt, op) = decode_entry_blob(&blob).expect("decode v6");
         assert_eq!(sb, session_stub);
         assert_eq!(o, Some([0x10; 16]));
         assert_eq!(op, Openness::Open, "openness round-trip");
@@ -3197,8 +3431,8 @@ mod tests {
 
     #[test]
     fn f10_block_unblock_persists_through_save_cas() {
-        // E2E: create_group → block(X) → reload row → blocked содержит X.
-        // unblock(X) → reload → blocked пуст. Round-trip через blob.
+        // E2E (S6c): owner block(X) → reload row → blob V6 несёт (X→true).
+        // unblock(X, ts>) → reload → (X→false) tombstone (НЕ empty). Через blob.
         let alice = PrivateIdentity::generate();
         let target = [42u8; 16];
         let mut store = min_store::Store::open_in_memory().unwrap();
@@ -3206,53 +3440,163 @@ mod tests {
         let gid = reg
             .create_group(&alice, &[], &mut store, 1_000)
             .expect("create_group");
+        let owner_dest = reg.group_owner_dest_hash(&gid).expect("owner pin");
 
         assert!(!reg.is_blocked(&gid, &target));
         let added = reg
-            .block_group_member(&gid, target, &mut store)
+            .apply_member_block(&gid, &owner_dest, &owner_dest, &target, true, 1_000.0, &mut store)
             .expect("block ok");
-        assert!(added, "первая вставка ⇒ true");
+        assert_eq!(added, Some(true), "первая блокировка ⇒ Some(true)");
         assert!(reg.is_blocked(&gid, &target));
 
-        // Idempotent повтор.
+        // Idempotent повтор того же state на новее-ts ⇒ ts-bump без события (None).
         let added2 = reg
-            .block_group_member(&gid, target, &mut store)
+            .apply_member_block(&gid, &owner_dest, &owner_dest, &target, true, 1_001.0, &mut store)
             .expect("block ok 2");
-        assert!(!added2, "повторная вставка ⇒ false");
+        assert_eq!(added2, None, "повторный block (тот же state) ⇒ None (no event)");
+        assert!(reg.is_blocked(&gid, &target), "всё ещё заблокирован");
 
-        // Reload через decode_entry_blob — проверяем persist (нет восстановления
-        // GroupRegistry из row на сейчас, проверяем blob byte-уровне).
+        // Reload через decode_entry_blob — проверяем persist (blob V6 byte-level).
         let row = store
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
         let (_, _, blocked, _, _, _) = decode_entry_blob(&row.blob).expect("decode row");
-        assert!(blocked.contains(&target), "blocked persisted in blob");
+        assert_eq!(
+            blocked.get(&target).map(|(b, _)| *b),
+            Some(true),
+            "blocked=true persisted в blob V6"
+        );
 
-        // Unblock.
+        // Unblock (новее ts ⇒ доминирует).
         let removed = reg
-            .unblock_group_member(&gid, target, &mut store)
+            .apply_member_block(&gid, &owner_dest, &owner_dest, &target, false, 2_000.0, &mut store)
             .expect("unblock ok");
-        assert!(removed, "удаление существующего ⇒ true");
+        assert_eq!(removed, Some(false), "unblock смена state ⇒ Some(false)");
         assert!(!reg.is_blocked(&gid, &target));
 
         let row2 = store.mls_group_load(&gid).unwrap().unwrap();
         let (_, _, blocked2, _, _, _) = decode_entry_blob(&row2.blob).expect("decode row2");
-        assert!(blocked2.is_empty(), "blocked очищен в blob");
-
-        // Idempotent unblock неизвестного.
-        let removed2 = reg
-            .unblock_group_member(&gid, target, &mut store)
-            .expect("unblock ok 2");
-        assert!(!removed2, "повторный unblock ⇒ false");
+        assert_eq!(
+            blocked2.get(&target).map(|(b, _)| *b),
+            Some(false),
+            "unblock = (false, ts) tombstone, НЕ удаление (нужно для LWW)"
+        );
     }
 
     #[test]
     fn f10_block_unknown_group_errors() {
         let mut store = min_store::Store::open_in_memory().unwrap();
         let mut reg = GroupRegistry::new();
-        let res = reg.block_group_member(b"never-exists", [0u8; 16], &mut store);
-        assert!(res.is_err());
+        let res = reg.apply_member_block(
+            b"never-exists",
+            &[0u8; 16],
+            &[0u8; 16],
+            &[1u8; 16],
+            true,
+            1.0,
+            &mut store,
+        );
+        assert!(matches!(res, Err(MemberBlockReject::UnknownGroup)));
+    }
+
+    // ---- GROUP-ROLES S6c: apply_member_block authz + LWW convergence ----
+
+    #[test]
+    fn member_block_forge_by_member_fail_closed() {
+        // Не-owner/не-admin (дефолт Member) НЕ вправе блокировать (can(Kick) false).
+        let (_o, mut reg, mut store, gid, _owner_dest, _member_dest) = roles_setup();
+        let forger = [0x99u8; 16]; // не в role_table ⇒ Member
+        let victim = [0x55u8; 16];
+        let res = reg.apply_member_block(&gid, &forger, &forger, &victim, true, 1_000.0, &mut store);
+        assert!(matches!(res, Err(MemberBlockReject::NotAuthorized)));
+        assert!(!reg.is_blocked(&gid, &victim), "форж не применён");
+    }
+
+    #[test]
+    fn member_block_admin_cannot_block_owner() {
+        // Иерархия: admin (Kick применим к target ≤ Admin) НЕ блокирует Owner.
+        let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
+        // member_dest → Admin.
+        reg.groups
+            .get_mut(&gid)
+            .unwrap()
+            .role_table
+            .insert(member_dest, (Role::Admin, 0.0));
+        let res =
+            reg.apply_member_block(&gid, &member_dest, &member_dest, &owner_dest, true, 1_000.0, &mut store);
+        assert!(matches!(res, Err(MemberBlockReject::NotAuthorized)), "admin не блокирует owner");
+        assert!(!reg.is_blocked(&gid, &owner_dest));
+    }
+
+    #[test]
+    fn member_block_replay_and_stale_dropped() {
+        // S6c LWW: block@1000 применяется; replay@1000 (≤ stored) → None без
+        // изменения; unblock@999 (stale, < stored) → None, остаётся заблокирован.
+        let (_o, mut reg, mut store, gid, owner_dest, _m) = roles_setup();
+        let target = [0x77u8; 16];
+        assert_eq!(
+            reg.apply_member_block(&gid, &owner_dest, &owner_dest, &target, true, 1_000.0, &mut store)
+                .unwrap(),
+            Some(true)
+        );
+        // Replay того же block@1000: равный ts, тот же state ⇒ не доминирует
+        // (tiebreak требует block && !stored_blocked — здесь stored уже true).
+        assert_eq!(
+            reg.apply_member_block(&gid, &owner_dest, &owner_dest, &target, true, 1_000.0, &mut store)
+                .unwrap(),
+            None,
+            "replay block@equal-ts ⇒ None"
+        );
+        // Stale unblock@999 (< stored 1000) ⇒ drop, остаётся blocked.
+        assert_eq!(
+            reg.apply_member_block(&gid, &owner_dest, &owner_dest, &target, false, 999.0, &mut store)
+                .unwrap(),
+            None,
+            "stale unblock ⇒ None"
+        );
+        assert!(reg.is_blocked(&gid, &target), "stale unblock не разблокировал");
+    }
+
+    #[test]
+    fn member_block_converges_regardless_of_arrival_order() {
+        // Два узла применяют block@1000 и unblock@2000 в РАЗНОМ порядке —
+        // финальное состояние идентично (LWW: unblock@2000 доминирует).
+        let target = [0x33u8; 16];
+        let mk = || {
+            let (_o, reg, store, gid, owner_dest, _m) = roles_setup();
+            (reg, store, gid, owner_dest)
+        };
+        // Узел A: block затем unblock.
+        let (mut ra, mut sa, ga, oda) = mk();
+        ra.apply_member_block(&ga, &oda, &oda, &target, true, 1_000.0, &mut sa).unwrap();
+        ra.apply_member_block(&ga, &oda, &oda, &target, false, 2_000.0, &mut sa).unwrap();
+        // Узел B: unblock затем block (обратный порядок прихода).
+        let (mut rb, mut sb, gb, odb) = mk();
+        rb.apply_member_block(&gb, &odb, &odb, &target, false, 2_000.0, &mut sb).unwrap();
+        rb.apply_member_block(&gb, &odb, &odb, &target, true, 1_000.0, &mut sb).unwrap();
+        // Конвергенция: оба разблокированы (unblock@2000 победил).
+        assert!(!ra.is_blocked(&ga, &target));
+        assert!(!rb.is_blocked(&gb, &target));
+    }
+
+    #[test]
+    fn member_block_equal_ts_block_wins_tiebreak() {
+        // Fail-secure tiebreak: при равном ts block (true) перекрывает unblock.
+        let (_o, mut reg, mut store, gid, owner_dest, _m) = roles_setup();
+        let target = [0x44u8; 16];
+        // Сначала unblock@1500 (доминирует над baseline 0.0 ⇒ tombstone false).
+        reg.apply_member_block(&gid, &owner_dest, &owner_dest, &target, false, 1_500.0, &mut store)
+            .unwrap();
+        assert!(!reg.is_blocked(&gid, &target));
+        // block@1500 (равный ts) ⇒ block перекрывает (true && !stored_false).
+        assert_eq!(
+            reg.apply_member_block(&gid, &owner_dest, &owner_dest, &target, true, 1_500.0, &mut store)
+                .unwrap(),
+            Some(true),
+            "equal-ts block wins"
+        );
+        assert!(reg.is_blocked(&gid, &target));
     }
 
     #[test]
@@ -3507,10 +3851,10 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        // GROUP-ROLES S6a: новый encode пишет V5 magic (openness + role_table + ts).
+        // GROUP-ROLES S6c: новый encode пишет V6 magic (blocked LWW + role_table + ts).
         assert!(
-            row.blob.starts_with(ENTRY_BLOB_MAGIC_V5),
-            "blob префиксован ENTRY_MAGIC_V5 (GROUP-ROLES S6a формат)"
+            row.blob.starts_with(ENTRY_BLOB_MAGIC_V6),
+            "blob префиксован ENTRY_MAGIC_V6 (GROUP-ROLES S6c формат)"
         );
         let (_, map, _, _, role_table, _) = decode_entry_blob(&row.blob).expect("decode");
         assert_eq!(map.len(), 1, "alice persist'нула ровно 1 entry (bob)");

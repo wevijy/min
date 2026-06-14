@@ -852,6 +852,88 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         return true;
     }
 
+    // (4d-ter) GROUP-ROLES S6c: incoming min:member_block — verified signed
+    // admin-block/unblock участника (`[F10-admin-block-sync]`). Forge/authz-
+    // protection mirror role_change: (1) мы member группы; (2) sender path-
+    // attributable; (3) can(actor, Kick, target)+иерархия enforced внутри
+    // apply_member_block (actor дефолт Member ⇒ форж дропается); LWW по
+    // подписанному ts (replay-drop). SEC-5 strip уже отбросил unverified
+    // (member_block=None для !verified).
+    if let Some(ref mb) = lxmf.member_block {
+        let group_id = &mb.group_id;
+        if !group_registry.am_member_of(group_id) {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(group_id),
+                "GROUP-ROLES S6c: member_block для не-нашей группы — drop",
+            );
+            return true;
+        }
+        let Some((actor_dest, _)) = source_resolved.as_ref() else {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(group_id),
+                "GROUP-ROLES S6c: member_block без path для sender — drop (cannot attribute)",
+            );
+            return true;
+        };
+        match group_registry.apply_member_block(
+            group_id,
+            actor_dest,
+            &lxmf.source_hash,
+            &mb.target_dest_hash,
+            mb.blocked,
+            // подписанный LXMF-timestamp = LWW-токен (под Ed25519 ⇒ relayer/
+            // replayer не подделает; convergence + replay-drop).
+            lxmf.timestamp,
+            store,
+        ) {
+            Ok(Some(applied_blocked)) => {
+                emit(
+                    tx,
+                    if applied_blocked {
+                        NodeEvent::GroupMemberBlocked {
+                            group_id: group_id.clone(),
+                            member_dest_hash: mb.target_dest_hash,
+                            inserted: true,
+                        }
+                    } else {
+                        NodeEvent::GroupMemberUnblocked {
+                            group_id: group_id.clone(),
+                            member_dest_hash: mb.target_dest_hash,
+                            removed: true,
+                        }
+                    },
+                );
+                tracing::debug!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(group_id),
+                    target = %hex::encode(mb.target_dest_hash),
+                    blocked = applied_blocked,
+                    "GROUP-ROLES S6c: member_block applied",
+                );
+            }
+            Ok(None) => {
+                tracing::debug!(
+                    group = %hex::encode(group_id),
+                    target = %hex::encode(mb.target_dest_hash),
+                    "GROUP-ROLES S6c: member_block no-op (то же состояние / stale-ts / replay)",
+                );
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(group_id),
+                    target = %hex::encode(mb.target_dest_hash),
+                    blocked = mb.blocked,
+                    reason = ?reason,
+                    "GROUP-ROLES S6c: member_block rejected — drop (fail-closed)",
+                );
+            }
+        }
+        return true;
+    }
+
     // (4e) GROUP-FS F10 S4: incoming `min:qr_invite` от scanner'а. Owner-side
     // консьюм token'а: если valid + not expired + scanner НЕ в admin-block —
     // запускаем стандартный AddGroupMember flow (register_pending_invite +
@@ -4339,59 +4421,34 @@ async fn handle_command<T: Transport>(
             );
         }
         NodeCommand::BlockGroupMember { group_id, member_dest_hash } => {
-            // GROUP-FS F10 S1: admin-block (per-node-local; carry
-            // `[F10-admin-block-sync]`). Idempotent. На unknown group ⇒
-            // silent log (MVP без BlockFailed-event).
-            let inserted = match group_registry.block_group_member(
-                &group_id,
+            // GROUP-ROLES S6c (`[F10-admin-block-sync]`): signed admin-block.
+            dispatch_member_block(
+                group_id,
                 member_dest_hash,
+                /* blocked = */ true,
+                me,
+                group_registry,
+                path_table,
+                transport,
                 store,
-            ) {
-                Ok(b) => b,
-                Err(e) => {
-                    warn!(
-                        error = ?e,
-                        group = %hex::encode(&group_id),
-                        member = %hex::encode(member_dest_hash),
-                        "BlockGroupMember failed",
-                    );
-                    return;
-                }
-            };
-            emit(
                 events_tx,
-                NodeEvent::GroupMemberBlocked {
-                    group_id,
-                    member_dest_hash,
-                    inserted,
-                },
-            );
+            )
+            .await;
         }
         NodeCommand::UnblockGroupMember { group_id, member_dest_hash } => {
-            let removed = match group_registry.unblock_group_member(
-                &group_id,
+            // GROUP-ROLES S6c: signed admin-unblock (зеркало).
+            dispatch_member_block(
+                group_id,
                 member_dest_hash,
+                /* blocked = */ false,
+                me,
+                group_registry,
+                path_table,
+                transport,
                 store,
-            ) {
-                Ok(b) => b,
-                Err(e) => {
-                    warn!(
-                        error = ?e,
-                        group = %hex::encode(&group_id),
-                        member = %hex::encode(member_dest_hash),
-                        "UnblockGroupMember failed",
-                    );
-                    return;
-                }
-            };
-            emit(
                 events_tx,
-                NodeEvent::GroupMemberUnblocked {
-                    group_id,
-                    member_dest_hash,
-                    removed,
-                },
-            );
+            )
+            .await;
         }
         NodeCommand::GenerateInviteToken { group_id } => {
             // GROUP-FS F10 S4: owner генерит 32-байт token + сохраняет в
@@ -4527,6 +4584,114 @@ async fn handle_command<T: Transport>(
                 }
             }
         }
+    }
+}
+
+/// GROUP-ROLES S6c (`[F10-admin-block-sync]`): local admin-block/unblock как
+/// signed действие. actor=self (owner-pin / локальная RoleTable);
+/// `apply_member_block` enforce'ит `can(actor, Kick, target)`+иерархию и
+/// атомарно персистит blob V6 (LWW по подписанному ts). При реальной смене
+/// состояния — emit ack-event (`GroupMemberBlocked`/`GroupMemberUnblocked`,
+/// `inserted`/`removed`=true) + opportunistic fan-out signed `min:member_block`
+/// оставшимся членам (HIT-only, mirror role_change S4). На reject/unknown —
+/// silent warn; no-op (уже в этом state / stale-ts) — ack без fan-out.
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_member_block<T: Transport>(
+    group_id: Vec<u8>,
+    member_dest_hash: [u8; 16],
+    blocked: bool,
+    me: &PrivateIdentity,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    path_table: &PathTable,
+    transport: &T,
+    store: &mut min_store::Store,
+    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+) {
+    let actor_dest = lxmf_dest_hash_of(&me.public());
+    let actor_identity = me.public().hash();
+    // S6c: единый ts для self-apply и fan-out ⇒ узлы сходятся к идентичному
+    // `(blocked, ts)` (LWW). Подписывается внутри build_member_block.
+    let now_f64 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let applied = match group_registry.apply_member_block(
+        &group_id,
+        &actor_dest,
+        &actor_identity,
+        &member_dest_hash,
+        blocked,
+        now_f64,
+        store,
+    ) {
+        Ok(a) => a,
+        Err(reason) => {
+            warn!(
+                group = %hex::encode(&group_id),
+                member = %hex::encode(member_dest_hash),
+                blocked,
+                reason = ?reason,
+                "GROUP-ROLES S6c: member_block rejected (fail-closed)",
+            );
+            return;
+        }
+    };
+    // Реальная смена состояния ⇒ ack с inserted/removed=true + fan-out;
+    // no-op (Ok(None)) ⇒ ack с false, без fan-out.
+    let changed = applied == Some(blocked);
+    emit(
+        events_tx,
+        if blocked {
+            NodeEvent::GroupMemberBlocked {
+                group_id: group_id.clone(),
+                member_dest_hash,
+                inserted: changed,
+            }
+        } else {
+            NodeEvent::GroupMemberUnblocked {
+                group_id: group_id.clone(),
+                member_dest_hash,
+                removed: changed,
+            }
+        },
+    );
+    if !changed {
+        return;
+    }
+    // Fan-out signed min:member_block оставшимся членам (HIT-only opportunistic,
+    // mirror role_change S4). Path-miss = silent drop: конвергенция по ts лечит
+    // расхождение при следующем действии.
+    for cred in group_registry.other_members_credentials(&group_id) {
+        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+            .destinations()
+            .find_map(|(d, entry)| {
+                (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
+                    .then(|| (*d, entry.public_identity.clone()))
+            });
+        let Some((dest_hash, member_pub)) = resolved else {
+            tracing::debug!(
+                cred = %hex::encode(&cred),
+                group = %hex::encode(&group_id),
+                "GROUP-ROLES S6c: member_block fan-out — no path, silent drop",
+            );
+            continue;
+        };
+        let signed_lxmf = min_lxmf::build_member_block(
+            me,
+            dest_hash,
+            now_f64,
+            &group_id,
+            &member_dest_hash,
+            blocked,
+        );
+        send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
+        tracing::debug!(
+            peer = %hex::encode(dest_hash),
+            group = %hex::encode(&group_id),
+            target = %hex::encode(member_dest_hash),
+            blocked,
+            "GROUP-ROLES S6c: member_block fan-out sent opportunistic",
+        );
     }
 }
 
@@ -5488,6 +5653,7 @@ mod tests {
             noss: None,
             ss_taken: false,
             role_change: None,
+            member_block: None,
             resource_rhash_hex: None,
             via_relay: false,
         }
@@ -5531,6 +5697,7 @@ mod tests {
             noss: None,
             ss_taken: false,
             role_change: None,
+            member_block: None,
             resource_rhash_hex: None,
             via_relay: false,
         }
@@ -5577,6 +5744,7 @@ mod tests {
             noss: None,
             ss_taken: false,
             role_change: None,
+            member_block: None,
             resource_rhash_hex: None,
             via_relay: false,
         }
