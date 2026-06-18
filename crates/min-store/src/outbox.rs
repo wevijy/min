@@ -99,6 +99,15 @@ pub struct OutboxEntry {
     /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ это сообщение удалено автором.
     /// UI рисует placeholder; original `content` сохраняется до tombstone-wipe.
     pub deleted_at_ms: Option<i64>,
+    /// MSGR-ATTACH persist (v17, bug-2): байты исходящей картинки. Sealed
+    /// (Tier-2). `None` = без картинки. Один за раз (UX).
+    pub image_bytes: Option<Vec<u8>>,
+    /// MSGR-ATTACH persist (v17): format-тег ("png"/...). Plain TEXT.
+    pub image_type: Option<String>,
+    /// MSGR-FILE persist (v17): имя исходящего файла. Sealed. `None` = нет.
+    pub file_name: Option<Vec<u8>>,
+    /// MSGR-FILE persist (v17): байты исходящего файла. Sealed. `None` = нет.
+    pub file_bytes: Option<Vec<u8>>,
 }
 
 impl Store {
@@ -159,7 +168,7 @@ impl Store {
     pub fn outbox_get_by_send_id(&self, send_id: &str) -> Result<Option<OutboxEntry>> {
         let raw = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
                  FROM outbox WHERE send_id = ?1",
                 params![send_id],
                 row_to_raw,
@@ -206,6 +215,40 @@ impl Store {
         self.conn.execute(
             "UPDATE outbox SET reply_quote = ?1 WHERE id = ?2",
             params![sealed, id],
+        )?;
+        Ok(())
+    }
+
+    /// MSGR-ATTACH/FILE persist (v17, bug-2): задать вложение outbox-строки
+    /// post-`outbox_insert_with_send_id` (no-ripple, mirror
+    /// `outbox_set_reply_quote`). Send-path вызывает с `cmd.image`/
+    /// `cmd.files.first()`. SEC-1 Tier-2: `image_bytes`/`file_name`/
+    /// `file_bytes` sealed; `image_type` plain. SEC-9: locked ⇒ Err(Locked).
+    /// Несуществующий id = no-op.
+    pub fn outbox_set_attachment(
+        &self,
+        id: i64,
+        image_bytes: Option<&[u8]>,
+        image_type: Option<&str>,
+        file_name: Option<&[u8]>,
+        file_bytes: Option<&[u8]>,
+    ) -> Result<()> {
+        let s_img: Option<Vec<u8>> = match image_bytes {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        let s_fname: Option<Vec<u8>> = match file_name {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        let s_fbytes: Option<Vec<u8>> = match file_bytes {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        self.conn.execute(
+            "UPDATE outbox SET image_bytes = ?1, image_type = ?2, file_name = ?3, file_bytes = ?4 \
+             WHERE id = ?5",
+            params![s_img, image_type, s_fname, s_fbytes, id],
         )?;
         Ok(())
     }
@@ -327,7 +370,7 @@ impl Store {
     ) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC, id ASC \
@@ -370,7 +413,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let raws: Vec<RawOutbox> = {
             let mut stmt = tx.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
                  FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC \
@@ -449,6 +492,12 @@ impl Store {
                 edit_content: None,
                 edit_at_ms: raw.edit_at_ms,
                 deleted_at_ms: raw.deleted_at_ms,
+                // v17: claim_due — send-replay; вложение едет в готовом
+                // `payload` (wire), отдельные поля не нужны (как edit_content).
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
             });
         }
         tx.commit()?;
@@ -519,7 +568,7 @@ impl Store {
     pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
         let raw = self.conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
                  FROM outbox WHERE id = ?1",
                 params![id],
                 row_to_raw,
@@ -536,7 +585,7 @@ impl Store {
         // корректно исключает legacy <v3 (там content реально NULL).
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms \
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
                  FROM outbox \
                  WHERE content IS NOT NULL \
                  ORDER BY created_at_ms ASC, id ASC \
@@ -587,6 +636,20 @@ impl Store {
             }
             None => None,
         };
+        // MSGR-ATTACH/FILE persist (v17): sealed-колонки unseal'ятся как
+        // edit_content (legacy-plaintext → plain, re-seal на диск не делаем).
+        let image_bytes = match &raw.image_bytes {
+            Some(b) => Some(self.open_col(b)?.0),
+            None => None,
+        };
+        let file_name = match &raw.file_name {
+            Some(b) => Some(self.open_col(b)?.0),
+            None => None,
+        };
+        let file_bytes = match &raw.file_bytes {
+            Some(b) => Some(self.open_col(b)?.0),
+            None => None,
+        };
         Ok((
             OutboxEntry {
                 id: raw.id,
@@ -610,6 +673,10 @@ impl Store {
                 edit_content,
                 edit_at_ms: raw.edit_at_ms,
                 deleted_at_ms: raw.deleted_at_ms,
+                image_bytes,
+                image_type: raw.image_type,
+                file_name,
+                file_bytes,
             },
             pl || cl || tl || ql,
         ))
@@ -681,6 +748,10 @@ struct RawOutbox {
     edit_content: Option<Vec<u8>>,
     edit_at_ms: Option<i64>,
     deleted_at_ms: Option<i64>,
+    image_bytes: Option<Vec<u8>>,
+    image_type: Option<String>,
+    file_name: Option<Vec<u8>>,
+    file_bytes: Option<Vec<u8>>,
 }
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -722,6 +793,10 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         edit_content: row.get(18)?,
         edit_at_ms: row.get(19)?,
         deleted_at_ms: row.get(20)?,
+        image_bytes: row.get(21)?,
+        image_type: row.get(22)?,
+        file_name: row.get(23)?,
+        file_bytes: row.get(24)?,
     })
 }
 
@@ -1157,6 +1232,42 @@ mod tests {
             let due = s.outbox_claim_due(1500, 10).unwrap();
             assert_eq!(due.len(), 1);
             assert_eq!(due[0].reply_quote.as_deref(), Some(&b"original-snippet"[..]));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // ── MSGR-ATTACH/FILE persist (v17, bug-2): outbox_set_attachment ─────
+
+    #[test]
+    fn outbox_set_attachment_roundtrip_and_sealed() {
+        let path = tmpdb();
+        {
+            let s = Store::open(&path, Some(dek())).unwrap();
+            let id = s
+                .outbox_insert_with_send_id("sid", [1; 16], b"wire", None, b"caption", 1000)
+                .unwrap();
+            assert!(s.outbox_get(id).unwrap().unwrap().image_bytes.is_none());
+            s.outbox_set_attachment(
+                id, Some(b"my-image"), Some("jpg"), Some(b"a.pdf"), Some(b"file-data"),
+            )
+            .unwrap();
+            // get/list расшифровывают byte-exact.
+            let e = s.outbox_get(id).unwrap().unwrap();
+            assert_eq!(e.image_bytes.as_deref(), Some(&b"my-image"[..]));
+            assert_eq!(e.image_type.as_deref(), Some("jpg"));
+            assert_eq!(e.file_name.as_deref(), Some(&b"a.pdf"[..]));
+            assert_eq!(e.file_bytes.as_deref(), Some(&b"file-data"[..]));
+            assert_eq!(
+                s.outbox_list(10).unwrap()[0].image_bytes.as_deref(),
+                Some(&b"my-image"[..])
+            );
+            // На диске image_bytes — ciphertext, image_type — plain.
+            let raw_img: Vec<u8> = s
+                .conn
+                .query_row("SELECT image_bytes FROM outbox WHERE id=?1", params![id], |r| r.get(0))
+                .unwrap();
+            assert!(min_crypto::at_rest::is_sealed(&raw_img));
+            assert!(!raw_img.windows(8).any(|w| w == b"my-image"));
         }
         let _ = std::fs::remove_file(&path);
     }

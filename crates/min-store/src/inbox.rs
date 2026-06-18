@@ -39,6 +39,17 @@ pub struct InboxEntry {
     /// «(удалено)». Original `content` сохраняется (carry — tombstone
     /// wipe возможен позже).
     pub deleted_at_ms: Option<i64>,
+    /// MSGR-ATTACH persist (v17, bug-2): байты картинки-вложения. Sealed
+    /// под device-DEK (Tier-2). `None` = без картинки. Один за раз (UX).
+    pub image_bytes: Option<Vec<u8>>,
+    /// MSGR-ATTACH persist (v17): format-тег ("png"/"jpg"/"webp"). Plain
+    /// TEXT (не чувствителен). `None` если нет картинки.
+    pub image_type: Option<String>,
+    /// MSGR-FILE persist (v17): имя файла-вложения. Sealed (может выдавать
+    /// контент). `None` = без файла.
+    pub file_name: Option<Vec<u8>>,
+    /// MSGR-FILE persist (v17): байты файла-вложения. Sealed. `None` = нет.
+    pub file_bytes: Option<Vec<u8>>,
 }
 
 /// Сырая строка как лежит в БД (BLOB'ы ещё sealed/legacy, не распечатаны).
@@ -58,6 +69,10 @@ struct RawInbox {
     edit_content: Option<Vec<u8>>,
     edit_at_ms: Option<i64>,
     deleted_at_ms: Option<i64>,
+    image_bytes: Option<Vec<u8>>,
+    image_type: Option<String>,
+    file_name: Option<Vec<u8>>,
+    file_bytes: Option<Vec<u8>>,
 }
 
 impl Store {
@@ -95,7 +110,8 @@ impl Store {
             let mut stmt = self.conn.prepare(
                 "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
                         reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, \
-                        edit_content, edit_at_ms, deleted_at_ms \
+                        edit_content, edit_at_ms, deleted_at_ms, \
+                        image_bytes, image_type, file_name, file_bytes \
                  FROM inbox ORDER BY received_at_ms DESC LIMIT ?1",
             )?;
             let rows = stmt
@@ -124,6 +140,10 @@ impl Store {
                         edit_content: row.get(12)?,
                         edit_at_ms: row.get(13)?,
                         deleted_at_ms: row.get(14)?,
+                        image_bytes: row.get(15)?,
+                        image_type: row.get(16)?,
+                        file_name: row.get(17)?,
+                        file_bytes: row.get(18)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -172,6 +192,22 @@ impl Store {
                 }
                 None => None,
             };
+            // MSGR-ATTACH/FILE persist (v17): sealed-колонки unseal'ятся как
+            // edit_content (open_col идемпотентен, legacy-plaintext → plain).
+            // image_type plain TEXT (не sealed). re-seal на диск не делаем —
+            // тот же прагматичный выбор, что edit_content (post-SEC-1 колонки).
+            let image_bytes = match &r.image_bytes {
+                Some(b) => Some(self.open_col(b)?.0),
+                None => None,
+            };
+            let file_name = match &r.file_name {
+                Some(b) => Some(self.open_col(b)?.0),
+                None => None,
+            };
+            let file_bytes = match &r.file_bytes {
+                Some(b) => Some(self.open_col(b)?.0),
+                None => None,
+            };
             out.push(InboxEntry {
                 id: r.id,
                 from_hash: r.from_hash,
@@ -188,9 +224,47 @@ impl Store {
                 edit_content,
                 edit_at_ms: r.edit_at_ms,
                 deleted_at_ms: r.deleted_at_ms,
+                image_bytes,
+                image_type: r.image_type,
+                file_name,
+                file_bytes,
             });
         }
         Ok(out)
+    }
+
+    /// MSGR-ATTACH/FILE persist (v17, bug-2): задать вложение inbox-строки
+    /// post-`inbox_insert` (no-ripple сеттер, mirror `inbox_set_reply_quote`).
+    /// Receiver вызывает с `lxmf.image`/`lxmf.files.first()`. SEC-1 Tier-2:
+    /// `image_bytes`/`file_name`/`file_bytes` sealed под device-DEK;
+    /// `image_type` plain. SEC-9: locked-Store ⇒ seal_col вернёт Err(Locked).
+    /// Все `None` = no-op-friendly (просто запишет NULL). Несуществующий id = no-op.
+    pub fn inbox_set_attachment(
+        &self,
+        id: i64,
+        image_bytes: Option<&[u8]>,
+        image_type: Option<&str>,
+        file_name: Option<&[u8]>,
+        file_bytes: Option<&[u8]>,
+    ) -> Result<()> {
+        let s_img: Option<Vec<u8>> = match image_bytes {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        let s_fname: Option<Vec<u8>> = match file_name {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        let s_fbytes: Option<Vec<u8>> = match file_bytes {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        self.conn.execute(
+            "UPDATE inbox SET image_bytes = ?1, image_type = ?2, file_name = ?3, file_bytes = ?4 \
+             WHERE id = ?5",
+            params![s_img, image_type, s_fname, s_fbytes, id],
+        )?;
+        Ok(())
     }
 
     pub fn inbox_mark_read(&self, id: i64) -> Result<()> {
@@ -471,6 +545,69 @@ mod tests {
                 store.inbox_list(1).unwrap()[0].reply_quote.as_deref(),
                 Some(&b"sensitive-quote"[..])
             );
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // ── MSGR-ATTACH/FILE persist (v17, bug-2): inbox_set_attachment ──────
+
+    #[test]
+    fn inbox_set_attachment_roundtrip_through_list() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.inbox_insert([1; 16], None, b"caption", 1000).unwrap();
+        // До set: всё None.
+        let row = &store.inbox_list(1).unwrap()[0];
+        assert!(row.image_bytes.is_none());
+        assert!(row.file_bytes.is_none());
+
+        store
+            .inbox_set_attachment(id, Some(b"\x89PNG-bytes"), Some("png"), None, None)
+            .unwrap();
+        let row = &store.inbox_list(1).unwrap()[0];
+        assert_eq!(row.image_bytes.as_deref(), Some(&b"\x89PNG-bytes"[..]));
+        assert_eq!(row.image_type.as_deref(), Some("png"));
+        assert!(row.file_name.is_none());
+
+        // Файл (имя+байты), картинку снять (None).
+        store
+            .inbox_set_attachment(id, None, None, Some(b"doc.pdf"), Some(b"%PDF-data"))
+            .unwrap();
+        let row = &store.inbox_list(1).unwrap()[0];
+        assert!(row.image_bytes.is_none());
+        assert_eq!(row.file_name.as_deref(), Some(&b"doc.pdf"[..]));
+        assert_eq!(row.file_bytes.as_deref(), Some(&b"%PDF-data"[..]));
+    }
+
+    #[test]
+    fn inbox_attachment_sealed_at_rest() {
+        // SEC-1 Tier-2: байты картинки/файла + имя = ciphertext на диске;
+        // image_type ("png") — plain (format-тег, не чувствителен).
+        let path = tmpdb();
+        {
+            let store = Store::open(&path, Some(dek())).unwrap();
+            let id = store.inbox_insert([1; 16], None, b"c", 1000).unwrap();
+            store
+                .inbox_set_attachment(
+                    id, Some(b"secret-image"), Some("png"),
+                    Some(b"secret.pdf"), Some(b"secret-file"),
+                )
+                .unwrap();
+            let raw_img: Vec<u8> = store
+                .conn
+                .query_row("SELECT image_bytes FROM inbox WHERE id=?1", params![id], |r| r.get(0))
+                .unwrap();
+            assert!(min_crypto::at_rest::is_sealed(&raw_img), "image_bytes sealed");
+            assert!(!raw_img.windows(12).any(|w| w == b"secret-image"));
+            let raw_type: String = store
+                .conn
+                .query_row("SELECT image_type FROM inbox WHERE id=?1", params![id], |r| r.get(0))
+                .unwrap();
+            assert_eq!(raw_type, "png", "image_type plain на диске");
+            // list расшифровывает byte-exact.
+            let row = &store.inbox_list(1).unwrap()[0];
+            assert_eq!(row.image_bytes.as_deref(), Some(&b"secret-image"[..]));
+            assert_eq!(row.file_name.as_deref(), Some(&b"secret.pdf"[..]));
+            assert_eq!(row.file_bytes.as_deref(), Some(&b"secret-file"[..]));
         }
         let _ = std::fs::remove_file(&path);
     }

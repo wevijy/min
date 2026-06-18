@@ -412,6 +412,22 @@ pub fn handle_incoming_data(
                         if let Err(e) = s.inbox_set_lxmf_timestamp(inbox_id, lxmf.timestamp) {
                             warn!(error = %e, inbox_id, "inbox set_lxmf_timestamp failed");
                         }
+                        // MSGR-ATTACH/FILE persist (v17, bug-2): картинка/файл
+                        // переживают рестарт (раньше жили лишь в RAM-ChatMsg →
+                        // пустой баббл после reload истории).
+                        let img = lxmf.image.as_ref();
+                        let f0 = lxmf.files.first();
+                        if img.is_some() || f0.is_some() {
+                            if let Err(e) = s.inbox_set_attachment(
+                                inbox_id,
+                                img.map(|(_, b)| b.as_slice()),
+                                img.map(|(t, _)| t.as_str()),
+                                f0.map(|(n, _)| n.as_bytes()),
+                                f0.map(|(_, b)| b.as_slice()),
+                            ) {
+                                warn!(error = %e, inbox_id, "inbox set_attachment failed");
+                            }
+                        }
                     }
                     // FT-net4 bug-2/7: Err(Locked) (фон, DEK свёрнут) + toggle ON
                     // ⇒ в sealed spool вместо drop; иначе warn+drop (внутри хелпера).
@@ -562,6 +578,22 @@ pub fn ingest_link_lxmf(
                         if let Err(e) = s.inbox_set_lxmf_timestamp(inbox_id, lxmf.timestamp) {
                             warn!(error = %e, inbox_id,
                                 "resource-lxmf inbox set_lxmf_timestamp failed");
+                        }
+                        // MSGR-ATTACH/FILE persist (v17, bug-2): крупное
+                        // вложение (Resource-over-Link) тоже переживает рестарт.
+                        let img = lxmf.image.as_ref();
+                        let f0 = lxmf.files.first();
+                        if img.is_some() || f0.is_some() {
+                            if let Err(e) = s.inbox_set_attachment(
+                                inbox_id,
+                                img.map(|(_, b)| b.as_slice()),
+                                img.map(|(t, _)| t.as_str()),
+                                f0.map(|(n, _)| n.as_bytes()),
+                                f0.map(|(_, b)| b.as_slice()),
+                            ) {
+                                warn!(error = %e, inbox_id,
+                                    "resource-lxmf inbox set_attachment failed");
+                            }
                         }
                     }
                     Err(e) => warn!(error = %e, "resource-lxmf inbox_insert failed"),

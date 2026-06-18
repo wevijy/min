@@ -3419,6 +3419,24 @@ async fn handle_command<T: Transport>(
                             warn!(error = %e, outbox_id,
                                 "set_lxmf_timestamp failed (resource)");
                         }
+                        // MSGR-ATTACH/FILE persist (v17, bug-2): исходящее
+                        // вложение переживает рестарт (sender видел live,
+                        // после reload истории — пустой баббл).
+                        {
+                            let f0 = files.first();
+                            if image.is_some() || f0.is_some() {
+                                if let Err(e) = store.outbox_set_attachment(
+                                    outbox_id,
+                                    image.as_ref().map(|(_, b)| b.as_slice()),
+                                    image.as_ref().map(|(t, _)| t.as_str()),
+                                    f0.map(|(n, _)| n.as_bytes()),
+                                    f0.map(|(_, b)| b.as_slice()),
+                                ) {
+                                    warn!(error = %e, outbox_id,
+                                        "set_attachment failed (resource)");
+                                }
+                            }
+                        }
                         // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
                         emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
                             send_id: send_id.clone(),
@@ -3503,6 +3521,22 @@ async fn handle_command<T: Transport>(
                 if let Err(e) = store.outbox_set_lxmf_timestamp(outbox_id, timestamp) {
                     warn!(error = %e, outbox_id, "set_lxmf_timestamp failed");
                 }
+                // MSGR-ATTACH/FILE persist (v17, bug-2): исходящее вложение
+                // (opportunistic single-packet) переживает рестарт.
+                {
+                    let f0 = files.first();
+                    if image.is_some() || f0.is_some() {
+                        if let Err(e) = store.outbox_set_attachment(
+                            outbox_id,
+                            image.as_ref().map(|(_, b)| b.as_slice()),
+                            image.as_ref().map(|(t, _)| t.as_str()),
+                            f0.map(|(n, _)| n.as_bytes()),
+                            f0.map(|(_, b)| b.as_slice()),
+                        ) {
+                            warn!(error = %e, outbox_id, "set_attachment failed");
+                        }
+                    }
+                }
                 // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
                 emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
                     send_id: send_id.clone(),
@@ -3562,6 +3596,23 @@ async fn handle_command<T: Transport>(
             if let Some(q) = reply_quote.as_deref() {
                 if let Err(e) = store.outbox_set_reply_quote(outbox_id, Some(q.as_bytes())) {
                     warn!(error = %e, outbox_id, "set_reply_quote (MISS) failed");
+                }
+            }
+            // MSGR-ATTACH/FILE persist (v17, bug-2): вложение персистим уже
+            // на MISS-insert (до PathWaiter-move) — sender-баббл с картинкой
+            // переживёт рестарт даже пока доставка ждёт path-resolve.
+            {
+                let f0 = files.first();
+                if image.is_some() || f0.is_some() {
+                    if let Err(e) = store.outbox_set_attachment(
+                        outbox_id,
+                        image.as_ref().map(|(_, b)| b.as_slice()),
+                        image.as_ref().map(|(t, _)| t.as_str()),
+                        f0.map(|(n, _)| n.as_bytes()),
+                        f0.map(|(_, b)| b.as_slice()),
+                    ) {
+                        warn!(error = %e, outbox_id, "set_attachment (MISS) failed");
+                    }
                 }
             }
             emit(events_tx, NodeEvent::SendReceipt {

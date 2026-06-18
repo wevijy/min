@@ -755,6 +755,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         editContent = h.editContent,
                         editAtMs = h.editAtMs,
                         deletedAtMs = h.deletedAtMs,
+                        // MSGR-ATTACH/FILE persist (v17, bug-2): картинка/файл
+                        // переживают рестарт. Раньше дропались тут (поля были
+                        // transient в RAM-ChatMsg) → пустой баббл после reload.
+                        imageBytes = h.imageBytes,
+                        imageType = h.imageType,
+                        fileName = h.fileName,
+                        fileBytes = h.fileBytes,
                     ),
                 )
                 val prev = chatMap[h.peerHashHex]

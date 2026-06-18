@@ -793,6 +793,16 @@ pub struct HistoryItem {
     pub edit_at_ms: Option<i64>,
     /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ удалено, UI placeholder.
     pub deleted_at_ms: Option<i64>,
+    /// MSGR-ATTACH persist (v17, bug-2): байты картинки-вложения (sealed
+    /// at-rest, распечатаны тут). `None` = без картинки. Android маппит в
+    /// `ChatMsg.imageBytes` ⇒ баббл рисует картинку после reload истории.
+    pub image_bytes: Option<Vec<u8>>,
+    /// MSGR-ATTACH persist (v17): format-тег ("png"/"jpg"). `ChatMsg.imageType`.
+    pub image_type: Option<String>,
+    /// MSGR-FILE persist (v17): имя файла-вложения (UTF-8 lossy). `ChatMsg.fileName`.
+    pub file_name: Option<String>,
+    /// MSGR-FILE persist (v17): байты файла-вложения. `ChatMsg.fileBytes`.
+    pub file_bytes: Option<Vec<u8>>,
 }
 
 /// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet и
@@ -2266,6 +2276,13 @@ impl NodeApi {
                     .map(|c| String::from_utf8_lossy(&c).into_owned()),
                 edit_at_ms: e.edit_at_ms,
                 deleted_at_ms: e.deleted_at_ms,
+                // MSGR-ATTACH/FILE persist (v17): вложения переживают рестарт.
+                image_bytes: e.image_bytes,
+                image_type: e.image_type,
+                file_name: e
+                    .file_name
+                    .map(|n| String::from_utf8_lossy(&n).into_owned()),
+                file_bytes: e.file_bytes,
             });
         }
         for e in store
@@ -2296,6 +2313,13 @@ impl NodeApi {
                     .map(|c| String::from_utf8_lossy(&c).into_owned()),
                 edit_at_ms: e.edit_at_ms,
                 deleted_at_ms: e.deleted_at_ms,
+                // MSGR-ATTACH/FILE persist (v17): вложения переживают рестарт.
+                image_bytes: e.image_bytes,
+                image_type: e.image_type,
+                file_name: e
+                    .file_name
+                    .map(|n| String::from_utf8_lossy(&n).into_owned()),
+                file_bytes: e.file_bytes,
             });
         }
         items.sort_by_key(|i| i.timestamp_ms);
