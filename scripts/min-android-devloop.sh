@@ -5,6 +5,14 @@
 #   ./scripts/min-android-devloop.sh install           — APK → подключённое устройство + adb reverse
 #   ./scripts/min-android-devloop.sh host <identity>   — поднять локальный узел (TCP :4242) как peer
 #   ./scripts/min-android-devloop.sh ip                — показать LAN-IP (для device↔device / phone↔laptop)
+#   ./scripts/min-android-devloop.sh emulator          — поднять x86_64-AVD min_test (Стенд А, без железа)
+#
+# Стенд А (ПК + эмулятор, полностью автономно — без телефона): `emulator` поднимает
+# x86_64-AVD, затем `install` (debug APK мульти-ABI вкл. x86_64) + `host`. Эмулятор
+# НЕ покрывает радио/камеру/биометрию — для них вариант B (телефон по USB).
+# Gotcha: глобально ANDROID_HOME=/opt/android-sdk (без образа android-35); образ и
+# AVD — в ~/Android/Sdk, поэтому ниже ЯВНО переопределяем env + передаём -sysdir,
+# иначе FATAL "Broken AVD system path".
 #
 # КАНОНИЧЕСКИЙ dev-loop для 4e — вариант B (телефон + ноут-узел).
 # Чистый device↔device same-Wi-Fi (blueprint §4e) пока НЕ поддержан UI:
@@ -50,6 +58,19 @@ case "${1:-}" in
     ;;
   ip)
     ip -4 addr show scope global 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1
+    ;;
+  emulator)
+    SDK="${ANDROID_HOME_LOCAL:-$HOME/Android/Sdk}"
+    export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK"
+    export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.config/.android/avd}"
+    AVD="${AVD:-min_test}"
+    SYSDIR="$SDK/system-images/android-35/default/x86_64/"
+    echo ">>> boot AVD '$AVD' (фоном, ~20-40s); затем: $0 install && $0 host alice"
+    "$SDK/emulator/emulator" -avd "$AVD" -sysdir "$SYSDIR" \
+      -no-snapshot-load -no-audio -no-boot-anim -gpu swiftshader_indirect >/tmp/min-emu.log 2>&1 &
+    "$ADB" wait-for-device
+    until [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do sleep 2; done
+    echo ">>> эмулятор готов (boot_completed=1)"
     ;;
   *)
     sed -n '2,30p' "$0"
