@@ -233,6 +233,10 @@ impl Store {
         file_name: Option<&[u8]>,
         file_bytes: Option<&[u8]>,
     ) -> Result<()> {
+        // PROD-STORE-RETENTION: отвергаем oversized blob ДО seal/UPDATE —
+        // ничего не пишем на диск (защита от unbounded роста / OOM).
+        crate::check_attach_size(image_bytes)?;
+        crate::check_attach_size(file_bytes)?;
         let s_img: Option<Vec<u8>> = match image_bytes {
             Some(b) => Some(self.seal_col(b)?),
             None => None,
@@ -502,6 +506,22 @@ impl Store {
         }
         tx.commit()?;
         Ok(entries)
+    }
+
+    /// PROD-STORE-RETENTION: оставить только `keep_last_n` самых свежих строк
+    /// outbox (по `created_at_ms` DESC, tie-break по `id`), остальные удалить.
+    /// Глобально — простой cap на рост таблицы. `keep_last_n <= 0` удаляет всё.
+    /// Возвращает число удалённых строк. FK `proof_index.outbox_id` каскадит
+    /// (ON DELETE CASCADE). Ещё НЕ вызывается из node.rs (periodic-tick wiring —
+    /// отложенный follow-up); покрыта unit-тестом.
+    pub fn outbox_gc(&self, keep_last_n: i64) -> Result<usize> {
+        let affected = self.conn.execute(
+            "DELETE FROM outbox WHERE id NOT IN ( \
+                 SELECT id FROM outbox ORDER BY created_at_ms DESC, id DESC LIMIT ?1 \
+             )",
+            params![keep_last_n.max(0)],
+        )?;
+        Ok(affected)
     }
 
     /// PROOF получен — фиксируем уровень доставки.
@@ -1049,6 +1069,65 @@ mod tests {
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().status,
             Status::DeliveredLxmf
+        );
+    }
+
+    // ── PROD-STORE-RETENTION: outbox_gc + attachment size cap ────────────
+
+    #[test]
+    fn outbox_gc_keeps_newest_n() {
+        let store = Store::open_in_memory().unwrap();
+        // 4 строки, created_at_ms = 100..400.
+        for i in 1..=4 {
+            store
+                .outbox_insert([i as u8; 16], format!("p{i}").as_bytes(), (i as i64) * 100)
+                .unwrap();
+        }
+        // Оставить 1 самую свежую → удалить 3.
+        let removed = store.outbox_gc(1).unwrap();
+        assert_eq!(removed, 3);
+        // Осталась только p4 (created_at=400).
+        let survivors = store.outbox_list_pending(9_999, 10).unwrap();
+        assert_eq!(survivors.len(), 1);
+        assert_eq!(survivors[0].payload, b"p4");
+        assert_eq!(store.outbox_gc(1).unwrap(), 0, "повторный GC — no-op");
+        assert_eq!(store.outbox_gc(0).unwrap(), 1);
+    }
+
+    #[test]
+    fn outbox_set_attachment_rejects_oversized_blob() {
+        use crate::{StoreError, MAX_ATTACH_BYTES};
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .outbox_insert_with_send_id("sid", [1; 16], b"w", None, b"body", 1000)
+            .unwrap();
+        let big = vec![0u8; MAX_ATTACH_BYTES + 1];
+        let err = store
+            .outbox_set_attachment(id, Some(&big), Some("png"), None, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::AttachmentTooLarge { size, max }
+                if size == MAX_ATTACH_BYTES + 1 && max == MAX_ATTACH_BYTES
+        ));
+        // Вложение не записано, текст цел.
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert!(e.image_bytes.is_none());
+        assert_eq!(e.content.as_deref(), Some(b"body".as_ref()));
+        // file_bytes тоже проверяется.
+        let err2 = store
+            .outbox_set_attachment(id, None, None, Some(b"f.bin"), Some(&big))
+            .unwrap_err();
+        assert!(matches!(err2, StoreError::AttachmentTooLarge { .. }));
+        assert!(store.outbox_get(id).unwrap().unwrap().file_bytes.is_none());
+        // На лимите — OK.
+        let ok = vec![0u8; MAX_ATTACH_BYTES];
+        store
+            .outbox_set_attachment(id, Some(&ok), Some("png"), None, None)
+            .unwrap();
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().image_bytes.as_deref().map(|b| b.len()),
+            Some(MAX_ATTACH_BYTES)
         );
     }
 

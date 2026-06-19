@@ -247,6 +247,10 @@ impl Store {
         file_name: Option<&[u8]>,
         file_bytes: Option<&[u8]>,
     ) -> Result<()> {
+        // PROD-STORE-RETENTION: отвергаем oversized blob ДО seal/UPDATE —
+        // ничего не пишем на диск (защита от unbounded роста / OOM).
+        crate::check_attach_size(image_bytes)?;
+        crate::check_attach_size(file_bytes)?;
         let s_img: Option<Vec<u8>> = match image_bytes {
             Some(b) => Some(self.seal_col(b)?),
             None => None,
@@ -265,6 +269,21 @@ impl Store {
             params![s_img, image_type, s_fname, s_fbytes, id],
         )?;
         Ok(())
+    }
+
+    /// PROD-STORE-RETENTION: оставить только `keep_last_n` самых свежих строк
+    /// inbox (по `received_at_ms` DESC, tie-break по `id`), остальные удалить.
+    /// Глобально (не per-peer) — простой cap на рост таблицы. `keep_last_n <= 0`
+    /// удаляет всё. Возвращает число удалённых строк. Ещё НЕ вызывается из
+    /// node.rs (periodic-tick wiring — отложенный follow-up); покрыта unit-тестом.
+    pub fn inbox_gc(&self, keep_last_n: i64) -> Result<usize> {
+        let affected = self.conn.execute(
+            "DELETE FROM inbox WHERE id NOT IN ( \
+                 SELECT id FROM inbox ORDER BY received_at_ms DESC, id DESC LIMIT ?1 \
+             )",
+            params![keep_last_n.max(0)],
+        )?;
+        Ok(affected)
     }
 
     pub fn inbox_mark_read(&self, id: i64) -> Result<()> {
@@ -691,6 +710,65 @@ mod tests {
             store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap(),
             1
         );
+    }
+
+    // ── PROD-STORE-RETENTION: inbox_gc + attachment size cap ─────────────
+
+    #[test]
+    fn inbox_gc_keeps_newest_n() {
+        let store = Store::open_in_memory().unwrap();
+        // 5 строк, received_at_ms = 100..500.
+        for i in 1..=5 {
+            store
+                .inbox_insert([i as u8; 16], None, format!("m{i}").as_bytes(), (i as i64) * 100)
+                .unwrap();
+        }
+        // Оставить 2 самых свежих → удалить 3.
+        let removed = store.inbox_gc(2).unwrap();
+        assert_eq!(removed, 3);
+        let list = store.inbox_list(10).unwrap();
+        assert_eq!(list.len(), 2);
+        // Самые свежие — m5 (500) и m4 (400), DESC.
+        assert_eq!(list[0].content, b"m5");
+        assert_eq!(list[1].content, b"m4");
+        // Повторный GC с тем же N — no-op.
+        assert_eq!(store.inbox_gc(2).unwrap(), 0);
+        // keep_last_n=0 → всё.
+        assert_eq!(store.inbox_gc(0).unwrap(), 2);
+        assert!(store.inbox_list(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn inbox_set_attachment_rejects_oversized_blob() {
+        use crate::{StoreError, MAX_ATTACH_BYTES};
+        let store = Store::open_in_memory().unwrap();
+        let id = store.inbox_insert([1; 16], None, b"caption", 1000).unwrap();
+        let big = vec![0u8; MAX_ATTACH_BYTES + 1];
+        // image_bytes oversized → отклонено, ничего не записано.
+        let err = store
+            .inbox_set_attachment(id, Some(&big), Some("png"), None, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::AttachmentTooLarge { size, max }
+                if size == MAX_ATTACH_BYTES + 1 && max == MAX_ATTACH_BYTES
+        ));
+        // На диске вложения нет (текст сообщения цел).
+        let row = &store.inbox_list(1).unwrap()[0];
+        assert!(row.image_bytes.is_none());
+        assert_eq!(row.content, b"caption");
+        // file_bytes тоже проверяется.
+        let err2 = store
+            .inbox_set_attachment(id, None, None, Some(b"f.bin"), Some(&big))
+            .unwrap_err();
+        assert!(matches!(err2, StoreError::AttachmentTooLarge { .. }));
+        assert!(store.inbox_list(1).unwrap()[0].file_bytes.is_none());
+        // Ровно на лимите — OK.
+        let ok = vec![0u8; MAX_ATTACH_BYTES];
+        store
+            .inbox_set_attachment(id, Some(&ok), Some("png"), None, None)
+            .unwrap();
+        assert_eq!(store.inbox_list(1).unwrap()[0].image_bytes.as_deref().map(|b| b.len()), Some(MAX_ATTACH_BYTES));
     }
 
     #[test]

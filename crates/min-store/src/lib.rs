@@ -56,9 +56,38 @@ pub enum StoreError {
     /// SEC (backup_export): io-ошибка вокруг снапшота БД (`db_snapshot_bytes`).
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    /// PROD-STORE-RETENTION: вложение (`image_bytes`/`file_bytes`) превышает
+    /// [`MAX_ATTACH_BYTES`]. Запись отклонена до seal/INSERT — oversized-blob
+    /// на диск не попадает (защита от unbounded роста / OOM). Caller (node)
+    /// warn'ит и пропускает вложение; текст/заголовок сообщения сохраняются.
+    #[error("attachment too large: {size} bytes (max {max})")]
+    AttachmentTooLarge { size: usize, max: usize },
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// PROD-STORE-RETENTION: верхняя граница на размер одного вложения
+/// (`image_bytes` либо `file_bytes`) перед sealing/INSERT. 8 MiB —
+/// компромисс: с запасом перекрывает практичные картинки/документы
+/// мобильного мессенджера, но отсекает аномально крупные BLOB'ы, которые
+/// раздули бы `messages.db` и грозили бы OOM при unseal в RAM. Лимит на
+/// один blob (не на сумму строки): семантика «один за раз» уже в UX.
+pub const MAX_ATTACH_BYTES: usize = 8 * 1024 * 1024;
+
+/// PROD-STORE-RETENTION: вернуть `Err(AttachmentTooLarge)`, если blob
+/// превышает [`MAX_ATTACH_BYTES`]. `None`/в пределах лимита → `Ok`.
+/// Зовётся в `{inbox,outbox}_set_attachment` ДО любого seal/INSERT.
+pub(crate) fn check_attach_size(blob: Option<&[u8]>) -> Result<()> {
+    if let Some(b) = blob {
+        if b.len() > MAX_ATTACH_BYTES {
+            return Err(StoreError::AttachmentTooLarge {
+                size: b.len(),
+                max: MAX_ATTACH_BYTES,
+            });
+        }
+    }
+    Ok(())
+}
 
 /// Консистентный байтовый снапшот SQLite-базы для `backup_export`.
 ///
