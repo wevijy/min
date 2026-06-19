@@ -8,4 +8,6 @@
 -->
 <paths>
     <cache-path name="backups" path="backups/" />
+    <!-- PROD-OBS-CRASH: шаринг диагностического crash-лога из «О приложении». -->
+    <files-path name="logs" path="logs/" />
 </paths>

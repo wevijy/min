@@ -86,6 +86,9 @@
     <string name="about_version">Version</string>
     <string name="about_build">Build</string>
     <string name="about_tagline">Privacy-first mesh messenger</string>
+    <!-- PROD-OBS-CRASH: crash-log sharing -->
+    <string name="about_share_log">Share diagnostics</string>
+    <string name="about_log_chooser">Send crash log</string>
     <!-- U6 FT-9/FT-10: settings hubs -->
     <string name="s_privacy">Privacy</string>
     <string name="s_privacy_sub">App lock, screen security, blocked</string>

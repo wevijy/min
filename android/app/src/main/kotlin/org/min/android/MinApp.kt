@@ -30,6 +30,10 @@ class MinApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // PROD-OBS-CRASH: глобальный uncaught-handler ПЕРВЫМ — Kotlin-краши в
+        // release (где Timber молчит) иначе недиагностируемы. Пишет stacktrace
+        // в filesDir/logs/crash.log, шарится из «О приложении».
+        CrashLog.install(this)
         // Timber только в debug-сборке: release (isDebuggable=false) НЕ сажает
         // дерево → ноль логов в logcat (privacy: без секретов в проде).
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {

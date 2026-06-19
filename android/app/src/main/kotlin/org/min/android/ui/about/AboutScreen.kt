@@ -1,5 +1,6 @@
 package org.min.android.ui.about
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,14 +15,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import java.io.File
 import org.min.android.BuildConfig
+import org.min.android.CrashLog
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors
@@ -35,6 +41,31 @@ import org.min.android.ui.theme.minColors
  */
 @Composable
 fun AboutScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+
+    // PROD-OBS-CRASH: отдать crash-лог в системный chooser. Если лог пуст
+    // (крашей не было) — кнопка no-op (не плодим пустой share-intent).
+    fun shareDiagnostics() {
+        runCatching {
+            val log = CrashLog.logFile(ctx)
+            if (!log.exists() || log.length() == 0L) return
+            val uri = FileProvider.getUriForFile(
+                ctx,
+                "${ctx.packageName}.fileprovider",
+                File(log.parentFile, log.name),
+            )
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(
+                Intent.createChooser(send, ctx.getString(R.string.about_log_chooser))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -84,6 +115,14 @@ fun AboutScreen(onBack: () -> Unit) {
                     label = stringResource(R.string.about_build),
                     value = BuildConfig.GIT_SHA,
                 )
+            }
+
+            Spacer(Modifier.height(16.dp))
+            OutlinedButton(
+                onClick = ::shareDiagnostics,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.about_share_log))
             }
         }
     }

@@ -86,6 +86,9 @@
     <string name="about_version">Версия</string>
     <string name="about_build">Сборка</string>
     <string name="about_tagline">Privacy-first mesh-мессенджер</string>
+    <!-- PROD-OBS-CRASH: шаринг crash-лога -->
+    <string name="about_share_log">Поделиться диагностикой</string>
+    <string name="about_log_chooser">Отправить crash-лог</string>
     <!-- U6 FT-9/FT-10: хабы настроек -->
     <string name="s_privacy">Приватность</string>
     <string name="s_privacy_sub">Блокировка, защита экрана, заблокированные</string>
