@@ -2383,20 +2383,12 @@ impl NodeApi {
             return Err(FfiError::AlreadyRunning);
         }
 
-        let id_path = self.identity_path(&identity)?;
-        if !id_path.exists() {
-            return Err(FfiError::NotFound(identity));
-        }
-        let me = self.read_identity(&id_path)?;
+        // PROD-ASYNC-BLOCKING-IO: blocking read_identity+Store::open+load_config
+        // вынесены в spawn_blocking (воркер не голодает; guard цел = TOCTOU).
+        let (me, store, config) = self.prepare_node(&identity).await?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
-
-        let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
-            .map_err(|e| FfiError::Store(e.to_string()))?;
-
-        let config = self.load_config();
         let server = min_transport::tcp_server::serve(&addr, config.resolve_ifac())
             .await
             .map_err(|e| FfiError::Transport(e.to_string()))?;
@@ -2451,20 +2443,12 @@ impl NodeApi {
             return Err(FfiError::AlreadyRunning);
         }
 
-        let id_path = self.identity_path(&identity)?;
-        if !id_path.exists() {
-            return Err(FfiError::NotFound(identity));
-        }
-        let me = self.read_identity(&id_path)?;
+        // PROD-ASYNC-BLOCKING-IO: blocking read_identity+Store::open+load_config
+        // вынесены в spawn_blocking (воркер не голодает; guard цел = TOCTOU).
+        let (me, store, config) = self.prepare_node(&identity).await?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
-
-        let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
-            .map_err(|e| FfiError::Store(e.to_string()))?;
-
-        let config = self.load_config();
         let client =
             min_transport::tcp_client::connect_persistent(&peer_addr, config.resolve_ifac())
                 .await
@@ -2529,18 +2513,11 @@ impl NodeApi {
             return Err(FfiError::AlreadyRunning);
         }
 
-        let id_path = self.identity_path(&identity)?;
-        if !id_path.exists() {
-            return Err(FfiError::NotFound(identity));
-        }
-        let me = self.read_identity(&id_path)?;
+        // PROD-ASYNC-BLOCKING-IO: blocking prep вынесен в spawn_blocking.
+        let (me, store, config) = self.prepare_node(&identity).await?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
-
-        let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
-            .map_err(|e| FfiError::Store(e.to_string()))?;
 
         let (own_addr, ifindex) = find_link_local(&device)
             .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
@@ -2564,7 +2541,6 @@ impl NodeApi {
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let config = self.load_config();
         let my_propagation_dest = if config.propagation.enabled {
             Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
         } else {
@@ -2613,26 +2589,18 @@ impl NodeApi {
             return Err(FfiError::AlreadyRunning);
         }
 
-        let id_path = self.identity_path(&identity)?;
-        if !id_path.exists() {
-            return Err(FfiError::NotFound(identity));
-        }
-        let me = self.read_identity(&id_path)?;
+        // PROD-ASYNC-BLOCKING-IO: blocking prep вынесен в spawn_blocking.
+        let (me, store, config) = self.prepare_node(&identity).await?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
         let own_id_hex = hex::encode(me.public().hash());
-
-        let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
-            .map_err(|e| FfiError::Store(e.to_string()))?;
 
         let (handle, port) = start_ble_transport();
 
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let config = self.load_config();
         let my_propagation_dest = if config.propagation.enabled {
             Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
         } else {
@@ -2698,19 +2666,12 @@ impl NodeApi {
             return Err(FfiError::AlreadyRunning);
         }
 
-        let id_path = self.identity_path(&identity)?;
-        if !id_path.exists() {
-            return Err(FfiError::NotFound(identity));
-        }
-        let me = self.read_identity(&id_path)?;
+        // PROD-ASYNC-BLOCKING-IO: blocking prep вынесен в spawn_blocking.
+        let (me, store, config) = self.prepare_node(&identity).await?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
         let own_id_hex = hex::encode(me.public().hash());
-
-        let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
-            .map_err(|e| FfiError::Store(e.to_string()))?;
 
         // Wi-Fi half (может фейлиться — делаем ДО спавна BLE).
         let (own_addr, ifindex) = find_link_local(&device)
@@ -2738,7 +2699,6 @@ impl NodeApi {
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let config = self.load_config();
         let my_propagation_dest = if config.propagation.enabled {
             Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
         } else {
@@ -3565,10 +3525,17 @@ impl NodeApi {
     /// мигрировать (re-seal атомарно, `tracing::info!`): один раз при
     /// первом запуске после апгрейда.
     fn read_identity(&self, path: &std::path::Path) -> Result<PrivateIdentity, FfiError> {
+        Self::read_identity_with_dek(path, self.dek_copy())
+    }
+
+    /// PROD-ASYNC-BLOCKING-IO: версия `read_identity` без `&self` — принимает
+    /// уже снятую байт-копию DEK ⇒ вызывается из `spawn_blocking`-замыкания
+    /// (`'static`, не держит Mutex'ы узла на блокирующем пуле).
+    fn read_identity_with_dek(
+        path: &std::path::Path,
+        dek_opt: Option<[u8; 32]>,
+    ) -> Result<PrivateIdentity, FfiError> {
         let buf = std::fs::read(path).map_err(|e| FfiError::Io(e.to_string()))?;
-        // SEC-9: единая копия DEK на всю функцию — Mutex lock короткий, потом
-        // байт-копия используется и для unseal, и для potential migration.
-        let dek_opt = self.dek_copy();
         if at_rest::is_sealed(&buf) {
             let dek = dek_opt.as_ref().ok_or_else(|| {
                 FfiError::Identity("identity sealed, но DEK не предоставлен".into())
@@ -3640,8 +3607,13 @@ impl NodeApi {
     /// файла → default (silent). Ошибка парсинга → warn + default, чтобы
     /// бытовая опечатка не блокировала запуск узла.
     fn load_config(&self) -> min_node::config::Config {
-        let path = self.config_dir.join("config.toml");
-        match min_node::config::Config::load_or_default(&path) {
+        Self::load_config_at(&self.config_dir.join("config.toml"))
+    }
+
+    /// PROD-ASYNC-BLOCKING-IO: версия `load_config` без `&self` (принимает путь)
+    /// — для вызова из `spawn_blocking`-замыкания.
+    fn load_config_at(path: &std::path::Path) -> min_node::config::Config {
+        match min_node::config::Config::load_or_default(path) {
             Ok(cfg) => cfg,
             Err(e) => {
                 tracing::warn!(error = %e, path = %path.display(),
@@ -3649,6 +3621,35 @@ impl NodeApi {
                 min_node::config::Config::default()
             }
         }
+    }
+
+    /// PROD-ASYNC-BLOCKING-IO: подготовить узел (identity + Store + config) на
+    /// блокирующем пуле через `spawn_blocking`. На 2-воркерном мобильном
+    /// рантайме синхронный SQLite-migrate / identity-decrypt прямо на воркере
+    /// = голодание исполнителя; `spawn_blocking` освобождает воркер на время
+    /// блокирующей FS/SQLite-работы (вызывающий `start_*` держит `self.state`,
+    /// но воркер yield'ит на `.await` ⇒ TOCTOU-инвариант guard'а цел, а
+    /// голодание снято). Path-деривация (мелкий stat/mkdir) остаётся на воркере.
+    async fn prepare_node(
+        &self,
+        identity: &str,
+    ) -> Result<(PrivateIdentity, min_store::Store, min_node::config::Config), FfiError> {
+        let id_path = self.identity_path(identity)?;
+        if !id_path.exists() {
+            return Err(FfiError::NotFound(identity.to_string()));
+        }
+        let store_path = self.store_path(identity)?;
+        let config_path = self.config_dir.join("config.toml");
+        let dek = self.dek_copy();
+        tokio::task::spawn_blocking(move || {
+            let me = Self::read_identity_with_dek(&id_path, dek)?;
+            let store = min_store::Store::open(&store_path, dek)
+                .map_err(|e| FfiError::Store(e.to_string()))?;
+            let config = Self::load_config_at(&config_path);
+            Ok::<_, FfiError>((me, store, config))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("prepare_node join: {e}")))?
     }
 
     /// SEC-9: получить байт-копию текущего DEK для передачи в
