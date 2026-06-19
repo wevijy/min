@@ -34,6 +34,13 @@ data class ChatMsg(
     // поддерживает список (R4b-wire).
     val fileName: String? = null,
     val fileBytes: ByteArray? = null,
+    // PROD-ANDROID-ATTACH-RAM: размер вложения в байтах (без самих байт).
+    // history() даёт size, а байты НЕ грузит — Bubble рисует placeholder/чип
+    // по size и лениво подтягивает байты через NodeViewModel.loadAttachment
+    // (OOM-fix: байты ≤500 строк больше не висят в messages StateFlow).
+    // live-rx/send по-прежнему несут imageBytes/fileBytes (недавние, bounded).
+    val imageSize: Int? = null,
+    val fileSize: Int? = null,
     // MSGR-READ (v8): wall-clock момент применения read-receipt'а
     // (outbox.read_at_ms). `null` ⇒ ✓✓ серая «доставлено». Не-`null` ⇒
     // ✓✓ blue «прочитано». Inbox-сообщения всегда null (не показывают

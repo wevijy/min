@@ -802,15 +802,27 @@ pub struct HistoryItem {
     pub edit_at_ms: Option<i64>,
     /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ удалено, UI placeholder.
     pub deleted_at_ms: Option<i64>,
-    /// MSGR-ATTACH persist (v17, bug-2): байты картинки-вложения (sealed
-    /// at-rest, распечатаны тут). `None` = без картинки. Android маппит в
-    /// `ChatMsg.imageBytes` ⇒ баббл рисует картинку после reload истории.
-    pub image_bytes: Option<Vec<u8>>,
     /// MSGR-ATTACH persist (v17): format-тег ("png"/"jpg"). `ChatMsg.imageType`.
+    /// Наличие ⇒ у строки есть картинка (байты грузятся лениво — см. ниже).
     pub image_type: Option<String>,
     /// MSGR-FILE persist (v17): имя файла-вложения (UTF-8 lossy). `ChatMsg.fileName`.
     pub file_name: Option<String>,
-    /// MSGR-FILE persist (v17): байты файла-вложения. `ChatMsg.fileBytes`.
+    /// PROD-ANDROID-ATTACH-RAM: размер картинки в байтах (без чтения blob).
+    /// `history()` БОЛЬШЕ НЕ несёт сами байты (OOM на ≤500 строк) — UI рисует
+    /// placeholder по `image_type`/`image_size` и грузит байты лениво через
+    /// [`NodeApi::attachment_for`]. `None` = картинки нет.
+    pub image_size: Option<u32>,
+    /// PROD-ANDROID-ATTACH-RAM: размер файла в байтах. См. `image_size`.
+    pub file_size: Option<u32>,
+}
+
+/// PROD-ANDROID-ATTACH-RAM: лениво загруженные байты вложения одной строки
+/// (`NodeApi::attachment_for`). Картинка ИЛИ файл (одно за раз по UX).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AttachmentBlob {
+    pub image_bytes: Option<Vec<u8>>,
+    pub image_type: Option<String>,
+    pub file_name: Option<String>,
     pub file_bytes: Option<Vec<u8>>,
 }
 
@@ -2273,7 +2285,7 @@ impl NodeApi {
         let mut items: Vec<HistoryItem> = Vec::new();
 
         for e in store
-            .inbox_list(n)
+            .inbox_list_lite(n)
             .map_err(|e| FfiError::Store(e.to_string()))?
         {
             items.push(HistoryItem {
@@ -2298,17 +2310,18 @@ impl NodeApi {
                     .map(|c| String::from_utf8_lossy(&c).into_owned()),
                 edit_at_ms: e.edit_at_ms,
                 deleted_at_ms: e.deleted_at_ms,
-                // MSGR-ATTACH/FILE persist (v17): вложения переживают рестарт.
-                image_bytes: e.image_bytes,
+                // PROD-ANDROID-ATTACH-RAM: только метаданные+размер; байты
+                // грузятся лениво через attachment_for (lite-list без blob).
                 image_type: e.image_type,
                 file_name: e
                     .file_name
                     .map(|n| String::from_utf8_lossy(&n).into_owned()),
-                file_bytes: e.file_bytes,
+                image_size: e.image_size,
+                file_size: e.file_size,
             });
         }
         for e in store
-            .outbox_list(n)
+            .outbox_list_lite(n)
             .map_err(|e| FfiError::Store(e.to_string()))?
         {
             // outbox_list уже фильтрует content IS NOT NULL.
@@ -2335,17 +2348,50 @@ impl NodeApi {
                     .map(|c| String::from_utf8_lossy(&c).into_owned()),
                 edit_at_ms: e.edit_at_ms,
                 deleted_at_ms: e.deleted_at_ms,
-                // MSGR-ATTACH/FILE persist (v17): вложения переживают рестарт.
-                image_bytes: e.image_bytes,
+                // PROD-ANDROID-ATTACH-RAM: только метаданные+размер; байты
+                // грузятся лениво через attachment_for (lite-list без blob).
                 image_type: e.image_type,
                 file_name: e
                     .file_name
                     .map(|n| String::from_utf8_lossy(&n).into_owned()),
-                file_bytes: e.file_bytes,
+                image_size: e.image_size,
+                file_size: e.file_size,
             });
         }
         items.sort_by_key(|i| i.timestamp_ms);
         Ok(items)
+    }
+
+    /// PROD-ANDROID-ATTACH-RAM: лениво загрузить байты вложения ОДНОЙ строки
+    /// истории по `(peer_hash_hex, mine, lxmf_ts_f64)`. `mine=true` → outbox,
+    /// иначе inbox (резолвер `(dest/from_hash, lxmf_timestamp_f64)` — тот же,
+    /// что у edit/react). `Ok(None)` если строки нет (pre-v17 / NULL lxmf_ts).
+    /// UI зовёт это off-Main при рендере картинки/▶voice (PROD-ANDROID-CONC).
+    pub fn attachment_for(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+        mine: bool,
+        lxmf_ts_f64: f64,
+    ) -> Result<Option<AttachmentBlob>, FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_copy())
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let row = if mine {
+            store.outbox_get_attachment(peer_hash, lxmf_ts_f64)
+        } else {
+            store.inbox_get_attachment(peer_hash, lxmf_ts_f64)
+        }
+        .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(row.map(|a| AttachmentBlob {
+            image_bytes: a.image_bytes,
+            image_type: a.image_type,
+            file_name: a
+                .file_name
+                .map(|n| String::from_utf8_lossy(&n).into_owned()),
+            file_bytes: a.file_bytes,
+        }))
     }
 
     /// F5-group-history-ffi: история application-сообщений группы из

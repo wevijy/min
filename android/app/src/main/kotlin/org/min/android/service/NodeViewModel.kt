@@ -38,6 +38,7 @@ import org.min.android.ui.chat.MsgStatus
 import org.min.android.ui.chats.FeedItem
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
+import uniffi.min_ffi.AttachmentBlob
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.RosterInfo
@@ -761,13 +762,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         editContent = h.editContent,
                         editAtMs = h.editAtMs,
                         deletedAtMs = h.deletedAtMs,
-                        // MSGR-ATTACH/FILE persist (v17, bug-2): картинка/файл
-                        // переживают рестарт. Раньше дропались тут (поля были
-                        // transient в RAM-ChatMsg) → пустой баббл после reload.
-                        imageBytes = h.imageBytes,
+                        // PROD-ANDROID-ATTACH-RAM: history() даёт ТОЛЬКО
+                        // метаданные+размер; байты картинки/файла грузятся
+                        // лениво в Bubble через loadAttachment (OOM-fix —
+                        // байты ≤500 строк больше не висят в messages).
                         imageType = h.imageType,
                         fileName = h.fileName,
-                        fileBytes = h.fileBytes,
+                        imageSize = h.imageSize?.toInt(),
+                        fileSize = h.fileSize?.toInt(),
                     ),
                 )
                 val prev = chatMap[h.peerHashHex]
@@ -781,6 +783,26 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             }
             publish()
             }
+        }
+    }
+
+    /**
+     * PROD-ANDROID-ATTACH-RAM: лениво загрузить байты вложения одной строки
+     * истории по `(peerHashHex, mine, lxmfTs)`. Bubble зовёт при рендере
+     * картинки / нажатии ▶voice. Блокирующий FFI (decrypt sealed-blob) +
+     * off-Main (Dispatchers.IO, PROD-ANDROID-CONC). `null` если строки нет
+     * (pre-v17 / NULL lxmf_ts) или FFI-ошибка.
+     */
+    suspend fun loadAttachment(
+        peerHashHex: String,
+        mine: Boolean,
+        lxmfTs: Double,
+    ): AttachmentBlob? {
+        val identity = getApplication<MinApp>().activeIdentity ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                getApplication<MinApp>().nodeApi.attachmentFor(identity, peerHashHex, mine, lxmfTs)
+            }.onFailure { Timber.w(it, "attachment load failed") }.getOrNull()
         }
     }
 

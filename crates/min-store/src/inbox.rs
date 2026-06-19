@@ -50,6 +50,58 @@ pub struct InboxEntry {
     pub file_name: Option<Vec<u8>>,
     /// MSGR-FILE persist (v17): байты файла-вложения. Sealed. `None` = нет.
     pub file_bytes: Option<Vec<u8>>,
+    /// PROD-ANDROID-ATTACH-RAM: размер картинки в байтах (`length(image_bytes)`
+    /// — без расшифровки blob). Заполняется всегда (и в lite-, и в full-list).
+    /// UI рисует placeholder/чип по размеру, байты грузит лениво через
+    /// [`Store::inbox_get_attachment`]. `None` = картинки нет.
+    pub image_size: Option<u32>,
+    /// PROD-ANDROID-ATTACH-RAM: размер файла в байтах. См. `image_size`.
+    pub file_size: Option<u32>,
+}
+
+/// PROD-ANDROID-ATTACH-RAM: расшифрованные байты вложения одной строки,
+/// загружаемые лениво по ключу `(peer, lxmf_timestamp_f64)`. Возвращается
+/// из [`Store::inbox_get_attachment`] / [`Store::outbox_get_attachment`].
+#[derive(Debug, Clone)]
+pub struct AttachmentRow {
+    pub image_bytes: Option<Vec<u8>>,
+    pub image_type: Option<String>,
+    pub file_name: Option<Vec<u8>>,
+    pub file_bytes: Option<Vec<u8>>,
+}
+
+/// Sealed-вид вложения как лежит в БД (blob'ы ещё не распечатаны). Промежуток
+/// между `query_row` и decrypt — общий для inbox/outbox get_attachment.
+pub(crate) struct SealedAttach {
+    pub image_bytes: Option<Vec<u8>>,
+    pub image_type: Option<String>,
+    pub file_name: Option<Vec<u8>>,
+    pub file_bytes: Option<Vec<u8>>,
+}
+
+impl Store {
+    /// Расшифровать sealed blob-колонки вложения (image_bytes/file_name/
+    /// file_bytes); image_type plain. Re-seal на диск не делаем (read-only).
+    pub(crate) fn open_attachment(&self, s: SealedAttach) -> Result<AttachmentRow> {
+        let image_bytes = match &s.image_bytes {
+            Some(b) => Some(self.open_col(b)?.0),
+            None => None,
+        };
+        let file_name = match &s.file_name {
+            Some(b) => Some(self.open_col(b)?.0),
+            None => None,
+        };
+        let file_bytes = match &s.file_bytes {
+            Some(b) => Some(self.open_col(b)?.0),
+            None => None,
+        };
+        Ok(AttachmentRow {
+            image_bytes,
+            image_type: s.image_type,
+            file_name,
+            file_bytes,
+        })
+    }
 }
 
 /// Сырая строка как лежит в БД (BLOB'ы ещё sealed/legacy, не распечатаны).
@@ -73,6 +125,8 @@ struct RawInbox {
     image_type: Option<String>,
     file_name: Option<Vec<u8>>,
     file_bytes: Option<Vec<u8>>,
+    image_size: Option<i64>,
+    file_size: Option<i64>,
 }
 
 /// PROD-STORE-TX: аргументы [`Store::inbox_insert_full`] (RORO — мирроринг
@@ -191,14 +245,40 @@ impl Store {
     /// collect сырых строк (stmt финализируется), ПОТОМ decrypt+UPDATE —
     /// иначе write-during-active-read = "database table is locked".
     pub fn inbox_list(&self, limit: usize) -> Result<Vec<InboxEntry>> {
+        self.inbox_list_inner(limit, true)
+    }
+
+    /// PROD-ANDROID-ATTACH-RAM: как [`Store::inbox_list`], но БЕЗ расшифровки
+    /// больших blob-вложений — `image_bytes`/`file_bytes` остаются `None`,
+    /// `image_size`/`file_size` несут `length(...)`. `history()` (min-ffi)
+    /// использует этот вариант: байты ≤500 строк больше не держатся в RAM,
+    /// грузятся лениво через [`Store::inbox_get_attachment`]. Прочие sealed-
+    /// колонки (content/title/reply_quote/edit/file_name) расшифровываются как
+    /// обычно (малые). Legacy-миграция применяется так же.
+    pub fn inbox_list_lite(&self, limit: usize) -> Result<Vec<InboxEntry>> {
+        self.inbox_list_inner(limit, false)
+    }
+
+    fn inbox_list_inner(&self, limit: usize, load_bytes: bool) -> Result<Vec<InboxEntry>> {
+        // Blob-колонки (image_bytes/file_bytes) выбираем ТОЛЬКО при load_bytes
+        // (последними — индексы фиксированных колонок не зависят от режима).
+        // Размеры через length() — дёшево, без чтения blob в память.
+        let sql = if load_bytes {
+            "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
+                    reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, \
+                    edit_content, edit_at_ms, deleted_at_ms, \
+                    image_type, file_name, length(image_bytes), length(file_bytes), \
+                    image_bytes, file_bytes \
+             FROM inbox ORDER BY received_at_ms DESC LIMIT ?1"
+        } else {
+            "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
+                    reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, \
+                    edit_content, edit_at_ms, deleted_at_ms, \
+                    image_type, file_name, length(image_bytes), length(file_bytes) \
+             FROM inbox ORDER BY received_at_ms DESC LIMIT ?1"
+        };
         let raw: Vec<RawInbox> = {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
-                        reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, \
-                        edit_content, edit_at_ms, deleted_at_ms, \
-                        image_bytes, image_type, file_name, file_bytes \
-                 FROM inbox ORDER BY received_at_ms DESC LIMIT ?1",
-            )?;
+            let mut stmt = self.conn.prepare(sql)?;
             let rows = stmt
                 .query_map(params![limit as i64], |row| {
                     let from_blob: Vec<u8> = row.get(1)?;
@@ -225,10 +305,12 @@ impl Store {
                         edit_content: row.get(12)?,
                         edit_at_ms: row.get(13)?,
                         deleted_at_ms: row.get(14)?,
-                        image_bytes: row.get(15)?,
-                        image_type: row.get(16)?,
-                        file_name: row.get(17)?,
-                        file_bytes: row.get(18)?,
+                        image_type: row.get(15)?,
+                        file_name: row.get(16)?,
+                        image_size: row.get(17)?,
+                        file_size: row.get(18)?,
+                        image_bytes: if load_bytes { row.get(19)? } else { None },
+                        file_bytes: if load_bytes { row.get(20)? } else { None },
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -313,9 +395,44 @@ impl Store {
                 image_type: r.image_type,
                 file_name,
                 file_bytes,
+                image_size: r.image_size.map(|n| n as u32),
+                file_size: r.file_size.map(|n| n as u32),
             });
         }
         Ok(out)
+    }
+
+    /// PROD-ANDROID-ATTACH-RAM: лениво загрузить байты вложения ОДНОЙ inbox-
+    /// строки по ключу `(peer=from_hash, lxmf_timestamp_f64)` — тот же primary-
+    /// резолвер, что MSGR-REACT/READ/EDITDEL. Расшифровывает sealed blob'ы
+    /// (mirror `inbox_list` decrypt-блок). `None` если строки нет (pre-v17 /
+    /// NULL lxmf_ts / неверный peer). Re-seal на диск не делаем (read-only).
+    pub fn inbox_get_attachment(
+        &self,
+        peer_hash: [u8; 16],
+        lxmf_ts: f64,
+    ) -> Result<Option<AttachmentRow>> {
+        use rusqlite::OptionalExtension;
+        let sealed = self
+            .conn
+            .query_row(
+                "SELECT image_bytes, image_type, file_name, file_bytes FROM inbox \
+                 WHERE from_hash = ?1 AND lxmf_timestamp_f64 = ?2 LIMIT 1",
+                params![&peer_hash[..], lxmf_ts],
+                |r| {
+                    Ok(SealedAttach {
+                        image_bytes: r.get(0)?,
+                        image_type: r.get(1)?,
+                        file_name: r.get(2)?,
+                        file_bytes: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        match sealed {
+            Some(s) => Ok(Some(self.open_attachment(s)?)),
+            None => Ok(None),
+        }
     }
 
     /// MSGR-ATTACH/FILE persist (v17, bug-2): задать вложение inbox-строки
@@ -753,6 +870,81 @@ mod tests {
         assert!(row.image_bytes.is_none());
         assert_eq!(row.file_name.as_deref(), Some(&b"doc.pdf"[..]));
         assert_eq!(row.file_bytes.as_deref(), Some(&b"%PDF-data"[..]));
+    }
+
+    // ── PROD-ANDROID-ATTACH-RAM: lite-list + lazy get_attachment ─────────
+
+    /// `inbox_list_lite` НЕ несёт байт вложений (image_bytes/file_bytes=None),
+    /// но даёт `image_size`/`file_size` (length) + image_type/file_name.
+    /// `inbox_list` (full) по-прежнему несёт байты И размеры.
+    #[test]
+    fn inbox_list_lite_omits_bytes_keeps_size() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .inbox_insert_full(InboxInsertFull {
+                from_hash: [5; 16],
+                title: None,
+                content: b"caption",
+                received_at_ms: 1000,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: Some(42.0),
+                image_bytes: Some(b"\x89PNG-12byte"), // 11 байт
+                image_type: Some("png"),
+                file_name: Some(b"doc.pdf"),
+                file_bytes: Some(b"%PDF-data!"), // 10 байт
+            })
+            .unwrap();
+
+        // lite: байт нет, размеры и метаданные есть.
+        let lite = &store.inbox_list_lite(10).unwrap()[0];
+        assert!(lite.image_bytes.is_none(), "lite не грузит image_bytes");
+        assert!(lite.file_bytes.is_none(), "lite не грузит file_bytes");
+        assert_eq!(lite.image_size, Some(11));
+        assert_eq!(lite.file_size, Some(10));
+        assert_eq!(lite.image_type.as_deref(), Some("png"));
+        assert_eq!(lite.file_name.as_deref(), Some(&b"doc.pdf"[..]));
+        assert_eq!(lite.content, b"caption");
+
+        // full: байты И размеры.
+        let full = &store.inbox_list(10).unwrap()[0];
+        assert_eq!(full.image_bytes.as_deref(), Some(&b"\x89PNG-12byte"[..]));
+        assert_eq!(full.file_bytes.as_deref(), Some(&b"%PDF-data!"[..]));
+        assert_eq!(full.image_size, Some(11));
+        assert_eq!(full.file_size, Some(10));
+    }
+
+    /// `inbox_get_attachment` грузит байты по (peer, lxmf_ts); None для
+    /// несуществующей строки (неверный ts / peer).
+    #[test]
+    fn inbox_get_attachment_roundtrip_and_missing() {
+        let store = Store::open_in_memory().unwrap();
+        let peer = [0xAB; 16];
+        store
+            .inbox_insert_full(InboxInsertFull {
+                from_hash: peer,
+                title: None,
+                content: b"c",
+                received_at_ms: 1000,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: Some(7.5),
+                image_bytes: Some(b"img-bytes"),
+                image_type: Some("jpg"),
+                file_name: Some(b"a.bin"),
+                file_bytes: Some(b"file-bytes"),
+            })
+            .unwrap();
+
+        let got = store.inbox_get_attachment(peer, 7.5).unwrap().unwrap();
+        assert_eq!(got.image_bytes.as_deref(), Some(&b"img-bytes"[..]));
+        assert_eq!(got.image_type.as_deref(), Some("jpg"));
+        assert_eq!(got.file_name.as_deref(), Some(&b"a.bin"[..]));
+        assert_eq!(got.file_bytes.as_deref(), Some(&b"file-bytes"[..]));
+
+        // Неверный ts → None; неверный peer → None.
+        assert!(store.inbox_get_attachment(peer, 9.9).unwrap().is_none());
+        assert!(store.inbox_get_attachment([0xCC; 16], 7.5).unwrap().is_none());
     }
 
     #[test]

@@ -412,6 +412,13 @@ fun ChatScreen(
                         onDelete = if (msg.mine && msg.lxmfTimestampF64 != null) {
                             { nodeVm.sendDeleteMessage(peerHashHex, msg.lxmfTimestampF64) }
                         } else null,
+                        // PROD-ANDROID-ATTACH-RAM: ленивый загрузчик байт
+                        // вложения (Bubble зовёт лишь когда есть вложение без
+                        // байт = history). Ключ строки = lxmfTimestampF64;
+                        // null ⇒ нет ленивого пути (Bubble падёт на live-байты).
+                        loadAttachment = msg.lxmfTimestampF64?.let { ts ->
+                            { nodeVm.loadAttachment(peerHashHex, msg.mine, ts) }
+                        },
                     )
                 }
             }

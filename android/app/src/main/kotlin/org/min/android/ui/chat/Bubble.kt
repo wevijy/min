@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors
+import uniffi.min_ffi.AttachmentBlob
 
 /**
  * Пузырь сообщения (Min.html Bubble, Variant A): асимметричные углы, статус.
@@ -74,6 +76,13 @@ fun Bubble(
     onEdit: (() -> Unit)? = null,
     // MSGR-EDITDEL B5: callback на «Удалить» (после confirm).
     onDelete: (() -> Unit)? = null,
+    // PROD-ANDROID-ATTACH-RAM: ленивый загрузчик байт вложения этой строки
+    // (ChatScreen биндит к nodeVm.loadAttachment(peer, mine, lxmfTs)).
+    // `null` ⇒ нет ленивого пути (legacy/нет lxmfTs) — рендерим только
+    // live-байты msg.imageBytes/fileBytes. Bubble зовёт его из produceState
+    // ТОЛЬКО когда у строки есть вложение, но байт нет (history) ⇒ off-screen
+    // бабблы байт не держат (OOM-fix).
+    loadAttachment: (suspend () -> AttachmentBlob?)? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED
@@ -143,16 +152,27 @@ fun Bubble(
                         )
                     }
                 }
-                // MSGR-ATTACH R4c (P1): изображение-вложение над
-                // текстом. Decode keyed by msg.id (ByteArray-equals
-                // референсный — пере-decode только при смене пузыря).
-                msg.imageBytes?.let { bytes ->
-                    val bmp = remember(msg.id) {
-                        runCatching {
-                            android.graphics.BitmapFactory
-                                .decodeByteArray(bytes, 0, bytes.size)
-                                ?.asImageBitmap()
-                        }.getOrNull()
+                // MSGR-ATTACH R4c (P1) + PROD-ANDROID-ATTACH-RAM: изображение.
+                // Байты — из live-rx/send (msg.imageBytes) ИЛИ лениво из истории
+                // (msg.imageType set, байт нет → produceState грузит off-Main,
+                // off-screen бабблы байт/битмап не держат — OOM-fix). Decode
+                // keyed by msg.id (пере-decode только при смене пузыря/прихода).
+                if (msg.imageBytes != null || msg.imageType != null) {
+                    val imgBytes: ByteArray? = if (msg.imageBytes != null) {
+                        msg.imageBytes
+                    } else {
+                        produceState<ByteArray?>(initialValue = null, key1 = msg.id) {
+                            value = loadAttachment?.invoke()?.imageBytes
+                        }.value
+                    }
+                    val bmp = remember(msg.id, imgBytes != null) {
+                        imgBytes?.let { bytes ->
+                            runCatching {
+                                android.graphics.BitmapFactory
+                                    .decodeByteArray(bytes, 0, bytes.size)
+                                    ?.asImageBitmap()
+                            }.getOrNull()
+                        }
                     }
                     if (bmp != null) {
                         Image(
@@ -173,11 +193,22 @@ fun Bubble(
                     val isVoice = fname.endsWith(".m4a", true)
                         || fname.endsWith(".opus", true)
                         || fname.endsWith(".ogg", true)
-                    val kb = ((msg.fileBytes?.size ?: 0) + 1023) / 1024
-                    if (isVoice && msg.fileBytes != null) {
+                    // PROD-ANDROID-ATTACH-RAM: размер из live-байт ИЛИ msg.fileSize
+                    // (history — без чтения blob). Voice грузит байты лениво
+                    // (produceState, только on-screen); обычный file-chip байты
+                    // НЕ грузит вовсе (показывает имя+размер).
+                    val kb = (((msg.fileBytes?.size ?: msg.fileSize) ?: 0) + 1023) / 1024
+                    val voiceBytes: ByteArray? = when {
+                        !isVoice -> null
+                        msg.fileBytes != null -> msg.fileBytes
+                        else -> produceState<ByteArray?>(initialValue = null, key1 = msg.id) {
+                            value = loadAttachment?.invoke()?.fileBytes
+                        }.value
+                    }
+                    if (isVoice && voiceBytes != null) {
                         VoicePlayerChip(
                             filename = fname,
-                            bytes = msg.fileBytes,
+                            bytes = voiceBytes,
                             sizeKb = kb,
                             modifier = Modifier.padding(
                                 bottom = if (msg.text.isBlank()) 0.dp else 6.dp,

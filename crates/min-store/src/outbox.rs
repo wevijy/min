@@ -108,6 +108,12 @@ pub struct OutboxEntry {
     pub file_name: Option<Vec<u8>>,
     /// MSGR-FILE persist (v17): байты исходящего файла. Sealed. `None` = нет.
     pub file_bytes: Option<Vec<u8>>,
+    /// PROD-ANDROID-ATTACH-RAM: размер картинки в байтах. В full-list берётся
+    /// из длины загруженного blob; в lite-list — из `length(image_bytes)` без
+    /// чтения blob. `None` = картинки нет. См. [`Store::outbox_get_attachment`].
+    pub image_size: Option<u32>,
+    /// PROD-ANDROID-ATTACH-RAM: размер файла в байтах. См. `image_size`.
+    pub file_size: Option<u32>,
 }
 
 /// PROD-STORE-TX: аргументы [`Store::outbox_insert_full`] (RORO; одним вызовом
@@ -588,6 +594,8 @@ impl Store {
                 image_type: None,
                 file_name: None,
                 file_bytes: None,
+                image_size: None,
+                file_size: None,
             });
         }
         tx.commit()?;
@@ -705,6 +713,60 @@ impl Store {
         self.finalize_outbox_rows(raws)
     }
 
+    /// PROD-ANDROID-ATTACH-RAM: как [`Store::outbox_list`], но БЕЗ blob-
+    /// вложений — `image_bytes`/`file_bytes` остаются `None`, `image_size`/
+    /// `file_size` несут `length(...)`. `history()` (min-ffi) использует этот
+    /// вариант: байты исходящих картинок/файлов больше не держатся в RAM,
+    /// грузятся лениво через [`Store::outbox_get_attachment`]. `payload`/
+    /// `content`/`title` decrypt + legacy-миграция — как в full-варианте.
+    pub fn outbox_list_lite(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
+        let raws: Vec<RawOutbox> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_type, file_name, length(image_bytes), length(file_bytes) \
+                 FROM outbox \
+                 WHERE content IS NOT NULL \
+                 ORDER BY created_at_ms ASC, id ASC \
+                 LIMIT ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![limit as i64], row_to_raw_lite)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        self.finalize_outbox_rows(raws)
+    }
+
+    /// PROD-ANDROID-ATTACH-RAM: лениво загрузить байты вложения ОДНОЙ outbox-
+    /// строки по ключу `(dest_hash, lxmf_timestamp_f64)`. Зеркало
+    /// [`Store::inbox_get_attachment`]. `None` если строки нет.
+    pub fn outbox_get_attachment(
+        &self,
+        dest_hash: [u8; 16],
+        lxmf_ts: f64,
+    ) -> Result<Option<crate::inbox::AttachmentRow>> {
+        use rusqlite::OptionalExtension;
+        let sealed = self
+            .conn
+            .query_row(
+                "SELECT image_bytes, image_type, file_name, file_bytes FROM outbox \
+                 WHERE dest_hash = ?1 AND lxmf_timestamp_f64 = ?2 LIMIT 1",
+                params![&dest_hash[..], lxmf_ts],
+                |r| {
+                    Ok(crate::inbox::SealedAttach {
+                        image_bytes: r.get(0)?,
+                        image_type: r.get(1)?,
+                        file_name: r.get(2)?,
+                        file_bytes: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        match sealed {
+            Some(s) => Ok(Some(self.open_attachment(s)?)),
+            None => Ok(None),
+        }
+    }
+
     // ── SEC-1 Tier-2 S4b: outbox at-rest decrypt/migrate helpers ──────────
 
     /// Расшифровать `payload`/`content`/`title`/`reply_quote`. `was_legacy=true`
@@ -756,6 +818,16 @@ impl Store {
             Some(b) => Some(self.open_col(b)?.0),
             None => None,
         };
+        // PROD-ANDROID-ATTACH-RAM: lite-путь даёт размер из length(); full-путь
+        // — из длины загруженного blob. Вычисляем ДО move в литерал.
+        let image_size = raw
+            .image_size
+            .map(|n| n as u32)
+            .or_else(|| image_bytes.as_ref().map(|b| b.len() as u32));
+        let file_size = raw
+            .file_size
+            .map(|n| n as u32)
+            .or_else(|| file_bytes.as_ref().map(|b| b.len() as u32));
         Ok((
             OutboxEntry {
                 id: raw.id,
@@ -783,6 +855,8 @@ impl Store {
                 image_type: raw.image_type,
                 file_name,
                 file_bytes,
+                image_size,
+                file_size,
             },
             pl || cl || tl || ql,
         ))
@@ -858,6 +932,11 @@ struct RawOutbox {
     image_type: Option<String>,
     file_name: Option<Vec<u8>>,
     file_bytes: Option<Vec<u8>>,
+    /// PROD-ANDROID-ATTACH-RAM: `length(image_bytes)`/`length(file_bytes)` —
+    /// заполняет ТОЛЬКО lite-closure (`row_to_raw_lite`); full `row_to_raw`
+    /// ставит `None`, размер деривится из blob в `decrypt_outbox`.
+    image_size: Option<i64>,
+    file_size: Option<i64>,
 }
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -903,6 +982,62 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         image_type: row.get(22)?,
         file_name: row.get(23)?,
         file_bytes: row.get(24)?,
+        image_size: None,
+        file_size: None,
+    })
+}
+
+/// PROD-ANDROID-ATTACH-RAM: lite column-extract — БЕЗ blob-колонок
+/// `image_bytes`/`file_bytes` (последние не выбираются), вместо них
+/// `length(...)` в `image_size`/`file_size`. `file_name`/`image_type`/
+/// `payload`/`content` остаются (малые либо требуются для decrypt/migrate).
+/// Колонки 0..20 идентичны `row_to_raw`; 21=image_type, 22=file_name,
+/// 23=length(image_bytes), 24=length(file_bytes).
+fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
+    let dest_blob: Vec<u8> = row.get(1)?;
+    let dest_hash: [u8; 16] = dest_blob.try_into().map_err(|v: Vec<u8>| {
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            rusqlite::types::Type::Blob,
+            format!("dest_hash: expected 16 bytes, got {}", v.len()).into(),
+        )
+    })?;
+    let status_str: String = row.get(3)?;
+    let status = Status::parse(&status_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
+            rusqlite::types::Type::Text,
+            format!("unknown outbox status: {:?}", status_str).into(),
+        )
+    })?;
+    Ok(RawOutbox {
+        id: row.get(0)?,
+        dest_hash,
+        payload: row.get(2)?,
+        status,
+        attempts: row.get::<_, i64>(4)? as u32,
+        created_at_ms: row.get(5)?,
+        next_attempt_at_ms: row.get(6)?,
+        last_error: row.get(7)?,
+        send_id: row.get(8)?,
+        content: row.get(9)?,
+        title: row.get(10)?,
+        reply_quote: row.get(11)?,
+        lxmf_timestamp_f64: row.get(12)?,
+        read_at_ms: row.get(13)?,
+        reaction_mine_emoji: row.get(14)?,
+        reaction_mine_at_ms: row.get(15)?,
+        reaction_theirs_emoji: row.get(16)?,
+        reaction_theirs_at_ms: row.get(17)?,
+        edit_content: row.get(18)?,
+        edit_at_ms: row.get(19)?,
+        deleted_at_ms: row.get(20)?,
+        image_type: row.get(21)?,
+        file_name: row.get(22)?,
+        image_bytes: None,
+        file_bytes: None,
+        image_size: row.get(23)?,
+        file_size: row.get(24)?,
     })
 }
 
@@ -1048,6 +1183,79 @@ mod tests {
             .query_row("SELECT expires_at_ms FROM outbox WHERE id = ?1", params![id], |r| r.get(0))
             .unwrap();
         assert_eq!(exp, Some(7000));
+    }
+
+    // ── PROD-ANDROID-ATTACH-RAM: lite-list + lazy get_attachment ─────────
+
+    /// `outbox_list_lite` НЕ несёт байт вложений, но даёт size + метаданные;
+    /// full `outbox_list` несёт байты И размеры.
+    #[test]
+    fn outbox_list_lite_omits_bytes_keeps_size() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .outbox_insert_full(OutboxInsertFull {
+                send_id: "sid-lite",
+                dest_hash: [6; 16],
+                payload: b"wire",
+                title: None,
+                content: b"body",
+                now_ms: 1000,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: Some(50.0),
+                image_bytes: Some(b"\x89PNG-12byte"), // 11
+                image_type: Some("png"),
+                file_name: Some(b"x.bin"),
+                file_bytes: Some(b"%PDF-data!"), // 10
+            })
+            .unwrap();
+
+        let lite = &store.outbox_list_lite(10).unwrap()[0];
+        assert!(lite.image_bytes.is_none(), "lite не грузит image_bytes");
+        assert!(lite.file_bytes.is_none(), "lite не грузит file_bytes");
+        assert_eq!(lite.image_size, Some(11));
+        assert_eq!(lite.file_size, Some(10));
+        assert_eq!(lite.image_type.as_deref(), Some("png"));
+        assert_eq!(lite.file_name.as_deref(), Some(&b"x.bin"[..]));
+        assert_eq!(lite.content.as_deref(), Some(&b"body"[..]));
+
+        let full = &store.outbox_list(10).unwrap()[0];
+        assert_eq!(full.image_bytes.as_deref(), Some(&b"\x89PNG-12byte"[..]));
+        assert_eq!(full.file_bytes.as_deref(), Some(&b"%PDF-data!"[..]));
+        assert_eq!(full.image_size, Some(11), "full деривит size из blob");
+        assert_eq!(full.file_size, Some(10));
+    }
+
+    /// `outbox_get_attachment` грузит байты по (dest, lxmf_ts); None для miss.
+    #[test]
+    fn outbox_get_attachment_roundtrip_and_missing() {
+        let store = Store::open_in_memory().unwrap();
+        let dest = [0xDD; 16];
+        store
+            .outbox_insert_full(OutboxInsertFull {
+                send_id: "sid-att",
+                dest_hash: dest,
+                payload: b"wire",
+                title: None,
+                content: b"c",
+                now_ms: 1000,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: Some(3.25),
+                image_bytes: Some(b"img-bytes"),
+                image_type: Some("jpg"),
+                file_name: Some(b"a.bin"),
+                file_bytes: Some(b"file-bytes"),
+            })
+            .unwrap();
+
+        let got = store.outbox_get_attachment(dest, 3.25).unwrap().unwrap();
+        assert_eq!(got.image_bytes.as_deref(), Some(&b"img-bytes"[..]));
+        assert_eq!(got.image_type.as_deref(), Some("jpg"));
+        assert_eq!(got.file_name.as_deref(), Some(&b"a.bin"[..]));
+        assert_eq!(got.file_bytes.as_deref(), Some(&b"file-bytes"[..]));
+        assert!(store.outbox_get_attachment(dest, 9.9).unwrap().is_none());
+        assert!(store.outbox_get_attachment([0xEE; 16], 3.25).unwrap().is_none());
     }
 
     #[test]
