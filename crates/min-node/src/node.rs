@@ -1588,7 +1588,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         me,
         my_lxmf_dest,
         my_propagation_dest,
-        mut store,
+        store,
         seconds,
         config,
         events_tx,
@@ -1606,8 +1606,29 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let path_ttl = Duration::from_secs(config.path.ttl_secs);
     let our_transport_id = me.public().hash();
 
-    let mut path_table = PathTable::new();
-    warm_up_path_table(&store, &mut path_table);
+    // PROD-ASYNC-BLOCKING-IO (boot carry): boot-time bulk-SQLite чтения
+    // (path-table warm-up + nonce-journal restore + group-session restore)
+    // уносим в ОДИН spawn_blocking с owned-Store-move (паттерн OPT-2
+    // `df6296a`) — иначе они блокируют 2-воркерный мобильный исполнитель на
+    // старте узла (не под FFI-lock ⇒ lesser, но тот же класс). Владение store
+    // возвращается; ephemeral on-open purge — отдельным spawn_blocking ПОСЛЕ
+    // replay (порядок purge-после-replay сохранён, см. ниже).
+    let me_boot = Arc::clone(&me);
+    let (store, mut path_table, nonce_load, mut group_registry, group_restore) =
+        tokio::task::spawn_blocking(move || {
+            let mut path_table = PathTable::new();
+            warm_up_path_table(&store, &mut path_table);
+            let nonce_load = store.nonce_journal_load_recent(
+                min_store::now_ms(),
+                crate::nonce_cache::DEFAULT_TTL_MS,
+            );
+            let mut group_registry = crate::group_session::GroupRegistry::new();
+            let group_restore = group_registry.restore_from_store(&me_boot, &store);
+            (store, path_table, nonce_load, group_registry, group_restore)
+        })
+        .await
+        .expect("boot bulk-SQLite spawn_blocking panicked");
+    let mut store = store;
 
     let mut link_registry = LinkRegistry::new();
 
@@ -1620,21 +1641,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut background_delivery = true;
 
     // C-S3 SEC-8 anti-replay: in-memory NonceTracker (10k/1h) + persist
-    // в `nonce_journal`. На boot восстанавливаем кэш за TTL — captured-replay
-    // в окне TTL отлавливается даже после рестарта.
+    // в `nonce_journal`. На boot восстанавливаем кэш за TTL (загружен в
+    // boot-spawn_blocking выше) — captured-replay в окне TTL отлавливается
+    // даже после рестарта.
     let mut nonce_tracker = crate::nonce_cache::NonceTracker::new();
-    {
-        let boot_now = min_store::now_ms();
-        match store.nonce_journal_load_recent(boot_now, crate::nonce_cache::DEFAULT_TTL_MS) {
-            Ok(entries) => {
-                let n = entries.len();
-                nonce_tracker.populate_from(entries);
-                if n > 0 {
-                    info!(loaded = n, "nonce_journal: restored NonceCache on boot");
-                }
+    match nonce_load {
+        Ok(entries) => {
+            let n = entries.len();
+            nonce_tracker.populate_from(entries);
+            if n > 0 {
+                info!(loaded = n, "nonce_journal: restored NonceCache on boot");
             }
-            Err(e) => warn!(error = %e, "nonce_journal load_recent failed (continuing)"),
         }
+        Err(e) => warn!(error = %e, "nonce_journal load_recent failed (continuing)"),
     }
     let mut nonce_persist_tick = tokio::time::interval(Duration::from_millis(500));
     nonce_persist_tick.tick().await; // skip immediate
@@ -1689,15 +1708,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // A-S4c2-miss-resume: dest'ы с отложенным EstablishSecureSession, ждущие
     // path-resolution (MISS). Resume на AnnounceReceived; TTL-эвикт в тике.
     let mut pending_secure_establish: HashMap<[u8; 16], tokio::time::Instant> = HashMap::new();
-    // GROUP-FS F4: MLS-группы registry (singleton pre-join Identity +
-    // pending-invite TTL 1h + sealed mls_groups CAS-persist).
-    let mut group_registry = crate::group_session::GroupRegistry::new();
-    // [F-group-restart-restore]: production load-path — перечитываем sealed
-    // mls_groups для текущей identity и восстанавливаем active GroupEntry
-    // в памяти (без этой проводки группы не переживают рестарт узла —
-    // saved on disk, never reloaded). Skip-tombstone / skip-corrupt
-    // policy: warn-log + продолжаем (mirror replay_outbox_at_startup).
-    match group_registry.restore_from_store(&me, &store) {
+    // GROUP-FS F4 + [F-group-restart-restore]: MLS-группы registry создан и
+    // восстановлен (sealed mls_groups → active GroupEntry) в boot-spawn_blocking
+    // выше — без этой проводки группы не переживают рестарт узла. Skip-
+    // tombstone / skip-corrupt policy: warn-log + продолжаем.
+    match group_restore {
         Ok(0) => {}
         Ok(n) => tracing::info!(restored = n, "GROUP restored active sessions from store"),
         Err(e) => warn!(error = %e, "GROUP restore_from_store failed (SQL-level); continuing fresh"),
@@ -1717,8 +1732,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
     // MSGR-EPHEMERAL (E1b-node): on-open sweep — сообщения, истёкшие пока
     // узел был выключен, удаляются сразу при старте (не висят до первого
-    // периодического тика). Зеркалит идиому startup-replay выше.
-    match store.purge_expired(min_store::now_ms()) {
+    // периодического тика). Зеркалит идиому startup-replay выше. PROD-ASYNC-
+    // BLOCKING-IO: DELETE-sweep в отдельном spawn_blocking (owned-Store-move) —
+    // порядок purge-ПОСЛЕ-replay сохранён (истёкший pending-outbox
+    // обрабатывается replay'ем до удаления, как в исходнике).
+    let (store_back, purge_res) = tokio::task::spawn_blocking(move || {
+        let r = store.purge_expired(min_store::now_ms());
+        (store, r)
+    })
+    .await
+    .expect("ephemeral on-open purge spawn_blocking panicked");
+    let mut store = store_back;
+    match purge_res {
         Ok(n) if n > 0 => tracing::debug!(purged = n, "MSGR-EPHEMERAL on-open sweep"),
         Ok(_) => {}
         Err(e) => warn!(error = %e, "ephemeral on-open purge failed"),
