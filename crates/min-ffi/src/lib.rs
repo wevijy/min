@@ -3337,17 +3337,17 @@ impl NodeApi {
             *guard = Some(Zeroizing::new(dek_arr));
         }
         // Затем сигналим live node_loop'у. NotRunning = best-effort.
+        // PROD-FFI-DROP-PATHS: reliable `send().await`, НЕ `try_send` — потеря
+        // DekUnlock при полном буфере оставляла бы store locked ⇒ дроп всех
+        // входящих. node_loop дренит commands_rx независимо от `self.state`
+        // (его держим здесь) ⇒ backpressure, без deadlock.
         let guard = self.state.lock().await;
         if let Some(state) = guard.as_ref() {
             state
                 .commands_tx
-                .try_send(CoreCommand::DekUnlock { dek: dek_arr })
-                .map_err(|e| match e {
-                    mpsc::error::TrySendError::Full(_) => {
-                        FfiError::Transport("command buffer full".to_string())
-                    }
-                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-                })?;
+                .send(CoreCommand::DekUnlock { dek: dek_arr })
+                .await
+                .map_err(|_| FfiError::NotRunning)?;
         }
         Ok(())
     }
