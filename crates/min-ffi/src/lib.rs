@@ -336,7 +336,12 @@ fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
 
 /// SEC-17: encode V1 (16-байт entropy) или V2 (32-байт). 12-слов
 /// идентичен pre-SEC-17 layout (regression-safe).
-fn backup_bundle_encode(entropy: &[u8], dek: &[u8; 32], name: &str, db: &[u8]) -> Vec<u8> {
+fn backup_bundle_encode(
+    entropy: &[u8],
+    dek: &[u8; 32],
+    name: &str,
+    db: &[u8],
+) -> Result<Vec<u8>, FfiError> {
     let name_b = name.as_bytes();
     match entropy.len() {
         mnemonic::ENTROPY_LEN => {
@@ -347,7 +352,7 @@ fn backup_bundle_encode(entropy: &[u8], dek: &[u8; 32], name: &str, db: &[u8]) -
             out.extend_from_slice(&(name_b.len() as u16).to_be_bytes());
             out.extend_from_slice(name_b);
             out.extend_from_slice(db);
-            out
+            Ok(out)
         }
         mnemonic::ENTROPY_LEN_HS => {
             let mut out = Vec::with_capacity(
@@ -360,11 +365,15 @@ fn backup_bundle_encode(entropy: &[u8], dek: &[u8; 32], name: &str, db: &[u8]) -
             out.extend_from_slice(&(name_b.len() as u16).to_be_bytes());
             out.extend_from_slice(name_b);
             out.extend_from_slice(db);
-            out
+            Ok(out)
         }
-        other => {
-            panic!("backup_bundle_encode: unsupported entropy length {other} (expected 16 or 32)")
-        }
+        // PROD-FFI-PANIC: вместо `panic!` (раскрутка через UniFFI под
+        // panic=abort прервала бы процесс) возвращаем ошибку вызывающему.
+        // Реальный путь (`backup_export`) уже валидирует длину выше (:507),
+        // так что это defense-in-depth, а не достижимая ветка в проде.
+        other => Err(FfiError::InvalidArgument(format!(
+            "backup_bundle_encode: unsupported entropy length {other} (expected 16 or 32)"
+        ))),
     }
 }
 
@@ -521,7 +530,7 @@ pub fn backup_export(
         Vec::new()
     };
 
-    let bundle = backup_bundle_encode(&entropy_v, &dek, &name, &db);
+    let bundle = backup_bundle_encode(&entropy_v, &dek, &name, &db)?;
     backup::wrap(&bundle, &passphrase, &entropy_v).map_err(FfiError::from)
 }
 
@@ -3856,7 +3865,7 @@ mod backup_tests {
         let e = ent();
         let dek = [0x42u8; 32];
         for db in [&b""[..], &b"sqlite-bytes-here"[..]] {
-            let blob = backup_bundle_encode(&e, &dek, "alice", db);
+            let blob = backup_bundle_encode(&e, &dek, "alice", db).unwrap();
             let p = backup_bundle_decode(&blob).unwrap();
             assert_eq!(&p.entropy[..], &e[..]);
             assert_eq!(p.dek, dek);
@@ -3875,7 +3884,7 @@ mod backup_tests {
             *b = (i as u8).wrapping_mul(11).wrapping_add(5);
         }
         let dek = [0x77u8; 32];
-        let blob = backup_bundle_encode(&e32, &dek, "carol", b"db-bytes");
+        let blob = backup_bundle_encode(&e32, &dek, "carol", b"db-bytes").unwrap();
         assert_eq!(blob[0], super::BACKUP_BUNDLE_VER_V2);
         assert_eq!(blob[1] as usize, mnemonic::ENTROPY_LEN_HS);
         let p = backup_bundle_decode(&blob).unwrap();
@@ -3893,16 +3902,28 @@ mod backup_tests {
         // (не 2); следом 16 байт entropy БЕЗ entropy_len-байта.
         let e = ent();
         let dek = [0x42u8; 32];
-        let blob = backup_bundle_encode(&e, &dek, "alice", b"x");
+        let blob = backup_bundle_encode(&e, &dek, "alice", b"x").unwrap();
         assert_eq!(blob[0], super::BACKUP_BUNDLE_VER_V1);
         assert_eq!(&blob[1..1 + mnemonic::ENTROPY_LEN], &e[..]);
+    }
+
+    #[test]
+    fn bundle_encode_rejects_bad_entropy_len() {
+        // PROD-FFI-PANIC: неподдерживаемая длина entropy → `Err`, не `panic!`
+        // (раскрутка через UniFFI под panic=abort прервала бы процесс).
+        let dek = [0x42u8; 32];
+        let bad = [0u8; 24]; // ни 16 (V1), ни 32 (V2)
+        assert!(matches!(
+            backup_bundle_encode(&bad, &dek, "alice", b"x").unwrap_err(),
+            FfiError::InvalidArgument(_)
+        ));
     }
 
     #[test]
     fn bundle_decode_rejects_bad_inputs() {
         let e = ent();
         let dek = [1u8; 32];
-        let good = backup_bundle_encode(&e, &dek, "bob", b"x");
+        let good = backup_bundle_encode(&e, &dek, "bob", b"x").unwrap();
 
         // обрезанный заголовок V1
         assert!(matches!(
@@ -3925,7 +3946,7 @@ mod backup_tests {
             FfiError::InvalidArgument(_)
         ));
         // имя с path-сепаратором отбивается (path-traversal)
-        let evil = backup_bundle_encode(&e, &dek, "../escape", b"");
+        let evil = backup_bundle_encode(&e, &dek, "../escape", b"").unwrap();
         assert!(matches!(
             backup_bundle_decode(&evil).unwrap_err(),
             FfiError::InvalidArgument(_)

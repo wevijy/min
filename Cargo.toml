@@ -79,3 +79,8 @@ ml-kem = "0.3"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+# PROD-FFI-PANIC: min-ffi = cdylib через UniFFI. Раскрутка паники через
+# FFI-границу на Android = UB ⇒ в release паника прерывает процесс (abort),
+# а не разматывает стек. Dev/test-профиль остаётся unwind (cargo test и
+# `#[should_panic]` не затронуты).
+panic = "abort"
