@@ -13,6 +13,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use thiserror::Error;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret};
+use zeroize::Zeroize;
 
 use crate::hkdf_kdf::derive;
 use crate::token::{Token, TokenError};
@@ -35,7 +36,10 @@ pub enum IdentityCryptoError {
 pub fn encrypt(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
     let mut seed = [0u8; 32];
     OsRng.fill_bytes(&mut seed);
+    // SEC-zeroize: StaticSecret::from копирует Copy-массив; local seed-копия
+    // зануляется после consume. Output не меняется.
     let ephemeral_priv = StaticSecret::from(seed);
+    seed.zeroize();
     let ephemeral_pub = X25519Pub::from(&ephemeral_priv);
 
     let recipient_pub_bytes = recipient.encryption_pub_bytes();

@@ -10,6 +10,8 @@
 //! Полученный `derived_key` совместим с `min_crypto::Token::new` —
 //! см. `RNS/Link.py::encrypt` (`Token(self.derived_key).encrypt`).
 
+use zeroize::Zeroize;
+
 use crate::hkdf_kdf::derive;
 
 /// Длина derived session key для `MODE_AES256_CBC` (наш default).
@@ -30,9 +32,12 @@ pub const SESSION_KEY_LEN_AES256: usize = 64;
 /// одинаково обеими сторонами. Возвращаемые 64 байта — `signing_key (32) || encryption_key (32)`
 /// в порядке, ожидаемом `Token::new` для 64-байтового ключа.
 pub fn derive_session_key(shared_x25519: &[u8; 32], link_id: &[u8; 16]) -> [u8; SESSION_KEY_LEN_AES256] {
-    let bytes = derive(shared_x25519, Some(link_id), b"", SESSION_KEY_LEN_AES256);
+    let mut bytes = derive(shared_x25519, Some(link_id), b"", SESSION_KEY_LEN_AES256);
     let mut out = [0u8; SESSION_KEY_LEN_AES256];
     out.copy_from_slice(&bytes);
+    // SEC-zeroize: занулить intermediate HKDF-выход после копии в out.
+    // out (legitimate output) не меняется.
+    bytes.zeroize();
     out
 }
 

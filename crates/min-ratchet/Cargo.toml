@@ -28,5 +28,6 @@ rand = { workspace = true }
 # 15-строчный wrapper поверх getrandom 0.3.
 rand_core = "0.10"
 getrandom = "0.3"
+zeroize = { workspace = true }
 
 [dev-dependencies]

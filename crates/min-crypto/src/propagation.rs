@@ -20,6 +20,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use thiserror::Error;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret};
+use zeroize::Zeroize;
 
 use crate::hkdf_kdf::derive;
 use crate::token::{Token, TokenError};
@@ -71,7 +72,10 @@ pub fn seal_envelope(
 ) -> Vec<u8> {
     let mut seed = [0u8; 32];
     OsRng.fill_bytes(&mut seed);
+    // SEC-zeroize: StaticSecret::from копирует Copy-массив; local seed-копия
+    // зануляется после consume. Output не меняется.
     let eph_priv = StaticSecret::from(seed);
+    seed.zeroize();
     let eph_pub = X25519Pub::from(&eph_priv);
 
     let recipient_pub_bytes = recipient_pub.encryption_pub_bytes();
