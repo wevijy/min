@@ -393,42 +393,27 @@ pub fn handle_incoming_data(
                 // истечь до доставки, research advisor #4). sweep удалит
                 // (E1b-node-1). ttl=None ⇒ не исчезает (как раньше).
                 let received_at = min_store::now_ms();
-                match s.inbox_insert(lxmf.source_hash, title, &lxmf.content, received_at) {
-                    Ok(inbox_id) => {
-                        if let Some(exp) = ttl_deadline(received_at, lxmf.ttl_secs) {
-                            if let Err(e) = s.inbox_set_expires(inbox_id, Some(exp)) {
-                                warn!(error = %e, inbox_id, "ephemeral inbox set_expires failed");
-                            }
-                        }
-                        // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
-                        if let Some(q) = lxmf.reply_quote.as_deref() {
-                            if let Err(e) = s.inbox_set_reply_quote(inbox_id, Some(q.as_bytes())) {
-                                warn!(error = %e, inbox_id, "inbox set_reply_quote failed");
-                            }
-                        }
-                        // MSGR-READ: sender-set wire-timestamp нужен для
-                        // построения cursor'а receipt'а (`inbox_max_lxmf_
-                        // timestamp`). Идентичен на обеих сторонах.
-                        if let Err(e) = s.inbox_set_lxmf_timestamp(inbox_id, lxmf.timestamp) {
-                            warn!(error = %e, inbox_id, "inbox set_lxmf_timestamp failed");
-                        }
-                        // MSGR-ATTACH/FILE persist (v17, bug-2): картинка/файл
-                        // переживают рестарт (раньше жили лишь в RAM-ChatMsg →
-                        // пустой баббл после reload истории).
-                        let img = lxmf.image.as_ref();
-                        let f0 = lxmf.files.first();
-                        if img.is_some() || f0.is_some() {
-                            if let Err(e) = s.inbox_set_attachment(
-                                inbox_id,
-                                img.map(|(_, b)| b.as_slice()),
-                                img.map(|(t, _)| t.as_str()),
-                                f0.map(|(n, _)| n.as_bytes()),
-                                f0.map(|(_, b)| b.as_slice()),
-                            ) {
-                                warn!(error = %e, inbox_id, "inbox set_attachment failed");
-                            }
-                        }
-                    }
+                // MSGR-ATTACH/FILE persist (v17, bug-2): картинка/файл переживают
+                // рестарт. MSGR-REPLY: snapshot цитаты. MSGR-READ: sender-set
+                // wire-timestamp (cursor receipt'а). PROD-STORE-TX: всё одним
+                // атомарным INSERT'ом вместо insert+4 сеттера (краш между ними
+                // оставлял частичную строку).
+                let img = lxmf.image.as_ref();
+                let f0 = lxmf.files.first();
+                match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
+                    from_hash: lxmf.source_hash,
+                    title,
+                    content: &lxmf.content,
+                    received_at_ms: received_at,
+                    expires_at_ms: ttl_deadline(received_at, lxmf.ttl_secs),
+                    reply_quote: lxmf.reply_quote.as_deref().map(|q| q.as_bytes()),
+                    lxmf_timestamp_f64: Some(lxmf.timestamp),
+                    image_bytes: img.map(|(_, b)| b.as_slice()),
+                    image_type: img.map(|(t, _)| t.as_str()),
+                    file_name: f0.map(|(n, _)| n.as_bytes()),
+                    file_bytes: f0.map(|(_, b)| b.as_slice()),
+                }) {
+                    Ok(_inbox_id) => {}
                     // FT-net4 bug-2/7: Err(Locked) (фон, DEK свёрнут) + toggle ON
                     // ⇒ в sealed spool вместо drop; иначе warn+drop (внутри хелпера).
                     // ВАЖНО: спулим ТОЛЬКО plain text-DM. Исключаем два класса —

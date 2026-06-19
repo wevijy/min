@@ -110,6 +110,27 @@ pub struct OutboxEntry {
     pub file_bytes: Option<Vec<u8>>,
 }
 
+/// PROD-STORE-TX: аргументы [`Store::outbox_insert_full`] (RORO; одним вызовом
+/// вместо `outbox_insert_with_send_id` + 4 сеттера). Все send-path call-sites
+/// идут через `send_id`, поэтому он обязателен (не `Option`).
+pub struct OutboxInsertFull<'a> {
+    pub send_id: &'a str,
+    pub dest_hash: [u8; 16],
+    pub payload: &'a [u8],
+    pub title: Option<&'a [u8]>,
+    pub content: &'a [u8],
+    /// epoch-миллисекунды (момент постановки в очередь).
+    pub now_ms: i64,
+    pub expires_at_ms: Option<i64>,
+    pub reply_quote: Option<&'a [u8]>,
+    /// LXMF wire-timestamp (секунды, f64) — cursor для receipt'ов.
+    pub lxmf_timestamp_f64: Option<f64>,
+    pub image_bytes: Option<&'a [u8]>,
+    pub image_type: Option<&'a str>,
+    pub file_name: Option<&'a [u8]>,
+    pub file_bytes: Option<&'a [u8]>,
+}
+
 impl Store {
     /// Вставить новое исходящее сообщение. Возвращает row-id.
     pub fn outbox_insert(
@@ -158,6 +179,71 @@ impl Store {
                 send_id,
                 sealed_content,
                 sealed_title,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// PROD-STORE-TX: атомарная вставка исходящего сообщения вместе со всеми
+    /// производными полями (expiry / reply-quote / wire-timestamp / вложение)
+    /// одним `INSERT`. Раньше send-path делал `outbox_insert_with_send_id` + до
+    /// 4 отдельных UPDATE-сеттеров (каждый — авто-commit) ⇒ краш между ними
+    /// оставлял частичную строку. Один `INSERT` атомарен по гарантии SQLite.
+    /// SEC-9: `seal_col(payload)` первым ⇒ `Err(Locked)` ДО любой записи
+    /// (caller warn+fail — точно как `outbox_insert_with_send_id`). Статус-
+    /// переход `pending→in_flight` остаётся отдельным шагом (`outbox_promote_
+    /// to_in_flight`) — это state-machine, не часть atomic-создания строки
+    /// (краш до promote ⇒ строка pending, безопасно ретраится). Oversized-
+    /// вложение молча отбрасывается (обе колонки NULL), сообщение остаётся.
+    pub fn outbox_insert_full(&self, a: OutboxInsertFull) -> Result<i64> {
+        let sealed_payload = self.seal_col(a.payload)?;
+        let sealed_content = self.seal_col(a.content)?;
+        let sealed_title: Option<Vec<u8>> = match a.title {
+            Some(t) => Some(self.seal_col(t)?),
+            None => None,
+        };
+        let sealed_quote: Option<Vec<u8>> = match a.reply_quote {
+            Some(q) => Some(self.seal_col(q)?),
+            None => None,
+        };
+        let attach_ok = crate::check_attach_size(a.image_bytes).is_ok()
+            && crate::check_attach_size(a.file_bytes).is_ok();
+        let (img_b, img_t, fname, fbytes) = if attach_ok {
+            (a.image_bytes, a.image_type, a.file_name, a.file_bytes)
+        } else {
+            (None, None, None, None)
+        };
+        let sealed_img: Option<Vec<u8>> = match img_b {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        let sealed_fname: Option<Vec<u8>> = match fname {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        let sealed_fbytes: Option<Vec<u8>> = match fbytes {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        self.conn.execute(
+            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
+             next_attempt_at_ms, send_id, content, title, expires_at_ms, reply_quote, \
+             lxmf_timestamp_f64, image_bytes, image_type, file_name, file_bytes) \
+             VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                &a.dest_hash[..],
+                sealed_payload,
+                a.now_ms,
+                a.send_id,
+                sealed_content,
+                sealed_title,
+                a.expires_at_ms,
+                sealed_quote,
+                a.lxmf_timestamp_f64,
+                sealed_img,
+                img_t,
+                sealed_fname,
+                sealed_fbytes,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -918,6 +1004,50 @@ mod tests {
         assert_eq!(by_sid.dest_hash, [0x22; 16]);
         assert_eq!(by_sid.content.as_deref(), Some(b"hello".as_ref()));
         assert!(store.outbox_get_by_send_id("missing").unwrap().is_none());
+    }
+
+    /// PROD-STORE-TX: `outbox_insert_full` пишет все производные поля одним
+    /// атомарным INSERT'ом (раньше — insert_with_send_id + 4 сеттера).
+    #[test]
+    fn insert_full_roundtrips_all_fields() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .outbox_insert_full(OutboxInsertFull {
+                send_id: "sid-full",
+                dest_hash: [0x33; 16],
+                payload: b"wire-bytes",
+                title: Some(b"subj"),
+                content: b"body",
+                now_ms: 2000,
+                expires_at_ms: Some(7000),
+                reply_quote: Some(b"quoted"),
+                lxmf_timestamp_f64: Some(1750000000.25),
+                image_bytes: Some(b"\x89PNGx"),
+                image_type: Some("png"),
+                file_name: Some(b"a.bin"),
+                file_bytes: Some(b"\x00\x01\x02"),
+            })
+            .unwrap();
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.send_id.as_deref(), Some("sid-full"));
+        assert_eq!(e.dest_hash, [0x33; 16]);
+        assert_eq!(e.payload, b"wire-bytes");
+        assert_eq!(e.content.as_deref(), Some(b"body".as_ref()));
+        assert_eq!(e.title.as_deref(), Some(b"subj".as_ref()));
+        assert_eq!(e.status, Status::Pending);
+        assert_eq!(e.attempts, 0);
+        assert_eq!(e.reply_quote.as_deref(), Some(b"quoted".as_ref()));
+        assert_eq!(e.lxmf_timestamp_f64, Some(1750000000.25));
+        assert_eq!(e.image_bytes.as_deref(), Some(b"\x89PNGx".as_ref()));
+        assert_eq!(e.image_type.as_deref(), Some("png"));
+        assert_eq!(e.file_name.as_deref(), Some(b"a.bin".as_ref()));
+        assert_eq!(e.file_bytes.as_deref(), Some(b"\x00\x01\x02".as_ref()));
+        // expires_at_ms (нет в OutboxEntry — читаем колонку напрямую).
+        let exp: Option<i64> = store
+            .conn
+            .query_row("SELECT expires_at_ms FROM outbox WHERE id = ?1", params![id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(exp, Some(7000));
     }
 
     #[test]

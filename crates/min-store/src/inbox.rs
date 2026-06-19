@@ -75,6 +75,27 @@ struct RawInbox {
     file_bytes: Option<Vec<u8>>,
 }
 
+/// PROD-STORE-TX: аргументы [`Store::inbox_insert_full`] (RORO — мирроринг
+/// `EncodePayloadArgs` из REFACTOR-1; 11 полей одним вызовом вместо
+/// `inbox_insert` + 4 сеттера). Поля-`Option` соответствуют производным
+/// LXMF-данным (ttl / reply / wire-ts / attach), которые receive-path раньше
+/// дописывал отдельными UPDATE.
+pub struct InboxInsertFull<'a> {
+    pub from_hash: [u8; 16],
+    pub title: Option<&'a [u8]>,
+    pub content: &'a [u8],
+    /// epoch-миллисекунды (копия получателя).
+    pub received_at_ms: i64,
+    pub expires_at_ms: Option<i64>,
+    pub reply_quote: Option<&'a [u8]>,
+    /// LXMF wire-timestamp (секунды, f64) — идентичен на обеих сторонах.
+    pub lxmf_timestamp_f64: Option<f64>,
+    pub image_bytes: Option<&'a [u8]>,
+    pub image_type: Option<&'a str>,
+    pub file_name: Option<&'a [u8]>,
+    pub file_bytes: Option<&'a [u8]>,
+}
+
 impl Store {
     pub fn inbox_insert(
         &self,
@@ -96,6 +117,70 @@ impl Store {
             "INSERT INTO inbox (from_hash, title, content, received_at_ms, read) \
              VALUES (?1, ?2, ?3, ?4, 0)",
             params![&from_hash[..], sealed_title, sealed_content, now_ms],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// PROD-STORE-TX: атомарная вставка входящего сообщения вместе со всеми
+    /// производными полями (expiry / reply-quote / wire-timestamp / вложение)
+    /// одним `INSERT`. Раньше receive-path делал `inbox_insert` + до 4
+    /// отдельных UPDATE-сеттеров, каждый — самостоятельный авто-commit ⇒ краш
+    /// между ними оставлял частичную строку (сообщение без цитаты/ts/картинки).
+    /// Один `INSERT` атомарен по гарантии SQLite — транзакция-обёртка не нужна.
+    /// SEC-9: `seal_col(content)` первым ⇒ `Err(Locked)` ДО любой записи
+    /// (caller спулит/дропает — точно как у `inbox_insert`). Oversized-вложение
+    /// (> `MAX_ATTACH_BYTES`) молча отбрасывается (обе blob-колонки → NULL),
+    /// сообщение сохраняется — зеркало прежнего `inbox_set_attachment` warn+keep
+    /// (наблюдаемость потери = PROD-OBS-CRASH).
+    pub fn inbox_insert_full(&self, a: InboxInsertFull) -> Result<i64> {
+        let sealed_content = self.seal_col(a.content)?;
+        let sealed_title: Option<Vec<u8>> = match a.title {
+            Some(t) => Some(self.seal_col(t)?),
+            None => None,
+        };
+        let sealed_quote: Option<Vec<u8>> = match a.reply_quote {
+            Some(q) => Some(self.seal_col(q)?),
+            None => None,
+        };
+        // Oversized ⇒ отбрасываем ОБА вложения (mirror `inbox_set_attachment`,
+        // который reject'ил пару), сообщение остаётся.
+        let attach_ok = crate::check_attach_size(a.image_bytes).is_ok()
+            && crate::check_attach_size(a.file_bytes).is_ok();
+        let (img_b, img_t, fname, fbytes) = if attach_ok {
+            (a.image_bytes, a.image_type, a.file_name, a.file_bytes)
+        } else {
+            (None, None, None, None)
+        };
+        let sealed_img: Option<Vec<u8>> = match img_b {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        let sealed_fname: Option<Vec<u8>> = match fname {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        let sealed_fbytes: Option<Vec<u8>> = match fbytes {
+            Some(b) => Some(self.seal_col(b)?),
+            None => None,
+        };
+        self.conn.execute(
+            "INSERT INTO inbox (from_hash, title, content, received_at_ms, read, \
+             expires_at_ms, reply_quote, lxmf_timestamp_f64, \
+             image_bytes, image_type, file_name, file_bytes) \
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                &a.from_hash[..],
+                sealed_title,
+                sealed_content,
+                a.received_at_ms,
+                a.expires_at_ms,
+                sealed_quote,
+                a.lxmf_timestamp_f64,
+                sealed_img,
+                img_t,
+                sealed_fname,
+                sealed_fbytes,
+            ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -419,6 +504,79 @@ mod tests {
         assert!(!store.inbox_list(1).unwrap()[0].read);
         store.inbox_mark_read(id).unwrap();
         assert!(store.inbox_list(1).unwrap()[0].read);
+    }
+
+    // ── PROD-STORE-TX (атомарный insert_full) ─────────────────────────────
+
+    /// `inbox_insert_full` пишет все производные поля одним INSERT'ом и они
+    /// round-trip'ят через `inbox_list` (раньше — insert + 4 сеттера).
+    #[test]
+    fn insert_full_roundtrips_all_fields() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .inbox_insert_full(InboxInsertFull {
+                from_hash: [7; 16],
+                title: Some(b"ttl"),
+                content: b"hello",
+                received_at_ms: 5000,
+                expires_at_ms: Some(9000),
+                reply_quote: Some(b"quoted"),
+                lxmf_timestamp_f64: Some(1750000000.5),
+                image_bytes: Some(b"\x89PNGdata"),
+                image_type: Some("png"),
+                file_name: Some(b"doc.pdf"),
+                file_bytes: Some(b"%PDF-1.4"),
+            })
+            .unwrap();
+        let e = &store.inbox_list(10).unwrap()[0];
+        assert_eq!(e.id, id);
+        assert_eq!(e.from_hash, [7; 16]);
+        assert_eq!(e.content, b"hello");
+        assert_eq!(e.title.as_deref(), Some(&b"ttl"[..]));
+        assert!(!e.read);
+        assert_eq!(e.reply_quote.as_deref(), Some(&b"quoted"[..]));
+        assert_eq!(e.lxmf_timestamp_f64, Some(1750000000.5));
+        assert_eq!(e.image_bytes.as_deref(), Some(&b"\x89PNGdata"[..]));
+        assert_eq!(e.image_type.as_deref(), Some("png"));
+        assert_eq!(e.file_name.as_deref(), Some(&b"doc.pdf"[..]));
+        assert_eq!(e.file_bytes.as_deref(), Some(&b"%PDF-1.4"[..]));
+        // expires_at_ms (нет в InboxEntry — читаем колонку напрямую).
+        let exp: Option<i64> = store
+            .conn
+            .query_row("SELECT expires_at_ms FROM inbox WHERE id = ?1", params![id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(exp, Some(9000));
+    }
+
+    /// SEC-9: locked-Store ⇒ `inbox_insert_full` возвращает Err(Locked) ДО
+    /// какой-либо записи (атомарность: ни частичной, ни полной строки).
+    #[test]
+    fn insert_full_locked_writes_nothing() {
+        let path = tmpdb();
+        {
+            let mut store = Store::open(&path, Some(dek())).unwrap();
+            store.lock();
+            let r = store.inbox_insert_full(InboxInsertFull {
+                from_hash: [1; 16],
+                title: None,
+                content: b"x",
+                received_at_ms: 1,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: None,
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
+            });
+            assert!(matches!(r, Err(StoreError::Locked)));
+            let n: i64 = store
+                .conn
+                .query_row("SELECT COUNT(*) FROM inbox", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "при Locked ничего не записано");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     // ── SEC-1 Tier-2 S4a (inbox at-rest) ──────────────────────────────────

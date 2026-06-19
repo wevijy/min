@@ -137,7 +137,11 @@ impl Store {
         }
         let roster_id = derive_roster_id(owner_identity, created_at_ms);
         let sealed_name = seal_with(self.dek.as_deref(), name.as_bytes());
-        self.conn.execute(
+        // PROD-STORE-TX: rosters + roster_members = 2 INSERT в разные таблицы ⇒
+        // транзакция (краш между ними оставил бы roster без owner-member-строки).
+        // `unchecked_transaction` — методы Store на `&self`.
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO rosters (roster_id, owner_identity, name, policy, my_role, \
              created_at_ms, joined_at_ms) VALUES (?1, ?2, ?3, ?4, 'owner', ?5, ?5)",
             params![
@@ -149,11 +153,12 @@ impl Store {
             ],
         )?;
         // Owner — всегда первый member (для consistency fan-out / MLS state).
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO roster_members (roster_id, member_identity, role, added_at_ms) \
              VALUES (?1, ?2, 'owner', ?3)",
             params![&roster_id[..], &owner_identity[..], created_at_ms],
         )?;
+        tx.commit()?;
         Ok(roster_id)
     }
 
@@ -172,7 +177,11 @@ impl Store {
             return Err(StoreError::Locked);
         }
         let sealed_name = seal_with(self.dek.as_deref(), name.as_bytes());
-        self.conn.execute(
+        // PROD-STORE-TX: rosters + roster_members в одной транзакции (см.
+        // roster_create) — иначе краш между INSERT'ами оставит roster без
+        // owner-member-строки.
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO rosters (roster_id, owner_identity, name, policy, my_role, \
              created_at_ms, joined_at_ms) VALUES (?1, ?2, ?3, ?4, 'member', ?5, ?6)",
             params![
@@ -185,11 +194,12 @@ impl Store {
             ],
         )?;
         // Owner-side ⇒ owner-row в members (как и в roster_create).
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO roster_members (roster_id, member_identity, role, added_at_ms) \
              VALUES (?1, ?2, 'owner', ?3)",
             params![&roster_id[..], &owner_identity[..], created_at_ms],
         )?;
+        tx.commit()?;
         Ok(())
     }
 

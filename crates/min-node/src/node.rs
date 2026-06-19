@@ -3057,21 +3057,22 @@ fn drain_inbound_spool(
             }
         };
         let title: Option<&[u8]> = rec.title.as_deref();
-        match store.inbox_insert(rec.source_hash, title, &rec.content, rec.received_at) {
-            Ok(inbox_id) => {
-                if let Some(exp) = ttl_deadline(rec.received_at, rec.ttl_secs) {
-                    if let Err(e) = store.inbox_set_expires(inbox_id, Some(exp)) {
-                        warn!(error = %e, inbox_id, "FT-net4: drain set_expires failed");
-                    }
-                }
-                if let Some(q) = rec.reply_quote.as_deref() {
-                    if let Err(e) = store.inbox_set_reply_quote(inbox_id, Some(q)) {
-                        warn!(error = %e, inbox_id, "FT-net4: drain set_reply_quote failed");
-                    }
-                }
-                if let Err(e) = store.inbox_set_lxmf_timestamp(inbox_id, rec.lxmf_timestamp) {
-                    warn!(error = %e, inbox_id, "FT-net4: drain set_lxmf_timestamp failed");
-                }
+        // PROD-STORE-TX: атомарный insert (drain spool не несёт вложений —
+        // image/file=None). Раньше insert+3 сеттера = частичная строка при краше.
+        match store.inbox_insert_full(min_store::inbox::InboxInsertFull {
+            from_hash: rec.source_hash,
+            title,
+            content: &rec.content,
+            received_at_ms: rec.received_at,
+            expires_at_ms: ttl_deadline(rec.received_at, rec.ttl_secs),
+            reply_quote: rec.reply_quote.as_deref(),
+            lxmf_timestamp_f64: Some(rec.lxmf_timestamp),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+        }) {
+            Ok(_inbox_id) => {
                 // insert→delete→emit (idempotency, см. doc выше).
                 if let Err(e) = store.spool_delete(id) {
                     warn!(error = %e, spool_id = id,
@@ -3376,13 +3377,26 @@ async fn handle_command<T: Transport>(
                             });
                             return;
                         }
-                        let outbox_id = match store.outbox_insert_with_send_id(
-                            &send_id,
-                            recipient_hash,
-                            &lxmf_wire,
-                            if title.is_empty() { None } else { Some(&title[..]) },
-                            &content,
-                            now_ms,
+                        // PROD-STORE-TX: атомарный insert исходящего + всех
+                        // производных (ttl/reply/ts/вложение) одним INSERT'ом
+                        // вместо insert+4 сеттера (краш между = частичная строка).
+                        let f0 = files.first();
+                        let outbox_id = match store.outbox_insert_full(
+                            min_store::outbox::OutboxInsertFull {
+                                send_id: &send_id,
+                                dest_hash: recipient_hash,
+                                payload: &lxmf_wire,
+                                title: if title.is_empty() { None } else { Some(&title[..]) },
+                                content: &content,
+                                now_ms,
+                                expires_at_ms: ttl_deadline(now_ms, ttl_secs),
+                                reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
+                                lxmf_timestamp_f64: Some(timestamp),
+                                image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
+                                image_type: image.as_ref().map(|(t, _)| t.as_str()),
+                                file_name: f0.map(|(n, _)| n.as_bytes()),
+                                file_bytes: f0.map(|(_, b)| b.as_slice()),
+                            },
                         ) {
                             Ok(id) => id,
                             Err(e) => {
@@ -3397,46 +3411,6 @@ async fn handle_command<T: Transport>(
                                 return;
                             }
                         };
-                        if let Some(exp) = ttl_deadline(now_ms, ttl_secs) {
-                            if let Err(e) = store.outbox_set_expires(outbox_id, Some(exp)) {
-                                warn!(error = %e, outbox_id,
-                                    "ephemeral set_expires failed (resource)");
-                            }
-                        }
-                        // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
-                        if let Some(q) = reply_quote.as_deref() {
-                            if let Err(e) =
-                                store.outbox_set_reply_quote(outbox_id, Some(q.as_bytes()))
-                            {
-                                warn!(error = %e, outbox_id,
-                                    "set_reply_quote failed (resource)");
-                            }
-                        }
-                        // MSGR-READ: sender-set wire-timestamp (тот же f64,
-                        // что в build_lxmf_datapacket → cursor identical
-                        // на обеих сторонах).
-                        if let Err(e) = store.outbox_set_lxmf_timestamp(outbox_id, timestamp) {
-                            warn!(error = %e, outbox_id,
-                                "set_lxmf_timestamp failed (resource)");
-                        }
-                        // MSGR-ATTACH/FILE persist (v17, bug-2): исходящее
-                        // вложение переживает рестарт (sender видел live,
-                        // после reload истории — пустой баббл).
-                        {
-                            let f0 = files.first();
-                            if image.is_some() || f0.is_some() {
-                                if let Err(e) = store.outbox_set_attachment(
-                                    outbox_id,
-                                    image.as_ref().map(|(_, b)| b.as_slice()),
-                                    image.as_ref().map(|(t, _)| t.as_str()),
-                                    f0.map(|(n, _)| n.as_bytes()),
-                                    f0.map(|(_, b)| b.as_slice()),
-                                ) {
-                                    warn!(error = %e, outbox_id,
-                                        "set_attachment failed (resource)");
-                                }
-                            }
-                        }
                         // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
                         emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
                             send_id: send_id.clone(),
@@ -3487,13 +3461,25 @@ async fn handle_command<T: Transport>(
                     }
                 };
 
-                let outbox_id = match store.outbox_insert_with_send_id(
-                    &send_id,
-                    recipient_hash,
-                    &wire,
-                    if title.is_empty() { None } else { Some(&title[..]) },
-                    &content,
-                    now_ms,
+                // PROD-STORE-TX: атомарный insert исходящего + производных
+                // (ttl/reply/ts/вложение) одним INSERT вместо insert+4 сеттера.
+                let f0 = files.first();
+                let outbox_id = match store.outbox_insert_full(
+                    min_store::outbox::OutboxInsertFull {
+                        send_id: &send_id,
+                        dest_hash: recipient_hash,
+                        payload: &wire,
+                        title: if title.is_empty() { None } else { Some(&title[..]) },
+                        content: &content,
+                        now_ms,
+                        expires_at_ms: ttl_deadline(now_ms, ttl_secs),
+                        reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
+                        lxmf_timestamp_f64: Some(timestamp),
+                        image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
+                        image_type: image.as_ref().map(|(t, _)| t.as_str()),
+                        file_name: f0.map(|(n, _)| n.as_bytes()),
+                        file_bytes: f0.map(|(_, b)| b.as_slice()),
+                    },
                 ) {
                     Ok(id) => id,
                     Err(e) => {
@@ -3505,38 +3491,6 @@ async fn handle_command<T: Transport>(
                         return;
                     }
                 };
-
-                if let Some(exp) = ttl_deadline(now_ms, ttl_secs) {
-                    if let Err(e) = store.outbox_set_expires(outbox_id, Some(exp)) {
-                        warn!(error = %e, outbox_id, "ephemeral set_expires failed");
-                    }
-                }
-                // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
-                if let Some(q) = reply_quote.as_deref() {
-                    if let Err(e) = store.outbox_set_reply_quote(outbox_id, Some(q.as_bytes())) {
-                        warn!(error = %e, outbox_id, "set_reply_quote failed");
-                    }
-                }
-                // MSGR-READ: sender-set wire-timestamp = cursor для receipt'ов.
-                if let Err(e) = store.outbox_set_lxmf_timestamp(outbox_id, timestamp) {
-                    warn!(error = %e, outbox_id, "set_lxmf_timestamp failed");
-                }
-                // MSGR-ATTACH/FILE persist (v17, bug-2): исходящее вложение
-                // (opportunistic single-packet) переживает рестарт.
-                {
-                    let f0 = files.first();
-                    if image.is_some() || f0.is_some() {
-                        if let Err(e) = store.outbox_set_attachment(
-                            outbox_id,
-                            image.as_ref().map(|(_, b)| b.as_slice()),
-                            image.as_ref().map(|(t, _)| t.as_str()),
-                            f0.map(|(n, _)| n.as_bytes()),
-                            f0.map(|(_, b)| b.as_slice()),
-                        ) {
-                            warn!(error = %e, outbox_id, "set_attachment failed");
-                        }
-                    }
-                }
                 // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
                 emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
                     send_id: send_id.clone(),
@@ -3568,13 +3522,27 @@ async fn handle_command<T: Transport>(
             // малое → opportunistic single-packet; большое → direct-Link
             // initiator + Resource-over-Link (зеркало HIT-large-attach).
             // --- MISS: path неизвестен — поднимаем pathfinder state machine. ---
-            let outbox_id = match store.outbox_insert_with_send_id(
-                &send_id,
-                recipient_hash,
-                &[],
-                if title.is_empty() { None } else { Some(&title[..]) },
-                &content,
-                now_ms,
+            // PROD-STORE-TX: атомарный insert (payload пуст — реальный wire
+            // соберётся на resume; ts тоже ставится позже на path-resolve, поэтому
+            // lxmf_timestamp_f64=None). Вложение персистим уже на MISS-insert
+            // (sender-баббл с картинкой переживёт рестарт во время path-ожидания).
+            let f0 = files.first();
+            let outbox_id = match store.outbox_insert_full(
+                min_store::outbox::OutboxInsertFull {
+                    send_id: &send_id,
+                    dest_hash: recipient_hash,
+                    payload: &[],
+                    title: if title.is_empty() { None } else { Some(&title[..]) },
+                    content: &content,
+                    now_ms,
+                    expires_at_ms: ttl_deadline(now_ms, ttl_secs),
+                    reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
+                    lxmf_timestamp_f64: None,
+                    image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
+                    image_type: image.as_ref().map(|(t, _)| t.as_str()),
+                    file_name: f0.map(|(n, _)| n.as_bytes()),
+                    file_bytes: f0.map(|(_, b)| b.as_slice()),
+                },
             ) {
                 Ok(id) => id,
                 Err(e) => {
@@ -3587,34 +3555,6 @@ async fn handle_command<T: Transport>(
                     return;
                 }
             };
-            if let Some(exp) = ttl_deadline(now_ms, ttl_secs) {
-                if let Err(e) = store.outbox_set_expires(outbox_id, Some(exp)) {
-                    warn!(error = %e, outbox_id, "ephemeral set_expires failed");
-                }
-            }
-            // MSGR-REPLY-persist: snapshot цитаты переживает рестарт (MISS-path).
-            if let Some(q) = reply_quote.as_deref() {
-                if let Err(e) = store.outbox_set_reply_quote(outbox_id, Some(q.as_bytes())) {
-                    warn!(error = %e, outbox_id, "set_reply_quote (MISS) failed");
-                }
-            }
-            // MSGR-ATTACH/FILE persist (v17, bug-2): вложение персистим уже
-            // на MISS-insert (до PathWaiter-move) — sender-баббл с картинкой
-            // переживёт рестарт даже пока доставка ждёт path-resolve.
-            {
-                let f0 = files.first();
-                if image.is_some() || f0.is_some() {
-                    if let Err(e) = store.outbox_set_attachment(
-                        outbox_id,
-                        image.as_ref().map(|(_, b)| b.as_slice()),
-                        image.as_ref().map(|(t, _)| t.as_str()),
-                        f0.map(|(n, _)| n.as_bytes()),
-                        f0.map(|(_, b)| b.as_slice()),
-                    ) {
-                        warn!(error = %e, outbox_id, "set_attachment (MISS) failed");
-                    }
-                }
-            }
             emit(events_tx, NodeEvent::SendReceipt {
                 send_id: send_id.clone(),
                 status: SendStatus::Queued,
