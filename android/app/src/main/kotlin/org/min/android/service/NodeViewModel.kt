@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
 import org.min.android.GroupReducer
@@ -727,6 +728,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(noScreenshotPeers = it.noScreenshotPeers + nossPeers) }
             }
             // items уже отсортированы по timestamp ASC (FFI).
+            // PROD-ANDROID-CONC: мутации msgMap/chatMap/nearbyMap (и чтение их
+            // в nameFor) обязаны идти на Main — иначе гонка с reduce(), который
+            // живёт на Main (viewModelScope default). FFI history() остаётся на
+            // IO выше; сюда приходим уже с готовым `items`.
+            withContext(Dispatchers.Main) {
             items.forEach { h ->
                 if (h.peerHashHex in blockedPeers) return@forEach
                 val list = msgMap.getOrPut(h.peerHashHex) { mutableListOf() }
@@ -774,6 +780,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             publish()
+            }
         }
     }
 
@@ -1598,10 +1605,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             val img = image?.let { (type, bytes) -> Attachment(type, bytes) }
             val fls = file?.let { (name, bytes) -> listOf(Attachment(name, bytes)) }
                 ?: emptyList()
+            // PROD-ANDROID-CONC: блокирующий UniFFI-вызов — на IO; onFailure
+            // (markFailed мутирует msgMap) остаётся на Main (launch без диспетчера).
             runCatching {
-                binder.nodeApi.sendLxmf(
-                    sendId, peerHashHex, "", content, ttlSecs, quote, img, fls,
-                )
+                withContext(Dispatchers.IO) {
+                    binder.nodeApi.sendLxmf(
+                        sendId, peerHashHex, "", content, ttlSecs, quote, img, fls,
+                    )
+                }
             }
                 .onFailure { e ->
                     markFailed(peerHashHex, sendId)
@@ -1619,9 +1630,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun markChatRead(peerHashHex: String) {
         val binder = AppContainer.binder.value ?: return
         val identity = getApplication<MinApp>().activeIdentity ?: return
-        viewModelScope.launch {
-            runCatching { binder.nodeApi.markChatRead(identity, peerHashHex) }
-            // Метаданное: ошибка отправки (NotRunning/no-path) — silent.
+        // PROD-ANDROID-CONC: метаданный fire-and-forget UniFFI-вызов → IO.
+        viewModelScope.launchFfi("markChatRead") {
+            binder.nodeApi.markChatRead(identity, peerHashHex)
         }
     }
 
@@ -1635,8 +1646,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun react(peerHashHex: String, targetTs: Double, emoji: String) {
         val binder = AppContainer.binder.value ?: return
-        viewModelScope.launch {
-            runCatching { binder.nodeApi.sendReaction(peerHashHex, targetTs, emoji) }
+        // PROD-ANDROID-CONC: fire-and-forget UniFFI-вызов → IO.
+        viewModelScope.launchFfi("react") {
+            binder.nodeApi.sendReaction(peerHashHex, targetTs, emoji)
         }
     }
 
@@ -1655,7 +1667,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (state.value.secureSessions.contains(peerHashHex)) return
         if (state.value.securePending.contains(peerHashHex)) return
         _state.update { it.copy(securePending = it.securePending + peerHashHex) }
-        viewModelScope.launch {
+        // PROD-ANDROID-CONC: UniFFI на IO; onFailure трогает только _state (атомарно).
+        viewModelScope.launch(Dispatchers.IO) {
             runCatching { binder.nodeApi.establishSecureSession(peerHashHex) }
                 .onFailure { e ->
                     _state.update {
@@ -1680,9 +1693,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun resolveContact(peerHashHex: String) {
         val binder = AppContainer.binder.value ?: return
-        viewModelScope.launch {
-            runCatching { binder.nodeApi.resolveContact(peerHashHex) }
-                .onFailure { e -> Timber.w(e, "resolveContact($peerHashHex) failed") }
+        // PROD-ANDROID-CONC: fire-and-forget UniFFI-вызов → IO.
+        viewModelScope.launchFfi("resolveContact") {
+            binder.nodeApi.resolveContact(peerHashHex)
         }
     }
 
@@ -1719,8 +1732,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
+            // PROD-ANDROID-CONC: блокирующий UniFFI — на IO; onFailure (markFailed
+            // мутирует msgMap) остаётся на Main (launch без диспетчера).
             runCatching {
-                binder.nodeApi.sendLxmfSecure(sendId, peerHashHex, "", content)
+                withContext(Dispatchers.IO) {
+                    binder.nodeApi.sendLxmfSecure(sendId, peerHashHex, "", content)
+                }
             }
                 .onFailure { e ->
                     markFailed(peerHashHex, sendId)
@@ -1760,7 +1777,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(error = "service/identity not ready") }
             return
         }
-        viewModelScope.launch {
+        // PROD-ANDROID-CONC: UniFFI startClient на IO; on*-колбэки трогают только _state.
+        viewModelScope.launch(Dispatchers.IO) {
             runCatching { binder.nodeApi.startClient(identity, peerAddr, ASPECT) }
                 .onSuccess { _state.update { it.copy(nodeRunning = true, error = null) } }
                 .onFailure { e ->
@@ -1800,26 +1818,29 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(error = "service/identity not ready") }
             return
         }
-        var device: String? = null
-        if (wifi) {
-            device = pickWifiInterface()
-            if (device == null) {
+        // PROD-ANDROID-CONC: pickWifiInterface() перебирает NetworkInterface
+        // (потенциально блокирующий syscall) — уводим перебор с Main, чтобы
+        // не словить ANR. startService/_state остаются на Main (быстрые).
+        viewModelScope.launch {
+            val device: String? =
+                if (wifi) withContext(Dispatchers.IO) { pickWifiInterface() } else null
+            if (wifi && device == null) {
                 _state.update { it.copy(error = "Wi-Fi-интерфейс не найден — включите Wi-Fi") }
-                return
+                return@launch
             }
-        }
-        // FT-net2: MulticastLock держит MinService (FGS), а не эта Activity-
-        // scoped VM — иначе destroy фоновой Activity снимал бы lock у живого
-        // FGS-узла (приём multicast умирал, отправка нет).
-        app.startService(
-            Intent(app, MinService::class.java)
-                .setAction(MinService.ACTION_SET_TRANSPORT)
-                .putExtra(MinService.EXTRA_WIFI, wifi)
-                .putExtra(MinService.EXTRA_BLE, ble)
-                .putExtra(MinService.EXTRA_DEVICE, device),
-        )
-        _state.update {
-            it.copy(wifiOn = wifi, bleOn = ble, nodeRunning = wifi || ble, error = null)
+            // FT-net2: MulticastLock держит MinService (FGS), а не эта Activity-
+            // scoped VM — иначе destroy фоновой Activity снимал бы lock у живого
+            // FGS-узла (приём multicast умирал, отправка нет).
+            app.startService(
+                Intent(app, MinService::class.java)
+                    .setAction(MinService.ACTION_SET_TRANSPORT)
+                    .putExtra(MinService.EXTRA_WIFI, wifi)
+                    .putExtra(MinService.EXTRA_BLE, ble)
+                    .putExtra(MinService.EXTRA_DEVICE, device),
+            )
+            _state.update {
+                it.copy(wifiOn = wifi, bleOn = ble, nodeRunning = wifi || ble, error = null)
+            }
         }
     }
 
