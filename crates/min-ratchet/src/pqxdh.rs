@@ -28,6 +28,7 @@ use ml_kem::{Ciphertext, Decapsulate, Encapsulate, Kem, KeyExport, MlKem768, Try
 use rand_core::{TryCryptoRng, TryRng};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret as X25519Secret};
+use zeroize::Zeroize;
 
 use crate::RatchetError;
 
@@ -179,7 +180,9 @@ pub fn initiator_start() -> (InitiatorEphemeral, InitiatorBundle) {
     let (dk, ek) = MlKem768::generate_keypair_from_rng(&mut rng);
     let mut x_seed = [0u8; 32];
     rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
+    // SEC-zeroize: X25519Secret::from копирует Copy-массив; занулить local seed.
     let x_priv = X25519Secret::from(x_seed);
+    x_seed.zeroize();
     let x_pub = X25519Pub::from(&x_priv).to_bytes();
     let ek_bytes = ek.to_bytes();
     let mut ek_arr = [0u8; MLKEM768_EK_LEN];
@@ -214,7 +217,9 @@ pub fn responder_complete(
 
     let mut x_seed = [0u8; 32];
     rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
+    // SEC-zeroize: X25519Secret::from копирует Copy-массив; занулить local seed.
     let x_priv = X25519Secret::from(x_seed);
+    x_seed.zeroize();
     let x_pub = X25519Pub::from(&x_priv).to_bytes();
     let init_x_pub = X25519Pub::from(bundle.x25519_pub);
     let x_ss = x_priv.diffie_hellman(&init_x_pub);
@@ -258,6 +263,9 @@ fn hkdf_combine(x_ss: &[u8], mlkem_ss: &[u8], context: &[u8]) -> [u8; PQXDH_HYBR
     ikm.extend_from_slice(mlkem_ss);
     ikm.extend_from_slice(context);
     let h = Hkdf::<Sha256>::new(None, &ikm);
+    // SEC-zeroize: ikm аккумулирует X25519/ML-KEM секреты; занулить после
+    // HKDF-Extract (PRK уже внутри `h`). Output не меняется.
+    ikm.zeroize();
     let mut out = [0u8; PQXDH_HYBRID_SECRET_LEN];
     h.expand(PQXDH_INFO, &mut out)
         .expect("HKDF-SHA256 expand 32 bytes не должен падать");
