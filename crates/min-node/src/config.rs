@@ -12,9 +12,13 @@ use anyhow::{Context, Result};
 use min_transport::IfacContext;
 use serde::Deserialize;
 
-/// Default `self_interval_secs` для `[announce]` — 10s. Dev-friendly: peer узнаёт нас быстро.
-/// Reference RNS default = 240s (production). Документировать что для production'а нужно повышать.
-pub const DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS: u64 = 10;
+/// Default `self_interval_secs` для `[announce]` — 240s (production-safe).
+/// Зеркалит reference RNS default (240s): экономит трафик/батарею и не упирается
+/// в announce-rate-cap на реальных деплоях (на Android `config.toml` отсутствует ⇒
+/// в прод уходит именно эта compiled-константа). Dev-харнессы (Стенд А, e2e-тесты)
+/// понижают значение явно через `[announce] self_interval_secs` в config.toml или
+/// программно через `AnnounceConfig`, чтобы peer узнавал нас быстро.
+pub const DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS: u64 = 240;
 /// Default `rate_cap_percent` — 2% bandwidth. Зеркалит `Reticulum.py:ANNOUNCE_CAP = 2.0`.
 pub const DEFAULT_ANNOUNCE_RATE_CAP_PERCENT: f32 = 2.0;
 /// Default `capacity_bps` для rate-cap. 1 Mbps — разумно для Wi-Fi/Ethernet.
@@ -324,7 +328,10 @@ mod tests {
     fn empty_string_yields_defaults() {
         let cfg: Config = toml::from_str("").unwrap();
         assert_eq!(cfg.transport.mode, TransportMode::Off);
-        assert_eq!(cfg.announce.self_interval_secs, 10);
+        assert_eq!(
+            cfg.announce.self_interval_secs,
+            DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS
+        );
         assert!((cfg.announce.rate_cap_percent - 2.0).abs() < 1e-6);
         assert_eq!(cfg.announce.capacity_bps, DEFAULT_ANNOUNCE_CAPACITY_BPS);
         assert_eq!(cfg.announce.window_secs, DEFAULT_ANNOUNCE_WINDOW_SECS);
@@ -590,6 +597,24 @@ ifac_size = 4"#)
         )
         .unwrap();
         assert!(cfg.resolve_ifac().is_some());
+    }
+
+    #[test]
+    fn announce_default_is_production_safe() {
+        // PROD-NET-ANNOUNCE-DEFAULT: compiled-дефолт (то, что уходит в прод на
+        // Android, где config.toml отсутствует) = 240s, зеркалит RNS-стандарт.
+        assert_eq!(DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS, 240);
+        assert_eq!(Config::default().announce.self_interval_secs, 240);
+        assert_eq!(
+            toml::from_str::<Config>("")
+                .unwrap()
+                .announce
+                .self_interval_secs,
+            240
+        );
+        // config-file override всё ещё побеждает дефолт (Стенд А полагается на это).
+        let dev: Config = toml::from_str(r#"announce.self_interval_secs = 10"#).unwrap();
+        assert_eq!(dev.announce.self_interval_secs, 10);
     }
 
     #[test]
