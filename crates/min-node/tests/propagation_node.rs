@@ -418,7 +418,7 @@ async fn announce_flushes_propagation_queue() {
         store,
         seconds: 0,
         config,
-        events_tx: Some(ev_tx),
+        events_tx: Some(min_node::EventSink::test(ev_tx)),
         shutdown: Some(cancel.clone()),
         commands: None,
     };
@@ -500,7 +500,7 @@ async fn propagation_node_announces_both_delivery_and_propagation_dests() {
         store,
         seconds: 0,
         config,
-        events_tx: Some(ev_tx),
+        events_tx: Some(min_node::EventSink::test(ev_tx)),
         shutdown: Some(cancel.clone()),
         commands: None,
     };

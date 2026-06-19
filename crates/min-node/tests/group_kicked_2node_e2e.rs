@@ -95,7 +95,7 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
         store: Store::open(bob_db.clone(), None).unwrap(),
         seconds: 0,
         config: fast_announce(true),
-        events_tx: Some(evb_tx),
+        events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
     };
@@ -114,7 +114,7 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
         store: Store::open(alice_db.clone(), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(eva_tx),
+        events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx_a),
     };

@@ -70,7 +70,7 @@ async fn lxmf_over_ble_2node_mock_pair() {
         store: store_b,
         seconds: 0,
         config: fast_announce_config(),
-        events_tx: Some(evb_tx),
+        events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
     };
@@ -109,7 +109,7 @@ async fn lxmf_over_ble_2node_mock_pair() {
         store: store_a,
         seconds: 0,
         config: fast_announce_config(),
-        events_tx: Some(eva_tx),
+        events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };

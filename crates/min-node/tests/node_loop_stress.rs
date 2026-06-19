@@ -94,7 +94,7 @@ fn spawn_node() -> Harness {
         store,
         seconds: 0, // infinite — завершение только по cancel
         config,
-        events_tx: Some(events_tx),
+        events_tx: Some(min_node::EventSink::test(events_tx)),
         shutdown: Some(cancel.clone()),
         commands: Some(commands_rx),
     };

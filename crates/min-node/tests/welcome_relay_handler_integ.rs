@@ -190,7 +190,7 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
     );
 
     let handled = handle_incoming_group_meta(
-        &Some(events_tx),
+        &Some(min_node::EventSink::test(events_tx.clone())),
         &mut fx.bob_store,
         &fx.bob,
         &transport,
@@ -238,7 +238,7 @@ async fn nonmember_silently_drops_relay() {
     );
 
     let handled = handle_incoming_group_meta(
-        &Some(events_tx),
+        &Some(min_node::EventSink::test(events_tx.clone())),
         &mut eve_store,
         &eve,
         &transport,
@@ -275,7 +275,7 @@ async fn unverified_relay_stripped_by_sec5() {
     assert!(outcome.welcome_relay.is_none(), "SEC-5 strip → None");
 
     let handled = handle_incoming_group_meta(
-        &Some(events_tx),
+        &Some(min_node::EventSink::test(events_tx.clone())),
         &mut fx.bob_store,
         &fx.bob,
         &transport,
@@ -312,7 +312,7 @@ async fn unknown_group_id_in_wire_silently_dropped() {
         true,
     );
     let handled = handle_incoming_group_meta(
-        &Some(events_tx),
+        &Some(min_node::EventSink::test(events_tx.clone())),
         &mut fx.bob_store,
         &fx.bob,
         &transport,

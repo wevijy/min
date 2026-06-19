@@ -89,7 +89,7 @@ async fn admin_block_2node_loopback_reject_then_unblock_then_add() {
         store: Store::open(tmp_db("b"), None).unwrap(),
         seconds: 0,
         config: fast_announce(true),
-        events_tx: Some(evb_tx),
+        events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
     };
@@ -108,7 +108,7 @@ async fn admin_block_2node_loopback_reject_then_unblock_then_add() {
         store: Store::open(tmp_db("a"), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(eva_tx),
+        events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx_a),
     };

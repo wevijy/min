@@ -32,6 +32,6 @@ pub use events::{
     ProofOutcome, SendStatus,
 };
 pub use node::{
-    handle_incoming_group_meta, node_loop, welcome_owner_anchor_msg, NodeContext,
+    handle_incoming_group_meta, node_loop, welcome_owner_anchor_msg, EventSink, NodeContext,
 };
 pub use sender::{build_datapacket_from_raw_lxmf, build_lxmf_datapacket, SenderError};

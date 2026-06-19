@@ -101,7 +101,7 @@ async fn member_send_works_when_owner_offline() {
         store: Store::open(tmp_db("b"), None).unwrap(),
         seconds: 0,
         config: fast_announce(true),
-        events_tx: Some(evb_tx),
+        events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancels[1].clone()),
         commands: Some(cmd_rx_b),
     };
@@ -120,7 +120,7 @@ async fn member_send_works_when_owner_offline() {
         store: Store::open(tmp_db("a"), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(eva_tx),
+        events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancels[0].clone()),
         commands: Some(cmd_rx_a),
     };
@@ -139,7 +139,7 @@ async fn member_send_works_when_owner_offline() {
         store: Store::open(tmp_db("c"), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(evc_tx),
+        events_tx: Some(min_node::EventSink::test(evc_tx)),
         shutdown: Some(cancels[2].clone()),
         commands: Some(cmd_rx_c),
     };
@@ -158,7 +158,7 @@ async fn member_send_works_when_owner_offline() {
         store: Store::open(tmp_db("d"), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(evd_tx),
+        events_tx: Some(min_node::EventSink::test(evd_tx)),
         shutdown: Some(cancels[3].clone()),
         commands: Some(cmd_rx_d),
     };

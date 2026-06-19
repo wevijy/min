@@ -94,7 +94,7 @@ async fn lxmf_relays_ble_to_wifi_via_dual_transport_node() {
         store: Store::open(tmp_db("c"), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(evc_tx),
+        events_tx: Some(min_node::EventSink::test(evc_tx)),
         shutdown: Some(cancel_c.clone()),
         commands: None,
     };
@@ -112,7 +112,7 @@ async fn lxmf_relays_ble_to_wifi_via_dual_transport_node() {
         store: Store::open(tmp_db("a"), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(eva_tx),
+        events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };

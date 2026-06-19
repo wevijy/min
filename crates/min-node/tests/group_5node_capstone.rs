@@ -121,7 +121,7 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         store: Store::open(tmp_db("b"), None).unwrap(),
         seconds: 0,
         config: fast_announce(true),
-        events_tx: Some(evb_tx),
+        events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancels[1].clone()),
         commands: None,
     };
@@ -140,7 +140,7 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         store: Store::open(tmp_db("a"), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(eva_tx),
+        events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancels[0].clone()),
         commands: Some(cmd_rx_a),
     };
@@ -159,7 +159,7 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         store: Store::open(tmp_db("c"), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(evc_tx),
+        events_tx: Some(min_node::EventSink::test(evc_tx)),
         shutdown: Some(cancels[2].clone()),
         commands: Some(cmd_rx_c),
     };
@@ -178,7 +178,7 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         store: Store::open(tmp_db("d"), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(evd_tx),
+        events_tx: Some(min_node::EventSink::test(evd_tx)),
         shutdown: Some(cancels[3].clone()),
         commands: Some(cmd_rx_d),
     };
@@ -197,7 +197,7 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         store: Store::open(tmp_db("e"), None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
-        events_tx: Some(eve_tx_),
+        events_tx: Some(min_node::EventSink::test(eve_tx_)),
         shutdown: Some(cancels[4].clone()),
         commands: Some(cmd_rx_e),
     };

@@ -81,7 +81,7 @@ async fn path_request_for_own_dest_triggers_self_announce_reply() {
         store: store_b,
         seconds: 0,
         config: no_periodic_announce_config(),
-        events_tx: Some(evb_tx),
+        events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
     };
@@ -110,7 +110,7 @@ async fn path_request_for_own_dest_triggers_self_announce_reply() {
         store: store_a,
         seconds: 0,
         config: no_periodic_announce_config(),
-        events_tx: Some(eva_tx),
+        events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };

@@ -30,7 +30,7 @@ use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
     SendStatus as CoreSendStatus,
 };
-use min_node::{node_loop, NodeContext};
+use min_node::{node_loop, EventSink, NodeContext};
 use min_packet::ProofKind as CoreProofKind;
 use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
 use min_store::roster_invite;
@@ -1622,6 +1622,13 @@ struct RunState {
     /// в `node_loop` закрывает канал.
     #[allow(dead_code)]
     events_tx: mpsc::Sender<CoreEvent>,
+    /// PROD-FFI-DROP-PATHS #2: reliable receipts-полоса. Как `events_tx`,
+    /// существует **только чтобы держать канал открытым** до `stop()` —
+    /// дроп вместе со вторым клоном в `node_loop` закрывает `receipts_rx`
+    /// синхронно с `events_rx` (biased-select в `recv_event` тогда корректно
+    /// возвращает `None`).
+    #[allow(dead_code)]
+    receipts_tx: mpsc::UnboundedSender<CoreEvent>,
     /// Канал команд → `node_loop`. `send_lxmf` пушит `NodeCommand::SendLxmf`
     /// через `try_send`.
     commands_tx: mpsc::Sender<CoreCommand>,
@@ -1650,6 +1657,11 @@ pub struct NodeApi {
     /// `stop()` не deadlock'ался с висящим `recv_event` (recv держит этот
     /// lock через await, stop работает с `state`, lock'ы не пересекаются).
     events_rx: Mutex<Option<mpsc::Receiver<CoreEvent>>>,
+    /// PROD-FFI-DROP-PATHS #2: reliable-полоса (unbounded) для
+    /// `SendReceipt`/`BackgroundMessageSpooled` — `recv_event` дренит её
+    /// biased-приоритетом перед droppable `events_rx`. Закрывается вместе с
+    /// `events_rx` на `stop()` (оба клона sender'а в `RunState` дропаются).
+    receipts_rx: Mutex<Option<mpsc::UnboundedReceiver<CoreEvent>>>,
     /// Шаг 6 S3: BLE inbound — Kotlin-радио пушит peer-события и сырые
     /// GATT-чанки. Sender (Clone) ставится `start_ble`, перетирается
     /// следующим `start_ble` (старый converter-task тогда завершается).
@@ -1719,6 +1731,7 @@ impl NodeApi {
             runtime: std::sync::Mutex::new(Some(runtime)),
             state: Mutex::new(None),
             events_rx: Mutex::new(None),
+            receipts_rx: Mutex::new(None),
             ble_inbound: Mutex::new(None),
             ble_outbound: Mutex::new(None),
         })
@@ -2396,6 +2409,7 @@ impl NodeApi {
 
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
         let my_propagation_dest = if config.propagation.enabled {
             Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
@@ -2410,7 +2424,7 @@ impl NodeApi {
             store,
             seconds: 0,
             config,
-            events_tx: Some(events_tx.clone()),
+            events_tx: Some(EventSink::new(events_tx.clone(), receipts_tx.clone())),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
@@ -2420,10 +2434,12 @@ impl NodeApi {
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
+        *self.receipts_rx.lock().await = Some(receipts_rx);
         *guard = Some(RunState {
             cancel,
             join,
             events_tx,
+            receipts_tx,
             commands_tx,
         });
         Ok(local_addr)
@@ -2457,6 +2473,7 @@ impl NodeApi {
 
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
         let my_propagation_dest = if config.propagation.enabled {
             Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
@@ -2471,7 +2488,7 @@ impl NodeApi {
             store,
             seconds: 0,
             config,
-            events_tx: Some(events_tx.clone()),
+            events_tx: Some(EventSink::new(events_tx.clone(), receipts_tx.clone())),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
@@ -2481,10 +2498,12 @@ impl NodeApi {
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
+        *self.receipts_rx.lock().await = Some(receipts_rx);
         *guard = Some(RunState {
             cancel,
             join,
             events_tx,
+            receipts_tx,
             commands_tx,
         });
         Ok(resolved_peer)
@@ -2540,6 +2559,7 @@ impl NodeApi {
 
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
         let my_propagation_dest = if config.propagation.enabled {
             Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
@@ -2554,7 +2574,7 @@ impl NodeApi {
             store,
             seconds: 0,
             config,
-            events_tx: Some(events_tx.clone()),
+            events_tx: Some(EventSink::new(events_tx.clone(), receipts_tx.clone())),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
@@ -2564,10 +2584,12 @@ impl NodeApi {
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
+        *self.receipts_rx.lock().await = Some(receipts_rx);
         *guard = Some(RunState {
             cancel,
             join,
             events_tx,
+            receipts_tx,
             commands_tx,
         });
         Ok(format!("udp://[{own_addr}%{ifindex}]"))
@@ -2600,6 +2622,7 @@ impl NodeApi {
 
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
         let my_propagation_dest = if config.propagation.enabled {
             Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
@@ -2614,7 +2637,7 @@ impl NodeApi {
             store,
             seconds: 0,
             config,
-            events_tx: Some(events_tx.clone()),
+            events_tx: Some(EventSink::new(events_tx.clone(), receipts_tx.clone())),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
@@ -2624,12 +2647,14 @@ impl NodeApi {
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
+        *self.receipts_rx.lock().await = Some(receipts_rx);
         *self.ble_inbound.lock().await = Some(port.inbound_tx);
         *self.ble_outbound.lock().await = Some(port.outbound_rx);
         *guard = Some(RunState {
             cancel,
             join,
             events_tx,
+            receipts_tx,
             commands_tx,
         });
         Ok(format!("ble://{own_id_hex}"))
@@ -2698,6 +2723,7 @@ impl NodeApi {
 
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
         let my_propagation_dest = if config.propagation.enabled {
             Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
@@ -2712,7 +2738,7 @@ impl NodeApi {
             store,
             seconds: 0,
             config,
-            events_tx: Some(events_tx.clone()),
+            events_tx: Some(EventSink::new(events_tx.clone(), receipts_tx.clone())),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
@@ -2723,12 +2749,14 @@ impl NodeApi {
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
 
         *self.events_rx.lock().await = Some(events_rx);
+        *self.receipts_rx.lock().await = Some(receipts_rx);
         *self.ble_inbound.lock().await = Some(port.inbound_tx);
         *self.ble_outbound.lock().await = Some(port.outbound_rx);
         *guard = Some(RunState {
             cancel,
             join,
             events_tx,
+            receipts_tx,
             commands_tx,
         });
         Ok(format!("ble://{own_id_hex}"))
@@ -2774,13 +2802,25 @@ impl NodeApi {
     /// Lock берётся **только** на `events_rx`, не на `state` — иначе
     /// висящий `recv_event` deadlock'нул бы `stop()`.
     pub async fn recv_event(&self) -> Option<NodeEvent> {
-        let mut guard = self.events_rx.lock().await;
-        let rx = guard.as_mut()?;
-        // Loop: пропускаем `None`'ы из `convert_core_event` (core-event без
-        // FFI-mirror'а, например A-S1 S3 `SessionDesyncDetected`). Cancel-
-        // safety: `recv` cancel-safe; loop terminates по rx-closed.
+        let mut eguard = self.events_rx.lock().await;
+        let mut rguard = self.receipts_rx.lock().await;
+        let erx = eguard.as_mut()?;
+        let rrx = rguard.as_mut()?;
+        // PROD-FFI-DROP-PATHS #2: дренируем две полосы. `biased` отдаёт
+        // приоритет reliable receipts-полосе (статусы доставки/spool не
+        // отстают за всплеском droppable событий). Обе полосы закрываются
+        // синхронно на `stop()` (оба клона sender'а в `RunState` + клон в
+        // `node_loop` дропаются вместе) ⇒ `None` из любой ветки = узел
+        // остановлен. Loop: пропускаем `None`'ы из `convert_core_event`
+        // (core-event без FFI-mirror'а, напр. `SessionDesyncDetected`).
+        // Cancel-safety: `recv` cancel-safe; select! не теряет сообщение.
         loop {
-            match rx.recv().await {
+            let core = tokio::select! {
+                biased;
+                r = rrx.recv() => r,
+                e = erx.recv() => e,
+            };
+            match core {
                 Some(core) => {
                     if let Some(ev) = convert_core_event(core) {
                         return Some(ev);

@@ -85,7 +85,7 @@ async fn large_attachment_resource_over_link_2node_loopback() {
         store: store_b,
         seconds: 0,
         config: fast_announce_config(),
-        events_tx: Some(evb_tx),
+        events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
     };
@@ -134,7 +134,7 @@ async fn large_attachment_resource_over_link_2node_loopback() {
         store: store_a,
         seconds: 0,
         config: fast_announce_config(),
-        events_tx: Some(eva_tx),
+        events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };

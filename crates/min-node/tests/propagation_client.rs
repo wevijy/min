@@ -94,7 +94,7 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
         store,
         seconds: 0,
         config,
-        events_tx: Some(ev_tx),
+        events_tx: Some(min_node::EventSink::test(ev_tx)),
         shutdown: Some(cancel.clone()),
         commands: Some(cmd_rx),
     };
@@ -235,7 +235,7 @@ async fn nopath_without_configured_node_still_fails() {
         store,
         seconds: 0,
         config,
-        events_tx: Some(ev_tx),
+        events_tx: Some(min_node::EventSink::test(ev_tx)),
         shutdown: Some(cancel.clone()),
         commands: Some(cmd_rx),
     };

@@ -160,7 +160,7 @@ pub struct NodeContext {
     pub config: Config,
     /// Опциональный sink для `NodeEvent` (нужно FFI/UI). При переполнении —
     /// `try_send` + warn, без блокировки loop'а.
-    pub events_tx: Option<mpsc::Sender<NodeEvent>>,
+    pub events_tx: Option<EventSink>,
     /// Опциональный shutdown-сигнал (для FFI `stop()`). CLI обычно полагается
     /// на `seconds`-deadline или Ctrl+C на уровне main.
     pub shutdown: Option<CancellationToken>,
@@ -192,7 +192,7 @@ pub struct NodeContext {
 /// opportunistic HIT-only send kp_resp/welcome через `transport`.
 #[doc(hidden)]
 pub async fn handle_incoming_group_meta<T: Transport>(
-    tx: &Option<mpsc::Sender<NodeEvent>>,
+    tx: &Option<EventSink>,
     store: &mut min_store::Store,
     me: &PrivateIdentity,
     transport: &T,
@@ -1104,7 +1104,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
 }
 
 fn emit_lxmf_or_apply_receipt(
-    tx: &Option<mpsc::Sender<NodeEvent>>,
+    tx: &Option<EventSink>,
     store: &min_store::Store,
     me: &PrivateIdentity,
     lxmf: crate::events::LxmfOutcome,
@@ -1319,7 +1319,7 @@ fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
 /// независимо от count (UI прикладывает оптимистично; count=0 = legacy
 /// row без lxmf_ts).
 fn apply_incoming_reaction(
-    tx: &Option<mpsc::Sender<NodeEvent>>,
+    tx: &Option<EventSink>,
     store: &min_store::Store,
     peer_hash: [u8; 16],
     reaction: min_lxmf::ReactionRef,
@@ -1381,7 +1381,7 @@ fn apply_incoming_reaction(
 /// UI-event и не пошевелит state). Я-owner-R и sender — реальный member
 /// R → roster_remove_member + RosterMemberLeft.
 fn apply_incoming_roster_leave(
-    tx: &Option<mpsc::Sender<NodeEvent>>,
+    tx: &Option<EventSink>,
     store: &min_store::Store,
     me: &PrivateIdentity,
     source_hash: [u8; 16],
@@ -1437,7 +1437,7 @@ fn apply_incoming_roster_leave(
 /// me (по 64B pubkey, НЕ 16B hash — collision risk) → roster_delete +
 /// RosterRemovedSelf; иначе → roster_remove_member + RosterMemberRemoved.
 fn apply_incoming_roster_remove(
-    tx: &Option<mpsc::Sender<NodeEvent>>,
+    tx: &Option<EventSink>,
     store: &min_store::Store,
     me: &PrivateIdentity,
     source_hash: [u8; 16],
@@ -1506,11 +1506,68 @@ fn parse_member_identity_hex(s: &str) -> Option<[u8; 64]> {
     Some(out)
 }
 
-/// Push event в `events_tx`, если он есть. Overflow логируется warn'ом,
-/// loop никогда не блокируется.
-fn emit(tx: &Option<mpsc::Sender<NodeEvent>>, ev: NodeEvent) {
-    let Some(tx) = tx.as_ref() else { return };
-    if let Err(e) = tx.try_send(ev) {
+/// Двухполосный sink для `NodeEvent` (PROD-FFI-DROP-PATHS #2).
+/// `events` — bounded (`EVENTS_BUFFER`), droppable при переполнении
+/// (медленный consumer → warn+drop, loop не блокируется). `receipts` —
+/// unbounded reliable-полоса для критичных статус-событий
+/// (`SendReceipt`/`BackgroundMessageSpooled`): их потеря оставляла бы UI в
+/// вечном `Sending` / теряла фоновую нотификацию. Unbounded безопасен:
+/// объём receipt'ов ≤ числа отправок, `send` никогда не блокирует loop и не
+/// дропает. `receipts == None` (тесты/CLI) ⇒ reliable-события идут в
+/// `events`-полосу best-effort (один наблюдаемый канал — ассерты целы).
+#[derive(Clone)]
+pub struct EventSink {
+    events: mpsc::Sender<NodeEvent>,
+    receipts: Option<mpsc::UnboundedSender<NodeEvent>>,
+}
+
+impl EventSink {
+    /// Production-конструктор: обе полосы (bounded events + unbounded receipts).
+    pub fn new(
+        events: mpsc::Sender<NodeEvent>,
+        receipts: mpsc::UnboundedSender<NodeEvent>,
+    ) -> Self {
+        Self {
+            events,
+            receipts: Some(receipts),
+        }
+    }
+
+    /// Test/CLI-конструктор: одна наблюдаемая полоса. Reliable-события
+    /// падают в неё же ⇒ существующие ассерты на `SendReceipt` целы.
+    pub fn test(events: mpsc::Sender<NodeEvent>) -> Self {
+        Self {
+            events,
+            receipts: None,
+        }
+    }
+}
+
+/// `true` для событий, потеря которых недопустима (reliable-полоса
+/// `EventSink.receipts`): статус доставки и фоновый spool.
+fn is_reliable(ev: &NodeEvent) -> bool {
+    matches!(
+        ev,
+        NodeEvent::SendReceipt { .. } | NodeEvent::BackgroundMessageSpooled { .. }
+    )
+}
+
+/// Push event в sink, если он есть. Reliable-события → unbounded receipts-
+/// полоса (никогда не дропаются); остальные → bounded events-полоса с
+/// `try_send` (overflow = warn+drop, loop никогда не блокируется).
+fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
+    let Some(sink) = tx.as_ref() else { return };
+    if is_reliable(&ev) {
+        if let Some(receipts) = sink.receipts.as_ref() {
+            // Unbounded: ошибка только если receiver закрыт (consumer ушёл).
+            if receipts.send(ev).is_err() {
+                tracing::trace!("receipts_tx closed (consumer dropped receiver)");
+            }
+            return;
+        }
+        // receipts-полосы нет (test/CLI) → best-effort в events-полосу.
+    }
+    if let Err(e) = sink.events.try_send(ev) {
         match e {
             mpsc::error::TrySendError::Full(_) => {
                 warn!("events_tx overflow — dropping NodeEvent (consumer is slow)");
@@ -3008,7 +3065,7 @@ async fn initiate_ratchet_link<T: Transport>(
     ratchet_registry: &mut RatchetRegistry,
     transport: &T,
     pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
 ) {
     if let Err(e) = ratchet_registry.start_initiator(dest_hash, me) {
         emit(
@@ -3054,7 +3111,7 @@ async fn initiate_ratchet_link<T: Transport>(
 fn drain_inbound_spool(
     store: &min_store::Store,
     me: &PrivateIdentity,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
 ) {
     let rows = match store.spool_list() {
         Ok(r) => r,
@@ -3161,7 +3218,7 @@ async fn handle_send_secure<T: Transport>(
     mut registry: RatchetRegistry,
     link_registry: &LinkRegistry,
     transport: &T,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
 ) -> (min_store::Store, RatchetRegistry) {
     if !registry.is_established(&recipient_hash) {
         emit(
@@ -3266,7 +3323,7 @@ async fn handle_command<T: Transport>(
     path_table: &mut PathTable,
     store: &mut min_store::Store,
     transport: &T,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
     pending_path: &mut HashMap<[u8; 16], PendingResolve>,
     pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
     pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
@@ -4644,7 +4701,7 @@ async fn dispatch_member_block<T: Transport>(
     path_table: &PathTable,
     transport: &T,
     store: &mut min_store::Store,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
 ) {
     let actor_dest = lxmf_dest_hash_of(&me.public());
     let actor_identity = me.public().hash();
@@ -4788,7 +4845,7 @@ async fn drive_pending_path<T: Transport>(
     pathfinder_cfg: &PathfinderConfig,
     store: &mut min_store::Store,
     transport: &T,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
     me: &PrivateIdentity,
     path_table: &PathTable,
     propagation_cfg: &crate::config::PropagationConfig,
@@ -4918,7 +4975,7 @@ async fn try_propagation_fallback<T: Transport>(
     me: &PrivateIdentity,
     store: &mut min_store::Store,
     transport: &T,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
 ) -> bool {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4981,7 +5038,7 @@ async fn resume_pending_send<T: Transport>(
     me: &PrivateIdentity,
     store: &mut min_store::Store,
     transport: &T,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
     pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
 ) {
     let timestamp = SystemTime::now()
@@ -5195,7 +5252,7 @@ async fn send_lxmf_now<T: Transport>(
     packet_hash: [u8; 16],
     store: &mut min_store::Store,
     transport: &T,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
     now_ms: i64,
 ) {
     if let Err(e) = store.proof_record_outgoing(packet_hash, outbox_id, dest_hash, now_ms) {
@@ -5332,7 +5389,7 @@ async fn handle_send_edit_or_delete<T: Transport>(
     path_table: &PathTable,
     store: &mut min_store::Store,
     transport: &T,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
 ) {
     let now_ms = min_store::now_ms();
     // Self-apply к нашему outbox первым (UX: пользователь видит «(ред.)»
@@ -5441,7 +5498,7 @@ async fn process_outbox_row<T: Transport>(
     send_id: String,
     store: &mut min_store::Store,
     transport: &T,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
 ) {
     if entry.payload.is_empty() {
         warn!(
@@ -5506,7 +5563,7 @@ async fn process_outbox_row<T: Transport>(
 async fn replay_outbox_at_startup<T: Transport>(
     store: &mut min_store::Store,
     transport: &T,
-    events_tx: &Option<mpsc::Sender<NodeEvent>>,
+    events_tx: &Option<EventSink>,
 ) {
     let now_ms = min_store::now_ms();
     let resurrected = match store.outbox_resurrect_in_flight(now_ms) {
@@ -5649,6 +5706,7 @@ mod tests {
     // ничего; unknown roster → ничего).
 
     use super::emit_lxmf_or_apply_receipt;
+    use super::EventSink;
     use crate::events::LxmfOutcome;
     use crate::NodeEvent;
     use min_identity::PrivateIdentity;
@@ -5806,7 +5864,7 @@ mod tests {
             .unwrap()
             .hash;
         let outcome = fake_outcome_channel(owner_dest, &rid_hex, b"hello");
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
         let ev = rx.try_recv().expect("должно прийти событие");
         match ev {
             NodeEvent::ChannelPostReceived {
@@ -5838,7 +5896,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // attacker.hash != owner.hash, но channel_id корректен — forge.
         let outcome = fake_outcome_channel(attacker.public().hash(), &rid_hex, b"evil");
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
         assert!(
             rx.try_recv().is_err(),
             "forged sender ⇒ silent drop, НЕ ChannelPostReceived и НЕ LxmfReceived"
@@ -5852,7 +5910,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // Roster в store нет.
         let outcome = fake_outcome_channel([7u8; 16], "00".repeat(16).as_str(), b"x");
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
         assert!(rx.try_recv().is_err(), "неизвестный roster ⇒ silent drop");
     }
 
@@ -5862,7 +5920,7 @@ mod tests {
         let store = min_store::Store::open_in_memory().unwrap();
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_channel([7u8; 16], "not-hex-32-char-zzzzzzzzzzzzzzz", b"x");
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
         assert!(rx.try_recv().is_err());
     }
 
@@ -5890,7 +5948,7 @@ mod tests {
             .unwrap()
             .hash;
         let outcome = fake_outcome_roster_leave(member_dest, &rid_hex, true);
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, &owner, outcome);
+        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &owner, outcome);
         match rx.try_recv().expect("должно прийти событие") {
             NodeEvent::RosterMemberLeft { roster_id_hex, member_source_hash } => {
                 assert_eq!(roster_id_hex, rid_hex);
@@ -5946,7 +6004,7 @@ mod tests {
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_leave(attacker.public().hash(), &rid_hex, true);
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, &owner, outcome);
+        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &owner, outcome);
         assert!(rx.try_recv().is_err());
     }
 
@@ -5968,7 +6026,7 @@ mod tests {
         let me_id_hex = hex::encode(me_id);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_remove(owner.public().hash(), &rid_hex, &me_id_hex);
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
         match rx.try_recv().expect("должно прийти событие") {
             NodeEvent::RosterRemovedSelf { roster_id_hex } => {
                 assert_eq!(roster_id_hex, rid_hex);
@@ -6002,7 +6060,7 @@ mod tests {
         let bob_id_hex = hex::encode(bob_id);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_remove(owner.public().hash(), &rid_hex, &bob_id_hex);
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
         match rx.try_recv().expect("должно прийти событие") {
             NodeEvent::RosterMemberRemoved {
                 roster_id_hex,
@@ -6039,10 +6097,78 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // attacker.hash != owner.hash → silent drop.
         let outcome = fake_outcome_roster_remove(attacker.public().hash(), &rid_hex, &me_id_hex);
-        emit_lxmf_or_apply_receipt(&Some(tx), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
         assert!(rx.try_recv().is_err());
         // Roster и me целы.
         assert!(store.roster_get(&rid).unwrap().is_some());
         assert_eq!(store.roster_list_members(&rid).unwrap().len(), 2);
+    }
+}
+
+/// PROD-FFI-DROP-PATHS #2: reliable receipts-полоса `EventSink` не теряет
+/// статус-события при переполнении droppable `events`-полосы.
+#[cfg(test)]
+mod receipt_lane_tests {
+    use super::{emit, mpsc, EventSink};
+    use crate::events::SendStatus;
+    use crate::NodeEvent;
+
+    /// Главная гарантия: при ПОЛНОМ events-буфере reliable-события
+    /// (`SendReceipt`/`BackgroundMessageSpooled`) всё равно доставляются
+    /// через unbounded receipts-полосу.
+    #[tokio::test]
+    async fn reliable_event_bypasses_full_events_buffer() {
+        let (etx, _erx) = mpsc::channel::<NodeEvent>(1);
+        let (rtx, mut rrx) = mpsc::unbounded_channel::<NodeEvent>();
+        // Забиваем events-полосу под завязку (cap=1) напрямую клоном sender'а.
+        etx.try_send(NodeEvent::SendReceipt {
+            send_id: "filler".into(),
+            status: SendStatus::Queued,
+        })
+        .unwrap();
+        let sink = Some(EventSink::new(etx, rtx));
+
+        // events-буфер полон, но reliable-события уходят в receipts-полосу.
+        emit(
+            &sink,
+            NodeEvent::SendReceipt {
+                send_id: "s1".into(),
+                status: SendStatus::Sending,
+            },
+        );
+        emit(
+            &sink,
+            NodeEvent::BackgroundMessageSpooled {
+                source_hash: [7u8; 16],
+            },
+        );
+
+        match rrx.try_recv() {
+            Ok(NodeEvent::SendReceipt { send_id, .. }) => assert_eq!(send_id, "s1"),
+            other => panic!("ожидался SendReceipt в receipts-полосе, получено {other:?}"),
+        }
+        assert!(matches!(
+            rrx.try_recv(),
+            Ok(NodeEvent::BackgroundMessageSpooled { .. })
+        ));
+    }
+
+    /// Fallback: `EventSink::test` (receipts == None) ⇒ reliable-события
+    /// падают в events-полосу (существующие тесты наблюдают один канал).
+    #[tokio::test]
+    async fn test_sink_routes_reliable_into_events_lane() {
+        let (etx, mut erx) = mpsc::channel::<NodeEvent>(4);
+        let sink = Some(EventSink::test(etx));
+        emit(
+            &sink,
+            NodeEvent::SendReceipt {
+                send_id: "s1".into(),
+                status: SendStatus::Sending,
+            },
+        );
+        assert!(matches!(
+            erx.try_recv(),
+            Ok(NodeEvent::SendReceipt { .. })
+        ));
     }
 }
