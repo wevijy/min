@@ -127,6 +127,14 @@ const PATH_RETRY_TICK_MS: u64 = 500;
 /// дедлайна). Config-вынос = carry (YAGNI).
 const EPHEMERAL_SWEEP_SECS: u64 = 60;
 
+/// PROD-STORE-RETENTION: верхний предел строк на таблицу сообщений (inbox /
+/// outbox / group_inbox) — periodic-GC (на `proof_gc_tick`) удаляет старейшие
+/// сверх него. Защита от неограниченного роста БД / OOM (флуд); cap намеренно
+/// высок (UI-окно ~500 на диалог) ⇒ при нормальном использовании ничего не
+/// удаляет, срабатывает лишь на патологическом росте. Глобально per-table
+/// (не per-peer/per-group — простой growth-cap, см. `inbox_gc`).
+const MESSAGE_RETENTION_KEEP_LAST: i64 = 50_000;
+
 /// MSGR-EPHEMERAL: абсолютный дедлайн из относительного TTL. `None` =
 /// не истекает; `Some(s)` = `now_ms + s*1000`. E1b-node-2 = from-send
 /// (своя outbox-копия, `now`=created_at). E2 reuse = from-received
@@ -2115,6 +2123,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         }
                         Ok(_) => {}
                         Err(e) => warn!(error = %e, "propagation_gc failed"),
+                    }
+                }
+                // PROD-STORE-RETENTION: growth-cap на таблицы сообщений (gc-fns
+                // были реализованы ранее, но не вызывались — tick-wiring).
+                for (table, res) in [
+                    ("inbox", store.inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                    ("outbox", store.outbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                    ("group_inbox", store.group_inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                ] {
+                    match res {
+                        Ok(n) if n > 0 => {
+                            tracing::debug!(table, removed = n, "retention GC")
+                        }
+                        Ok(_) => {}
+                        Err(e) => warn!(error = %e, table, "retention GC failed"),
                     }
                 }
             }
