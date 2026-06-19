@@ -522,10 +522,13 @@ mod sec9_lock_tests {
 /// Удобный helper — текущее unix время в миллисекундах.
 pub fn now_ms() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
+    let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis() as i64
+        .as_millis();
+    // PROD-WIRE-TS-GUARD: `as i64` усёк бы u128 при переполнении (год ~292M —
+    // практически недостижимо, но защищаемся явно): saturate, не wrap.
+    i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]

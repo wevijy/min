@@ -1274,6 +1274,20 @@ fn assemble_signed_wire(
 
 /// Распарсить wire-байты в `LxmfMessage` БЕЗ верификации подписи.
 /// Для verify смотри `verify` ниже.
+/// PROD-WIRE-TS-GUARD: нормализовать untrusted wire-timestamp. NaN/±Inf
+/// (которые `as i64` превратил бы в `0`/`i64::MAX` и сломали бы сортировку
+/// inbox/group-history и read-receipt-курсоры) → `0.0`. Конечные значения
+/// (включая «будущие» — легитимная прерогатива отправителя в LXMF) проходят
+/// нетронутыми. Enforces инвариант «`LxmfMessage.timestamp` конечен».
+#[inline]
+fn finite_or_zero(ts: f64) -> f64 {
+    if ts.is_finite() {
+        ts
+    } else {
+        0.0
+    }
+}
+
 pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
     if buf.len() < HEADER_LEN {
         return Err(LxmfError::TooShort {
@@ -1295,7 +1309,12 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         destination_hash,
         source_hash,
         signature,
-        timestamp: p.timestamp,
+        // PROD-WIRE-TS-GUARD: untrusted msgpack-f64 — NaN/Inf обнуляем здесь
+        // (единственный choke-point входящего wire), делая инвариант «timestamp
+        // конечен» истинным для ВСЕХ потребителей: `(ts*1000.0) as i64`
+        // (node.rs group-history — иначе 0/i64::MAX ломает сортировку),
+        // store `lxmf_timestamp_f64`, read-receipt MAX-cursor, event-emit.
+        timestamp: finite_or_zero(p.timestamp),
         title: p.title,
         content: p.content,
         ttl_secs: p.fields.ttl_secs,
@@ -1406,7 +1425,8 @@ pub fn parse_propagation_batch(buf: &[u8]) -> Result<(f64, Vec<Vec<u8>>), LxmfEr
     for _ in 0..n {
         messages.push(read_bin_or_str(&mut cursor)?);
     }
-    Ok((timebase, messages))
+    // PROD-WIRE-TS-GUARD: timebase — untrusted wire-f64 (propagation pickup).
+    Ok((finite_or_zero(timebase), messages))
 }
 
 /// msgpack-кодирование `[timestamp_f64, title_bin, content_bin, fields_map]`.
@@ -2746,6 +2766,36 @@ mod tests {
         assert!((msg.timestamp - 1_700_000_000.5).abs() < 1e-6);
 
         verify(&msg, &alice.public(), &wire).unwrap();
+    }
+
+    /// PROD-WIRE-TS-GUARD: NaN/±Inf wire-timestamp нормализуется в 0.0 на parse
+    /// (иначе `(ts*1000.0) as i64` дал бы 0/i64::MAX и сломал сортировку). verify
+    /// проходит — guard трогает лишь поле, не подписанные байты.
+    #[test]
+    fn parse_sanitizes_nonfinite_timestamp() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest = make_dest(&bob.public());
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let wire = build(&alice, bob_dest, bad, b"x");
+            let msg = parse(&wire).unwrap();
+            assert_eq!(msg.timestamp, 0.0, "non-finite ts {bad} → 0.0");
+            // Подпись охватывает сырой payload (с NaN-байтами) ⇒ verify цел.
+            verify(&msg, &alice.public(), &wire).unwrap();
+        }
+        // Конечные значения (включая «будущие») проходят нетронутыми.
+        let wire = build(&alice, bob_dest, 4_000_000_000.0, b"x");
+        assert_eq!(parse(&wire).unwrap().timestamp, 4_000_000_000.0);
+    }
+
+    #[test]
+    fn finite_or_zero_unit() {
+        assert_eq!(finite_or_zero(1.5), 1.5);
+        assert_eq!(finite_or_zero(0.0), 0.0);
+        assert_eq!(finite_or_zero(-2.0), -2.0);
+        assert_eq!(finite_or_zero(f64::NAN), 0.0);
+        assert_eq!(finite_or_zero(f64::INFINITY), 0.0);
+        assert_eq!(finite_or_zero(f64::NEG_INFINITY), 0.0);
     }
 
     #[test]
