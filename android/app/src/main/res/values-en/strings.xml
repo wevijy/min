@@ -76,9 +76,9 @@
     <!-- settings index -->
     <string name="settings_title">Settings</string>
     <string name="s_account">Account &amp; identity</string>
-    <string name="s_account_sub">Your ID, QR, backup phrase</string>
+    <string name="s_account_sub">Your ID, QR, profile name</string>
     <string name="s_net">Network</string>
-    <string name="s_net_sub">Transports, nodes, wider network</string>
+    <string name="s_net_sub">Transports, node address, relay</string>
     <string name="s_about">About</string>
     <string name="s_about_sub">Version, license, our commitments</string>
     <!-- U6 FT-8: About screen -->
@@ -93,7 +93,7 @@
     <string name="s_privacy">Privacy</string>
     <string name="s_privacy_sub">App lock, screen security, blocked</string>
     <string name="s_recovery_backup">Recovery &amp; backup</string>
-    <string name="s_recovery_backup_sub">Recovery password, account export</string>
+    <string name="s_recovery_backup_sub">Password, backup phrase, account export</string>
     <string name="privacy_title">Privacy</string>
     <string name="recovery_backup_title">Recovery &amp; backup</string>
     <!-- SCRSEC-2: A (default ON) — ask peers; B (default OFF) — hide own screen -->
@@ -113,8 +113,6 @@
     <string name="net_disconnect">Disconnect</string>
     <string name="net_nearby_label">Nearby</string>
     <string name="net_transport_off_hint">Turn on Wi-Fi or Bluetooth to find nearby devices</string>
-    <string name="net_bridge">Wider Reticulum network</string>
-    <string name="net_bridge_body">Talk to Sideband/Columba. Separate phase — off for now.</string>
 
     <string name="net_prop_label">Relay node</string>
     <string name="net_prop_body">Holds messages while the recipient is offline and delivers them later. Paste the node hex address (32 chars) or leave empty.</string>

@@ -76,9 +76,9 @@
     <!-- settings index -->
     <string name="settings_title">Настройки</string>
     <string name="s_account">Аккаунт и идентификатор</string>
-    <string name="s_account_sub">Ваш ID, QR-код, backup-фраза</string>
+    <string name="s_account_sub">Ваш ID, QR-код, имя профиля</string>
     <string name="s_net">Сеть</string>
-    <string name="s_net_sub">Транспорты, узлы, большая сеть</string>
+    <string name="s_net_sub">Транспорты, адрес узла, ретранслятор</string>
     <string name="s_about">О приложении</string>
     <string name="s_about_sub">Версия, лицензия, наши обязательства</string>
     <!-- U6 FT-8: экран «О приложении» -->
@@ -93,7 +93,7 @@
     <string name="s_privacy">Приватность</string>
     <string name="s_privacy_sub">Блокировка, защита экрана, заблокированные</string>
     <string name="s_recovery_backup">Восстановление и резервная копия</string>
-    <string name="s_recovery_backup_sub">Пароль восстановления, экспорт аккаунта</string>
+    <string name="s_recovery_backup_sub">Пароль, backup-фраза, экспорт аккаунта</string>
     <string name="privacy_title">Приватность</string>
     <string name="recovery_backup_title">Восстановление и резервная копия</string>
     <!-- SCRSEC-2: A (default ON) — попросить собеседников; B (default OFF) — скрыть свой экран -->
@@ -113,8 +113,6 @@
     <string name="net_disconnect">Отключить</string>
     <string name="net_nearby_label">Рядом</string>
     <string name="net_transport_off_hint">Включите Wi-Fi или Bluetooth, чтобы находить устройства рядом</string>
-    <string name="net_bridge">Большая Reticulum-сеть</string>
-    <string name="net_bridge_body">Связь с Sideband/Columba. Отдельная фаза — пока выключено.</string>
 
     <string name="net_prop_label">Узел-ретранслятор</string>
     <string name="net_prop_body">Хранит сообщения, пока получатель офлайн, и доставляет позже. Вставьте hex-адрес ноды (32 символа) или оставьте пустым.</string>

@@ -225,6 +225,9 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .background(MaterialTheme.colorScheme.surface),
         ) {
+            // Backup-фраза — перенесена из IdentityScreen (аккаунт). Это
+            // recovery-секрет, место рядом с экспортом/импортом бэкапа.
+            BackupPhraseCard()
             MinRow(
                 title = stringResource(R.string.backup_export),
                 subtitle = stringResource(R.string.backup_export_sub),
