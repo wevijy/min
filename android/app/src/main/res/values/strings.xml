@@ -67,9 +67,7 @@
     <string name="nearby_hint">Имена устройств — то, как они себя называют. Идентификатор виден в подробностях.</string>
     <string name="nearby_wifi">Через Wi-Fi</string>
     <string name="nearby_ble">Через Bluetooth</string>
-    <string name="nearby_bignet">Большая сеть</string>
     <string name="nearby_empty">Пока никого. Подключитесь к узлу в «Сеть».</string>
-    <string name="big_net_off">Подключиться к публичной Reticulum-сети</string>
     <string name="btn_write">Написать</string>
     <string name="btn_add">Добавить</string>
 

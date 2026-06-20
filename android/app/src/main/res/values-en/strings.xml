@@ -67,9 +67,7 @@
     <string name="nearby_hint">Device names are how they introduce themselves. Identity hash is in details.</string>
     <string name="nearby_wifi">Over Wi-Fi</string>
     <string name="nearby_ble">Over Bluetooth</string>
-    <string name="nearby_bignet">Wider network</string>
     <string name="nearby_empty">No one yet. Connect to a node in “Network”.</string>
-    <string name="big_net_off">Connect to public Reticulum</string>
     <string name="btn_write">Message</string>
     <string name="btn_add">Add</string>
 

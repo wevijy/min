@@ -101,20 +101,6 @@ fun NearbyScreen(
                     )
                 }
             }
-            item {
-                GroupHeader(MaterialTheme.minColors.text3, stringResource(R.string.nearby_bignet), -1)
-            }
-            item {
-                Text(
-                    stringResource(R.string.big_net_off),
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(16.dp),
-                )
-            }
         }
         BottomTabBar(current = current, onTab = onTab)
     }
