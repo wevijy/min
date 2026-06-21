@@ -4705,6 +4705,29 @@ async fn handle_command<T: Transport>(
                 }
             }
         }
+        NodeCommand::RequestGroupRoles { group_id, dests } => {
+            // GROUP-ROLES S7: snapshot ролей для UI-гидрации. `role_of`
+            // авторитетен (persisted RoleTable, переживает рестарт). Unknown
+            // group ⇒ role_of=None для всех ⇒ пустой `members`. `openness_of`
+            // даёт invite-policy Member (Open ⇒ можно). Command→event (без
+            // oneshot: NodeCommand=Clone). Live-дельты — отдельным GroupRoleChanged.
+            let members: Vec<([u8; 16], u8)> = dests
+                .iter()
+                .filter_map(|d| group_registry.role_of(&group_id, d).map(|r| (*d, r.to_u8())))
+                .collect();
+            let open = group_registry
+                .openness_of(&group_id)
+                .map(|o| matches!(o, crate::roles::Openness::Open))
+                .unwrap_or(false);
+            emit(
+                events_tx,
+                NodeEvent::GroupRolesSnapshot {
+                    group_id,
+                    members,
+                    open,
+                },
+            );
+        }
     }
 }
 

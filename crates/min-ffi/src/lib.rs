@@ -960,6 +960,15 @@ pub struct RosterMemberInfo {
     pub added_at_ms: i64,
 }
 
+/// GROUP-ROLES S7: одна `(member, role)` пара в [`NodeEvent::GroupRolesSnapshot`].
+/// `dest_hash_hex` — LXMF dest-hash члена (hex, lowercase); `role` —
+/// стабильный wire-байт `Role::to_u8` (0=Owner/1=Admin/2=Member).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GroupMemberRole {
+    pub dest_hash_hex: String,
+    pub role: u8,
+}
+
 /// R-S4: один persisted channel-post (history hydrate для UI-4).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ChannelPostInfo {
@@ -1253,6 +1262,16 @@ pub enum NodeEvent {
         group_id_hex: String,
         target_dest_hash_hex: String,
         new_role: u8,
+    },
+    /// GROUP-ROLES S7: snapshot-ответ на [`NodeApi::request_group_roles`].
+    /// `members` — авторитетные роли запрошенных членов из persisted
+    /// RoleTable; `open` — openness группы (Member вправе инвайтить ⇔ open).
+    /// UI гидрирует per-member бейджи и считает affordances. Unknown group
+    /// ⇒ пустой `members` + `open=false`. Live-дельты — `GroupRoleChanged`.
+    GroupRolesSnapshot {
+        group_id_hex: String,
+        members: Vec<GroupMemberRole>,
+        open: bool,
     },
     /// GROUP-FS F10 S1: ack после `block_group_member`. UI добавляет
     /// `member_dest_hash_hex` в локальный blocklist (incremental cache).
@@ -1568,6 +1587,21 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             group_id_hex: hex::encode(&group_id),
             target_dest_hash_hex: hex::encode(target_dest_hash),
             new_role,
+        },
+        CoreEvent::GroupRolesSnapshot {
+            group_id,
+            members,
+            open,
+        } => NodeEvent::GroupRolesSnapshot {
+            group_id_hex: hex::encode(&group_id),
+            members: members
+                .into_iter()
+                .map(|(dest, role)| GroupMemberRole {
+                    dest_hash_hex: hex::encode(dest),
+                    role,
+                })
+                .collect(),
+            open,
         },
         CoreEvent::GroupMemberBlocked {
             group_id,
@@ -3266,6 +3300,28 @@ impl NodeApi {
             new_role,
         })
         .await
+    }
+
+    /// GROUP-ROLES S7: запросить snapshot ролей членов группы для UI-гидрации.
+    /// `member_dest_hashes_hex` — UI-known dest_hashes (lowercase hex). node_loop
+    /// читает авторитетный `role_of` каждого + openness и эмитит
+    /// [`NodeEvent::GroupRolesSnapshot`]. Async fire-and-forget — ответ
+    /// приходит событием, не через return (command→event, NodeCommand=Clone).
+    /// Неизвестная Rust'у группа ⇒ пустой snapshot. См.
+    /// `NodeCommand::RequestGroupRoles`.
+    pub async fn request_group_roles(
+        &self,
+        group_id_hex: String,
+        member_dest_hashes_hex: Vec<String>,
+    ) -> Result<(), FfiError> {
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
+        let mut dests = Vec::with_capacity(member_dest_hashes_hex.len());
+        for h in &member_dest_hashes_hex {
+            dests.push(parse_dest_hash(h)?);
+        }
+        self.dispatch_command(CoreCommand::RequestGroupRoles { group_id, dests })
+            .await
     }
 
     /// GROUP-FS F8 S3: добровольно покинуть MLS-группу. Local-drop +

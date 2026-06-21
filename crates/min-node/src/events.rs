@@ -358,6 +358,18 @@ pub enum NodeEvent {
         target_dest_hash: [u8; 16],
         new_role: u8,
     },
+    /// GROUP-ROLES S7: snapshot-ответ на [`NodeCommand::RequestGroupRoles`] —
+    /// авторитетные роли запрошенных членов из persisted RoleTable +
+    /// openness группы. UI (Android) гидрирует per-member бейджи и считает
+    /// affordances через [`crate::roles::can`]. `members`: пары
+    /// (dest_hash, role-wire-байт 0=Owner/1=Admin/2=Member). Unknown
+    /// group ⇒ пустой `members` + `open=false`. Live-дельты приходят
+    /// отдельным [`Self::GroupRoleChanged`].
+    GroupRolesSnapshot {
+        group_id: Vec<u8>,
+        members: Vec<([u8; 16], u8)>,
+        open: bool,
+    },
     /// GROUP-FS F10 S1: ack-эмит после успешного `BlockGroupMember`.
     /// UI добавляет dest_hash в local blocklist (sync через инкрементальный
     /// поток событий; carry `[F10-list-blocked-ffi]` — sync-query FFI
@@ -715,6 +727,15 @@ pub enum NodeCommand {
         group_id: Vec<u8>,
         target_dest_hash: [u8; 16],
         new_role: u8,
+    },
+    /// GROUP-ROLES S7: запрос снимка ролей членов группы для UI-гидрации.
+    /// node_loop читает `role_of` для каждого `dests`-элемента + `openness_of`
+    /// и эмитит [`NodeEvent::GroupRolesSnapshot`]. Command→event (без oneshot:
+    /// `NodeCommand` = `Clone`, а `oneshot::Sender` не `Clone`). `dests` —
+    /// UI-known member dest_hashes; неизвестная Rust'у группа ⇒ пустой snapshot.
+    RequestGroupRoles {
+        group_id: Vec<u8>,
+        dests: Vec<[u8; 16]>,
     },
 }
 

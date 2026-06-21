@@ -1997,6 +1997,13 @@ impl GroupRegistry {
         )
     }
 
+    /// GROUP-ROLES S7: openness группы (`Open` ⇒ Member вправе инвайтить;
+    /// `Closed` ⇒ только Owner/Admin). Read-only для UI affordances; unknown
+    /// group ⇒ `None`. Источник — persisted blob V4+ (`entry.openness`).
+    pub fn openness_of(&self, group_id: &[u8]) -> Option<Openness> {
+        self.groups.get(group_id).map(|e| e.openness)
+    }
+
     /// GROUP-ROLES S4: credentials (Ed25519 sign-pubkey) всех членов группы
     /// КРОМЕ self — fan-out targets для opportunistic-рассылки signed
     /// `min:role_change` (mirror `leave_group`/`remove_member`). Unknown
@@ -2781,6 +2788,24 @@ mod tests {
         )
         .expect("promote");
         assert_eq!(reg.role_of(&gid, &member_dest), Some(Role::Admin));
+    }
+
+    #[test]
+    fn openness_of_known_closed_unknown_none() {
+        // S7 accessor: known группа → дефолтная openness (Closed при create);
+        // unknown group → None. Сравнение через to_u8 (без зависимости от
+        // derive PartialEq на Openness).
+        let (_o, reg, _store, gid, _owner_dest, _member_dest) = roles_setup();
+        assert_eq!(
+            reg.openness_of(&gid).map(|o| o.to_u8()),
+            Some(Openness::Closed.to_u8()),
+            "known группа отдаёт свою openness",
+        );
+        assert_eq!(
+            reg.openness_of(b"nope").map(|o| o.to_u8()),
+            None,
+            "unknown группа ⇒ None",
+        );
     }
 
     /// S6a helper: применить последовательность `(role_byte, ts)` от owner к
