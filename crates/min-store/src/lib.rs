@@ -248,9 +248,14 @@ impl Store {
         // Trade-off: теряем WAL concurrent-read-during-write — для
         // single-process мобильного узла (один Connection на Store)
         // несущественно.
+        // busy_timeout: default 0 ⇒ writer ловит SQLITE_BUSY мгновенно, если
+        // параллельное read-only соединение держит лок (`db_snapshot_bytes`
+        // под `VACUUM INTO` во время `backup_export`). 5s retry-окно
+        // превращает редкую гонку бэкап↔запись из ошибки в короткое ожидание.
         conn.execute_batch(
             "PRAGMA journal_mode = DELETE;\n\
              PRAGMA synchronous = NORMAL;\n\
+             PRAGMA busy_timeout = 5000;\n\
              PRAGMA foreign_keys = ON;",
         )?;
         Ok(())
@@ -544,6 +549,22 @@ mod tests {
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, 17);
+    }
+
+    #[test]
+    fn file_store_sets_busy_timeout() {
+        // PROD-POLISH: file-DB должна иметь busy_timeout>0, иначе гонка
+        // backup(VACUUM INTO)↔запись падает с SQLITE_BUSY вместо retry.
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        let store = Store::open(&tmp, None).expect("open");
+        let ms: i64 = store
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ms, 5000, "busy_timeout должен быть 5000ms");
+        drop(store);
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
