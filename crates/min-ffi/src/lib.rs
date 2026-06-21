@@ -816,6 +816,24 @@ pub struct HistoryItem {
     pub file_size: Option<u32>,
 }
 
+/// MSGR-SEARCH: одно совпадение глобального поиска по телам сообщений. Android
+/// группирует/листает по `peer_hash_hex` и открывает чат при тапе; `text` —
+/// расшифрованное тело совпавшего сообщения для превью.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SearchHit {
+    /// inbox.from_hash / outbox.dest_hash, hex (ключ чата, как `HistoryItem`).
+    pub peer_hash_hex: String,
+    /// true = моё (outbox), false = входящее (inbox).
+    pub mine: bool,
+    /// Расшифрованное тело совпавшего сообщения (UTF-8 lossy) — для превью.
+    pub text: String,
+    /// received_at_ms / created_at_ms — UI сортирует/показывает время.
+    pub timestamp_ms: i64,
+    /// Идентификатор строки в чате (`MSGR-READ/REACT`) для перехода к
+    /// конкретному сообщению. `None` = legacy-строка без wire-ts.
+    pub lxmf_timestamp_f64: Option<f64>,
+}
+
 /// PROD-ANDROID-ATTACH-RAM: лениво загруженные байты вложения одной строки
 /// (`NodeApi::attachment_for`). Картинка ИЛИ файл (одно за раз по UX).
 #[derive(Debug, Clone, uniffi::Record)]
@@ -2394,6 +2412,36 @@ impl NodeApi {
         }
         items.sort_by_key(|i| i.timestamp_ms);
         Ok(items)
+    }
+
+    /// MSGR-SEARCH: глобальный подстроковый (case-insensitive) поиск по телам
+    /// сообщений всех 1:1-чатов. Read-only путь как `history()` — открывает
+    /// Store напрямую, node loop не нужен. Decode-on-query над Tier-2 sealed
+    /// (расшифровка в момент запроса). `limit` — максимум совпадений; пустой
+    /// запрос → `Ok(vec![])`. Возвращает свежие-первыми. На locked-Store
+    /// (`SEC-9`) вернёт `FfiError::Store` (поиск честно отклонён, без plaintext).
+    pub fn search_messages(
+        &self,
+        identity: String,
+        query: String,
+        limit: u32,
+    ) -> Result<Vec<SearchHit>, FfiError> {
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_copy())
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let hits = store
+            .search_messages(&query, limit as usize)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(hits
+            .into_iter()
+            .map(|h| SearchHit {
+                peer_hash_hex: hex::encode(h.peer_hash),
+                mine: h.mine,
+                text: String::from_utf8_lossy(&h.text).into_owned(),
+                timestamp_ms: h.timestamp_ms,
+                lxmf_timestamp_f64: h.lxmf_timestamp_f64,
+            })
+            .collect())
     }
 
     /// PROD-ANDROID-ATTACH-RAM: лениво загрузить байты вложения ОДНОЙ строки
