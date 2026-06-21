@@ -76,6 +76,8 @@ fun GroupChatScreen(
     val listState = rememberLazyListState()
     var menuOpen by remember { mutableStateOf(false) }
     var showAddMember by remember { mutableStateOf(false) }
+    // GROUP-ROLES S7: members+roles sheet.
+    var showMembers by remember { mutableStateOf(false) }
     // F8 S4: state-флаги для Remove + Leave диалогов.
     var showRemoveMember by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
@@ -86,9 +88,12 @@ fun GroupChatScreen(
     var showInviteQr by remember { mutableStateOf(false) }
     // F11-S6: только owner/admin может приглашать. На welcomed-нам пути роль
     // Member (см. GroupReducer) — соответствующие пункты прячем.
-    val role = remember(gid, state.groups) { nodeVm.groupRole(gid) }
-    val canInvite = role == org.min.android.GroupRole.Owner ||
-        role == org.min.android.GroupRole.Admin
+    // GROUP-ROLES S7: своя роль авторитетна (GroupRolesSnapshot синкает её в
+    // GroupStore). canInvite учитывает openness: Member вправе инвайтить лишь
+    // в open-группе. Rust enforce'ит повторно.
+    val role = remember(gid, state.groups, state.groupMemberRoles) { nodeVm.groupRole(gid) }
+    val groupIsOpen = state.groupOpen[gid] ?: false
+    val canInvite = org.min.android.GroupPerms.canInvite(role, groupIsOpen)
     // F8 S4: после GroupLeft event NodeViewModel выкидывает gid из
     // state.groups — это сигнал navigate-back. Защита от false-positive
     // на initial composition (state.groups ещё пуст / gid не успел
@@ -186,6 +191,16 @@ fun GroupChatScreen(
                             )
                         }
                     }
+                    // GROUP-ROLES S7: «Участники» виден всем (просмотр ролей);
+                    // действия внутри гейтятся по своей роли.
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.group_members_title)) },
+                        onClick = {
+                            menuOpen = false
+                            nodeVm.loadGroupRoles(gid)
+                            showMembers = true
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.group_chat_leave)) },
                         onClick = {
@@ -279,6 +294,38 @@ fun GroupChatScreen(
                 selected.forEach { hash -> nodeVm.addGroupMember(gid, hash) }
                 showAddMember = false
             },
+        )
+    }
+
+    if (showMembers) {
+        // GROUP-ROLES S7: self-строка + известные члены, роли из authoritative
+        // snapshot (`state.groupMemberRoles`, дефолт Member до прихода). Kick =
+        // тот же removeGroupMember (owner/admin remove). loadGroupRoles уже
+        // дёрнут при открытии меню.
+        val me = nodeVm.selfDestHashHex()?.lowercase()
+        val roleMap = state.groupMemberRoles[gid] ?: emptyMap()
+        val rows = buildList {
+            if (me != null) add(Triple(me, nodeVm.contactName(me) ?: me.take(8), role))
+            nodeVm.groupKnownMembers(gid).forEach { h ->
+                val hl = h.lowercase()
+                if (hl != me) {
+                    add(
+                        Triple(
+                            hl,
+                            nodeVm.contactName(h) ?: h.take(8),
+                            roleMap[hl] ?: org.min.android.GroupRole.Member,
+                        ),
+                    )
+                }
+            }
+        }
+        MembersRolesDialog(
+            members = rows,
+            selfDestHex = me ?: "",
+            selfRole = role,
+            onChangeRole = { hash, newRole -> nodeVm.changeGroupRole(gid, hash, newRole) },
+            onKick = { hash -> nodeVm.removeGroupMember(gid, hash) },
+            onDismiss = { showMembers = false },
         )
     }
 
@@ -421,6 +468,127 @@ private fun RemoveGroupMemberDialog(
             }
         },
     )
+}
+
+/**
+ * GROUP-ROLES S7: список членов группы с ролями (authoritative snapshot) и
+ * affordances. `members` = (dest_hash-hex, имя, роль); `selfDestHex`/`selfRole`
+ * — наша строка (без действий над собой). Действия видны лишь там, где
+ * [org.min.android.GroupPerms] их разрешает; Rust enforce'ит повторно
+ * (fail-closed), поэтому UI-сторона — только подсказка.
+ */
+@Composable
+private fun MembersRolesDialog(
+    members: List<Triple<String, String, org.min.android.GroupRole>>,
+    selfDestHex: String,
+    selfRole: org.min.android.GroupRole,
+    onChangeRole: (destHex: String, newRole: org.min.android.GroupRole) -> Unit,
+    onKick: (destHex: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.group_members_title)) },
+        text = {
+            if (members.isEmpty()) {
+                Text(
+                    stringResource(R.string.group_remove_no_members),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                ) {
+                    items(members, key = { it.first }) { (hash, displayName, role) ->
+                        val isSelf = hash.equals(selfDestHex, ignoreCase = true)
+                        val roleTargets = if (isSelf) emptyList() else
+                            org.min.android.GroupPerms.allowedRoleTargets(selfRole, role)
+                        val kickable = !isSelf &&
+                            org.min.android.GroupPerms.canKick(selfRole, role)
+                        var menuOpen by remember(hash) { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isSelf) {
+                                        stringResource(R.string.group_members_you, displayName)
+                                    } else {
+                                        displayName
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = roleLabel(role),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            if (roleTargets.isNotEmpty() || kickable) {
+                                Box {
+                                    IconButton(onClick = { menuOpen = true }) {
+                                        Icon(
+                                            Icons.Default.MoreVert,
+                                            contentDescription = stringResource(
+                                                R.string.group_members_actions,
+                                            ),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = menuOpen,
+                                        onDismissRequest = { menuOpen = false },
+                                    ) {
+                                        roleTargets.forEach { target ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        stringResource(
+                                                            R.string.group_members_set_role,
+                                                            roleLabel(target),
+                                                        ),
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    onChangeRole(hash, target)
+                                                },
+                                            )
+                                        }
+                                        if (kickable) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(stringResource(R.string.group_members_kick))
+                                                },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    onKick(hash)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        },
+    )
+}
+
+/** GROUP-ROLES S7: локализованная подпись роли (зеркало GroupsScreen). */
+@Composable
+private fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
+    org.min.android.GroupRole.Owner -> stringResource(R.string.groups_role_owner)
+    org.min.android.GroupRole.Admin -> stringResource(R.string.groups_role_admin)
+    org.min.android.GroupRole.Member -> stringResource(R.string.groups_role_member)
 }
 
 @Composable

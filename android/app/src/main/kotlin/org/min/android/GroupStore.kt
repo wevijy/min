@@ -6,10 +6,24 @@ enum class GroupRole(val wire: String) {
     Admin("admin"),
     Member("member");
 
+    /** GROUP-ROLES S7: стабильный wire-байт (зеркало `roles::Role::to_u8`). */
+    fun toU8(): UByte = when (this) {
+        Owner -> 0u
+        Admin -> 1u
+        Member -> 2u
+    }
+
     companion object {
         fun fromWire(s: String?): GroupRole = when (s) {
             "owner" -> Owner
             "admin" -> Admin
+            else -> Member
+        }
+
+        /** GROUP-ROLES S7: из FFI wire-байта (`Role::to_u8`); unknown ⇒ Member (fail-safe). */
+        fun fromU8(b: UByte): GroupRole = when (b.toInt()) {
+            0 -> Owner
+            1 -> Admin
             else -> Member
         }
     }

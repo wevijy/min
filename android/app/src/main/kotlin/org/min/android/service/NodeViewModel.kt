@@ -235,6 +235,18 @@ data class NodeUiState(
      * любых roster-membership событиях (`rostersChangedTick`).
      */
     val rosters: List<RosterInfo> = emptyList(),
+    /**
+     * GROUP-ROLES S7: group-id-hex → (member dest_hash-hex → роль) из
+     * авторитетного signed RoleTable (Rust). Гидрируется `GroupRolesSnapshot`
+     * (ответ на `loadGroupRoles`), инкрементально обновляется `GroupRoleChanged`.
+     * Live-only; UI рисует per-member бейджи + affordances через [GroupPerms].
+     */
+    val groupMemberRoles: Map<String, Map<String, GroupRole>> = emptyMap(),
+    /**
+     * GROUP-ROLES S7: group-id-hex → openness (Member вправе инвайтить ⇔ true).
+     * Из того же `GroupRolesSnapshot`. Default false (closed) до загрузки.
+     */
+    val groupOpen: Map<String, Boolean> = emptyMap(),
 )
 
 /**
@@ -473,6 +485,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun groupKnownMembers(gid: String): List<String> = groupStore.knownMembers(gid)
     fun groupRole(gid: String): GroupRole = groupStore.roleFor(gid)
 
+    /** GROUP-ROLES S7: наш LXMF dest_hash-hex (для self-строки в members-UI). */
+    fun selfDestHashHex(): String? = myDestHashHex
+
     /**
      * F11-S4: FIFO очередь имён ОЖИДАЮЩИХ соответствующего GroupCreated event'a.
      * Owner после `createGroup(name)` пушит сюда; reducer на GroupCreated с
@@ -548,6 +563,35 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val nodeApi = getApplication<MinApp>().nodeApi
         viewModelScope.launchFfi("removeGroupMember") {
             nodeApi.removeGroupMember(groupIdHex, memberDestHashHex)
+        }
+    }
+
+    /**
+     * GROUP-ROLES S7: запросить snapshot ролей членов группы (вкл. себя) для
+     * UI-гидрации. Ответ — событие `GroupRolesSnapshot`, апдейтит
+     * `state.groupMemberRoles`/`groupOpen`. Вызывается при открытии members-
+     * sheet. Пустой member-set ⇒ no-op.
+     */
+    fun loadGroupRoles(groupIdHex: String) {
+        val gid = groupIdHex.lowercase()
+        val me = myDestHashHex?.lowercase()
+        val dests = (groupStore.knownMembers(gid) + listOfNotNull(me)).distinct()
+        if (dests.isEmpty()) return
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launchFfi("loadGroupRoles") {
+            nodeApi.requestGroupRoles(gid, dests)
+        }
+    }
+
+    /**
+     * GROUP-ROLES S7: admin-действие promote/demote участника. Rust авторизует
+     * через `apply_role_change` (fail-closed) + fan-out signed `min:role_change`;
+     * self-view придёт обратно `GroupRoleChanged`. Reject — silent (no event).
+     */
+    fun changeGroupRole(groupIdHex: String, targetDestHashHex: String, newRole: GroupRole) {
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launchFfi("changeGroupRole") {
+            nodeApi.changeGroupRole(groupIdHex, targetDestHashHex, newRole.toU8())
         }
     }
 
@@ -1348,6 +1392,42 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     ev.groupIdHex,
                     ev.scannerDestHashHex,
                 )
+            }
+            is NodeEvent.GroupRolesSnapshot -> {
+                // GROUP-ROLES S7: snapshot авторитетных ролей (ответ на
+                // loadGroupRoles). Перезаписываем per-group карту целиком +
+                // openness. Self-роль синхронизируем в GroupStore (snapshot
+                // включает наш dest), чтобы groupRole() оставался авторитетным.
+                val gid = ev.groupIdHex.lowercase()
+                val roleMap = ev.members.associate {
+                    it.destHashHex.lowercase() to GroupRole.fromU8(it.role)
+                }
+                _state.update { st ->
+                    st.copy(
+                        groupMemberRoles = st.groupMemberRoles + (gid to roleMap),
+                        groupOpen = st.groupOpen + (gid to ev.open),
+                    )
+                }
+                val me = myDestHashHex?.lowercase()
+                if (me != null) roleMap[me]?.let { groupStore.setRole(gid, it) }
+            }
+            is NodeEvent.GroupRoleChanged -> {
+                // GROUP-ROLES S3/S4: инкрементальная дельта роли участника
+                // (применённый signed min:role_change). Обновляем карту; если
+                // сменилась НАША роль — пишем в GroupStore + refreshGroups
+                // (главный экран показывает свою роль на group-чипе).
+                val gid = ev.groupIdHex.lowercase()
+                val target = ev.targetDestHashHex.lowercase()
+                val role = GroupRole.fromU8(ev.newRole)
+                _state.update { st ->
+                    val cur = st.groupMemberRoles[gid] ?: emptyMap()
+                    st.copy(groupMemberRoles = st.groupMemberRoles + (gid to (cur + (target to role))))
+                }
+                val me = myDestHashHex?.lowercase()
+                if (me != null && target == me) {
+                    groupStore.setRole(gid, role)
+                    refreshGroups()
+                }
             }
             else -> {}
         }

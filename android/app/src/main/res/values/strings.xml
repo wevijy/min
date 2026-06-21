@@ -367,6 +367,11 @@
     <string name="group_chat_menu">Меню группы</string>
     <string name="group_chat_remove_member">Удалить участника</string>
     <string name="group_chat_leave">Покинуть группу</string>
+    <string name="group_members_title">Участники</string>
+    <string name="group_members_you">%1$s (вы)</string>
+    <string name="group_members_kick">Исключить</string>
+    <string name="group_members_actions">Действия с участником</string>
+    <string name="group_members_set_role">Назначить: %1$s</string>
     <string name="group_chat_rejoin_banner">Вы снова в группе. Новые сообщения с %1$s</string>
     <string name="group_chat_block_member">Заблокировать</string>
     <string name="group_chat_unblock_member">Разблокировать</string>
