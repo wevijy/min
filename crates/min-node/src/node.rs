@@ -105,6 +105,20 @@ struct PendingRatchetLink {
     pending: crate::link_initiator::PendingLink,
     peer_dest_hash: [u8; 16],
     created_at: tokio::time::Instant,
+    /// A-S1 S3c: `Some` ⇒ restore-mode (initiator держит persisted session,
+    /// LP→`restore_established` без BUNDLE). `None` ⇒ vanilla (BUNDLE handshake).
+    /// На RATCHET_LINK_TTL-expiry restore-pending fallback'ится на свежий
+    /// vanilla-init (responder не дал match → silent-drop → нет LP).
+    restore: Option<RatchetRestorePending>,
+}
+
+/// A-S1 S3c: snapshot+version persisted-сессии, захваченные на send-side при
+/// инициации restore-LR; используются при приходе LP для `restore_established`
+/// (resume без BUNDLE). `version` = `MlsStateRow::version` на момент send'а —
+/// дальнейшие persist'ы инкрементятся от неё (CAS ловит rollback).
+struct RatchetRestorePending {
+    blob: Vec<u8>,
+    version: u64,
 }
 
 /// A-S4c2: TTL ожидания LP для ratchet-Link. Симметрично [`RESOURCE_LINK_TTL`].
@@ -2025,10 +2039,49 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     .collect();
                 for link_id in expired_rl {
                     if let Some(prl) = pending_ratchet_links.remove(&link_id) {
-                        emit(&events_tx, NodeEvent::SecureSessionFailed {
-                            dest_hash: prl.peer_dest_hash,
-                            reason: "ratchet Link handshake timeout (no LinkProof)".into(),
-                        });
+                        if prl.restore.is_some() {
+                            // A-S1 S3c: restore-LR не получил LP — у responder'а нет
+                            // matching persisted state (wiped / vanilla peer) и он
+                            // silent-drop'нул. Fallback на свежий vanilla BUNDLE
+                            // (allow_restore=false ⇒ нет повторного restore → нет
+                            // петли; vanilla-timeout даст честный Failed).
+                            match PublicIdentity::from_bytes(
+                                &prl.pending.responder_long_term_pub,
+                            ) {
+                                Ok(recipient_pub) => {
+                                    info!(
+                                        dest = %hex::encode(prl.peer_dest_hash),
+                                        "A-S1 S3c: restore-LR timeout → vanilla BUNDLE fallback"
+                                    );
+                                    initiate_ratchet_link(
+                                        prl.peer_dest_hash,
+                                        recipient_pub,
+                                        &me,
+                                        &mut ratchet_registry,
+                                        &transport,
+                                        &mut pending_ratchet_links,
+                                        &events_tx,
+                                        &mut store,
+                                        false,
+                                    )
+                                    .await;
+                                }
+                                Err(e) => {
+                                    warn!(error = %e,
+                                        "restore fallback: bad responder pub — Failed");
+                                    emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                        dest_hash: prl.peer_dest_hash,
+                                        reason: "ratchet Link handshake timeout (no LinkProof)"
+                                            .into(),
+                                    });
+                                }
+                            }
+                        } else {
+                            emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                dest_hash: prl.peer_dest_hash,
+                                reason: "ratchet Link handshake timeout (no LinkProof)".into(),
+                            });
+                        }
                     }
                 }
                 // A-S4c2-miss-resume: path не резолвился за TTL → честный Failed
@@ -2349,6 +2402,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 &transport,
                                                 &mut pending_ratchet_links,
                                                 &events_tx,
+                                                &mut store,
+                                                true,
                                             )
                                             .await;
                                         }
@@ -2723,47 +2778,131 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     use crate::link_restore::{
                                         resolve_restore_marker, RestoreOutcome,
                                     };
-                                    match resolve_restore_marker(&marker, &store) {
-                                        RestoreOutcome::DriftDetected {
-                                            peer_credential_pk,
-                                            peer_epoch,
-                                            own_epoch,
-                                        } => {
-                                            tracing::info!(
-                                                ?from,
+                                    // Свести decision к Send-значению ДО любого
+                                    // await: RestoreOutcome::Match держит
+                                    // Box<Session> (min_ratchet::Session !Send) —
+                                    // удержание через .await сделало бы node_loop
+                                    // future !Send. peer_dest (16B) = Send.
+                                    let resume_peer: Option<[u8; 16]> =
+                                        match resolve_restore_marker(&marker, &store) {
+                                            RestoreOutcome::DriftDetected {
+                                                peer_credential_pk,
                                                 peer_epoch,
                                                 own_epoch,
-                                                "restore-LR drift detected, \
-                                                 silent on wire + emit \
-                                                 SessionDesyncDetected"
-                                            );
-                                            emit(
-                                                &events_tx,
-                                                NodeEvent::SessionDesyncDetected {
-                                                    peer_credential_pk,
-                                                    own_epoch,
-                                                    peer_epoch,
-                                                },
-                                            );
-                                        }
-                                        RestoreOutcome::Match { .. } => {
-                                            // Carry [A-S1-resume-fast-path]:
-                                            // Match=full resume требует ratchet-
-                                            // session bypass BUNDLE'а. До S3c
-                                            // silent-drop — initiator timeout'нётся
-                                            // и fallback'нётся на vanilla-LR.
-                                            tracing::debug!(
-                                                ?from,
-                                                "restore-LR match (resume fast-\
-                                                 path carry) — silent drop"
-                                            );
-                                        }
-                                        RestoreOutcome::NoMatch => {
-                                            tracing::debug!(
-                                                ?from,
-                                                "restore-LR no-match — silent drop \
-                                                 (initiator falls back to vanilla)"
-                                            );
+                                            } => {
+                                                tracing::info!(
+                                                    ?from, peer_epoch, own_epoch,
+                                                    "restore-LR drift detected, silent \
+                                                     on wire + emit SessionDesyncDetected"
+                                                );
+                                                emit(&events_tx,
+                                                    NodeEvent::SessionDesyncDetected {
+                                                        peer_credential_pk,
+                                                        own_epoch,
+                                                        peer_epoch,
+                                                    });
+                                                None
+                                            }
+                                            RestoreOutcome::Match {
+                                                peer_credential_pk,
+                                                ..
+                                            } => {
+                                                if peer_credential_pk.len() == 16 {
+                                                    let mut peer_dest = [0u8; 16];
+                                                    peer_dest.copy_from_slice(
+                                                        &peer_credential_pk,
+                                                    );
+                                                    Some(peer_dest)
+                                                } else {
+                                                    tracing::debug!(?from,
+                                                        "restore-LR match non-16B key \
+                                                         — drop");
+                                                    None
+                                                }
+                                            }
+                                            RestoreOutcome::NoMatch => {
+                                                tracing::debug!(?from,
+                                                    "restore-LR no-match — silent drop \
+                                                     (initiator falls back to vanilla)");
+                                                None
+                                            }
+                                        };
+                                    // RestoreOutcome (Box<Session>) уже dropped —
+                                    // теперь безопасно await'ить.
+                                    if let Some(peer_dest) = resume_peer {
+                                        // A-S1 S3c: full resume. Reuse vanilla
+                                        // responder-крипто (LP build+send+register),
+                                        // затем resume session bound к Link'у — без
+                                        // BUNDLE.
+                                        if let Some(outcome) =
+                                            handle_incoming_link_request(
+                                                &lr, &me, &my_lxmf_dest,
+                                                my_propagation_dest.as_ref(),
+                                                &transport, from, &mut link_registry,
+                                            ).await
+                                        {
+                                            if let Some(dk) = link_registry
+                                                .derived_key(&outcome.link_id)
+                                            {
+                                                // R4b-integ symmetry: пир может
+                                                // слать Resource поверх Link'а.
+                                                resource_links
+                                                    .entry(outcome.link_id)
+                                                    .or_insert_with(|| {
+                                                        ResourceLinkContext::new(dk)
+                                                    });
+                                                emit(&events_tx,
+                                                    NodeEvent::LinkEstablished {
+                                                        link_id: outcome.link_id,
+                                                        role: outcome.role,
+                                                    });
+                                                match store
+                                                    .mls_state_load(&peer_dest)
+                                                {
+                                                    Ok(Some(row)) => {
+                                                        match ratchet_registry
+                                                            .restore_established(
+                                                                peer_dest,
+                                                                &row.blob,
+                                                                outcome.link_id,
+                                                                dk,
+                                                                crate::events::
+                                                                    LinkRole::Responder,
+                                                                row.version,
+                                                            )
+                                                        {
+                                                            Ok(()) => {
+                                                                emit(&events_tx,
+                                                                    NodeEvent::
+                                                                    SecureSessionEstablished {
+                                                                        dest_hash:
+                                                                            peer_dest,
+                                                                        role:
+                                                                            crate::events::
+                                                                            LinkRole::Responder,
+                                                                    });
+                                                                info!(
+                                                                    peer = %hex::encode(
+                                                                        peer_dest),
+                                                                    link_id = %hex::encode(
+                                                                        outcome.link_id),
+                                                                    "A-S1 S3c: restore-LR \
+                                                                     match → resumed \
+                                                                     (responder, no BUNDLE)"
+                                                                );
+                                                            }
+                                                            Err(e) => warn!(error = %e,
+                                                                "restore_established \
+                                                                 (responder) failed"),
+                                                        }
+                                                    }
+                                                    _ => warn!(
+                                                        peer = %hex::encode(peer_dest),
+                                                        "restore-LR matched but mls_state \
+                                                         row vanished — drop"
+                                                    ),
+                                                }
+                                            }
                                         }
                                     }
                                     continue;
@@ -2874,6 +3013,52 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 link_id,
                                                 role: crate::events::LinkRole::Initiator,
                                             });
+                                            if let Some(rp) = &prl.restore {
+                                                // A-S1 S3c: resume persisted
+                                                // session bound to this fresh
+                                                // Link — skip BUNDLE. Обе стороны
+                                                // достигают Established сразу.
+                                                match ratchet_registry
+                                                    .restore_established(
+                                                        prl.peer_dest_hash,
+                                                        &rp.blob,
+                                                        link_id,
+                                                        dk,
+                                                        crate::events::LinkRole::Initiator,
+                                                        rp.version,
+                                                    )
+                                                {
+                                                    Ok(()) => {
+                                                        emit(&events_tx,
+                                                            NodeEvent::SecureSessionEstablished {
+                                                                dest_hash:
+                                                                    prl.peer_dest_hash,
+                                                                role: crate::events::
+                                                                    LinkRole::Initiator,
+                                                            });
+                                                        info!(
+                                                            dest = %hex::encode(
+                                                                prl.peer_dest_hash),
+                                                            link_id = %hex::encode(link_id),
+                                                            "A-S1 S3c: Link up → session \
+                                                             resumed (initiator, no BUNDLE)"
+                                                        );
+                                                    }
+                                                    Err(e) => {
+                                                        warn!(error = %e,
+                                                            "ratchet restore_established \
+                                                             (initiator) failed");
+                                                        emit(&events_tx,
+                                                            NodeEvent::SecureSessionFailed {
+                                                                dest_hash:
+                                                                    prl.peer_dest_hash,
+                                                                reason: format!(
+                                                                    "restore_established: {e}"
+                                                                ),
+                                                            });
+                                                    }
+                                                }
+                                            } else {
                                             match ratchet_registry
                                                 .on_link_established_as_initiator(
                                                     prl.peer_dest_hash, link_id,
@@ -2916,6 +3101,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             ),
                                                         });
                                                 }
+                                            }
                                             }
                                         }
                                         None => {
@@ -3083,6 +3269,7 @@ pub fn open_store(path: &std::path::Path) -> Result<min_store::Store> {
 /// Зовётся из `EstablishSecureSession` (HIT) и из MISS-resume (после
 /// path-resolution на `AnnounceReceived`). На ошибке `start_initiator`
 /// эмитит `SecureSessionFailed`. Mirror R4b-integ HIT-large-attach initiator.
+#[allow(clippy::too_many_arguments)]
 async fn initiate_ratchet_link<T: Transport>(
     dest_hash: [u8; 16],
     recipient_pub: PublicIdentity,
@@ -3091,7 +3278,56 @@ async fn initiate_ratchet_link<T: Transport>(
     transport: &T,
     pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
     events_tx: &Option<EventSink>,
+    // `&mut` (не `&`): Store не Sync (RefCell) ⇒ `&Store` !Send ⇒ future !Send
+    // при await внутри node_loop. `&mut Store` Send (Store: Send).
+    store: &mut min_store::Store,
+    allow_restore: bool,
 ) {
+    // A-S1 S3c: если есть persisted MLS-session с пиром — пробуем resume без
+    // BUNDLE через restore-LR (epoch+fingerprint marker). Responder через
+    // `resolve_restore_marker` ищет match; нет match'а → silent-drop → нет LP
+    // → RATCHET_LINK_TTL fallback'ит на vanilla (allow_restore=false). Locked
+    // store / битый snapshot → молча vanilla. start_initiator НЕ зовём в
+    // restore-режиме (BUNDLE-handshake не используется; на LP идёт
+    // `restore_established`).
+    if allow_restore {
+        if let Ok(Some(row)) = store.mls_state_load(&dest_hash) {
+            // Session (!Send) роняем сразу после извлечения fingerprint — иначе
+            // удержание через transport.broadcast().await сделало бы future !Send.
+            let fp_opt = min_ratchet::Session::from_snapshot(&row.blob)
+                .ok()
+                .map(|s| s.state_fingerprint());
+            if let Some(fp) = fp_opt {
+                let built = crate::link_initiator::build_restore_link_request(
+                    dest_hash,
+                    recipient_pub.to_bytes(),
+                    fp,
+                );
+                let expected_link_id = built.pending.expected_link_id;
+                transport.broadcast(built.lr.to_bytes()).await;
+                pending_ratchet_links.insert(
+                    expected_link_id,
+                    PendingRatchetLink {
+                        pending: built.pending,
+                        peer_dest_hash: dest_hash,
+                        created_at: tokio::time::Instant::now(),
+                        restore: Some(RatchetRestorePending {
+                            blob: row.blob,
+                            version: row.version,
+                        }),
+                    },
+                );
+                info!(
+                    dest = %hex::encode(dest_hash),
+                    link_id = %hex::encode(expected_link_id),
+                    epoch = fp.epoch,
+                    "A-S1 S3c: secure session → restore-Link initiated (resume on match)"
+                );
+                return;
+            }
+        }
+    }
+    // Vanilla path: fresh BUNDLE handshake.
     if let Err(e) = ratchet_registry.start_initiator(dest_hash, me) {
         emit(
             events_tx,
@@ -3112,6 +3348,7 @@ async fn initiate_ratchet_link<T: Transport>(
             pending: built_lr.pending,
             peer_dest_hash: dest_hash,
             created_at: tokio::time::Instant::now(),
+            restore: None,
         },
     );
     info!(
@@ -3832,6 +4069,8 @@ async fn handle_command<T: Transport>(
                         transport,
                         pending_ratchet_links,
                         events_tx,
+                        store,
+                        true,
                     )
                     .await;
                 }
