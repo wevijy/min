@@ -395,6 +395,11 @@
     <string name="group_leave_confirm">Покинуть</string>
     <!-- UX-unified: пусто на главной + bottom-sheet нового разговора -->
     <string name="chats_empty">Здесь появятся ваши чаты, группы и каналы. Нажмите +, чтобы начать.</string>
+    <!-- MSGR-SEARCH: глобальный поиск по сообщениям -->
+    <string name="search_hint">Поиск по сообщениям</string>
+    <string name="search_clear">Очистить</string>
+    <string name="search_no_results">Ничего не найдено</string>
+    <string name="search_you_prefix">Вы:</string>
     <string name="new_conv_title">Новый разговор</string>
     <string name="new_conv_chat_title">Новый чат</string>
     <string name="new_conv_chat_sub">Личный 1:1 чат с контактом</string>

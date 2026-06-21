@@ -392,6 +392,11 @@
     <string name="group_leave_confirm">Leave</string>
     <!-- UX-unified: empty main feed + new-conversation bottom sheet -->
     <string name="chats_empty">Your chats, groups and channels appear here. Tap + to start.</string>
+    <!-- MSGR-SEARCH: global message search -->
+    <string name="search_hint">Search messages</string>
+    <string name="search_clear">Clear</string>
+    <string name="search_no_results">Nothing found</string>
+    <string name="search_you_prefix">You:</string>
     <string name="new_conv_title">New conversation</string>
     <string name="new_conv_chat_title">New chat</string>
     <string name="new_conv_chat_sub">Direct 1:1 chat with a contact</string>

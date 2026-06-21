@@ -18,16 +18,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.InviteUri
 import org.min.android.R
+import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
@@ -84,6 +89,20 @@ fun ChatListScreen(
     var showNewConv by remember { mutableStateOf(false) }
     // F10 S4b: pending invite, requires user confirmation перед accept'ом.
     var pendingInvite by remember { mutableStateOf<InviteUri?>(null) }
+    // MSGR-SEARCH: глобальный поиск по сообщениям. rememberSaveable — переживает
+    // recreate (поворот/scan-QR). Пустой запрос ⇒ обычная лента; иначе результаты.
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<MsgSearchResult>>(emptyList()) }
+    // Debounce: не дёргаем FFI на каждый символ (decode-on-query расшифровывает).
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) {
+            searchResults = emptyList()
+        } else {
+            kotlinx.coroutines.delay(250)
+            searchResults = nodeVm.searchMessages(q)
+        }
+    }
     if (showNewChat) {
         NewChatDialog(
             onDismiss = { showNewChat = false },
@@ -168,9 +187,52 @@ fun ChatListScreen(
                 style = MaterialTheme.typography.displaySmall,
             )
         }
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            singleLine = true,
+            placeholder = { Text(stringResource(R.string.search_hint)) },
+            leadingIcon = {
+                Icon(Icons.Default.Search, contentDescription = null)
+            },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.search_clear),
+                        )
+                    }
+                }
+            },
+        )
         NetworkBanner(peerCount = ui.peers.size)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (feed.isEmpty()) {
+            if (searchQuery.isNotBlank()) {
+                // MSGR-SEARCH: режим результатов. Каждое совпадение → открыть чат.
+                if (searchResults.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            stringResource(R.string.search_no_results),
+                            color = MaterialTheme.minColors.text2,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(32.dp),
+                        )
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(searchResults, key = { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }) { hit ->
+                            SearchResultRow(
+                                hit = hit,
+                                onOpen = { onOpenChat(hit.peerHashHex, hit.peerName) },
+                            )
+                        }
+                    }
+                }
+            } else if (feed.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         stringResource(R.string.chats_empty),
@@ -359,6 +421,61 @@ private fun FeedRow(
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * MSGR-SEARCH: строка результата поиска. Аватар чата + имя + дата, под ним —
+ * текст совпавшего сообщения (с префиксом «Вы:» для исходящих). Тап открывает
+ * соответствующий чат.
+ */
+@Composable
+private fun SearchResultRow(
+    hit: MsgSearchResult,
+    onOpen: () -> Unit,
+) {
+    val snippet = if (hit.mine) {
+        stringResource(R.string.search_you_prefix) + " " + hit.text
+    } else {
+        hit.text
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Avatar(name = hit.peerName, size = 46.dp)
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    hit.peerName,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault())
+                        .format(java.util.Date(hit.timeMs)),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Text(
+                snippet,
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

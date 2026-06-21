@@ -48,6 +48,20 @@ import uniffi.min_ffi.SendStatus
 data class NearbyPeer(val hashHex: String, val name: String)
 
 /**
+ * MSGR-SEARCH: одно совпадение глобального поиска по телам сообщений 1:1-чатов.
+ * `peerName` — уже разрешённое имя чата (для отображения), `peerHashHex` — ключ
+ * для открытия чата, `mine` — направление, `text` — расшифрованное тело, `timeMs`
+ * — время сообщения.
+ */
+data class MsgSearchResult(
+    val peerHashHex: String,
+    val peerName: String,
+    val mine: Boolean,
+    val text: String,
+    val timeMs: Long,
+)
+
+/**
  * GROUP-FS F11-S5: одно application-сообщение MLS-группы (live-only,
  * без persist'а — mirror [ChannelPost]). `senderHex` — LXMF dest_hash
  * автора (или нас, при local-echo). `timeMs` — wallclock приёма/отправки.
@@ -847,6 +861,32 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 getApplication<MinApp>().nodeApi.attachmentFor(identity, peerHashHex, mine, lxmfTs)
             }.onFailure { Timber.w(it, "attachment load failed") }.getOrNull()
+        }
+    }
+
+    /**
+     * MSGR-SEARCH: глобальный подстроковый поиск по телам сообщений ВСЕХ
+     * 1:1-чатов (decode-on-query над Tier-2 sealed в Rust-слое). Возвращает
+     * совпадения с разрешённым именем чата, свежие-первыми; пустой/blank
+     * запрос → пустой список. Off-Main (Dispatchers.IO): FFI открывает Store
+     * и расшифровывает тела. До onboarding (`activeIdentity == null`) → пусто.
+     */
+    suspend fun searchMessages(query: String): List<MsgSearchResult> {
+        if (query.isBlank()) return emptyList()
+        val identity = getApplication<MinApp>().activeIdentity ?: return emptyList()
+        val hits = withContext(Dispatchers.IO) {
+            runCatching {
+                getApplication<MinApp>().nodeApi.searchMessages(identity, query, SEARCH_LIMIT)
+            }.onFailure { Timber.w(it, "search failed") }.getOrNull()
+        } ?: return emptyList()
+        return hits.map {
+            MsgSearchResult(
+                peerHashHex = it.peerHashHex,
+                peerName = nameFor(it.peerHashHex),
+                mine = it.mine,
+                text = it.text,
+                timeMs = it.timestampMs,
+            )
         }
     }
 
@@ -1994,6 +2034,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val ASPECT = "delivery"
         const val HISTORY_LIMIT = 500u
+        // MSGR-SEARCH: кап на число совпадений глобального поиска (свежие-первыми).
+        const val SEARCH_LIMIT = 200u
         // UI-4 / R-S4: cap на single-roster history hydrate (zip с RAM
         // буфером ChannelPost; больше — пользователь scroll'ит вниз).
         const val ROSTER_POSTS_LIMIT = 200
