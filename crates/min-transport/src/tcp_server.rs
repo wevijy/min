@@ -72,6 +72,14 @@ pub enum SendError {
 type PeerOutbound = mpsc::Sender<Arc<Vec<u8>>>;
 type PeerMap = Arc<Mutex<HashMap<SocketAddr, PeerOutbound>>>;
 
+/// Захватить peers-map, восстанавливаясь после poison. Содержимое карты —
+/// `HashMap` отправных каналов, не имеющая panic-инвариантов: poison лишь
+/// сигнализирует, что поток упал с захваченным lock'ом. Продолжаем с тем же
+/// содержимым вместо каскадного аборта всего транспорта (PROD-POLISH).
+fn lock_peers(peers: &PeerMap) -> std::sync::MutexGuard<'_, HashMap<SocketAddr, PeerOutbound>> {
+    peers.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Клонируемая часть `ServerHandle`, экспонирующая только send-операции.
 ///
 /// CLI клонирует это в обработчики (например, `handle_incoming_link_request`),
@@ -86,7 +94,7 @@ impl ServerSender {
     /// `LinkProof` к автору `LinkRequest`, data к конкретному назначению, и т.п.
     pub async fn send_to_peer(&self, addr: SocketAddr, bytes: Vec<u8>) -> Result<(), SendError> {
         let tx = {
-            let map = self.peers.lock().expect("peers mutex poisoned");
+            let map = lock_peers(&self.peers);
             map.get(&addr).cloned()
         };
         let Some(tx) = tx else {
@@ -104,7 +112,7 @@ impl ServerSender {
     pub async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         let arc = Arc::new(bytes);
         let snapshot: Vec<PeerOutbound> = {
-            let map = self.peers.lock().expect("peers mutex poisoned");
+            let map = lock_peers(&self.peers);
             map.values().cloned().collect()
         };
         let mut sent = 0;
@@ -121,7 +129,7 @@ impl ServerSender {
     pub async fn broadcast_except(&self, except: SocketAddr, bytes: Vec<u8>) -> usize {
         let arc = Arc::new(bytes);
         let snapshot: Vec<(SocketAddr, PeerOutbound)> = {
-            let map = self.peers.lock().expect("peers mutex poisoned");
+            let map = lock_peers(&self.peers);
             map.iter()
                 .filter(|(addr, _)| **addr != except)
                 .map(|(a, tx)| (*a, tx.clone()))
@@ -138,7 +146,7 @@ impl ServerSender {
 
     /// Сколько peer'ов сейчас подключено.
     pub fn peer_count(&self) -> usize {
-        self.peers.lock().expect("peers mutex poisoned").len()
+        lock_peers(&self.peers).len()
     }
 }
 
@@ -235,10 +243,7 @@ async fn accept_loop(
         info!(%peer_addr, "TCP peer accepted");
 
         let (out_tx, out_rx) = mpsc::channel::<Arc<Vec<u8>>>(OUTBOUND_PEER_CAPACITY);
-        peers
-            .lock()
-            .expect("peers mutex poisoned")
-            .insert(peer_addr, out_tx);
+        lock_peers(&peers).insert(peer_addr, out_tx);
 
         match events_tx.try_send(ServerEvent::PeerConnected { from: peer_addr }) {
             Ok(()) => {}
@@ -253,10 +258,7 @@ async fn accept_loop(
         let ifac_for_peer = ifac.clone();
         tokio::spawn(async move {
             let exit = handle_peer(stream, peer_addr, events.clone(), out_rx, ifac_for_peer).await;
-            peers_for_handle
-                .lock()
-                .expect("peers mutex poisoned")
-                .remove(&peer_addr);
+            lock_peers(&peers_for_handle).remove(&peer_addr);
             match exit {
                 Err(e) => debug!(%peer_addr, error = %e, "peer connection ended"),
                 Ok(()) => debug!(%peer_addr, "peer connection ended"),
