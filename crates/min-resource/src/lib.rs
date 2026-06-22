@@ -22,6 +22,7 @@
 //! константы [`consts`] (деривация SDU/window/таймауты записана один
 //! раз — анти-дрейф). Кодек/SM — R1/R2/R3 (carry, Tasks #1–#5).
 
+pub mod compress;
 pub mod consts;
 pub mod hash;
 pub mod receiver;

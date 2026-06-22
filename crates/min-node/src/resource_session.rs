@@ -95,10 +95,14 @@ impl ResourceLinkState {
         resource_random: &[u8],
     ) -> Result<(Vec<u8>, OutPacket), String> {
         let token = self.token()?;
+        // P2 (roadmap §4.3): условное bz2 по RNS-семантике (жмём только
+        // если выгодно). Byte-compatible — приёмник уже декомпрессит по
+        // флагу `c`; hash считается над сырым `data` на обеих сторонах.
+        let (stream, compressed) = min_resource::compress::auto_compress(data);
         let (sender, adv) = ResourceSender::new(
-            data,
-            data, // payload_stream = raw (НЕ double-compress: Resource auto-... — R3 без compress-флага; bz2 = R4-carry)
-            false,
+            data,    // original (для resource_hash — над сырым)
+            &stream, // payload_stream: bz2 либо raw
+            compressed,
             prefix_random,
             resource_random,
             SDU,
@@ -725,5 +729,24 @@ mod tests {
             .expect("start_send");
         let got = pump_lossy(&mut a, &mut b, adv, 3);
         assert_eq!(got, payload, "потерянный part восстановлен через tick re-request");
+    }
+
+    /// P2 (roadmap §4.3): сильно сжимаемый Resource идёт через bz2
+    /// (`start_send` выставит `c=true`) и собирается байт-в-байт.
+    /// Рассогласование флага дало бы hash-mismatch → `Corrupt` → pump
+    /// не сошёлся бы; успешный round-trip валидирует seam compress↔
+    /// decompress сквозь шифрование/нарезку.
+    #[test]
+    fn compressible_resource_roundtrips_via_bz2() {
+        let dk = [0x77u8; 64];
+        let mut a = ResourceLinkState::new(dk);
+        let mut b = ResourceLinkState::new(dk);
+        // 20 KB повтора → bz2 ужмёт многократно (см. compress unit-тест).
+        let payload = vec![0xCDu8; 20_000];
+        let (_h, adv) = a
+            .start_send(&payload, &[2, 2, 2, 2], &[7, 7, 7, 7])
+            .expect("start_send");
+        let got = pump(&mut a, &mut b, adv);
+        assert_eq!(got, payload, "сжатый Resource собрался байт-в-байт");
     }
 }
