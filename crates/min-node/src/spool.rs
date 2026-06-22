@@ -10,18 +10,30 @@
 //!
 //! Формат (versioned, length-prefixed; локальный, НЕ wire ⇒ без golden-cross):
 //! ```text
-//! ver(1)=1 | source_hash(16) | received_at(i64 BE,8) | lxmf_ts(f64 BE,8)
+//! ver(1) | source_hash(16) | received_at(i64 BE,8) | lxmf_ts(f64 BE,8)
 //!   | ttl: flag(1) [+ u32 BE]
-//!   | title: flag(1) [+ u32 BE len + bytes]
-//!   | reply_quote: flag(1) [+ u32 BE len + bytes]
+//!   | title: opt_blob
+//!   | reply_quote: opt_blob
+//!   | [ver≥2] image: opt_attach   (type:String + bytes)
+//!   | [ver≥2] file:  opt_attach   (name:String + bytes)
 //!   | content: u32 BE len + bytes   (always last)
 //! ```
+//! `opt_blob` = flag(1) [+ u32 BE len + bytes]; `opt_attach` = flag(1)
+//! [+ u32 BE name_len + name + u32 BE bytes_len + bytes].
+//!
+//! **Версии:** v1 (legacy) = без attachment-полей — старые spool-строки,
+//! записанные до attachment-follow-up, остаются drainable (decode читает их
+//! как `image=None`/`file=None`). v2 (текущий encode) несёт inline-вложение,
+//! чтобы фото/файл, пришедшие при залоченном DEK, не терялись на drain.
 
 use min_crypto::identity_crypto::{self, IdentityCryptoError};
 use min_identity::{PrivateIdentity, PublicIdentity};
 use thiserror::Error;
 
-const SPOOL_VER: u8 = 1;
+/// Текущая версия записи (encode пишет её). v1 принимается на decode для
+/// обратной совместимости со строками, записанными до attachment-follow-up.
+const SPOOL_VER: u8 = 2;
+const SPOOL_VER_LEGACY: u8 = 1;
 
 #[derive(Debug, Error)]
 pub enum SpoolError {
@@ -33,9 +45,9 @@ pub enum SpoolError {
     Decrypt(#[from] IdentityCryptoError),
 }
 
-/// Достаточный для восстановления `inbox_insert`(+meta) снимок входящего LXMF.
-/// Поля 1:1 с тем, что пишет `handlers.rs` (inbox_insert + set_expires +
-/// set_reply_quote + set_lxmf_timestamp).
+/// Достаточный для восстановления `inbox_insert_full` снимок входящего LXMF.
+/// Поля 1:1 с тем, что пишет `handlers.rs` (один атомарный `inbox_insert_full`:
+/// content/title/reply_quote/ttl/lxmf_timestamp + inline image/file).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpoolRecord {
     pub source_hash: [u8; 16],
@@ -45,10 +57,15 @@ pub struct SpoolRecord {
     pub ttl_secs: Option<u32>,
     pub reply_quote: Option<Vec<u8>>,
     pub lxmf_timestamp: f64,
+    /// Inline-картинка `(mime_type, bytes)` (`lxmf.image`), v2+.
+    pub image: Option<(String, Vec<u8>)>,
+    /// Первый inline-файл `(name, bytes)` (`lxmf.files.first()`), v2+.
+    /// inbox персистит только один файл ⇒ спулим только первый (паритет).
+    pub file: Option<(String, Vec<u8>)>,
 }
 
 impl SpoolRecord {
-    /// Сериализовать в length-prefixed байты (см. модульный формат).
+    /// Сериализовать в length-prefixed байты v2 (см. модульный формат).
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(34 + self.content.len());
         out.push(SPOOL_VER);
@@ -64,6 +81,8 @@ impl SpoolRecord {
         }
         put_opt_blob(&mut out, self.title.as_deref());
         put_opt_blob(&mut out, self.reply_quote.as_deref());
+        put_opt_attach(&mut out, self.image.as_ref());
+        put_opt_attach(&mut out, self.file.as_ref());
         // content — всегда, последним.
         out.extend_from_slice(&(self.content.len() as u32).to_be_bytes());
         out.extend_from_slice(&self.content);
@@ -71,10 +90,11 @@ impl SpoolRecord {
     }
 
     /// Разобрать обратно. Loud на любой обрезке/мусоре (не silent-default).
+    /// Принимает v1 (без вложений) и v2 (с вложениями).
     pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
         let mut c = Cursor { buf, pos: 0 };
         let ver = c.u8()?;
-        if ver != SPOOL_VER {
+        if ver != SPOOL_VER && ver != SPOOL_VER_LEGACY {
             return Err(SpoolError::BadVersion(ver));
         }
         let source_hash = c.array16()?;
@@ -87,9 +107,25 @@ impl SpoolRecord {
         };
         let title = c.opt_blob()?;
         let reply_quote = c.opt_blob()?;
+        // v1-строки не несут attachment-полей — content идёт сразу.
+        let (image, file) = if ver == SPOOL_VER {
+            (c.opt_attach()?, c.opt_attach()?)
+        } else {
+            (None, None)
+        };
         let clen = u32::from_be_bytes(c.take(4)?.try_into().unwrap()) as usize;
         let content = c.take(clen)?.to_vec();
-        Ok(SpoolRecord { source_hash, title, content, received_at, ttl_secs, reply_quote, lxmf_timestamp })
+        Ok(SpoolRecord {
+            source_hash,
+            title,
+            content,
+            received_at,
+            ttl_secs,
+            reply_quote,
+            lxmf_timestamp,
+            image,
+            file,
+        })
     }
 }
 
@@ -118,6 +154,22 @@ fn put_opt_blob(out: &mut Vec<u8>, blob: Option<&[u8]>) {
     }
 }
 
+/// `(String, Vec<u8>)` пара (image type+bytes / file name+bytes): presence-flag,
+/// затем name/type как length-prefixed blob, затем bytes как length-prefixed blob.
+fn put_opt_attach(out: &mut Vec<u8>, attach: Option<&(String, Vec<u8>)>) {
+    match attach {
+        Some((name, bytes)) => {
+            out.push(1);
+            let nb = name.as_bytes();
+            out.extend_from_slice(&(nb.len() as u32).to_be_bytes());
+            out.extend_from_slice(nb);
+            out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            out.extend_from_slice(bytes);
+        }
+        None => out.push(0),
+    }
+}
+
 struct Cursor<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -139,10 +191,25 @@ impl<'a> Cursor<'a> {
     fn array16(&mut self) -> Result<[u8; 16], SpoolError> {
         Ok(self.take(16)?.try_into().unwrap())
     }
+    fn u32_len(&mut self) -> Result<usize, SpoolError> {
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().unwrap()) as usize)
+    }
     fn opt_blob(&mut self) -> Result<Option<Vec<u8>>, SpoolError> {
         if self.u8()? == 1 {
-            let len = u32::from_be_bytes(self.take(4)?.try_into().unwrap()) as usize;
+            let len = self.u32_len()?;
             Ok(Some(self.take(len)?.to_vec()))
+        } else {
+            Ok(None)
+        }
+    }
+    fn opt_attach(&mut self) -> Result<Option<(String, Vec<u8>)>, SpoolError> {
+        if self.u8()? == 1 {
+            let nlen = self.u32_len()?;
+            let name = String::from_utf8(self.take(nlen)?.to_vec())
+                .map_err(|_| SpoolError::BadRecord("attach name not utf8"))?;
+            let blen = self.u32_len()?;
+            let bytes = self.take(blen)?.to_vec();
+            Ok(Some((name, bytes)))
         } else {
             Ok(None)
         }
@@ -162,6 +229,8 @@ mod tests {
             ttl_secs: ttl,
             reply_quote: rq.map(|r| r.to_vec()),
             lxmf_timestamp: 1_700_000_000.5,
+            image: None,
+            file: None,
         }
     }
 
@@ -181,9 +250,49 @@ mod tests {
     }
 
     #[test]
+    fn codec_roundtrip_with_attachments() {
+        let mut rec = sample(b"see photo", Some(b"Bob"), Some(60), Some(b"q"));
+        rec.image = Some(("image/png".to_string(), vec![0x89, 0x50, 0x4E, 0x47, 0u8, 1, 2, 3]));
+        rec.file = Some(("doc.pdf".to_string(), vec![0xFF; 1024]));
+        let back = SpoolRecord::decode(&rec.encode()).unwrap();
+        assert_eq!(rec, back);
+
+        // только image / только file / пустые байты.
+        let mut img_only = sample(b"", None, None, None);
+        img_only.image = Some(("image/jpeg".to_string(), vec![]));
+        assert_eq!(SpoolRecord::decode(&img_only.encode()).unwrap(), img_only);
+
+        let mut file_only = sample(b"x", Some(b"t"), None, None);
+        file_only.file = Some(("名前.bin".to_string(), vec![7, 7, 7]));
+        assert_eq!(SpoolRecord::decode(&file_only.encode()).unwrap(), file_only);
+    }
+
+    #[test]
+    fn v1_legacy_record_decodes_without_attachments() {
+        // Сэмулировать строку v1 (записанную старым кодом): тот же префикс, но
+        // version-байт=1 и БЕЗ двух opt_attach перед content.
+        let rec = sample(b"legacy body", Some(b"Old"), Some(10), Some(b"oldq"));
+        let mut v1 = Vec::new();
+        v1.push(SPOOL_VER_LEGACY);
+        v1.extend_from_slice(&rec.source_hash);
+        v1.extend_from_slice(&rec.received_at.to_be_bytes());
+        v1.extend_from_slice(&rec.lxmf_timestamp.to_be_bytes());
+        v1.push(1);
+        v1.extend_from_slice(&10u32.to_be_bytes());
+        put_opt_blob(&mut v1, rec.title.as_deref());
+        put_opt_blob(&mut v1, rec.reply_quote.as_deref());
+        v1.extend_from_slice(&(rec.content.len() as u32).to_be_bytes());
+        v1.extend_from_slice(&rec.content);
+
+        let back = SpoolRecord::decode(&v1).unwrap();
+        assert_eq!(back, rec, "v1 декодится как v2 с image/file=None");
+    }
+
+    #[test]
     fn seal_to_self_roundtrip() {
         let me = PrivateIdentity::generate();
-        let rec = sample(b"secret while locked", Some(b"Alice"), Some(60), None);
+        let mut rec = sample(b"secret while locked", Some(b"Alice"), Some(60), None);
+        rec.image = Some(("image/png".to_string(), vec![1, 2, 3, 4]));
         let sealed = seal_to_self(&me.public(), &rec);
         // Запечатано публичным, распечатано приватным — тем же identity.
         let back = unseal(&me, &sealed).unwrap();
@@ -200,7 +309,9 @@ mod tests {
 
     #[test]
     fn decode_truncated_is_loud() {
-        let bytes = sample(b"payload", Some(b"t"), Some(1), None).encode();
+        let mut rec = sample(b"payload", Some(b"t"), Some(1), None);
+        rec.image = Some(("image/png".to_string(), vec![9; 16]));
+        let bytes = rec.encode();
         for cut in [0, 1, 10, bytes.len() - 1] {
             assert!(SpoolRecord::decode(&bytes[..cut]).is_err(), "cut={cut} should fail");
         }
@@ -209,7 +320,7 @@ mod tests {
     #[test]
     fn decode_bad_version_rejected() {
         let mut bytes = sample(b"p", None, None, None).encode();
-        bytes[0] = 2;
-        assert!(matches!(SpoolRecord::decode(&bytes), Err(SpoolError::BadVersion(2))));
+        bytes[0] = 9;
+        assert!(matches!(SpoolRecord::decode(&bytes), Err(SpoolError::BadVersion(9))));
     }
 }

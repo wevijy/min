@@ -149,10 +149,10 @@ pub fn handle_incoming_announce(
 /// при locked) и кладём raw в opaque `spool_append` (пишет при locked).
 /// `drain_inbound_spool` на foreground распечатает приватным ключом и перенесёт
 /// в inbox + emit. Возвращает `true`, если запись ушла в spool. Любая иная
-/// ошибка (или toggle OFF) — текущий warn+drop. Скоуп — только direct-LXMF
-/// (`handle_incoming_data`); Resource/attachment-путь (`ingest_link_lxmf`) —
-/// follow-up (`SpoolRecord` не несёт image/files). См.
-/// `plans/sealed-inbound-spool.md`.
+/// ошибка (или toggle OFF) — текущий warn+drop. Скоуп — direct-LXMF
+/// (`handle_incoming_data`), включая inline image/files (`SpoolRecord` v2 несёт
+/// их); Resource-over-Link путь (`ingest_link_lxmf`) — отдельный follow-up
+/// (нет `me`/toggle в его сигнатуре). См. `plans/sealed-inbound-spool.md`.
 /// SEC flood-guard: максимум записей в `inbound_spool` (каждая — sealed DM
 /// ≤ нескольких КБ ⇒ суммарно ~единицы МБ). Переполнение = drop как до spool.
 const MAX_SPOOL_ROWS: i64 = 500;
@@ -201,6 +201,10 @@ fn spool_locked_inbound(
         ttl_secs: lxmf.ttl_secs,
         reply_quote,
         lxmf_timestamp: lxmf.timestamp,
+        // FT-net4 bug-2/7 follow-up: inline-вложения переживают locked-DEK.
+        // inbox персистит лишь первый файл ⇒ спулим первый (паритет drain).
+        image: lxmf.image.clone(),
+        file: lxmf.files.first().cloned(),
     };
     let sealed = crate::spool::seal_to_self(&me.public(), &rec);
     match store.spool_append(&sealed, received_at) {
@@ -416,21 +420,15 @@ pub fn handle_incoming_data(
                     Ok(_inbox_id) => {}
                     // FT-net4 bug-2/7: Err(Locked) (фон, DEK свёрнут) + toggle ON
                     // ⇒ в sealed spool вместо drop; иначе warn+drop (внутри хелпера).
-                    // ВАЖНО: спулим ТОЛЬКО plain text-DM. Исключаем два класса —
-                    // оба ушли бы в spool как text-only (SpoolRecord не несёт ни
-                    // group-полей, ни image/files) ⇒ silent-loss, тот же класс,
-                    // что и у ingest_link_lxmf (advisor):
-                    //  1. group-meta (kp/welcome/commit/group_msg/...) — empty-
-                    //     content долетают сюда; спул+suppress сломал бы
-                    //     `handle_incoming_group_meta` (node.rs гейтит
-                    //     `if let Some(lxmf)`), потеряв MLS-handshake в фоне.
-                    //  2. inline-вложения (image/files) — МАЛЕНЬКИЕ едут
-                    //     opportunistic (`build_lxmf_datapacket_with_attachments`
-                    //     → plain DataPacket), т.е. реально доходят сюда; спул
-                    //     выкинул бы картинку, drain выдал бы текст без неё.
-                    // Оба класса → НЕ спулим и НЕ подавляем out.lxmf (прежнее
-                    // поведение: live-emit, без persist — attachment-в-фоне =
-                    // тот же follow-up, что ingest_link_lxmf).
+                    // Спулим text-DM И inline-вложения — opportunistic image/files
+                    // (`build_lxmf_datapacket_with_attachments` → plain DataPacket)
+                    // долетают сюда, а `SpoolRecord` v2 их несёт ⇒ drain восстановит
+                    // фото/файл. Исключаем ОДИН класс — group-meta (kp/welcome/
+                    // commit/group_msg/...): empty-content долетают сюда, но спул+
+                    // suppress сломал бы `handle_incoming_group_meta` (node.rs гейтит
+                    // `if let Some(lxmf)`), потеряв MLS-handshake в фоне. Resource-
+                    // over-Link (крупные вложения) — отдельный follow-up в
+                    // `ingest_link_lxmf` (нет `me`/toggle в его сигнатуре).
                     Err(e) => {
                         let is_group_related = lxmf.kp_request
                             || lxmf.kp_response.is_some()
@@ -441,11 +439,10 @@ pub fn handle_incoming_data(
                             || lxmf.mls_left.is_some()
                             || lxmf.mls_kicked.is_some()
                             || lxmf.qr_invite_token.is_some();
-                        let has_attachment = lxmf.image.is_some() || !lxmf.files.is_empty();
-                        if is_group_related || has_attachment {
+                        if is_group_related {
                             warn!(error = %e,
-                                "inbox_insert Locked для group-meta/attachment — drop \
-                                 (не спулим; SpoolRecord несёт лишь text/title/quote)");
+                                "inbox_insert Locked для group-meta — drop (спул+\
+                                 suppress сломал бы MLS-handshake в фоне)");
                         } else {
                             spooled = spool_locked_inbound(
                                 s, &e, me, background_delivery, &lxmf, received_at,
@@ -1497,13 +1494,12 @@ mod channel_post_tests {
         );
     }
 
-    /// FT-net4 bug-2/7 regression: opportunistic DM с inline-вложением при
-    /// locked-Store + bg ON НЕ должен спулиться (SpoolRecord не несёт image/
-    /// files) — иначе drain выдал бы текст без картинки = silent attachment-
-    /// loss. out.lxmf сохранён (прежнее lossy поведение; attachment-в-фоне =
-    /// follow-up, как ingest_link_lxmf).
+    /// FT-net4 bug-2/7 follow-up: opportunistic DM с inline-вложением при
+    /// locked-Store + bg ON ТЕПЕРЬ спулится (`SpoolRecord` v2 несёт image/files)
+    /// ⇒ drain восстановит фото. out.lxmf подавлен (как text-DM);
+    /// `BackgroundMessageSpooled` эмитит drain на unlock.
     #[test]
-    fn locked_inline_attachment_not_spooled() {
+    fn locked_inline_attachment_spooled() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_lxmf =
@@ -1539,15 +1535,21 @@ mod channel_post_tests {
             Some(&store),
             &mut nonce_tracker,
             false,
-            true, // bg ON — но вложение всё равно не спулится
+            true, // bg ON ⇒ вложение спулится
         );
         assert_eq!(
             store.spool_count().unwrap(),
-            0,
-            "attachment-DM НЕ спулится (SpoolRecord без image/files)"
+            1,
+            "attachment-DM спулится (SpoolRecord v2 несёт image)"
         );
-        let lxmf = outcome.lxmf.expect("out.lxmf сохранён (не подавлен)");
-        assert!(lxmf.image.is_some(), "image долетел в live-outcome, не потерян");
+        assert!(
+            outcome.lxmf.is_none(),
+            "spooled ⇒ live-outcome подавлен (drain эмитит на unlock)"
+        );
+        assert!(
+            outcome.spooled_sender.is_some(),
+            "сигнал node.rs для BackgroundMessageSpooled-нотифа"
+        );
     }
 }
 

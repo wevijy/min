@@ -3472,8 +3472,8 @@ fn drain_inbound_spool(
             }
         };
         let title: Option<&[u8]> = rec.title.as_deref();
-        // PROD-STORE-TX: атомарный insert (drain spool не несёт вложений —
-        // image/file=None). Раньше insert+3 сеттера = частичная строка при краше.
+        // PROD-STORE-TX: атомарный insert. FT-net4 follow-up: inline-вложения
+        // (SpoolRecord v2) восстанавливаются тем же insert'ом, что и live-приём.
         match store.inbox_insert_full(min_store::inbox::InboxInsertFull {
             from_hash: rec.source_hash,
             title,
@@ -3482,10 +3482,10 @@ fn drain_inbound_spool(
             expires_at_ms: ttl_deadline(rec.received_at, rec.ttl_secs),
             reply_quote: rec.reply_quote.as_deref(),
             lxmf_timestamp_f64: Some(rec.lxmf_timestamp),
-            image_bytes: None,
-            image_type: None,
-            file_name: None,
-            file_bytes: None,
+            image_bytes: rec.image.as_ref().map(|(_, b)| b.as_slice()),
+            image_type: rec.image.as_ref().map(|(t, _)| t.as_str()),
+            file_name: rec.file.as_ref().map(|(n, _)| n.as_bytes()),
+            file_bytes: rec.file.as_ref().map(|(_, b)| b.as_slice()),
         }) {
             Ok(_inbox_id) => {
                 // insert→delete→emit (idempotency, см. doc выше).
@@ -3515,9 +3515,10 @@ fn drain_inbound_spool(
                         // этот флаг обязан стать полем SpoolRecord.
                         verified: true,
                         reply_quote,
-                        // SpoolRecord = direct-LXMF (текст); вложения вне M2.
-                        image: None,
-                        files: Vec::new(),
+                        // FT-net4 follow-up: inline image/file восстановлены из
+                        // SpoolRecord v2 (drain отдаёт тот же контент, что live).
+                        image: rec.image,
+                        files: rec.file.map(|f| vec![f]).unwrap_or_default(),
                         resource_rhash_hex: None,
                         // via_relay не сохранялся в spool (cosmetic UX-D-3).
                         via_relay: false,
@@ -6071,6 +6072,9 @@ mod tests {
             ttl_secs: None,
             reply_quote: Some(b"q".to_vec()),
             lxmf_timestamp: 1.5,
+            // FT-net4 follow-up: запись с inline-картинкой дренится без ошибки.
+            image: Some(("image/png".to_string(), vec![1, 2, 3])),
+            file: None,
         };
         let sealed = crate::spool::seal_to_self(&me.public(), &rec);
         store.spool_append(&sealed, rec.received_at).unwrap();
@@ -6099,6 +6103,8 @@ mod tests {
             ttl_secs: None,
             reply_quote: None,
             lxmf_timestamp: 2.0,
+            image: None,
+            file: None,
         };
         let sealed = crate::spool::seal_to_self(&me.public(), &rec);
         store.spool_append(&sealed, rec.received_at).unwrap();
