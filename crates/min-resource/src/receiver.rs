@@ -16,7 +16,9 @@
 //! reliability-tuning, НЕ корректность успешного transfer → carry
 //! (как S2c adaptive). Wire уже залочен R1 byte-exact.
 
-use crate::consts::{AUTO_COMPRESS_MAX_SIZE, WINDOW, WINDOW_FLEXIBILITY, WINDOW_MIN};
+use crate::consts::{
+    AUTO_COMPRESS_MAX_SIZE, MAX_RETRIES, PART_RTX_TIMEOUT, WINDOW, WINDOW_FLEXIBILITY, WINDOW_MIN,
+};
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
     pack_resource_proof, ResourceAdvertisement, HASHMAP_IS_EXHAUSTED, HASHMAP_IS_NOT_EXHAUSTED,
@@ -56,6 +58,19 @@ pub enum PartOutcome {
     NeedRequest,
     /// Все part'ы получены — драйвер вызывает [`ResourceReceiver::assemble`].
     ReadyToAssemble,
+}
+
+/// Исход `tick(now)` приёмника (driver-петля retry/timeout).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RxTick {
+    /// Дедлайн не истёк либо был прогресс — ничего слать не нужно.
+    Idle,
+    /// Part-timeout без прогресса → переслать REQ на недополученные
+    /// part'ы в окне (драйвер шлёт `context=RESOURCE_REQ`).
+    Request(Vec<u8>),
+    /// `MAX_RETRIES` исчерпаны без прогресса → приём провален; драйвер
+    /// шлёт `RESOURCE_RCL` (hash) и удаляет приёмник.
+    Failed,
 }
 
 /// Успешная сборка ресурса.
@@ -103,6 +118,18 @@ pub struct ResourceReceiver {
     window_min: usize,
     waiting_for_hmu: bool,
     failed: bool,
+    /// Дедлайн следующего `tick`-чека (с, абсолют `now`). `None` до
+    /// первого `tick` (драйвер задаёт точку отсчёта при первом вызове).
+    tick_deadline: Option<f64>,
+    /// Счётчик последовательных retry-окон без прогресса (cap
+    /// `MAX_RETRIES`). Сбрасывается при любом продвижении.
+    tick_retries: u32,
+    /// Снимок `progress_marker` на момент установки `tick_deadline`.
+    /// Прогресс = маркер вырос ⇒ retry-счётчик сбросить.
+    tick_marker: u64,
+    /// Монотонный маркер прогресса: +1 на каждый сохранённый part и на
+    /// каждый новый hashmap-хеш (HMU). Растёт ⇒ передача жива.
+    progress_marker: u64,
 }
 
 impl ResourceReceiver {
@@ -136,6 +163,10 @@ impl ResourceReceiver {
             window_min: WINDOW_MIN,
             waiting_for_hmu: false,
             failed: false,
+            tick_deadline: None,
+            tick_retries: 0,
+            tick_marker: 0,
+            progress_marker: 0,
         };
         // accept → resource.hashmap_update(0, resource.hashmap_raw)
         r.absorb_hashmap(0, &adv.m);
@@ -163,6 +194,7 @@ impl ResourceReceiver {
             }
             if self.hashmap[idx].is_none() {
                 self.hashmap_height += 1;
+                self.progress_marker += 1;
             }
             let mut mh = [0u8; MAPHASH_LEN];
             mh.copy_from_slice(&hashmap[i * MAPHASH_LEN..(i + 1) * MAPHASH_LEN]);
@@ -237,6 +269,7 @@ impl ResourceReceiver {
             if self.hashmap[idx] == Some(part_hash) && self.parts[idx].is_none() {
                 self.parts[idx] = Some(part_data.to_vec());
                 self.received_count += 1;
+                self.progress_marker += 1;
                 self.outstanding_parts -= 1;
                 if idx as i64 == self.consecutive_completed_height + 1 {
                     self.consecutive_completed_height = idx as i64;
@@ -355,6 +388,56 @@ impl ResourceReceiver {
     /// Получено `RESOURCE_RCL`/ошибка → пометить failed (`cancel`).
     pub fn cancel(&mut self) {
         self.failed = true;
+    }
+
+    /// Driver-петля retry/timeout (faithful-bounded port watchdog
+    /// `Resource.py:835-925`). Драйвер зовёт периодически (узловой
+    /// `watchdog_tick`, 1 с). `now` — абсолютное время, с.
+    ///
+    /// Логика: при первом вызове ставим дедлайн `PART_RTX_TIMEOUT`.
+    /// На истечении — если был прогресс (`progress_marker` вырос),
+    /// продлеваем и сбрасываем retry-счётчик. Иначе тишина peer'а:
+    /// retry++, и пока `≤ MAX_RETRIES` — пере-запрос недополученных
+    /// part'ов окна (`take_request`); сверх лимита — `Failed`.
+    ///
+    /// Закрывает hang: потеря part'а оставляет `outstanding_parts>0`
+    /// навсегда (нормальный путь `on_part` не даёт `NeedRequest`), а
+    /// этот tick принудительно пере-запрашивает дыру.
+    pub fn tick(&mut self, now: f64) -> RxTick {
+        if self.failed || self.received_count == self.total_parts {
+            return RxTick::Idle;
+        }
+        let Some(deadline) = self.tick_deadline else {
+            // первый tick — задать точку отсчёта и снимок прогресса.
+            self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+            self.tick_marker = self.progress_marker;
+            return RxTick::Idle;
+        };
+        if now < deadline {
+            return RxTick::Idle;
+        }
+        if self.progress_marker > self.tick_marker {
+            // прогресс с прошлого дедлайна — передача жива.
+            self.tick_marker = self.progress_marker;
+            self.tick_retries = 0;
+            self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+            return RxTick::Idle;
+        }
+        // тишина в окно part-timeout.
+        self.tick_retries += 1;
+        if self.tick_retries > MAX_RETRIES {
+            self.failed = true;
+            return RxTick::Failed;
+        }
+        self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+        self.tick_marker = self.progress_marker;
+        // карта могла быть исчерпана с потерянным HMU — снять флаг,
+        // чтобы re-request заново попросил continuation/недостающее.
+        self.waiting_for_hmu = false;
+        match self.take_request() {
+            Some(req) => RxTick::Request(req),
+            None => RxTick::Idle,
+        }
     }
 
     /// Прогресс приёма `[0.0,1.0]` (`get_segment_progress` `:1183-1192`).
@@ -538,5 +621,52 @@ mod tests {
             AssembleOutcome::Complete(a) => assert_eq!(a.data, payload),
             AssembleOutcome::Corrupt => panic!(),
         }
+    }
+
+    /// RESOURCE-RETRY: потеря part'а оставляет `outstanding>0` и
+    /// нормальный путь застревает; `tick` после part-timeout без
+    /// прогресса обязан пере-запросить (RxTick::Request).
+    #[test]
+    fn tick_rerequests_on_part_timeout() {
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        rx.take_request();
+        // Доставляем только первый part — остальное «потеряно».
+        assert_eq!(rx.on_part(&parts[0]), PartOutcome::InFlight);
+        assert!(rx.progress() < 1.0);
+
+        // Первый tick — ставит дедлайн (Idle).
+        assert_eq!(rx.tick(0.0), RxTick::Idle);
+        // Был прогресс ДО первого tick'а (part[0]) — снимок уже учёл его,
+        // поэтому следующее окно тишины ⇒ re-request.
+        match rx.tick(crate::consts::PART_RTX_TIMEOUT + 0.5) {
+            RxTick::Request(req) => assert!(!req.is_empty(), "re-request непустой"),
+            other => panic!("ожидался Request, получено {other:?}"),
+        }
+    }
+
+    /// RESOURCE-RETRY: при полной тишине peer'а `tick` исчерпывает
+    /// `MAX_RETRIES` и помечает приём проваленным (`RxTick::Failed`) —
+    /// UI не виснет вечно.
+    #[test]
+    fn tick_fails_after_max_retries() {
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, _parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        rx.take_request();
+        // Никогда не доставляем part'ы; тикаем, продвигая часы.
+        let mut now = 0.0;
+        let mut failed = false;
+        for _ in 0..(MAX_RETRIES as usize + 3) {
+            if rx.tick(now) == RxTick::Failed {
+                failed = true;
+                break;
+            }
+            now += PART_RTX_TIMEOUT + 0.5;
+        }
+        assert!(failed, "приёмник обязан провалиться после MAX_RETRIES");
     }
 }

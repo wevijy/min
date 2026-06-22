@@ -103,6 +103,23 @@ pub const PER_RETRY_DELAY: f64 = 0.5;
 /// `WATCHDOG_MAX_SLEEP`, с.
 pub const WATCHDOG_MAX_SLEEP: f64 = 1.0;
 
+/// Замена RTT для sans-io `tick(now)` (bounded-port).
+///
+/// python-rns деривит таймауты part/proof из измеренного `link.rtt`
+/// (`Resource.py:583`). RTT-адаптация = осознанный carry (R2/R3,
+/// `receiver.rs`/`sender.rs` doc-header) — здесь RTT не трекается.
+/// Берём консервативный фикс-RTT и применяем ИМЕННО те же python-факторы
+/// (`PART_TIMEOUT_FACTOR`/`PROOF_TIMEOUT_FACTOR`), чтобы окна retry были
+/// производными от референса, а не выдуманными. 1.5 с — выше типичного
+/// mesh-RTT (LoRa/BLE), ниже Link STALE (720 с) ⇒ `MAX_RETRIES`-цикл
+/// (≈`PART_TIMEOUT_FACTOR*ASSUMED_RTT*MAX_RETRIES` = 96 с) укладывается
+/// до teardown.
+pub const ASSUMED_RTT: f64 = 1.5;
+
+/// Таймаут ожидания part'ов до re-request (receiver) и тишины peer'а
+/// до fail (sender): `PART_TIMEOUT_FACTOR * ASSUMED_RTT` = 6.0 с.
+pub const PART_RTX_TIMEOUT: f64 = PART_TIMEOUT_FACTOR * ASSUMED_RTT;
+
 // ─────────────── HMU-сентинел (Resource.py:139-140) ───────────────
 // Канонически живут в `min_packet::resource` (wire-байт
 // `request_data[0]` в RESOURCE_REQ) — слой-разделение; здесь

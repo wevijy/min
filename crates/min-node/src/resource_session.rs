@@ -23,8 +23,8 @@ use min_packet::resource::{
     RESOURCE_PRF_CONTEXT, RESOURCE_RCL_CONTEXT, RESOURCE_REQ_CONTEXT,
 };
 use min_resource::consts::SDU;
-use min_resource::receiver::{AssembleOutcome, PartOutcome, ResourceReceiver};
-use min_resource::sender::{ResourceSender, SenderError};
+use min_resource::receiver::{AssembleOutcome, PartOutcome, ResourceReceiver, RxTick};
+use min_resource::sender::{ResourceSender, SenderError, TxTick};
 use std::collections::HashMap;
 use zeroize::Zeroizing;
 
@@ -250,6 +250,57 @@ impl ResourceLinkState {
             self.outgoing.remove(&h);
         }
     }
+
+    /// Driver-петля retry/timeout по всем Resource-сессиям Link'а.
+    /// node_loop зовёт периодически (`watchdog_tick`, 1 с) с `now`
+    /// (абсолют, с). Тикает каждый receiver/sender:
+    ///   * receiver `Request` → пере-REQ (восстановление потерянных part'ов);
+    ///   * receiver `Failed` → `RESOURCE_RCL`(hash) + drop приёмника;
+    ///   * sender `Failed` → `RESOURCE_ICL`(hash) + drop + сигнал caller'у
+    ///     (для emit `SendStatus::Failed`).
+    ///
+    /// Пакеты — plaintext (caller Token-шифрует, как `route`).
+    pub fn tick(&mut self, now: f64) -> ResourceTick {
+        let mut out = ResourceTick::default();
+
+        let mut drop_rx: Vec<Vec<u8>> = Vec::new();
+        for (rh, rx) in self.incoming.iter_mut() {
+            match rx.tick(now) {
+                RxTick::Idle => {}
+                RxTick::Request(req) => out.sends.push((RESOURCE_REQ_CONTEXT, req)),
+                RxTick::Failed => {
+                    out.sends.push((RESOURCE_RCL_CONTEXT, rh.clone()));
+                    drop_rx.push(rh.clone());
+                }
+            }
+        }
+        for rh in drop_rx {
+            self.incoming.remove(&rh);
+        }
+
+        let mut drop_tx: Vec<Vec<u8>> = Vec::new();
+        for (rh, tx) in self.outgoing.iter_mut() {
+            if tx.tick(now) == TxTick::Failed {
+                out.sends.push((RESOURCE_ICL_CONTEXT, rh.clone()));
+                out.failed_outgoing.push(rh.clone());
+                drop_tx.push(rh.clone());
+            }
+        }
+        for rh in drop_tx {
+            self.outgoing.remove(&rh);
+        }
+
+        out
+    }
+}
+
+/// Исход `ResourceLinkState::tick` (plaintext-пакеты + провалы).
+#[derive(Debug, Default)]
+pub struct ResourceTick {
+    /// Пакеты к отправке (REQ/RCL/ICL, plaintext), в порядке.
+    pub sends: Vec<OutPacket>,
+    /// resource-hash'и исходящих Resource, провалившихся по retry-timeout.
+    pub failed_outgoing: Vec<Vec<u8>>,
 }
 
 /// R4b-integ: является ли `context` одним из RESOURCE-контекстов
@@ -379,6 +430,38 @@ impl ResourceLinkContext {
     pub fn drain_outgoing(&mut self) -> Vec<(String, i64)> {
         self.outgoing_ids.drain().map(|(_, v)| v).collect()
     }
+
+    /// Driver-петля retry/timeout (production-обёртка над
+    /// [`ResourceLinkState::tick`]): Link-Token-шифрует пере-REQ/cancel
+    /// пакеты и маппит провалившиеся исходящие resource-hash'и в
+    /// `(send_id, outbox_id)` для emit `SendStatus::Failed`. node_loop
+    /// зовёт на `watchdog_tick`.
+    pub fn tick(&mut self, now: f64) -> ResourceContextTick {
+        let mut out = ResourceContextTick::default();
+        // SEC-11: state.derived_key — Zeroizing<[u8;64]> ⇒ type-enforced AES-256.
+        let token = min_crypto::Token::from_derived_key_256(&self.state.derived_key);
+        let r = self.state.tick(now);
+        for (ctx, pl) in r.sends {
+            out.sends.push((ctx, token.encrypt(&pl)));
+        }
+        for rh in r.failed_outgoing {
+            if let Some(ids) = self.outgoing_ids.remove(&rh) {
+                out.failed.push(ids);
+            }
+        }
+        out
+    }
+}
+
+/// Исход `ResourceLinkContext::tick`: Link-encrypted пакеты + провалы.
+#[derive(Debug, Default)]
+pub struct ResourceContextTick {
+    /// Пакеты к отправке (ctx, Link-encrypted payload) — caller лишь
+    /// оборачивает `DataPacket::new_for_link`.
+    pub sends: Vec<OutPacket>,
+    /// Провалившиеся по timeout исходящие `(send_id, outbox_id)`:
+    /// caller `outbox_mark_dead` + emit `SendStatus::Failed`.
+    pub failed: Vec<(String, i64)>,
 }
 
 #[cfg(test)]
@@ -559,5 +642,88 @@ mod tests {
             Some(("snd-x".to_string(), 77)),
             "A emit'ит Delivered с (send_id, outbox_id)"
         );
+    }
+
+    /// RESOURCE-RETRY: драйвер-петля с потерей part'а. Транспорт роняет
+    /// один RESOURCE-part — без watchdog'а приём застрял бы навсегда
+    /// (`outstanding>0`). `tick` обеих сторон по истечении part-timeout
+    /// пере-запрашивает дыру и transfer сходится байт-в-байт.
+    fn pump_lossy(
+        a: &mut ResourceLinkState,
+        b: &mut ResourceLinkState,
+        first: OutPacket,
+        drop_kth_part: usize,
+    ) -> Vec<u8> {
+        use std::collections::VecDeque;
+        let timeout = min_resource::consts::PART_RTX_TIMEOUT;
+        let mut to_b: VecDeque<OutPacket> = VecDeque::from([first]);
+        let mut to_a: VecDeque<OutPacket> = VecDeque::new();
+        let mut now = 0.0f64;
+        let mut part_seen = 0usize;
+        let mut dropped = false;
+        let mut empty_rounds = 0usize;
+        for _ in 0..2_000_000 {
+            if let Some((ctx, p)) = to_b.pop_front() {
+                // Ровно один part-пакет «теряется» в сети.
+                if ctx == RESOURCE_CONTEXT && !dropped {
+                    part_seen += 1;
+                    if part_seen == drop_kth_part {
+                        dropped = true;
+                        continue;
+                    }
+                }
+                let r = b.route(ctx, &p);
+                if let Some((_h, data)) = r.completed {
+                    return data;
+                }
+                to_a.extend(r.sends);
+            } else if let Some((ctx, p)) = to_a.pop_front() {
+                let r = a.route(ctx, &p);
+                to_b.extend(r.sends);
+            } else {
+                // Обе очереди пусты — transfer застрял на потерянном part'е.
+                // Продвигаем часы за part-timeout и тикаем обе стороны.
+                // Первый tick лишь взводит дедлайн (Idle); re-request придёт
+                // на следующем окне ⇒ допускаем несколько tick-раундов.
+                now += timeout + 0.5;
+                let rb = b.tick(now);
+                assert!(rb.failed_outgoing.is_empty(), "у b нет исходящих");
+                for s in rb.sends {
+                    to_a.push_back(s);
+                }
+                let ra = a.tick(now);
+                for s in ra.sends {
+                    to_b.push_back(s);
+                }
+                if to_a.is_empty() && to_b.is_empty() {
+                    empty_rounds += 1;
+                    assert!(
+                        empty_rounds <= min_resource::consts::MAX_RETRIES as usize + 5,
+                        "tick не дал восстановления (now={now})"
+                    );
+                } else {
+                    empty_rounds = 0;
+                }
+            }
+        }
+        panic!("петля исчерпана — recovery не сошёлся");
+    }
+
+    #[test]
+    fn lossy_part_recovered_via_tick() {
+        let dk = [0x5Au8; 64];
+        let mut a = ResourceLinkState::new(dk);
+        let mut b = ResourceLinkState::new(dk);
+        let mut payload = vec![0u8; 4000];
+        let mut s: u32 = 0x0BADF00D;
+        for x in payload.iter_mut() {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            *x = (s >> 24) as u8;
+        }
+        let (_h, adv) = a
+            .start_send(&payload, &[1, 2, 3, 4], &[9, 8, 7, 6])
+            .expect("start_send");
+        let got = pump_lossy(&mut a, &mut b, adv, 3);
+        assert_eq!(got, payload, "потерянный part восстановлен через tick re-request");
     }
 }

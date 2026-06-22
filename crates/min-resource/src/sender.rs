@@ -21,7 +21,10 @@
 //! sans-io не имеет RNG → коллизия map_hash в окне = `Err` драйверу
 //! (python `:457-460` регенерит random_hash; здесь driver-retry).
 
-use crate::consts::{MAX_EFFICIENT_SIZE, STATUS_ADVERTISED, STATUS_AWAITING_PROOF, STATUS_COMPLETE};
+use crate::consts::{
+    MAX_EFFICIENT_SIZE, MAX_RETRIES, PART_RTX_TIMEOUT, STATUS_ADVERTISED, STATUS_AWAITING_PROOF,
+    STATUS_COMPLETE, STATUS_FAILED,
+};
 use crate::hash::{expected_proof, map_hash, resource_hash, resource_truncated_hash};
 use min_packet::resource::{pack_resource_hmu, ResourceAdvertisement, ResourceReq};
 use min_packet::{COLLISION_GUARD_SIZE, HASHMAP_MAX_LEN, MAPHASH_LEN, RANDOM_HASH_SIZE};
@@ -56,6 +59,18 @@ struct SenderPart {
     sent: bool,
 }
 
+/// Исход `tick(now)` отправителя (driver-петля retry/timeout).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TxTick {
+    /// Дедлайн не истёк либо был прогресс — ничего делать не нужно.
+    Idle,
+    /// `MAX_RETRIES` истекли без активности peer'а (молчит в
+    /// `AWAITING_PROOF` — потерян proof/part, receiver мёртв) → отправка
+    /// провалена. Драйвер шлёт `RESOURCE_ICL` (hash), эмитит `Failed`,
+    /// удаляет отправитель. Снимает вечный hang в `AWAITING_PROOF`.
+    Failed,
+}
+
 /// Действия после `on_request` — драйвер шлёт.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestActions {
@@ -79,6 +94,17 @@ pub struct ResourceSender {
     sent_parts: usize,
     receiver_min_consecutive_height: usize,
     status: u8,
+    /// Дедлайн следующего `tick`-чека (с, абсолют `now`). `None` до
+    /// первого `tick`.
+    tick_deadline: Option<f64>,
+    /// Последовательные retry-окна без активности peer'а (cap
+    /// `MAX_RETRIES`).
+    tick_retries: u32,
+    /// Снимок `progress_marker` на момент установки `tick_deadline`.
+    tick_marker: u64,
+    /// Монотонный маркер: +1 на каждый `on_request` (peer жив/просит).
+    /// Растёт ⇒ передача активна; замер ⇒ peer молчит.
+    progress_marker: u64,
 }
 
 impl ResourceSender {
@@ -176,6 +202,10 @@ impl ResourceSender {
                 sent_parts: 0,
                 receiver_min_consecutive_height: 0,
                 status: STATUS_ADVERTISED,
+                tick_deadline: None,
+                tick_retries: 0,
+                tick_marker: 0,
+                progress_marker: 0,
             },
             adv,
         ))
@@ -190,6 +220,8 @@ impl ResourceSender {
         if self.status == STATUS_COMPLETE {
             return actions;
         }
+        // peer прислал запрос — жив; маркер прогресса для tick-watchdog.
+        self.progress_marker += 1;
         self.status = crate::consts::STATUS_TRANSFERRING;
 
         // requested map_hashes (`:1004-1006`)
@@ -267,6 +299,48 @@ impl ResourceSender {
     /// Завершён ли transfer (proof принят).
     pub fn is_complete(&self) -> bool {
         self.status == STATUS_COMPLETE
+    }
+
+    /// Провалена ли отправка (tick-watchdog исчерпал retry).
+    pub fn is_failed(&self) -> bool {
+        self.status == STATUS_FAILED
+    }
+
+    /// Driver-петля retry/timeout отправителя (faithful-bounded port
+    /// watchdog `Resource.py`). Драйвер зовёт периодически.
+    ///
+    /// Восстановление потерянных part'ов делает receiver (его REQ
+    /// пере-просит дыру, `on_request` ре-шлёт уже-`sent` part'ы). Роль
+    /// sender-tick'а — НЕ висеть вечно: если peer перестал слать REQ
+    /// (потерян финальный proof и receiver мёртв, либо receiver сдался),
+    /// `progress_marker` замирает → после `MAX_RETRIES` окон fail.
+    pub fn tick(&mut self, now: f64) -> TxTick {
+        if self.status == STATUS_COMPLETE || self.status == STATUS_FAILED {
+            return TxTick::Idle;
+        }
+        let Some(deadline) = self.tick_deadline else {
+            self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+            self.tick_marker = self.progress_marker;
+            return TxTick::Idle;
+        };
+        if now < deadline {
+            return TxTick::Idle;
+        }
+        if self.progress_marker > self.tick_marker {
+            // peer слал REQ с прошлого дедлайна — передача активна.
+            self.tick_marker = self.progress_marker;
+            self.tick_retries = 0;
+            self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+            return TxTick::Idle;
+        }
+        self.tick_retries += 1;
+        if self.tick_retries > MAX_RETRIES {
+            self.status = STATUS_FAILED;
+            return TxTick::Failed;
+        }
+        self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+        self.tick_marker = self.progress_marker;
+        TxTick::Idle
     }
 
     /// Прогресс отправки `[0.0,1.0]` (`get_segment_progress` initiator).
@@ -380,5 +454,39 @@ mod tests {
             *b = (s >> 24) as u8;
         }
         roundtrip(&payload, false, &payload);
+    }
+
+    /// RESOURCE-RETRY: peer молчит (нет ни одного REQ / потерян proof) →
+    /// `tick` исчерпывает `MAX_RETRIES` и помечает отправку проваленной
+    /// (`TxTick::Failed` + `is_failed`). Снимает вечный hang
+    /// `AWAITING_PROOF`.
+    #[test]
+    fn sender_tick_fails_when_peer_silent() {
+        let payload: Vec<u8> = (0..300u32).map(|x| (x % 251) as u8).collect();
+        let prefix_r = [0xA1u8, 0xA2, 0xA3, 0xA4];
+        let mut sender = None;
+        for seed in 0u8..16 {
+            let rr = [seed, 0x5A, 0xC3, 0x0F];
+            if let Ok((s, _a)) = ResourceSender::new(
+                &payload, &payload, false, &prefix_r, &rr, crate::consts::SDU, None, identity,
+            ) {
+                sender = Some(s);
+                break;
+            }
+        }
+        let mut sender = sender.expect("collision-free sender");
+        let mut now = 0.0;
+        let mut failed = false;
+        for _ in 0..(crate::consts::MAX_RETRIES as usize + 3) {
+            if sender.tick(now) == TxTick::Failed {
+                failed = true;
+                break;
+            }
+            now += crate::consts::PART_RTX_TIMEOUT + 0.5;
+        }
+        assert!(failed, "sender обязан провалиться при молчащем peer'е");
+        assert!(sender.is_failed());
+        // Идемпотентность: дальнейший tick остаётся Idle (не повторный Failed).
+        assert_eq!(sender.tick(now + 100.0), TxTick::Idle);
     }
 }

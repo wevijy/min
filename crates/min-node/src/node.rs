@@ -2247,6 +2247,36 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         }
                     }
                 }
+                // RESOURCE-RETRY (roadmap §2.2): tick всех Resource-Link
+                // сессий — пере-REQ потерянных part'ов + fail зависших
+                // transfer'ов (faithful-bounded watchdog port). Зеркало
+                // link_registry.tick выше; на том же 1-с watchdog'е.
+                let res_now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0);
+                for (link_id, rctx) in resource_links.iter_mut() {
+                    let rt = rctx.tick(res_now);
+                    for (ctx, payload) in rt.sends {
+                        let pkt = DataPacket::new_for_link(*link_id, payload, ctx);
+                        transport.broadcast(pkt.to_bytes()).await;
+                    }
+                    for (sid, oid) in rt.failed {
+                        if let Err(e) = store.outbox_mark_dead(
+                            oid, "Resource retry timeout (peer silent)",
+                        ) {
+                            warn!(error = %e, outbox_id = oid,
+                                "outbox_mark_dead (resource retry timeout) failed");
+                        }
+                        emit(&events_tx, NodeEvent::SendReceipt {
+                            send_id: sid,
+                            status: SendStatus::Failed {
+                                reason: "Resource transfer timed out (no proof)"
+                                    .to_string(),
+                            },
+                        });
+                    }
+                }
             }
 
             _ = path_gc_tick.tick() => {
