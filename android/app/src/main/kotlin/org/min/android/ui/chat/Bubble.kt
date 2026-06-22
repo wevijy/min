@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
@@ -39,6 +40,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors
@@ -165,15 +168,23 @@ fun Bubble(
                             value = loadAttachment?.invoke()?.imageBytes
                         }.value
                     }
-                    val bmp = remember(msg.id, imgBytes != null) {
-                        imgBytes?.let { bytes ->
-                            runCatching {
-                                android.graphics.BitmapFactory
-                                    .decodeByteArray(bytes, 0, bytes.size)
-                                    ?.asImageBitmap()
-                            }.getOrNull()
+                    // Decode off the composition thread (Dispatchers.Default) —
+                    // BitmapFactory на больших образах блокировал кадр (PROD-POLISH).
+                    val bmp = produceState<ImageBitmap?>(
+                        initialValue = null,
+                        key1 = msg.id,
+                        key2 = imgBytes != null,
+                    ) {
+                        value = imgBytes?.let { bytes ->
+                            withContext(Dispatchers.Default) {
+                                runCatching {
+                                    android.graphics.BitmapFactory
+                                        .decodeByteArray(bytes, 0, bytes.size)
+                                        ?.asImageBitmap()
+                                }.getOrNull()
+                            }
                         }
-                    }
+                    }.value
                     if (bmp != null) {
                         Image(
                             bitmap = bmp,
