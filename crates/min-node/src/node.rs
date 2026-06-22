@@ -2635,6 +2635,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     crate::handlers::ingest_link_lxmf(
                                                                         &plaintext, &path_table,
                                                                         Some(&store),
+                                                                        &me,
+                                                                        background_delivery,
                                                                         // Secure-session app-path
                                                                         // (не Resource) — rhash None.
                                                                         None,
@@ -2656,10 +2658,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         )
                                                                         .await;
                                                                     if !consumed {
-                                                                        emit_lxmf_or_apply_receipt(
-                                                                            &events_tx, &store, &me,
-                                                                            lxmf,
-                                                                        );
+                                                                        // FT-net4 bug-2/7: спулилось
+                                                                        // (locked-DEK, фон) ⇒ нотиф
+                                                                        // вместо LxmfReceived (drain
+                                                                        // эмитит на unlock).
+                                                                        if let Some(src) =
+                                                                            lxmf.spooled_sender
+                                                                        {
+                                                                            emit(&events_tx,
+                                                                                NodeEvent::BackgroundMessageSpooled {
+                                                                                    source_hash: src,
+                                                                                });
+                                                                        } else {
+                                                                            emit_lxmf_or_apply_receipt(
+                                                                                &events_tx, &store, &me,
+                                                                                lxmf,
+                                                                            );
+                                                                        }
                                                                     }
                                                                     broadcast_relay_packets(
                                                                         relay_pkts, &transport,
@@ -2708,6 +2723,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             if let Some(lxmf) =
                                                 crate::handlers::ingest_link_lxmf(
                                                     &raw, &path_table, Some(&store),
+                                                    &me, background_delivery,
                                                     rhash_hex,
                                                 )
                                             {
@@ -2724,9 +2740,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 )
                                                 .await;
                                                 if !consumed {
-                                                    emit_lxmf_or_apply_receipt(
-                                                        &events_tx, &store, &me, lxmf,
-                                                    );
+                                                    // FT-net4 bug-2/7: Resource-over-
+                                                    // Link вложение спулилось (locked-
+                                                    // DEK, фон) ⇒ нотиф вместо
+                                                    // LxmfReceived (drain на unlock).
+                                                    if let Some(src) = lxmf.spooled_sender {
+                                                        emit(&events_tx,
+                                                            NodeEvent::BackgroundMessageSpooled {
+                                                                source_hash: src,
+                                                            });
+                                                    } else {
+                                                        emit_lxmf_or_apply_receipt(
+                                                            &events_tx, &store, &me, lxmf,
+                                                        );
+                                                    }
                                                 }
                                                 broadcast_relay_packets(
                                                     relay_pkts, &transport,
@@ -6202,6 +6229,7 @@ mod tests {
             member_block: None,
             resource_rhash_hex: None,
             via_relay: false,
+            spooled_sender: None,
         }
     }
 
@@ -6246,6 +6274,7 @@ mod tests {
             member_block: None,
             resource_rhash_hex: None,
             via_relay: false,
+            spooled_sender: None,
         }
     }
 
@@ -6293,6 +6322,7 @@ mod tests {
             member_block: None,
             resource_rhash_hex: None,
             via_relay: false,
+            spooled_sender: None,
         }
     }
 

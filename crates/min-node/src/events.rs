@@ -943,6 +943,13 @@ pub struct LxmfOutcome {
     /// path; Resource-over-Link сейчас всегда `false` (carry
     /// `[UX-D-3-resource-via-relay]`).
     pub via_relay: bool,
+    /// FT-net4 bug-2/7 (Resource-over-Link follow-up): входящий signed-LXMF,
+    /// собранный по Resource-over-Link (`ingest_link_lxmf`), ушёл в sealed
+    /// spool из-за locked-DEK (фон) — `Some(source_hash)`. node.rs тогда НЕ
+    /// эмитит `LxmfReceived` (доедет на drain), а шлёт контент-less
+    /// `BackgroundMessageSpooled`. `None` ⇒ не спулилось (зеркало
+    /// `DataOutcome::spooled_sender` для opportunistic-пути).
+    pub spooled_sender: Option<[u8; 16]>,
 }
 
 impl LxmfOutcome {
@@ -989,6 +996,7 @@ impl LxmfOutcome {
                 member_block: lxmf.member_block,
                 resource_rhash_hex: None,
                 via_relay: false,
+                spooled_sender: None,
             }
         } else {
             Self {
@@ -1026,6 +1034,7 @@ impl LxmfOutcome {
                 member_block: None,
                 resource_rhash_hex: None,
                 via_relay: false,
+                spooled_sender: None,
             }
         }
     }

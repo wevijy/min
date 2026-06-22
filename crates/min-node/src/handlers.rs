@@ -149,10 +149,11 @@ pub fn handle_incoming_announce(
 /// при locked) и кладём raw в opaque `spool_append` (пишет при locked).
 /// `drain_inbound_spool` на foreground распечатает приватным ключом и перенесёт
 /// в inbox + emit. Возвращает `true`, если запись ушла в spool. Любая иная
-/// ошибка (или toggle OFF) — текущий warn+drop. Скоуп — direct-LXMF
-/// (`handle_incoming_data`), включая inline image/files (`SpoolRecord` v2 несёт
-/// их); Resource-over-Link путь (`ingest_link_lxmf`) — отдельный follow-up
-/// (нет `me`/toggle в его сигнатуре). См. `plans/sealed-inbound-spool.md`.
+/// ошибка (или toggle OFF) — текущий warn+drop. Зовётся из ОБОИХ путей приёма:
+/// opportunistic direct-LXMF (`handle_incoming_data`, inline image/files) И
+/// Resource-over-Link крупных вложений (`ingest_link_lxmf` — follow-up закрыт,
+/// `me`/toggle протянуты в сигнатуру). `SpoolRecord` v2 несёт вложение ⇒ drain
+/// восстановит. См. `plans/sealed-inbound-spool.md`.
 /// SEC flood-guard: максимум записей в `inbound_spool` (каждая — sealed DM
 /// ≤ нескольких КБ ⇒ суммарно ~единицы МБ). Переполнение = drop как до spool.
 const MAX_SPOOL_ROWS: i64 = 500;
@@ -427,8 +428,8 @@ pub fn handle_incoming_data(
                     // commit/group_msg/...): empty-content долетают сюда, но спул+
                     // suppress сломал бы `handle_incoming_group_meta` (node.rs гейтит
                     // `if let Some(lxmf)`), потеряв MLS-handshake в фоне. Resource-
-                    // over-Link (крупные вложения) — отдельный follow-up в
-                    // `ingest_link_lxmf` (нет `me`/toggle в его сигнатуре).
+                    // over-Link (крупные вложения) теперь спулится симметрично —
+                    // `ingest_link_lxmf` зовёт тот же `spool_locked_inbound`.
                     Err(e) => {
                         let is_group_related = lxmf.kp_request
                             || lxmf.kp_response.is_some()
@@ -492,6 +493,8 @@ pub fn ingest_link_lxmf(
     raw_signed_lxmf: &[u8],
     table: &PathTable,
     store: Option<&min_store::Store>,
+    me: &PrivateIdentity,
+    background_delivery: bool,
     resource_rhash_hex: Option<String>,
 ) -> Option<LxmfOutcome> {
     let lxmf = match min_lxmf::parse(raw_signed_lxmf) {
@@ -501,6 +504,11 @@ pub fn ingest_link_lxmf(
             return None;
         }
     };
+    // FT-net4 bug-2/7 (Resource-over-Link follow-up): true ⇒ verified DM ушёл
+    // в sealed spool из-за locked-DEK (фон). Подавляет live-emit (drain
+    // эмитит на unlock), node.rs шлёт `BackgroundMessageSpooled`. Зеркало
+    // `handle_incoming_data` для Resource-over-Link крупных вложений.
+    let mut spooled = false;
 
     // source_hash = delivery-dest отправителя → прямой lookup в path_table.
     let source_pub: Option<PublicIdentity> = table
@@ -578,7 +586,34 @@ pub fn ingest_link_lxmf(
                             }
                         }
                     }
-                    Err(e) => warn!(error = %e, "resource-lxmf inbox_insert failed"),
+                    // FT-net4 bug-2/7 (Resource-over-Link follow-up): Err(Locked)
+                    // (фон, DEK свёрнут) + toggle ON ⇒ в sealed spool вместо
+                    // drop. `SpoolRecord` v2 несёт крупное вложение (image/file)
+                    // ⇒ drain восстановит на unlock. Зеркало `handle_incoming_
+                    // data`: group-meta (kp/welcome/commit/...) НЕ спулим —
+                    // `handle_incoming_group_meta` (node.rs) обрабатывает MLS-
+                    // handshake на возвращённом `lxmf` независимо от inbox, а
+                    // empty-content спул дал бы фантомную нотиф+пустую строку.
+                    Err(e) => {
+                        let is_group_related = lxmf.kp_request
+                            || lxmf.kp_response.is_some()
+                            || lxmf.mls_welcome.is_some()
+                            || lxmf.mls_commit.is_some()
+                            || lxmf.group_msg.is_some()
+                            || lxmf.welcome_relay.is_some()
+                            || lxmf.mls_left.is_some()
+                            || lxmf.mls_kicked.is_some()
+                            || lxmf.qr_invite_token.is_some();
+                        if is_group_related {
+                            warn!(error = %e,
+                                "resource-lxmf inbox_insert Locked для group-meta \
+                                 — drop (group-meta handler обрабатывает отдельно)");
+                        } else {
+                            spooled = spool_locked_inbound(
+                                s, &e, me, background_delivery, &lxmf, received_at,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -590,6 +625,13 @@ pub fn ingest_link_lxmf(
     // НЕ обнуляем при verified=false (она нужна и unverified UI'у для
     // удаления placeholder'а прогресс-бара).
     outcome.resource_rhash_hex = resource_rhash_hex;
+    // FT-net4 bug-2/7: ушло в spool (locked, фон) ⇒ сигналим node.rs НЕ эмитить
+    // LxmfReceived сейчас (drain эмитит на unlock), а отправить контент-less
+    // `BackgroundMessageSpooled`. spool возможен только в verified-ветке ⇒
+    // `source_hash` достоверен.
+    if spooled {
+        outcome.spooled_sender = Some(outcome.source_hash);
+    }
     Some(outcome)
 }
 
@@ -1393,6 +1435,57 @@ mod channel_post_tests {
             outcome.spooled_sender,
             Some(alice_lxmf.hash),
             "spooled ⇒ spooled_sender = source_hash для нотификации"
+        );
+    }
+
+    /// FT-net4 bug-2/7 (Resource-over-Link follow-up): крупное вложение,
+    /// пришедшее по Resource-over-Link (`ingest_link_lxmf`), при locked-DEK
+    /// (фон) + toggle ON уходит в sealed spool (НЕ drop) и сигналит
+    /// `spooled_sender` ⇒ node.rs шлёт `BackgroundMessageSpooled`. Закрывает
+    /// последний residual трека attachment-spool (раньше этот путь дропал).
+    #[test]
+    fn resource_lxmf_attachment_spooled_when_locked_bg_on() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let alice_lxmf =
+            Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf =
+            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        // raw signed-LXMF с картинкой — тело Resource-over-Link (уже Link/
+        // Resource-decrypted, БЕЗ identity-encrypt'а, как в проде).
+        let img = vec![0x89u8; 4096];
+        let raw = min_lxmf::build_with_attachments(
+            &alice,
+            bob_lxmf.hash,
+            1.0,
+            b"big photo",
+            None,
+            None,
+            Some(("png", &img)),
+            &[],
+        );
+
+        store.lock(); // фон: DEK обнулён → inbox_insert вернёт Locked
+        let outcome = ingest_link_lxmf(&raw, &table, Some(&store), &bob, true, None)
+            .expect("signed-LXMF разобран");
+        assert_eq!(
+            outcome.spooled_sender,
+            Some(alice_lxmf.hash),
+            "Resource-over-Link locked+bg ON ⇒ spooled_sender для нотификации"
+        );
+        assert_eq!(
+            store.spool_count().unwrap(),
+            1,
+            "крупное вложение ушло в spool (не drop)"
+        );
+        assert!(
+            store.inbox_list(10).unwrap().is_empty(),
+            "inbox пуст до unlock (live-вставки нет, drain восстановит)"
         );
     }
 
