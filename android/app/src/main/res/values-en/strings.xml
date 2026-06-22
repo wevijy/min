@@ -87,6 +87,11 @@
     <!-- PROD-OBS-CRASH: crash-log sharing -->
     <string name="about_share_log">Share diagnostics</string>
     <string name="about_log_chooser">Send crash log</string>
+    <!-- PROD-OBS-CRASH Part 2: node lifetime counters -->
+    <string name="about_metric_rx">Messages received</string>
+    <string name="about_metric_tx">Sent</string>
+    <string name="about_metric_spooled">Spooled</string>
+    <string name="about_metric_dropped">Dropped events</string>
     <!-- U6 FT-9/FT-10: settings hubs -->
     <string name="s_privacy">Privacy</string>
     <string name="s_privacy_sub">App lock, screen security, blocked</string>

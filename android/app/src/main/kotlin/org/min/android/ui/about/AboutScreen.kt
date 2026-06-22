@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -43,21 +44,38 @@ import org.min.android.ui.theme.minColors
 fun AboutScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
 
-    // PROD-OBS-CRASH: отдать crash-лог в системный chooser. Если лог пуст
-    // (крашей не было) — кнопка no-op (не плодим пустой share-intent).
+    // PROD-OBS-CRASH Part 2: snapshot lifetime-счётчиков узла (rx/tx/dropped/
+    // spooled) для on-device диагностики тихой потери (FT-net4-2/7). Чтение
+    // дешёвое (атомики, без I/O); `remember` — снимок на момент открытия экрана.
+    val metrics = remember {
+        runCatching {
+            (ctx.applicationContext as org.min.android.MinApp).nodeApi.metrics()
+        }.getOrNull()
+    }
+
+    // PROD-OBS-CRASH: отдать crash-лог + metrics-снимок в системный chooser.
+    // Если нет ни лога, ни метрик — кнопка no-op (не плодим пустой share).
     fun shareDiagnostics() {
         runCatching {
             val log = CrashLog.logFile(ctx)
-            if (!log.exists() || log.length() == 0L) return
-            val uri = FileProvider.getUriForFile(
-                ctx,
-                "${ctx.packageName}.fileprovider",
-                File(log.parentFile, log.name),
-            )
+            val hasLog = log.exists() && log.length() > 0L
+            val summary = metrics?.let { m ->
+                "min metrics — rx=${m.rxMessages} tx=${m.txMessages} " +
+                    "spooled=${m.spooledMessages} dropped=${m.droppedEvents}"
+            }
+            if (!hasLog && summary == null) return
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (summary != null) putExtra(Intent.EXTRA_TEXT, summary)
+                if (hasLog) {
+                    val uri = FileProvider.getUriForFile(
+                        ctx,
+                        "${ctx.packageName}.fileprovider",
+                        File(log.parentFile, log.name),
+                    )
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
             }
             ctx.startActivity(
                 Intent.createChooser(send, ctx.getString(R.string.about_log_chooser))
@@ -115,6 +133,26 @@ fun AboutScreen(onBack: () -> Unit) {
                     label = stringResource(R.string.about_build),
                     value = BuildConfig.GIT_SHA,
                 )
+                // PROD-OBS-CRASH Part 2: lifetime-счётчики (диагностика тихой
+                // потери). `null` (NodeApi недоступен) ⇒ блок скрыт.
+                metrics?.let { m ->
+                    InfoRow(
+                        label = stringResource(R.string.about_metric_rx),
+                        value = m.rxMessages.toString(),
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.about_metric_tx),
+                        value = m.txMessages.toString(),
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.about_metric_spooled),
+                        value = m.spooledMessages.toString(),
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.about_metric_dropped),
+                        value = m.droppedEvents.toString(),
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))
