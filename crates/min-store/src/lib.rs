@@ -276,74 +276,41 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        if current < 1 {
-            tx.execute_batch(include_str!("migrations/0001_init.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (1)", [])?;
+        // (version, SQL) в порядке возрастания. Новая миграция = одна строка
+        // здесь (PROD-POLISH: было if-chain `if current < N { … }` на каждую).
+        const MIGRATIONS: &[(i64, &str)] = &[
+            (1, include_str!("migrations/0001_init.sql")),
+            (2, include_str!("migrations/0002_send_id.sql")),
+            (3, include_str!("migrations/0003_outbox_plaintext.sql")),
+            (4, include_str!("migrations/0004_propagation_queue.sql")),
+            (5, include_str!("migrations/0005_ephemeral_ttl.sql")),
+            (6, include_str!("migrations/0006_nonce_journal.sql")),
+            (7, include_str!("migrations/0007_reply_quote.sql")),
+            (8, include_str!("migrations/0008_read_receipts.sql")),
+            (9, include_str!("migrations/0009_reactions.sql")),
+            (10, include_str!("migrations/0010_rosters.sql")),
+            (11, include_str!("migrations/0011_roster_posts.sql")),
+            (12, include_str!("migrations/0012_edit_delete.sql")),
+            (13, include_str!("migrations/0013_mls_state.sql")),
+            (14, include_str!("migrations/0014_mls_groups.sql")),
+            (15, include_str!("migrations/0015_group_inbox.sql")),
+            (16, include_str!("migrations/0016_inbound_spool.sql")),
+            (17, include_str!("migrations/0017_attachments.sql")),
+        ];
+        for &(version, sql) in MIGRATIONS {
+            if current < version {
+                tx.execute_batch(sql)?;
+                tx.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    [version],
+                )?;
+            }
         }
-        if current < 2 {
-            tx.execute_batch(include_str!("migrations/0002_send_id.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (2)", [])?;
-        }
-        if current < 3 {
-            tx.execute_batch(include_str!("migrations/0003_outbox_plaintext.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (3)", [])?;
-        }
-        if current < 4 {
-            tx.execute_batch(include_str!("migrations/0004_propagation_queue.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (4)", [])?;
-        }
-        if current < 5 {
-            tx.execute_batch(include_str!("migrations/0005_ephemeral_ttl.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (5)", [])?;
-        }
-        if current < 6 {
-            tx.execute_batch(include_str!("migrations/0006_nonce_journal.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (6)", [])?;
-        }
-        if current < 7 {
-            tx.execute_batch(include_str!("migrations/0007_reply_quote.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (7)", [])?;
-        }
-        if current < 8 {
-            tx.execute_batch(include_str!("migrations/0008_read_receipts.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (8)", [])?;
-        }
-        if current < 9 {
-            tx.execute_batch(include_str!("migrations/0009_reactions.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (9)", [])?;
-        }
-        if current < 10 {
-            tx.execute_batch(include_str!("migrations/0010_rosters.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (10)", [])?;
-        }
-        if current < 11 {
-            tx.execute_batch(include_str!("migrations/0011_roster_posts.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (11)", [])?;
-        }
-        if current < 12 {
-            tx.execute_batch(include_str!("migrations/0012_edit_delete.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (12)", [])?;
-        }
-        if current < 13 {
-            tx.execute_batch(include_str!("migrations/0013_mls_state.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (13)", [])?;
-        }
-        if current < 14 {
-            tx.execute_batch(include_str!("migrations/0014_mls_groups.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (14)", [])?;
-        }
-        if current < 15 {
-            tx.execute_batch(include_str!("migrations/0015_group_inbox.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (15)", [])?;
-        }
-        if current < 16 {
-            tx.execute_batch(include_str!("migrations/0016_inbound_spool.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (16)", [])?;
-        }
-        if current < 17 {
-            tx.execute_batch(include_str!("migrations/0017_attachments.sql"))?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (17)", [])?;
-        }
+        // Зеркалим версию в `PRAGMA user_version` — внешний tooling (sqlite3
+        // `.dbinfo`, бэкап-валидаторы) читает её без знания нашей таблицы
+        // `schema_version`. Идемпотентно.
+        let latest = MIGRATIONS.last().map_or(0, |&(v, _)| v);
+        tx.pragma_update(None, "user_version", latest)?;
         tx.commit()?;
         Ok(())
     }
