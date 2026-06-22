@@ -6,27 +6,9 @@
 //! Wiring: при mark_failed caller считает `next_attempt_at_ms = now_ms + backoff_ms`
 //! и передаёт в `outbox_mark_failed(Some(...))`. None → `outbox_mark_failed(None)`.
 //!
-//! ──────────────────────────────────────────────────────────────────────────────
-//! ## TASK #39 — твоя контрибуция (5-10 строк)
-//!
-//! Реализуй `next_backoff(attempt) -> Option<Duration>` так, чтобы:
-//! 1. `attempt >= MAX_ATTEMPTS` → `None` (mark as dead).
-//! 2. Иначе `Some(duration)` где `BASE/2 <= duration <= MAX + JITTER`.
-//! 3. Рост ОТ attempt — монотонный в среднем (exponential): `BASE * 2^(attempt-1)`,
-//!    clamped at MAX.
-//! 4. Должна включать jitter — иначе после рестарта все outbox-сообщения
-//!    проснутся одновременно (thundering herd).
-//!
-//! Подсказки:
-//! - `attempt = 1` (первый fail) → ~ `BASE + jitter`.
-//! - `attempt = N` → `min(BASE * 2^(N-1), MAX) + jitter`.
-//! - Полный jitter (`0..JITTER`) даёт более равномерное распределение под нагрузкой,
-//!   чем симметричный (`±JITTER`). Какой выберешь — твоё решение.
-//! - Random: `rand::thread_rng().gen_range(...)` из crate `rand`.
-//!   Нужно будет добавить `rand = { workspace = true }` в `min-store/Cargo.toml`.
-//!
-//! Тесты ниже в `#[cfg(test)] mod tests` стоят на `#[ignore]` — после реализации
-//! убери `#[ignore]` чтобы они валидировали твою логику.
+//! `next_backoff(attempt)`: `attempt >= MAX_ATTEMPTS` → `None` (mark dead);
+//! иначе exponential `BASE * 2^(attempt-1)` clamped at `MAX`, плюс jitter
+//! (против thundering-herd после рестарта). Тесты ниже валидируют все 4 свойства.
 
 use std::time::Duration;
 
