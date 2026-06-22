@@ -4,6 +4,7 @@
 //! в `min-cli`. Новые транспорты (BLE в Шаге 6) добавляют только impl `Transport`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1529,10 +1530,53 @@ fn parse_member_identity_hex(s: &str) -> Option<[u8; 64]> {
 /// объём receipt'ов ≤ числа отправок, `send` никогда не блокирует loop и не
 /// дропает. `receipts == None` (тесты/CLI) ⇒ reliable-события идут в
 /// `events`-полосу best-effort (один наблюдаемый канал — ассерты целы).
+/// PROD-OBS-CRASH Part 2: lifetime-счётчики наблюдаемости узла (atomics,
+/// инкремент из `node_loop` без блокировок). Считаются в едином choke-point
+/// [`emit`] по варианту [`NodeEvent`] ⇒ без каскада сигнатур по send/receive-
+/// путям. Назначение — диагностировать канал тихой потери (`FT-net4-2/7`:
+/// DEK-lock spool/drop) на устройстве через FFI-snapshot.
+#[derive(Debug, Default)]
+pub struct Metrics {
+    /// Доставленные приложению входящие LXMF (live + drain из spool).
+    pub rx: AtomicU64,
+    /// Исходящие broadcast'ы на wire (`SendStatus::Sending`, 1 на отправку).
+    pub tx: AtomicU64,
+    /// UI-события, потерянные при переполнении bounded events-полосы.
+    pub dropped: AtomicU64,
+    /// Входящие, отложенные в sealed-spool из-за заблокированного DEK.
+    pub spooled: AtomicU64,
+}
+
+impl Metrics {
+    /// Снимок текущих значений (`Relaxed` — счётчики независимы, точная
+    /// межсчётчиковая согласованность не требуется для диагностики).
+    pub fn snapshot(&self) -> MetricsSnapshot {
+        MetricsSnapshot {
+            rx: self.rx.load(Ordering::Relaxed),
+            tx: self.tx.load(Ordering::Relaxed),
+            dropped: self.dropped.load(Ordering::Relaxed),
+            spooled: self.spooled.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Plain-снимок [`Metrics`] для передачи через FFI-границу.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MetricsSnapshot {
+    pub rx: u64,
+    pub tx: u64,
+    pub dropped: u64,
+    pub spooled: u64,
+}
+
 #[derive(Clone)]
 pub struct EventSink {
     events: mpsc::Sender<NodeEvent>,
     receipts: Option<mpsc::UnboundedSender<NodeEvent>>,
+    /// PROD-OBS-CRASH Part 2: общие счётчики. По умолчанию свежий Arc
+    /// (тесты/CLI его игнорируют); production инъектит общий из `NodeApi`
+    /// через [`EventSink::with_metrics`] ⇒ FFI snapshot'ит те же значения.
+    metrics: Arc<Metrics>,
 }
 
 impl EventSink {
@@ -1544,6 +1588,7 @@ impl EventSink {
         Self {
             events,
             receipts: Some(receipts),
+            metrics: Arc::new(Metrics::default()),
         }
     }
 
@@ -1553,7 +1598,16 @@ impl EventSink {
         Self {
             events,
             receipts: None,
+            metrics: Arc::new(Metrics::default()),
         }
+    }
+
+    /// Инъекция общих счётчиков (production: один Arc на процесс из `NodeApi`).
+    /// Builder, чтобы не менять сигнатуры `new`/`test` (тест-конструкции целы).
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = metrics;
+        self
     }
 }
 
@@ -1571,6 +1625,24 @@ fn is_reliable(ev: &NodeEvent) -> bool {
 /// `try_send` (overflow = warn+drop, loop никогда не блокируется).
 fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
     let Some(sink) = tx.as_ref() else { return };
+    // PROD-OBS-CRASH Part 2: считаем по варианту в едином choke-point.
+    // rx считается до try_send ⇒ «received & обработано», независимо от того,
+    // переполнена ли UI-полоса (overflow тогда даст ещё и dropped++).
+    match &ev {
+        NodeEvent::LxmfReceived { .. } => {
+            sink.metrics.rx.fetch_add(1, Ordering::Relaxed);
+        }
+        NodeEvent::SendReceipt {
+            status: SendStatus::Sending,
+            ..
+        } => {
+            sink.metrics.tx.fetch_add(1, Ordering::Relaxed);
+        }
+        NodeEvent::BackgroundMessageSpooled { .. } => {
+            sink.metrics.spooled.fetch_add(1, Ordering::Relaxed);
+        }
+        _ => {}
+    }
     if is_reliable(&ev) {
         if let Some(receipts) = sink.receipts.as_ref() {
             // Unbounded: ошибка только если receiver закрыт (consumer ушёл).
@@ -1584,6 +1656,7 @@ fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
     if let Err(e) = sink.events.try_send(ev) {
         match e {
             mpsc::error::TrySendError::Full(_) => {
+                sink.metrics.dropped.fetch_add(1, Ordering::Relaxed);
                 warn!("events_tx overflow — dropping NodeEvent (consumer is slow)");
             }
             mpsc::error::TrySendError::Closed(_) => {
@@ -5930,6 +6003,59 @@ mod tests {
         // Some(0) = «сжечь сразу»: дедлайн == now → sweep (строгий `<`)
         // удалит на следующем тике после now. Граничный, но валидный.
         assert_eq!(ttl_deadline(5_000, Some(0)), Some(5_000));
+    }
+
+    // PROD-OBS-CRASH Part 2 — emit() считает rx/tx/dropped/spooled по варианту.
+    #[test]
+    fn emit_counts_metrics_by_variant() {
+        use super::{emit, EventSink, Metrics};
+        use crate::events::{NodeEvent, SendStatus};
+        use std::sync::Arc;
+        use tokio::sync::mpsc;
+
+        // events-полоса capacity=1 ⇒ второй LxmfReceived переполнит (dropped).
+        let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);
+        let (receipts_tx, _receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+        let metrics = Arc::new(Metrics::default());
+        let sink = Some(
+            EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)),
+        );
+
+        let rx_event = || NodeEvent::LxmfReceived {
+            source_hash: [0x33; 16],
+            timestamp: 1.0,
+            title: Vec::new(),
+            content: b"hi".to_vec(),
+            verified: true,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+            resource_rhash_hex: None,
+            via_relay: false,
+        };
+
+        // tx + spooled идут в reliable-полосу (unbounded) — не дропаются.
+        emit(&sink, NodeEvent::SendReceipt {
+            send_id: "s1".into(),
+            status: SendStatus::Sending,
+        });
+        emit(&sink, NodeEvent::BackgroundMessageSpooled {
+            source_hash: [0x44; 16],
+        });
+        // Не-Sending receipt не должен инкрементить tx.
+        emit(&sink, NodeEvent::SendReceipt {
+            send_id: "s1".into(),
+            status: SendStatus::Queued,
+        });
+        // Первый rx помещается, второй переполняет events-полосу.
+        emit(&sink, rx_event());
+        emit(&sink, rx_event());
+
+        let m = metrics.snapshot();
+        assert_eq!(m.rx, 2, "оба LxmfReceived считаются как rx (до try_send)");
+        assert_eq!(m.tx, 1, "только SendStatus::Sending = tx");
+        assert_eq!(m.spooled, 1, "BackgroundMessageSpooled = spooled");
+        assert_eq!(m.dropped, 1, "второй rx переполнил bounded events-полосу");
     }
 
     // FT-net4 bug-2/7 — drain_inbound_spool (private, тесты в crate).

@@ -30,7 +30,7 @@ use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
     SendStatus as CoreSendStatus,
 };
-use min_node::{node_loop, EventSink, NodeContext};
+use min_node::{node_loop, EventSink, Metrics, NodeContext};
 use min_packet::ProofKind as CoreProofKind;
 use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
 use min_store::roster_invite;
@@ -1735,6 +1735,11 @@ pub struct NodeApi {
     /// висящий `recv_ble_outbound`). Канал закрывается сам, когда
     /// `node_loop`-task завершится (handle drop → outbound_tx drop).
     ble_outbound: Mutex<Option<mpsc::Receiver<min_transport::BleOutbound>>>,
+    /// PROD-OBS-CRASH Part 2: lifetime-счётчики rx/tx/dropped/spooled. Один
+    /// Arc на процесс (NodeApi = app-scoped singleton) ⇒ переживает start/stop;
+    /// инъектится в каждый `EventSink` через `with_metrics`, snapshot'ится
+    /// методом [`NodeApi::metrics`] для on-device диагностики тихой потери.
+    metrics: Arc<Metrics>,
 }
 
 /// FT-net bug-1 diagnostics: один раз направляем `tracing` → Android logcat
@@ -1763,6 +1768,20 @@ fn init_android_tracing() {
 /// На не-android (хост-тесты / `min-cli`) — no-op: CLI ставит свой fmt-subscriber.
 #[cfg(not(target_os = "android"))]
 fn init_android_tracing() {}
+
+/// PROD-OBS-CRASH Part 2: snapshot lifetime-счётчиков узла для on-device
+/// диагностики (канал тихой потери `FT-net4-2/7`). `u64` → Kotlin `ULong`.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NodeMetrics {
+    /// Доставленные приложению входящие LXMF (live + drain из spool).
+    pub rx_messages: u64,
+    /// Исходящие wire-broadcast'ы.
+    pub tx_messages: u64,
+    /// UI-события, потерянные при переполнении bounded-полосы.
+    pub dropped_events: u64,
+    /// Входящие, отложенные в spool из-за заблокированного DEK.
+    pub spooled_messages: u64,
+}
 
 #[uniffi::export(async_runtime = "tokio")]
 impl NodeApi {
@@ -1798,7 +1817,21 @@ impl NodeApi {
             receipts_rx: Mutex::new(None),
             ble_inbound: Mutex::new(None),
             ble_outbound: Mutex::new(None),
+            metrics: Arc::new(Metrics::default()),
         })
+    }
+
+    /// PROD-OBS-CRASH Part 2: snapshot счётчиков rx/tx/dropped/spooled
+    /// (lifetime процесса). Не требует активного node — счётчики на `NodeApi`,
+    /// переживают start/stop.
+    pub fn metrics(&self) -> NodeMetrics {
+        let m = self.metrics.snapshot();
+        NodeMetrics {
+            rx_messages: m.rx,
+            tx_messages: m.tx,
+            dropped_events: m.dropped,
+            spooled_messages: m.spooled,
+        }
     }
 
     // ---- Identity (sync, Phase 1) ----
@@ -2552,7 +2585,10 @@ impl NodeApi {
             store,
             seconds: 0,
             config,
-            events_tx: Some(EventSink::new(events_tx.clone(), receipts_tx.clone())),
+            events_tx: Some(
+                EventSink::new(events_tx.clone(), receipts_tx.clone())
+                    .with_metrics(self.metrics.clone()),
+            ),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
@@ -2616,7 +2652,10 @@ impl NodeApi {
             store,
             seconds: 0,
             config,
-            events_tx: Some(EventSink::new(events_tx.clone(), receipts_tx.clone())),
+            events_tx: Some(
+                EventSink::new(events_tx.clone(), receipts_tx.clone())
+                    .with_metrics(self.metrics.clone()),
+            ),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
@@ -2702,7 +2741,10 @@ impl NodeApi {
             store,
             seconds: 0,
             config,
-            events_tx: Some(EventSink::new(events_tx.clone(), receipts_tx.clone())),
+            events_tx: Some(
+                EventSink::new(events_tx.clone(), receipts_tx.clone())
+                    .with_metrics(self.metrics.clone()),
+            ),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
@@ -2765,7 +2807,10 @@ impl NodeApi {
             store,
             seconds: 0,
             config,
-            events_tx: Some(EventSink::new(events_tx.clone(), receipts_tx.clone())),
+            events_tx: Some(
+                EventSink::new(events_tx.clone(), receipts_tx.clone())
+                    .with_metrics(self.metrics.clone()),
+            ),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
@@ -2866,7 +2911,10 @@ impl NodeApi {
             store,
             seconds: 0,
             config,
-            events_tx: Some(EventSink::new(events_tx.clone(), receipts_tx.clone())),
+            events_tx: Some(
+                EventSink::new(events_tx.clone(), receipts_tx.clone())
+                    .with_metrics(self.metrics.clone()),
+            ),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
