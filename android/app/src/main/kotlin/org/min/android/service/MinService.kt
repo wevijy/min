@@ -243,6 +243,8 @@ class MinService : Service() {
             }
             else -> {} // off: остаёмся остановленными
         }
+        // PROD-ANDROID-FGS: тип FGS = активная работа (BLE ⇒ +connectedDevice).
+        updateForegroundType(ble)
         // FT-net4 bug-2/7: re-push тогла «Доставка в фоне» после (ре)старта
         // транспорта. Rust-дефолт ON, но без re-push выбор OFF не пережил бы
         // рестарт узла. No-op для off-ветки (узел стоит → NotRunning best-effort).
@@ -621,14 +623,31 @@ class MinService : Service() {
             .notify(MSGR_NOTIF_ID, builder.build())
     }
 
+    private fun notifText(): String = when {
+        reconnecting -> getString(R.string.svc_reconnecting)
+        peers.isEmpty() -> getString(R.string.svc_notif_idle)
+        else -> getString(R.string.svc_peers, peers.size)
+    }
+
     private fun updateNotification() {
-        val text = when {
-            reconnecting -> getString(R.string.svc_reconnecting)
-            peers.isEmpty() -> getString(R.string.svc_notif_idle)
-            else -> getString(R.string.svc_peers, peers.size)
-        }
         getSystemService(NotificationManager::class.java)
-            .notify(NOTIF_ID, buildNotification(text))
+            .notify(NOTIF_ID, buildNotification(notifText()))
+    }
+
+    /**
+     * PROD-ANDROID-FGS: привести FGS-тип в соответствие активной работе.
+     * `dataSync` держим всегда (сетевой узел качает данные); `connectedDevice`
+     * добавляем когда активен BLE — иначе API34+ может убить FGS как не
+     * соответствующий заявленной работе (манифест декларирует
+     * `dataSync|connectedDevice` + обе FGS-permission). Повторный
+     * `startForeground` = легальное обновление типа без пере-создания нотиф.
+     */
+    private fun updateForegroundType(ble: Boolean) {
+        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+            if (ble) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(notifText()), type)
+        }.onFailure { Timber.w(it, "startForeground FGS-type update failed") }
     }
 
     private fun buildNotification(text: String): Notification {
