@@ -1546,6 +1546,7 @@ dependencies = [
  "aes",
  "argon2",
  "cbc",
+ "chacha20poly1305",
  "hex",
  "hkdf",
  "hmac",

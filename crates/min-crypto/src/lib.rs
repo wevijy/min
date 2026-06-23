@@ -9,6 +9,7 @@
 //! Reference: `RNS/Identity.py:909-936`, `RNS/Cryptography/Token.py:40-115`,
 //! `RNS/Cryptography/HKDF.py`. Код не копируется — реализация по описанию.
 
+pub mod aead;
 pub mod at_rest;
 pub mod backup;
 pub mod group;
@@ -18,6 +19,7 @@ pub mod link;
 pub mod pkcs7;
 pub mod propagation;
 pub mod recovery;
+pub mod suite;
 pub mod token;
 pub mod wrapper;
 
