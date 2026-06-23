@@ -1,12 +1,16 @@
-//! Identity-уровень encrypt/decrypt: оборачивает Token в ephemeral X25519 ECDH envelope.
+//! Identity-уровень encrypt/decrypt: ephemeral X25519 ECDH + XChaCha20-Poly1305
+//! AEAD (WIRE-CRYPTO-2 S3, hard cutover — RNS-compat НЕ держим).
 //!
-//! Output layout (Reticulum-compat):
+//! Output layout (cutover):
 //! ```text
-//! ephemeral_pub_x25519 (32) || iv (16) || ciphertext (multiple of 16) || hmac (32)
+//! ephemeral_pub_x25519 (32) || suite_tag(1) || nonce(24) || ciphertext || poly1305_tag(16)
 //! ```
+//! где хвост (от `suite_tag`) — выход [`crate::aead::seal`]. AAD связывает
+//! `suite_tag || eph_pub || nonce` (anti-downgrade + binding эфемерного ключа).
 //!
-//! Decrypt пробует AES-256 (canonical RNS 1.2.5+), при HMAC-fail — AES-128 fallback
-//! (defensive код для legacy RNS ≤ 0.9.4 peer'ов).
+//! Эфемерный X25519 per-msg ⇒ derived-key уникален per-msg ⇒ random 192-бит
+//! nonce безопасен by construction. Прежний AES-256-CBC+HMAC и AES-128
+//! decrypt-fallback УДАЛЕНЫ (P2-carry-b: oracle-окно закрыто жёстким cutover'ом).
 
 use min_identity::{PrivateIdentity, PublicIdentity};
 use rand::rngs::OsRng;
@@ -15,29 +19,34 @@ use thiserror::Error;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret};
 use zeroize::Zeroize;
 
+use crate::aead::{self, AeadError, AEAD_MIN_WIRE_LEN};
 use crate::hkdf_kdf::derive;
-use crate::token::{Token, TokenError};
+use crate::suite::CryptoSuite;
 
 const EPHEMERAL_PUB_LEN: usize = 32;
-const IV_LEN: usize = 16;
-const HMAC_LEN: usize = 32;
-const MIN_ENVELOPE_LEN: usize = EPHEMERAL_PUB_LEN + IV_LEN + 16 + HMAC_LEN;
+const MIN_ENVELOPE_LEN: usize = EPHEMERAL_PUB_LEN + AEAD_MIN_WIRE_LEN;
+/// Domain-separation info для HKDF: отделяет AEAD-ключ от прежнего CBC-ключа
+/// (был `info=b""`, L=64) и от propagation/at_rest доменов.
+const KDF_INFO: &[u8] = b"min-identity-envelope-aead-v2";
+/// suite этого конверта (max-security cutover).
+const SUITE: CryptoSuite = CryptoSuite::XChaChaPqHybrid;
 
 #[derive(Debug, Error)]
 pub enum IdentityCryptoError {
     #[error("envelope слишком короткий: {got} байт (минимум {min})")]
     EnvelopeTooShort { got: usize, min: usize },
-    #[error("token decrypt failed: {0}")]
-    TokenError(#[from] TokenError),
+    #[error("aead open failed: {0}")]
+    Aead(#[from] AeadError),
 }
 
-/// Зашифровать `plaintext` для получателя `recipient`. Возвращает envelope-bytes
-/// (`ephemeral_pub || iv || ciphertext || hmac`). Использует AES-256-CBC.
+/// Зашифровать `plaintext` для получателя `recipient`. Возвращает
+/// `eph_pub(32) || aead::seal(...)`. XChaCha20-Poly1305 под per-msg ephemeral
+/// derived-key (random nonce безопасен — ключ уникален).
 pub fn encrypt(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
     let mut seed = [0u8; 32];
     OsRng.fill_bytes(&mut seed);
     // SEC-zeroize: StaticSecret::from копирует Copy-массив; local seed-копия
-    // зануляется после consume. Output не меняется.
+    // зануляется после consume.
     let ephemeral_priv = StaticSecret::from(seed);
     seed.zeroize();
     let ephemeral_pub = X25519Pub::from(&ephemeral_priv);
@@ -47,23 +56,19 @@ pub fn encrypt(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
     let shared = ephemeral_priv.diffie_hellman(&peer_pub);
 
     let salt = recipient.hash();
-    let derived = derive(shared.as_bytes(), Some(&salt), b"", 64);
+    let key = derive_key32(shared.as_bytes(), &salt);
 
-    // SEC-11: type-enforced AES-256 для encrypt-пути (red-line). 64-байт
-    // выход derive(...) известен на этом сайте (последний аргумент=64).
-    let derived_arr: &[u8; 64] = derived.as_slice().try_into()
-        .expect("derive(...,64) возвращает 64 байта");
-    let token = Token::from_derived_key_256(derived_arr);
-    let envelope_inner = token.encrypt(plaintext);
+    let eph = *ephemeral_pub.as_bytes();
+    let wire = aead::seal(SUITE, &key, &eph, plaintext);
 
-    let mut out = Vec::with_capacity(EPHEMERAL_PUB_LEN + envelope_inner.len());
-    out.extend_from_slice(ephemeral_pub.as_bytes());
-    out.extend_from_slice(&envelope_inner);
+    let mut out = Vec::with_capacity(EPHEMERAL_PUB_LEN + wire.len());
+    out.extend_from_slice(&eph);
+    out.extend_from_slice(&wire);
     out
 }
 
-/// Расшифровать envelope `my_identity`'ом. Сначала пробует AES-256 (canonical),
-/// при HMAC-fail — AES-128 fallback для legacy peer'ов.
+/// Расшифровать envelope `my_identity`'ом. Fail-closed по suite_tag и AEAD-тегу
+/// (без legacy-fallback'а).
 pub fn decrypt(my_identity: &PrivateIdentity, envelope: &[u8]) -> Result<Vec<u8>, IdentityCryptoError> {
     if envelope.len() < MIN_ENVELOPE_LEN {
         return Err(IdentityCryptoError::EnvelopeTooShort {
@@ -73,28 +78,20 @@ pub fn decrypt(my_identity: &PrivateIdentity, envelope: &[u8]) -> Result<Vec<u8>
     }
     let mut peer_pub = [0u8; 32];
     peer_pub.copy_from_slice(&envelope[..EPHEMERAL_PUB_LEN]);
-    let inner = &envelope[EPHEMERAL_PUB_LEN..];
+    let wire = &envelope[EPHEMERAL_PUB_LEN..];
 
     let shared = my_identity.diffie_hellman(&peer_pub);
     let salt = my_identity.hash();
+    let key = derive_key32(&shared, &salt);
 
-    // Try AES-256 (DERIVED_KEY_LENGTH=64) — стандартный путь RNS 1.2.5+.
-    let derived64 = derive(&shared, Some(&salt), b"", 64);
-    let d64_arr: &[u8; 64] = derived64.as_slice().try_into()
-        .expect("derive(...,64) возвращает 64 байта");
-    let token256 = Token::from_derived_key_256(d64_arr);
-    if let Ok(plain) = token256.decrypt(inner) {
-        return Ok(plain);
-    }
+    Ok(aead::open(&key, &peer_pub, wire)?)
+}
 
-    // Defensive fallback: AES-128 (DERIVED_KEY_LENGTH_LEGACY=32) для очень старых peer'ов.
-    // SEC-11: имя `_decrypt_fallback` кодирует intent — это единственная
-    // legit'ная позиция для дуального конструктора, защищает от case'а
-    // «новый код случайно вызовет 32-байт encrypt».
-    let derived32 = derive(&shared, Some(&salt), b"", 32);
-    let token128 = Token::from_derived_key_decrypt_fallback(&derived32)
-        .expect("32 → AES-128");
-    Ok(token128.decrypt(inner)?)
+/// HKDF-SHA256 → 32-байтный AEAD-ключ. 32 (не 64 как в прежнем CBC+HMAC):
+/// AEAD не нуждается в отдельном HMAC-ключе.
+fn derive_key32(shared: &[u8], salt: &[u8]) -> [u8; 32] {
+    let d = derive(shared, Some(salt), KDF_INFO, 32);
+    d.as_slice().try_into().expect("derive(...,32) → 32 байта")
 }
 
 #[cfg(test)]
@@ -102,7 +99,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encrypt_decrypt_roundtrip_aes256() {
+    fn encrypt_decrypt_roundtrip() {
         let recipient = PrivateIdentity::generate();
         for plain in [b"".as_ref(), b"a".as_ref(), b"Hello, mesh!".as_ref(), &[0xABu8; 200]] {
             let envelope = encrypt(&recipient.public(), plain);
@@ -112,21 +109,31 @@ mod tests {
     }
 
     #[test]
+    fn envelope_layout_and_suite_tag() {
+        let recipient = PrivateIdentity::generate();
+        let envelope = encrypt(&recipient.public(), b"layout");
+        assert!(envelope.len() >= MIN_ENVELOPE_LEN);
+        // suite_tag-байт идёт сразу после eph_pub(32).
+        assert_eq!(envelope[EPHEMERAL_PUB_LEN], SUITE.tag());
+    }
+
+    #[test]
     fn decrypt_wrong_recipient_fails() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let envelope = encrypt(&alice.public(), b"hello alice");
         let err = decrypt(&bob, &envelope).unwrap_err();
-        assert!(matches!(err, IdentityCryptoError::TokenError(TokenError::BadHmac)));
+        assert!(matches!(err, IdentityCryptoError::Aead(AeadError::Decrypt)));
     }
 
     #[test]
     fn tampered_envelope_fails() {
         let alice = PrivateIdentity::generate();
         let mut envelope = encrypt(&alice.public(), b"original");
+        // Offset 40 попадает в nonce-регион (входит в AAD) ⇒ тег не сойдётся.
         envelope[40] ^= 0x01;
         let err = decrypt(&alice, &envelope).unwrap_err();
-        assert!(matches!(err, IdentityCryptoError::TokenError(TokenError::BadHmac)));
+        assert!(matches!(err, IdentityCryptoError::Aead(AeadError::Decrypt)));
     }
 
     #[test]

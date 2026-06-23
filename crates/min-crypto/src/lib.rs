@@ -1,13 +1,15 @@
-//! Token-шифрование Reticulum для Min: AES-256-CBC encrypt, AES-256+AES-128 decrypt
-//! (forward-compat), HKDF-SHA256 для derived keys, ConstantTime HMAC compare.
+//! Крипто-примитивы Min. WIRE-CRYPTO-2 cutover: wire-конверты (identity /
+//! propagation / …) — XChaCha20-Poly1305 AEAD ([`aead`]) под suite-tag ([`suite`]);
+//! HKDF-SHA256 для derived keys. RNS-совместимость на wire НЕ держится (hard
+//! cutover). `Token` (AES-256-CBC+HMAC) остаётся только для at-rest/Link-слоёв.
 //!
-//! Wire-format Identity.encrypt output (как в reference RNS 1.2.5):
+//! Wire-format identity_crypto.encrypt output (S3 cutover):
 //! ```text
-//! ephemeral_pub_x25519 (32) || iv (16) || aes-cbc_ciphertext || hmac_sha256 (32)
+//! ephemeral_pub_x25519 (32) || suite_tag (1) || nonce (24) || ciphertext || poly1305_tag (16)
 //! ```
 //!
-//! Reference: `RNS/Identity.py:909-936`, `RNS/Cryptography/Token.py:40-115`,
-//! `RNS/Cryptography/HKDF.py`. Код не копируется — реализация по описанию.
+//! HKDF-семантика по `RNS/Cryptography/HKDF.py`; код не копируется — реализация
+//! по описанию.
 
 pub mod aead;
 pub mod at_rest;

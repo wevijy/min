@@ -39,7 +39,7 @@ const HEADER2_OVERHEAD: usize = HEADER1_OVERHEAD + TRUNCATED_HASH_LEN; // 35
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataPacket {
     pub destination_hash: [u8; TRUNCATED_HASH_LEN],
-    /// `Single` — обычный DataPacket с identity_crypto envelope (ephemeral X25519 + Token).
+    /// `Single` — обычный DataPacket с identity_crypto envelope (ephemeral X25519 + XChaCha20-Poly1305 AEAD).
     /// `Link` — DataPacket-over-Link: `destination_hash` = link_id, encrypted_token —
     /// чистый `Token(derived_key).encrypt(plain)` без X25519-префикса.
     pub destination_type: DestinationType,

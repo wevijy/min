@@ -80,6 +80,18 @@ pub fn seal(suite: CryptoSuite, key: &[u8; 32], aad_context: &[u8], plaintext: &
     out
 }
 
+/// Извлечь nonce (24B) из wire `suite_tag || nonce || ct || tag` без расшифровки.
+/// Нужен caller'у для replay-cache nonce_id (anti-replay по уникальному per-msg
+/// nonce). `None`, если буфер короче `suite_tag + nonce`.
+pub fn nonce_of(wire: &[u8]) -> Option<[u8; AEAD_NONCE_LEN]> {
+    if wire.len() < SUITE_TAG_LEN + AEAD_NONCE_LEN {
+        return None;
+    }
+    let mut n = [0u8; AEAD_NONCE_LEN];
+    n.copy_from_slice(&wire[SUITE_TAG_LEN..SUITE_TAG_LEN + AEAD_NONCE_LEN]);
+    Some(n)
+}
+
 /// Расшифровать wire `suite_tag(1) || nonce(24) || ct || tag(16)` ключом `key`,
 /// проверив привязку `aad_context`. Fail-closed по suite_tag.
 pub fn open(key: &[u8; 32], aad_context: &[u8], wire: &[u8]) -> Result<Vec<u8>, AeadError> {
@@ -162,6 +174,15 @@ mod tests {
             open(&KEY, b"ctx", &[0u8; AEAD_MIN_WIRE_LEN - 1]),
             Err(AeadError::TooShort { .. })
         ));
+    }
+
+    #[test]
+    fn nonce_of_matches_sealed_nonce() {
+        let wire = seal(SUITE, &KEY, b"ctx", b"payload");
+        let n = nonce_of(&wire).expect("wire длиннее suite_tag+nonce");
+        // nonce живёт сразу после suite_tag-байта.
+        assert_eq!(&n[..], &wire[1..1 + AEAD_NONCE_LEN]);
+        assert_eq!(nonce_of(&[0u8; AEAD_NONCE_LEN]), None, "слишком короткий → None");
     }
 
     #[test]

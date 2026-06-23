@@ -1,14 +1,15 @@
 //! SEC-3 propagation envelope (C-S2, см. `plans/long-investment-design.md` §C C4).
 //!
-//! Wire-формат:
+//! Wire-формат (WIRE-CRYPTO-2 S3 cutover):
 //! ```text
-//! 0xC0 || ver(1) || dest_hash(16) || eph_pub(32) || Token_bytes
+//! 0xC0 || ver(2) || dest_hash(16) || eph_pub(32) || aead_wire
 //! ```
-//! Где `Token_bytes = Token::from_derived_key_256(derived).encrypt(inner)` —
-//! `iv(16) ‖ ct ‖ hmac(32)` под per-recipient ephemeral-derived key.
+//! Где `aead_wire = aead::seal(XChaChaPqHybrid, key32, aad=eph_pub, batch)` =
+//! `suite_tag(1) ‖ nonce(24) ‖ ct ‖ poly1305_tag(16)` под per-recipient
+//! ephemeral-derived key. Прежний AES-256-CBC+HMAC Token УДАЛЁН (hard cutover).
 //!
-//! KDF: `derived = HKDF-SHA256(ikm=X25519(eph_priv, recipient_pub), salt=dest_hash,
-//! info="min-prop-envelope-v1", L=64)`. Salt=dest_hash блокирует cross-dest
+//! KDF: `key32 = HKDF-SHA256(ikm=X25519(eph_priv, recipient_pub), salt=dest_hash,
+//! info="min-prop-envelope-aead-v2", L=32)`. Salt=dest_hash блокирует cross-dest
 //! re-derivation; info-string изолирует домен от identity_crypto и at_rest.
 //!
 //! **Privacy инвариант (advisor-discriminator):** propagation-нода без
@@ -22,17 +23,20 @@ use thiserror::Error;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret};
 use zeroize::Zeroize;
 
+use crate::aead::{self, AeadError};
 use crate::hkdf_kdf::derive;
-use crate::token::{Token, TokenError};
+use crate::suite::CryptoSuite;
 
 /// Wire-prefix всех propagation-envelope'ов. Совпадает с историческим
 /// «`0xC0`-batch» marker (см. `handlers.rs::handle_propagation_data`) — старый
 /// и новый форматы разводим по `ver`-байту: legacy не имел `ver`, новый = 1.
 pub const PROPAGATION_ENVELOPE_PREFIX: u8 = 0xC0;
-/// Текущая версия propagation-envelope wire-формата.
-pub const PROPAGATION_ENVELOPE_VER: u8 = 1;
-/// Domain-separation info для HKDF derived-key.
-const KDF_INFO: &[u8] = b"min-prop-envelope-v1";
+/// Текущая версия propagation-envelope wire-формата (v2 = AEAD cutover, S3).
+pub const PROPAGATION_ENVELOPE_VER: u8 = 2;
+/// Domain-separation info для HKDF derived-key (v2 = отделён от прежнего CBC).
+const KDF_INFO: &[u8] = b"min-prop-envelope-aead-v2";
+/// suite этого конверта (max-security cutover).
+const SUITE: CryptoSuite = CryptoSuite::XChaChaPqHybrid;
 
 const DEST_HASH_LEN: usize = 16;
 const EPH_PUB_LEN: usize = 32;
@@ -49,8 +53,8 @@ pub enum PropagationEnvelopeError {
     WrongPrefix { got: u8 },
     #[error("неподдерживаемая version: {got} (ожидаем {expected})")]
     WrongVersion { got: u8, expected: u8 },
-    #[error("token decrypt failed: {0}")]
-    TokenError(#[from] TokenError),
+    #[error("aead open failed: {0}")]
+    Aead(#[from] AeadError),
 }
 
 /// Decoded outer layer (node-side: всё что нужно для роутинга, БЕЗ доступа к inner).
@@ -59,12 +63,12 @@ pub struct PropagationEnvelopeOuter<'a> {
     pub version: u8,
     pub dest_hash: [u8; DEST_HASH_LEN],
     pub eph_pub: [u8; EPH_PUB_LEN],
-    /// Token-bytes: `iv ‖ ct ‖ hmac`. Node-side хранит opaque, recipient-side
-    /// decrypt'ит. Borrow от исходных wire-байт.
+    /// AEAD-wire: `suite_tag ‖ nonce ‖ ct ‖ tag`. Node-side хранит opaque,
+    /// recipient-side decrypt'ит. Borrow от исходных wire-байт.
     pub token_bytes: &'a [u8],
 }
 
-/// Запечатать `batch` для recipient'а: ephemeral X25519 → derived → AES-256-CBC+HMAC.
+/// Запечатать `batch` для recipient'а: ephemeral X25519 → derived32 → XChaCha20-Poly1305.
 pub fn seal_envelope(
     recipient_pub: &PublicIdentity,
     dest_hash: [u8; DEST_HASH_LEN],
@@ -82,21 +86,24 @@ pub fn seal_envelope(
     let peer_pub = X25519Pub::from(recipient_pub_bytes);
     let shared = eph_priv.diffie_hellman(&peer_pub);
 
-    let derived = derive(shared.as_bytes(), Some(&dest_hash), KDF_INFO, 64);
-    let derived_arr: &[u8; 64] = derived
-        .as_slice()
-        .try_into()
-        .expect("derive(...,64) → 64 байта");
-    let token = Token::from_derived_key_256(derived_arr);
-    let token_bytes = token.encrypt(batch);
+    let key = derive_key32(shared.as_bytes(), &dest_hash);
+    let eph = *eph_pub.as_bytes();
+    // AAD=`suite‖eph_pub‖nonce` (P0-B). dest_hash связан через KDF-salt.
+    let aead_wire = aead::seal(SUITE, &key, &eph, batch);
 
-    let mut out = Vec::with_capacity(PROPAGATION_ENVELOPE_HEADER_LEN + token_bytes.len());
+    let mut out = Vec::with_capacity(PROPAGATION_ENVELOPE_HEADER_LEN + aead_wire.len());
     out.push(PROPAGATION_ENVELOPE_PREFIX);
     out.push(PROPAGATION_ENVELOPE_VER);
     out.extend_from_slice(&dest_hash);
-    out.extend_from_slice(eph_pub.as_bytes());
-    out.extend_from_slice(&token_bytes);
+    out.extend_from_slice(&eph);
+    out.extend_from_slice(&aead_wire);
     out
+}
+
+/// HKDF-SHA256 → 32-байтный AEAD-ключ (salt=dest_hash, см. модульный KDF-док).
+fn derive_key32(shared: &[u8], dest_hash: &[u8; DEST_HASH_LEN]) -> [u8; 32] {
+    let d = derive(shared, Some(dest_hash), KDF_INFO, 32);
+    d.as_slice().try_into().expect("derive(...,32) → 32 байта")
 }
 
 /// Распарсить outer-слой БЕЗ криптографии. Node-side: всё что нужно для
@@ -133,8 +140,9 @@ pub fn parse_envelope_outer(bytes: &[u8]) -> Result<PropagationEnvelopeOuter<'_>
 }
 
 /// Recipient-side decrypt. Возвращает (dest_hash, plaintext-batch).
-/// `nonce_id_out` записывается trailing HMAC inner Token'а — caller хукует
-/// в replay-cache (SEC-8 mirror C-S3d).
+/// `nonce_id_out` записывается 24-байтным AEAD-nonce'ом (в первых 24 байтах,
+/// хвост обнулён) — caller хукует в replay-cache (SEC-8 mirror C-S3d). После
+/// AEAD-cutover'а источник nonce_id = уникальный per-msg nonce, не trailing HMAC.
 pub fn open_envelope(
     me: &PrivateIdentity,
     bytes: &[u8],
@@ -142,20 +150,16 @@ pub fn open_envelope(
 ) -> Result<([u8; DEST_HASH_LEN], Vec<u8>), PropagationEnvelopeError> {
     let outer = parse_envelope_outer(bytes)?;
     let shared = me.diffie_hellman(&outer.eph_pub);
-    let derived = derive(&shared, Some(&outer.dest_hash), KDF_INFO, 64);
-    let derived_arr: &[u8; 64] = derived
-        .as_slice()
-        .try_into()
-        .expect("derive(...,64) → 64 байта");
+    let key = derive_key32(&shared, &outer.dest_hash);
 
-    if outer.token_bytes.len() >= 32 {
-        if let Some(slot) = nonce_id_out {
-            slot.copy_from_slice(&outer.token_bytes[outer.token_bytes.len() - 32..]);
+    if let Some(slot) = nonce_id_out {
+        if let Some(nonce) = aead::nonce_of(outer.token_bytes) {
+            slot.fill(0);
+            slot[..nonce.len()].copy_from_slice(&nonce);
         }
     }
 
-    let token = Token::from_derived_key_256(derived_arr);
-    let plaintext = token.decrypt(outer.token_bytes)?;
+    let plaintext = aead::open(&key, &outer.eph_pub, outer.token_bytes)?;
     Ok((outer.dest_hash, plaintext))
 }
 
@@ -202,13 +206,13 @@ mod tests {
         let err = open_envelope(&node, &envelope, None).unwrap_err();
         assert!(matches!(
             err,
-            PropagationEnvelopeError::TokenError(TokenError::BadHmac)
+            PropagationEnvelopeError::Aead(AeadError::Decrypt)
         ));
     }
 
     #[test]
     fn tampered_dest_hash_breaks_decrypt() {
-        // salt=dest_hash → mod dest_hash в wire даёт другой derived → HMAC fail.
+        // salt=dest_hash → mod dest_hash в wire даёт другой derived → AEAD fail.
         let recipient = PrivateIdentity::generate();
         let dh = dest_hash(0xDD);
         let mut envelope = seal_envelope(&recipient.public(), dh, b"binding test");
@@ -216,7 +220,7 @@ mod tests {
         let err = open_envelope(&recipient, &envelope, None).unwrap_err();
         assert!(matches!(
             err,
-            PropagationEnvelopeError::TokenError(TokenError::BadHmac)
+            PropagationEnvelopeError::Aead(AeadError::Decrypt)
         ));
     }
 
@@ -229,7 +233,7 @@ mod tests {
         let err = open_envelope(&recipient, &envelope, None).unwrap_err();
         assert!(matches!(
             err,
-            PropagationEnvelopeError::TokenError(TokenError::BadHmac)
+            PropagationEnvelopeError::Aead(AeadError::Decrypt)
         ));
     }
 
@@ -243,7 +247,7 @@ mod tests {
         let err = open_envelope(&recipient, &envelope, None).unwrap_err();
         assert!(matches!(
             err,
-            PropagationEnvelopeError::TokenError(TokenError::BadHmac)
+            PropagationEnvelopeError::Aead(AeadError::Decrypt)
         ));
     }
 
@@ -263,7 +267,7 @@ mod tests {
         let err = parse_envelope_outer(&bytes).unwrap_err();
         assert!(matches!(
             err,
-            PropagationEnvelopeError::WrongVersion { got: 9, expected: 1 }
+            PropagationEnvelopeError::WrongVersion { got: 9, expected: 2 }
         ));
     }
 
@@ -274,15 +278,17 @@ mod tests {
     }
 
     #[test]
-    fn nonce_id_out_is_trailing_hmac() {
+    fn nonce_id_out_is_aead_nonce() {
         let recipient = PrivateIdentity::generate();
         let dh = dest_hash(0x42);
         let envelope = seal_envelope(&recipient.public(), dh, b"nonce-id test");
         let outer = parse_envelope_outer(&envelope).unwrap();
-        let expected_nonce = &outer.token_bytes[outer.token_bytes.len() - 32..];
+        let expected = aead::nonce_of(outer.token_bytes).unwrap();
 
         let mut got_nonce = [0u8; 32];
         let _ = open_envelope(&recipient, &envelope, Some(&mut got_nonce)).unwrap();
-        assert_eq!(&got_nonce[..], expected_nonce);
+        // Первые 24 байта = AEAD-nonce, хвост обнулён.
+        assert_eq!(&got_nonce[..24], &expected[..]);
+        assert_eq!(&got_nonce[24..], &[0u8; 8]);
     }
 }
