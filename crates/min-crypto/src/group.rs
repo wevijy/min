@@ -1,21 +1,30 @@
-//! GROUP/канал симметричный секрет (PSK) — ключ Token для GROUP-destination.
+//! GROUP/канал симметричный секрет (PSK) — AEAD-ключ для GROUP-destination.
 //!
-//! RNS GROUP шифрует payload **чистым `Token(psk)`** (без HKDF/ratchet),
-//! PSK = сырой 64-байтовый ключ AES-256
-//! (`Token.generate_key(AES_256_CBC)=os.urandom(64)`, проектный red-line).
-//! Подтверждено byte-exact против РЕАЛЬНОГО python-rns GROUP-destination
-//! (`tests/interop/group_vectors.json`, slice S-CH1).
-//!
-//! Reference: `RNS/Destination.py:601-653`, `RNS/Cryptography/Token.py:52-72`.
+//! WIRE-CRYPTO-2 S5 (2026-06-23): payload канала/группы шифруется
+//! **XChaCha20-Poly1305 AEAD** ([`crate::aead`]) ключом, выведенным HKDF из 64B
+//! PSK. Hard cutover с прежнего `Token(psk)` (AES-256-CBC+HMAC, byte-exact
+//! python-rns GROUP) — крипто-стойкость > RNS-совместимость
+//! (`project_wire_crypto2_direction`). Random-192-бит nonce безопасен под
+//! переиспользуемым PSK при МНОГИХ независимых отправителях (коллизия ~2^96,
+//! без координации) — это и есть мотив XChaCha для GROUP. AAD биндит
+//! `suite_tag‖group_dest_hash‖nonce`: anti-downgrade + анти-cross-channel
+//! replay на самом AEAD-слое. Sender-привязка обеспечена встроенной Ed25519-
+//! подписью (недоступна до расшифровки ⇒ в AAD не входит, там избыточна).
 
 use min_identity::{PrivateIdentity, PublicIdentity};
 use thiserror::Error;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::token::{Token, TokenError};
+use crate::aead::{self, AeadError};
+use crate::hkdf_kdf::derive;
+use crate::suite::CryptoSuite;
+use crate::token::TokenError;
 
-/// Длина PSK канала/группы — 64 байта (AES-256, red-line проекта).
+/// Длина PSK канала/группы — 64 байта (red-line хранения проекта).
 pub const GROUP_SECRET_LEN: usize = 64;
+
+/// Domain-sep для вывода 32B XChaCha-ключа GROUP-слоя из 64B PSK.
+const GROUP_AEAD_INFO: &[u8] = b"min-group-aead-v2";
 
 /// Симметричный секрет канала/группы (RNS GROUP PSK).
 ///
@@ -37,12 +46,15 @@ impl GroupSecret {
         Ok(Self(buf))
     }
 
-    /// Token для encrypt/decrypt payload'а GROUP-destination. Длина уже
-    /// провалидирована в [`GroupSecret::from_bytes`].
-    pub fn token(&self) -> Token {
-        // SEC-11: `self.0: Zeroizing<[u8;64]>` ⇒ deref-форма `&*self.0`
-        // даёт `&[u8;64]` — type-enforced AES-256, без runtime-проверки длины.
-        Token::from_derived_key_256(&self.0)
+    /// WIRE-CRYPTO-2 S5: вывести 32B XChaCha20-ключ из 64B PSK (HKDF,
+    /// domain-sep [`GROUP_AEAD_INFO`]). salt не нужен — PSK уже общий секрет.
+    /// Caller обязан `zeroize()` результат после использования (как Link).
+    fn aead_key(&self) -> [u8; 32] {
+        let mut raw = derive(&self.0[..], None, GROUP_AEAD_INFO, 32);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&raw);
+        raw.zeroize();
+        out
     }
 }
 
@@ -64,9 +76,9 @@ const AUTHOR_SIG_LEN: usize = 64;
 /// Ошибка открытия авторского сообщения канала.
 #[derive(Debug, Error)]
 pub enum ChannelMsgError {
-    /// Token-слой (HMAC/padding/длина) — чужой/битый шифртекст или PSK.
-    #[error("token: {0}")]
-    Token(#[from] TokenError),
+    /// AEAD-слой: чужой/битый шифртекст, неверный PSK, подмена AAD/suite/nonce.
+    #[error("aead: {0}")]
+    Aead(#[from] AeadError),
     /// Расшифровка прошла, но inner короче 64-байтового sig-префикса.
     #[error("inner короче подписи: {0} < {AUTHOR_SIG_LEN}")]
     TooShort(usize),
@@ -105,7 +117,10 @@ pub fn seal_channel_message(
     let mut inner = Vec::with_capacity(AUTHOR_SIG_LEN + payload.len());
     inner.extend_from_slice(&sig);
     inner.extend_from_slice(payload);
-    secret.token().encrypt(&inner)
+    let mut key = secret.aead_key();
+    let wire = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, channel_dest_hash, &inner);
+    key.zeroize();
+    wire
 }
 
 /// Открыть и проверить авторское сообщение канала: `Token(psk)`-decrypt,
@@ -121,7 +136,10 @@ pub fn open_channel_message(
     channel_dest_hash: &[u8; 16],
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, ChannelMsgError> {
-    let inner = secret.token().decrypt(ciphertext)?;
+    let mut key = secret.aead_key();
+    let res = aead::open(&key, channel_dest_hash, ciphertext);
+    key.zeroize();
+    let inner = res?;
     if inner.len() < AUTHOR_SIG_LEN {
         return Err(ChannelMsgError::TooShort(inner.len()));
     }
@@ -191,7 +209,10 @@ pub fn seal_group_message(
     inner.extend_from_slice(&sender_pub);
     inner.extend_from_slice(&sig);
     inner.extend_from_slice(payload);
-    secret.token().encrypt(&inner)
+    let mut key = secret.aead_key();
+    let wire = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, group_dest_hash, &inner);
+    key.zeroize();
+    wire
 }
 
 /// Открыть и проверить сообщение группы: `Token(psk)`-decrypt →
@@ -207,7 +228,10 @@ pub fn open_group_message(
     group_dest_hash: &[u8; 16],
     ciphertext: &[u8],
 ) -> Result<GroupMessage, ChannelMsgError> {
-    let inner = secret.token().decrypt(ciphertext)?;
+    let mut key = secret.aead_key();
+    let res = aead::open(&key, group_dest_hash, ciphertext);
+    key.zeroize();
+    let inner = res?;
     if inner.len() < SENDER_PUB_LEN + AUTHOR_SIG_LEN {
         return Err(ChannelMsgError::TooShort(inner.len()));
     }
@@ -260,5 +284,50 @@ mod domain_tests {
         );
         assert_eq!(GROUP_MSG_SIG_DOMAIN.len(), 20);
         assert_ne!(CHANNEL_AUTHOR_SIG_DOMAIN, GROUP_MSG_SIG_DOMAIN);
+    }
+}
+
+#[cfg(test)]
+mod aead_forge_tests {
+    //! White-box форджи: требуют сырого AEAD-seal под групповым ключом (через
+    //! приватный `aead_key`), недоступного integration-тестам после S4/S5
+    //! схлопывания публичного `token()`. Проверяют, что валидный AEAD-конверт
+    //! всё равно отвергается на auth-слое (подпись / длина).
+    use super::*;
+
+    const PSK: [u8; GROUP_SECRET_LEN] = [0x7C; GROUP_SECRET_LEN];
+    const DH: [u8; 16] = [0x11; 16];
+
+    /// Знание PSK НЕ даёт авторства: валидный AEAD-конверт с pubkey Боба и
+    /// мусорной подписью → `BadAuthorSignature` (Боб не давал подписи).
+    #[test]
+    fn cannot_impersonate_another_member() {
+        let secret = GroupSecret::from_bytes(&PSK).unwrap();
+        let bob = PrivateIdentity::generate();
+        let mut inner = Vec::new();
+        inner.extend_from_slice(&bob.public().to_bytes()); // sender_pub = Bob
+        inner.extend_from_slice(&[0u8; AUTHOR_SIG_LEN]); // подпись, которой Боб не давал
+        inner.extend_from_slice(b"i am totally bob");
+        let mut key = secret.aead_key();
+        let forged = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, &DH, &inner);
+        key.zeroize();
+        assert!(matches!(
+            open_group_message(&secret, &DH, &forged),
+            Err(ChannelMsgError::BadAuthorSignature)
+        ));
+    }
+
+    /// Внутренний блоб короче 128-байт префикса (`sender_pub64 ‖ sig64`) →
+    /// `TooShort` после успешной AEAD-расшифровки.
+    #[test]
+    fn truncated_inner_rejected() {
+        let secret = GroupSecret::from_bytes(&PSK).unwrap();
+        let mut key = secret.aead_key();
+        let short = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, &DH, &[0u8; 100]);
+        key.zeroize();
+        assert!(matches!(
+            open_group_message(&secret, &DH, &short),
+            Err(ChannelMsgError::TooShort(100))
+        ));
     }
 }

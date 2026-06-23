@@ -108,34 +108,11 @@ fn group_crypto_golden_vectors_byte_exact() {
     }
 }
 
-/// S-CH2: zeroizing-обёртка `GroupSecret` обязана быть wire-верна
-/// тому же golden — расшифровывает токены РЕАЛЬНОГО
-/// `Destination(IN,GROUP).encrypt` (не только сырой Token).
-#[test]
-fn group_secret_decrypts_real_group_dest_wire() {
-    let root: Value = serde_json::from_str(VECTORS).unwrap();
-    let gdd = root["group_dest_decrypt"].as_array().unwrap();
-    let mut checked = 0usize;
-    for (idx, v) in gdd.iter().enumerate() {
-        // GroupSecret = AES-256/64B (red-line каналов); 128-векторы
-        // покрывают сырой Token (тест выше), не канало-секрет.
-        if v["aes"].as_u64().unwrap() != 256 {
-            continue;
-        }
-        let psk = hexd(v, "psk_hex");
-        let pt = hexd(v, "plaintext_hex");
-        let token = hexd(v, "token_hex");
-
-        let secret = GroupSecret::from_bytes(&psk).expect("64B PSK");
-        assert_eq!(
-            secret.token().decrypt(&token).expect("GroupSecret decrypt GROUP wire"),
-            pt,
-            "group_dest_decrypt[{idx}]: GroupSecret разошёлся с python-rns GROUP"
-        );
-        checked += 1;
-    }
-    assert!(checked >= 2, "ожидались ≥2 AES-256 GROUP-вектора, было {checked}");
-}
+// `group_secret_decrypts_real_group_dest_wire` УДАЛЁН (WIRE-CRYPTO-2 S5):
+// `GroupSecret` теперь шифрует payload через XChaCha20-Poly1305 AEAD, а не
+// `Token(psk)` ⇒ python-rns GROUP-wire parity больше не держим (hard cutover,
+// как identity/propagation в S3). Совместимость самого примитива `Token` с
+// python-rns по-прежнему покрыта `group_crypto_golden_vectors_byte_exact` выше.
 
 /// `GroupSecret::from_bytes` принимает ровно 64 байта; иная длина —
 /// ошибка, а не молчаливое усечение/паника.
