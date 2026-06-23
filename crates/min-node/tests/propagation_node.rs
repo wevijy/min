@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use min_crypto::{encrypt as identity_encrypt, Token, WireToken, WRAPPER_VERSION_V1};
+use min_crypto::encrypt as identity_encrypt;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::handlers::{
@@ -51,10 +51,15 @@ fn session(kind: LinkTargetKind) -> LinkSession {
 fn batch_datapacket(messages: &[Vec<u8>]) -> DataPacket {
     let mut plain = vec![0xC0u8];
     plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages));
-    // SEC-11: KEY: [u8; 64] — type-enforced AES-256.
-    let token = Token::from_derived_key_256(&KEY);
-    let encrypted_inner = token.encrypt(&plain);
-    let encrypted = WireToken::wrap(&encrypted_inner, WRAPPER_VERSION_V1, 0, &KEY);
+    // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
+    // LINK_DIR_INITIATOR. seal_link заменяет Token+WireToken-обёртку.
+    let encrypted = min_crypto::seal_link(
+        &KEY,
+        &LINK_ID,
+        LinkRole::Responder.rx_dir(),
+        0,
+        &plain,
+    );
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 
@@ -72,10 +77,15 @@ fn two_msgs_for(bob: &PrivateIdentity) -> ([u8; 16], Vec<Vec<u8>>) {
 /// (`0xC0||ver=1||...`) — нода ingest'ит opaque без parse'а. Legacy
 /// `0xC0`-batch отбрасывается под CC-1 (отдельный тест ниже).
 fn envelope_link_datapacket(envelope: &[u8]) -> DataPacket {
-    // SEC-11: KEY: [u8; 64] — type-enforced AES-256.
-    let token = Token::from_derived_key_256(&KEY);
-    let encrypted_inner = token.encrypt(envelope);
-    let encrypted = WireToken::wrap(&encrypted_inner, WRAPPER_VERSION_V1, 0, &KEY);
+    // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
+    // LINK_DIR_INITIATOR. seal_link заменяет Token+WireToken-обёртку.
+    let encrypted = min_crypto::seal_link(
+        &KEY,
+        &LINK_ID,
+        LinkRole::Responder.rx_dir(),
+        0,
+        envelope,
+    );
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 

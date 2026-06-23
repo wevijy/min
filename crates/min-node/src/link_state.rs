@@ -61,6 +61,26 @@ pub enum LinkRole {
     Responder,
 }
 
+impl LinkRole {
+    /// `dir`-байт AAD для пакета, который ОТПРАВЛЯЕМ МЫ (WIRE-CRYPTO-2 S4
+    /// anti-reflection). См. `min_crypto::seal_link`.
+    pub fn tx_dir(self) -> u8 {
+        match self {
+            LinkRole::Initiator => min_crypto::LINK_DIR_INITIATOR,
+            LinkRole::Responder => min_crypto::LINK_DIR_RESPONDER,
+        }
+    }
+
+    /// Ожидаемый `dir`-байт ВХОДЯЩЕГО пакета (= роль ПИРА, противоположная нашей).
+    /// Отражённый назад наш же пакет несёт наш `tx_dir` → не сойдётся с этим.
+    pub fn rx_dir(self) -> u8 {
+        match self {
+            LinkRole::Initiator => min_crypto::LINK_DIR_RESPONDER,
+            LinkRole::Responder => min_crypto::LINK_DIR_INITIATOR,
+        }
+    }
+}
+
 /// Назначение Link-сессии (Шаг 4.5). Responder тегирует при LR-приёме по
 /// тому, к какому из наших destination'ов адресован LinkRequest; dispatch
 /// link-data маршрутизирует `CONTEXT_NONE` payload: `Delivery` → расшифровать
@@ -106,10 +126,12 @@ pub enum TickAction {
     SendKeepalive { link_id: [u8; 16] },
     /// Послать LINKCLOSE-пакет (DataPacket context=0xFC, payload=encrypt(link_id)).
     /// Сессия удалена из registry — caller должен ОТПРАВИТЬ пакет до того как live_links
-    /// мапинг dropнет.
+    /// мапинг dropнет. `dir` = `tx_dir` нашей роли (S4 anti-reflection): snapshot'им
+    /// здесь, т.к. сессия уже выселена из registry к моменту send.
     SendTeardown {
         link_id: [u8; 16],
         derived_key: [u8; 64],
+        dir: u8,
     },
 }
 
@@ -219,6 +241,7 @@ impl LinkRegistry {
                         actions.push(TickAction::SendTeardown {
                             link_id: *link_id,
                             derived_key: *s.derived_key,
+                            dir: s.role.tx_dir(),
                         });
                         to_remove.push(*link_id);
                     }
@@ -256,7 +279,8 @@ pub fn build_keepalive_packet(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
 ) -> Result<DataPacket, min_crypto::TokenError> {
-    build_keepalive_with(link_id, derived_key, KEEPALIVE_PROBE)
+    // Probe (0xFF) шлёт ТОЛЬКО initiator ⇒ dir=Initiator.
+    build_keepalive_with(link_id, derived_key, min_crypto::LINK_DIR_INITIATOR, KEEPALIVE_PROBE)
 }
 
 /// Построить keepalive-ОТВЕТ (echo, payload `0xFE`): responder шлёт его
@@ -266,22 +290,19 @@ pub fn build_keepalive_reply_packet(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
 ) -> Result<DataPacket, min_crypto::TokenError> {
-    build_keepalive_with(link_id, derived_key, KEEPALIVE_REPLY)
+    // Echo-reply (0xFE) шлёт ТОЛЬКО responder ⇒ dir=Responder.
+    build_keepalive_with(link_id, derived_key, min_crypto::LINK_DIR_RESPONDER, KEEPALIVE_REPLY)
 }
 
+/// WIRE-CRYPTO-2 S4: keepalive payload через `seal_link` (flags=0, без ratchet).
+/// `dir` = роль отправителя данного payload'а.
 fn build_keepalive_with(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
+    dir: u8,
     payload: u8,
 ) -> Result<DataPacket, min_crypto::TokenError> {
-    let token = min_crypto::Token::from_derived_key_256(derived_key);
-    let cipher_inner = token.encrypt(&[payload]);
-    let cipher = min_crypto::WireToken::wrap(
-        &cipher_inner,
-        min_crypto::WRAPPER_VERSION_V1,
-        0,
-        derived_key,
-    );
+    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &[payload]);
     Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_KEEPALIVE))
 }
 
@@ -314,14 +335,9 @@ pub fn build_identify_packet(
     let signature = me.sign(&signed);
     let proof = IdentifyProof { pubkey64, signature };
     let plain = proof.pack();
-    let token = min_crypto::Token::from_derived_key_256(derived_key);
-    let cipher_inner = token.encrypt(&plain);
-    let cipher = min_crypto::WireToken::wrap(
-        &cipher_inner,
-        min_crypto::WRAPPER_VERSION_V1,
-        0,
-        derived_key,
-    );
+    // IDENTIFY шлёт ТОЛЬКО initiator ⇒ dir=Initiator.
+    let cipher =
+        min_crypto::seal_link(derived_key, &link_id, min_crypto::LINK_DIR_INITIATOR, 0, &plain);
     Ok(DataPacket::new_for_link(link_id, cipher, LINKIDENTIFY_CONTEXT))
 }
 
@@ -334,15 +350,10 @@ pub fn build_identify_packet(
 pub fn build_linkclose_packet(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
+    dir: u8,
 ) -> Result<DataPacket, min_crypto::TokenError> {
-    let token = min_crypto::Token::from_derived_key_256(derived_key);
-    let cipher_inner = token.encrypt(&link_id);
-    let cipher = min_crypto::WireToken::wrap(
-        &cipher_inner,
-        min_crypto::WRAPPER_VERSION_V1,
-        0,
-        derived_key,
-    );
+    // Закрыть link может любая сторона ⇒ `dir` = tx_dir НАШЕЙ роли (caller).
+    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &link_id);
     Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_LINKCLOSE))
 }
 

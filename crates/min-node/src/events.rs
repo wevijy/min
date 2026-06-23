@@ -20,6 +20,26 @@ pub enum LinkRole {
     Responder,
 }
 
+impl LinkRole {
+    /// `dir`-байт AAD для пакета, который ОТПРАВЛЯЕМ МЫ (WIRE-CRYPTO-2 S4
+    /// anti-reflection). См. `min_crypto::seal_link`. Зеркало
+    /// `link_state::LinkRole::tx_dir` для high-level роли (resource-ctx).
+    pub fn tx_dir(self) -> u8 {
+        match self {
+            LinkRole::Initiator => min_crypto::LINK_DIR_INITIATOR,
+            LinkRole::Responder => min_crypto::LINK_DIR_RESPONDER,
+        }
+    }
+
+    /// Ожидаемый `dir`-байт ВХОДЯЩЕГО пакета (= роль ПИРА, противоположная нашей).
+    pub fn rx_dir(self) -> u8 {
+        match self {
+            LinkRole::Initiator => min_crypto::LINK_DIR_RESPONDER,
+            LinkRole::Responder => min_crypto::LINK_DIR_INITIATOR,
+        }
+    }
+}
+
 /// Высокоуровневое событие узла.
 #[derive(Debug, Clone)]
 pub enum NodeEvent {

@@ -2211,8 +2211,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 }
                             }
                         }
-                        link_state::TickAction::SendTeardown { link_id, derived_key } => {
-                            match link_state::build_linkclose_packet(link_id, &derived_key) {
+                        link_state::TickAction::SendTeardown { link_id, derived_key, dir } => {
+                            match link_state::build_linkclose_packet(link_id, &derived_key, dir) {
                                 Ok(pkt) => {
                                     info!(link_id = %hex::encode(link_id),
                                         "Link STALE → teardown");
@@ -2568,6 +2568,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         (*dh, out)
                                                     })
                                                     .collect();
+                                            // S4: роль Link-сессии → dir AAD
+                                            // (anti-reflection). peer_dir для open
+                                            // входящего, my_dir для seal ответов.
+                                            let link_role = link_registry
+                                                .get(&link_id)
+                                                .map(|s| s.role)
+                                                .expect("link session exists (dk fetched)");
+                                            let peer_dir = link_role.rx_dir();
+                                            let my_dir = link_role.tx_dir();
                                             let me_bg = Arc::clone(&me);
                                             let token = data.encrypted_token;
                                             let mut st = store;
@@ -2577,6 +2586,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     let r = reg.on_link_message(
                                                         link_id,
                                                         dk,
+                                                        peer_dir,
                                                         &token,
                                                         &me_bg,
                                                         |dh| peer_pubs.get(dh).copied(),
@@ -2601,7 +2611,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 plain,
                                                             } => {
                                                                 let wrapped = wrap_for_ratchet(
-                                                                    &plain, wrapper_flags, &dk,
+                                                                    &plain, &lid, my_dir,
+                                                                    wrapper_flags, &dk,
                                                                 );
                                                                 let pkt =
                                                                     DataPacket::new_for_link(
@@ -2979,7 +2990,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 resource_links
                                                     .entry(outcome.link_id)
                                                     .or_insert_with(|| {
-                                                        ResourceLinkContext::new(dk)
+                                                        ResourceLinkContext::new(
+                                                            dk, outcome.link_id, outcome.role,
+                                                        )
                                                     });
                                                 emit(&events_tx,
                                                     NodeEvent::LinkEstablished {
@@ -3052,7 +3065,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         resource_links
                                             .entry(outcome.link_id)
                                             .or_insert_with(|| {
-                                                ResourceLinkContext::new(dk)
+                                                ResourceLinkContext::new(
+                                                    dk, outcome.link_id, outcome.role,
+                                                )
                                             });
                                     }
                                     emit(&events_tx, NodeEvent::LinkEstablished {
@@ -3202,8 +3217,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             plain,
                                                         } = a
                                                         {
+                                                            // S4: этот путь —
+                                                            // on_link_established_as_initiator
+                                                            // ⇒ наша роль = Initiator.
                                                             let wrapped = wrap_for_ratchet(
-                                                                &plain, wrapper_flags, &dk,
+                                                                &plain, &lid,
+                                                                min_crypto::LINK_DIR_INITIATOR,
+                                                                wrapper_flags, &dk,
                                                             );
                                                             let pkt = DataPacket::new_for_link(
                                                                 lid, wrapped,
@@ -3275,8 +3295,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     link_id,
                                                     role: crate::events::LinkRole::Initiator,
                                                 });
-                                            let mut rctx =
-                                                ResourceLinkContext::new(dk);
+                                            // S4: этот узел — initiator данного Link.
+                                            let mut rctx = ResourceLinkContext::new(
+                                                dk, link_id, crate::events::LinkRole::Initiator,
+                                            );
                                             // Collision-retry ≤2 с новым
                                             // resource_random (advisor R4a-инв.).
                                             let mut adv: Option<(u8, Vec<u8>)> = None;
@@ -3688,7 +3710,12 @@ async fn handle_send_secure<T: Transport>(
         );
         return (store, registry);
     };
-    let wrapped = wrap_for_ratchet(&plain, wrapper_flags, &link_key);
+    // S4: dir = tx_dir нашей роли в Link (anti-reflection).
+    let my_dir = link_registry
+        .get(&link_id)
+        .map(|s| s.role.tx_dir())
+        .expect("link session exists (key fetched)");
+    let wrapped = wrap_for_ratchet(&plain, &link_id, my_dir, wrapper_flags, &link_key);
     let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
     transport.broadcast(pkt.to_bytes()).await;
     emit(

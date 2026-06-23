@@ -31,8 +31,14 @@ pub const CONTEXT_KEEPALIVE: u8 = 0xFA;
 /// Reference: `RNS/Packet.py: LINKCLOSE = 0xFC`. Получатель проверяет `plaintext == link_id`
 /// — proof владения session key.
 pub const CONTEXT_LINKCLOSE: u8 = 0xFC;
-/// Минимальный envelope (Token output) — 32 ephemeral + 16 iv + 16 ciphertext + 32 hmac = 96.
-const MIN_TOKEN_LEN: usize = 32 + 16 + 16 + 32;
+/// Минимальный валидный AEAD-envelope на wire (WIRE-CRYPTO-2 cutover):
+/// `suite_tag(1) + nonce(24) + Poly1305-tag(16) = 41` (= `min_crypto::aead::
+/// AEAD_MIN_WIRE_LEN`; литерал, т.к. min-crypto — лишь dev-dep здесь). Меньший
+/// буфер не несёт даже пустой AEAD-конверт. Link-seal добавляет flags-байт (≥42),
+/// SINGLE — eph_pub (≥73); общий пол принимает оба. Было 96 (AES-256-CBC
+/// IV+block+HMAC+wrapper) — устарело после hard-cutover'а на AEAD (резало
+/// Link-REQ/keepalive < 115B → тихий drop на `from_bytes`).
+const MIN_TOKEN_LEN: usize = 1 + 24 + 16;
 const HEADER1_OVERHEAD: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
 const HEADER2_OVERHEAD: usize = HEADER1_OVERHEAD + TRUNCATED_HASH_LEN; // 35
 

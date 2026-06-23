@@ -668,35 +668,29 @@ pub fn handle_incoming_link_data(
         );
         return LinkDataOutcome::default();
     };
-    // SEC-11: LinkRegistry::derived_key возвращает `[u8; 64]` — type-enforced
-    // AES-256 без runtime-проверки длины.
-    // C-S1b (provisional, scope=2): non-Resource Link-data — unwrap external
-    // wrapper перед decrypt (см. `plans/long-investment-design.md` §C C2).
-    let token = min_crypto::Token::from_derived_key_256(&key);
-    let inner = match min_crypto::WireToken::unwrap(&data.encrypted_token, &key) {
-        Ok((_v, _f, inner)) => inner,
-        Err(e) => {
-            warn!(error = ?e, "unwrap link data failed");
-            return LinkDataOutcome::default();
-        }
-    };
-    // C-S3d (SEC-8): replay-проверка ДО decrypt. Nonce-id = последние 32B
-    // inner Token (HMAC-tag, уникален per (key, plaintext, iv)). Captured-
-    // replay даст байт-точный повтор → drop без раскрытия plaintext.
-    if inner.len() < 32 {
-        warn!("link data inner Token < 32B, drop");
+    // S4 (WIRE-CRYPTO-2): non-Resource Link-data расшифровывается через
+    // `open_link` (XChaCha20-Poly1305). `expected_dir` = наш rx_dir
+    // (anti-reflection): отражённый назад наш же пакет несёт наш tx_dir →
+    // AEAD-тег не сойдётся. key=64B base из registry (HKDF→32B внутри open_link).
+    let Some(expected_dir) = registry.get(&link_id).map(|s| s.role.rx_dir()) else {
         return LinkDataOutcome::default();
-    }
+    };
+    // S4 replay ДО decrypt: nonce_id из 24B AEAD-nonce (заменяет trailing-HMAC;
+    // тег теперь 16B). Captured-replay даёт тот же nonce → drop без decrypt.
+    let Some(nonce24) = min_crypto::link_nonce_of(&data.encrypted_token) else {
+        warn!("link data слишком короткий для AEAD-nonce, drop");
+        return LinkDataOutcome::default();
+    };
     let mut nonce_id = [0u8; 32];
-    nonce_id.copy_from_slice(&inner[inner.len() - 32..]);
+    nonce_id[..24].copy_from_slice(&nonce24);
     if !nonce_tracker.check(nonce_id, now_ms) {
         warn!(link_id = %hex::encode(link_id), "replay detected on link-data, drop");
         return LinkDataOutcome::default();
     }
-    let plain = match token.decrypt(inner) {
-        Ok(p) => p,
+    let (_flags, plain) = match min_crypto::open_link(&key, &link_id, expected_dir, &data.encrypted_token) {
+        Ok(v) => v,
         Err(e) => {
-            warn!(error = %e, "decrypt link data failed");
+            warn!(error = ?e, "open link data failed");
             return LinkDataOutcome::default();
         }
     };
@@ -1772,17 +1766,18 @@ mod link_context_tests {
         assert_eq!(registry.verified_identity(&link_id), None);
     }
 
+    /// WIRE-CRYPTO-2 S4: строит входящий Link `DataPacket` через `seal_link`
+    /// (XChaCha20-Poly1305). `session_role` — роль СЕССИИ в registry (= «мы»);
+    /// `handle_incoming_link_data` ждёт `expected_dir = session_role.rx_dir()`,
+    /// поэтому пакет, как пришедший от ПИРА, печатается тем же dir.
     fn encrypt_link_packet(
         link_id: [u8; 16],
         key: &[u8; 64],
         plain: &[u8],
         context: u8,
+        session_role: link_state::LinkRole,
     ) -> min_packet::DataPacket {
-        let token = min_crypto::Token::from_derived_key_256(key);
-        let cipher_inner = token.encrypt(plain);
-        let cipher = min_crypto::WireToken::wrap(
-            &cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, key,
-        );
+        let cipher = min_crypto::seal_link(key, &link_id, session_role.rx_dir(), 0, plain);
         min_packet::DataPacket::new_for_link(link_id, cipher, context)
     }
 
@@ -1799,7 +1794,7 @@ mod link_context_tests {
 
         let pkt = encrypt_link_packet(
             link_id, &key, &[link_state::KEEPALIVE_PROBE],
-            min_packet::CONTEXT_KEEPALIVE,
+            min_packet::CONTEXT_KEEPALIVE, link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
         let outcome = handle_incoming_link_data(
@@ -1827,7 +1822,7 @@ mod link_context_tests {
 
         let pkt = encrypt_link_packet(
             link_id, &key, &[link_state::KEEPALIVE_REPLY],
-            min_packet::CONTEXT_KEEPALIVE,
+            min_packet::CONTEXT_KEEPALIVE, link_state::LinkRole::Initiator,
         );
         let mut nonce = NonceTracker::new();
         let outcome = handle_incoming_link_data(
@@ -1855,7 +1850,7 @@ mod link_context_tests {
 
         let pkt = encrypt_link_packet(
             link_id, &key, &[link_state::KEEPALIVE_PROBE],
-            min_packet::CONTEXT_KEEPALIVE,
+            min_packet::CONTEXT_KEEPALIVE, link_state::LinkRole::Initiator,
         );
         let mut nonce = NonceTracker::new();
         let outcome = handle_incoming_link_data(
@@ -1885,6 +1880,7 @@ mod link_context_tests {
         };
         let pkt = encrypt_link_packet(
             link_id, &key, &req.pack(), min_packet::request::REQUEST_CONTEXT,
+            link_state::LinkRole::Responder,
         );
 
         let mut nonce = NonceTracker::new();
@@ -1911,6 +1907,7 @@ mod link_context_tests {
         };
         let pkt = encrypt_link_packet(
             link_id, &key, &resp.pack(), min_packet::request::RESPONSE_CONTEXT,
+            link_state::LinkRole::Responder,
         );
 
         let mut nonce = NonceTracker::new();
@@ -1933,6 +1930,7 @@ mod link_context_tests {
         let pkt = encrypt_link_packet(
             link_id, &key, &[0x00, 0x01, 0x02, 0x03, 0x04],
             min_packet::request::REQUEST_CONTEXT,
+            link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
         let outcome = handle_incoming_link_data(

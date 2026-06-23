@@ -34,8 +34,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use min_crypto::wrapper::{flags::*, WireToken, WRAPPER_VERSION_V1};
-use min_crypto::Token;
+use min_crypto::wrapper::flags::*;
 use min_identity::PrivateIdentity;
 use min_packet::CONTEXT_RATCHET;
 use min_ratchet::handshake::{
@@ -103,27 +102,31 @@ pub fn is_ratchet_context(ctx: u8) -> bool {
     ctx == CONTEXT_RATCHET
 }
 
-/// Token + WireToken-wrap байтов для отправки `RatchetAction::SendOnLink`.
-/// Возвращает буфер `encrypted_token` для `DataPacket::new_for_link`.
-pub fn wrap_for_ratchet(plain: &[u8], wrapper_flags: u8, link_key: &[u8; 64]) -> Vec<u8> {
-    let token = Token::from_derived_key_256(link_key);
-    let inner = token.encrypt(plain);
-    WireToken::wrap(&inner, WRAPPER_VERSION_V1, wrapper_flags, link_key)
+/// WIRE-CRYPTO-2 S4: XChaCha20-Poly1305 AEAD-обёртка байтов для отправки
+/// `RatchetAction::SendOnLink`. `dir` = `tx_dir` НАШЕЙ роли в Link (anti-
+/// reflection); `wrapper_flags` (F_MLS_*) едут cleartext-байтом, аутентифицированы
+/// AAD. Возвращает `encrypted_token` для `DataPacket::new_for_link`.
+pub fn wrap_for_ratchet(
+    plain: &[u8],
+    link_id: &[u8; 16],
+    dir: u8,
+    wrapper_flags: u8,
+    link_key: &[u8; 64],
+) -> Vec<u8> {
+    min_crypto::seal_link(link_key, link_id, dir, wrapper_flags, plain)
 }
 
-/// Зеркало [`wrap_for_ratchet`]: разворачивает WireToken → Token → `plain`.
-/// Возвращает `(wrapper_flags, plain)`.
+/// Зеркало [`wrap_for_ratchet`]: `open_link` → `(wrapper_flags, plain)`.
+/// `dir` = ОЖИДАЕМЫЙ `tx_dir` ПИРА (= наш `rx_dir`); подмена dir/flags/suite →
+/// `AeadError` ⇒ `RatchetSessionError::Wrap`.
 pub fn unwrap_ratchet(
     wrapped: &[u8],
+    link_id: &[u8; 16],
+    dir: u8,
     link_key: &[u8; 64],
 ) -> Result<(u8, Vec<u8>), RatchetSessionError> {
-    let (_v, flags, inner) =
-        WireToken::unwrap(wrapped, link_key).map_err(|e| RatchetSessionError::Wrap(e.to_string()))?;
-    let token = Token::from_derived_key_256(link_key);
-    let plain = token
-        .decrypt(inner)
-        .map_err(|e| RatchetSessionError::Wrap(e.to_string()))?;
-    Ok((flags, plain))
+    min_crypto::open_link(link_key, link_id, dir, wrapped)
+        .map_err(|e| RatchetSessionError::Wrap(e.to_string()))
 }
 
 /// State одной 1:1-сессии с конкретным peer'ом.
@@ -277,16 +280,21 @@ impl RatchetRegistry {
     /// `peer_pub_lookup` — fn `peer_dest_hash → Ed25519 long-term pubkey 32B`
     /// (caller передаёт closure поверх PathTable). `me` нужен для
     /// `Identity::from_min_identity` при создании PendingResponder.
+    #[allow(clippy::too_many_arguments)]
     pub fn on_link_message(
         &mut self,
         link_id: [u8; 16],
         link_key: [u8; 64],
+        peer_dir: u8,
         wrapped: &[u8],
         me: &PrivateIdentity,
         peer_pub_lookup: impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
         store: &mut min_store::Store,
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
-        let (flags, plain) = unwrap_ratchet(wrapped, &link_key)?;
+        // S4: `peer_dir` = ожидаемый tx_dir ПИРА (= наш rx_dir; caller считает из
+        // link_state::LinkRole сессии). Anti-reflection: отражённый назад наш пакет
+        // несёт наш tx_dir ≠ peer_dir → AEAD-тег не сойдётся.
+        let (flags, plain) = unwrap_ratchet(wrapped, &link_id, peer_dir, &link_key)?;
         if plain.is_empty() {
             return Err(RatchetSessionError::Wrap("ratchet plain пуст".into()));
         }
@@ -583,6 +591,17 @@ impl RatchetRegistry {
     /// (старый Link мёртв после рестарта). На успех — `Entry::Established`
     /// готова encrypt/decrypt с продолжением ratchet state.
     ///
+    /// **P0-A инвариант (WIRE-CRYPTO-2 S4, defence-in-depth):** `link_key`
+    /// ОБЯЗАН быть свежевыведенным из нового X25519-handshake'а
+    /// (`link_initiator::complete_initiated_link` / responder LR-path) — НИКОГДА
+    /// не «reattach» persisted/старого link_key. Это структурно так: единственный
+    /// источник link_key — свежий ECDH. Даже при гипотетическом нарушении
+    /// WIRE-CRYPTO-2 использует random-192-бит XChaCha-nonce (БЕЗ счётчика), так
+    /// что nonce-reuse-катастрофа «reset counter под старым ключом» невозможна
+    /// by construction (коллизия ~2^96) — нарушение стоило бы лишь конфиденциальности
+    /// одной сессии, не класса. MLS-ratchet (`snapshot_blob`) восстанавливается;
+    /// транспортный Link-ключ — нет.
+    ///
     /// `persisted_version` — версия, прочитанная из store (caller передаёт
     /// `row.version`). Дальнейшие persist'ы инкрементятся от неё.
     pub fn restore_established(
@@ -716,7 +735,13 @@ mod tests {
         assert_eq!(*wrapper_flags, F_MLS_HANDSHAKE);
 
         // wrap для wire-проверки (используется в integ-test caller'ом).
-        let wire_bundle = wrap_for_ratchet(bundle_req, *wrapper_flags, &link_key);
+        let wire_bundle = wrap_for_ratchet(
+            bundle_req,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            *wrapper_flags,
+            &link_key,
+        );
 
         // Bob (peer_pub_lookup возвращает alice_pub под alice_dest):
         let alice_lookup = |dh: &[u8; 16]| -> Option<[u8; 32]> {
@@ -727,7 +752,15 @@ mod tests {
             }
         };
         let bob_acts = bob
-            .on_link_message(link_id, link_key, &wire_bundle, &bob_pid, alice_lookup, &mut store_b)
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_bundle,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
             .expect("bob on_link_message");
         let RatchetAction::SendOnLink {
             plain: response_kp,
@@ -736,7 +769,13 @@ mod tests {
         else {
             panic!("expected SendOnLink (RESPONSE_AND_KP)")
         };
-        let wire_response = wrap_for_ratchet(response_kp, F_MLS_HANDSHAKE, &link_key);
+        let wire_response = wrap_for_ratchet(
+            response_kp,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
 
         // Alice:
         let bob_lookup = |dh: &[u8; 16]| -> Option<[u8; 32]> {
@@ -747,7 +786,15 @@ mod tests {
             }
         };
         let alice_acts = alice
-            .on_link_message(link_id, link_key, &wire_response, &alice_pid, bob_lookup, &mut store_a)
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire_response,
+                &alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
             .expect("alice on_link_message");
         // Должны быть 2 action: SendOnLink(WELCOME) + Established.
         assert!(matches!(alice_acts[0], RatchetAction::SendOnLink { .. }));
@@ -765,11 +812,25 @@ mod tests {
         else {
             unreachable!()
         };
-        let wire_welcome = wrap_for_ratchet(welcome_plain, F_MLS_HANDSHAKE, &link_key);
+        let wire_welcome = wrap_for_ratchet(
+            welcome_plain,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
 
         // Bob:
         let bob_acts2 = bob
-            .on_link_message(link_id, link_key, &wire_welcome, &bob_pid, alice_lookup, &mut store_b)
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_welcome,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
             .expect("bob on_welcome");
         assert!(matches!(
             bob_acts2[0],
@@ -793,9 +854,23 @@ mod tests {
             panic!()
         };
         assert_eq!(app_flags, F_MLS_APP_MESSAGE);
-        let wire_app = wrap_for_ratchet(&app_ct, app_flags, &link_key);
+        let wire_app = wrap_for_ratchet(
+            &app_ct,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            app_flags,
+            &link_key,
+        );
         let bob_app = bob
-            .on_link_message(link_id, link_key, &wire_app, &bob_pid, alice_lookup, &mut store_b)
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_app,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
             .expect("bob app");
         let RatchetAction::DecryptedApp {
             dest_hash,
@@ -828,7 +903,13 @@ mod tests {
         let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
             unreachable!()
         };
-        let wire_bundle = wrap_for_ratchet(bundle, F_MLS_HANDSHAKE, &link_key);
+        let wire_bundle = wrap_for_ratchet(
+            bundle,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
 
         // Bob's lookup для alice = ПРАВИЛЬНЫЙ (alice_pub_true) — bob
         // отдаст RESPONSE_AND_KP без identity-объекта-проверки на своей
@@ -850,6 +931,7 @@ mod tests {
             .on_link_message(
                 link_id,
                 link_key,
+                min_crypto::LINK_DIR_INITIATOR,
                 &wire_bundle,
                 &bob_pid,
                 alice_lookup_true,
@@ -862,12 +944,19 @@ mod tests {
         else {
             unreachable!()
         };
-        let wire_response = wrap_for_ratchet(response_kp, F_MLS_HANDSHAKE, &link_key);
+        let wire_response = wrap_for_ratchet(
+            response_kp,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
 
         let alice_acts = alice
             .on_link_message(
                 link_id,
                 link_key,
+                min_crypto::LINK_DIR_RESPONDER,
                 &wire_response,
                 &alice_pid,
                 alice_lookup_attacker,
@@ -933,9 +1022,23 @@ mod tests {
             dest_b,
         );
         let high_bundle_plain = high_init_only.start().expect("hb start");
-        let wire = wrap_for_ratchet(&high_bundle_plain, F_MLS_HANDSHAKE, &link_key);
+        let wire = wrap_for_ratchet(
+            &high_bundle_plain,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
         let acts = low
-            .on_link_message(link_id, link_key, &wire, &pid_a, |_| Some([0u8; 32]), &mut store_low)
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                &pid_a,
+                |_| Some([0u8; 32]),
+                &mut store_low,
+            )
             .expect("low recv");
         assert!(
             acts.is_empty(),
@@ -949,10 +1052,24 @@ mod tests {
             dest_a,
         );
         let low_bundle_plain = low_init_only.start().expect("lb start");
-        let wire2 = wrap_for_ratchet(&low_bundle_plain, F_MLS_HANDSHAKE, &link_key);
         let link_id_b = [0xCCu8; 16];
+        let wire2 = wrap_for_ratchet(
+            &low_bundle_plain,
+            &link_id_b,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
         let acts2 = high
-            .on_link_message(link_id_b, link_key, &wire2, &pid_b, |_| Some([0u8; 32]), &mut store_high)
+            .on_link_message(
+                link_id_b,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire2,
+                &pid_b,
+                |_| Some([0u8; 32]),
+                &mut store_high,
+            )
             .expect("high recv");
         assert!(
             acts2
@@ -984,7 +1101,7 @@ mod tests {
         alice.start_initiator(bob_dest, &alice_pid).unwrap();
         let acts = alice.on_link_established_as_initiator(bob_dest, link_id).unwrap();
         let RatchetAction::SendOnLink { plain: bundle_req, .. } = &acts[0] else { unreachable!() };
-        let wire_bundle = wrap_for_ratchet(bundle_req, F_MLS_HANDSHAKE, &link_key);
+        let wire_bundle = wrap_for_ratchet(bundle_req, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_HANDSHAKE, &link_key);
 
         let alice_lookup = move |dh: &[u8; 16]| if *dh == alice_dest { Some(alice_pub) } else { None };
         let bob_lookup = move |dh: &[u8; 16]| if *dh == bob_dest { Some(bob_pub) } else { None };
@@ -993,24 +1110,24 @@ mod tests {
         assert!(store_a.mls_state_load(&bob_dest).unwrap().is_none());
         assert!(store_b.mls_state_load(&alice_dest).unwrap().is_none());
 
-        let bob_acts = bob.on_link_message(link_id, link_key, &wire_bundle, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        let bob_acts = bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_bundle, &bob_pid, alice_lookup, &mut store_b).unwrap();
         // Bob ещё PendingResponder — store пуст у bob'а.
         assert!(store_b.mls_state_load(&alice_dest).unwrap().is_none(),
             "bob persist должен случиться ТОЛЬКО при transition в Established");
 
         let RatchetAction::SendOnLink { plain: response_kp, .. } = &bob_acts[0] else { unreachable!() };
-        let wire_response = wrap_for_ratchet(response_kp, F_MLS_HANDSHAKE, &link_key);
+        let wire_response = wrap_for_ratchet(response_kp, &link_id, min_crypto::LINK_DIR_RESPONDER, F_MLS_HANDSHAKE, &link_key);
 
-        let alice_acts = alice.on_link_message(link_id, link_key, &wire_response, &alice_pid, bob_lookup, &mut store_a).unwrap();
+        let alice_acts = alice.on_link_message(link_id, link_key, min_crypto::LINK_DIR_RESPONDER, &wire_response, &alice_pid, bob_lookup, &mut store_a).unwrap();
         // Alice → Established. Persist должен случиться.
         let row_a = store_a.mls_state_load(&bob_dest).unwrap().expect("alice persist after Established");
         assert_eq!(row_a.version, 1);
         assert!(!row_a.blob.is_empty());
 
         let RatchetAction::SendOnLink { plain: welcome_plain, .. } = &alice_acts[0] else { unreachable!() };
-        let wire_welcome = wrap_for_ratchet(welcome_plain, F_MLS_HANDSHAKE, &link_key);
+        let wire_welcome = wrap_for_ratchet(welcome_plain, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_HANDSHAKE, &link_key);
 
-        bob.on_link_message(link_id, link_key, &wire_welcome, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_welcome, &bob_pid, alice_lookup, &mut store_b).unwrap();
         // Bob → Established. Persist.
         let row_b = store_b.mls_state_load(&alice_dest).unwrap().expect("bob persist after Established");
         assert_eq!(row_b.version, 1);
@@ -1042,26 +1159,26 @@ mod tests {
         alice.start_initiator(bob_dest, &alice_pid).unwrap();
         let acts = alice.on_link_established_as_initiator(bob_dest, link_id).unwrap();
         let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else { unreachable!() };
-        let wire_bundle = wrap_for_ratchet(bundle, F_MLS_HANDSHAKE, &link_key);
+        let wire_bundle = wrap_for_ratchet(bundle, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_HANDSHAKE, &link_key);
 
         let alice_lookup = move |dh: &[u8; 16]| if *dh == alice_dest { Some(alice_pub) } else { None };
         let bob_lookup = move |dh: &[u8; 16]| if *dh == bob_dest { Some(bob_pub) } else { None };
 
-        let bob_acts = bob.on_link_message(link_id, link_key, &wire_bundle, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        let bob_acts = bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_bundle, &bob_pid, alice_lookup, &mut store_b).unwrap();
         let RatchetAction::SendOnLink { plain: rkp, .. } = &bob_acts[0] else { unreachable!() };
-        let wire_response = wrap_for_ratchet(rkp, F_MLS_HANDSHAKE, &link_key);
+        let wire_response = wrap_for_ratchet(rkp, &link_id, min_crypto::LINK_DIR_RESPONDER, F_MLS_HANDSHAKE, &link_key);
 
-        let alice_acts = alice.on_link_message(link_id, link_key, &wire_response, &alice_pid, bob_lookup, &mut store_a).unwrap();
+        let alice_acts = alice.on_link_message(link_id, link_key, min_crypto::LINK_DIR_RESPONDER, &wire_response, &alice_pid, bob_lookup, &mut store_a).unwrap();
         let RatchetAction::SendOnLink { plain: welcome, .. } = &alice_acts[0] else { unreachable!() };
-        let wire_welcome = wrap_for_ratchet(welcome, F_MLS_HANDSHAKE, &link_key);
-        bob.on_link_message(link_id, link_key, &wire_welcome, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        let wire_welcome = wrap_for_ratchet(welcome, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_HANDSHAKE, &link_key);
+        bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_welcome, &bob_pid, alice_lookup, &mut store_b).unwrap();
 
         // Pre-restart exchange.
         let RatchetAction::SendOnLink { plain: ct1, .. } =
             alice.encrypt_app(&bob_dest, b"pre", &mut store_a).unwrap()
         else { unreachable!() };
-        let wire_a1 = wrap_for_ratchet(&ct1, F_MLS_APP_MESSAGE, &link_key);
-        let bob_app = bob.on_link_message(link_id, link_key, &wire_a1, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        let wire_a1 = wrap_for_ratchet(&ct1, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_APP_MESSAGE, &link_key);
+        let bob_app = bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_a1, &bob_pid, alice_lookup, &mut store_b).unwrap();
         let RatchetAction::DecryptedApp { plaintext, .. } = &bob_app[0] else { unreachable!() };
         assert_eq!(plaintext, b"pre");
 
@@ -1078,8 +1195,8 @@ mod tests {
         let RatchetAction::SendOnLink { plain: ct2, .. } =
             alice_resumed.encrypt_app(&bob_dest, b"post-restart", &mut store_a).unwrap()
         else { unreachable!() };
-        let wire_a2 = wrap_for_ratchet(&ct2, F_MLS_APP_MESSAGE, &link_key);
-        let bob_app2 = bob.on_link_message(link_id, link_key, &wire_a2, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        let wire_a2 = wrap_for_ratchet(&ct2, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_APP_MESSAGE, &link_key);
+        let bob_app2 = bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_a2, &bob_pid, alice_lookup, &mut store_b).unwrap();
         let RatchetAction::DecryptedApp { plaintext, .. } = &bob_app2[0] else { unreachable!() };
         assert_eq!(plaintext, b"post-restart");
 
@@ -1087,8 +1204,8 @@ mod tests {
         let RatchetAction::SendOnLink { plain: ct3, .. } =
             bob.encrypt_app(&alice_dest, b"bob-msg", &mut store_b).unwrap()
         else { unreachable!() };
-        let wire_b1 = wrap_for_ratchet(&ct3, F_MLS_APP_MESSAGE, &link_key);
-        let alice_app = alice_resumed.on_link_message(link_id, link_key, &wire_b1, &alice_pid, bob_lookup, &mut store_a).unwrap();
+        let wire_b1 = wrap_for_ratchet(&ct3, &link_id, min_crypto::LINK_DIR_RESPONDER, F_MLS_APP_MESSAGE, &link_key);
+        let alice_app = alice_resumed.on_link_message(link_id, link_key, min_crypto::LINK_DIR_RESPONDER, &wire_b1, &alice_pid, bob_lookup, &mut store_a).unwrap();
         let RatchetAction::DecryptedApp { plaintext, .. } = &alice_app[0] else { unreachable!() };
         assert_eq!(plaintext, b"bob-msg");
 

@@ -356,15 +356,38 @@ pub struct ResourceLinkContext {
     state: ResourceLinkState,
     /// resource_hash → (send_id, outbox_id) для исходящих Resource.
     outgoing_ids: HashMap<Vec<u8>, (String, i64)>,
+    /// S4: link_id для AAD внешнего Link-слоя.
+    link_id: [u8; 16],
+    /// S4: наша роль в Link — `tx_dir`/`rx_dir` AAD (anti-reflection).
+    role: crate::events::LinkRole,
 }
 
 impl ResourceLinkContext {
-    /// Новый контекст поверх установленного Link session key.
-    pub fn new(derived_key: [u8; 64]) -> Self {
+    /// Новый контекст поверх установленного Link session key. `link_id`+`role`
+    /// — для XChaCha20-Poly1305 AAD внешнего Link-слоя (WIRE-CRYPTO-2 S4).
+    pub fn new(derived_key: [u8; 64], link_id: [u8; 16], role: crate::events::LinkRole) -> Self {
         Self {
             state: ResourceLinkState::new(derived_key),
             outgoing_ids: HashMap::new(),
+            link_id,
+            role,
         }
+    }
+
+    /// S4 внешний Link-слой: XChaCha20-Poly1305 seal исходящего resource-payload
+    /// (`flags=0`, не ratchet). `dir` = наш `tx_dir`. Внутренний part-Token
+    /// (SDU) остаётся под этим слоем (defense-in-depth, scope-граница S4b).
+    fn outer_seal(&self, plain: &[u8]) -> Vec<u8> {
+        min_crypto::seal_link(&self.state.derived_key, &self.link_id, self.role.tx_dir(), 0, plain)
+    }
+
+    /// S4 зеркало [`Self::outer_seal`]: open входящего resource-payload.
+    /// `dir` = наш `rx_dir` (= tx_dir пира; anti-reflection). `Err` ⇒ caller
+    /// отбрасывает пакет (keep-link), как раньше при Token-decrypt-fail.
+    fn outer_open(&self, wire: &[u8]) -> Result<Vec<u8>, ()> {
+        min_crypto::open_link(&self.state.derived_key, &self.link_id, self.role.rx_dir(), wire)
+            .map(|(_flags, plain)| plain)
+            .map_err(|_| ())
     }
 
     /// Начать отправку `data` как Resource, привязав к
@@ -382,9 +405,8 @@ impl ResourceLinkContext {
     ) -> Result<OutPacket, String> {
         let (rhash, (ctx, adv_plain)) =
             self.state.start_send(data, prefix_random, resource_random)?;
-        let token = self.state.token()?;
         self.outgoing_ids.insert(rhash, (send_id, outbox_id));
-        Ok((ctx, token.encrypt(&adv_plain)))
+        Ok((ctx, self.outer_seal(&adv_plain)))
     }
 
     /// Маршрутизация входящего RESOURCE DataPacket-over-Link. Link-
@@ -393,14 +415,13 @@ impl ResourceLinkContext {
     /// пустой outcome (keep-link, как `handle_incoming_link_data`).
     pub fn on_link_packet(&mut self, context: u8, encrypted_token: &[u8]) -> ResourceRouteOutcome {
         let mut out = ResourceRouteOutcome::default();
-        // SEC-11: state.derived_key — Zeroizing<[u8;64]> ⇒ type-enforced AES-256.
-        let token = min_crypto::Token::from_derived_key_256(&self.state.derived_key);
-        let Ok(plain) = token.decrypt(encrypted_token) else {
+        // S4: внешний Link-слой → XChaCha20-Poly1305 (open входящего, seal ответов).
+        let Ok(plain) = self.outer_open(encrypted_token) else {
             return out;
         };
         let r = self.state.route(context, &plain);
         for (ctx, pl) in r.sends {
-            out.sends.push((ctx, token.encrypt(&pl)));
+            out.sends.push((ctx, self.outer_seal(&pl)));
         }
         if let Some((rh, data)) = r.completed {
             out.completed_rhash_hex = Some(hex::encode(&rh));
@@ -442,11 +463,10 @@ impl ResourceLinkContext {
     /// зовёт на `watchdog_tick`.
     pub fn tick(&mut self, now: f64) -> ResourceContextTick {
         let mut out = ResourceContextTick::default();
-        // SEC-11: state.derived_key — Zeroizing<[u8;64]> ⇒ type-enforced AES-256.
-        let token = min_crypto::Token::from_derived_key_256(&self.state.derived_key);
+        // S4: внешний Link-слой → XChaCha20-Poly1305 seal (REQ/cancel пакеты).
         let r = self.state.tick(now);
         for (ctx, pl) in r.sends {
-            out.sends.push((ctx, token.encrypt(&pl)));
+            out.sends.push((ctx, self.outer_seal(&pl)));
         }
         for rh in r.failed_outgoing {
             if let Some(ids) = self.outgoing_ids.remove(&rh) {
@@ -600,8 +620,9 @@ mod tests {
         );
 
         let dk = [0x7Au8; 64];
-        let mut a = ResourceLinkContext::new(dk);
-        let mut b = ResourceLinkContext::new(dk);
+        let link_id = [0x5Cu8; 16];
+        let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
 
         let adv = a
             .start_send_tracked(&raw_lxmf, &[1, 2, 3, 4], &[9, 8, 7, 6], "snd-x".into(), 77)

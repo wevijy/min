@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use min_crypto::{Token, WireToken, WRAPPER_VERSION_V1};
+use min_crypto::link_nonce_of;
 use min_identity::PrivateIdentity;
 use min_node::handlers::handle_incoming_link_data;
 use min_node::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
@@ -36,9 +36,10 @@ fn session() -> LinkSession {
 }
 
 fn link_datapacket(plain: &[u8]) -> DataPacket {
-    let token = Token::from_derived_key_256(&KEY);
-    let inner = token.encrypt(plain);
-    let encrypted = WireToken::wrap(&inner, WRAPPER_VERSION_V1, 0, &KEY);
+    // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
+    // LINK_DIR_INITIATOR. seal_link заменяет Token+WireToken-обёртку; replay-id
+    // теперь = 24B AEAD-nonce (см. boot-replay тест ниже).
+    let encrypted = min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Responder.rx_dir(), 0, plain);
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 
@@ -118,12 +119,11 @@ fn boot_replay_from_nonce_journal_blocks_captured_packet() {
     let (envelope, bob_dest) = envelope_for(&bob);
     let pkt = link_datapacket(&envelope);
 
-    // "Первый запуск": видим, записываем nonce в journal.
-    let inner = min_crypto::WireToken::unwrap(&pkt.encrypted_token, &KEY)
-        .unwrap()
-        .2;
+    // "Первый запуск": видим, записываем nonce в journal. S4: replay-id =
+    // 24B AEAD-nonce padded до 32B (mirror handle_incoming_link_data).
+    let nonce24 = link_nonce_of(&pkt.encrypted_token).expect("AEAD nonce");
     let mut nonce_id = [0u8; 32];
-    nonce_id.copy_from_slice(&inner[inner.len() - 32..]);
+    nonce_id[..24].copy_from_slice(&nonce24);
     store
         .nonce_journal_append_batch(&[(nonce_id, 1000)])
         .unwrap();
