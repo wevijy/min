@@ -9,6 +9,7 @@ pub mod ble;
 pub mod ifac;
 pub mod iface;
 pub mod multi;
+pub mod preauth_frag;
 pub mod tcp_client;
 pub mod tcp_server;
 pub mod transport;
