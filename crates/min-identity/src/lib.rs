@@ -15,6 +15,7 @@ pub mod mnemonic;
 pub mod storage;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use hkdf::Hkdf;
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -25,6 +26,13 @@ use zeroize::{Zeroize, Zeroizing, ZeroizeOnDrop};
 pub const TRUNCATED_HASH_LEN: usize = 16;
 /// Длина хеша имени, используемого для destination — 10 байт (80 бит).
 pub const NAME_HASH_LEN: usize = 10;
+
+/// WIRE-CRYPTO-2 S8: длина публичного ключа ML-DSA-65 (FIPS 204, Cat-3) — 1952 байта.
+pub const ML_DSA_65_PUB_LEN: usize = 1952;
+/// WIRE-CRYPTO-2 S8: длина подписи ML-DSA-65 — 3309 байт.
+pub const ML_DSA_65_SIG_LEN: usize = 3309;
+/// HKDF-info для деривации ML-DSA seed из Ed25519 sign-seed (domain-separation).
+const MLDSA_SEED_INFO: &[u8] = b"min/mldsa65/v1";
 
 #[derive(Debug, Error)]
 pub enum IdentityError {
@@ -173,6 +181,72 @@ impl PrivateIdentity {
     pub fn sign_key_bytes(&self) -> Zeroizing<[u8; 32]> {
         Zeroizing::new(self.sign_key.to_bytes())
     }
+
+    /// WIRE-CRYPTO-2 S8: детерминированный ML-DSA-65 signing-key, деривованный
+    /// из Ed25519 sign-seed через HKDF. Тот же seed уже запечатан at-rest и в
+    /// мнемонике ⇒ PQ-ключ воссоздаётся без нового key-material (zero blast-
+    /// radius по identity-at-rest/recovery/FFI). Ключ транзитный (живёт на
+    /// время операции); feature `zeroize` ml-dsa даёт zero-on-drop seed'а.
+    fn mldsa_signing_key(&self) -> ml_dsa::SigningKey<ml_dsa::MlDsa65> {
+        let sign_seed = self.sign_key_bytes();
+        let mut seed = Zeroizing::new([0u8; 32]);
+        Hkdf::<Sha256>::new(None, &sign_seed[..])
+            .expand(MLDSA_SEED_INFO, &mut seed[..])
+            .expect("HKDF expand 32B всегда успешен");
+        let xi = ml_dsa::Seed::try_from(&seed[..]).expect("seed ровно 32 байта");
+        ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&xi)
+    }
+
+    /// WIRE-CRYPTO-2 S8: публичный ключ ML-DSA-65 (1952 байта). TOFU-
+    /// объявляется в announce и аутентифицируется классической Ed25519-
+    /// подписью announce'а (не входит в destination_hash — адреса не меняются).
+    pub fn mldsa_public_bytes(&self) -> [u8; ML_DSA_65_PUB_LEN] {
+        let enc = self
+            .mldsa_signing_key()
+            .expanded_key()
+            .verifying_key()
+            .encode();
+        let mut out = [0u8; ML_DSA_65_PUB_LEN];
+        out.copy_from_slice(&enc[..]);
+        out
+    }
+
+    /// WIRE-CRYPTO-2 S8: detached ML-DSA-65 подпись (3309 байт) над `message`
+    /// (deterministic — без RNG, воспроизводимо). Гибрид: рядом с Ed25519.
+    pub fn mldsa_sign(&self, message: &[u8]) -> [u8; ML_DSA_65_SIG_LEN] {
+        let sig = self
+            .mldsa_signing_key()
+            .expanded_key()
+            .sign_deterministic(message, &[])
+            .expect("ML-DSA sign_deterministic с пустым ctx не падает");
+        let enc = sig.encode();
+        let mut out = [0u8; ML_DSA_65_SIG_LEN];
+        out.copy_from_slice(&enc[..]);
+        out
+    }
+}
+
+/// WIRE-CRYPTO-2 S8: проверить detached ML-DSA-65 подпись над `message` для
+/// данного публичного ключа. Fail-closed: некорректная длина/кодировка ключа
+/// или подписи ⇒ `false`. Pubkey приходит TOFU из announce (см.
+/// [`PrivateIdentity::mldsa_public_bytes`]).
+pub fn mldsa_verify(
+    public_bytes: &[u8; ML_DSA_65_PUB_LEN],
+    message: &[u8],
+    signature: &[u8; ML_DSA_65_SIG_LEN],
+) -> bool {
+    let Ok(enc_vk) = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa65>::try_from(&public_bytes[..])
+    else {
+        return false;
+    };
+    let vk = ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::decode(&enc_vk);
+    let Ok(enc_sig) = ml_dsa::EncodedSignature::<ml_dsa::MlDsa65>::try_from(&signature[..]) else {
+        return false;
+    };
+    let Some(sig) = ml_dsa::Signature::<ml_dsa::MlDsa65>::decode(&enc_sig) else {
+        return false;
+    };
+    vk.verify_with_context(message, &[], &sig)
 }
 
 /// Публичная identity — то, что можно показывать другим участникам сети.
@@ -554,5 +628,42 @@ mod tests {
         let pub_id = priv_id.public();
         let err = Destination::single_input(&pub_id, "min", &["chat.v1"]).unwrap_err();
         assert!(matches!(err, DestinationError::DotInAspect(_)));
+    }
+
+    /// S8: ML-DSA-65 ключ детерминирован из sign-seed (один seed ⇒ один
+    /// pubkey), sign/verify round-trip проходит, длины wire-точные.
+    #[test]
+    fn mldsa_deterministic_and_roundtrip() {
+        let id = PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
+        let id_same = PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
+        let pk = id.mldsa_public_bytes();
+        assert_eq!(pk.len(), ML_DSA_65_PUB_LEN);
+        assert_eq!(
+            pk,
+            id_same.mldsa_public_bytes(),
+            "тот же seed ⇒ тот же ML-DSA pubkey"
+        );
+        let msg = b"announce signed bytes";
+        let sig = id.mldsa_sign(msg);
+        assert_eq!(sig.len(), ML_DSA_65_SIG_LEN);
+        assert!(mldsa_verify(&pk, msg, &sig), "round-trip verify");
+    }
+
+    /// S8: fail-closed — tamper сообщения/подписи и чужой ключ отвергаются.
+    #[test]
+    fn mldsa_tamper_and_wrong_key_rejected() {
+        let id = PrivateIdentity::from_seeds([1u8; 32], [2u8; 32]);
+        let other = PrivateIdentity::from_seeds([3u8; 32], [4u8; 32]);
+        let msg = b"hello pq world";
+        let pk = id.mldsa_public_bytes();
+        let mut sig = id.mldsa_sign(msg);
+        assert!(mldsa_verify(&pk, msg, &sig));
+        assert!(!mldsa_verify(&pk, b"hello pq w0rld", &sig), "tamper msg");
+        assert!(
+            !mldsa_verify(&other.mldsa_public_bytes(), msg, &sig),
+            "чужой ключ"
+        );
+        sig[10] ^= 0xFF;
+        assert!(!mldsa_verify(&pk, msg, &sig), "tamper sig");
     }
 }

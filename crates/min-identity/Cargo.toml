@@ -18,6 +18,7 @@ hex = { workspace = true }
 bip39 = { workspace = true }
 hkdf = { workspace = true }
 zeroize = { workspace = true }  # SEC-4: zeroize локальных seed-копий + compile-time assert ZeroizeOnDrop на dalek-ключах
+ml-dsa = { version = "0.1.1", features = ["zeroize"] }
 
 [dev-dependencies]
 hex = { workspace = true }
