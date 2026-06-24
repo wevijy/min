@@ -65,6 +65,7 @@ pub fn build_direct_link_request(
         initiator_ed25519_pub: my_ed25519_pub,
         signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
         restore_marker: None,
+        initiator_mlkem_ek: None, // S6-A4b: PQ-leg wiring в Link-SM
     };
     let expected_link_id = compute_link_id(&lr);
     BuiltLinkRequest {
@@ -111,6 +112,7 @@ pub fn build_restore_link_request(
             epoch: fingerprint.epoch,
             fingerprint: fingerprint.fingerprint,
         }),
+        initiator_mlkem_ek: None, // S6-A4b: PQ-leg wiring (restore-leg P2-1)
     };
     let expected_link_id = compute_link_id(&lr);
     BuiltLinkRequest {
@@ -183,6 +185,7 @@ mod tests {
                 signature,
                 responder_x25519_pub: resp_x25519_pub,
                 signalling: Some(signalling),
+                responder_mlkem_ct: None,
             },
             derived,
         )

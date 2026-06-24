@@ -23,6 +23,10 @@ const ECPUB_LEN: usize = 32;
 /// `signalling_bytes` всегда 3 байта.
 pub const SIGNALLING_LEN: usize = 3;
 const SIG_LEN: usize = 64;
+/// S6-A4: длина ML-KEM-1024 encapsulation-key в PQ-LinkRequest.
+pub const MLKEM_EK_LEN: usize = 1568;
+/// S6-A4: длина ML-KEM-1024 ciphertext в PQ-LinkProof.
+pub const MLKEM_CT_LEN: usize = 1568;
 
 const LR_HEADER_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
 const LR_PAYLOAD_MIN: usize = ECPUB_LEN * 2; // 64
@@ -35,6 +39,13 @@ pub const RESTORE_MARKER_LEN: usize = 8 + 16; // 24
 const LR_PAYLOAD_RESTORE_MIN: usize = LR_PAYLOAD_MIN + RESTORE_MARKER_LEN; // 88
 /// LR-payload с signalling + с restore-marker'ом.
 const LR_PAYLOAD_RESTORE_MAX: usize = LR_PAYLOAD_MAX + RESTORE_MARKER_LEN; // 91
+// S6-A4: greedy-декодер больше не матчит фикс-размеры, но size-консты
+// остаются документацией wire-ладдера; compile-time проверка связности
+// (заодно потребляет LR_PAYLOAD_RESTORE_MIN в lib-сборке).
+const _: () = assert!(
+    LR_PAYLOAD_RESTORE_MIN == LR_PAYLOAD_MIN + RESTORE_MARKER_LEN
+        && LR_PAYLOAD_RESTORE_MAX == LR_PAYLOAD_MAX + RESTORE_MARKER_LEN,
+);
 
 const LP_HEADER_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
 const LP_PAYLOAD_MIN: usize = SIG_LEN + ECPUB_LEN; // 96
@@ -108,6 +119,12 @@ pub struct LinkRequest {
     /// **НЕ contributes** в `compute_link_id` (mirror signalling) — initiator
     /// и responder получают идентичный link_id независимо от marker'а.
     pub restore_marker: Option<RestoreMarker>,
+    /// S6-A4: ML-KEM-1024 encapsulation-key для PQ-Link-handshake (1568B).
+    /// `Some(_)` → PQ-LR (hard cutover); `None` → classical (pre-cutover /
+    /// тесты). Box — чтобы не раздувать struct на стеке. **НЕ contributes** в
+    /// `compute_link_id` (как signalling/marker), но ВХОДИТ в transcript-
+    /// binding (`min_ratchet::link_handshake_context` хэширует полный wire).
+    pub initiator_mlkem_ek: Option<Box<[u8; MLKEM_EK_LEN]>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +134,10 @@ pub struct LinkProof {
     pub signature: [u8; SIG_LEN],
     pub responder_x25519_pub: [u8; ECPUB_LEN],
     pub signalling: Option<[u8; SIGNALLING_LEN]>,
+    /// S6-A4: ML-KEM-1024 ciphertext для PQ-Link-handshake (1568B). `Some(_)`
+    /// → PQ-LP; `None` → classical. Подписан через
+    /// [`signed_data_for_proof_pq`] (R4: целостность CT — Ed25519, не link_id).
+    pub responder_mlkem_ct: Option<Box<[u8; MLKEM_CT_LEN]>>,
 }
 
 #[derive(Debug, Error)]
@@ -147,7 +168,8 @@ impl LinkRequest {
         };
         let payload_len = ECPUB_LEN * 2
             + self.signalling.map_or(0, |_| SIGNALLING_LEN)
-            + self.restore_marker.map_or(0, |_| RESTORE_MARKER_LEN);
+            + self.restore_marker.map_or(0, |_| RESTORE_MARKER_LEN)
+            + self.initiator_mlkem_ek.as_ref().map_or(0, |_| MLKEM_EK_LEN);
         let mut out = Vec::with_capacity(LR_HEADER_LEN + payload_len);
         out.push(flags.pack());
         out.push(self.hops);
@@ -160,6 +182,9 @@ impl LinkRequest {
         }
         if let Some(m) = self.restore_marker {
             out.extend_from_slice(&m.pack());
+        }
+        if let Some(ek) = &self.initiator_mlkem_ek {
+            out.extend_from_slice(ek.as_slice());
         }
         out
     }
@@ -192,28 +217,37 @@ impl LinkRequest {
             });
         }
         let payload = &buf[ctx_pos + 1..];
-        // A-S1-S2: 4 valid sizes — vanilla (64/67) + restore-variant (88/91).
-        let has_signalling = matches!(payload.len(), LR_PAYLOAD_MAX | LR_PAYLOAD_RESTORE_MAX);
-        let has_marker = matches!(
-            payload.len(),
-            LR_PAYLOAD_RESTORE_MIN | LR_PAYLOAD_RESTORE_MAX
-        );
-        if !matches!(
-            payload.len(),
-            LR_PAYLOAD_MIN | LR_PAYLOAD_MAX | LR_PAYLOAD_RESTORE_MIN | LR_PAYLOAD_RESTORE_MAX
-        ) {
-            // Vanilla RNS-peer получит этот error на restore-LR и dropнет
-            // (ожидаемое поведение fallback'а в S3).
-            return Err(LinkParseError::BadPayloadLen {
-                expected_min: LR_PAYLOAD_MIN,
-                expected_max: LR_PAYLOAD_RESTORE_MAX,
-                got: payload.len(),
-            });
+        // S6-A4: greedy size-декомпозиция опциональных компонентов
+        // {pq:1568, marker:24, signalling:3} — попарно well-separated
+        // (1568 > 24+3, 24 > 3) ⇒ каждая комбинация даёт уникальный размер,
+        // greedy с `>=` декодирует однозначно. leftover ≠ 0 ⇒ невалидный LR.
+        // (vanilla RNS-peer на 88/91/PQ-LR получит BadPayloadLen и dropнет.)
+        let bad_len = || LinkParseError::BadPayloadLen {
+            expected_min: LR_PAYLOAD_MIN,
+            expected_max: LR_PAYLOAD_RESTORE_MAX + MLKEM_EK_LEN,
+            got: payload.len(),
+        };
+        let mut rem = payload.len().checked_sub(LR_PAYLOAD_MIN).ok_or_else(bad_len)?;
+        let has_pq = rem >= MLKEM_EK_LEN;
+        if has_pq {
+            rem -= MLKEM_EK_LEN;
+        }
+        let has_marker = rem >= RESTORE_MARKER_LEN;
+        if has_marker {
+            rem -= RESTORE_MARKER_LEN;
+        }
+        let has_signalling = rem >= SIGNALLING_LEN;
+        if has_signalling {
+            rem -= SIGNALLING_LEN;
+        }
+        if rem != 0 {
+            return Err(bad_len());
         }
         let mut initiator_x25519_pub = [0u8; ECPUB_LEN];
         initiator_x25519_pub.copy_from_slice(&payload[..ECPUB_LEN]);
         let mut initiator_ed25519_pub = [0u8; ECPUB_LEN];
         initiator_ed25519_pub.copy_from_slice(&payload[ECPUB_LEN..ECPUB_LEN * 2]);
+        // wire-порядок: signalling, marker, mlkem_ek (mirror to_bytes).
         let mut off = ECPUB_LEN * 2;
         let signalling = if has_signalling {
             let mut s = [0u8; SIGNALLING_LEN];
@@ -224,7 +258,16 @@ impl LinkRequest {
             None
         };
         let restore_marker = if has_marker {
-            Some(RestoreMarker::unpack(&payload[off..off + RESTORE_MARKER_LEN]))
+            let m = RestoreMarker::unpack(&payload[off..off + RESTORE_MARKER_LEN]);
+            off += RESTORE_MARKER_LEN;
+            Some(m)
+        } else {
+            None
+        };
+        let initiator_mlkem_ek = if has_pq {
+            let mut ek = Box::new([0u8; MLKEM_EK_LEN]);
+            ek.copy_from_slice(&payload[off..off + MLKEM_EK_LEN]);
+            Some(ek)
         } else {
             None
         };
@@ -235,6 +278,7 @@ impl LinkRequest {
             initiator_ed25519_pub,
             signalling,
             restore_marker,
+            initiator_mlkem_ek,
         })
     }
 }
@@ -250,7 +294,10 @@ impl LinkProof {
             destination_type: DestinationType::Link,
             packet_type: PacketType::Proof,
         };
-        let payload_len = SIG_LEN + ECPUB_LEN + self.signalling.map_or(0, |_| SIGNALLING_LEN);
+        let payload_len = SIG_LEN
+            + ECPUB_LEN
+            + self.signalling.map_or(0, |_| SIGNALLING_LEN)
+            + self.responder_mlkem_ct.as_ref().map_or(0, |_| MLKEM_CT_LEN);
         let mut out = Vec::with_capacity(LP_HEADER_LEN + payload_len);
         out.push(flags.pack());
         out.push(self.hops);
@@ -260,6 +307,9 @@ impl LinkProof {
         out.extend_from_slice(&self.responder_x25519_pub);
         if let Some(s) = self.signalling {
             out.extend_from_slice(&s);
+        }
+        if let Some(ct) = &self.responder_mlkem_ct {
+            out.extend_from_slice(ct.as_slice());
         }
         out
     }
@@ -291,21 +341,42 @@ impl LinkProof {
             });
         }
         let payload = &buf[ctx_pos + 1..];
-        if payload.len() != LP_PAYLOAD_MIN && payload.len() != LP_PAYLOAD_MAX {
-            return Err(LinkParseError::BadPayloadLen {
-                expected_min: LP_PAYLOAD_MIN,
-                expected_max: LP_PAYLOAD_MAX,
-                got: payload.len(),
-            });
+        // S6-A4: greedy декомпозиция {pq:1568, signalling:3} над базой 96.
+        let bad_len = || LinkParseError::BadPayloadLen {
+            expected_min: LP_PAYLOAD_MIN,
+            expected_max: LP_PAYLOAD_MAX + MLKEM_CT_LEN,
+            got: payload.len(),
+        };
+        let mut rem = payload.len().checked_sub(LP_PAYLOAD_MIN).ok_or_else(bad_len)?;
+        let has_pq = rem >= MLKEM_CT_LEN;
+        if has_pq {
+            rem -= MLKEM_CT_LEN;
+        }
+        let has_signalling = rem >= SIGNALLING_LEN;
+        if has_signalling {
+            rem -= SIGNALLING_LEN;
+        }
+        if rem != 0 {
+            return Err(bad_len());
         }
         let mut signature = [0u8; SIG_LEN];
         signature.copy_from_slice(&payload[..SIG_LEN]);
         let mut responder_x25519_pub = [0u8; ECPUB_LEN];
         responder_x25519_pub.copy_from_slice(&payload[SIG_LEN..SIG_LEN + ECPUB_LEN]);
-        let signalling = if payload.len() == LP_PAYLOAD_MAX {
+        // wire-порядок: signalling, mlkem_ct (mirror to_bytes).
+        let mut off = SIG_LEN + ECPUB_LEN;
+        let signalling = if has_signalling {
             let mut s = [0u8; SIGNALLING_LEN];
-            s.copy_from_slice(&payload[SIG_LEN + ECPUB_LEN..]);
+            s.copy_from_slice(&payload[off..off + SIGNALLING_LEN]);
+            off += SIGNALLING_LEN;
             Some(s)
+        } else {
+            None
+        };
+        let responder_mlkem_ct = if has_pq {
+            let mut ct = Box::new([0u8; MLKEM_CT_LEN]);
+            ct.copy_from_slice(&payload[off..off + MLKEM_CT_LEN]);
+            Some(ct)
         } else {
             None
         };
@@ -315,6 +386,7 @@ impl LinkProof {
             signature,
             responder_x25519_pub,
             signalling,
+            responder_mlkem_ct,
         })
     }
 }
@@ -370,6 +442,33 @@ pub fn signed_data_for_proof(
     out
 }
 
+/// S6-A4/R4: `signed_data` для PQ-LRPROOF — расширяет
+/// [`signed_data_for_proof`] ML-KEM ciphertext'ом в конце.
+///
+/// `signed_data = link_id(16) || responder_x25519_pub(32) ||
+/// responder_ed25519_pub_LT(32) [|| signalling_bytes(3)] || mlkem_ct(1568)`.
+///
+/// Ed25519-подпись над этим аутентифицирует CT (целостность post-quantum
+/// половины): `compute_link_id` и сам link_id KEM-материал НЕ покрывают, без
+/// этого атакующий мог бы подменить CT (splice). Инициатор verify'ит подпись
+/// над ПОЛУЧЕННЫМ CT до доверия bundle'у.
+pub fn signed_data_for_proof_pq(
+    link_id: &[u8; TRUNCATED_HASH_LEN],
+    responder_x25519_pub: &[u8; ECPUB_LEN],
+    responder_ed25519_pub_long_term: &[u8; ECPUB_LEN],
+    signalling: Option<&[u8; SIGNALLING_LEN]>,
+    mlkem_ct: &[u8; MLKEM_CT_LEN],
+) -> Vec<u8> {
+    let mut out = signed_data_for_proof(
+        link_id,
+        responder_x25519_pub,
+        responder_ed25519_pub_long_term,
+        signalling,
+    );
+    out.extend_from_slice(mlkem_ct);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,6 +493,7 @@ mod tests {
             initiator_ed25519_pub: ed25519,
             signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
             restore_marker: None,
+            initiator_mlkem_ek: None,
         }
     }
 
@@ -443,6 +543,7 @@ mod tests {
             signature,
             responder_x25519_pub: x25519,
             signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+            responder_mlkem_ct: None,
         };
         let bytes = lp.to_bytes();
         assert_eq!(bytes.len(), LP_HEADER_LEN + LP_PAYLOAD_MAX);
@@ -582,6 +683,107 @@ mod tests {
         assert!(matches!(
             LinkRequest::from_bytes(&bytes),
             Err(LinkParseError::UnsupportedFlags(0x01))
+        ));
+    }
+
+    // ── S6-A4: PQ-LinkRequest / PQ-LinkProof ──────────────────────────
+
+    fn fixed_ek() -> Box<[u8; MLKEM_EK_LEN]> {
+        let mut ek = Box::new([0u8; MLKEM_EK_LEN]);
+        for (i, b) in ek.iter_mut().enumerate() {
+            *b = (i % 256) as u8;
+        }
+        ek
+    }
+
+    fn fixed_ct() -> Box<[u8; MLKEM_CT_LEN]> {
+        let mut ct = Box::new([0u8; MLKEM_CT_LEN]);
+        for (i, b) in ct.iter_mut().enumerate() {
+            *b = (0x5A ^ (i % 256)) as u8;
+        }
+        ct
+    }
+
+    /// PQ-LR round-trip во всех 4 комбо (signalling × marker), greedy decode.
+    #[test]
+    fn pq_link_request_roundtrip_all_combos() {
+        for sig in [true, false] {
+            for marker in [true, false] {
+                let mut lr = fixed_lr();
+                lr.signalling = if sig {
+                    Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC))
+                } else {
+                    None
+                };
+                lr.restore_marker = if marker { Some(fixed_marker()) } else { None };
+                lr.initiator_mlkem_ek = Some(fixed_ek());
+                let bytes = lr.to_bytes();
+                let parsed = LinkRequest::from_bytes(&bytes)
+                    .unwrap_or_else(|e| panic!("sig={sig} marker={marker}: {e:?}"));
+                assert_eq!(parsed, lr, "sig={sig} marker={marker}");
+                assert!(parsed.initiator_mlkem_ek.is_some());
+            }
+        }
+    }
+
+    /// PQ-EK не меняет link_id (как signalling/marker).
+    #[test]
+    fn pq_ek_does_not_change_link_id() {
+        let base = fixed_lr();
+        let mut pq = base.clone();
+        pq.initiator_mlkem_ek = Some(fixed_ek());
+        assert_eq!(compute_link_id(&base), compute_link_id(&pq));
+    }
+
+    /// PQ-LP round-trip (с CT, с/без signalling).
+    #[test]
+    fn pq_link_proof_roundtrip() {
+        for sig in [true, false] {
+            let lp = LinkProof {
+                link_id: [0xAB; TRUNCATED_HASH_LEN],
+                hops: 0,
+                signature: [0x11; SIG_LEN],
+                responder_x25519_pub: [0x22; ECPUB_LEN],
+                signalling: if sig {
+                    Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC))
+                } else {
+                    None
+                },
+                responder_mlkem_ct: Some(fixed_ct()),
+            };
+            let bytes = lp.to_bytes();
+            let parsed = LinkProof::from_bytes(&bytes).unwrap();
+            assert_eq!(parsed, lp, "sig={sig}");
+            assert!(parsed.responder_mlkem_ct.is_some());
+        }
+    }
+
+    /// signed_data_for_proof_pq = classical signed_data ‖ CT.
+    #[test]
+    fn signed_data_pq_appends_ct() {
+        let link_id = [0x11; TRUNCATED_HASH_LEN];
+        let xpub = [0x22; ECPUB_LEN];
+        let edpub = [0x33; ECPUB_LEN];
+        let ct = fixed_ct();
+        let classical = signed_data_for_proof(&link_id, &xpub, &edpub, None);
+        let pq = signed_data_for_proof_pq(&link_id, &xpub, &edpub, None, &ct);
+        assert_eq!(pq.len(), classical.len() + MLKEM_CT_LEN);
+        assert_eq!(&pq[..classical.len()], &classical[..]);
+        assert_eq!(&pq[classical.len()..], ct.as_slice());
+    }
+
+    /// Greedy-декомпозиция отвергает leftover-байты (LR с +1B к PQ-размеру).
+    #[test]
+    fn pq_lr_rejects_leftover_bytes() {
+        let mut lr = fixed_lr();
+        lr.signalling = None;
+        lr.restore_marker = None;
+        lr.initiator_mlkem_ek = Some(fixed_ek());
+        let mut bytes = lr.to_bytes();
+        bytes.push(0xFF); // лишний байт ⇒ rem != 0
+        assert!(matches!(
+            LinkRequest::from_bytes(&bytes),
+            Err(LinkParseError::BadPayloadLen { .. })
         ));
     }
 }

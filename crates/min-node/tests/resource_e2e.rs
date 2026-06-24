@@ -44,6 +44,7 @@ fn responder_lp(lr: &min_packet::link::LinkRequest, me: &PrivateIdentity) -> (Li
             signature: me.sign(&signed),
             responder_x25519_pub: x,
             signalling: Some(sig),
+            responder_mlkem_ct: None,
         },
         dk,
     )

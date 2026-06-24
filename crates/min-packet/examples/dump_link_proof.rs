@@ -90,6 +90,7 @@ fn main() {
         initiator_ed25519_pub: init_edpub,
         signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
         restore_marker: None,
+        initiator_mlkem_ek: None,
     };
     let link_id = compute_link_id(&lr);
 
@@ -126,6 +127,7 @@ fn main() {
         signature,
         responder_x25519_pub,
         signalling: Some(signalling),
+        responder_mlkem_ct: None,
     };
     let lp_bytes = lp.to_bytes();
 

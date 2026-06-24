@@ -953,6 +953,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
         signature,
         responder_x25519_pub: my_x25519_pub,
         signalling: Some(signalling),
+        responder_mlkem_ct: None, // S6-A4b: PQ-leg wiring в Link-SM
     };
 
     let now = std::time::Instant::now();
