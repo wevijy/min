@@ -1,7 +1,7 @@
 //! Announce-пакет Reticulum.
 //!
-//! Шаг 1b: только базовый announce без ratchet и без HEADER_2. Wire-формат
-//! полного пакета (HEADER_1, BROADCAST, SINGLE, ANNOUNCE, без ratchet):
+//! WIRE-CRYPTO-2 S8b: гибридный PQ-announce (Ed25519 + ML-DSA-65). Wire-
+//! формат (HEADER_1, BROADCAST, SINGLE, ANNOUNCE, без ratchet):
 //!
 //! ```text
 //! flags (1)            = 0x01
@@ -9,17 +9,26 @@
 //! destination_hash (16)
 //! context (1)          = 0x00 (NONE)
 //! public_key (64)      = X25519_pub || Ed25519_pub
+//! mldsa_public (1952)  = ML-DSA-65 pubkey (TOFU; НЕ входит в destination_hash)
 //! name_hash (10)
 //! random_hash (10)     = 5 random + 5 timestamp BE seconds
-//! signature (64)       = Ed25519(destination_hash || public_key || name_hash || random_hash || app_data)
+//! signature (64)       = Ed25519(signed_data)
+//! mldsa_signature (3309) = ML-DSA-65(signed_data)
 //! app_data (variable)
 //! ```
+//! где `signed_data = destination_hash || public_key || mldsa_public ||
+//! name_hash || random_hash || app_data`.
 //!
-//! Подпись считается **с** `destination_hash` в signed_data, но в payload его нет —
-//! он живёт только в header. Это привязывает подпись к конкретному адресу
-//! и защищает от replay в другой destination.
+//! Подпись считается **с** `destination_hash` (привязка к адресу, anti-replay)
+//! и **с** `mldsa_public`: классическая Ed25519-подпись аутентифицирует
+//! TOFU-объявленный ML-DSA pubkey (binding без изменения адреса). Verify =
+//! AND-gate: обе подписи обязаны пройти (гибрид против квантового forgery).
+//! Hard-cutover: формат НЕ совместим с python-rns (ноль пользователей).
 
-use min_identity::{Destination, PrivateIdentity, PublicIdentity, NAME_HASH_LEN, TRUNCATED_HASH_LEN};
+use min_identity::{
+    mldsa_verify, Destination, PrivateIdentity, PublicIdentity, ML_DSA_65_PUB_LEN,
+    ML_DSA_65_SIG_LEN, NAME_HASH_LEN, TRUNCATED_HASH_LEN,
+};
 use thiserror::Error;
 
 use crate::header::{
@@ -33,10 +42,18 @@ pub const CONTEXT_NONE: u8 = 0x00;
 /// `Packet.PATH_RESPONSE = 0x0B` — announce, отправленный в ответ на path-request.
 /// Wire-формат идентичен обычному announce; различается только байт context.
 pub const CONTEXT_PATH_RESPONSE: u8 = 0x0B;
-/// Минимальный размер announce-пакета HEADER_1 без app_data:
-/// header (19) + payload (148) = 167 байт.
-pub const MIN_ANNOUNCE_LEN_HEADER1: usize =
-    1 + 1 + TRUNCATED_HASH_LEN + 1 + PUBLIC_KEY_LEN + NAME_HASH_LEN + RANDOM_HASH_LEN + SIGNATURE_LEN;
+/// Минимальный размер announce-пакета HEADER_1 без app_data. S8b: +1952
+/// (ML-DSA pubkey) +3309 (ML-DSA sig) к классическому payload.
+pub const MIN_ANNOUNCE_LEN_HEADER1: usize = 1
+    + 1
+    + TRUNCATED_HASH_LEN
+    + 1
+    + PUBLIC_KEY_LEN
+    + ML_DSA_65_PUB_LEN
+    + NAME_HASH_LEN
+    + RANDOM_HASH_LEN
+    + SIGNATURE_LEN
+    + ML_DSA_65_SIG_LEN;
 /// Минимальный размер announce-пакета HEADER_2 (с transport_id) без app_data:
 /// HEADER_1 минимум + 16 байт transport_id = 183 байт.
 pub const MIN_ANNOUNCE_LEN_HEADER2: usize = MIN_ANNOUNCE_LEN_HEADER1 + TRUNCATED_HASH_LEN;
@@ -47,9 +64,13 @@ pub const MIN_ANNOUNCE_LEN: usize = MIN_ANNOUNCE_LEN_HEADER1;
 pub struct AnnouncePacket {
     pub destination_hash: [u8; TRUNCATED_HASH_LEN],
     pub public_key: [u8; PUBLIC_KEY_LEN],
+    /// S8b: ML-DSA-65 публичный ключ (TOFU), аутентифицируется `signature`.
+    pub mldsa_public: [u8; ML_DSA_65_PUB_LEN],
     pub name_hash: [u8; NAME_HASH_LEN],
     pub random_hash: [u8; RANDOM_HASH_LEN],
     pub signature: [u8; SIGNATURE_LEN],
+    /// S8b: ML-DSA-65 подпись над тем же `signed_data` (гибрид AND-gate).
+    pub mldsa_signature: [u8; ML_DSA_65_SIG_LEN],
     pub app_data: Vec<u8>,
     /// Hop count при получении (увеличивается каждым релеем).
     pub hops: u8,
@@ -84,26 +105,30 @@ impl AnnouncePacket {
         app_data: &[u8],
     ) -> Self {
         let public_key = identity.public_bytes();
+        let mldsa_public = identity.mldsa_public_bytes();
         let destination_hash = destination.hash;
         let name_hash = destination.name_hash;
 
-        let mut signed = Vec::with_capacity(
-            TRUNCATED_HASH_LEN + PUBLIC_KEY_LEN + NAME_HASH_LEN + RANDOM_HASH_LEN + app_data.len(),
+        let signed = build_signed_data(
+            &destination_hash,
+            &public_key,
+            &mldsa_public,
+            &name_hash,
+            &random_hash,
+            app_data,
         );
-        signed.extend_from_slice(&destination_hash);
-        signed.extend_from_slice(&public_key);
-        signed.extend_from_slice(&name_hash);
-        signed.extend_from_slice(&random_hash);
-        signed.extend_from_slice(app_data);
 
         let signature = identity.sign(&signed);
+        let mldsa_signature = identity.mldsa_sign(&signed);
 
         Self {
             destination_hash,
             public_key,
+            mldsa_public,
             name_hash,
             random_hash,
             signature,
+            mldsa_signature,
             app_data: app_data.to_vec(),
             hops: 0,
             transport_id: None,
@@ -139,9 +164,11 @@ impl AnnouncePacket {
         out.extend_from_slice(&self.destination_hash);
         out.push(if self.is_path_response { CONTEXT_PATH_RESPONSE } else { CONTEXT_NONE });
         out.extend_from_slice(&self.public_key);
+        out.extend_from_slice(&self.mldsa_public);
         out.extend_from_slice(&self.name_hash);
         out.extend_from_slice(&self.random_hash);
         out.extend_from_slice(&self.signature);
+        out.extend_from_slice(&self.mldsa_signature);
         out.extend_from_slice(&self.app_data);
         out
     }
@@ -198,6 +225,10 @@ impl AnnouncePacket {
         public_key.copy_from_slice(&buf[cursor..cursor + PUBLIC_KEY_LEN]);
         cursor += PUBLIC_KEY_LEN;
 
+        let mut mldsa_public = [0u8; ML_DSA_65_PUB_LEN];
+        mldsa_public.copy_from_slice(&buf[cursor..cursor + ML_DSA_65_PUB_LEN]);
+        cursor += ML_DSA_65_PUB_LEN;
+
         let mut name_hash = [0u8; NAME_HASH_LEN];
         name_hash.copy_from_slice(&buf[cursor..cursor + NAME_HASH_LEN]);
         cursor += NAME_HASH_LEN;
@@ -210,14 +241,20 @@ impl AnnouncePacket {
         signature.copy_from_slice(&buf[cursor..cursor + SIGNATURE_LEN]);
         cursor += SIGNATURE_LEN;
 
+        let mut mldsa_signature = [0u8; ML_DSA_65_SIG_LEN];
+        mldsa_signature.copy_from_slice(&buf[cursor..cursor + ML_DSA_65_SIG_LEN]);
+        cursor += ML_DSA_65_SIG_LEN;
+
         let app_data = buf[cursor..].to_vec();
 
         Ok(Self {
             destination_hash,
             public_key,
+            mldsa_public,
             name_hash,
             random_hash,
             signature,
+            mldsa_signature,
             app_data,
             hops,
             transport_id,
@@ -231,22 +268,22 @@ impl AnnouncePacket {
         let pub_identity = PublicIdentity::from_bytes(&self.public_key)
             .map_err(|_| AnnounceVerifyError::InvalidPublicKey)?;
 
-        // Подпись над signed_data = dest_hash + pub_key + name_hash + random_hash + app_data.
-        let mut signed = Vec::with_capacity(
-            TRUNCATED_HASH_LEN
-                + PUBLIC_KEY_LEN
-                + NAME_HASH_LEN
-                + RANDOM_HASH_LEN
-                + self.app_data.len(),
+        let signed = build_signed_data(
+            &self.destination_hash,
+            &self.public_key,
+            &self.mldsa_public,
+            &self.name_hash,
+            &self.random_hash,
+            &self.app_data,
         );
-        signed.extend_from_slice(&self.destination_hash);
-        signed.extend_from_slice(&self.public_key);
-        signed.extend_from_slice(&self.name_hash);
-        signed.extend_from_slice(&self.random_hash);
-        signed.extend_from_slice(&self.app_data);
 
+        // S8b AND-gate: классическая Ed25519 (аутентифицирует mldsa_public,
+        // TOFU-binding) И пост-квантовая ML-DSA-65 — обе обязаны пройти.
         if !pub_identity.verify(&signed, &self.signature) {
             return Err(AnnounceVerifyError::BadSignature);
+        }
+        if !mldsa_verify(&self.mldsa_public, &signed, &self.mldsa_signature) {
+            return Err(AnnounceVerifyError::BadMldsaSignature);
         }
 
         // Cross-check: destination_hash должен соответствовать name_hash + identity_hash.
@@ -265,8 +302,38 @@ pub enum AnnounceVerifyError {
     InvalidPublicKey,
     #[error("подпись announce невалидна")]
     BadSignature,
+    #[error("ML-DSA-65 подпись announce невалидна (S8b гибрид)")]
+    BadMldsaSignature,
     #[error("destination_hash в заголовке не совпадает с SHA-256(name_hash || identity_hash)[:16]")]
     DestinationMismatch,
+}
+
+/// S8b: общий `signed_data` для обеих подписей announce (DRY между
+/// `build` и `verify`): `dest_hash || pubkey || mldsa_pub || name_hash ||
+/// random_hash || app_data`.
+fn build_signed_data(
+    destination_hash: &[u8; TRUNCATED_HASH_LEN],
+    public_key: &[u8; PUBLIC_KEY_LEN],
+    mldsa_public: &[u8; ML_DSA_65_PUB_LEN],
+    name_hash: &[u8; NAME_HASH_LEN],
+    random_hash: &[u8; RANDOM_HASH_LEN],
+    app_data: &[u8],
+) -> Vec<u8> {
+    let mut signed = Vec::with_capacity(
+        TRUNCATED_HASH_LEN
+            + PUBLIC_KEY_LEN
+            + ML_DSA_65_PUB_LEN
+            + NAME_HASH_LEN
+            + RANDOM_HASH_LEN
+            + app_data.len(),
+    );
+    signed.extend_from_slice(destination_hash);
+    signed.extend_from_slice(public_key);
+    signed.extend_from_slice(mldsa_public);
+    signed.extend_from_slice(name_hash);
+    signed.extend_from_slice(random_hash);
+    signed.extend_from_slice(app_data);
+    signed
 }
 
 fn compute_destination_hash_from_parts(
@@ -351,6 +418,34 @@ mod tests {
         let err = announce.verify().unwrap_err();
         // Сначала упадёт подпись (т.к. подпись содержит dest_hash), это ожидаемо.
         assert!(matches!(err, AnnounceVerifyError::BadSignature));
+    }
+
+    #[test]
+    fn verify_rejects_tampered_mldsa_signature() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(5), b"meta");
+        // Классическая подпись цела, ML-DSA подпись испорчена ⇒ AND-gate валит.
+        announce.mldsa_signature[100] ^= 0xFF;
+        assert!(matches!(
+            announce.verify(),
+            Err(AnnounceVerifyError::BadMldsaSignature)
+        ));
+    }
+
+    #[test]
+    fn verify_rejects_swapped_mldsa_pubkey() {
+        let id = PrivateIdentity::generate();
+        let other = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(6), b"");
+        // Подменяем TOFU ML-DSA pubkey на чужой: Ed25519 покрывает mldsa_public ⇒
+        // классическая подпись падает первой (binding держит).
+        announce.mldsa_public = other.mldsa_public_bytes();
+        assert!(matches!(
+            announce.verify(),
+            Err(AnnounceVerifyError::BadSignature)
+        ));
     }
 
     #[test]

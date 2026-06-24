@@ -1086,9 +1086,11 @@ mod channel_post_tests {
         AnnouncePacket {
             destination_hash: dest.hash,
             public_key: me.public().to_bytes(),
+            mldsa_public: [0u8; min_identity::ML_DSA_65_PUB_LEN],
             name_hash: [0u8; 10],
             random_hash: [0u8; 10],
             signature: [0u8; 64],
+            mldsa_signature: [0u8; min_identity::ML_DSA_65_SIG_LEN],
             app_data: Vec::new(),
             hops: 0,
             transport_id: None,
