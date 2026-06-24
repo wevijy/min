@@ -3426,18 +3426,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 );
                                 match dispatch {
                                     crate::pq_link::PqDispatch::RespondAndEstablish {
-                                        link_id, base, framed_lp_fragments,
+                                        link_id, base, framed_lp_fragments, matched_dest,
                                     } => {
-                                        // target_kind: PQ-Link v1 обслуживает
-                                        // delivery (общий случай); propagation-
-                                        // PQ-Link идентичен по session-key —
-                                        // тег уточняется в // A4c-followup.
+                                        // A4c-followup: тег сессии по тому, какой
+                                        // наш destination matched в LR. Propagation-
+                                        // Link демуксится иначе (handlers.rs:835 —
+                                        // 0xC0-batch ingest vs delivery-decrypt),
+                                        // потому хардкод Delivery ронял бы prop-трафик.
+                                        let target_kind = if my_prop == Some(matched_dest) {
+                                            link_state::LinkTargetKind::Propagation
+                                        } else {
+                                            link_state::LinkTargetKind::Delivery
+                                        };
                                         link_registry.insert(link_state::LinkSession {
                                             link_id,
                                             derived_key: base,
                                             role: link_state::LinkRole::Responder,
-                                            target_kind:
-                                                link_state::LinkTargetKind::Delivery,
+                                            target_kind,
                                             state: link_state::LinkState::Active,
                                             activated_at: now,
                                             last_inbound: now,

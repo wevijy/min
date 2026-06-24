@@ -263,6 +263,10 @@ pub enum PqDispatch {
         link_id: [u8; 16],
         base: Zeroizing<[u8; 64]>,
         framed_lp_fragments: Vec<Vec<u8>>,
+        /// `lr.destination_hash` — к какому нашему destination адресован LR.
+        /// Caller сверяет с propagation-hash, чтобы пометить сессию
+        /// `Propagation` vs `Delivery` (A4c-followup: link-data демукс).
+        matched_dest: [u8; 16],
     },
     /// Reassembled LP завершил инициированный handshake: установить сессию
     /// (`link_id`, 64B base) на стороне инициатора.
@@ -384,6 +388,7 @@ impl PqLinkState {
                 link_id,
                 base,
                 framed_lp_fragments,
+                matched_dest: lr.destination_hash,
             };
         }
 
@@ -507,8 +512,10 @@ mod tests {
                     link_id,
                     base,
                     framed_lp_fragments,
+                    matched_dest,
                 } => {
                     assert_eq!(link_id, init.expected_link_id);
+                    assert_eq!(matched_dest, dest, "matched_dest = LR destination");
                     resp_out = Some((link_id, base, framed_lp_fragments));
                 }
                 PqDispatch::Pending => {}
