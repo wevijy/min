@@ -14,6 +14,7 @@
 pub mod aead;
 pub mod at_rest;
 pub mod backup;
+pub mod cookie;
 pub mod group;
 pub mod hkdf_kdf;
 pub mod identity_crypto;

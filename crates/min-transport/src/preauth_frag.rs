@@ -57,6 +57,18 @@ pub const MAX_REASSEMBLY_BYTES: usize = 8 * 1024;
 /// числа hs_id-ключей.
 pub const DEFAULT_MAX_BUFFERS: usize = 256;
 
+/// Прочитать `hs_id` из заголовка фрагмента без полного приёма. `None`,
+/// если фрагмент короче заголовка. Используется guard-слоем (A2) для
+/// per-source/dedup-учёта до делегации в [`PreauthReassembler`].
+pub fn peek_hs_id(fragment: &[u8]) -> Option<HandshakeId> {
+    if fragment.len() < HEADER_SIZE {
+        return None;
+    }
+    let mut hs_id: HandshakeId = [0u8; HS_ID_LEN];
+    hs_id.copy_from_slice(&fragment[..HS_ID_LEN]);
+    Some(hs_id)
+}
+
 /// Резалка пакета на generic-фрагменты. Без состояния (per-payload-size).
 #[derive(Debug, Clone, Copy)]
 pub struct PreauthFragmenter {
