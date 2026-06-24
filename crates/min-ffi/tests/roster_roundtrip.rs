@@ -132,14 +132,14 @@ fn add_remove_member_by_hex_idempotent() {
     api.roster_add_member(
         "owner".into(),
         created.roster_id_hex.clone(),
-        sub.public_key_hex.clone(),
+        sub.hybrid_identity_hex.clone(),
         FfiRosterRole::Member,
     )
     .unwrap();
     api.roster_add_member(
         "owner".into(),
         created.roster_id_hex.clone(),
-        sub.public_key_hex.clone(),
+        sub.hybrid_identity_hex.clone(),
         FfiRosterRole::Member,
     )
     .unwrap(); // idempotent
@@ -152,7 +152,7 @@ fn add_remove_member_by_hex_idempotent() {
     api.roster_remove_member(
         "owner".into(),
         created.roster_id_hex.clone(),
-        sub.public_key_hex,
+        sub.hybrid_identity_hex,
     )
     .unwrap();
     let after_remove = api
@@ -210,7 +210,7 @@ fn delete_cascades_members() {
     api.roster_add_member(
         "alice".into(),
         created.roster_id_hex.clone(),
-        bob.public_key_hex,
+        bob.hybrid_identity_hex,
         FfiRosterRole::Member,
     )
     .unwrap();
@@ -318,7 +318,7 @@ async fn post_by_owner_with_members_but_node_off_returns_not_running() {
     api.roster_add_member(
         "alice".into(),
         created.roster_id_hex.clone(),
-        bob.public_key_hex,
+        bob.hybrid_identity_hex,
         FfiRosterRole::Member,
     )
     .unwrap();

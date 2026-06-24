@@ -1124,10 +1124,10 @@ fn decode_identity_info(info: &min_ffi::IdentityInfo) -> ([u8; 16], PublicIdenti
     let dest_bytes = hex::decode(&info.destination_hash_hex).unwrap();
     let mut dest = [0u8; 16];
     dest.copy_from_slice(&dest_bytes);
-    let pub_bytes = hex::decode(&info.public_key_hex).unwrap();
-    let mut arr = [0u8; 64];
-    arr.copy_from_slice(&pub_bytes);
-    let pub_id = PublicIdentity::from_bytes(&arr).unwrap();
+    // S8c: реконструируем BOUND identity (с ML-DSA pub) из hybrid hex, чтобы
+    // pub_id.hash() == binding-адрес и hybrid_bytes() был доступен для seed.
+    let pub_bytes = hex::decode(&info.hybrid_identity_hex).unwrap();
+    let pub_id = PublicIdentity::from_hybrid_bytes(&pub_bytes).unwrap();
     (dest, pub_id)
 }
 
@@ -1179,11 +1179,21 @@ fn outbox_replay_after_restart_resends_pending_row() {
     // (чтобы bob.warm_up_path_table знал alice'у для PROOF verify).
     let _outbox_id =
         inject_in_flight_outbox_row(&dir_b, "bob", alice_dest, &wire, "replay-test-sid");
-    seed_known_dest(&dir_b, "bob", alice_pub.to_bytes().to_vec(), alice_dest);
+    seed_known_dest(
+        &dir_b,
+        "bob",
+        alice_pub.hybrid_bytes().expect("bound identity"),
+        alice_dest,
+    );
 
     // Alice's store: только seed bob's identity (без outbox-инжекта),
     // чтобы alice могла verify подпись LXMF на основе bob's PublicIdentity.
-    seed_known_dest(&dir_a, "alice", bob_pub.to_bytes().to_vec(), bob_dest);
+    seed_known_dest(
+        &dir_a,
+        "alice",
+        bob_pub.hybrid_bytes().expect("bound identity"),
+        bob_dest,
+    );
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

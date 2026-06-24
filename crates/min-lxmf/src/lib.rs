@@ -314,14 +314,20 @@ pub struct ReactionRef {
 }
 
 /// GROUP-ROLES S5: self-certifying owner-anchor для welcome-relay.
-/// `owner_pubkey` = полный 64-байт `PublicIdentity` owner'а; `owner_sig` =
-/// Ed25519-подпись над `DOMAIN ‖ sha256(welcome_bytes)`. min-lxmf хранит
-/// байты непрозрачно; verify + derive owner_dest — в min-node.
+/// S8c: `owner_pubkey` = hybrid (2016B = 64B core || 1952B ML-DSA pub =
+/// `PublicIdentity::hybrid_bytes()`) ⇒ получатель деривует BINDING owner-dest.
+/// `owner_sig` = Ed25519-подпись над `DOMAIN ‖ sha256(welcome_bytes)` (НЕ
+/// покрывает owner_pubkey ⇒ ширина pubkey не влияет на подпись). min-lxmf
+/// хранит байты непрозрачно; verify + derive owner_dest — в min-node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WelcomeOwnerAnchor {
-    pub owner_pubkey: [u8; 64],
+    /// 2016B hybrid (`HYBRID_IDENTITY_LEN`).
+    pub owner_pubkey: Vec<u8>,
     pub owner_sig: [u8; 64],
 }
+
+/// S8c: длина hybrid-identity (core 64 + ML-DSA-65 pub 1952) = 2016B.
+pub const HYBRID_IDENTITY_LEN: usize = 64 + min_identity::ML_DSA_65_PUB_LEN;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LxmfMessage {
@@ -957,7 +963,7 @@ pub fn build_mls_welcome_owner_proxy_anchored(
     timestamp: f64,
     welcome_bytes: &[u8],
     owner_dest_hash_override: &[u8; DESTINATION_LEN],
-    owner_pubkey: &[u8; 64],
+    owner_pubkey: &[u8],
     owner_sig: &[u8; 64],
 ) -> Vec<u8> {
     build_mls_welcome_inner(
@@ -976,7 +982,7 @@ fn build_mls_welcome_inner(
     timestamp: f64,
     welcome_bytes: &[u8],
     owner_dest_hash_override: Option<&[u8; DESTINATION_LEN]>,
-    owner_anchor: Option<(&[u8; 64], &[u8; 64])>,
+    owner_anchor: Option<(&[u8], &[u8; 64])>,
 ) -> Vec<u8> {
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
@@ -1027,7 +1033,7 @@ pub fn build_mls_welcome_relay_anchored(
     target_dest_hash: &[u8; DESTINATION_LEN],
     welcome_bytes: &[u8],
     group_id: &[u8],
-    owner_pubkey: &[u8; 64],
+    owner_pubkey: &[u8],
     owner_sig: &[u8; 64],
 ) -> Vec<u8> {
     build_mls_welcome_relay_inner(
@@ -1049,7 +1055,7 @@ fn build_mls_welcome_relay_inner(
     target_dest_hash: &[u8; DESTINATION_LEN],
     welcome_bytes: &[u8],
     group_id: &[u8],
-    owner_anchor: Option<(&[u8; 64], &[u8; 64])>,
+    owner_anchor: Option<(&[u8], &[u8; 64])>,
 ) -> Vec<u8> {
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
@@ -1487,9 +1493,9 @@ struct EncodePayloadArgs<'a> {
     role_change: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], u8)>,
     /// GROUP-ROLES S6c: `(group_id, target_dest_hash, blocked)`.
     member_block: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], bool)>,
-    /// GROUP-ROLES S5: welcome-owner anchor `(owner_pubkey 64, owner_sig 64)`.
-    /// Выписывается только вместе с welcome ИЛИ welcome_relay.
-    welcome_owner_sig: Option<(&'a [u8; 64], &'a [u8; 64])>,
+    /// GROUP-ROLES S5 / S8c: welcome-owner anchor `(owner_pubkey 2016B hybrid,
+    /// owner_sig 64)`. Выписывается только вместе с welcome ИЛИ welcome_relay.
+    welcome_owner_sig: Option<(&'a [u8], &'a [u8; 64])>,
 }
 
 fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
@@ -1635,7 +1641,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // GROUP-ROLES S5: owner-anchor выписывается ТОЛЬКО когда есть welcome или
     // welcome_relay для заякоривания (без них поле бессмысленно). Длины
     // гарантированы типом ([u8;64]). В конце meta-map ⇒ regression-safe.
-    let owner_anchor: Option<(&[u8; 64], &[u8; 64])> =
+    let owner_anchor: Option<(&[u8], &[u8; 64])> =
         welcome_owner_sig.filter(|_| welcome.is_some() || relay.is_some());
     let meta_count = u32::from(ttl.is_some())
         + u32::from(reply.is_some())
@@ -2425,8 +2431,9 @@ fn parse_member_block_slice(bytes: &[u8]) -> Option<MemberBlockRef> {
 /// (не array / неверная длина / переразмер) ⇒ `None` (forward-compat).
 /// Семантику подписи (verify под pubkey) проверяет min-node.
 fn parse_welcome_owner_sig_slice(bytes: &[u8]) -> Option<WelcomeOwnerAnchor> {
-    // declared-span gate: 2×64 payload + msgpack headers (array + 2 bin8).
-    if bytes.len() > 64 + 64 + 16 {
+    // S8c declared-span gate: HYBRID pubkey + 64 sig + msgpack headers (array
+    // + bin16 + bin8). owner_pubkey теперь 2016B.
+    if bytes.len() > HYBRID_IDENTITY_LEN + 64 + 16 {
         return None;
     }
     let mut c = Cursor::new(bytes);
@@ -2434,19 +2441,17 @@ fn parse_welcome_owner_sig_slice(bytes: &[u8]) -> Option<WelcomeOwnerAnchor> {
         return None;
     }
     let pubkey_raw = read_bin_or_str(&mut c).ok()?;
-    if pubkey_raw.len() != 64 {
+    if pubkey_raw.len() != HYBRID_IDENTITY_LEN {
         return None;
     }
     let sig_raw = read_bin_or_str(&mut c).ok()?;
     if sig_raw.len() != 64 {
         return None;
     }
-    let mut owner_pubkey = [0u8; 64];
-    owner_pubkey.copy_from_slice(&pubkey_raw);
     let mut owner_sig = [0u8; 64];
     owner_sig.copy_from_slice(&sig_raw);
     Some(WelcomeOwnerAnchor {
-        owner_pubkey,
+        owner_pubkey: pubkey_raw,
         owner_sig,
     })
 }
@@ -3985,7 +3990,8 @@ mod tests {
         let carol = [9u8; 16];
         let welcome: Vec<u8> = (0..300u32).map(|i| i as u8).collect();
         let gid = b"gid-roles-s5".to_vec();
-        let pubkey = [0xABu8; 64];
+        // S8c: owner_pubkey = 2016B hybrid.
+        let pubkey = vec![0xABu8; HYBRID_IDENTITY_LEN];
         let sig = [0xCDu8; 64];
 
         let plain = build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &welcome, &gid);

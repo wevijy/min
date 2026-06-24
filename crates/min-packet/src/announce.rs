@@ -271,8 +271,13 @@ impl AnnouncePacket {
     /// Проверить подпись и cross-check destination_hash == SHA-256(name_hash || identity_hash)[:16].
     /// Возвращает `Ok(public_identity)` если announce валиден.
     pub fn verify(&self) -> Result<PublicIdentity, AnnounceVerifyError> {
-        let pub_identity = PublicIdentity::from_bytes(&self.public_key)
-            .map_err(|_| AnnounceVerifyError::InvalidPublicKey)?;
+        // S8c: реконструируем BOUND identity (core + ML-DSA pub из wire) ⇒
+        // `hash()` = binding-адрес, cross-check ниже коммитит dest_hash к
+        // ML-DSA-ключу. Подмена ML-DSA меняет recomputed identity_hash ⇒
+        // DestinationMismatch (поверх Ed25519-binding, который ловит её раньше).
+        let pub_identity =
+            PublicIdentity::from_core_and_mldsa(&self.public_key, &self.mldsa_public)
+                .map_err(|_| AnnounceVerifyError::InvalidPublicKey)?;
 
         let signed = build_signed_data(
             &self.destination_hash,

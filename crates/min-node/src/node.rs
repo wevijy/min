@@ -374,7 +374,10 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // новичку (закрывает `owner-sig-welcome-relay` — relayer без
                 // owner-ключа не подделает). Мы здесь = owner (только что
                 // отработал add_member).
-                let owner_pubkey = me.public_bytes();
+                // S8c: anchor несёт hybrid owner-pubkey (2016B) ⇒ получатель
+                // деривует BINDING owner-dest. Подпись над welcome-хешем (не
+                // покрывает pubkey) ⇒ ширина не влияет.
+                let owner_pubkey = me.public_hybrid_bytes();
                 let owner_sig = me.sign(&welcome_owner_anchor_msg(&out.welcome_bytes));
                 for cred in &out.existing_members_credentials {
                     let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
@@ -457,9 +460,12 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         // = relayer, прежний baseline; не записываем форж-owner'а).
         let owner_for_entry = match lxmf.welcome_owner_sig.as_ref() {
             Some(anchor) => {
-                let verified_owner = min_identity::PublicIdentity::from_bytes(&anchor.owner_pubkey)
-                    .ok()
-                    .filter(|owner_pub| {
+                // S8c: anchor.owner_pubkey = 2016B hybrid ⇒ from_hybrid_bytes
+                // даёт BOUND owner ⇒ lxmf_dest_hash_of = binding owner-dest.
+                let verified_owner =
+                    min_identity::PublicIdentity::from_hybrid_bytes(&anchor.owner_pubkey)
+                        .ok()
+                        .filter(|owner_pub| {
                         owner_pub
                             .verify(&welcome_owner_anchor_msg(welcome_bytes), &anchor.owner_sig)
                     })
@@ -1224,8 +1230,10 @@ fn emit_lxmf_or_apply_receipt(
             match store.roster_get(&roster_id) {
                 Ok(Some(row)) => {
                     if let Ok(owner_pub) =
-                        min_identity::PublicIdentity::from_bytes(&row.owner_identity)
+                        min_identity::PublicIdentity::from_hybrid_bytes(&row.owner_identity)
                     {
+                        // S8c: owner_identity = hybrid (2016B) ⇒ BOUND ⇒
+                        // lxmf_dest_hash_of = binding delivery-dest.
                         // source_hash = delivery-dest отправителя → сверяем с
                         // delivery-dest владельца, не с его identity-hash.
                         if lxmf_dest_hash_of(&owner_pub) == lxmf.source_hash {
@@ -1393,8 +1401,9 @@ fn apply_incoming_roster_leave(
         }
     };
     // Я-owner-R? Если roster есть локально, но я не owner — silent drop
-    // (я просто член; leave должен идти owner'у, не member'у).
-    if row.owner_identity != me.public().to_bytes() {
+    // (я просто член; leave должен идти owner'у, не member'у). S8c:
+    // owner_identity = 2016B hybrid; matching по core-префиксу [..64].
+    if row.owner_identity.get(..64) != Some(&me.public().to_bytes()[..]) {
         return;
     }
     // sender — реальный member R? Сравниваем 16B-hash через PublicIdentity.
@@ -1406,7 +1415,9 @@ fn apply_incoming_roster_leave(
         }
     };
     let matched = members.into_iter().find_map(|m| {
-        let pk = min_identity::PublicIdentity::from_bytes(&m.member_identity).ok()?;
+        // S8c: member_identity = hybrid (2016B) ⇒ from_hybrid_bytes даёт BOUND
+        // identity, lxmf_dest_hash_of = binding-адрес = source_hash отправителя.
+        let pk = min_identity::PublicIdentity::from_hybrid_bytes(&m.member_identity).ok()?;
         // source_hash = delivery-dest отправителя → сверяем dest-hash члена.
         (lxmf_dest_hash_of(&pk) == source_hash).then_some(m.member_identity)
     });
@@ -1448,19 +1459,23 @@ fn apply_incoming_roster_remove(
             return;
         }
     };
-    let owner_pub = match min_identity::PublicIdentity::from_bytes(&row.owner_identity) {
+    let owner_pub = match min_identity::PublicIdentity::from_hybrid_bytes(&row.owner_identity) {
         Ok(p) => p,
         Err(_) => {
             warn!("roster.owner_identity corrupt (rost_remove drop)");
             return;
         }
     };
+    // S8c: owner_identity = hybrid (2016B) ⇒ BOUND ⇒ hash() = binding-адрес.
     if owner_pub.hash() != source_hash {
         return;
     }
     let Some(member_identity) = parse_member_identity_hex(&rr.member_identity_hex) else {
         return;
     };
+    // S8c: wire member_identity = 64B core (matching), roster хранит 2016B
+    // hybrid. Self-check по core; для чужого — резолвим полный stored-identity
+    // по core-префиксу и удаляем его (SQL match идёт по полным байтам).
     if member_identity == me.public().to_bytes() {
         if let Err(e) = store.roster_delete(&roster_id) {
             warn!(error = %e, "roster_delete self failed (rost_remove drop)");
@@ -1473,7 +1488,18 @@ fn apply_incoming_roster_remove(
             },
         );
     } else {
-        if let Err(e) = store.roster_remove_member(&roster_id, &member_identity) {
+        let stored_full = store
+            .roster_list_members(&roster_id)
+            .ok()
+            .and_then(|ms| {
+                ms.into_iter()
+                    .find(|m| m.member_identity.get(..64) == Some(&member_identity[..]))
+            })
+            .map(|m| m.member_identity);
+        let Some(target) = stored_full else {
+            return;
+        };
+        if let Err(e) = store.roster_remove_member(&roster_id, &target) {
             warn!(error = %e, "roster_remove_member failed (rost_remove drop)");
             return;
         }
@@ -5558,7 +5584,12 @@ async fn drive_pending_path<T: Transport>(
                             .into_iter()
                             .find(|kd| kd.dest_hash == dest)
                             .and_then(|kd| {
-                                min_identity::PublicIdentity::from_bytes(&kd.identity_pub).ok()
+                                // S8c: known_dest.identity_pub персистится как
+                                // hybrid (2016B) ⇒ from_hybrid_bytes, симметрично
+                                // warm_up_path_table. from_bytes (64B) дал бы None
+                                // для всех bound-адресов (тихий NoRecipientPub).
+                                min_identity::PublicIdentity::from_hybrid_bytes(&kd.identity_pub)
+                                    .ok()
                             })
                     })
                 });
@@ -6008,8 +6039,10 @@ fn prepare_relay_packets(
         Ok(Some(r)) => r,
         _ => return Vec::new(),
     };
-    // Только OWNER релеит.
-    if row.owner_identity != me_identity {
+    // S8c: owner_identity хранится как 2016B hybrid; membership-match идёт по
+    // core-префиксу [..64] (стабилен в 64B-core и 2016B-hybrid). Адресация —
+    // отдельно, по полному hybrid (см. relay-loop ниже).
+    if row.owner_identity.get(..64) != Some(&me_identity[..]) {
         return Vec::new();
     }
     let mut rel_from_bytes = [0u8; 64];
@@ -6027,7 +6060,10 @@ fn prepare_relay_packets(
         }
     };
     // rel_from обязан быть реальным member'ом (forge защита).
-    if !members.iter().any(|m| m.member_identity == rel_from_bytes) {
+    if !members
+        .iter()
+        .any(|m| m.member_identity.get(..64) == Some(&rel_from_bytes[..]))
+    {
         warn!(roster = %roster_id_hex, "relay: rel_from ∉ members — drop");
         return Vec::new();
     }
@@ -6038,10 +6074,16 @@ fn prepare_relay_packets(
 
     let mut out = Vec::new();
     for member in members {
-        if member.member_identity == me_identity || member.member_identity == rel_from_bytes {
+        if member.member_identity.get(..64) == Some(&me_identity[..])
+            || member.member_identity.get(..64) == Some(&rel_from_bytes[..])
+        {
             continue;
         }
-        let member_pub = match min_identity::PublicIdentity::from_bytes(&member.member_identity) {
+        // S8c: member_identity = hybrid (2016B) ⇒ BOUND ⇒ dest = binding-адрес,
+        // на котором член реально слушает.
+        let member_pub = match min_identity::PublicIdentity::from_hybrid_bytes(
+            &member.member_identity,
+        ) {
             Ok(p) => p,
             Err(e) => {
                 warn!(error = %e, "relay: member identity invalid");
@@ -6667,7 +6709,7 @@ mod tests {
     fn channel_post_with_valid_owner_sender_emits_event() {
         let owner = PrivateIdentity::generate();
         let me = PrivateIdentity::generate();
-        let owner_id = owner.public().to_bytes();
+        let owner_id = owner.public_hybrid_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
             .roster_create(&owner_id, "test", RosterPolicy::Channel, 1_000)
@@ -6703,7 +6745,7 @@ mod tests {
     fn channel_post_with_forged_sender_silently_dropped() {
         let owner = PrivateIdentity::generate();
         let me = PrivateIdentity::generate();
-        let owner_id = owner.public().to_bytes();
+        let owner_id = owner.public_hybrid_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
             .roster_create(&owner_id, "t", RosterPolicy::Channel, 1)
@@ -6748,8 +6790,8 @@ mod tests {
     fn roster_leave_owner_removes_member_emits_left() {
         let owner = PrivateIdentity::generate();
         let member = PrivateIdentity::generate();
-        let owner_id = owner.public().to_bytes();
-        let member_id = member.public().to_bytes();
+        let owner_id = owner.public_hybrid_bytes();
+        let member_id = member.public_hybrid_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
             .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)
@@ -6828,7 +6870,7 @@ mod tests {
     fn roster_leave_forged_sender_not_member_silent_drop() {
         let owner = PrivateIdentity::generate();
         let attacker = PrivateIdentity::generate();
-        let owner_id = owner.public().to_bytes();
+        let owner_id = owner.public_hybrid_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
             .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)
@@ -6845,8 +6887,8 @@ mod tests {
     fn roster_remove_self_emits_removed_self() {
         let owner = PrivateIdentity::generate();
         let me = PrivateIdentity::generate();
-        let owner_id = owner.public().to_bytes();
-        let me_id = me.public().to_bytes();
+        let owner_id = owner.public_hybrid_bytes();
+        let me_id = me.public_hybrid_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
             .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)
@@ -6855,7 +6897,8 @@ mod tests {
             .roster_add_member(&rid, &me_id, min_store::roster::RosterRole::Member, 1_000)
             .unwrap();
         let rid_hex = hex::encode(rid);
-        let me_id_hex = hex::encode(me_id);
+        // S8c: remove-wire несёт CORE 64B (self-check по core, prefix-match).
+        let me_id_hex = hex::encode(&me_id[..64]);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_remove(owner.public().hash(), &rid_hex, &me_id_hex);
         emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
@@ -6875,9 +6918,9 @@ mod tests {
         let owner = PrivateIdentity::generate();
         let me = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let owner_id = owner.public().to_bytes();
-        let me_id = me.public().to_bytes();
-        let bob_id = bob.public().to_bytes();
+        let owner_id = owner.public_hybrid_bytes();
+        let me_id = me.public_hybrid_bytes();
+        let bob_id = bob.public_hybrid_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
             .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)
@@ -6889,7 +6932,8 @@ mod tests {
             .roster_add_member(&rid, &bob_id, min_store::roster::RosterRole::Member, 1_000)
             .unwrap();
         let rid_hex = hex::encode(rid);
-        let bob_id_hex = hex::encode(bob_id);
+        // S8c: remove-wire несёт CORE 64B (prefix-match против 2016B storage).
+        let bob_id_hex = hex::encode(&bob_id[..64]);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_remove(owner.public().hash(), &rid_hex, &bob_id_hex);
         emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
@@ -6915,8 +6959,8 @@ mod tests {
         let owner = PrivateIdentity::generate();
         let me = PrivateIdentity::generate();
         let attacker = PrivateIdentity::generate();
-        let owner_id = owner.public().to_bytes();
-        let me_id = me.public().to_bytes();
+        let owner_id = owner.public_hybrid_bytes();
+        let me_id = me.public_hybrid_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
             .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)

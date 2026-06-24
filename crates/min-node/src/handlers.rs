@@ -71,7 +71,10 @@ pub fn warm_up_path_table(store: &min_store::Store, table: &mut PathTable) {
             stale += 1;
             continue;
         }
-        let pub_id = match PublicIdentity::from_bytes(&kd.identity_pub) {
+        // S8c: identity_pub персистится как hybrid (2016B = 64B core ‖ 1952B
+        // ML-DSA pub) ⇒ восстанавливаем BOUND identity, чей hash() = адрес.
+        // Legacy 64B-записи (до cutover) дадут InvalidKeyLength → skip (flag-day).
+        let pub_id = match PublicIdentity::from_hybrid_bytes(&kd.identity_pub) {
             Ok(p) => p,
             Err(e) => {
                 warn!(error = %e, "warm-up: bad identity_pub, skip");
@@ -111,15 +114,20 @@ pub fn handle_incoming_announce(
                 "announce received"
             );
             if let Some(s) = store {
-                let entry = min_store::known_dest::KnownDest {
-                    dest_hash: announce.destination_hash,
-                    identity_pub: pub_id.to_bytes().to_vec(),
-                    next_hop: announce.transport_id,
-                    hops: announce.hops,
-                    last_seen_ms: min_store::now_ms(),
-                };
-                if let Err(e) = s.known_dest_upsert(&entry) {
-                    warn!(error = %e, "known_dest_upsert failed");
+                // S8c: персистим hybrid (2016B = core ‖ ML-DSA pub) ⇒ warm-up
+                // восстановит BOUND identity. pub_id из verify() всегда bound,
+                // потому hybrid_bytes() = Some; иначе пропускаем persist.
+                if let Some(identity_pub) = pub_id.hybrid_bytes() {
+                    let entry = min_store::known_dest::KnownDest {
+                        dest_hash: announce.destination_hash,
+                        identity_pub,
+                        next_hop: announce.transport_id,
+                        hops: announce.hops,
+                        last_seen_ms: min_store::now_ms(),
+                    };
+                    if let Err(e) = s.known_dest_upsert(&entry) {
+                        warn!(error = %e, "known_dest_upsert failed");
+                    }
                 }
             }
             let identity_hash = pub_id.hash();
@@ -1123,7 +1131,7 @@ mod channel_post_tests {
         // Bob's store: roster owned by Alice (subscribed).
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
-            .roster_create(&alice.public().to_bytes(), "ch", RosterPolicy::Channel, 1)
+            .roster_create(&alice.public_hybrid_bytes(), "ch", RosterPolicy::Channel, 1)
             .unwrap();
         let rid_hex = hex::encode(rid);
 

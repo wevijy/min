@@ -89,8 +89,10 @@ impl RosterRole {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RosterRow {
     pub roster_id: [u8; 16],
-    /// 64B = X25519 pub (32) || Ed25519 pub (32) = `PublicIdentity::to_bytes()`.
-    pub owner_identity: [u8; 64],
+    /// S8c: hybrid bytes (2016B = 64B core || 1952B ML-DSA pub =
+    /// `PublicIdentity::hybrid_bytes()`). Адресуем owner'а binding-хешем;
+    /// первые 64B = core (X25519 pub || Ed25519 pub). Store length-agnostic.
+    pub owner_identity: Vec<u8>,
     pub name: String,
     pub policy: RosterPolicy,
     pub my_role: RosterRole,
@@ -101,8 +103,9 @@ pub struct RosterRow {
 /// Строка `roster_members`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberRow {
-    /// 64B `PublicIdentity::to_bytes()` (X25519 pub || Ed25519 pub).
-    pub member_identity: [u8; 64],
+    /// S8c: hybrid bytes (2016B = core || ML-DSA pub). Первые 64B = core.
+    /// Адресуем члена binding-хешем. Store length-agnostic.
+    pub member_identity: Vec<u8>,
     pub role: RosterRole,
     pub added_at_ms: i64,
 }
@@ -112,8 +115,10 @@ pub struct MemberRow {
 /// invite-uri, чтобы receiver мог сверить id с пересчётом). Берём первые 32B
 /// (X25519 pub) — стабильно и достаточно (Ed25519 половина тоже стабильна, но
 /// fix на X25519 однозначно).
-pub fn derive_roster_id(owner_identity: &[u8; 64], created_at_ms: i64) -> [u8; 16] {
+pub fn derive_roster_id(owner_identity: &[u8], created_at_ms: i64) -> [u8; 16] {
     let mut h = Sha256::new();
+    // Первые 32B = X25519 pub (стабильны и в 64B-core, и в 2016B-hybrid) ⇒
+    // roster_id неизменен при переходе 64B→2016B (S8c).
     h.update(&owner_identity[..32]);
     h.update(created_at_ms.to_be_bytes());
     let full = h.finalize();
@@ -127,7 +132,7 @@ impl Store {
     /// запечатан под device-DEK если он есть.
     pub fn roster_create(
         &self,
-        owner_identity: &[u8; 64],
+        owner_identity: &[u8],
         name: &str,
         policy: RosterPolicy,
         created_at_ms: i64,
@@ -146,7 +151,7 @@ impl Store {
              created_at_ms, joined_at_ms) VALUES (?1, ?2, ?3, ?4, 'owner', ?5, ?5)",
             params![
                 &roster_id[..],
-                &owner_identity[..],
+                owner_identity,
                 &sealed_name,
                 policy.as_sql(),
                 created_at_ms,
@@ -156,7 +161,7 @@ impl Store {
         tx.execute(
             "INSERT INTO roster_members (roster_id, member_identity, role, added_at_ms) \
              VALUES (?1, ?2, 'owner', ?3)",
-            params![&roster_id[..], &owner_identity[..], created_at_ms],
+            params![&roster_id[..], owner_identity, created_at_ms],
         )?;
         tx.commit()?;
         Ok(roster_id)
@@ -167,7 +172,7 @@ impl Store {
     pub fn roster_join(
         &self,
         roster_id: [u8; 16],
-        owner_identity: &[u8; 64],
+        owner_identity: &[u8],
         name: &str,
         policy: RosterPolicy,
         created_at_ms: i64,
@@ -186,7 +191,7 @@ impl Store {
              created_at_ms, joined_at_ms) VALUES (?1, ?2, ?3, ?4, 'member', ?5, ?6)",
             params![
                 &roster_id[..],
-                &owner_identity[..],
+                owner_identity,
                 &sealed_name,
                 policy.as_sql(),
                 created_at_ms,
@@ -197,7 +202,7 @@ impl Store {
         tx.execute(
             "INSERT INTO roster_members (roster_id, member_identity, role, added_at_ms) \
              VALUES (?1, ?2, 'owner', ?3)",
-            params![&roster_id[..], &owner_identity[..], created_at_ms],
+            params![&roster_id[..], owner_identity, created_at_ms],
         )?;
         tx.commit()?;
         Ok(())
@@ -229,7 +234,7 @@ impl Store {
         let mut out = Vec::with_capacity(rows.len());
         for (rid, oid, sealed, policy_s, role_s, created, joined) in rows {
             let roster_id = bytes_to_array16(&rid)?;
-            let owner_identity = bytes_to_array64(&oid)?;
+            let owner_identity = oid; // S8c: raw hybrid bytes (store length-agnostic)
             let (plain, _was_legacy) = open_with(dek_ref, &sealed)?;
             let name = String::from_utf8(plain)
                 .map_err(|e| StoreError::Migration(format!("roster.name utf8: {e}")))?;
@@ -271,7 +276,7 @@ impl Store {
             .map_err(|e| StoreError::Migration(format!("roster.name utf8: {e}")))?;
         Ok(Some(RosterRow {
             roster_id: *roster_id,
-            owner_identity: bytes_to_array64(&oid)?,
+            owner_identity: oid,
             name,
             policy: RosterPolicy::from_sql(&policy_s)?,
             my_role: RosterRole::from_sql(&role_s)?,
@@ -294,14 +299,14 @@ impl Store {
     pub fn roster_add_member(
         &self,
         roster_id: &[u8; 16],
-        member_identity: &[u8; 64],
+        member_identity: &[u8],
         role: RosterRole,
         now_ms: i64,
     ) -> Result<()> {
         self.conn.execute(
             "INSERT OR IGNORE INTO roster_members (roster_id, member_identity, role, added_at_ms) \
              VALUES (?1, ?2, ?3, ?4)",
-            params![&roster_id[..], &member_identity[..], role.as_sql(), now_ms],
+            params![&roster_id[..], member_identity, role.as_sql(), now_ms],
         )?;
         Ok(())
     }
@@ -310,11 +315,11 @@ impl Store {
     pub fn roster_remove_member(
         &self,
         roster_id: &[u8; 16],
-        member_identity: &[u8; 64],
+        member_identity: &[u8],
     ) -> Result<u64> {
         let n = self.conn.execute(
             "DELETE FROM roster_members WHERE roster_id = ?1 AND member_identity = ?2",
-            params![&roster_id[..], &member_identity[..]],
+            params![&roster_id[..], member_identity],
         )?;
         Ok(n as u64)
     }
@@ -429,7 +434,7 @@ impl Store {
         let mut out = Vec::with_capacity(rows.len());
         for (id, role_s, added) in rows {
             out.push(MemberRow {
-                member_identity: bytes_to_array64(&id)?,
+                member_identity: id,
                 role: RosterRole::from_sql(&role_s)?,
                 added_at_ms: added,
             });
@@ -443,11 +448,6 @@ fn bytes_to_array16(v: &[u8]) -> Result<[u8; 16]> {
         .map_err(|_| StoreError::Migration(format!("expected 16B blob, got {}", v.len())))
 }
 
-fn bytes_to_array64(v: &[u8]) -> Result<[u8; 64]> {
-    v.try_into()
-        .map_err(|_| StoreError::Migration(format!("expected 64B blob, got {}", v.len())))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,9 +455,10 @@ mod tests {
     fn dek() -> [u8; 32] {
         [0x66; 32]
     }
-    /// Заглушка identity: 64B с младшей половиной (X25519) и старшей (Ed25519).
-    fn ident(b: u8) -> [u8; 64] {
-        let mut out = [0u8; 64];
+    /// Заглушка identity: 64B core (X25519 || Ed25519). Store length-agnostic
+    /// ⇒ 64B-заглушки достаточно (node-слой кладёт 2016B hybrid). Vec для S8c.
+    fn ident(b: u8) -> Vec<u8> {
+        let mut out = vec![0u8; 64];
         out[..32].fill(b);
         out[32..].fill(b ^ 0xFF);
         out

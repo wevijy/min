@@ -630,6 +630,12 @@ pub struct IdentityInfo {
     pub identity_hash_hex: String,
     pub destination_hash_hex: String,
     pub public_key_hex: String,
+    /// S8c dest_hash binding: 2016B hybrid identity (64B core ‖ 1952B ML-DSA-65
+    /// pub) в hex (4032 символа). Нужен там, где сторона должна реконструировать
+    /// BOUND identity, чей `hash()` == адрес: roster member-identity, path-table
+    /// seed. `public_key_hex` (64B core) остаётся для BLE-auth/Link (Ed25519/
+    /// X25519 контексты, адрес не считают).
+    pub hybrid_identity_hex: String,
     /// IDEXPORT base-2: 12-словная backup-мнемоника. `Some` ТОЛЬКО при
     /// `identity_create` (модель A) — UI обязан показать сразу (M4).
     /// `None` при `identity_load` (повторно — через `identity_mnemonic`).
@@ -2053,7 +2059,7 @@ impl NodeApi {
         policy: FfiRosterPolicy,
     ) -> Result<RosterCreatedInfo, FfiError> {
         let priv_id = self.read_identity(&self.identity_path(&identity)?)?;
-        let owner_id = priv_id.public().to_bytes();
+        let owner_id = priv_id.public_hybrid_bytes(); // S8c: 2016B hybrid
         let now_ms = current_time_ms();
         let store = self.open_store(&identity)?;
         let rust_policy = ffi_policy_to_rust(policy);
@@ -2194,7 +2200,7 @@ impl NodeApi {
     ) -> Result<Vec<String>, FfiError> {
         let rid = parse_roster_id_hex(&roster_id_hex)?;
         let priv_id = self.read_identity(&self.identity_path(&identity)?)?;
-        let owner_id = priv_id.public().to_bytes();
+        let owner_id = priv_id.public_hybrid_bytes(); // S8c: 2016B hybrid
         let store = self.open_store(&identity)?;
         let row = store
             .roster_get(&rid)
@@ -2237,7 +2243,7 @@ impl NodeApi {
             let guard = self.state.lock().await;
             let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
             for member in recipients {
-                let member_pub = PublicIdentity::from_bytes(&member.member_identity)
+                let member_pub = PublicIdentity::from_hybrid_bytes(&member.member_identity)
                     .map_err(|e| FfiError::Identity(format!("member identity: {e}")))?;
                 let dest = Destination::single_input(&member_pub, LXMF_APP, &aspect_refs)
                     .map_err(|e| FfiError::Identity(format!("dest: {e}")))?;
@@ -2267,7 +2273,7 @@ impl NodeApi {
             // Owner re-fans это другим member'ам (G-S1 prepare_relay_packets
             // в node_loop). Wire-form идентичен owner-направленному
             // channel-post'у плюс min:rel_from.
-            let owner_pub = PublicIdentity::from_bytes(&row.owner_identity)
+            let owner_pub = PublicIdentity::from_hybrid_bytes(&row.owner_identity)
                 .map_err(|e| FfiError::Identity(format!("owner identity: {e}")))?;
             let dest = Destination::single_input(&owner_pub, LXMF_APP, &aspect_refs)
                 .map_err(|e| FfiError::Identity(format!("dest: {e}")))?;
@@ -2341,7 +2347,7 @@ impl NodeApi {
     ) -> Result<Vec<u8>, FfiError> {
         let rid = parse_roster_id_hex(&roster_id_hex)?;
         let priv_id = self.read_identity(&self.identity_path(&identity)?)?;
-        let owner_id = priv_id.public().to_bytes();
+        let owner_id = priv_id.public_hybrid_bytes(); // S8c: 2016B hybrid
         let store = self.open_store(&identity)?;
         let row = store
             .roster_get(&rid)
@@ -4032,7 +4038,7 @@ fn role_to_ffi(r: RosterRole) -> FfiRosterRole {
 fn row_to_info(r: &RosterRow) -> RosterInfo {
     RosterInfo {
         roster_id_hex: hex::encode(r.roster_id),
-        owner_identity_hex: hex::encode(r.owner_identity),
+        owner_identity_hex: hex::encode(&r.owner_identity),
         name: r.name.clone(),
         policy: policy_to_ffi(r.policy),
         my_role: role_to_ffi(r.my_role),
@@ -4048,15 +4054,20 @@ fn parse_roster_id_hex(s: &str) -> Result<[u8; 16], FfiError> {
     })
 }
 
-fn parse_member_identity_hex(s: &str) -> Result<[u8; 64], FfiError> {
+/// S8c: member identity = hybrid (2016B = core 64 + ML-DSA-65 pub 1952).
+/// Android поставляет полную bound-identity контакта (из его announce) ⇒
+/// roster хранит 2016B, адресуем binding-хешем.
+fn parse_member_identity_hex(s: &str) -> Result<Vec<u8>, FfiError> {
+    const HYBRID_LEN: usize = 64 + min_identity::ML_DSA_65_PUB_LEN;
     let v = hex::decode(s)
         .map_err(|e| FfiError::InvalidArgument(format!("member_identity_hex: {e}")))?;
-    <[u8; 64]>::try_from(v.as_slice()).map_err(|_| {
-        FfiError::InvalidArgument(format!(
-            "member_identity_hex: expected 64 bytes, got {}",
+    if v.len() != HYBRID_LEN {
+        return Err(FfiError::InvalidArgument(format!(
+            "member_identity_hex: expected {HYBRID_LEN} bytes, got {}",
             v.len()
-        ))
-    })
+        )));
+    }
+    Ok(v)
 }
 
 fn build_identity_info(name: &str, id: &PrivateIdentity, mnemonic: Option<String>) -> IdentityInfo {
@@ -4068,6 +4079,7 @@ fn build_identity_info(name: &str, id: &PrivateIdentity, mnemonic: Option<String
         identity_hash_hex: pub_id.hex_hash(),
         destination_hash_hex: dest.hex_hash(),
         public_key_hex: hex::encode(pub_id.to_bytes()),
+        hybrid_identity_hex: hex::encode(id.public_hybrid_bytes()),
         mnemonic,
     }
 }

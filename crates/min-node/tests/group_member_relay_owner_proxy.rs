@@ -82,8 +82,9 @@ fn make_welcome_relay_outcome(
     group_id: &[u8],
 ) -> LxmfOutcome {
     // GROUP-ROLES S5: owner (= sender) подписывает self-certifying anchor над
-    // welcome'ом; relayer форвардит его неизменным.
-    let owner_pubkey = sender.public_bytes();
+    // welcome'ом; relayer форвардит его неизменным. S8c: anchor owner_pubkey =
+    // 2016B hybrid (parser требует HYBRID_IDENTITY_LEN, иначе drop).
+    let owner_pubkey = sender.public_hybrid_bytes();
     let owner_sig = sender.sign(&min_node::welcome_owner_anchor_msg(welcome_bytes));
     let wire = min_lxmf::build_mls_welcome_relay_anchored(
         sender,
@@ -222,11 +223,11 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         .expect("forward несёт owner-anchor");
     assert_eq!(
         anchor.owner_pubkey,
-        alice.public_bytes(),
-        "anchor pubkey = Alice (реальный owner), не Bob",
+        alice.public_hybrid_bytes(),
+        "anchor pubkey = Alice (реальный owner, 2016B hybrid), не Bob",
     );
     assert!(
-        PublicIdentity::from_bytes(&anchor.owner_pubkey)
+        PublicIdentity::from_hybrid_bytes(&anchor.owner_pubkey)
             .unwrap()
             .verify(
                 &min_node::welcome_owner_anchor_msg(&out_c.welcome_bytes),
@@ -384,7 +385,9 @@ async fn carol_drops_welcome_with_tampered_owner_anchor() {
         .unwrap();
 
     // Anchored welcome к Carol, но с ПОВРЕЖДЁННОЙ подписью (флипнут байт).
-    let owner_pubkey = alice.public_bytes();
+    // S8c: pubkey валиден (2016B hybrid) ⇒ anchor переживает parse; fail-closed
+    // даёт именно проверка подписи, а не drop по длине pubkey.
+    let owner_pubkey = alice.public_hybrid_bytes();
     let mut owner_sig = alice.sign(&min_node::welcome_owner_anchor_msg(&out_c.welcome_bytes));
     owner_sig[0] ^= 0x01; // tampering
     let wire = min_lxmf::build_mls_welcome_owner_proxy_anchored(

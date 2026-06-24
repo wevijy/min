@@ -36,7 +36,10 @@ pub const MAX_NAME_LEN: usize = 256;
 const POLICY_CHANNEL: u8 = 0;
 const POLICY_GROUP: u8 = 1;
 const SIG_LEN: usize = 64;
-const HEADER_LEN: usize = 4 + 1 + 8 + 64 + 2; // magic+policy+ts+owner+name_len = 79
+/// S8c: owner_identity = hybrid (2016B = core 64 + ML-DSA-65 pub 1952).
+const OWNER_ID_LEN: usize = 64 + min_identity::ML_DSA_65_PUB_LEN;
+/// magic+policy+ts+owner+name_len. S8c: owner вырос 64→2016 ⇒ HEADER сдвинут.
+const HEADER_LEN: usize = 4 + 1 + 8 + OWNER_ID_LEN + 2;
 
 #[derive(Debug, Error)]
 pub enum InviteError {
@@ -63,7 +66,8 @@ pub enum InviteError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RosterInvite {
     pub roster_id: [u8; 16],
-    pub owner_identity: [u8; 64],
+    /// S8c: hybrid (2016B). Joiner хранит для адресации owner'а binding-хешем.
+    pub owner_identity: Vec<u8>,
     pub name: String,
     pub policy: RosterPolicy,
     pub created_at_ms: i64,
@@ -87,7 +91,7 @@ pub fn sign_invite(
             got: name_bytes.len(),
         });
     }
-    let owner_id = owner.public().to_bytes();
+    let owner_id = owner.public_hybrid_bytes(); // S8c: 2016B hybrid
     let mut buf = Vec::with_capacity(HEADER_LEN + name_bytes.len() + SIG_LEN);
     buf.extend_from_slice(INVITE_MAGIC);
     buf.push(policy_to_byte(policy));
@@ -115,10 +119,11 @@ pub fn parse_invite(bytes: &[u8]) -> Result<RosterInvite, InviteError> {
     let mut ts_arr = [0u8; 8];
     ts_arr.copy_from_slice(&bytes[5..13]);
     let created_at_ms = i64::from_be_bytes(ts_arr);
-    let mut owner_id = [0u8; 64];
-    owner_id.copy_from_slice(&bytes[13..77]);
+    // S8c: owner_identity = hybrid (2016B) at offset 13..13+OWNER_ID_LEN.
+    let owner_id = bytes[13..13 + OWNER_ID_LEN].to_vec();
+    let name_len_off = 13 + OWNER_ID_LEN;
     let mut name_len_arr = [0u8; 2];
-    name_len_arr.copy_from_slice(&bytes[77..79]);
+    name_len_arr.copy_from_slice(&bytes[name_len_off..name_len_off + 2]);
     let name_len = u16::from_be_bytes(name_len_arr) as usize;
     if name_len > MAX_NAME_LEN {
         return Err(InviteError::NameTooLong { got: name_len });
@@ -139,7 +144,7 @@ pub fn parse_invite(bytes: &[u8]) -> Result<RosterInvite, InviteError> {
     let mut sig = [0u8; 64];
     sig.copy_from_slice(&bytes[payload_end..payload_end + SIG_LEN]);
     let signed = &bytes[..payload_end];
-    let pub_id = PublicIdentity::from_bytes(&owner_id)
+    let pub_id = PublicIdentity::from_hybrid_bytes(&owner_id)
         .map_err(|e| InviteError::InvalidOwnerIdentity(format!("{e}")))?;
     if !pub_id.verify(signed, &sig) {
         return Err(InviteError::BadSignature);
@@ -184,7 +189,7 @@ mod tests {
         let blob =
             sign_invite(&owner, "общий-канал", RosterPolicy::Channel, 1_700_000_000).unwrap();
         let parsed = parse_invite(&blob).unwrap();
-        assert_eq!(parsed.owner_identity, owner.public().to_bytes());
+        assert_eq!(parsed.owner_identity, owner.public_hybrid_bytes());
         assert_eq!(parsed.name, "общий-канал");
         assert_eq!(parsed.policy, RosterPolicy::Channel);
         assert_eq!(parsed.created_at_ms, 1_700_000_000);
@@ -270,9 +275,9 @@ mod tests {
     fn excessive_name_len_in_header_rejected() {
         let owner = fake_priv(0x77);
         let mut blob = sign_invite(&owner, "x", RosterPolicy::Channel, 1).unwrap();
-        // Заменим name_len байты (offset 77..79) на огромное значение.
-        blob[77] = 0xFF;
-        blob[78] = 0xFF;
+        // Заменим name_len байты (offset 13+OWNER_ID_LEN..+2) на огромное значение.
+        blob[13 + OWNER_ID_LEN] = 0xFF;
+        blob[13 + OWNER_ID_LEN + 1] = 0xFF;
         let err = parse_invite(&blob).unwrap_err();
         assert!(matches!(err, InviteError::NameTooLong { .. }));
     }

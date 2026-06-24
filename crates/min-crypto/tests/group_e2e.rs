@@ -28,9 +28,12 @@ fn multi_author_messages_are_attributed_to_sender() {
         let wire = seal_group_message(&secret, member, &dh, text);
         let msg = open_group_message(&secret, &dh, &wire).expect("участник открыл");
         assert_eq!(msg.payload, text);
+        // S8c: group-сообщение несёт 64B core sender (ML-DSA в group не нужен —
+        // атрибуция по Ed25519/X25519) ⇒ msg.sender unbound; сверяем core-байты,
+        // не binding-hash (адрес тут не вычисляется).
         assert_eq!(
-            msg.sender.hash(),
-            member.public().hash(),
+            msg.sender.to_bytes(),
+            member.public().to_bytes(),
             "получатель обязан узнать РЕАЛЬНОГО отправителя"
         );
     }

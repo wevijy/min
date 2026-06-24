@@ -73,7 +73,9 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
     store
         .known_dest_upsert(&min_store::known_dest::KnownDest {
             dest_hash: bob_lxmf.hash,
-            identity_pub: bob.public().to_bytes().to_vec(),
+            // S8c: known_dest.identity_pub персистится как hybrid (2016B);
+            // recipient_pub-lookup читает его через from_hybrid_bytes.
+            identity_pub: bob.public_hybrid_bytes(),
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms() - 8 * 24 * 60 * 60 * 1000,

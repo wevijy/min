@@ -146,17 +146,28 @@ impl PrivateIdentity {
         Self::from_seeds(*sign_arr, *enc_arr)
     }
 
-    /// Публичная часть identity.
+    /// Публичная часть identity. S8c: несёт ML-DSA-65 pub ⇒ `hash()`
+    /// возвращает binding-адрес (dest_hash коммитит к PQ-ключу).
     pub fn public(&self) -> PublicIdentity {
         PublicIdentity {
             verifying_key: self.sign_key.verifying_key(),
             encryption_pub: PublicKey::from(&self.enc_secret),
+            mldsa_public: Some(Box::new(self.mldsa_public_bytes())),
         }
     }
 
-    /// Усечённый identity hash (16 байт).
+    /// Усечённый identity hash (16 байт). S8c: binding (включает ML-DSA pub).
     pub fn hash(&self) -> [u8; TRUNCATED_HASH_LEN] {
         self.public().hash()
+    }
+
+    /// S8c: hybrid-байты своей публичной identity (2016B = 64B core || 1952B
+    /// ML-DSA pub). Infallible — своя identity всегда bound. Канонический
+    /// формат хранения/сравнения member/owner identity в group-слое.
+    pub fn public_hybrid_bytes(&self) -> Vec<u8> {
+        self.public()
+            .hybrid_bytes()
+            .expect("своя identity всегда несёт ML-DSA pub")
     }
 
     /// Подписать произвольное сообщение Ed25519 ключом.
@@ -197,9 +208,10 @@ impl PrivateIdentity {
         ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&xi)
     }
 
-    /// WIRE-CRYPTO-2 S8: публичный ключ ML-DSA-65 (1952 байта). TOFU-
-    /// объявляется в announce и аутентифицируется классической Ed25519-
-    /// подписью announce'а (не входит в destination_hash — адреса не меняются).
+    /// WIRE-CRYPTO-2 S8: публичный ключ ML-DSA-65 (1952 байта). Объявляется
+    /// в announce и аутентифицируется классической Ed25519-подписью announce'а.
+    /// S8c: ВХОДИТ в destination_hash (см. [`PublicIdentity::hash`]) — адрес
+    /// коммитит к PQ-ключу, подмена ML-DSA меняет адрес (hard cutover).
     pub fn mldsa_public_bytes(&self) -> [u8; ML_DSA_65_PUB_LEN] {
         let enc = self
             .mldsa_signing_key()
@@ -250,10 +262,17 @@ pub fn mldsa_verify(
 }
 
 /// Публичная identity — то, что можно показывать другим участникам сети.
+///
+/// S8c dest_hash binding: `mldsa_public` несёт ML-DSA-65 pub (1952B), когда
+/// он известен (своя identity или peer из verified announce). `hash()`
+/// подмешивает его в адрес ⇒ подмена PQ-ключа меняет dest_hash. `None` —
+/// identity, восстановленная из 64B core (link/group/MLS Ed25519-verify),
+/// где адрес НЕ вычисляется; `hash()` такой identity = legacy core-hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicIdentity {
     verifying_key: VerifyingKey,
     encryption_pub: PublicKey,
+    mldsa_public: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
 }
 
 impl PublicIdentity {
@@ -276,7 +295,38 @@ impl PublicIdentity {
         Ok(Self {
             verifying_key,
             encryption_pub,
+            mldsa_public: None,
         })
+    }
+
+    /// S8c: построить bound identity из 64B core (X25519 pub || Ed25519 pub)
+    /// и ML-DSA-65 pub (1952B). `hash()` такой identity = binding-адрес.
+    /// Использовать на адресных путях (verified announce, warm-up из persist).
+    pub fn from_core_and_mldsa(
+        core: &[u8; 64],
+        mldsa_public: &[u8; ML_DSA_65_PUB_LEN],
+    ) -> Result<Self, IdentityError> {
+        let mut me = Self::from_bytes(&core[..])?;
+        me.mldsa_public = Some(Box::new(*mldsa_public));
+        Ok(me)
+    }
+
+    /// S8c: распарсить hybrid-байты (2016B = 64B core || 1952B ML-DSA pub).
+    /// Симметрично [`PublicIdentity::hybrid_bytes`]; используется warm-up'ом
+    /// path-table из `known_destinations.identity_pub`.
+    pub fn from_hybrid_bytes(bytes: &[u8]) -> Result<Self, IdentityError> {
+        const HYBRID_LEN: usize = 64 + ML_DSA_65_PUB_LEN;
+        if bytes.len() != HYBRID_LEN {
+            return Err(IdentityError::InvalidKeyLength {
+                expected: HYBRID_LEN,
+                got: bytes.len(),
+            });
+        }
+        let mut core = [0u8; 64];
+        core.copy_from_slice(&bytes[..64]);
+        let mut mldsa = [0u8; ML_DSA_65_PUB_LEN];
+        mldsa.copy_from_slice(&bytes[64..]);
+        Self::from_core_and_mldsa(&core, &mldsa)
     }
 
     /// 64 байта: X25519 pub (32) || Ed25519 pub (32).
@@ -285,6 +335,24 @@ impl PublicIdentity {
         out[..32].copy_from_slice(self.encryption_pub.as_bytes());
         out[32..].copy_from_slice(self.verifying_key.as_bytes());
         out
+    }
+
+    /// S8c: 2016 байт = `to_bytes()` (64) || ML-DSA-65 pub (1952). Для persist
+    /// bound identity в `known_destinations`. `None` для unbound identity
+    /// (без ML-DSA pub) — её незачем сохранять как адресуемого peer'а.
+    pub fn hybrid_bytes(&self) -> Option<Vec<u8>> {
+        let m = self.mldsa_public.as_ref()?;
+        let mut out = Vec::with_capacity(64 + ML_DSA_65_PUB_LEN);
+        out.extend_from_slice(&self.to_bytes());
+        out.extend_from_slice(&m[..]);
+        Some(out)
+    }
+
+    /// S8c: ML-DSA-65 pub этого peer'а, если identity bound (из announce/
+    /// persist). Нужен для verify Link-proof PQ-подписи против ключа,
+    /// закоммиченного dest_hash'ем. `None` для unbound (64B-core) identity.
+    pub fn mldsa_public(&self) -> Option<&[u8; ML_DSA_65_PUB_LEN]> {
+        self.mldsa_public.as_deref()
     }
 
     /// Сырые 32 байта X25519 публичного ключа.
@@ -299,11 +367,17 @@ impl PublicIdentity {
         *self.verifying_key.as_bytes()
     }
 
-    /// Identity hash = `SHA-256(X25519_pub || Ed25519_pub)[:16]`.
+    /// Identity hash. Bound (S8c): `SHA-256(X25519_pub || Ed25519_pub ||
+    /// ML-DSA-65_pub)[:16]` ⇒ адрес коммитит к PQ-ключу. Unbound (нет ML-DSA
+    /// pub): legacy `SHA-256(X25519_pub || Ed25519_pub)[:16]` (НЕ адрес —
+    /// используется только в core-key контекстах, см. doc структуры).
     pub fn hash(&self) -> [u8; TRUNCATED_HASH_LEN] {
         let mut hasher = Sha256::new();
         hasher.update(self.encryption_pub.as_bytes());
         hasher.update(self.verifying_key.as_bytes());
+        if let Some(m) = &self.mldsa_public {
+            hasher.update(&m[..]);
+        }
         let digest = hasher.finalize();
         let mut out = [0u8; TRUNCATED_HASH_LEN];
         out.copy_from_slice(&digest[..TRUNCATED_HASH_LEN]);
@@ -509,10 +583,37 @@ mod tests {
     fn identity_roundtrip_bytes() {
         let priv_id = PrivateIdentity::generate();
         let pub_id = priv_id.public();
-        let bytes = pub_id.to_bytes();
-        let parsed = PublicIdentity::from_bytes(&bytes).expect("parse");
+        // 64B core roundtrip → unbound identity: те же core-ключи, но БЕЗ
+        // ML-DSA pub ⇒ != bound pub_id и core-hash != binding-hash.
+        let unbound = PublicIdentity::from_bytes(&pub_id.to_bytes()).expect("parse core");
+        assert_eq!(unbound.to_bytes(), pub_id.to_bytes());
+        assert!(unbound.mldsa_public().is_none());
+        assert_ne!(unbound, pub_id);
+        assert_ne!(unbound.hash(), pub_id.hash(), "core-hash != binding-hash");
+    }
+
+    /// S8c: hybrid-байты (2016B) восстанавливают bound identity байт-в-байт,
+    /// binding-hash совпадает; адрес коммитит к ML-DSA pub.
+    #[test]
+    fn identity_hybrid_roundtrip_binds_mldsa() {
+        let priv_id = PrivateIdentity::generate();
+        let pub_id = priv_id.public();
+        let hybrid = pub_id.hybrid_bytes().expect("bound → Some");
+        assert_eq!(hybrid.len(), 64 + ML_DSA_65_PUB_LEN);
+        let parsed = PublicIdentity::from_hybrid_bytes(&hybrid).expect("parse hybrid");
         assert_eq!(parsed, pub_id);
         assert_eq!(parsed.hash(), pub_id.hash());
+        assert_eq!(
+            parsed.mldsa_public().expect("bound"),
+            &priv_id.mldsa_public_bytes()
+        );
+        // binding-hash действительно зависит от ML-DSA pub: подменив ML-DSA
+        // другой identity (тот же core), получаем другой адрес.
+        let other_mldsa = PrivateIdentity::generate().mldsa_public_bytes();
+        let core = pub_id.to_bytes();
+        let spoofed =
+            PublicIdentity::from_core_and_mldsa(&core, &other_mldsa).expect("spoof bound");
+        assert_ne!(spoofed.hash(), pub_id.hash(), "подмена ML-DSA меняет адрес");
     }
 
     #[test]

@@ -143,22 +143,27 @@ fn ble_auth_bad_key_length_errors() {
 #[test]
 fn ble_auth_identity_hash_recompute_matches() {
     // Самый важный layout-инвариант: identity_hash, который peer объявит в
-    // Identity-char READ, ДОЛЖЕН совпасть с SHA256(x25519||ed25519)[:16],
-    // пересчитанным из AUTH_RESPONSE. Если кто-то перепутает порядок ed/x25519
-    // в response, этот тест упадёт и закроет identity-substitution.
+    // Identity-char READ, ДОЛЖЕН совпасть с binding-hash, пересчитанным из
+    // AUTH_RESPONSE. S8c: hash = SHA256(x25519 ‖ ed25519 ‖ ML-DSA-65 pub)[:16]
+    // (ML-DSA вшит в адрес). Если перепутать порядок ключей — тест упадёт и
+    // закроет identity-substitution.
     use sha2::{Digest, Sha256};
     let (api, name, x_pub, ed_pub, dir) = fresh_api_with_identity("layout");
     let info = api.identity_load(name).unwrap();
-    let claimed_hash_hex = info.identity_hash_hex;
+    let claimed_hash_hex = info.identity_hash_hex.clone();
+    // ML-DSA pub берём из hybrid identity (байты 64..2016).
+    let hybrid = hex::decode(&info.hybrid_identity_hex).unwrap();
+    let mldsa_pub = &hybrid[64..];
 
     let mut hasher = Sha256::new();
     hasher.update(&x_pub);
     hasher.update(&ed_pub);
+    hasher.update(mldsa_pub);
     let digest = hasher.finalize();
     let recomputed_hex = hex::encode(&digest[..16]);
     assert_eq!(
         claimed_hash_hex, recomputed_hex,
-        "identity_hash must be SHA256(x25519_pub || ed25519_pub)[:16]"
+        "identity_hash must be SHA256(x25519_pub || ed25519_pub || mldsa65_pub)[:16]"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
