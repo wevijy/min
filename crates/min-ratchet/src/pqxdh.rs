@@ -1,9 +1,9 @@
-//! A-S2: PQXDH hybrid handshake (X25519 + ML-KEM-768).
+//! A-S2: PQXDH hybrid handshake (X25519 + ML-KEM-1024).
 //!
 //! Производит общий 32-байтный секрет, который инжектится в MLS как ExternalPsk
 //! (см. `Identity::register_external_psk`). Это hybrid PQ-resistant key
-//! agreement: атакующему нужно сломать И X25519 (classical), И ML-KEM-768
-//! (post-quantum) одновременно, чтобы восстановить итоговый секрет.
+//! agreement: атакующему нужно сломать И X25519 (classical), И ML-KEM-1024
+//! (post-quantum, Cat-5 ≈AES-256) одновременно, чтобы восстановить итоговый секрет.
 //!
 //! **AND-composition vs OR-gate (отличие от IDEXPORT #3).** В IDEXPORT #3
 //! recovery-bundle защищается ИЛИ паролем ИЛИ мнемоникой (OR-gate): добавление
@@ -23,8 +23,8 @@ use core::convert::Infallible;
 use hkdf::Hkdf;
 use ml_kem::array::Array;
 use ml_kem::kem::Key;
-use ml_kem::ml_kem_768 as mlk;
-use ml_kem::{Ciphertext, Decapsulate, Encapsulate, Kem, KeyExport, MlKem768, TryKeyInit};
+use ml_kem::ml_kem_1024 as mlk;
+use ml_kem::{Ciphertext, Decapsulate, Encapsulate, Kem, KeyExport, MlKem1024, TryKeyInit};
 use rand_core::{TryCryptoRng, TryRng};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret as X25519Secret};
@@ -62,22 +62,22 @@ pub const PQXDH_HYBRID_SECRET_LEN: usize = 32;
 /// HKDF `info` domain-separator для PQXDH (`min-pqxdh-v1`).
 pub const PQXDH_INFO: &[u8] = b"min-pqxdh-v1";
 
-/// Длина public-байтов ML-KEM-768 encapsulation-key.
-pub const MLKEM768_EK_LEN: usize = 1184;
-/// Длина ciphertext'а ML-KEM-768.
-pub const MLKEM768_CT_LEN: usize = 1088;
+/// Длина public-байтов ML-KEM-1024 encapsulation-key.
+pub const MLKEM1024_EK_LEN: usize = 1568;
+/// Длина ciphertext'а ML-KEM-1024.
+pub const MLKEM1024_CT_LEN: usize = 1568;
 
-/// A-S4b: wire-версия codec'а. Будущая замена primitive (например ML-KEM-1024)
-/// получит свой `0x02`; неизвестная версия = отвергаем.
-pub const PQXDH_WIRE_VERSION: u8 = 0x01;
-/// Длина сериализованного `InitiatorBundle`: 1B version + 32B X25519 + 1184B MLKEM EK.
-pub const PQXDH_BUNDLE_WIRE_LEN: usize = 1 + 32 + MLKEM768_EK_LEN;
-/// Длина сериализованного `ResponderResponse`: 1B version + 32B X25519 + 1088B MLKEM CT.
-pub const PQXDH_RESPONSE_WIRE_LEN: usize = 1 + 32 + MLKEM768_CT_LEN;
+/// A-S4b: wire-версия codec'а. `0x01` = ML-KEM-768 (legacy, pre-cutover);
+/// `0x02` = ML-KEM-1024 (WIRE-CRYPTO-2 max-security). Неизвестная версия = отвергаем.
+pub const PQXDH_WIRE_VERSION: u8 = 0x02;
+/// Длина сериализованного `InitiatorBundle`: 1B version + 32B X25519 + 1568B MLKEM EK.
+pub const PQXDH_BUNDLE_WIRE_LEN: usize = 1 + 32 + MLKEM1024_EK_LEN;
+/// Длина сериализованного `ResponderResponse`: 1B version + 32B X25519 + 1568B MLKEM CT.
+pub const PQXDH_RESPONSE_WIRE_LEN: usize = 1 + 32 + MLKEM1024_CT_LEN;
 
 type MlkemDk = mlk::DecapsulationKey;
 type MlkemEk = mlk::EncapsulationKey;
-type MlkemCt = Ciphertext<MlKem768>;
+type MlkemCt = Ciphertext<MlKem1024>;
 
 /// Эфемерное состояние инициатора PQXDH. Уничтожается после `complete`.
 pub struct InitiatorEphemeral {
@@ -88,12 +88,12 @@ pub struct InitiatorEphemeral {
 /// Public-bundle инициатора, передаётся ответчику.
 pub struct InitiatorBundle {
     pub x25519_pub: [u8; 32],
-    pub mlkem_ek: [u8; MLKEM768_EK_LEN],
+    pub mlkem_ek: [u8; MLKEM1024_EK_LEN],
 }
 
 impl InitiatorBundle {
     /// A-S4b: сериализация в фиксированный wire-формат
-    /// `[version(1) | x25519_pub(32) | mlkem_ek(1184)]`. Размер всегда
+    /// `[version(1) | x25519_pub(32) | mlkem_ek(1568)]`. Размер всегда
     /// `PQXDH_BUNDLE_WIRE_LEN`, никаких length-полей.
     pub fn to_wire_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PQXDH_BUNDLE_WIRE_LEN);
@@ -121,8 +121,8 @@ impl InitiatorBundle {
         }
         let mut x25519_pub = [0u8; 32];
         x25519_pub.copy_from_slice(&buf[1..33]);
-        let mut mlkem_ek = [0u8; MLKEM768_EK_LEN];
-        mlkem_ek.copy_from_slice(&buf[33..33 + MLKEM768_EK_LEN]);
+        let mut mlkem_ek = [0u8; MLKEM1024_EK_LEN];
+        mlkem_ek.copy_from_slice(&buf[33..33 + MLKEM1024_EK_LEN]);
         Ok(Self {
             x25519_pub,
             mlkem_ek,
@@ -133,12 +133,12 @@ impl InitiatorBundle {
 /// Ответ responder'а, передаётся обратно инициатору.
 pub struct ResponderResponse {
     pub x25519_pub: [u8; 32],
-    pub mlkem_ct: [u8; MLKEM768_CT_LEN],
+    pub mlkem_ct: [u8; MLKEM1024_CT_LEN],
 }
 
 impl ResponderResponse {
     /// A-S4b: сериализация в фиксированный wire-формат
-    /// `[version(1) | x25519_pub(32) | mlkem_ct(1088)]`.
+    /// `[version(1) | x25519_pub(32) | mlkem_ct(1568)]`.
     pub fn to_wire_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PQXDH_RESPONSE_WIRE_LEN);
         out.push(PQXDH_WIRE_VERSION);
@@ -164,8 +164,8 @@ impl ResponderResponse {
         }
         let mut x25519_pub = [0u8; 32];
         x25519_pub.copy_from_slice(&buf[1..33]);
-        let mut mlkem_ct = [0u8; MLKEM768_CT_LEN];
-        mlkem_ct.copy_from_slice(&buf[33..33 + MLKEM768_CT_LEN]);
+        let mut mlkem_ct = [0u8; MLKEM1024_CT_LEN];
+        mlkem_ct.copy_from_slice(&buf[33..33 + MLKEM1024_CT_LEN]);
         Ok(Self {
             x25519_pub,
             mlkem_ct,
@@ -177,7 +177,7 @@ impl ResponderResponse {
 /// материалы для отправки responder'у.
 pub fn initiator_start() -> (InitiatorEphemeral, InitiatorBundle) {
     let mut rng = OsRandom;
-    let (dk, ek) = MlKem768::generate_keypair_from_rng(&mut rng);
+    let (dk, ek) = MlKem1024::generate_keypair_from_rng(&mut rng);
     let mut x_seed = [0u8; 32];
     rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
     // SEC-zeroize: X25519Secret::from копирует Copy-массив; занулить local seed.
@@ -185,7 +185,7 @@ pub fn initiator_start() -> (InitiatorEphemeral, InitiatorBundle) {
     x_seed.zeroize();
     let x_pub = X25519Pub::from(&x_priv).to_bytes();
     let ek_bytes = ek.to_bytes();
-    let mut ek_arr = [0u8; MLKEM768_EK_LEN];
+    let mut ek_arr = [0u8; MLKEM1024_EK_LEN];
     ek_arr.copy_from_slice(ek_bytes.as_slice());
     (
         InitiatorEphemeral {
@@ -209,7 +209,7 @@ pub fn responder_complete(
     context: &[u8],
 ) -> Result<([u8; PQXDH_HYBRID_SECRET_LEN], ResponderResponse), RatchetError> {
     let ek_arr = <Key<MlkemEk>>::try_from(&bundle.mlkem_ek[..])
-        .map_err(|_| RatchetError::Library("ml-kem ek длина не 1184".into()))?;
+        .map_err(|_| RatchetError::Library("ml-kem ek длина не 1568".into()))?;
     let ek = <MlkemEk as TryKeyInit>::new(&ek_arr)
         .map_err(|e| RatchetError::Library(format!("ml-kem ek decode: {e:?}")))?;
     let mut rng = OsRandom;
@@ -226,7 +226,7 @@ pub fn responder_complete(
 
     let secret = hkdf_combine(x_ss.as_bytes(), mlkem_ss.as_slice(), context);
 
-    let mut ct_arr = [0u8; MLKEM768_CT_LEN];
+    let mut ct_arr = [0u8; MLKEM1024_CT_LEN];
     ct_arr.copy_from_slice(mlkem_ct.as_slice());
     Ok((
         secret,
@@ -245,10 +245,10 @@ pub fn initiator_finish(
     response: &ResponderResponse,
     context: &[u8],
 ) -> Result<[u8; PQXDH_HYBRID_SECRET_LEN], RatchetError> {
-    let ct: MlkemCt = <Array<u8, <MlKem768 as Kem>::CiphertextSize>>::try_from(
+    let ct: MlkemCt = <Array<u8, <MlKem1024 as Kem>::CiphertextSize>>::try_from(
         &response.mlkem_ct[..],
     )
-    .map_err(|_| RatchetError::Library("ml-kem ct длина не 1088".into()))?;
+    .map_err(|_| RatchetError::Library("ml-kem ct длина не 1568".into()))?;
     let mlkem_ss = eph.mlkem_dk.decapsulate(&ct);
 
     let resp_x_pub = X25519Pub::from(response.x25519_pub);
