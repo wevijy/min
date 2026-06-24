@@ -121,8 +121,9 @@ async fn group_create_kp_welcome_2node_loopback() {
     let saw_bob_at_alice = async {
         loop {
             match eva_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived { destination_hash, .. })
-                    if destination_hash == bob_dest_hash => break,
+                Some(NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                }) if destination_hash == bob_dest_hash => break,
                 Some(_) => continue,
                 None => panic!("node-A events закрылся до bob-announce"),
             }
@@ -158,36 +159,30 @@ async fn group_create_kp_welcome_2node_loopback() {
 
     // 3. Alice обязана получить GroupCreated{members=[me]} (owner-side
     //    эмит до wire-обмена). Запоминаем group_id для сравнения с Bob.
-    let alice_group_id = tokio::time::timeout(
-        Duration::from_secs(10),
-        async {
-            loop {
-                match eva_rx.recv().await {
-                    Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
-                    Some(_) => continue,
-                    None => panic!("node-A events закрылся до GroupCreated"),
-                }
+    let alice_group_id = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
+                Some(_) => continue,
+                None => panic!("node-A events закрылся до GroupCreated"),
             }
-        },
-    )
+        }
+    })
     .await
     .expect("node-A не эмитил GroupCreated за 10s");
     assert!(!alice_group_id.is_empty(), "non-empty group_id");
 
     // 4. Bob обязан после kp_req↔kp_resp↔welcome увидеть GroupCreated
     //    с тем же group_id. Drain anonces.
-    let bob_group_id = tokio::time::timeout(
-        Duration::from_secs(30),
-        async {
-            loop {
-                match b_rx.recv().await {
-                    Some(BMsg::BobGroupCreated { group_id }) => break group_id,
-                    Some(BMsg::AliceAnnounced) => continue,
-                    None => panic!("node-B коллектор закрылся до GroupCreated"),
-                }
+    let bob_group_id = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match b_rx.recv().await {
+                Some(BMsg::BobGroupCreated { group_id }) => break group_id,
+                Some(BMsg::AliceAnnounced) => continue,
+                None => panic!("node-B коллектор закрылся до GroupCreated"),
             }
-        },
-    )
+        }
+    })
     .await
     .expect("node-B не получил GroupCreated за 30s (kp_req/kp_resp/welcome chain)");
 

@@ -38,9 +38,8 @@ pub use discovery::{
 };
 pub use group::{
     compute_multicast_group, descope_link_local, peering_hash, MulticastAddressType,
-    MulticastScope, DEFAULT_GROUP_ID, DEFAULT_DISCOVERY_PORT, DEFAULT_DATA_PORT,
-    ANNOUNCE_INTERVAL, PEER_JOB_INTERVAL, PEERING_TIMEOUT, REVERSE_PEERING_INTERVAL,
-    PEERING_HASH_LEN,
+    MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DATA_PORT, DEFAULT_DISCOVERY_PORT, DEFAULT_GROUP_ID,
+    PEERING_HASH_LEN, PEERING_TIMEOUT, PEER_JOB_INTERVAL, REVERSE_PEERING_INTERVAL,
 };
 pub use peer_table::{PeerEvent, PeerState, PeerTable, TickOutcome};
 pub use supervisor::{start as start_supervisor, SupervisorHandle};
@@ -172,11 +171,7 @@ pub fn start_auto_interface(cfg: DiscoveryConfig) -> io::Result<AutoInterfaceHan
     });
 
     let (data_tx, data_rx) = mpsc::channel::<(Ipv6Addr, u32, IncomingPacket)>(64);
-    let data_recv_task = tokio::spawn(data::recv_loop(
-        Arc::clone(&data_sock),
-        own_addr,
-        data_tx,
-    ));
+    let data_recv_task = tokio::spawn(data::recv_loop(Arc::clone(&data_sock), own_addr, data_tx));
 
     Ok(AutoInterfaceHandle {
         peer_events: user_peer_rx,

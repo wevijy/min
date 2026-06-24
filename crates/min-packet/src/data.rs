@@ -104,7 +104,11 @@ impl DataPacket {
     pub fn to_bytes(&self) -> Vec<u8> {
         let (header_type, transport_type, extra) = match self.transport_id {
             None => (HeaderType::Header1, TransportType::Broadcast, 0),
-            Some(_) => (HeaderType::Header2, TransportType::Transport, TRUNCATED_HASH_LEN),
+            Some(_) => (
+                HeaderType::Header2,
+                TransportType::Transport,
+                TRUNCATED_HASH_LEN,
+            ),
         };
         let flags = PacketFlags {
             header_type,
@@ -113,8 +117,7 @@ impl DataPacket {
             destination_type: self.destination_type,
             packet_type: PacketType::Data,
         };
-        let mut out =
-            Vec::with_capacity(HEADER1_OVERHEAD + extra + self.encrypted_token.len());
+        let mut out = Vec::with_capacity(HEADER1_OVERHEAD + extra + self.encrypted_token.len());
         out.push(flags.pack());
         out.push(self.hops);
         if let Some(tid) = &self.transport_id {
@@ -201,7 +204,8 @@ mod tests {
 
     #[test]
     fn link_data_packet_roundtrip_and_flag_byte() {
-        let pkt = DataPacket::new_for_link([0xCC; TRUNCATED_HASH_LEN], dummy_token(120), CONTEXT_NONE);
+        let pkt =
+            DataPacket::new_for_link([0xCC; TRUNCATED_HASH_LEN], dummy_token(120), CONTEXT_NONE);
         let bytes = pkt.to_bytes();
         // HEADER_1, BROADCAST, LINK(3)<<2, DATA = 0b00001100 = 0x0C
         assert_eq!(bytes[0], 0x0C);

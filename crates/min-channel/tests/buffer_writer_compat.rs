@@ -19,7 +19,10 @@ fn buffer_writer_golden_byte_exact() {
     let root: Value = serde_json::from_str(V).expect("buffer_writer_vectors.json parse");
     let stream_id = root["stream_id"].as_u64().expect("stream_id") as u16;
     let vectors = root["vectors"].as_array().expect("vectors array");
-    assert!(!vectors.is_empty(), "пустой golden — генератор не отработал");
+    assert!(
+        !vectors.is_empty(),
+        "пустой golden — генератор не отработал"
+    );
 
     for vec in vectors {
         let name = vec["name"].as_str().unwrap();
@@ -48,7 +51,11 @@ fn buffer_writer_golden_byte_exact() {
                 exp["processed"].as_u64().unwrap() as usize,
                 "{name} step {step}: processed_length расходится"
             );
-            assert_eq!(msg.compressed, exp["compressed"].as_bool().unwrap(), "{name} step {step}: compressed");
+            assert_eq!(
+                msg.compressed,
+                exp["compressed"].as_bool().unwrap(),
+                "{name} step {step}: compressed"
+            );
             assert!(!msg.eof, "{name} step {step}: data-чанк не должен быть eof");
 
             assert!(processed > 0, "{name} step {step}: нет прогресса");
@@ -63,6 +70,10 @@ fn buffer_writer_golden_byte_exact() {
         let eof_want = hex::decode(eof_exp["pack_hex"].as_str().unwrap()).unwrap();
         assert_eq!(eof_got, eof_want, "{name}: EOF-сентинел НЕ byte-exact");
         assert!(eof.eof && !eof.compressed, "{name}: EOF флаги");
-        assert_eq!(step + 1, expected.len(), "{name}: число сообщений расходится");
+        assert_eq!(
+            step + 1,
+            expected.len(),
+            "{name}: число сообщений расходится"
+        );
     }
 }

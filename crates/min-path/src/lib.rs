@@ -103,10 +103,7 @@ impl PathTable {
     /// SEC-10: если новый ключ И таблица заполнена — эвиктим запись с
     /// минимальным `last_seen`. Для существующего ключа — no-op (это
     /// refresh, размер не растёт).
-    fn evict_oldest_if_full(
-        &mut self,
-        incoming_key: &[u8; TRUNCATED_HASH_LEN],
-    ) {
+    fn evict_oldest_if_full(&mut self, incoming_key: &[u8; TRUNCATED_HASH_LEN]) {
         if self.by_destination.contains_key(incoming_key) {
             return;
         }
@@ -130,11 +127,7 @@ impl PathTable {
     /// Прямая вставка entry (для warm-up из persistent snapshot, где нет AnnouncePacket).
     /// `record`/`record_at` использовать когда есть подписанный AnnouncePacket; `seed` —
     /// когда строим entry вручную из disk-кэша. Перезаписывает существующую запись.
-    pub fn seed(
-        &mut self,
-        destination_hash: [u8; TRUNCATED_HASH_LEN],
-        entry: PathEntry,
-    ) {
+    pub fn seed(&mut self, destination_hash: [u8; TRUNCATED_HASH_LEN], entry: PathEntry) {
         // SEC-10: тот же cap+LRU и для warm-up snapshot'а.
         self.evict_oldest_if_full(&destination_hash);
         self.by_destination.insert(destination_hash, entry);

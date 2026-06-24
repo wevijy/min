@@ -93,9 +93,8 @@ impl PathRequest {
             destination_type: DestinationType::Plain,
             packet_type: PacketType::Data,
         };
-        let payload_len = TRUNCATED_HASH_LEN
-            + self.transport_id.map_or(0, |_| TRUNCATED_HASH_LEN)
-            + TAG_LEN;
+        let payload_len =
+            TRUNCATED_HASH_LEN + self.transport_id.map_or(0, |_| TRUNCATED_HASH_LEN) + TAG_LEN;
 
         let mut out = Vec::with_capacity(HEADER1_OVERHEAD + payload_len);
         out.push(flags.pack());
@@ -154,7 +153,12 @@ impl PathRequest {
                 target_hash.copy_from_slice(&payload[..TRUNCATED_HASH_LEN]);
                 let mut tag = [0u8; TAG_LEN];
                 tag.copy_from_slice(&payload[TRUNCATED_HASH_LEN..]);
-                Ok(Self { target_hash, tag, transport_id: None, hops })
+                Ok(Self {
+                    target_hash,
+                    tag,
+                    transport_id: None,
+                    hops,
+                })
             }
             48 => {
                 let mut target_hash = [0u8; TRUNCATED_HASH_LEN];
@@ -163,7 +167,12 @@ impl PathRequest {
                 tid.copy_from_slice(&payload[TRUNCATED_HASH_LEN..2 * TRUNCATED_HASH_LEN]);
                 let mut tag = [0u8; TAG_LEN];
                 tag.copy_from_slice(&payload[2 * TRUNCATED_HASH_LEN..]);
-                Ok(Self { target_hash, tag, transport_id: Some(tid), hops })
+                Ok(Self {
+                    target_hash,
+                    tag,
+                    transport_id: Some(tid),
+                    hops,
+                })
             }
             n => Err(PathParseError::BadPayloadLen { got: n }),
         }

@@ -24,7 +24,11 @@ fn create_channel_returns_invite_blob_owner_role() {
     api.identity_create("alice".into(), false, false).unwrap();
 
     let created = api
-        .roster_create("alice".into(), "общий-канал".into(), FfiRosterPolicy::Channel)
+        .roster_create(
+            "alice".into(),
+            "общий-канал".into(),
+            FfiRosterPolicy::Channel,
+        )
         .unwrap();
     assert_eq!(created.roster_id_hex.len(), 32, "16-байт id ⇒ 32 hex");
     assert!(
@@ -98,10 +102,7 @@ fn accept_tampered_invite_rejected() {
     // Флипаем байт в name-области (после header 79B).
     tampered[80] ^= 0x01;
     let err = api.roster_accept("bob".into(), tampered).unwrap_err();
-    assert!(
-        matches!(err, FfiError::InvalidArgument(_)),
-        "got {err:?}"
-    );
+    assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -112,7 +113,8 @@ fn add_remove_member_by_hex_idempotent() {
     let dek = vec![0x77u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
     api.identity_create("owner".into(), false, false).unwrap();
-    api.identity_create("subscriber".into(), false, false).unwrap();
+    api.identity_create("subscriber".into(), false, false)
+        .unwrap();
 
     let created = api
         .roster_create("owner".into(), "ch".into(), FfiRosterPolicy::Channel)
@@ -223,11 +225,10 @@ fn delete_cascades_members() {
         .unwrap();
     assert!(api.roster_list("alice".into()).unwrap().is_empty());
     // members тоже снесены (FK CASCADE).
-    assert!(
-        api.roster_members("alice".into(), created.roster_id_hex)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(api
+        .roster_members("alice".into(), created.roster_id_hex)
+        .unwrap()
+        .is_empty());
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -288,7 +289,11 @@ async fn post_by_owner_with_no_members_returns_empty_send_ids() {
         .unwrap();
     // Никого не добавляли → только owner в members. fan-out исключает owner.
     let send_ids = api
-        .roster_post("alice".into(), created.roster_id_hex.clone(), "into-void".into())
+        .roster_post(
+            "alice".into(),
+            created.roster_id_hex.clone(),
+            "into-void".into(),
+        )
         .await
         .unwrap();
     assert!(send_ids.is_empty(), "fan-out с 0 member ≠ owner ⇒ пусто");

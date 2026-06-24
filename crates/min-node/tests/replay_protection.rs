@@ -84,7 +84,10 @@ fn legitimate_retransmit_with_fresh_iv_passes_both() {
     let bob = PrivateIdentity::generate();
     let (envelope1, bob_dest) = envelope_for(&bob);
     let (envelope2, _) = envelope_for(&bob);
-    assert_ne!(envelope1, envelope2, "ephemeral keys → разные envelope-bytes");
+    assert_ne!(
+        envelope1, envelope2,
+        "ephemeral keys → разные envelope-bytes"
+    );
 
     let mut reg = LinkRegistry::new();
     reg.insert(session());
@@ -109,7 +112,11 @@ fn legitimate_retransmit_with_fresh_iv_passes_both() {
 
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert_eq!(q.len(), 2, "две разные envelope-копии хранятся opaque");
-    assert_eq!(tracker.len(), 2, "anti-replay-кэш видел два разных nonce_id");
+    assert_eq!(
+        tracker.len(),
+        2,
+        "anti-replay-кэш видел два разных nonce_id"
+    );
 }
 
 #[test]

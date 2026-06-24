@@ -112,9 +112,9 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        let mut stmt = self.conn.prepare(
-            "SELECT credential_pk FROM mls_state ORDER BY updated_at_ms DESC",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT credential_pk FROM mls_state ORDER BY updated_at_ms DESC")?;
         let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
         let mut out = Vec::new();
         for row in rows {
@@ -237,7 +237,9 @@ mod tests {
         let v2 = s.mls_state_save(PK, b"b").unwrap();
         // Caller знал version=v1, но между чтением и записью кто-то записал v2.
         let err = s.mls_state_save_cas(PK, b"stale", 1).unwrap_err();
-        assert!(matches!(err, StoreError::RollbackDetected { stored, expected } if stored == v2 && expected == 1));
+        assert!(
+            matches!(err, StoreError::RollbackDetected { stored, expected } if stored == v2 && expected == 1)
+        );
     }
 
     #[test]
@@ -349,7 +351,10 @@ mod tests {
             s.mls_state_save(PK, b"after").unwrap_err(),
             StoreError::Locked
         ));
-        assert!(matches!(s.mls_state_load(PK).unwrap_err(), StoreError::Locked));
+        assert!(matches!(
+            s.mls_state_load(PK).unwrap_err(),
+            StoreError::Locked
+        ));
         let _ = std::fs::remove_file(&tmp);
     }
 

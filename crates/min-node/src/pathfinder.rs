@@ -67,9 +67,8 @@ pub async fn resolve_via_path_request_with_retries(
             }
         }
     }
-    Err(last_err.unwrap_or_else(
-        || anyhow::anyhow!("path-request: no attempts ran (programming error)"),
-    ))
+    Err(last_err
+        .unwrap_or_else(|| anyhow::anyhow!("path-request: no attempts ran (programming error)")))
 }
 
 /// Отправить path-request на `target_hash` и дождаться announce от relay

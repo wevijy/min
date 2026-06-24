@@ -218,8 +218,18 @@ mod tests {
 
     #[test]
     fn mode_from_key_length() {
-        assert_eq!(Token::from_derived_key_decrypt_fallback(&[0u8; 32]).unwrap().mode(), AesMode::Aes128Cbc);
-        assert_eq!(Token::from_derived_key_decrypt_fallback(&[0u8; 64]).unwrap().mode(), AesMode::Aes256Cbc);
+        assert_eq!(
+            Token::from_derived_key_decrypt_fallback(&[0u8; 32])
+                .unwrap()
+                .mode(),
+            AesMode::Aes128Cbc
+        );
+        assert_eq!(
+            Token::from_derived_key_decrypt_fallback(&[0u8; 64])
+                .unwrap()
+                .mode(),
+            AesMode::Aes256Cbc
+        );
         assert!(matches!(
             Token::from_derived_key_decrypt_fallback(&[0u8; 33]),
             Err(TokenError::InvalidKeyLength(33))
@@ -255,7 +265,10 @@ mod tests {
     fn too_short_token_rejected() {
         let token = Token::from_derived_key_256(&[0u8; 64]);
         let short = vec![0u8; 30];
-        assert!(matches!(token.decrypt(&short), Err(TokenError::TooShort { .. })));
+        assert!(matches!(
+            token.decrypt(&short),
+            Err(TokenError::TooShort { .. })
+        ));
     }
 
     #[test]

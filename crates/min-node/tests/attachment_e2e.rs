@@ -190,22 +190,19 @@ async fn large_attachment_resource_over_link_2node_loopback() {
 
     // 4. node-B обязан собрать image байт-в-байт + verified.
     // Дренируем лишние повторные alice-announce (anons каждую 1s).
-    let (image, verified, content) = tokio::time::timeout(
-        Duration::from_secs(30),
-        async {
-            loop {
-                match b_rx.recv().await {
-                    Some(BMsg::Lxmf {
-                        image,
-                        verified,
-                        content,
-                    }) => break (image, verified, content),
-                    Some(BMsg::AliceAnnounced) => continue,
-                    None => panic!("node-B коллектор закрыт"),
-                }
+    let (image, verified, content) = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match b_rx.recv().await {
+                Some(BMsg::Lxmf {
+                    image,
+                    verified,
+                    content,
+                }) => break (image, verified, content),
+                Some(BMsg::AliceAnnounced) => continue,
+                None => panic!("node-B коллектор закрыт"),
             }
-        },
-    )
+        }
+    })
     .await
     .expect("node-B не доставил LXMF за 30s (Resource-over-Link)");
     let (ity, ibytes) = image.expect("image-вложение присутствует");
@@ -215,7 +212,10 @@ async fn large_attachment_resource_over_link_2node_loopback() {
         "200 KB image байт-в-байт через Resource-over-Link (production node_loop)"
     );
     assert_eq!(content, b"big photo", "content цел");
-    assert!(verified, "подпись отправителя verified (source в path_table)");
+    assert!(
+        verified,
+        "подпись отправителя verified (source в path_table)"
+    );
 
     // 5. node-A обязан увидеть Delivered (Resource-proof round-trip).
     let delivered = async {

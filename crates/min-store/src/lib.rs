@@ -177,7 +177,11 @@ impl Store {
     pub fn open(path: impl AsRef<Path>, dek: Option<[u8; 32]>) -> Result<Self> {
         let conn = Connection::open(path)?;
         Self::configure(&conn)?;
-        let mut store = Self { conn, dek: dek.map(Zeroizing::new), locked: false };
+        let mut store = Self {
+            conn,
+            dek: dek.map(Zeroizing::new),
+            locked: false,
+        };
         store.migrate()?;
         Ok(store)
     }
@@ -187,7 +191,11 @@ impl Store {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         Self::configure_in_memory(&conn)?;
-        let mut store = Self { conn, dek: None, locked: false };
+        let mut store = Self {
+            conn,
+            dek: None,
+            locked: false,
+        };
         store.migrate()?;
         Ok(store)
     }
@@ -339,13 +347,16 @@ impl Store {
             .conn
             .prepare("SELECT id, sealed FROM inbound_spool ORDER BY id ASC")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StoreError::from)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(StoreError::from)
     }
 
     /// Удалить одну spool-запись после успешного переноса в inbox (drain).
     pub fn spool_delete(&self, id: i64) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM inbound_spool WHERE id = ?1", rusqlite::params![id])?;
+        self.conn.execute(
+            "DELETE FROM inbound_spool WHERE id = ?1",
+            rusqlite::params![id],
+        )?;
         Ok(())
     }
 
@@ -382,7 +393,9 @@ mod sec9_lock_tests {
         let path = tmp_db_path("locked.db");
         let mut store = Store::open(&path, Some(dek())).unwrap();
         // Pre-lock: запись успешна.
-        store.inbox_insert([0xAA; 16], None, b"before lock", 1_000).unwrap();
+        store
+            .inbox_insert([0xAA; 16], None, b"before lock", 1_000)
+            .unwrap();
         // Lock.
         store.lock();
         assert!(store.is_locked());
@@ -390,7 +403,10 @@ mod sec9_lock_tests {
         let err = store
             .inbox_insert([0xAA; 16], None, b"during lock", 2_000)
             .unwrap_err();
-        assert!(matches!(err, StoreError::Locked), "ожидался Locked, получено {err:?}");
+        assert!(
+            matches!(err, StoreError::Locked),
+            "ожидался Locked, получено {err:?}"
+        );
         // Outbox тоже:
         let err2 = store
             .outbox_insert_with_send_id("sid", [0xBB; 16], b"p", None, b"c", 3_000)
@@ -403,7 +419,9 @@ mod sec9_lock_tests {
     fn locked_store_refuses_open_col_reads() {
         let path = tmp_db_path("locked_read.db");
         let mut store = Store::open(&path, Some(dek())).unwrap();
-        store.inbox_insert([0xAA; 16], None, b"sealed payload", 1_000).unwrap();
+        store
+            .inbox_insert([0xAA; 16], None, b"sealed payload", 1_000)
+            .unwrap();
         store.lock();
         // inbox_list → open_col под капотом ⇒ Err(Locked).
         let err = store.inbox_list(10).unwrap_err();
@@ -416,7 +434,9 @@ mod sec9_lock_tests {
     fn unlock_restores_full_functionality() {
         let path = tmp_db_path("unlock.db");
         let mut store = Store::open(&path, Some(dek())).unwrap();
-        store.inbox_insert([0xAA; 16], None, b"pre lock", 1_000).unwrap();
+        store
+            .inbox_insert([0xAA; 16], None, b"pre lock", 1_000)
+            .unwrap();
         store.lock();
         store.unlock(dek());
         assert!(!store.is_locked());
@@ -424,7 +444,9 @@ mod sec9_lock_tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].content, b"pre lock");
         // Новая запись после unlock работает.
-        store.inbox_insert([0xAA; 16], None, b"post unlock", 2_000).unwrap();
+        store
+            .inbox_insert([0xAA; 16], None, b"post unlock", 2_000)
+            .unwrap();
         let entries2 = store.inbox_list(10).unwrap();
         assert_eq!(entries2.len(), 2);
     }
@@ -448,9 +470,13 @@ mod sec9_lock_tests {
     fn locked_in_legacy_mode_still_refuses() {
         let mut store = Store::open_in_memory().unwrap();
         // Pre-lock: legacy passthrough работает.
-        store.inbox_insert([0xAA; 16], None, b"legacy", 1_000).unwrap();
+        store
+            .inbox_insert([0xAA; 16], None, b"legacy", 1_000)
+            .unwrap();
         store.lock();
-        let err = store.inbox_insert([0xAA; 16], None, b"after", 2_000).unwrap_err();
+        let err = store
+            .inbox_insert([0xAA; 16], None, b"after", 2_000)
+            .unwrap_err();
         assert!(matches!(err, StoreError::Locked));
     }
 
@@ -468,11 +494,20 @@ mod sec9_lock_tests {
         assert_eq!(store.spool_count().unwrap(), 2);
         // FIFO: list по возрастанию id.
         let rows = store.spool_list().unwrap();
-        assert_eq!(rows, vec![(id1, b"sealed-blob-1".to_vec()), (id2, b"sealed-blob-2".to_vec())]);
+        assert_eq!(
+            rows,
+            vec![
+                (id1, b"sealed-blob-1".to_vec()),
+                (id2, b"sealed-blob-2".to_vec())
+            ]
+        );
         // Drain: удаление по id.
         store.spool_delete(id1).unwrap();
         assert_eq!(store.spool_count().unwrap(), 1);
-        assert_eq!(store.spool_list().unwrap(), vec![(id2, b"sealed-blob-2".to_vec())]);
+        assert_eq!(
+            store.spool_list().unwrap(),
+            vec![(id2, b"sealed-blob-2".to_vec())]
+        );
     }
 
     /// Spool переживает рестарт (запись при locked, чтение после переоткрытия+unlock).
@@ -589,10 +624,8 @@ mod tests {
         {
             let conn = Connection::open(&tmp).unwrap();
             Store::configure(&conn).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
-            )
-            .unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
             conn.execute_batch(include_str!("migrations/0001_init.sql"))
                 .unwrap();
             conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])
@@ -629,18 +662,14 @@ mod tests {
         {
             let conn = Connection::open(&tmp).unwrap();
             Store::configure(&conn).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
-            )
-            .unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
             conn.execute_batch(include_str!("migrations/0001_init.sql"))
                 .unwrap();
             conn.execute_batch(include_str!("migrations/0002_send_id.sql"))
                 .unwrap();
-            conn.execute_batch(
-                "INSERT INTO schema_version (version) VALUES (1), (2);",
-            )
-            .unwrap();
+            conn.execute_batch("INSERT INTO schema_version (version) VALUES (1), (2);")
+                .unwrap();
             // Legacy v2 строка без plaintext — должна выжить под NULL.
             conn.execute(
                 "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
@@ -679,20 +708,16 @@ mod tests {
         {
             let conn = Connection::open(&tmp).unwrap();
             Store::configure(&conn).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
-            )
-            .unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
             conn.execute_batch(include_str!("migrations/0001_init.sql"))
                 .unwrap();
             conn.execute_batch(include_str!("migrations/0002_send_id.sql"))
                 .unwrap();
             conn.execute_batch(include_str!("migrations/0003_outbox_plaintext.sql"))
                 .unwrap();
-            conn.execute_batch(
-                "INSERT INTO schema_version (version) VALUES (1), (2), (3);",
-            )
-            .unwrap();
+            conn.execute_batch("INSERT INTO schema_version (version) VALUES (1), (2), (3);")
+                .unwrap();
             conn.execute(
                 "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
                  VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
@@ -742,10 +767,8 @@ mod tests {
         {
             let conn = Connection::open(&tmp).unwrap();
             Store::configure(&conn).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
-            )
-            .unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
             conn.execute_batch(include_str!("migrations/0001_init.sql"))
                 .unwrap();
             conn.execute_batch(include_str!("migrations/0002_send_id.sql"))
@@ -754,10 +777,8 @@ mod tests {
                 .unwrap();
             conn.execute_batch(include_str!("migrations/0004_propagation_queue.sql"))
                 .unwrap();
-            conn.execute_batch(
-                "INSERT INTO schema_version (version) VALUES (1), (2), (3), (4);",
-            )
-            .unwrap();
+            conn.execute_batch("INSERT INTO schema_version (version) VALUES (1), (2), (3), (4);")
+                .unwrap();
             conn.execute(
                 "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
                  VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
@@ -813,10 +834,8 @@ mod tests {
         {
             let conn = Connection::open(&tmp).unwrap();
             Store::configure(&conn).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);",
-            )
-            .unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
             // Прокатать все миграции до v13 вручную.
             for (n, sql) in [
                 (1, include_str!("migrations/0001_init.sql")),

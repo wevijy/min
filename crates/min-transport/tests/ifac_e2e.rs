@@ -58,7 +58,7 @@ async fn delivered(server_ifac: Option<IfacContext>, client_ifac: Option<IfacCon
                     // событие, не панику.
                     continue;
                 }
-                Some(_) => continue, // PeerConnected / PeerDisconnected — игнор
+                Some(_) => continue,  // PeerConnected / PeerDisconnected — игнор
                 None => return false, // канал закрыт
             }
         }

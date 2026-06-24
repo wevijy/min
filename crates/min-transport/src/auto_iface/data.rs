@@ -59,7 +59,9 @@ pub(crate) async fn recv_loop(
             }
         };
 
-        let SocketAddr::V6(src_v6) = src else { continue };
+        let SocketAddr::V6(src_v6) = src else {
+            continue;
+        };
         let sender = *src_v6.ip();
         // BUG-2: scope_id берём прямо из source-адреса (точный ifindex датаграммы)
         // и кладём в tuple — потребитель не делает второй .await на live_peers

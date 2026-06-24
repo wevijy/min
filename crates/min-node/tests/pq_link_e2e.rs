@@ -97,7 +97,10 @@ fn pq_link_full_pipeline_matching_base() {
     // ── Responder: PQ-handshake compute → PQ-LP + base ──────────────────
     let (lp, resp_base) = respond_pq_link(&lr, &responder).expect("respond_pq_link");
     let lp_wire = lp.to_bytes();
-    assert!(lp_wire.len() > RNS_MTU, "PQ-LP (CT 1568B) тоже фрагментируется");
+    assert!(
+        lp_wire.len() > RNS_MTU,
+        "PQ-LP (CT 1568B) тоже фрагментируется"
+    );
 
     // ── A1 фрагментация LP → A2 guard reassembly у инициатора ───────────
     let lp_frags = fr.fragment(HS_ID, &lp_wire);
@@ -105,7 +108,10 @@ fn pq_link_full_pipeline_matching_base() {
     let resp_addr = TransportAddr::Ble([0x2B; 16]);
     let lp_bytes = reassemble(&mut init_guard, &lp_frags, resp_addr, now);
     let lp_parsed = LinkProof::from_bytes(&lp_bytes).expect("parse LP");
-    assert!(lp_parsed.responder_mlkem_ct.is_some(), "reassembled LP несёт CT");
+    assert!(
+        lp_parsed.responder_mlkem_ct.is_some(),
+        "reassembled LP несёт CT"
+    );
 
     // ── Initiator: verify-подпись-над-CT → finish → base ────────────────
     let init_base = finish_pq_link(built.pending, &lp_parsed).expect("finish_pq_link");

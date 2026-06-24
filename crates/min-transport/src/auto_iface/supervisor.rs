@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::discovery::DiscoveryHandle;
-use super::group::{peering_hash, PEER_JOB_INTERVAL, PEERING_HASH_LEN};
+use super::group::{peering_hash, PEERING_HASH_LEN, PEER_JOB_INTERVAL};
 use super::peer_table::{PeerEvent, PeerTable};
 
 /// Handle на supervisor: события пир-таблицы наружу + JoinHandle на координатора.

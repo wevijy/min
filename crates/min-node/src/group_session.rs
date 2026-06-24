@@ -1104,7 +1104,14 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         }
         let session_blob = blob[p..p + sl].to_vec();
         let role_table = derive_role_table(None, &map);
-        return Ok((session_blob, map, BlockTable::new(), None, role_table, Openness::Closed));
+        return Ok((
+            session_blob,
+            map,
+            BlockTable::new(),
+            None,
+            role_table,
+            Openness::Closed,
+        ));
     }
 
     // Legacy F4–F6 raw Session::snapshot (без магии).
@@ -1205,7 +1212,8 @@ impl GroupRegistry {
     /// pending-invite). Вызывается из `AcceptInviteByQr` после отправки token'а.
     pub fn expect_welcome_owner(&mut self, inviter_dest: [u8; 16], now_ms: i64) {
         let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
-        self.expected_welcome_owners.insert(inviter_dest, expires_at_ms);
+        self.expected_welcome_owners
+            .insert(inviter_dest, expires_at_ms);
     }
 
     /// GROUP-ROLES S6b: TOFU-решение по welcome-owner'у (pure, тестируемо).
@@ -1489,7 +1497,10 @@ impl GroupRegistry {
             .insert(source, new_member_credential.clone());
         // GROUP-ROLES S1: новый член = Member (or_insert — не клобберит,
         // если роль уже задана прежним role_change при re-add).
-        entry.role_table.entry(source).or_insert((Role::Member, 0.0));
+        entry
+            .role_table
+            .entry(source)
+            .or_insert((Role::Member, 0.0));
 
         let session_blob = entry.session.snapshot()?;
         let blob = encode_entry_blob(
@@ -1940,8 +1951,7 @@ impl GroupRegistry {
         // дубликат) ⇒ Ok(None) без мутации. Доминирующий-же-роль-новее-ts
         // персистится (ts-bump, без event) — иначе порядок прихода расходил бы
         // финальное состояние между узлами (см. S6a-тесты конвергенции).
-        let dominates =
-            ts > stored_ts || (ts == stored_ts && new_role.rank() < target_role.rank());
+        let dominates = ts > stored_ts || (ts == stored_ts && new_role.rank() < target_role.rank());
         if !dominates {
             return Ok(None);
         }
@@ -2159,10 +2169,12 @@ impl GroupRegistry {
         // Дефолт отсутствующего = `(false, 0.0)` (не заблокирован, baseline).
         // Tiebreak на равном ts: block (true) перекрывает unblock (fail-secure)
         // ⇒ детерминизм без хранения актора.
-        let (stored_blocked, stored_ts) =
-            entry.blocked.get(target_dest).copied().unwrap_or((false, 0.0));
-        let dominates =
-            ts > stored_ts || (ts == stored_ts && blocked && !stored_blocked);
+        let (stored_blocked, stored_ts) = entry
+            .blocked
+            .get(target_dest)
+            .copied()
+            .unwrap_or((false, 0.0));
+        let dominates = ts > stored_ts || (ts == stored_ts && blocked && !stored_blocked);
         if !dominates {
             return Ok(None);
         }
@@ -2704,7 +2716,15 @@ mod tests {
         // авторизации.
         let (_o, mut reg, mut store, gid, owner_dest, member_dest) = roles_setup();
         let err = reg
-            .apply_role_change(&gid, &owner_dest, &owner_dest, &member_dest, 3, 1_000.0, &mut store)
+            .apply_role_change(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &member_dest,
+                3,
+                1_000.0,
+                &mut store,
+            )
             .unwrap_err();
         assert!(matches!(err, RoleChangeReject::ReservedRole(3)));
     }
@@ -3336,7 +3356,11 @@ mod tests {
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 1);
         assert_eq!(b.len(), 2);
-        assert_eq!(b.get(&[3u8; 16]), Some(&(true, 7.0)), "blocked+ts round-trip");
+        assert_eq!(
+            b.get(&[3u8; 16]),
+            Some(&(true, 7.0)),
+            "blocked+ts round-trip"
+        );
         assert_eq!(b.get(&[9u8; 16]), Some(&(true, 5.0)));
     }
 
@@ -3494,7 +3518,10 @@ mod tests {
         bad.push(0u8); // openness=Closed
         bad.extend_from_slice(&1u32.to_be_bytes()); // n_roles=1
         bad.extend_from_slice(&[0x55; 16]); // dest_hash, но role-байт отсутствует
-        assert!(decode_entry_blob(&bad).is_err(), "truncated role entry → Err");
+        assert!(
+            decode_entry_blob(&bad).is_err(),
+            "truncated role entry → Err"
+        );
     }
 
     #[test]
@@ -3512,16 +3539,35 @@ mod tests {
 
         assert!(!reg.is_blocked(&gid, &target));
         let added = reg
-            .apply_member_block(&gid, &owner_dest, &owner_dest, &target, true, 1_000.0, &mut store)
+            .apply_member_block(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &target,
+                true,
+                1_000.0,
+                &mut store,
+            )
             .expect("block ok");
         assert_eq!(added, Some(true), "первая блокировка ⇒ Some(true)");
         assert!(reg.is_blocked(&gid, &target));
 
         // Idempotent повтор того же state на новее-ts ⇒ ts-bump без события (None).
         let added2 = reg
-            .apply_member_block(&gid, &owner_dest, &owner_dest, &target, true, 1_001.0, &mut store)
+            .apply_member_block(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &target,
+                true,
+                1_001.0,
+                &mut store,
+            )
             .expect("block ok 2");
-        assert_eq!(added2, None, "повторный block (тот же state) ⇒ None (no event)");
+        assert_eq!(
+            added2, None,
+            "повторный block (тот же state) ⇒ None (no event)"
+        );
         assert!(reg.is_blocked(&gid, &target), "всё ещё заблокирован");
 
         // Reload через decode_entry_blob — проверяем persist (blob V6 byte-level).
@@ -3538,7 +3584,15 @@ mod tests {
 
         // Unblock (новее ts ⇒ доминирует).
         let removed = reg
-            .apply_member_block(&gid, &owner_dest, &owner_dest, &target, false, 2_000.0, &mut store)
+            .apply_member_block(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &target,
+                false,
+                2_000.0,
+                &mut store,
+            )
             .expect("unblock ok");
         assert_eq!(removed, Some(false), "unblock смена state ⇒ Some(false)");
         assert!(!reg.is_blocked(&gid, &target));
@@ -3576,7 +3630,8 @@ mod tests {
         let (_o, mut reg, mut store, gid, _owner_dest, _member_dest) = roles_setup();
         let forger = [0x99u8; 16]; // не в role_table ⇒ Member
         let victim = [0x55u8; 16];
-        let res = reg.apply_member_block(&gid, &forger, &forger, &victim, true, 1_000.0, &mut store);
+        let res =
+            reg.apply_member_block(&gid, &forger, &forger, &victim, true, 1_000.0, &mut store);
         assert!(matches!(res, Err(MemberBlockReject::NotAuthorized)));
         assert!(!reg.is_blocked(&gid, &victim), "форж не применён");
     }
@@ -3591,9 +3646,19 @@ mod tests {
             .unwrap()
             .role_table
             .insert(member_dest, (Role::Admin, 0.0));
-        let res =
-            reg.apply_member_block(&gid, &member_dest, &member_dest, &owner_dest, true, 1_000.0, &mut store);
-        assert!(matches!(res, Err(MemberBlockReject::NotAuthorized)), "admin не блокирует owner");
+        let res = reg.apply_member_block(
+            &gid,
+            &member_dest,
+            &member_dest,
+            &owner_dest,
+            true,
+            1_000.0,
+            &mut store,
+        );
+        assert!(
+            matches!(res, Err(MemberBlockReject::NotAuthorized)),
+            "admin не блокирует owner"
+        );
         assert!(!reg.is_blocked(&gid, &owner_dest));
     }
 
@@ -3604,26 +3669,53 @@ mod tests {
         let (_o, mut reg, mut store, gid, owner_dest, _m) = roles_setup();
         let target = [0x77u8; 16];
         assert_eq!(
-            reg.apply_member_block(&gid, &owner_dest, &owner_dest, &target, true, 1_000.0, &mut store)
-                .unwrap(),
+            reg.apply_member_block(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &target,
+                true,
+                1_000.0,
+                &mut store
+            )
+            .unwrap(),
             Some(true)
         );
         // Replay того же block@1000: равный ts, тот же state ⇒ не доминирует
         // (tiebreak требует block && !stored_blocked — здесь stored уже true).
         assert_eq!(
-            reg.apply_member_block(&gid, &owner_dest, &owner_dest, &target, true, 1_000.0, &mut store)
-                .unwrap(),
+            reg.apply_member_block(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &target,
+                true,
+                1_000.0,
+                &mut store
+            )
+            .unwrap(),
             None,
             "replay block@equal-ts ⇒ None"
         );
         // Stale unblock@999 (< stored 1000) ⇒ drop, остаётся blocked.
         assert_eq!(
-            reg.apply_member_block(&gid, &owner_dest, &owner_dest, &target, false, 999.0, &mut store)
-                .unwrap(),
+            reg.apply_member_block(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &target,
+                false,
+                999.0,
+                &mut store
+            )
+            .unwrap(),
             None,
             "stale unblock ⇒ None"
         );
-        assert!(reg.is_blocked(&gid, &target), "stale unblock не разблокировал");
+        assert!(
+            reg.is_blocked(&gid, &target),
+            "stale unblock не разблокировал"
+        );
     }
 
     #[test]
@@ -3637,12 +3729,16 @@ mod tests {
         };
         // Узел A: block затем unblock.
         let (mut ra, mut sa, ga, oda) = mk();
-        ra.apply_member_block(&ga, &oda, &oda, &target, true, 1_000.0, &mut sa).unwrap();
-        ra.apply_member_block(&ga, &oda, &oda, &target, false, 2_000.0, &mut sa).unwrap();
+        ra.apply_member_block(&ga, &oda, &oda, &target, true, 1_000.0, &mut sa)
+            .unwrap();
+        ra.apply_member_block(&ga, &oda, &oda, &target, false, 2_000.0, &mut sa)
+            .unwrap();
         // Узел B: unblock затем block (обратный порядок прихода).
         let (mut rb, mut sb, gb, odb) = mk();
-        rb.apply_member_block(&gb, &odb, &odb, &target, false, 2_000.0, &mut sb).unwrap();
-        rb.apply_member_block(&gb, &odb, &odb, &target, true, 1_000.0, &mut sb).unwrap();
+        rb.apply_member_block(&gb, &odb, &odb, &target, false, 2_000.0, &mut sb)
+            .unwrap();
+        rb.apply_member_block(&gb, &odb, &odb, &target, true, 1_000.0, &mut sb)
+            .unwrap();
         // Конвергенция: оба разблокированы (unblock@2000 победил).
         assert!(!ra.is_blocked(&ga, &target));
         assert!(!rb.is_blocked(&gb, &target));
@@ -3654,13 +3750,29 @@ mod tests {
         let (_o, mut reg, mut store, gid, owner_dest, _m) = roles_setup();
         let target = [0x44u8; 16];
         // Сначала unblock@1500 (доминирует над baseline 0.0 ⇒ tombstone false).
-        reg.apply_member_block(&gid, &owner_dest, &owner_dest, &target, false, 1_500.0, &mut store)
-            .unwrap();
+        reg.apply_member_block(
+            &gid,
+            &owner_dest,
+            &owner_dest,
+            &target,
+            false,
+            1_500.0,
+            &mut store,
+        )
+        .unwrap();
         assert!(!reg.is_blocked(&gid, &target));
         // block@1500 (равный ts) ⇒ block перекрывает (true && !stored_false).
         assert_eq!(
-            reg.apply_member_block(&gid, &owner_dest, &owner_dest, &target, true, 1_500.0, &mut store)
-                .unwrap(),
+            reg.apply_member_block(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &target,
+                true,
+                1_500.0,
+                &mut store
+            )
+            .unwrap(),
             Some(true),
             "equal-ts block wins"
         );

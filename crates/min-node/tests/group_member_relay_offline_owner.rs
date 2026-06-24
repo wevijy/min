@@ -167,26 +167,32 @@ async fn member_send_works_when_owner_offline() {
 
     // 1. Mutual discovery — Alice знает Bob/Carol/Dave.
     for d in [bob_dest, carol_dest, dave_dest] {
-        wait_for_tag("alice-discover", &mut eva_rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::AnnounceReceived { destination_hash, .. }
-                if *destination_hash == d =>
-            {
-                Some(())
-            }
-            _ => None,
-        })
+        wait_for_tag(
+            "alice-discover",
+            &mut eva_rx,
+            Duration::from_secs(60),
+            |ev| match ev {
+                NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } if *destination_hash == d => Some(()),
+                _ => None,
+            },
+        )
         .await;
     }
     // Также Bob знает Carol+Dave (нужно для bob.SendGroupMessage fan-out).
     for d in [carol_dest, dave_dest] {
-        wait_for_tag("bob-discover", &mut evb_rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::AnnounceReceived { destination_hash, .. }
-                if *destination_hash == d =>
-            {
-                Some(())
-            }
-            _ => None,
-        })
+        wait_for_tag(
+            "bob-discover",
+            &mut evb_rx,
+            Duration::from_secs(60),
+            |ev| match ev {
+                NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } if *destination_hash == d => Some(()),
+                _ => None,
+            },
+        )
         .await;
     }
 
@@ -198,15 +204,25 @@ async fn member_send_works_when_owner_offline() {
         })
         .await
         .unwrap();
-    let gid = wait_for_tag("alice-gid", &mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
-        _ => None,
-    })
+    let gid = wait_for_tag(
+        "alice-gid",
+        &mut eva_rx,
+        Duration::from_secs(60),
+        |ev| match ev {
+            NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+            _ => None,
+        },
+    )
     .await;
-    wait_for_tag("bob-gid", &mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { .. } => Some(()),
-        _ => None,
-    })
+    wait_for_tag(
+        "bob-gid",
+        &mut evb_rx,
+        Duration::from_secs(60),
+        |ev| match ev {
+            NodeEvent::GroupCreated { .. } => Some(()),
+            _ => None,
+        },
+    )
     .await;
     for (idx, target) in [carol_dest, dave_dest].into_iter().enumerate() {
         let expected_epoch = (idx as u64) + 2; // 2, 3
@@ -217,20 +233,21 @@ async fn member_send_works_when_owner_offline() {
             })
             .await
             .unwrap();
-        let got_epoch = wait_for_tag(
-            "alice-add",
-            &mut eva_rx,
-            Duration::from_secs(60),
-            |ev| match ev {
-                NodeEvent::GroupMemberAdded {
-                    member_dest_hash,
-                    new_epoch,
-                    ..
-                } if *member_dest_hash == target => Some(*new_epoch),
-                _ => None,
-            },
-        )
-        .await;
+        let got_epoch =
+            wait_for_tag(
+                "alice-add",
+                &mut eva_rx,
+                Duration::from_secs(60),
+                |ev| match ev {
+                    NodeEvent::GroupMemberAdded {
+                        member_dest_hash,
+                        new_epoch,
+                        ..
+                    } if *member_dest_hash == target => Some(*new_epoch),
+                    _ => None,
+                },
+            )
+            .await;
         assert_eq!(got_epoch, expected_epoch);
     }
 
@@ -242,19 +259,24 @@ async fn member_send_works_when_owner_offline() {
     //    Commit'ов, поэтому ждём именно его Welcome-event.
     for (rx, tag) in [(&mut evb_rx, "bob-e3"), (&mut evc_rx, "carol-e3")] {
         wait_for_tag(tag, rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::GroupCommitApplied { group_id, new_epoch, .. }
-                if group_id == &gid && *new_epoch == 3 =>
-            {
-                Some(())
-            }
+            NodeEvent::GroupCommitApplied {
+                group_id,
+                new_epoch,
+                ..
+            } if group_id == &gid && *new_epoch == 3 => Some(()),
             _ => None,
         })
         .await;
     }
-    wait_for_tag("dave-welcome", &mut evd_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } if group_id == &gid => Some(()),
-        _ => None,
-    })
+    wait_for_tag(
+        "dave-welcome",
+        &mut evd_rx,
+        Duration::from_secs(60),
+        |ev| match ev {
+            NodeEvent::GroupCreated { group_id, .. } if group_id == &gid => Some(()),
+            _ => None,
+        },
+    )
     .await;
 
     // 4. ALICE OFFLINE. Гасим её node_loop (cancel) и ждём поток выйдет.
@@ -287,25 +309,36 @@ async fn member_send_works_when_owner_offline() {
     // если Alice-сокет уже dropped, Carol+Dave получают packet через
     // transport.broadcast. SendStatus::Delivered{Packet} = success-сигнал что
     // хоть один path-update прошёл (F5 stride-аck).
-    wait_for_tag("bob-receipt", &mut evb_rx, Duration::from_secs(30), |ev| match ev {
-        NodeEvent::SendReceipt { status: min_node::SendStatus::Delivered { .. }, .. } => Some(()),
-        NodeEvent::SendReceipt { status, .. } => panic!("expected Delivered, got {status:?}"),
-        _ => None,
-    })
+    wait_for_tag(
+        "bob-receipt",
+        &mut evb_rx,
+        Duration::from_secs(30),
+        |ev| match ev {
+            NodeEvent::SendReceipt {
+                status: min_node::SendStatus::Delivered { .. },
+                ..
+            } => Some(()),
+            NodeEvent::SendReceipt { status, .. } => panic!("expected Delivered, got {status:?}"),
+            _ => None,
+        },
+    )
     .await;
 
     // Carol + Dave должны декриптовать сообщение.
     for (rx, tag) in [(&mut evc_rx, "carol-recv"), (&mut evd_rx, "dave-recv")] {
         let got = wait_for_tag(tag, rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::GroupMessageReceived { group_id, plaintext, .. }
-                if group_id == &gid =>
-            {
-                Some(plaintext.clone())
-            }
+            NodeEvent::GroupMessageReceived {
+                group_id,
+                plaintext,
+                ..
+            } if group_id == &gid => Some(plaintext.clone()),
             _ => None,
         })
         .await;
-        assert_eq!(got, payload, "{tag}: byte-equal plaintext без owner involvement");
+        assert_eq!(
+            got, payload,
+            "{tag}: byte-equal plaintext без owner involvement"
+        );
     }
 
     cancels[1].cancel();

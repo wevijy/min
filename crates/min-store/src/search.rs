@@ -98,7 +98,10 @@ impl Store {
 /// произвольные байты (UTF-8 текст сообщения); сверяем lossy-строку, чтобы не
 /// падать на невалидном UTF-8.
 fn matches(body: &[u8], title: Option<&[u8]>, needle: &str) -> bool {
-    if String::from_utf8_lossy(body).to_lowercase().contains(needle) {
+    if String::from_utf8_lossy(body)
+        .to_lowercase()
+        .contains(needle)
+    {
         return true;
     }
     if let Some(t) = title {
@@ -120,7 +123,9 @@ mod tests {
     /// Входящее сообщение + установка `lxmf_timestamp_f64` (нужен для
     /// delete-теста по ключу `(peer, ts)`).
     fn add_inbox(store: &Store, from: [u8; 16], text: &str, ts_ms: i64, lxmf: f64) {
-        let id = store.inbox_insert(from, None, text.as_bytes(), ts_ms).unwrap();
+        let id = store
+            .inbox_insert(from, None, text.as_bytes(), ts_ms)
+            .unwrap();
         store.inbox_set_lxmf_timestamp(id, lxmf).unwrap();
     }
 
@@ -149,7 +154,10 @@ mod tests {
         let hits = store.search_messages("world", 50).unwrap();
         assert_eq!(hits.len(), 2, "оба сообщения с 'world' (любой регистр)");
         let mines: Vec<bool> = hits.iter().map(|h| h.mine).collect();
-        assert!(mines.contains(&false) && mines.contains(&true), "и in, и out");
+        assert!(
+            mines.contains(&false) && mines.contains(&true),
+            "и in, и out"
+        );
     }
 
     #[test]

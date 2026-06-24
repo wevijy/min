@@ -61,7 +61,10 @@ fn main() {
 
     match cmd {
         "encrypt" => {
-            let recipient = load_priv("recipient-priv", &recipient_priv.expect("--recipient-priv-hex"));
+            let recipient = load_priv(
+                "recipient-priv",
+                &recipient_priv.expect("--recipient-priv-hex"),
+            );
             let plain = parse_hex("plaintext", &plaintext_hex.expect("--plaintext-hex"));
             let envelope = id_encrypt(&recipient.public(), &plain);
             println!("envelope_hex={}", hex::encode(envelope));

@@ -74,11 +74,9 @@ fn export_import_roundtrip_via_passphrase_and_mnemonic() {
     assert_eq!(rapi.identity_mnemonic("alice".into()).unwrap(), phrase);
     // Tier-2 messages.db читается под backup-DEK.
     {
-        let store = min_store::Store::open(
-            dst.join("alice").join("messages.db"),
-            Some([0x33u8; 32]),
-        )
-        .unwrap();
+        let store =
+            min_store::Store::open(dst.join("alice").join("messages.db"), Some([0x33u8; 32]))
+                .unwrap();
         let rows = store.inbox_list(10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].content, b"secret-body".to_vec());
@@ -132,7 +130,10 @@ fn sec17_high_security_24word_backup_roundtrips() {
         PASS.into(),
     )
     .unwrap();
-    assert!(blob.starts_with(b"MNB1"), "OR-gate envelope marker (V1 outer)");
+    assert!(
+        blob.starts_with(b"MNB1"),
+        "OR-gate envelope marker (V1 outer)"
+    );
 
     let dst = temp_dir("hs-dst");
     let parsed = backup_import_parse(
@@ -142,7 +143,11 @@ fn sec17_high_security_24word_backup_roundtrips() {
         },
     )
     .unwrap();
-    assert_eq!(parsed.entropy.len(), 32, "V2 bundle carries 32-byte entropy");
+    assert_eq!(
+        parsed.entropy.len(),
+        32,
+        "V2 bundle carries 32-byte entropy"
+    );
     assert_eq!(parsed.identity.identity_hash_hex, created.identity_hash_hex);
     backup_import_apply(dst.to_string_lossy().into_owned(), parsed, false).unwrap();
 
@@ -242,9 +247,7 @@ fn apply_refuses_existing_then_force_overwrites() {
     backup_import_apply(dst.to_string_lossy().into_owned(), p3, true).unwrap();
     let rapi = NodeApi::new(dst.to_string_lossy().into_owned(), Some(dek));
     assert_eq!(
-        rapi.identity_load("dup".into())
-            .unwrap()
-            .identity_hash_hex,
+        rapi.identity_load("dup".into()).unwrap().identity_hash_hex,
         created.identity_hash_hex
     );
 

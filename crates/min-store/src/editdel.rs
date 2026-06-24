@@ -271,7 +271,8 @@ mod tests {
         let s = Store::open(&path, Some([0x88u8; 32])).unwrap();
         let peer = [0x99u8; 16];
         seed_inbox(&s, peer, 1.0);
-        s.inbox_set_edit(peer, 1.0, "новое".as_bytes(), 100).unwrap();
+        s.inbox_set_edit(peer, 1.0, "новое".as_bytes(), 100)
+            .unwrap();
         let raw: Vec<u8> = s
             .conn
             .query_row("SELECT edit_content FROM inbox LIMIT 1", [], |r| r.get(0))

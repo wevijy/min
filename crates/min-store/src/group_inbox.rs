@@ -167,8 +167,12 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let g1 = vec![1u8; 32];
         let g2 = vec![2u8; 32];
-        store.group_inbox_insert(&g1, [9u8; 16], false, b"in-g1", 1).unwrap();
-        store.group_inbox_insert(&g2, [9u8; 16], false, b"in-g2", 1).unwrap();
+        store
+            .group_inbox_insert(&g1, [9u8; 16], false, b"in-g1", 1)
+            .unwrap();
+        store
+            .group_inbox_insert(&g2, [9u8; 16], false, b"in-g2", 1)
+            .unwrap();
         let h1 = store.group_history(&g1, 100).unwrap();
         let h2 = store.group_history(&g2, 100).unwrap();
         assert_eq!(h1.len(), 1);
@@ -190,10 +194,18 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let g1 = vec![1u8; 32];
         let g2 = vec![2u8; 32];
-        store.group_inbox_insert(&g1, [9u8; 16], false, b"a", 100).unwrap();
-        store.group_inbox_insert(&g2, [9u8; 16], false, b"b", 200).unwrap();
-        store.group_inbox_insert(&g1, [9u8; 16], false, b"c", 300).unwrap();
-        store.group_inbox_insert(&g2, [9u8; 16], false, b"d", 400).unwrap();
+        store
+            .group_inbox_insert(&g1, [9u8; 16], false, b"a", 100)
+            .unwrap();
+        store
+            .group_inbox_insert(&g2, [9u8; 16], false, b"b", 200)
+            .unwrap();
+        store
+            .group_inbox_insert(&g1, [9u8; 16], false, b"c", 300)
+            .unwrap();
+        store
+            .group_inbox_insert(&g2, [9u8; 16], false, b"d", 400)
+            .unwrap();
         // Оставить 2 самых свежих (ts 400, 300) → удалить 2.
         let removed = store.group_inbox_gc(2).unwrap();
         assert_eq!(removed, 2);

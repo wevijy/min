@@ -201,9 +201,7 @@ impl<O: ChannelOutlet> Channel<O> {
     }
 
     /// `register_message_type` (:317) — пользовательский тип.
-    pub fn register_message_type<T: RegisterableMessage>(
-        &mut self,
-    ) -> Result<(), ChannelError> {
+    pub fn register_message_type<T: RegisterableMessage>(&mut self) -> Result<(), ChannelError> {
         self.register_internal::<T>(false)
     }
 
@@ -236,10 +234,7 @@ impl<O: ChannelOutlet> Channel<O> {
     /// сообщения (0..N). `Err` = пакет дропнут (severity-mapping:
     /// `NotRegistered`/`MessageDecode` — python LOG_ERROR; stale/dup —
     /// LOG_EXTREME → здесь `Ok(vec![])`, не ошибка протокола).
-    pub fn receive(
-        &mut self,
-        raw: &[u8],
-    ) -> Result<Vec<Box<dyn ChannelMessage>>, ChannelError> {
+    pub fn receive(&mut self, raw: &[u8]) -> Result<Vec<Box<dyn ChannelMessage>>, ChannelError> {
         // Envelope.unpack (:180-186): decode + поиск конструктора.
         let env = min_packet::channel::Envelope::from_bytes(raw)?;
         let sequence = env.sequence;
@@ -253,9 +248,8 @@ impl<O: ChannelOutlet> Channel<O> {
         // sequence «позади» next_rx_sequence (обычный int-compare, как
         // python — sequences 0..0xFFFF).
         if sequence < self.next_rx_sequence {
-            let window_overflow = ((self.next_rx_sequence as u32
-                + WINDOW_MAX as u32)
-                % SEQ_MODULUS) as u16;
+            let window_overflow =
+                ((self.next_rx_sequence as u32 + WINDOW_MAX as u32) % SEQ_MODULUS) as u16;
             if window_overflow < self.next_rx_sequence {
                 // +WINDOW_MAX перескочил 0: дроп только в «мёртвой зоне»
                 // (window_overflow, next_rx_sequence). seq <= overflow —
@@ -333,9 +327,7 @@ impl<O: ChannelOutlet> Channel<O> {
     /// `1.5^(tries-1) * max(rtt*2.5, 0.025) * (len(tx_ring)+1.5)` сек.
     fn packet_timeout(&self, tries: u32) -> Duration {
         let base = (self.outlet.rtt() * 2.5).max(0.025);
-        let secs = 1.5_f64.powi(tries as i32 - 1)
-            * base
-            * (self.tx_ring.len() as f64 + 1.5);
+        let secs = 1.5_f64.powi(tries as i32 - 1) * base * (self.tx_ring.len() as f64 + 1.5);
         Duration::from_secs_f64(secs)
     }
 
@@ -374,14 +366,11 @@ impl<O: ChannelOutlet> Channel<O> {
         // tx-sequence монотонна → append (:407, ordered-insert вырожд.).
         self.tx_ring.push_back(TxEnvelope {
             packet_id,
-            tries: 1, // :605 tries += 1 (с 0).
+            tries: 1,      // :605 tries += 1 (с 0).
             deadline: now, // перезапишем ниже (timeout от len с этим env).
         });
         let timeout = self.packet_timeout(1);
-        self.tx_ring
-            .back_mut()
-            .expect("just pushed")
-            .deadline = now + timeout;
+        self.tx_ring.back_mut().expect("just pushed").deadline = now + timeout;
         Ok(packet_id)
     }
 
@@ -389,11 +378,7 @@ impl<O: ChannelOutlet> Channel<O> {
     /// убрать envelope из tx_ring, окно растёт (`window < window_max`).
     /// adaptive RTT-rate-tracking = S2c (здесь нет).
     pub fn on_delivered(&mut self, packet_id: PacketId) {
-        if let Some(idx) = self
-            .tx_ring
-            .iter()
-            .position(|e| e.packet_id == packet_id)
-        {
+        if let Some(idx) = self.tx_ring.iter().position(|e| e.packet_id == packet_id) {
             self.tx_ring.remove(idx);
             if self.window < self.window_max {
                 self.window += 1; // :498-499.
@@ -415,8 +400,7 @@ impl<O: ChannelOutlet> Channel<O> {
             .collect();
 
         for pid in expired {
-            let Some(idx) = self.tx_ring.iter().position(|e| e.packet_id == pid)
-            else {
+            let Some(idx) = self.tx_ring.iter().position(|e| e.packet_id == pid) else {
                 continue; // уже убран (teardown/доставка) в этом тике.
             };
             // :578 guard — outlet говорит «доставлен» → как доставка.
@@ -567,16 +551,31 @@ mod tests {
 
     fn payloads(v: Vec<Box<dyn ChannelMessage>>) -> Vec<Vec<u8>> {
         v.into_iter()
-            .map(|m| m.as_any().downcast_ref::<TestMsg>().unwrap().payload.clone())
+            .map(|m| {
+                m.as_any()
+                    .downcast_ref::<TestMsg>()
+                    .unwrap()
+                    .payload
+                    .clone()
+            })
             .collect()
     }
 
     #[test]
     fn in_order_delivers_immediately() {
         let mut c = ch();
-        assert_eq!(payloads(c.receive(&frame(0, b"a")).unwrap()), vec![b"a".to_vec()]);
-        assert_eq!(payloads(c.receive(&frame(1, b"b")).unwrap()), vec![b"b".to_vec()]);
-        assert_eq!(payloads(c.receive(&frame(2, b"c")).unwrap()), vec![b"c".to_vec()]);
+        assert_eq!(
+            payloads(c.receive(&frame(0, b"a")).unwrap()),
+            vec![b"a".to_vec()]
+        );
+        assert_eq!(
+            payloads(c.receive(&frame(1, b"b")).unwrap()),
+            vec![b"b".to_vec()]
+        );
+        assert_eq!(
+            payloads(c.receive(&frame(2, b"c")).unwrap()),
+            vec![b"c".to_vec()]
+        );
     }
 
     #[test]
@@ -594,7 +593,10 @@ mod tests {
     #[test]
     fn gap_stalls_until_filled() {
         let mut c = ch();
-        assert_eq!(payloads(c.receive(&frame(0, b"0")).unwrap()), vec![b"0".to_vec()]);
+        assert_eq!(
+            payloads(c.receive(&frame(0, b"0")).unwrap()),
+            vec![b"0".to_vec()]
+        );
         assert!(payloads(c.receive(&frame(2, b"2")).unwrap()).is_empty());
         assert!(payloads(c.receive(&frame(3, b"3")).unwrap()).is_empty());
         // дыра seq=1 закрыта → слив [1,2,3].
@@ -607,7 +609,10 @@ mod tests {
     #[test]
     fn duplicate_sequence_dropped() {
         let mut c = ch();
-        assert_eq!(payloads(c.receive(&frame(0, b"x")).unwrap()), vec![b"x".to_vec()]);
+        assert_eq!(
+            payloads(c.receive(&frame(0, b"x")).unwrap()),
+            vec![b"x".to_vec()]
+        );
         // повтор seq=0 → is_new False → drop (пусто, не ошибка).
         assert!(c.receive(&frame(0, b"x-dup")).unwrap().is_empty());
         // буферизованный дубликат тоже: 2 пришёл, повтор 2 — drop.
@@ -625,7 +630,10 @@ mod tests {
         // seq=2 < 5; window_overflow=(5+48)%65536=53 >= 5 → else → drop.
         assert!(c.receive(&frame(2, b"stale")).unwrap().is_empty());
         // следующий ожидаемый (5) всё ещё доставляется нормально.
-        assert_eq!(payloads(c.receive(&frame(5, b"ok")).unwrap()), vec![b"ok".to_vec()]);
+        assert_eq!(
+            payloads(c.receive(&frame(5, b"ok")).unwrap()),
+            vec![b"ok".to_vec()]
+        );
     }
 
     #[test]
@@ -676,8 +684,14 @@ mod tests {
             vec![b"max".to_vec()]
         );
         // seq=0 теперь «следующий» (wrap), не stale → доставляется.
-        assert_eq!(payloads(c.receive(&frame(0, b"wrap0")).unwrap()), vec![b"wrap0".to_vec()]);
-        assert_eq!(payloads(c.receive(&frame(1, b"wrap1")).unwrap()), vec![b"wrap1".to_vec()]);
+        assert_eq!(
+            payloads(c.receive(&frame(0, b"wrap0")).unwrap()),
+            vec![b"wrap0".to_vec()]
+        );
+        assert_eq!(
+            payloads(c.receive(&frame(1, b"wrap1")).unwrap()),
+            vec![b"wrap1".to_vec()]
+        );
     }
 
     // ───────────────────────── S2b: send / window / retry ─────────────

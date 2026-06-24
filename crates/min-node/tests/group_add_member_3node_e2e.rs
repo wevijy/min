@@ -120,7 +120,9 @@ async fn add_member_3node_loopback() {
     let jb = tokio::spawn(async move { node_loop(tb, ctx_b).await });
 
     // --- Alice (client → Bob) ---
-    let alice_client = connect_persistent(&bob_addr, None).await.expect("alice connect");
+    let alice_client = connect_persistent(&bob_addr, None)
+        .await
+        .expect("alice connect");
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
@@ -139,7 +141,9 @@ async fn add_member_3node_loopback() {
     let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
 
     // --- Carol (client → Bob) ---
-    let carol_client = connect_persistent(&bob_addr, None).await.expect("carol connect");
+    let carol_client = connect_persistent(&bob_addr, None)
+        .await
+        .expect("carol connect");
     let (evc_tx, mut evc_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
     let ctx_c = NodeContext {
@@ -163,16 +167,16 @@ async fn add_member_3node_loopback() {
     //    run параллельно с другими TCP-loopback тестами (ble_relay,
     //    attachment, и т.п.) тяжёлый для CI.
     wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == bob_dest => {
-            Some(())
-        }
+        NodeEvent::AnnounceReceived {
+            destination_hash, ..
+        } if *destination_hash == bob_dest => Some(()),
         _ => None,
     })
     .await;
     wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == carol_dest => {
-            Some(())
-        }
+        NodeEvent::AnnounceReceived {
+            destination_hash, ..
+        } if *destination_hash == carol_dest => Some(()),
         _ => None,
     })
     .await;
@@ -200,18 +204,16 @@ async fn add_member_3node_loopback() {
         .await
         .unwrap();
 
-    let alice_group_id =
-        wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
-            _ => None,
-        })
-        .await;
-    let bob_group_id =
-        wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
-            _ => None,
-        })
-        .await;
+    let alice_group_id = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+        _ => None,
+    })
+    .await;
+    let bob_group_id = wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+        _ => None,
+    })
+    .await;
     assert_eq!(alice_group_id, bob_group_id, "F4 byte-equal group_id");
 
     // 3. F6 S2: Alice add Carol.
@@ -260,7 +262,10 @@ async fn add_member_3node_loopback() {
         _ => None,
     })
     .await;
-    assert_eq!(bob_committed.0, alice_group_id, "Bob commit applied to same group");
+    assert_eq!(
+        bob_committed.0, alice_group_id,
+        "Bob commit applied to same group"
+    );
     assert_eq!(bob_committed.1, 2, "Bob epoch 1→2 после Alice add Carol");
 
     // 4. Carol sends app-msg. Fan-out: Carol→Alice (relay) +

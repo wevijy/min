@@ -20,7 +20,7 @@ use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::{Zeroize, Zeroizing, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Длина усечённого хеша identity и destination — 16 байт (128 бит).
 pub const TRUNCATED_HASH_LEN: usize = 16;
@@ -428,7 +428,9 @@ fn build_hashing_name(app_name: &str, aspects: &[&str]) -> String {
     if aspects.is_empty() {
         app_name.to_string()
     } else {
-        let mut s = String::with_capacity(app_name.len() + 1 + aspects.iter().map(|a| a.len() + 1).sum::<usize>());
+        let mut s = String::with_capacity(
+            app_name.len() + 1 + aspects.iter().map(|a| a.len() + 1).sum::<usize>(),
+        );
         s.push_str(app_name);
         for aspect in aspects {
             s.push('.');

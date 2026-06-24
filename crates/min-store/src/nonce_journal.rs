@@ -64,9 +64,10 @@ impl Store {
     /// Удалить записи старше `ttl_ms`. Возвращает количество удалённых строк.
     pub fn nonce_journal_purge_expired(&mut self, now_ms: i64, ttl_ms: i64) -> Result<usize> {
         let cutoff = now_ms.saturating_sub(ttl_ms);
-        let n = self
-            .conn
-            .execute("DELETE FROM nonce_journal WHERE seen_at < ?1", params![cutoff])?;
+        let n = self.conn.execute(
+            "DELETE FROM nonce_journal WHERE seen_at < ?1",
+            params![cutoff],
+        )?;
         Ok(n)
     }
 }

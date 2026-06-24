@@ -76,7 +76,9 @@ async fn group_app_message_2node_loopback() {
     let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
 
     // --- node-A (Alice) ---
-    let client = connect_persistent(&addr, None).await.expect("alice connect");
+    let client = connect_persistent(&addr, None)
+        .await
+        .expect("alice connect");
     let cancel_a = CancellationToken::new();
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
@@ -191,7 +193,10 @@ async fn group_app_message_2node_loopback() {
     assert_eq!(bob_rx.0, alice_group_id, "bob: byte-equal group_id");
     // sender = LXMF delivery-dest отправителя (node.rs:837 `lxmf.source_hash`),
     // не identity-hash (python-LXMF compat).
-    assert_eq!(bob_rx.1, alice_dest_hash, "bob: sender = alice delivery-dest");
+    assert_eq!(
+        bob_rx.1, alice_dest_hash,
+        "bob: sender = alice delivery-dest"
+    );
     assert_eq!(bob_rx.2, plaintext, "bob: byte-equal plaintext");
 
     // 7. Alice должна получить SendReceipt{Delivered{Packet}} (fan-out

@@ -77,7 +77,9 @@ type PeerMap = Arc<Mutex<HashMap<SocketAddr, PeerOutbound>>>;
 /// сигнализирует, что поток упал с захваченным lock'ом. Продолжаем с тем же
 /// содержимым вместо каскадного аборта всего транспорта (PROD-POLISH).
 fn lock_peers(peers: &PeerMap) -> std::sync::MutexGuard<'_, HashMap<SocketAddr, PeerOutbound>> {
-    peers.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    peers
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Клонируемая часть `ServerHandle`, экспонирующая только send-операции.

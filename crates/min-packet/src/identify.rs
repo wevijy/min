@@ -77,7 +77,10 @@ impl IdentifyProof {
         pubkey64.copy_from_slice(&buf[..PUBKEY_LEN]);
         let mut signature = [0u8; SIGNATURE_LEN];
         signature.copy_from_slice(&buf[PUBKEY_LEN..]);
-        Ok(Self { pubkey64, signature })
+        Ok(Self {
+            pubkey64,
+            signature,
+        })
     }
 
     /// Сформировать `signed_data = link_id(16) ‖ pubkey64(64)` — то,
@@ -107,7 +110,8 @@ impl IdentifyProof {
             .map_err(|e| IdentifyError::BadKey(e.to_string()))?;
         let sig = Signature::from_bytes(&self.signature);
         let signed = self.signed_data(link_id);
-        vk.verify(&signed, &sig).map_err(|_| IdentifyError::BadSignature)
+        vk.verify(&signed, &sig)
+            .map_err(|_| IdentifyError::BadSignature)
     }
 }
 
@@ -159,7 +163,10 @@ mod tests {
         signed.extend_from_slice(&pubkey64);
         let sig = sk.sign(&signed).to_bytes();
 
-        let proof = IdentifyProof { pubkey64, signature: sig };
+        let proof = IdentifyProof {
+            pubkey64,
+            signature: sig,
+        };
         proof.verify(&link_id).expect("good sig must verify");
     }
 
@@ -177,7 +184,10 @@ mod tests {
         let mut sig = sk.sign(&signed).to_bytes();
         sig[0] ^= 0x01;
 
-        let proof = IdentifyProof { pubkey64, signature: sig };
+        let proof = IdentifyProof {
+            pubkey64,
+            signature: sig,
+        };
         assert_eq!(proof.verify(&link_id), Err(IdentifyError::BadSignature));
     }
 
@@ -194,7 +204,10 @@ mod tests {
         signed.extend_from_slice(&pubkey64);
         let sig = sk.sign(&signed).to_bytes();
 
-        let proof = IdentifyProof { pubkey64, signature: sig };
+        let proof = IdentifyProof {
+            pubkey64,
+            signature: sig,
+        };
         // Чужой link_id → не сходится.
         let other_link_id = [0xCDu8; LINK_ID_LEN];
         assert_eq!(

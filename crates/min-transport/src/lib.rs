@@ -15,19 +15,19 @@ pub mod tcp_client;
 pub mod tcp_server;
 pub mod transport;
 
-pub use ifac::{
-    apply_inbound, apply_outbound, derive_ifac_key, unwrap_inbound, wrap_outbound, IfacContext,
-    IFAC_SALT,
-};
-pub use tcp_client::{
-    connect_persistent, send_announce, ClientError, ClientEvent, IncomingPacket,
-    TcpAnnounceClient, TcpClientHandle, TcpClientSender, TcpClientSendError, PREAUTH_FRAG_MARKER,
-};
 pub use ble::{
     mock_ble_pair, mock_ble_pair_with_mtu, start_ble_transport, BleInbound, BleOutbound,
     BleRadioPort, BleTransportHandle, MockBlePair, DEFAULT_BLE_MTU, MOCK_PEER_A, MOCK_PEER_B,
 };
+pub use ifac::{
+    apply_inbound, apply_outbound, derive_ifac_key, unwrap_inbound, wrap_outbound, IfacContext,
+    IFAC_SALT,
+};
 pub use iface::Iface;
 pub use multi::{MultiTransport, TunnelTable};
+pub use tcp_client::{
+    connect_persistent, send_announce, ClientError, ClientEvent, IncomingPacket, TcpAnnounceClient,
+    TcpClientHandle, TcpClientSendError, TcpClientSender, PREAUTH_FRAG_MARKER,
+};
 pub use tcp_server::{serve, SendError, ServerEvent, ServerHandle, ServerSender};
 pub use transport::{Transport, TransportAddr, TransportEvent};

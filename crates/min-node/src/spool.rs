@@ -177,7 +177,10 @@ struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], SpoolError> {
-        let end = self.pos.checked_add(n).ok_or(SpoolError::BadRecord("overflow"))?;
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or(SpoolError::BadRecord("overflow"))?;
         if end > self.buf.len() {
             return Err(SpoolError::BadRecord("truncated"));
         }
@@ -220,7 +223,12 @@ impl<'a> Cursor<'a> {
 mod tests {
     use super::*;
 
-    fn sample(content: &[u8], title: Option<&[u8]>, ttl: Option<u32>, rq: Option<&[u8]>) -> SpoolRecord {
+    fn sample(
+        content: &[u8],
+        title: Option<&[u8]>,
+        ttl: Option<u32>,
+        rq: Option<&[u8]>,
+    ) -> SpoolRecord {
         SpoolRecord {
             source_hash: [0xAB; 16],
             title: title.map(|t| t.to_vec()),
@@ -252,7 +260,10 @@ mod tests {
     #[test]
     fn codec_roundtrip_with_attachments() {
         let mut rec = sample(b"see photo", Some(b"Bob"), Some(60), Some(b"q"));
-        rec.image = Some(("image/png".to_string(), vec![0x89, 0x50, 0x4E, 0x47, 0u8, 1, 2, 3]));
+        rec.image = Some((
+            "image/png".to_string(),
+            vec![0x89, 0x50, 0x4E, 0x47, 0u8, 1, 2, 3],
+        ));
         rec.file = Some(("doc.pdf".to_string(), vec![0xFF; 1024]));
         let back = SpoolRecord::decode(&rec.encode()).unwrap();
         assert_eq!(rec, back);
@@ -313,7 +324,10 @@ mod tests {
         rec.image = Some(("image/png".to_string(), vec![9; 16]));
         let bytes = rec.encode();
         for cut in [0, 1, 10, bytes.len() - 1] {
-            assert!(SpoolRecord::decode(&bytes[..cut]).is_err(), "cut={cut} should fail");
+            assert!(
+                SpoolRecord::decode(&bytes[..cut]).is_err(),
+                "cut={cut} should fail"
+            );
         }
     }
 
@@ -321,6 +335,9 @@ mod tests {
     fn decode_bad_version_rejected() {
         let mut bytes = sample(b"p", None, None, None).encode();
         bytes[0] = 9;
-        assert!(matches!(SpoolRecord::decode(&bytes), Err(SpoolError::BadVersion(9))));
+        assert!(matches!(
+            SpoolRecord::decode(&bytes),
+            Err(SpoolError::BadVersion(9))
+        ));
     }
 }

@@ -27,26 +27,22 @@ pub use channel::{
     SMT_STREAM_DATA, STREAM_ID_MAX,
 };
 pub use data::{
-    DataPacket, DataParseError, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
-    CONTEXT_RATCHET,
+    DataPacket, DataParseError, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE, CONTEXT_RATCHET,
 };
 pub use hdlc::{hdlc_decode_frame, hdlc_encode, split_hdlc_frames, HdlcError};
-pub use header::{PacketFlags, PacketType, DestinationType as PacketDestinationType, HeaderType, TransportType};
-pub use link::{
-    compute_link_id, parse_signalling, signalling_bytes, signed_data_for_proof, LinkParseError,
-    LinkProof, LinkRequest, LRPROOF_CONTEXT, LR_CONTEXT_NONE, MODE_AES256_CBC, RNS_MTU,
-    SIGNALLING_LEN,
+pub use header::{
+    DestinationType as PacketDestinationType, HeaderType, PacketFlags, PacketType, TransportType,
 };
 pub use identify::{
     IdentifyError, IdentifyProof, LINKIDENTIFY_CONTEXT, LINK_ID_LEN as IDENTIFY_LINK_ID_LEN,
     PROOF_DATA_LEN as IDENTIFY_PROOF_DATA_LEN, PUBKEY_LEN as IDENTIFY_PUBKEY_LEN,
 };
-pub use lrrtt::{decode_rtt, encode_rtt, LrrttError, LRRTT_CONTEXT};
-pub use request::{
-    truncated_hash as request_truncated_hash, Request, RequestCodecError, Response,
-    REQUEST_CONTEXT, RESPONSE_CONTEXT,
-    TRUNCATED_HASH_LEN as REQUEST_TRUNCATED_HASH_LEN,
+pub use link::{
+    compute_link_id, parse_signalling, signalling_bytes, signed_data_for_proof, LinkParseError,
+    LinkProof, LinkRequest, LRPROOF_CONTEXT, LR_CONTEXT_NONE, MODE_AES256_CBC, RNS_MTU,
+    SIGNALLING_LEN,
 };
+pub use lrrtt::{decode_rtt, encode_rtt, LrrttError, LRRTT_CONTEXT};
 pub use path::{
     path_request_destination_hash, PathParseError, PathRequest, PATH_REQUEST_CONTEXT,
     PATH_REQUEST_FULL_NAME, TAG_LEN,
@@ -54,6 +50,10 @@ pub use path::{
 pub use proof::{
     compute_packet_hash, ProofKind, ProofPacket, ProofParseError, PROOF_CONTEXT_LXMF,
     PROOF_CONTEXT_PACKET, PROOF_PACKET_LEN, SIGNATURE_LEN,
+};
+pub use request::{
+    truncated_hash as request_truncated_hash, Request, RequestCodecError, Response,
+    REQUEST_CONTEXT, RESPONSE_CONTEXT, TRUNCATED_HASH_LEN as REQUEST_TRUNCATED_HASH_LEN,
 };
 pub use resource::{
     compose_adv_flags, decompose_adv_flags, pack_resource_cancel, pack_resource_hmu,

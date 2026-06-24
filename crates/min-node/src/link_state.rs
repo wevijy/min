@@ -280,7 +280,12 @@ pub fn build_keepalive_packet(
     derived_key: &[u8; 64],
 ) -> Result<DataPacket, min_crypto::TokenError> {
     // Probe (0xFF) шлёт ТОЛЬКО initiator ⇒ dir=Initiator.
-    build_keepalive_with(link_id, derived_key, min_crypto::LINK_DIR_INITIATOR, KEEPALIVE_PROBE)
+    build_keepalive_with(
+        link_id,
+        derived_key,
+        min_crypto::LINK_DIR_INITIATOR,
+        KEEPALIVE_PROBE,
+    )
 }
 
 /// Построить keepalive-ОТВЕТ (echo, payload `0xFE`): responder шлёт его
@@ -291,7 +296,12 @@ pub fn build_keepalive_reply_packet(
     derived_key: &[u8; 64],
 ) -> Result<DataPacket, min_crypto::TokenError> {
     // Echo-reply (0xFE) шлёт ТОЛЬКО responder ⇒ dir=Responder.
-    build_keepalive_with(link_id, derived_key, min_crypto::LINK_DIR_RESPONDER, KEEPALIVE_REPLY)
+    build_keepalive_with(
+        link_id,
+        derived_key,
+        min_crypto::LINK_DIR_RESPONDER,
+        KEEPALIVE_REPLY,
+    )
 }
 
 /// WIRE-CRYPTO-2 S4: keepalive payload через `seal_link` (flags=0, без ratchet).
@@ -333,12 +343,24 @@ pub fn build_identify_packet(
     signed[..LINK_ID_LEN].copy_from_slice(&link_id);
     signed[LINK_ID_LEN..].copy_from_slice(&pubkey64);
     let signature = me.sign(&signed);
-    let proof = IdentifyProof { pubkey64, signature };
+    let proof = IdentifyProof {
+        pubkey64,
+        signature,
+    };
     let plain = proof.pack();
     // IDENTIFY шлёт ТОЛЬКО initiator ⇒ dir=Initiator.
-    let cipher =
-        min_crypto::seal_link(derived_key, &link_id, min_crypto::LINK_DIR_INITIATOR, 0, &plain);
-    Ok(DataPacket::new_for_link(link_id, cipher, LINKIDENTIFY_CONTEXT))
+    let cipher = min_crypto::seal_link(
+        derived_key,
+        &link_id,
+        min_crypto::LINK_DIR_INITIATOR,
+        0,
+        &plain,
+    );
+    Ok(DataPacket::new_for_link(
+        link_id,
+        cipher,
+        LINKIDENTIFY_CONTEXT,
+    ))
 }
 
 /// Построить LINKCLOSE-пакет: DataPacket(LINK, context=0xFC, payload=wrap(encrypt(link_id))).
@@ -395,7 +417,12 @@ mod tests {
         // Через KEEPALIVE (360s) тишины → keepalive должен быть отправлен.
         let t1 = t0 + KEEPALIVE;
         let actions = reg.tick(t1);
-        assert_eq!(actions, vec![TickAction::SendKeepalive { link_id: [0xAB; 16] }]);
+        assert_eq!(
+            actions,
+            vec![TickAction::SendKeepalive {
+                link_id: [0xAB; 16]
+            }]
+        );
     }
 
     #[test]
@@ -439,7 +466,9 @@ mod tests {
         assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
         // SendTeardown ещё нет (grace не прошёл).
         assert!(
-            !actions.iter().any(|a| matches!(a, TickAction::SendTeardown { .. })),
+            !actions
+                .iter()
+                .any(|a| matches!(a, TickAction::SendTeardown { .. })),
             "{actions:?}"
         );
     }
@@ -515,7 +544,9 @@ mod tests {
         // ещё 360s не прошло).
         let actions = reg.tick(t1 + Duration::from_secs(100));
         assert!(
-            !actions.iter().any(|a| matches!(a, TickAction::SendKeepalive { .. })),
+            !actions
+                .iter()
+                .any(|a| matches!(a, TickAction::SendKeepalive { .. })),
             "{actions:?}"
         );
 

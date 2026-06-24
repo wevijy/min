@@ -20,11 +20,7 @@ use min_store::Store;
 ///
 /// Stamp-валидация **не делается** (нода не видит plaintext, advisor) —
 /// defer to recipient-side enforce_stamps.
-pub fn ingest_propagation_envelope(
-    store: &Store,
-    envelope_bytes: &[u8],
-    now_ms: i64,
-) -> bool {
+pub fn ingest_propagation_envelope(store: &Store, envelope_bytes: &[u8], now_ms: i64) -> bool {
     use min_crypto::propagation::parse_envelope_outer;
     use sha2::{Digest, Sha256};
 
@@ -70,12 +66,9 @@ pub fn ingest_propagation_batch(
     let messages = &messages[..messages.len().min(MAX_BATCH_INGEST)];
     let mut stored = 0usize;
     for raw in messages {
-        if enforce_stamps
-            && !crate::stamp::validate_pn_stamp(raw, crate::stamp::MIN_ACCEPTED_COST)
+        if enforce_stamps && !crate::stamp::validate_pn_stamp(raw, crate::stamp::MIN_ACCEPTED_COST)
         {
-            tracing::warn!(
-                "propagation ingest: invalid LXMF stamp-PoW — drop (SEC-2 enforce)"
-            );
+            tracing::warn!("propagation ingest: invalid LXMF stamp-PoW — drop (SEC-2 enforce)");
             continue;
         }
         let parsed = match min_lxmf::parse(raw) {
@@ -158,7 +151,10 @@ mod tests {
         let n = ingest_propagation_batch(&store, &[garbage, good.clone()], 500, false);
         assert_eq!(n, 1);
         assert_eq!(
-            store.propagation_list_for_dest(&dest_hash(&bob)).unwrap().len(),
+            store
+                .propagation_list_for_dest(&dest_hash(&bob))
+                .unwrap()
+                .len(),
             1
         );
     }

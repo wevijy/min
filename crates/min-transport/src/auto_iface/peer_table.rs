@@ -68,7 +68,10 @@ impl PeerTable {
 
     /// Default timings из reference RNS.
     pub fn with_default_timings() -> Self {
-        Self::new(super::group::PEERING_TIMEOUT, super::group::REVERSE_PEERING_INTERVAL)
+        Self::new(
+            super::group::PEERING_TIMEOUT,
+            super::group::REVERSE_PEERING_INTERVAL,
+        )
     }
 
     /// Применить multicast event. Возвращает [`PeerEvent::Connected`] только при
@@ -186,10 +189,7 @@ mod tests {
 
     #[test]
     fn tick_drops_expired_peers() {
-        let mut table = PeerTable::new(
-            Duration::from_secs(22),
-            Duration::from_millis(5200),
-        );
+        let mut table = PeerTable::new(Duration::from_secs(22), Duration::from_millis(5200));
         let t0 = Instant::now();
         let _ = table.apply_event(alive("fe80::1", 2, t0));
 
@@ -201,22 +201,26 @@ mod tests {
         // Через 23s — пир expired.
         let outcome = table.tick(t0 + Duration::from_secs(23));
         assert_eq!(outcome.disconnected.len(), 1);
-        assert_eq!(outcome.disconnected[0], "fe80::1".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(
+            outcome.disconnected[0],
+            "fe80::1".parse::<Ipv6Addr>().unwrap()
+        );
         assert!(table.is_empty());
     }
 
     #[test]
     fn tick_does_not_reverse_immediately_after_first_seen() {
-        let mut table = PeerTable::new(
-            Duration::from_secs(22),
-            Duration::from_millis(5200),
-        );
+        let mut table = PeerTable::new(Duration::from_secs(22), Duration::from_millis(5200));
         let t0 = Instant::now();
         let _ = table.apply_event(alive("fe80::1", 2, t0));
 
         // Сразу после first-seen реверс не должен идти (фиктивный last_reverse_sent=t0).
         let outcome = table.tick(t0);
-        assert!(outcome.reverse_targets.is_empty(), "{:?}", outcome.reverse_targets);
+        assert!(
+            outcome.reverse_targets.is_empty(),
+            "{:?}",
+            outcome.reverse_targets
+        );
 
         // Через 3 секунды — ещё рано.
         let outcome = table.tick(t0 + Duration::from_secs(3));
@@ -225,16 +229,16 @@ mod tests {
         // Через 6 секунд — пора реверсить.
         let outcome = table.tick(t0 + Duration::from_secs(6));
         assert_eq!(outcome.reverse_targets.len(), 1);
-        assert_eq!(outcome.reverse_targets[0].0, "fe80::1".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(
+            outcome.reverse_targets[0].0,
+            "fe80::1".parse::<Ipv6Addr>().unwrap()
+        );
         assert_eq!(outcome.reverse_targets[0].1, 2);
     }
 
     #[test]
     fn mark_reverse_sent_postpones_next_reverse() {
-        let mut table = PeerTable::new(
-            Duration::from_secs(22),
-            Duration::from_millis(5200),
-        );
+        let mut table = PeerTable::new(Duration::from_secs(22), Duration::from_millis(5200));
         let t0 = Instant::now();
         let _ = table.apply_event(alive("fe80::1", 2, t0));
 
@@ -257,10 +261,7 @@ mod tests {
 
     #[test]
     fn expired_peer_is_not_in_reverse_targets() {
-        let mut table = PeerTable::new(
-            Duration::from_secs(22),
-            Duration::from_millis(5200),
-        );
+        let mut table = PeerTable::new(Duration::from_secs(22), Duration::from_millis(5200));
         let t0 = Instant::now();
         let _ = table.apply_event(alive("fe80::1", 2, t0));
 
@@ -283,7 +284,10 @@ mod tests {
         let _ = table.apply_event(alive("fe80::2", 2, t1));
 
         let outcome = table.tick(t0 + Duration::from_secs(25));
-        assert_eq!(outcome.disconnected, vec!["fe80::1".parse::<Ipv6Addr>().unwrap()]);
+        assert_eq!(
+            outcome.disconnected,
+            vec!["fe80::1".parse::<Ipv6Addr>().unwrap()]
+        );
         assert_eq!(table.len(), 1);
     }
 }

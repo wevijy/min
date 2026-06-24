@@ -192,8 +192,7 @@ impl HandshakeResponder {
 // ---- Codecs ----
 
 /// Полная длина BUNDLE_REQUEST на проводе (subtype + dest_hash + bundle).
-pub const BUNDLE_REQUEST_WIRE_LEN: usize =
-    1 + INITIATOR_DEST_HASH_LEN + PQXDH_BUNDLE_WIRE_LEN;
+pub const BUNDLE_REQUEST_WIRE_LEN: usize = 1 + INITIATOR_DEST_HASH_LEN + PQXDH_BUNDLE_WIRE_LEN;
 
 fn encode_bundle_request(
     initiator_dest_hash: &[u8; INITIATOR_DEST_HASH_LEN],
@@ -229,11 +228,7 @@ fn decode_bundle_request(
     Ok((dest_hash, bundle))
 }
 
-fn encode_response_and_kp(
-    response: &ResponderResponse,
-    psk_id: &[u8],
-    kp_bytes: &[u8],
-) -> Vec<u8> {
+fn encode_response_and_kp(response: &ResponderResponse, psk_id: &[u8], kp_bytes: &[u8]) -> Vec<u8> {
     let rw = response.to_wire_bytes();
     let mut out = Vec::with_capacity(1 + rw.len() + 4 + psk_id.len() + 4 + kp_bytes.len());
     out.push(HS_TYPE_RESPONSE_AND_KP);

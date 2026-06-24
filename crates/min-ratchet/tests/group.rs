@@ -80,7 +80,8 @@ fn remove_member_blocks_forward_secrecy() {
     let mut bob = Session::join_from_welcome(bob_id, &add_bob.welcome).expect("bob joins");
 
     let add_charlie = alice.add_member(&charlie_kp).expect("+charlie");
-    bob.apply_commit(&add_charlie.commit).expect("bob apply +charlie");
+    bob.apply_commit(&add_charlie.commit)
+        .expect("bob apply +charlie");
     let mut charlie =
         Session::join_from_welcome(charlie_id, &add_charlie.welcome).expect("charlie joins");
 
@@ -103,12 +104,12 @@ fn remove_member_blocks_forward_secrecy() {
         "оставшиеся участники продолжают читать"
     );
 
-    let charlie_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        charlie.decrypt(&ct)
-    }));
+    let charlie_result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| charlie.decrypt(&ct)));
     match charlie_result {
         Ok(Ok(_)) => panic!("removed Charlie НЕ должен расшифровать epoch-3 сообщение"),
-        Ok(Err(_)) | Err(_) => { /* ожидаемо: либо graceful error, либо openmls 0.8.1 AEAD-assert-panic */ }
+        Ok(Err(_)) | Err(_) => { /* ожидаемо: либо graceful error, либо openmls 0.8.1 AEAD-assert-panic */
+        }
     }
 }
 
@@ -122,7 +123,10 @@ fn five_party_smoke() {
         .iter()
         .map(|l| Identity::new(l).expect("id"))
         .collect();
-    let others_kp: Vec<Vec<u8>> = others_ids.iter().map(|id| id.keypackage().expect("kp")).collect();
+    let others_kp: Vec<Vec<u8>> = others_ids
+        .iter()
+        .map(|id| id.keypackage().expect("kp"))
+        .collect();
 
     let mut alice = Session::create_group(alice_id).expect("alice");
     let mut joined: Vec<Session> = Vec::new();

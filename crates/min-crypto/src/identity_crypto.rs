@@ -69,7 +69,10 @@ pub fn encrypt(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
 
 /// Расшифровать envelope `my_identity`'ом. Fail-closed по suite_tag и AEAD-тегу
 /// (без legacy-fallback'а).
-pub fn decrypt(my_identity: &PrivateIdentity, envelope: &[u8]) -> Result<Vec<u8>, IdentityCryptoError> {
+pub fn decrypt(
+    my_identity: &PrivateIdentity,
+    envelope: &[u8],
+) -> Result<Vec<u8>, IdentityCryptoError> {
     if envelope.len() < MIN_ENVELOPE_LEN {
         return Err(IdentityCryptoError::EnvelopeTooShort {
             got: envelope.len(),
@@ -101,7 +104,12 @@ mod tests {
     #[test]
     fn encrypt_decrypt_roundtrip() {
         let recipient = PrivateIdentity::generate();
-        for plain in [b"".as_ref(), b"a".as_ref(), b"Hello, mesh!".as_ref(), &[0xABu8; 200]] {
+        for plain in [
+            b"".as_ref(),
+            b"a".as_ref(),
+            b"Hello, mesh!".as_ref(),
+            &[0xABu8; 200],
+        ] {
             let envelope = encrypt(&recipient.public(), plain);
             let out = decrypt(&recipient, &envelope).unwrap();
             assert_eq!(out, plain);

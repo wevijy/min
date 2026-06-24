@@ -131,7 +131,12 @@ impl IncomingPerSourceLimiter {
 
     /// Тестовая инъекция cap'ов — production-call всегда `new()`.
     pub fn with_caps(capacity: u32, window: Duration, max_sources: usize) -> Self {
-        Self { buckets: HashMap::new(), capacity, window, max_sources }
+        Self {
+            buckets: HashMap::new(),
+            capacity,
+            window,
+            max_sources,
+        }
     }
 
     /// `true` — пакет принять; `false` — отказать. Семантика fixed-window:
@@ -151,7 +156,13 @@ impl IncomingPerSourceLimiter {
         }
         // Новый source — учесть cap на размер карты перед insert.
         self.evict_oldest_if_full();
-        self.buckets.insert(from, SourceBucket { count: 1, window_start: now });
+        self.buckets.insert(
+            from,
+            SourceBucket {
+                count: 1,
+                window_start: now,
+            },
+        );
         true
     }
 

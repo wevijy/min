@@ -378,16 +378,27 @@ impl ResourceLinkContext {
     /// (`flags=0`, не ratchet). `dir` = наш `tx_dir`. Внутренний part-Token
     /// (SDU) остаётся под этим слоем (defense-in-depth, scope-граница S4b).
     fn outer_seal(&self, plain: &[u8]) -> Vec<u8> {
-        min_crypto::seal_link(&self.state.derived_key, &self.link_id, self.role.tx_dir(), 0, plain)
+        min_crypto::seal_link(
+            &self.state.derived_key,
+            &self.link_id,
+            self.role.tx_dir(),
+            0,
+            plain,
+        )
     }
 
     /// S4 зеркало [`Self::outer_seal`]: open входящего resource-payload.
     /// `dir` = наш `rx_dir` (= tx_dir пира; anti-reflection). `Err` ⇒ caller
     /// отбрасывает пакет (keep-link), как раньше при Token-decrypt-fail.
     fn outer_open(&self, wire: &[u8]) -> Result<Vec<u8>, ()> {
-        min_crypto::open_link(&self.state.derived_key, &self.link_id, self.role.rx_dir(), wire)
-            .map(|(_flags, plain)| plain)
-            .map_err(|_| ())
+        min_crypto::open_link(
+            &self.state.derived_key,
+            &self.link_id,
+            self.role.rx_dir(),
+            wire,
+        )
+        .map(|(_flags, plain)| plain)
+        .map_err(|_| ())
     }
 
     /// Начать отправку `data` как Resource, привязав к
@@ -404,7 +415,8 @@ impl ResourceLinkContext {
         outbox_id: i64,
     ) -> Result<OutPacket, String> {
         let (rhash, (ctx, adv_plain)) =
-            self.state.start_send(data, prefix_random, resource_random)?;
+            self.state
+                .start_send(data, prefix_random, resource_random)?;
         self.outgoing_ids.insert(rhash, (send_id, outbox_id));
         Ok((ctx, self.outer_seal(&adv_plain)))
     }
@@ -598,8 +610,7 @@ mod tests {
 
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_dest =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         // ~6 KB изображение → заведомо multi-part Resource (SDU=431).
         let mut img = vec![0u8; 6144];
@@ -660,7 +671,10 @@ mod tests {
         let parsed = min_lxmf::parse(&got).expect("parse signed-LXMF");
         assert_eq!(parsed.content, b"photo");
         assert_eq!(parsed.image.as_ref().map(|(t, _)| t.as_str()), Some("png"));
-        assert_eq!(parsed.image.as_ref().map(|(_, b)| b.as_slice()), Some(img.as_slice()));
+        assert_eq!(
+            parsed.image.as_ref().map(|(_, b)| b.as_slice()),
+            Some(img.as_slice())
+        );
         min_lxmf::verify(&parsed, &alice.public(), &got).expect("signature verifies");
         assert_eq!(
             delivered,
@@ -749,7 +763,10 @@ mod tests {
             .start_send(&payload, &[1, 2, 3, 4], &[9, 8, 7, 6])
             .expect("start_send");
         let got = pump_lossy(&mut a, &mut b, adv, 3);
-        assert_eq!(got, payload, "потерянный part восстановлен через tick re-request");
+        assert_eq!(
+            got, payload,
+            "потерянный part восстановлен через tick re-request"
+        );
     }
 
     /// P2 (roadmap §4.3): сильно сжимаемый Resource идёт через bz2

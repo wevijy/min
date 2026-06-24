@@ -113,7 +113,9 @@ async fn remove_member_3node_loopback() {
     let jb = tokio::spawn(async move { node_loop(tb, ctx_b).await });
 
     // --- Alice (client → Bob) ---
-    let alice_client = connect_persistent(&bob_addr, None).await.expect("alice connect");
+    let alice_client = connect_persistent(&bob_addr, None)
+        .await
+        .expect("alice connect");
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
@@ -132,7 +134,9 @@ async fn remove_member_3node_loopback() {
     let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
 
     // --- Carol (client → Bob) ---
-    let carol_client = connect_persistent(&bob_addr, None).await.expect("carol connect");
+    let carol_client = connect_persistent(&bob_addr, None)
+        .await
+        .expect("carol connect");
     let (evc_tx, mut evc_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
     let ctx_c = NodeContext {
@@ -152,16 +156,16 @@ async fn remove_member_3node_loopback() {
 
     // 1. Mutual discovery.
     wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == bob_dest => {
-            Some(())
-        }
+        NodeEvent::AnnounceReceived {
+            destination_hash, ..
+        } if *destination_hash == bob_dest => Some(()),
         _ => None,
     })
     .await;
     wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == carol_dest => {
-            Some(())
-        }
+        NodeEvent::AnnounceReceived {
+            destination_hash, ..
+        } if *destination_hash == carol_dest => Some(()),
         _ => None,
     })
     .await;
@@ -215,9 +219,10 @@ async fn remove_member_3node_loopback() {
     .await;
     // Bob применил Commit (epoch 1→2).
     wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCommitApplied { group_id, new_epoch } if group_id == &alice_gid => {
-            (*new_epoch == 2).then_some(())
-        }
+        NodeEvent::GroupCommitApplied {
+            group_id,
+            new_epoch,
+        } if group_id == &alice_gid => (*new_epoch == 2).then_some(()),
         _ => None,
     })
     .await;
@@ -227,10 +232,7 @@ async fn remove_member_3node_loopback() {
             group_id,
             member_dest_hash,
             new_epoch,
-        } if group_id == &alice_gid
-            && *member_dest_hash == carol_dest
-            && *new_epoch == 2 =>
-        {
+        } if group_id == &alice_gid && *member_dest_hash == carol_dest && *new_epoch == 2 => {
             Some(())
         }
         _ => None,
@@ -261,9 +263,10 @@ async fn remove_member_3node_loopback() {
 
     // 4b. Carol applied Commit (Bob удалён из её TreeKEM); epoch=3.
     wait_for(&mut evc_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCommitApplied { group_id, new_epoch } if group_id == &alice_gid => {
-            (*new_epoch == 3).then_some(())
-        }
+        NodeEvent::GroupCommitApplied {
+            group_id,
+            new_epoch,
+        } if group_id == &alice_gid => (*new_epoch == 3).then_some(()),
         _ => None,
     })
     .await;

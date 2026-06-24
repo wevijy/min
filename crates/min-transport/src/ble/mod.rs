@@ -16,6 +16,5 @@ pub use fragment::{
 };
 pub use mock::{mock_ble_pair, mock_ble_pair_with_mtu, MockBlePair, MOCK_PEER_A, MOCK_PEER_B};
 pub use transport_handle::{
-    start_ble_transport, BleInbound, BleOutbound, BleRadioPort, BleTransportHandle,
-    DEFAULT_BLE_MTU,
+    start_ble_transport, BleInbound, BleOutbound, BleRadioPort, BleTransportHandle, DEFAULT_BLE_MTU,
 };

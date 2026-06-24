@@ -23,7 +23,9 @@ fn lxmf_stamp_golden_byte_exact() {
     let root: Value = serde_json::from_str(VECTORS).expect("parse lxmf_stamp_vectors.json");
 
     // (1) umsgpack-tripwire — packer обязан совпасть ДО workblock-теста.
-    let ump = root["umsgpack_smallint"].as_object().expect("umsgpack_smallint");
+    let ump = root["umsgpack_smallint"]
+        .as_object()
+        .expect("umsgpack_smallint");
     for (n_str, hex_v) in ump {
         let n: u32 = n_str.parse().unwrap();
         assert_eq!(
@@ -71,10 +73,8 @@ fn lxmf_stamp_golden_byte_exact() {
     }
 
     // (5) guard: transient_data <= LXMF_OVERHEAD+STAMP_SIZE → invalid pre-PoW.
-    let short_td = hex::decode(
-        root["guard_too_short"]["transient_data"].as_str().unwrap(),
-    )
-    .unwrap();
+    let short_td =
+        hex::decode(root["guard_too_short"]["transient_data"].as_str().unwrap()).unwrap();
     assert!(
         !validate_pn_stamp(&short_td, min_cost),
         "too-short transient_data must be rejected before PoW"

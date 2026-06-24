@@ -126,10 +126,7 @@ pub enum NodeEvent {
     PeerDisconnected { addr: PeerAddr },
     /// Link-сессия установлена. Emit'ится после `link_registry.insert`,
     /// даже если LP send_to упал — local state считает link активным.
-    LinkEstablished {
-        link_id: [u8; 16],
-        role: LinkRole,
-    },
+    LinkEstablished { link_id: [u8; 16], role: LinkRole },
     /// G7: initiator успешно идентифицировался через `LINK_IDENTIFY` proof
     /// (signature Ed25519 над `link_id ‖ pubkey64` валидна). Mirror python-rns
     /// `Link.set_remote_identity()`. UI/app может lock'нуть TOFU-binding для
@@ -143,17 +140,11 @@ pub enum NodeEvent {
     /// A-S4c2: PQXDH→MLS secure session с пиром установлен (1:1). UI рисует
     /// shield-индикатор (A-S4d). `dest_hash` = LXMF dest пира. `role`
     /// Initiator/Responder — кто кому отправил BUNDLE_REQUEST.
-    SecureSessionEstablished {
-        dest_hash: [u8; 16],
-        role: LinkRole,
-    },
+    SecureSessionEstablished { dest_hash: [u8; 16], role: LinkRole },
     /// A-S4c2: secure session НЕ установлен (timeout / identity-binding /
     /// MLS-join-error / LP rejected). UI должен снять «устанавливается…»
     /// и оставить shield серым. `reason` — короткая диагностика.
-    SecureSessionFailed {
-        dest_hash: [u8; 16],
-        reason: String,
-    },
+    SecureSessionFailed { dest_hash: [u8; 16], reason: String },
     /// A-S1 S3: responder обнаружил MLS-state drift через restore-LR пира.
     /// Эпохи совпадают, но `state_fingerprint` расходится — типично из-за
     /// orphan Commit'а у одной из сторон. **Silent на wire** (LP НЕ
@@ -169,29 +160,20 @@ pub enum NodeEvent {
     /// `send_id` совпадает с тем, что вернул `NodeApi::send_lxmf` caller'у.
     /// `Delivered` эмитится **дважды** — отдельно для Packet и Lxmf PROOF,
     /// caller может игнорировать промежуточный Packet-вариант.
-    SendReceipt {
-        send_id: String,
-        status: SendStatus,
-    },
+    SendReceipt { send_id: String, status: SendStatus },
     /// MSGR-ATTACH-progress: прогресс отправки крупного вложения через
     /// Resource-over-Link (sender-side). `progress ∈ [0.0..1.0]`. Эмитится
     /// после каждого REQ-батча (~30+ part'ов = 1 событие). UI показывает
     /// `LinearProgressIndicator` в Bubble отправителя. **Sender-side only;**
     /// recipient-side progress — `ResourceReceiveProgress` ниже.
-    ResourceSendProgress {
-        send_id: String,
-        progress: f32,
-    },
+    ResourceSendProgress { send_id: String, progress: f32 },
     /// MSGR-ATTACH-progress-rx: прогресс ПРИЁМА крупного вложения через
     /// Resource-over-Link (recipient-side). `progress ∈ [0.0..1.0]`.
     /// Эмитится после каждого продвигающего part'а. У receiver'а нет
     /// send_id (его присвоил отправитель), ключ = `rhash_hex`
     /// (32 байта hex). UI рисует placeholder при первом событии,
     /// удаляет когда LxmfReceived с completed payload приходит.
-    ResourceReceiveProgress {
-        rhash_hex: String,
-        progress: f32,
-    },
+    ResourceReceiveProgress { rhash_hex: String, progress: f32 },
     /// MSGR-READ: incoming read-receipt применён — UI должен пометить
     /// outbox-сообщения к `peer_hash` с `lxmf_timestamp_f64 <= read_to_f64`
     /// как прочитанные (✓✓ blue). `count` = число помеченных строк
@@ -209,10 +191,7 @@ pub enum NodeEvent {
     /// после этого React (mine self-react И peer→моё) работает live
     /// без рестарта. Эмитится из 4 сайтов: HIT send-path (2), MISS-
     /// resume (2); send_id всегда в scope.
-    OutboxLxmfTimestampSet {
-        send_id: String,
-        ts_f64: f64,
-    },
+    OutboxLxmfTimestampSet { send_id: String, ts_f64: f64 },
     /// MSGR-REACT: реакция применена к outbox/inbox-строке (моей при
     /// local-echo SendReaction OR peer'овой при incoming wire). UI
     /// обновляет реакцию у targeted-msg. `side` = Mine (наша реакция)
@@ -269,9 +248,7 @@ pub enum NodeEvent {
     /// GROUP-remove-wire: меня удалили из roster R. node.rs выполнил
     /// `roster_delete(R)` локально. UI закрывает RosterViewScreen и
     /// скрывает roster из списка. Sender верифицирован как owner.
-    RosterRemovedSelf {
-        roster_id_hex: String,
-    },
+    RosterRemovedSelf { roster_id_hex: String },
     /// GROUP-FS F4: MLS-группа создана локально (либо через
     /// `NodeCommand::CreateGroup`, либо после успешного
     /// `handle_welcome` от owner'а). `group_id` — `Session::group_id_bytes`
@@ -323,10 +300,7 @@ pub enum NodeEvent {
     /// member продвинулся к новой epoch). UI рисует «состав группы
     /// обновлён». В F11 разрешается в конкретное событие add/remove
     /// через diff с предыдущим snapshot'ом (F9 carry).
-    GroupCommitApplied {
-        group_id: Vec<u8>,
-        new_epoch: u64,
-    },
+    GroupCommitApplied { group_id: Vec<u8>, new_epoch: u64 },
     /// GROUP-FS F8 S1: член удалён из группы (owner-side эмит после
     /// успешного `remove_member` + Commit fan-out). UI рисует «X удалил
     /// Y». `new_epoch` — текущая epoch после Remove-Commit (mirror
@@ -341,9 +315,7 @@ pub enum NodeEvent {
     /// Локальный state группы дропнут (`GroupRegistry.groups.remove` +
     /// `mls_groups.delete`); UI должен убрать чат из списка. После эмита
     /// группа уже unrecoverable локально.
-    GroupLeft {
-        group_id: Vec<u8>,
-    },
+    GroupLeft { group_id: Vec<u8> },
     /// GROUP-FS F8 S2: receiver-side эмит после incoming `min:mls_left`
     /// hint от уходящего члена. UI рисует «X покинул(а) группу».
     /// **НЕ Commit-обработка** — owner может вручную сделать
@@ -364,9 +336,7 @@ pub enum NodeEvent {
     /// и drop'нул local entry. UI рисует «вас удалили из X» и убирает чат
     /// из списка активных. После эмита группа локально tombstone'нута
     /// (mirror `GroupLeft` self-action, но инициированная owner'ом).
-    GroupKicked {
-        group_id: Vec<u8>,
-    },
+    GroupKicked { group_id: Vec<u8> },
     /// GROUP-ROLES S3: эмит после применённого incoming `min:role_change`
     /// (verified actor с достаточными правами + иерархия прошли `can`;
     /// роль `target_dest_hash` записана в blob V4 и заперсищена). UI
@@ -419,10 +389,7 @@ pub enum NodeEvent {
     /// GROUP-FS F10 S4: ack после успешного `GenerateInviteToken`. UI
     /// строит QR-URL `min://invite?gid=<group_id_hex>&inviter=<self_hex>&token=<token_hex>`
     /// и показывает QR-код для off-band передачи.
-    InviteTokenGenerated {
-        group_id: Vec<u8>,
-        token: [u8; 32],
-    },
+    InviteTokenGenerated { group_id: Vec<u8>, token: [u8; 32] },
     /// GROUP-FS F10 S4: incoming `min:qr_invite` от scanner'а validated.
     /// Owner-side эмит ДО обычного AddGroupMember flow (kp_req будет
     /// отправлен следом). UI: «X принял ваш invite» logging-only.
@@ -609,9 +576,7 @@ pub enum NodeCommand {
     /// (≥5s между отправками) делается на Android-стороне; здесь fire-and-
     /// forget HIT-only — typing волатильный, в propagation не сваливаем.
     /// Receiver видит → 8s indicator.
-    SendTyping {
-        peer_hash: [u8; 16],
-    },
+    SendTyping { peer_hash: [u8; 16] },
     /// SCRSEC-2 A (screen-policy): послать пиру текущую политику A
     /// (`min:noss=<no_screenshot>`). HIT-only opportunistic (volatile sync,
     /// в propagation не сваливаем; path-miss → silent drop). Шлётся на
@@ -622,9 +587,7 @@ pub enum NodeCommand {
     },
     /// SCRSEC-2 уведомление: сообщить пиру «я сделал скриншот»
     /// (`min:ss_taken=true`). HIT-only opportunistic (mirror SendTyping).
-    SendScreenshotTaken {
-        peer_hash: [u8; 16],
-    },
+    SendScreenshotTaken { peer_hash: [u8; 16] },
     /// GROUP-leave-wire: послать owner'у сигнал «я выхожу из roster R».
     /// Caller (Android) уже выполнил локально `roster_delete(R)` — node.rs
     /// здесь ТОЛЬКО строит meta-LXMF и broadcast'ит, без self-mutation.
@@ -704,9 +667,7 @@ pub enum NodeCommand {
     /// hint, не wire-Commit. Оставшиеся видят leave через UI hint, но
     /// MLS-epoch продвигает только последующий `RemoveGroupMember` от
     /// owner'а.
-    LeaveGroup {
-        group_id: Vec<u8>,
-    },
+    LeaveGroup { group_id: Vec<u8> },
     /// GROUP-FS F10 S1: добавить `member_dest_hash` в admin-block list
     /// группы. Per-node-local (carry `[F10-admin-block-sync]`). Эффект:
     /// последующие `min:kp_req` от этого dest_hash silent-drop'аются,
@@ -730,9 +691,7 @@ pub enum NodeCommand {
     /// → emit `InviteTokenGenerated{group_id, token}`. UI собирает QR-URL
     /// `min://invite?gid=<gid_hex>&inviter=<self_dest_hex>&token=<token_hex>`.
     /// Unknown group ⇒ silent log.
-    GenerateInviteToken {
-        group_id: Vec<u8>,
-    },
+    GenerateInviteToken { group_id: Vec<u8> },
     /// GROUP-FS F10 S4: scanner-side accept. Отправляет к `inviter_dest`
     /// LXMF с `min:qr_invite=token`. Inviter handler валидирует token →
     /// triggers AddGroupMember(scanner). Scanner НЕ хранит state — событие

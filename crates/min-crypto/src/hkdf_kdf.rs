@@ -7,7 +7,12 @@
 use hkdf::Hkdf;
 use sha2::Sha256;
 
-pub fn derive(input_keying_material: &[u8], salt: Option<&[u8]>, info: &[u8], length: usize) -> Vec<u8> {
+pub fn derive(
+    input_keying_material: &[u8],
+    salt: Option<&[u8]>,
+    info: &[u8],
+    length: usize,
+) -> Vec<u8> {
     // Эмулируем семантику RNS hkdf: пустой salt → 32 нулевых байта.
     let zero_salt = [0u8; 32];
     let salt_slice: &[u8] = match salt {

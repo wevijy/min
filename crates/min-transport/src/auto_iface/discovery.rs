@@ -130,7 +130,11 @@ async fn announce_loop(sock: Arc<UdpSocket>, dest: SocketAddrV6, hash: [u8; PEER
                 trace!(dest=%dest, "discovery announce sent");
             }
             Ok(n) => {
-                warn!(sent = n, expected = PEERING_HASH_LEN, "short send on discovery announce");
+                warn!(
+                    sent = n,
+                    expected = PEERING_HASH_LEN,
+                    "short send on discovery announce"
+                );
             }
             Err(e) => {
                 warn!(error=?e, "discovery announce send failed");

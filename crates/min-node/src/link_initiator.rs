@@ -149,7 +149,10 @@ pub fn complete_initiated_link(pending: &PendingLink, lp: &LinkProof) -> Option<
         return None;
     }
     let shared = pending.ephemeral.diffie_hellman(&lp.responder_x25519_pub);
-    Some(min_crypto::derive_session_key(&shared, &pending.expected_link_id))
+    Some(min_crypto::derive_session_key(
+        &shared,
+        &pending.expected_link_id,
+    ))
 }
 
 #[cfg(test)]
@@ -174,8 +177,12 @@ mod tests {
         let derived = min_crypto::derive_session_key(&shared, &link_id);
 
         let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
-        let signed =
-            signed_data_for_proof(&link_id, &resp_x25519_pub, &resp_lt_ed25519, Some(&signalling));
+        let signed = signed_data_for_proof(
+            &link_id,
+            &resp_x25519_pub,
+            &resp_lt_ed25519,
+            Some(&signalling),
+        );
         let signature = responder_long_term.sign(&signed);
 
         (
@@ -197,8 +204,7 @@ mod tests {
         let built = build_direct_link_request([0xAB; 16], peer.public().to_bytes());
 
         let (lp, responder_key) = simulate_responder(&built.lr, &peer);
-        let initiator_key =
-            complete_initiated_link(&built.pending, &lp).expect("LP must validate");
+        let initiator_key = complete_initiated_link(&built.pending, &lp).expect("LP must validate");
 
         // Обе стороны выводят ИДЕНТИЧНЫЙ session key (ECDH-симметрия) —
         // Resource part'ы шифруются им (R4a).

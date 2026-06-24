@@ -118,7 +118,12 @@ pub fn seal_channel_message(
     inner.extend_from_slice(&sig);
     inner.extend_from_slice(payload);
     let mut key = secret.aead_key();
-    let wire = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, channel_dest_hash, &inner);
+    let wire = aead::seal(
+        CryptoSuite::XChaChaPqHybrid,
+        &key,
+        channel_dest_hash,
+        &inner,
+    );
     key.zeroize();
     wire
 }
@@ -180,9 +185,8 @@ fn group_signed_material(
     sender_pub: &[u8; SENDER_PUB_LEN],
     payload: &[u8],
 ) -> Vec<u8> {
-    let mut m = Vec::with_capacity(
-        GROUP_MSG_SIG_DOMAIN.len() + 16 + SENDER_PUB_LEN + payload.len(),
-    );
+    let mut m =
+        Vec::with_capacity(GROUP_MSG_SIG_DOMAIN.len() + 16 + SENDER_PUB_LEN + payload.len());
     m.extend_from_slice(GROUP_MSG_SIG_DOMAIN);
     m.extend_from_slice(group_dest_hash);
     m.extend_from_slice(sender_pub);
@@ -204,7 +208,11 @@ pub fn seal_group_message(
     payload: &[u8],
 ) -> Vec<u8> {
     let sender_pub = sender.public().to_bytes();
-    let sig = sender.sign(&group_signed_material(group_dest_hash, &sender_pub, payload));
+    let sig = sender.sign(&group_signed_material(
+        group_dest_hash,
+        &sender_pub,
+        payload,
+    ));
     let mut inner = Vec::with_capacity(SENDER_PUB_LEN + AUTHOR_SIG_LEN + payload.len());
     inner.extend_from_slice(&sender_pub);
     inner.extend_from_slice(&sig);
@@ -240,8 +248,8 @@ pub fn open_group_message(
 
     let mut sender_pub = [0u8; SENDER_PUB_LEN];
     sender_pub.copy_from_slice(sender_slice);
-    let sender = PublicIdentity::from_bytes(&sender_pub)
-        .map_err(|_| ChannelMsgError::BadSenderIdentity)?;
+    let sender =
+        PublicIdentity::from_bytes(&sender_pub).map_err(|_| ChannelMsgError::BadSenderIdentity)?;
 
     let mut sig = [0u8; AUTHOR_SIG_LEN];
     sig.copy_from_slice(sig_slice);
@@ -270,16 +278,16 @@ mod domain_tests {
         assert_eq!(
             CHANNEL_AUTHOR_SIG_DOMAIN,
             &[
-                0x6d, 0x69, 0x6e, 0x3a, 0x63, 0x68, 0x61, 0x6e, 0x3a, 0x61, 0x75, 0x74, 0x68,
-                0x73, 0x69, 0x67, 0x3a, 0x76, 0x31,
+                0x6d, 0x69, 0x6e, 0x3a, 0x63, 0x68, 0x61, 0x6e, 0x3a, 0x61, 0x75, 0x74, 0x68, 0x73,
+                0x69, 0x67, 0x3a, 0x76, 0x31,
             ]
         );
         assert_eq!(CHANNEL_AUTHOR_SIG_DOMAIN.len(), 19);
         assert_eq!(
             GROUP_MSG_SIG_DOMAIN,
             &[
-                0x6d, 0x69, 0x6e, 0x3a, 0x67, 0x72, 0x6f, 0x75, 0x70, 0x3a, 0x61, 0x75, 0x74,
-                0x68, 0x73, 0x69, 0x67, 0x3a, 0x76, 0x31,
+                0x6d, 0x69, 0x6e, 0x3a, 0x67, 0x72, 0x6f, 0x75, 0x70, 0x3a, 0x61, 0x75, 0x74, 0x68,
+                0x73, 0x69, 0x67, 0x3a, 0x76, 0x31,
             ]
         );
         assert_eq!(GROUP_MSG_SIG_DOMAIN.len(), 20);

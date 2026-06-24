@@ -50,7 +50,9 @@ pub enum AtRestError {
 fn token_for(dek: &[u8; DEK_LEN], domain: &[u8]) -> Token {
     // SEC-11: type-enforced 256 — at-rest sealing wire всегда AES-256.
     let derived = hkdf_kdf::derive(dek, Some(domain), &[], SEALED_KEY_LEN);
-    let derived_arr: &[u8; 64] = derived.as_slice().try_into()
+    let derived_arr: &[u8; 64] = derived
+        .as_slice()
+        .try_into()
         .expect("hkdf_kdf::derive(...,SEALED_KEY_LEN=64) возвращает 64 байта");
     Token::from_derived_key_256(derived_arr)
 }

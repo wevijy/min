@@ -41,7 +41,10 @@ fn resource_adv_anchors_match_pinned_consts() {
 fn resource_adv_wire_golden_byte_exact() {
     let root: Value = serde_json::from_str(V).expect("resource_vectors.json parse");
     let vectors = root["wire"].as_array().expect("wire array");
-    assert!(!vectors.is_empty(), "пустой golden — генератор не отработал");
+    assert!(
+        !vectors.is_empty(),
+        "пустой golden — генератор не отработал"
+    );
 
     for v in vectors {
         let name = v["name"].as_str().unwrap();
@@ -113,7 +116,9 @@ fn resource_adv_flags_golden_byte_exact() {
         let c = inp["c"].as_bool().unwrap();
         let s = inp["s"].as_bool().unwrap();
         let x = inp["x"].as_bool().unwrap();
-        let req_id = inp["request_id_hex"].as_str().map(|h| hex::decode(h).unwrap());
+        let req_id = inp["request_id_hex"]
+            .as_str()
+            .map(|h| hex::decode(h).unwrap());
         let is_response = inp["is_response"].as_bool().unwrap();
 
         // Деривация u/p из request_id+is_response (`Resource.py:1298-1304`).
@@ -197,7 +202,11 @@ fn resource_req_golden_byte_exact() {
             "req '{name}': pack НЕ byte-exact vs python-rns"
         );
         let r = unpack_resource_req(&got).expect("unpack req");
-        assert_eq!(r.wants_more_hashmap, exhausted == 0xFF, "{name}: wants_more");
+        assert_eq!(
+            r.wants_more_hashmap,
+            exhausted == 0xFF,
+            "{name}: wants_more"
+        );
         assert_eq!(r.last_map_hash, lmh, "{name}: last_map_hash");
         assert_eq!(r.hash, hash, "{name}: hash");
         assert_eq!(r.requested_hashes, requested, "{name}: requested");

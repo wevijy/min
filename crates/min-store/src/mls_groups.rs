@@ -188,8 +188,10 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        self.conn
-            .execute("DELETE FROM mls_groups WHERE group_id = ?", params![group_id])?;
+        self.conn.execute(
+            "DELETE FROM mls_groups WHERE group_id = ?",
+            params![group_id],
+        )?;
         Ok(())
     }
 
@@ -289,9 +291,7 @@ mod tests {
     fn cas_save_succeeds_when_expected_matches() {
         let mut s = Store::open_in_memory().unwrap();
         let v1 = s.mls_group_save(GID, PK, b"a", 0, false).unwrap();
-        let v2 = s
-            .mls_group_save_cas(GID, PK, b"b", 1, false, v1)
-            .unwrap();
+        let v2 = s.mls_group_save_cas(GID, PK, b"b", 1, false, v1).unwrap();
         assert_eq!(v2, 2);
     }
 
@@ -344,7 +344,10 @@ mod tests {
         let mut expected: Vec<Vec<u8>> = vec![g1.to_vec(), g2.to_vec()];
         expected.sort();
         assert_eq!(list, expected);
-        assert_eq!(s.mls_group_list_by_cred(other_pk).unwrap(), vec![g3.to_vec()]);
+        assert_eq!(
+            s.mls_group_list_by_cred(other_pk).unwrap(),
+            vec![g3.to_vec()]
+        );
     }
 
     #[test]
@@ -408,7 +411,10 @@ mod tests {
                 .unwrap_err(),
             StoreError::Locked
         ));
-        assert!(matches!(s.mls_group_load(GID).unwrap_err(), StoreError::Locked));
+        assert!(matches!(
+            s.mls_group_load(GID).unwrap_err(),
+            StoreError::Locked
+        ));
         assert!(matches!(
             s.mls_group_delete(GID).unwrap_err(),
             StoreError::Locked

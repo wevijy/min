@@ -73,7 +73,8 @@ pub fn compute_multicast_group(
     scope: MulticastScope,
 ) -> Ipv6Addr {
     let g = Sha256::digest(group_id);
-    let first_segment: u16 = 0xff00 | ((addr_type.as_nibble() as u16) << 4) | (scope.as_nibble() as u16);
+    let first_segment: u16 =
+        0xff00 | ((addr_type.as_nibble() as u16) << 4) | (scope.as_nibble() as u16);
     let second_segment: u16 = 0; // соответствует `gt = "0"` в reference.
     let group_segments: [u16; 6] = [
         u16::from_be_bytes([g[2], g[3]]),

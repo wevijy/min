@@ -41,7 +41,12 @@ pub(crate) struct Snapshot {
 /// Сериализация в bytes.
 pub(crate) fn encode(snap: &Snapshot) -> Result<Vec<u8>, RatchetError> {
     let mut out = Vec::with_capacity(
-        MAGIC.len() + 4 + snap.label.len() + 4 + snap.pub_key.len() + 4
+        MAGIC.len()
+            + 4
+            + snap.label.len()
+            + 4
+            + snap.pub_key.len()
+            + 4
             + snap
                 .map
                 .iter()

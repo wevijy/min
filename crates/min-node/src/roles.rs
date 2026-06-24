@@ -248,9 +248,24 @@ mod tests {
             assert!(!can(Role::Member, Action::Kick, Some(t), CLOSED_GROUP));
         }
         // Admin кикает target ≤ Admin (Admin и Member), не Owner.
-        assert!(can(Role::Admin, Action::Kick, Some(Role::Admin), CLOSED_GROUP));
-        assert!(can(Role::Admin, Action::Kick, Some(Role::Member), CLOSED_GROUP));
-        assert!(!can(Role::Admin, Action::Kick, Some(Role::Owner), CLOSED_GROUP));
+        assert!(can(
+            Role::Admin,
+            Action::Kick,
+            Some(Role::Admin),
+            CLOSED_GROUP
+        ));
+        assert!(can(
+            Role::Admin,
+            Action::Kick,
+            Some(Role::Member),
+            CLOSED_GROUP
+        ));
+        assert!(!can(
+            Role::Admin,
+            Action::Kick,
+            Some(Role::Owner),
+            CLOSED_GROUP
+        ));
         // Owner кикает кого угодно (target ≤ Owner).
         for t in [Role::Owner, Role::Admin, Role::Member] {
             assert!(can(Role::Owner, Action::Kick, Some(t), CLOSED_GROUP));
@@ -263,16 +278,51 @@ mod tests {
     fn promote_demote_matrix_strict_hierarchy() {
         // Member не управляет ролями.
         for t in [Role::Owner, Role::Admin, Role::Member] {
-            assert!(!can(Role::Member, Action::PromoteDemote, Some(t), CLOSED_GROUP));
+            assert!(!can(
+                Role::Member,
+                Action::PromoteDemote,
+                Some(t),
+                CLOSED_GROUP
+            ));
         }
         // Admin управляет только строго ниже (Member), не Admin/Owner.
-        assert!(can(Role::Admin, Action::PromoteDemote, Some(Role::Member), CLOSED_GROUP));
-        assert!(!can(Role::Admin, Action::PromoteDemote, Some(Role::Admin), CLOSED_GROUP));
-        assert!(!can(Role::Admin, Action::PromoteDemote, Some(Role::Owner), CLOSED_GROUP));
+        assert!(can(
+            Role::Admin,
+            Action::PromoteDemote,
+            Some(Role::Member),
+            CLOSED_GROUP
+        ));
+        assert!(!can(
+            Role::Admin,
+            Action::PromoteDemote,
+            Some(Role::Admin),
+            CLOSED_GROUP
+        ));
+        assert!(!can(
+            Role::Admin,
+            Action::PromoteDemote,
+            Some(Role::Owner),
+            CLOSED_GROUP
+        ));
         // Owner управляет Admin/Member, но не другим Owner (`<`, не `≤`).
-        assert!(can(Role::Owner, Action::PromoteDemote, Some(Role::Admin), CLOSED_GROUP));
-        assert!(can(Role::Owner, Action::PromoteDemote, Some(Role::Member), CLOSED_GROUP));
-        assert!(!can(Role::Owner, Action::PromoteDemote, Some(Role::Owner), CLOSED_GROUP));
+        assert!(can(
+            Role::Owner,
+            Action::PromoteDemote,
+            Some(Role::Admin),
+            CLOSED_GROUP
+        ));
+        assert!(can(
+            Role::Owner,
+            Action::PromoteDemote,
+            Some(Role::Member),
+            CLOSED_GROUP
+        ));
+        assert!(!can(
+            Role::Owner,
+            Action::PromoteDemote,
+            Some(Role::Owner),
+            CLOSED_GROUP
+        ));
         // Без target → false.
         assert!(!can(Role::Owner, Action::PromoteDemote, None, CLOSED_GROUP));
     }

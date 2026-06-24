@@ -31,9 +31,7 @@ use min_identity::{
 };
 use thiserror::Error;
 
-use crate::header::{
-    DestinationType, HeaderType, PacketFlags, PacketType, TransportType,
-};
+use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
 
 pub const PUBLIC_KEY_LEN: usize = 64;
 pub const RANDOM_HASH_LEN: usize = 10;
@@ -145,7 +143,11 @@ impl AnnouncePacket {
     pub fn to_bytes(&self) -> Vec<u8> {
         let (header_type, transport_type, extra) = match self.transport_id {
             None => (HeaderType::Header1, TransportType::Broadcast, 0),
-            Some(_) => (HeaderType::Header2, TransportType::Transport, TRUNCATED_HASH_LEN),
+            Some(_) => (
+                HeaderType::Header2,
+                TransportType::Transport,
+                TRUNCATED_HASH_LEN,
+            ),
         };
         let flags = PacketFlags {
             header_type,
@@ -162,7 +164,11 @@ impl AnnouncePacket {
             out.extend_from_slice(tid);
         }
         out.extend_from_slice(&self.destination_hash);
-        out.push(if self.is_path_response { CONTEXT_PATH_RESPONSE } else { CONTEXT_NONE });
+        out.push(if self.is_path_response {
+            CONTEXT_PATH_RESPONSE
+        } else {
+            CONTEXT_NONE
+        });
         out.extend_from_slice(&self.public_key);
         out.extend_from_slice(&self.mldsa_public);
         out.extend_from_slice(&self.name_hash);
@@ -304,7 +310,9 @@ pub enum AnnounceVerifyError {
     BadSignature,
     #[error("ML-DSA-65 подпись announce невалидна (S8b гибрид)")]
     BadMldsaSignature,
-    #[error("destination_hash в заголовке не совпадает с SHA-256(name_hash || identity_hash)[:16]")]
+    #[error(
+        "destination_hash в заголовке не совпадает с SHA-256(name_hash || identity_hash)[:16]"
+    )]
     DestinationMismatch,
 }
 
@@ -405,7 +413,10 @@ mod tests {
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
         let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(2), b"orig");
         announce.app_data = b"tamp".to_vec();
-        assert!(matches!(announce.verify(), Err(AnnounceVerifyError::BadSignature)));
+        assert!(matches!(
+            announce.verify(),
+            Err(AnnounceVerifyError::BadSignature)
+        ));
     }
 
     #[test]
@@ -476,7 +487,9 @@ mod tests {
         let parsed = AnnouncePacket::from_bytes(&bytes).unwrap();
         assert!(parsed.is_path_response);
         // Подпись остаётся валидной — она не покрывает context.
-        let verified = parsed.verify().expect("path-response announce должен валидироваться");
+        let verified = parsed
+            .verify()
+            .expect("path-response announce должен валидироваться");
         assert_eq!(verified.hash(), id.public().hash());
     }
 

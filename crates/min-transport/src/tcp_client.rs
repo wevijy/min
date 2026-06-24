@@ -84,7 +84,11 @@ impl TcpAnnounceClient {
 
     async fn send_raw(&mut self, raw: &[u8]) -> Result<(), ClientError> {
         let framed = hdlc_encode(&apply_outbound(self.ifac.as_ref(), raw));
-        trace!(packet_bytes = raw.len(), framed_bytes = framed.len(), "sending packet");
+        trace!(
+            packet_bytes = raw.len(),
+            framed_bytes = framed.len(),
+            "sending packet"
+        );
         self.stream.write_all(&framed).await?;
         self.stream.flush().await?;
         Ok(())
@@ -143,7 +147,9 @@ impl TcpAnnounceClient {
             }
 
             if self.rx_buf.len() > MAX_PENDING_FRAME {
-                return Err(ClientError::FrameTooLarge { limit: MAX_PENDING_FRAME });
+                return Err(ClientError::FrameTooLarge {
+                    limit: MAX_PENDING_FRAME,
+                });
             }
 
             let now = tokio::time::Instant::now();
@@ -253,13 +259,15 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
     }
     let flags = PacketFlags::unpack(raw[0]);
     match (flags.packet_type, flags.destination_type) {
-        (PacketType::Announce, PacketDestinationType::Single) => match AnnouncePacket::from_bytes(raw) {
-            Ok(a) => Some(IncomingPacket::Announce(a)),
-            Err(e) => {
-                warn!(error = %e, "Announce parse failed");
-                None
+        (PacketType::Announce, PacketDestinationType::Single) => {
+            match AnnouncePacket::from_bytes(raw) {
+                Ok(a) => Some(IncomingPacket::Announce(a)),
+                Err(e) => {
+                    warn!(error = %e, "Announce parse failed");
+                    None
+                }
             }
-        },
+        }
         (PacketType::Data, PacketDestinationType::Plain) => match PathRequest::from_bytes(raw) {
             Ok(p) => Some(IncomingPacket::PathRequest(p)),
             Err(e) => {
@@ -409,8 +417,14 @@ pub async fn connect_persistent(
 
     let events_tx_for_handler = events_tx.clone();
     tokio::spawn(async move {
-        let exit =
-            handle_client(stream, peer_addr, events_tx_for_handler.clone(), out_rx, ifac).await;
+        let exit = handle_client(
+            stream,
+            peer_addr,
+            events_tx_for_handler.clone(),
+            out_rx,
+            ifac,
+        )
+        .await;
         match exit {
             Err(e) => debug!(%peer_addr, error = %e, "client connection ended"),
             Ok(()) => debug!(%peer_addr, "client connection ended"),

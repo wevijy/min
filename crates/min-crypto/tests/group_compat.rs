@@ -18,8 +18,12 @@ use serde_json::Value;
 const VECTORS: &str = include_str!("../../../tests/interop/group_vectors.json");
 
 fn hexd(v: &Value, key: &str) -> Vec<u8> {
-    hex::decode(v[key].as_str().unwrap_or_else(|| panic!("hex string at {key}")))
-        .unwrap_or_else(|_| panic!("decode hex at {key}"))
+    hex::decode(
+        v[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("hex string at {key}")),
+    )
+    .unwrap_or_else(|_| panic!("decode hex at {key}"))
 }
 
 fn iv16(v: &Value, key: &str) -> [u8; 16] {
@@ -46,13 +50,20 @@ fn group_crypto_golden_vectors_byte_exact() {
         "PSK 64B должен дать AES-256 (Token.py:67-70)"
     );
     assert_eq!(
-        format!("{:?}", Token::from_derived_key_decrypt_fallback(&[0u8; 32]).unwrap().mode()),
+        format!(
+            "{:?}",
+            Token::from_derived_key_decrypt_fallback(&[0u8; 32])
+                .unwrap()
+                .mode()
+        ),
         "Aes128Cbc",
         "PSK 32B должен дать AES-128 (Token.py:62-65)"
     );
 
     // (1) Детерминированный encrypt: фикс. IV ⇒ байт-в-байт == python.
-    let dets = root["deterministic"].as_array().expect("deterministic array");
+    let dets = root["deterministic"]
+        .as_array()
+        .expect("deterministic array");
     assert!(!dets.is_empty());
     for (idx, v) in dets.iter().enumerate() {
         let psk = hexd(v, "psk_hex");
@@ -84,7 +95,10 @@ fn group_crypto_golden_vectors_byte_exact() {
         let pt = hexd(v, "plaintext_hex");
         let token = hexd(v, "token_hex");
         assert_eq!(
-            Token::from_derived_key_decrypt_fallback(&psk).unwrap().decrypt(&token).expect("decrypt python wire"),
+            Token::from_derived_key_decrypt_fallback(&psk)
+                .unwrap()
+                .decrypt(&token)
+                .expect("decrypt python wire"),
             pt,
             "decrypt[{idx}] python-wire mismatch"
         );
@@ -93,14 +107,19 @@ fn group_crypto_golden_vectors_byte_exact() {
     // (3) End-to-end якорь коррекции: токены РЕАЛЬНОГО
     //     `Destination(IN,GROUP).encrypt` дешифруются ЧИСТЫМ
     //     `min-crypto::Token` ⇒ GROUP-wire == Token(psk)-wire.
-    let gdd = root["group_dest_decrypt"].as_array().expect("group_dest_decrypt array");
+    let gdd = root["group_dest_decrypt"]
+        .as_array()
+        .expect("group_dest_decrypt array");
     assert!(!gdd.is_empty());
     for (idx, v) in gdd.iter().enumerate() {
         let psk = hexd(v, "psk_hex");
         let pt = hexd(v, "plaintext_hex");
         let token = hexd(v, "token_hex");
         assert_eq!(
-            Token::from_derived_key_decrypt_fallback(&psk).unwrap().decrypt(&token).expect("decrypt GROUP-dest wire"),
+            Token::from_derived_key_decrypt_fallback(&psk)
+                .unwrap()
+                .decrypt(&token)
+                .expect("decrypt GROUP-dest wire"),
             pt,
             "group_dest_decrypt[{idx}]: GROUP-destination токен != Token(psk) wire \
              (если падает — feasibility-коррекция НЕВЕРНА, стоп)"

@@ -300,8 +300,7 @@ pub struct BackupContent {
 
 fn validate_identity_name(name: &str) -> Result<(), FfiError> {
     // SEC: "."/".." — path-traversal (config_dir/../x) мимо фильтра сепараторов.
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".."
-    {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
         return Err(FfiError::InvalidArgument(format!(
             "identity name must be non-empty and not contain path separators: {name:?}"
         )));

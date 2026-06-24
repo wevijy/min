@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
-use min_identity::{Destination, PrivateIdentity};
 use min_store::Store;
 use min_transport::{Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
@@ -65,8 +65,7 @@ struct Harness {
 /// pathfinder-конфигом (exhaustion ≈1s). Никакого реального IO/сокетов.
 fn spawn_node() -> Harness {
     let me = PrivateIdentity::generate();
-    let my_lxmf_dest =
-        Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+    let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
     let store = Store::open_in_memory().expect("in-memory store");
 
     let mut config = Config::default();
@@ -120,8 +119,8 @@ fn send_lxmf_cmd(tag: u8) -> NodeCommand {
         reply_quote: None,
         image: None,
         files: Vec::new(),
-            channel_id_hex: None,
-            rel_from_hex: None,
+        channel_id_hex: None,
+        rel_from_hex: None,
     }
 }
 

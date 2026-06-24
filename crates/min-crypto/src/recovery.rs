@@ -216,13 +216,8 @@ mod tests {
             .output_len(32)
             .data(AssociatedData::new(&[0x04u8; 12]).unwrap());
         let params = pb.build().unwrap();
-        let a2 = Argon2::new_with_secret(
-            &[0x03u8; 8],
-            Algorithm::Argon2id,
-            Version::V0x13,
-            params,
-        )
-        .unwrap();
+        let a2 = Argon2::new_with_secret(&[0x03u8; 8], Algorithm::Argon2id, Version::V0x13, params)
+            .unwrap();
         let mut out = [0u8; 32];
         a2.hash_password_into(&[0x01u8; 32], &[0x02u8; 16], &mut out)
             .unwrap();

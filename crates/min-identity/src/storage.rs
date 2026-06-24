@@ -37,7 +37,11 @@ pub enum StorageError {
 }
 
 /// Сохранить identity в файл с правами 0600 и fsync. Создаёт parent dir при необходимости.
-pub fn save_identity(path: &Path, identity: &PrivateIdentity, force: bool) -> Result<(), StorageError> {
+pub fn save_identity(
+    path: &Path,
+    identity: &PrivateIdentity,
+    force: bool,
+) -> Result<(), StorageError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             fs::create_dir_all(parent)?;
@@ -52,7 +56,10 @@ pub fn save_identity(path: &Path, identity: &PrivateIdentity, force: bool) -> Re
     }
 
     let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true).mode(IDENTITY_FILE_MODE);
+    opts.write(true)
+        .create(true)
+        .truncate(true)
+        .mode(IDENTITY_FILE_MODE);
     let mut file = opts.open(path)?;
 
     // SEC-4: private_bytes теперь возвращает Zeroizing<[u8;64]> — буфер
@@ -90,7 +97,11 @@ mod tests {
 
     fn tempfile() -> std::path::PathBuf {
         let mut p = std::env::temp_dir();
-        p.push(format!("min-id-test-{}-{}", std::process::id(), rand::random::<u64>()));
+        p.push(format!(
+            "min-id-test-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
         p.push("identity");
         p
     }

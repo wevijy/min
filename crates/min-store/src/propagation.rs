@@ -110,10 +110,7 @@ impl Store {
     /// Legacy-plaintext строки (до SEC-14) при заданном DEK молча мигрируются
     /// (per-row re-seal UPDATE). Two-phase: collect raw rows, ПОТОМ
     /// decrypt+UPDATE — иначе write-during-active-read = "database is locked".
-    pub fn propagation_list_for_dest(
-        &self,
-        dest_hash: &[u8],
-    ) -> Result<Vec<PropagationEntry>> {
+    pub fn propagation_list_for_dest(&self, dest_hash: &[u8]) -> Result<Vec<PropagationEntry>> {
         struct RawProp {
             transient_id: Vec<u8>,
             dest_hash: Vec<u8>,
@@ -217,8 +214,10 @@ mod tests {
     #[test]
     fn list_for_dest_is_fifo_and_isolated() {
         let s = Store::open_in_memory().unwrap();
-        s.propagation_store(&tid(2), D1, b"second", 2000, None).unwrap();
-        s.propagation_store(&tid(1), D1, b"first", 1000, None).unwrap();
+        s.propagation_store(&tid(2), D1, b"second", 2000, None)
+            .unwrap();
+        s.propagation_store(&tid(1), D1, b"first", 1000, None)
+            .unwrap();
         s.propagation_store(&tid(9), D2, b"other-dest", 1500, None)
             .unwrap();
         let list = s.propagation_list_for_dest(D1).unwrap();

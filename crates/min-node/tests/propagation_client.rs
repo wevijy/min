@@ -50,13 +50,10 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
     let client_pub = client.public();
     let node = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
-    let client_lxmf =
-        Destination::single_input(&client_pub, "lxmf", &["delivery"]).unwrap();
+    let client_lxmf = Destination::single_input(&client_pub, "lxmf", &["delivery"]).unwrap();
     let client_dest_hash = client_lxmf.hash;
-    let node_prop =
-        Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
-    let bob_lxmf =
-        Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let node_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
     let mut config = Config::default();
     config.pathfinder.request_timeout_secs = 1;
@@ -135,12 +132,14 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
     let mut saw_sending = false;
     let mut saw_failed = false;
     for _ in 0..10 {
-        let Ok(Some(ev)) =
-            tokio::time::timeout(Duration::from_secs(1), ev_rx.recv()).await
-        else {
+        let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(1), ev_rx.recv()).await else {
             continue;
         };
-        if let NodeEvent::SendReceipt { send_id: ref s, ref status } = ev {
+        if let NodeEvent::SendReceipt {
+            send_id: ref s,
+            ref status,
+        } = ev
+        {
             if s != &send_id {
                 continue;
             }
@@ -158,7 +157,10 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
         }
     }
     assert!(saw_sending, "ожидался Sending (propagation fallback)");
-    assert!(!saw_failed, "Failed{{NoPath}} не должен эмититься при fallback");
+    assert!(
+        !saw_failed,
+        "Failed{{NoPath}} не должен эмититься при fallback"
+    );
 
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
@@ -172,8 +174,14 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
         .iter()
         .find(|r| r.send_id.as_deref() == Some(send_id.as_str()))
         .expect("outbox-строка для send_id");
-    assert!(!row.payload.is_empty(), "payload перезаписан node-DataPacket'ом");
-    assert_eq!(row.dest_hash, bob_lxmf.hash, "dest_hash = оригинальный получатель");
+    assert!(
+        !row.payload.is_empty(),
+        "payload перезаписан node-DataPacket'ом"
+    );
+    assert_eq!(
+        row.dest_hash, bob_lxmf.hash,
+        "dest_hash = оригинальный получатель"
+    );
 
     let dp = DataPacket::from_bytes(&row.payload).expect("DataPacket parse");
     assert_eq!(dp.destination_hash, node_prop.hash);
@@ -210,10 +218,8 @@ async fn nopath_without_configured_node_still_fails() {
 
     let client = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
-    let client_lxmf =
-        Destination::single_input(&client.public(), "lxmf", &["delivery"]).unwrap();
-    let bob_lxmf =
-        Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let client_lxmf = Destination::single_input(&client.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
     let mut config = Config::default();
     config.pathfinder.request_timeout_secs = 1;
@@ -260,12 +266,13 @@ async fn nopath_without_configured_node_still_fails() {
 
     let mut saw_failed = false;
     for _ in 0..10 {
-        let Ok(Some(ev)) =
-            tokio::time::timeout(Duration::from_secs(1), ev_rx.recv()).await
-        else {
+        let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(1), ev_rx.recv()).await else {
             continue;
         };
-        if let NodeEvent::SendReceipt { send_id: ref s, status: SendStatus::Failed { reason } } = ev
+        if let NodeEvent::SendReceipt {
+            send_id: ref s,
+            status: SendStatus::Failed { reason },
+        } = ev
         {
             if s == &send_id && reason.contains("NoPath") {
                 saw_failed = true;

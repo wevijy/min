@@ -93,8 +93,7 @@ fn wrapper_hmac(
     flags: u8,
     token_bytes: &[u8],
 ) -> [u8; WRAPPER_HMAC_LEN] {
-    let mut mac =
-        HmacSha256::new_from_slice(mac_key).expect("HMAC-SHA256 accepts any key length");
+    let mut mac = HmacSha256::new_from_slice(mac_key).expect("HMAC-SHA256 accepts any key length");
     mac.update(&[version, flags]);
     mac.update(token_bytes);
     let result = mac.finalize().into_bytes();
@@ -111,12 +110,7 @@ impl WireToken {
     ///
     /// `base_derived_key` — тот же 64-байт ключ, что передаётся в
     /// `Token::from_derived_key_256` (wrapper-mac-key выводится HKDF'ом).
-    pub fn wrap(
-        token_bytes: &[u8],
-        version: u8,
-        flags: u8,
-        base_derived_key: &[u8],
-    ) -> Vec<u8> {
+    pub fn wrap(token_bytes: &[u8], version: u8, flags: u8, base_derived_key: &[u8]) -> Vec<u8> {
         let mac_key = derive_wrapper_mac_key(base_derived_key);
         let mac = wrapper_hmac(&mac_key, version, flags, token_bytes);
         let mut out = Vec::with_capacity(WRAPPER_HEADER_LEN + token_bytes.len());

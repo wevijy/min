@@ -76,7 +76,14 @@ pub fn build_lxmf_datapacket_with_attachments(
     files: &[(String, Vec<u8>)],
 ) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
     let lxmf_bytes = min_lxmf::build_with_attachments(
-        me, dest_hash, timestamp, content, ttl_secs, reply_quote, image, files,
+        me,
+        dest_hash,
+        timestamp,
+        content,
+        ttl_secs,
+        reply_quote,
+        image,
+        files,
     );
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
@@ -105,8 +112,7 @@ pub fn build_lxmf_channel_datapacket(
     timestamp: f64,
     roster_id_hex: &str,
 ) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
-    let lxmf_bytes =
-        min_lxmf::build_channel_post(me, dest_hash, timestamp, content, roster_id_hex);
+    let lxmf_bytes = min_lxmf::build_channel_post(me, dest_hash, timestamp, content, roster_id_hex);
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
     let wire = packet.to_bytes();
@@ -124,8 +130,7 @@ pub fn build_lxmf_edit_datapacket(
     target_ts: f64,
     new_content: &str,
 ) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
-    let lxmf_bytes =
-        min_lxmf::build_edit_message(me, dest_hash, timestamp, target_ts, new_content);
+    let lxmf_bytes = min_lxmf::build_edit_message(me, dest_hash, timestamp, target_ts, new_content);
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
     let wire = packet.to_bytes();
@@ -158,8 +163,7 @@ pub fn build_lxmf_roster_leave_datapacket(
     timestamp: f64,
     roster_id_hex: &str,
 ) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
-    let lxmf_bytes =
-        min_lxmf::build_roster_leave(me, owner_hash, timestamp, roster_id_hex);
+    let lxmf_bytes = min_lxmf::build_roster_leave(me, owner_hash, timestamp, roster_id_hex);
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(owner_hash, envelope, CONTEXT_NONE);
     let wire = packet.to_bytes();
@@ -243,7 +247,9 @@ mod tests {
         // source_hash = delivery-dest отправителя (python-LXMF compat), не identity-hash.
         assert_eq!(
             lxmf.source_hash,
-            Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap().hash,
+            Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+                .unwrap()
+                .hash,
         );
         min_lxmf::verify(&lxmf, &alice.public(), &plaintext).unwrap();
     }
@@ -255,8 +261,7 @@ mod tests {
         // обязан пройти против ALICE (подпись не сломана пересылкой).
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_dest =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
         let raw = min_lxmf::build(&alice, bob_dest.hash, 1.0, b"via propagation");
 
         let (wire, packet_hash) =
@@ -271,7 +276,9 @@ mod tests {
         // source_hash = delivery-dest отправителя (python-LXMF compat), не identity-hash.
         assert_eq!(
             lxmf.source_hash,
-            Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap().hash,
+            Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+                .unwrap()
+                .hash,
         );
         min_lxmf::verify(&lxmf, &alice.public(), &plaintext).unwrap();
     }
@@ -285,9 +292,17 @@ mod tests {
         let charlie_dest =
             Destination::single_input(&charlie.public(), "lxmf", &["delivery"]).unwrap();
 
-        let (_, h_bob) =
-            build_lxmf_datapacket(&alice, &bob.public(), bob_dest.hash, b"", b"x", 1.0, None, None)
-                .unwrap();
+        let (_, h_bob) = build_lxmf_datapacket(
+            &alice,
+            &bob.public(),
+            bob_dest.hash,
+            b"",
+            b"x",
+            1.0,
+            None,
+            None,
+        )
+        .unwrap();
         let (_, h_charlie) = build_lxmf_datapacket(
             &alice,
             &charlie.public(),

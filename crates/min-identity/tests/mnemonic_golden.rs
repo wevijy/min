@@ -51,7 +51,11 @@ fn phrase_to_entropy_byte_exact_vs_trezor() {
     for (hex_str, phrase) in TREZOR_128 {
         let got = phrase_to_entropy(phrase).expect("valid BIP39 phrase");
         // SEC-17: phrase_to_entropy теперь возвращает Vec (variable len).
-        assert_eq!(&got[..], &entropy16(hex_str)[..], "phrase → entropy mismatch");
+        assert_eq!(
+            &got[..],
+            &entropy16(hex_str)[..],
+            "phrase → entropy mismatch"
+        );
     }
 }
 
@@ -68,7 +72,10 @@ fn roundtrip_entropy_phrase_entropy() {
 fn wrong_checksum_rejected() {
     // Вектор 1 с подменённым последним словом about→abandon → checksum fail.
     let bad = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon";
-    assert!(phrase_to_entropy(bad).is_err(), "bad checksum must be rejected");
+    assert!(
+        phrase_to_entropy(bad).is_err(),
+        "bad checksum must be rejected"
+    );
 }
 
 #[test]
@@ -163,7 +170,8 @@ fn phrase_to_entropy_hs_roundtrip_24_words() {
 fn generate_with_mnemonic_hs_roundtrips_24_words() {
     let (id, phrase) = PrivateIdentity::generate_with_mnemonic_hs();
     assert_eq!(phrase.split_whitespace().count(), 24);
-    let restored = PrivateIdentity::from_mnemonic(&phrase).expect("freshly generated 24-word valid");
+    let restored =
+        PrivateIdentity::from_mnemonic(&phrase).expect("freshly generated 24-word valid");
     assert_eq!(id.hash(), restored.hash());
 }
 

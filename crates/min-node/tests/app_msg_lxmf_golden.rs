@@ -64,7 +64,10 @@ fn app_msg_roundtrip_with_real_ciphertext() {
 
     let app = parsed.group_msg.as_ref().expect("group_msg present");
     assert_eq!(app.group_id, group_id, "byte-exact gid roundtrip");
-    assert_eq!(app.ciphertext, ciphertext, "byte-exact ciphertext roundtrip");
+    assert_eq!(
+        app.ciphertext, ciphertext,
+        "byte-exact ciphertext roundtrip"
+    );
 }
 
 #[test]

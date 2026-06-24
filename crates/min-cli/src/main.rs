@@ -22,8 +22,7 @@ use min_node::handlers::{
 use min_node::pathfinder::resolve_via_path_request_with_retries;
 use min_node::{node_loop, NodeContext};
 use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof, LinkRequest, MODE_AES256_CBC,
-    RNS_MTU,
+    compute_link_id, signalling_bytes, signed_data_for_proof, LinkRequest, MODE_AES256_CBC, RNS_MTU,
 };
 use min_packet::{AnnouncePacket, DataPacket};
 use min_path::PathTable;
@@ -33,13 +32,17 @@ use tracing_subscriber::EnvFilter;
 
 /// Канонический путь конфига на десктопе: `$XDG_CONFIG_HOME/min/config.toml`.
 fn xdg_config_path() -> Result<PathBuf> {
-    let base = dirs::config_dir()
-        .ok_or_else(|| anyhow::anyhow!("не удалось определить config dir"))?;
+    let base =
+        dirs::config_dir().ok_or_else(|| anyhow::anyhow!("не удалось определить config dir"))?;
     Ok(base.join("min").join("config.toml"))
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "min", version, about = "Min — privacy-first mesh-мессенджер (Шаг 1c CLI)")]
+#[command(
+    name = "min",
+    version,
+    about = "Min — privacy-first mesh-мессенджер (Шаг 1c CLI)"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -275,7 +278,10 @@ fn identity_show(name: Option<String>, app: String, aspect: Vec<String>) -> Resu
                 .with_context(|| format!("загрузка identity из {}", path.display()))?;
             (id, format!("loaded from {}", path.display()))
         }
-        None => (PrivateIdentity::generate(), "ephemeral (not saved)".to_string()),
+        None => (
+            PrivateIdentity::generate(),
+            "ephemeral (not saved)".to_string(),
+        ),
     };
     let pub_id = id.public();
     let aspect_refs: Vec<&str> = aspect.iter().map(|s| s.as_str()).collect();
@@ -312,7 +318,10 @@ async fn announce(
     let mut client = TcpAnnounceClient::connect(&server, None)
         .await
         .with_context(|| format!("connect {server}"))?;
-    client.send_announce(&packet).await.context("send announce")?;
+    client
+        .send_announce(&packet)
+        .await
+        .context("send announce")?;
 
     // Дадим серверу время обработать перед закрытием.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -371,7 +380,10 @@ async fn listen(server: String, seconds: u64) -> Result<()> {
                 }
             },
             Ok(None) => {
-                if deadline.map(|d| tokio::time::Instant::now() >= d).unwrap_or(false) {
+                if deadline
+                    .map(|d| tokio::time::Instant::now() >= d)
+                    .unwrap_or(false)
+                {
                     info!("listen window elapsed");
                     return Ok(());
                 }
@@ -409,7 +421,10 @@ async fn run_client(
     // Initial self-announce при подключении: handshake-like, чтобы peer мог
     // нам сразу слать LXMF без ожидания periodic-цикла.
     let initial_announce = build_self_announce(&me, &identity_name, &my_lxmf_dest);
-    client.send_announce(&initial_announce).await.context("send initial announce")?;
+    client
+        .send_announce(&initial_announce)
+        .await
+        .context("send initial announce")?;
     let mut last_announce = tokio::time::Instant::now();
 
     info!(
@@ -583,8 +598,8 @@ async fn run_auto(
     let store_p = store_path(&identity_name)?;
     let store = min_node::node::open_store(&store_p)?;
 
-    let (own_addr, ifindex) = find_link_local(&device)
-        .with_context(|| format!("find link-local IPv6 on {device}"))?;
+    let (own_addr, ifindex) =
+        find_link_local(&device).with_context(|| format!("find link-local IPv6 on {device}"))?;
 
     let mcast_addr = compute_multicast_group(
         DEFAULT_GROUP_ID,
@@ -755,7 +770,10 @@ async fn link_initiator(
 
     println!("[link established]");
     println!("link_id     : {}", hex::encode(expected_link_id));
-    println!("session_key : {} (64 bytes AES_256_CBC)", hex::encode(derived_key));
+    println!(
+        "session_key : {} (64 bytes AES_256_CBC)",
+        hex::encode(derived_key)
+    );
     println!("signature   : verified ({} bytes)", lp.signature.len());
 
     info!(
@@ -780,8 +798,14 @@ async fn link_initiator(
         plaintext.as_bytes(),
     );
     let link_data = DataPacket::new_for_link(expected_link_id, cipher, 0x00);
-    client.send_data(&link_data).await.context("send link data")?;
-    println!("link_msg    : {} bytes plaintext отправлено через Link", plaintext.len());
+    client
+        .send_data(&link_data)
+        .await
+        .context("send link data")?;
+    println!(
+        "link_msg    : {} bytes plaintext отправлено через Link",
+        plaintext.len()
+    );
 
     // Дать responder'у время decrypt'ить и напечатать до закрытия соединения.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -802,7 +826,10 @@ async fn send(
 
     let to_bytes = hex::decode(&to_hex).context("--to не hex")?;
     if to_bytes.len() != 16 {
-        anyhow::bail!("--to должен быть 16 байт (32 hex chars), получено {}", to_bytes.len());
+        anyhow::bail!(
+            "--to должен быть 16 байт (32 hex chars), получено {}",
+            to_bytes.len()
+        );
     }
     let mut to_arr = [0u8; 16];
     to_arr.copy_from_slice(&to_bytes);
@@ -819,7 +846,10 @@ async fn send(
         generate_random_hash(),
         identity_name.as_bytes(),
     );
-    client.send_announce(&initial_announce).await.context("send sender announce")?;
+    client
+        .send_announce(&initial_announce)
+        .await
+        .context("send sender announce")?;
     info!(my_dest = %hex::encode(my_lxmf_dest.hash), "sent sender announce");
     tokio::time::sleep(Duration::from_millis(500)).await; // дать rnsd commit
 
@@ -828,7 +858,10 @@ async fn send(
         Some(hex) => {
             let bytes = hex::decode(&hex).context("--to-pub не hex")?;
             if bytes.len() != 64 {
-                anyhow::bail!("--to-pub должен быть 64 байта (128 hex chars), получено {}", bytes.len());
+                anyhow::bail!(
+                    "--to-pub должен быть 64 байта (128 hex chars), получено {}",
+                    bytes.len()
+                );
             }
             let mut arr = [0u8; 64];
             arr.copy_from_slice(&bytes);
@@ -918,20 +951,14 @@ async fn send(
                 match proof.kind {
                     min_packet::ProofKind::Packet if !got_packet => {
                         store
-                            .outbox_mark_delivered(
-                                outbox_id,
-                                min_store::outbox::ProofKind::Packet,
-                            )
+                            .outbox_mark_delivered(outbox_id, min_store::outbox::ProofKind::Packet)
                             .ok();
                         got_packet = true;
                         info!("Packet-PROOF received → outbox in 'delivered_packet'");
                     }
                     min_packet::ProofKind::Lxmf => {
                         store
-                            .outbox_mark_delivered(
-                                outbox_id,
-                                min_store::outbox::ProofKind::Lxmf,
-                            )
+                            .outbox_mark_delivered(outbox_id, min_store::outbox::ProofKind::Lxmf)
                             .ok();
                         got_lxmf = true;
                         info!("LXMF-PROOF received → outbox in 'delivered_lxmf'");
@@ -957,5 +984,3 @@ async fn send(
     client.close().await.ok();
     Ok(())
 }
-
-

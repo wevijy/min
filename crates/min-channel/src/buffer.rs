@@ -70,7 +70,8 @@ pub fn compress_chunk(data: &[u8]) -> Result<Vec<u8>, BufferError> {
     let mut enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(9));
     enc.write_all(data)
         .map_err(|e| BufferError::Compress(e.to_string()))?;
-    enc.finish().map_err(|e| BufferError::Compress(e.to_string()))
+    enc.finish()
+        .map_err(|e| BufferError::Compress(e.to_string()))
 }
 
 /// bz2-распаковать чанк с decompression-bomb guard'ом. Зеркало
@@ -328,8 +329,14 @@ mod tests {
     fn empty_input_roundtrips() {
         // python `bz2.compress(b"")` — валидный пустой bz2-поток.
         let c = compress_chunk(&[]).expect("compress empty");
-        assert!(!c.is_empty(), "bz2 пустого входа всё равно имеет header/footer");
-        assert_eq!(decompress_chunk(&c).expect("decompress empty"), Vec::<u8>::new());
+        assert!(
+            !c.is_empty(),
+            "bz2 пустого входа всё равно имеет header/footer"
+        );
+        assert_eq!(
+            decompress_chunk(&c).expect("decompress empty"),
+            Vec::<u8>::new()
+        );
     }
 
     #[test]
@@ -379,7 +386,9 @@ mod tests {
     fn s4b_incompressible_over_max_data_len_is_truncated_raw() {
         // Несжимаемый (псевдо-случайный) > MAX_DATA_LEN ⇒ raw,
         // обрезан до MAX_DATA_LEN, processed = MAX_DATA_LEN.
-        let blob: Vec<u8> = (0..2000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        let blob: Vec<u8> = (0..2000u32)
+            .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+            .collect();
         let w = RawChannelWriter::new(1);
         let (msg, processed) = w.write_chunk(&blob).unwrap();
         assert!(!msg.compressed, "псевдо-случай не должен ужаться < segment");
@@ -454,7 +463,12 @@ mod tests {
     fn s4c_foreign_stream_id_ignored() {
         // python `_handle_message`: stream_id != self._stream_id → False.
         let mut r = RawChannelReader::new(7);
-        let other = StreamDataMessage { stream_id: 9, eof: false, compressed: false, data: b"x".to_vec() };
+        let other = StreamDataMessage {
+            stream_id: 9,
+            eof: false,
+            compressed: false,
+            data: b"x".to_vec(),
+        };
         assert_eq!(r.on_message(&other).unwrap(), None);
         assert_eq!(r.available(), 0);
         assert!(!r.is_eof());
@@ -463,7 +477,12 @@ mod tests {
     #[test]
     fn s4c_uncompressed_extends_buffer() {
         let mut r = RawChannelReader::new(7);
-        let m = StreamDataMessage { stream_id: 7, eof: false, compressed: false, data: b"hello".to_vec() };
+        let m = StreamDataMessage {
+            stream_id: 7,
+            eof: false,
+            compressed: false,
+            data: b"hello".to_vec(),
+        };
         assert_eq!(r.on_message(&m).unwrap(), Some(5));
         assert_eq!(r.read(5), Some(b"hello".to_vec()));
     }
@@ -488,16 +507,30 @@ mod tests {
         // python `_read`: пусто И не eof → None; eof → b"" (не None).
         let mut r = RawChannelReader::new(2);
         assert_eq!(r.read(16), None, "нет данных, не eof → would-block (None)");
-        let eof = StreamDataMessage { stream_id: 2, eof: true, compressed: false, data: Vec::new() };
+        let eof = StreamDataMessage {
+            stream_id: 2,
+            eof: true,
+            compressed: false,
+            data: Vec::new(),
+        };
         assert_eq!(r.on_message(&eof).unwrap(), Some(0));
         assert!(r.is_eof());
-        assert_eq!(r.read(16), Some(Vec::new()), "eof, дренировано → Some(empty)");
+        assert_eq!(
+            r.read(16),
+            Some(Vec::new()),
+            "eof, дренировано → Some(empty)"
+        );
     }
 
     #[test]
     fn s4c_partial_reads_preserve_fifo_order() {
         let mut r = RawChannelReader::new(0);
-        let m = StreamDataMessage { stream_id: 0, eof: false, compressed: false, data: b"abcdefgh".to_vec() };
+        let m = StreamDataMessage {
+            stream_id: 0,
+            eof: false,
+            compressed: false,
+            data: b"abcdefgh".to_vec(),
+        };
         r.on_message(&m).unwrap();
         assert_eq!(r.read(3), Some(b"abc".to_vec()));
         assert_eq!(r.read(2), Some(b"de".to_vec()));
@@ -508,8 +541,16 @@ mod tests {
     #[test]
     fn s4c_corrupt_compressed_payload_is_error() {
         let mut r = RawChannelReader::new(4);
-        let bad = StreamDataMessage { stream_id: 4, eof: false, compressed: true, data: vec![0xDE, 0xAD, 0xBE, 0xEF] };
-        assert!(matches!(r.on_message(&bad), Err(BufferError::Decompress(_))));
+        let bad = StreamDataMessage {
+            stream_id: 4,
+            eof: false,
+            compressed: true,
+            data: vec![0xDE, 0xAD, 0xBE, 0xEF],
+        };
+        assert!(matches!(
+            r.on_message(&bad),
+            Err(BufferError::Decompress(_))
+        ));
     }
 
     #[test]
@@ -517,7 +558,9 @@ mod tests {
         // Сквозной поведенческий контракт Buffer: writer (S4b) →
         // per-message → reader (S4c, decompress внутри) → исходник
         // байт-в-байт. Это и есть user-facing инвариант file-transfer.
-        let original: Vec<u8> = (0..60_000u32).map(|i| ((i * 7 + i / 13) % 256) as u8).collect();
+        let original: Vec<u8> = (0..60_000u32)
+            .map(|i| ((i * 7 + i / 13) % 256) as u8)
+            .collect();
         let (mut reader, writer) = Buffer::create_bidirectional(11, 11);
         let mut cursor = 0usize;
         while cursor < original.len() {
@@ -538,7 +581,12 @@ mod tests {
         let (rd, _wr2) = Buffer::create_bidirectional(1, 2);
         // reader@1 игнорит сообщение для stream 2 (writer-сторона).
         let mut rd = rd;
-        let m = StreamDataMessage { stream_id: 2, eof: false, compressed: false, data: b"z".to_vec() };
+        let m = StreamDataMessage {
+            stream_id: 2,
+            eof: false,
+            compressed: false,
+            data: b"z".to_vec(),
+        };
         assert_eq!(rd.on_message(&m).unwrap(), None);
     }
 }

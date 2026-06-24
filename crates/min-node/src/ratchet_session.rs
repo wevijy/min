@@ -78,15 +78,9 @@ pub enum RatchetAction {
         plain: Vec<u8>,
     },
     /// Эмит `NodeEvent::SecureSessionEstablished`.
-    Established {
-        dest_hash: [u8; 16],
-        role: LinkRole,
-    },
+    Established { dest_hash: [u8; 16], role: LinkRole },
     /// Эмит `NodeEvent::SecureSessionFailed{reason}`.
-    Failed {
-        dest_hash: [u8; 16],
-        reason: String,
-    },
+    Failed { dest_hash: [u8; 16], reason: String },
     /// Расшифрованное app-сообщение (TLS-bytes raw signed LXMF по
     /// конвенции `SendLxmfSecure`). Caller парсит через `min_lxmf` и
     /// эмитит `LxmfReceived`.
@@ -361,7 +355,10 @@ impl RatchetRegistry {
                 let mut peer_dest = [0u8; 16];
                 peer_dest.copy_from_slice(&plain[1..1 + INITIATOR_DEST_HASH_LEN]);
                 // Concurrent-init tiebreak: lower-dest_hash-wins.
-                if matches!(self.entries.get(&peer_dest), Some(Entry::PendingInitiator { .. })) {
+                if matches!(
+                    self.entries.get(&peer_dest),
+                    Some(Entry::PendingInitiator { .. })
+                ) {
                     if self.my_dest_hash < peer_dest {
                         // Мой Initiator выигрывает — игнорить чужой bundle.
                         return Ok(vec![]);
@@ -374,7 +371,10 @@ impl RatchetRegistry {
                         self.link_to_dest.remove(&lid);
                     }
                 }
-                if matches!(self.entries.get(&peer_dest), Some(Entry::Established { .. })) {
+                if matches!(
+                    self.entries.get(&peer_dest),
+                    Some(Entry::Established { .. })
+                ) {
                     // Уже Established — carry [A-S4c2-multiple-secure-per-peer]:
                     // не rotate (KISS), игнорить новый bundle.
                     return Ok(vec![]);
@@ -467,9 +467,10 @@ impl RatchetRegistry {
                         hex::encode(link_id)
                     ))
                 })?;
-                let entry = self.entries.remove(&peer_dest).ok_or_else(|| {
-                    RatchetSessionError::Registry("WELCOME: no entry".into())
-                })?;
+                let entry = self
+                    .entries
+                    .remove(&peer_dest)
+                    .ok_or_else(|| RatchetSessionError::Registry("WELCOME: no entry".into()))?;
                 let Entry::PendingResponder {
                     mut handshake,
                     link_id: lid,
@@ -532,9 +533,10 @@ impl RatchetRegistry {
                 hex::encode(link_id)
             ))
         })?;
-        let entry = self.entries.get_mut(&peer_dest).ok_or_else(|| {
-            RatchetSessionError::Registry("app msg: no entry".into())
-        })?;
+        let entry = self
+            .entries
+            .get_mut(&peer_dest)
+            .ok_or_else(|| RatchetSessionError::Registry("app msg: no entry".into()))?;
         let Entry::Established { session, .. } = entry else {
             return Err(RatchetSessionError::Registry(
                 "app msg на не-Established session".into(),
@@ -614,7 +616,9 @@ impl RatchetRegistry {
         persisted_version: u64,
     ) -> Result<(), RatchetSessionError> {
         let session = Session::from_snapshot(snapshot_blob).map_err(RatchetSessionError::from)?;
-        let peer_credential = session.other_member_credential().map_err(RatchetSessionError::from)?;
+        let peer_credential = session
+            .other_member_credential()
+            .map_err(RatchetSessionError::from)?;
         self.entries.insert(
             peer_dest,
             Entry::Established {
@@ -674,7 +678,9 @@ fn check_identity_binding(
     peer_dest: &[u8; 16],
     peer_pub_lookup: &impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
 ) -> Result<Vec<u8>, String> {
-    let peer_cred = session.other_member_credential().map_err(|e| e.to_string())?;
+    let peer_cred = session
+        .other_member_credential()
+        .map_err(|e| e.to_string())?;
     let expected = match peer_pub_lookup(peer_dest) {
         Some(p) => p,
         None => {
@@ -763,8 +769,7 @@ mod tests {
             )
             .expect("bob on_link_message");
         let RatchetAction::SendOnLink {
-            plain: response_kp,
-            ..
+            plain: response_kp, ..
         } = &bob_acts[0]
         else {
             panic!("expected SendOnLink (RESPONSE_AND_KP)")
@@ -849,7 +854,9 @@ mod tests {
             plain: app_ct,
             wrapper_flags: app_flags,
             ..
-        } = alice.encrypt_app(&bob_dest, b"hello", &mut store_a).expect("alice encrypt")
+        } = alice
+            .encrypt_app(&bob_dest, b"hello", &mut store_a)
+            .expect("alice encrypt")
         else {
             panic!()
         };
@@ -1017,10 +1024,8 @@ mod tests {
         // нам нужен СВОЙ объект handshake, мы не имеем доступ. Симулируем
         // отдельной парой: high строит свой Initiator + start вручную, low
         // имитирует приём.
-        let mut high_init_only = HandshakeInitiator::new(
-            Identity::from_min_identity(&pid_b).expect("hi"),
-            dest_b,
-        );
+        let mut high_init_only =
+            HandshakeInitiator::new(Identity::from_min_identity(&pid_b).expect("hi"), dest_b);
         let high_bundle_plain = high_init_only.start().expect("hb start");
         let wire = wrap_for_ratchet(
             &high_bundle_plain,
@@ -1047,10 +1052,8 @@ mod tests {
 
         // Симметрично: low-bundle → high должен принять (drop свой Initiator,
         // стать Responder).
-        let mut low_init_only = HandshakeInitiator::new(
-            Identity::from_min_identity(&pid_a).expect("lo"),
-            dest_a,
-        );
+        let mut low_init_only =
+            HandshakeInitiator::new(Identity::from_min_identity(&pid_a).expect("lo"), dest_a);
         let low_bundle_plain = low_init_only.start().expect("lb start");
         let link_id_b = [0xCCu8; 16];
         let wire2 = wrap_for_ratchet(
@@ -1072,10 +1075,10 @@ mod tests {
             )
             .expect("high recv");
         assert!(
-            acts2
-                .iter()
-                .any(|a| matches!(a, RatchetAction::SendOnLink { wrapper_flags, .. }
-                                  if *wrapper_flags == F_MLS_HANDSHAKE)),
+            acts2.iter().any(
+                |a| matches!(a, RatchetAction::SendOnLink { wrapper_flags, .. }
+                                  if *wrapper_flags == F_MLS_HANDSHAKE)
+            ),
             "high (my > peer) должен ответить RESPONSE_AND_KP (transition в Responder)"
         );
     }
@@ -1099,37 +1102,116 @@ mod tests {
 
         // Polnyy handshake.
         alice.start_initiator(bob_dest, &alice_pid).unwrap();
-        let acts = alice.on_link_established_as_initiator(bob_dest, link_id).unwrap();
-        let RatchetAction::SendOnLink { plain: bundle_req, .. } = &acts[0] else { unreachable!() };
-        let wire_bundle = wrap_for_ratchet(bundle_req, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_HANDSHAKE, &link_key);
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .unwrap();
+        let RatchetAction::SendOnLink {
+            plain: bundle_req, ..
+        } = &acts[0]
+        else {
+            unreachable!()
+        };
+        let wire_bundle = wrap_for_ratchet(
+            bundle_req,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
 
-        let alice_lookup = move |dh: &[u8; 16]| if *dh == alice_dest { Some(alice_pub) } else { None };
+        let alice_lookup = move |dh: &[u8; 16]| {
+            if *dh == alice_dest {
+                Some(alice_pub)
+            } else {
+                None
+            }
+        };
         let bob_lookup = move |dh: &[u8; 16]| if *dh == bob_dest { Some(bob_pub) } else { None };
 
         // До handshake — store пуст.
         assert!(store_a.mls_state_load(&bob_dest).unwrap().is_none());
         assert!(store_b.mls_state_load(&alice_dest).unwrap().is_none());
 
-        let bob_acts = bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_bundle, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        let bob_acts = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_bundle,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .unwrap();
         // Bob ещё PendingResponder — store пуст у bob'а.
-        assert!(store_b.mls_state_load(&alice_dest).unwrap().is_none(),
-            "bob persist должен случиться ТОЛЬКО при transition в Established");
+        assert!(
+            store_b.mls_state_load(&alice_dest).unwrap().is_none(),
+            "bob persist должен случиться ТОЛЬКО при transition в Established"
+        );
 
-        let RatchetAction::SendOnLink { plain: response_kp, .. } = &bob_acts[0] else { unreachable!() };
-        let wire_response = wrap_for_ratchet(response_kp, &link_id, min_crypto::LINK_DIR_RESPONDER, F_MLS_HANDSHAKE, &link_key);
+        let RatchetAction::SendOnLink {
+            plain: response_kp, ..
+        } = &bob_acts[0]
+        else {
+            unreachable!()
+        };
+        let wire_response = wrap_for_ratchet(
+            response_kp,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
 
-        let alice_acts = alice.on_link_message(link_id, link_key, min_crypto::LINK_DIR_RESPONDER, &wire_response, &alice_pid, bob_lookup, &mut store_a).unwrap();
+        let alice_acts = alice
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire_response,
+                &alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
+            .unwrap();
         // Alice → Established. Persist должен случиться.
-        let row_a = store_a.mls_state_load(&bob_dest).unwrap().expect("alice persist after Established");
+        let row_a = store_a
+            .mls_state_load(&bob_dest)
+            .unwrap()
+            .expect("alice persist after Established");
         assert_eq!(row_a.version, 1);
         assert!(!row_a.blob.is_empty());
 
-        let RatchetAction::SendOnLink { plain: welcome_plain, .. } = &alice_acts[0] else { unreachable!() };
-        let wire_welcome = wrap_for_ratchet(welcome_plain, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_HANDSHAKE, &link_key);
+        let RatchetAction::SendOnLink {
+            plain: welcome_plain,
+            ..
+        } = &alice_acts[0]
+        else {
+            unreachable!()
+        };
+        let wire_welcome = wrap_for_ratchet(
+            welcome_plain,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
 
-        bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_welcome, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        bob.on_link_message(
+            link_id,
+            link_key,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire_welcome,
+            &bob_pid,
+            alice_lookup,
+            &mut store_b,
+        )
+        .unwrap();
         // Bob → Established. Persist.
-        let row_b = store_b.mls_state_load(&alice_dest).unwrap().expect("bob persist after Established");
+        let row_b = store_b
+            .mls_state_load(&alice_dest)
+            .unwrap()
+            .expect("bob persist after Established");
         assert_eq!(row_b.version, 1);
 
         // encrypt_app → version++. Store ГАРАНТИРОВАННО ОБНОВЛЁН ДО действия —
@@ -1157,61 +1239,197 @@ mod tests {
         let mut store_b = min_store::Store::open_in_memory().unwrap();
 
         alice.start_initiator(bob_dest, &alice_pid).unwrap();
-        let acts = alice.on_link_established_as_initiator(bob_dest, link_id).unwrap();
-        let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else { unreachable!() };
-        let wire_bundle = wrap_for_ratchet(bundle, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_HANDSHAKE, &link_key);
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .unwrap();
+        let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
+            unreachable!()
+        };
+        let wire_bundle = wrap_for_ratchet(
+            bundle,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
 
-        let alice_lookup = move |dh: &[u8; 16]| if *dh == alice_dest { Some(alice_pub) } else { None };
+        let alice_lookup = move |dh: &[u8; 16]| {
+            if *dh == alice_dest {
+                Some(alice_pub)
+            } else {
+                None
+            }
+        };
         let bob_lookup = move |dh: &[u8; 16]| if *dh == bob_dest { Some(bob_pub) } else { None };
 
-        let bob_acts = bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_bundle, &bob_pid, alice_lookup, &mut store_b).unwrap();
-        let RatchetAction::SendOnLink { plain: rkp, .. } = &bob_acts[0] else { unreachable!() };
-        let wire_response = wrap_for_ratchet(rkp, &link_id, min_crypto::LINK_DIR_RESPONDER, F_MLS_HANDSHAKE, &link_key);
+        let bob_acts = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_bundle,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .unwrap();
+        let RatchetAction::SendOnLink { plain: rkp, .. } = &bob_acts[0] else {
+            unreachable!()
+        };
+        let wire_response = wrap_for_ratchet(
+            rkp,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
 
-        let alice_acts = alice.on_link_message(link_id, link_key, min_crypto::LINK_DIR_RESPONDER, &wire_response, &alice_pid, bob_lookup, &mut store_a).unwrap();
-        let RatchetAction::SendOnLink { plain: welcome, .. } = &alice_acts[0] else { unreachable!() };
-        let wire_welcome = wrap_for_ratchet(welcome, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_HANDSHAKE, &link_key);
-        bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_welcome, &bob_pid, alice_lookup, &mut store_b).unwrap();
+        let alice_acts = alice
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire_response,
+                &alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
+            .unwrap();
+        let RatchetAction::SendOnLink { plain: welcome, .. } = &alice_acts[0] else {
+            unreachable!()
+        };
+        let wire_welcome = wrap_for_ratchet(
+            welcome,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        bob.on_link_message(
+            link_id,
+            link_key,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire_welcome,
+            &bob_pid,
+            alice_lookup,
+            &mut store_b,
+        )
+        .unwrap();
 
         // Pre-restart exchange.
         let RatchetAction::SendOnLink { plain: ct1, .. } =
             alice.encrypt_app(&bob_dest, b"pre", &mut store_a).unwrap()
-        else { unreachable!() };
-        let wire_a1 = wrap_for_ratchet(&ct1, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_APP_MESSAGE, &link_key);
-        let bob_app = bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_a1, &bob_pid, alice_lookup, &mut store_b).unwrap();
-        let RatchetAction::DecryptedApp { plaintext, .. } = &bob_app[0] else { unreachable!() };
+        else {
+            unreachable!()
+        };
+        let wire_a1 = wrap_for_ratchet(
+            &ct1,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_APP_MESSAGE,
+            &link_key,
+        );
+        let bob_app = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_a1,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .unwrap();
+        let RatchetAction::DecryptedApp { plaintext, .. } = &bob_app[0] else {
+            unreachable!()
+        };
         assert_eq!(plaintext, b"pre");
 
         // === RESTART Alice ===
-        let row = store_a.mls_state_load(&bob_dest).unwrap().expect("alice persisted");
+        let row = store_a
+            .mls_state_load(&bob_dest)
+            .unwrap()
+            .expect("alice persisted");
         drop(alice); // Эмулирует cold-start: registry уничтожена.
 
         let mut alice_resumed = RatchetRegistry::new(alice_dest);
         alice_resumed
-            .restore_established(bob_dest, &row.blob, link_id, link_key, LinkRole::Initiator, row.version)
+            .restore_established(
+                bob_dest,
+                &row.blob,
+                link_id,
+                link_key,
+                LinkRole::Initiator,
+                row.version,
+            )
             .expect("restore");
 
         // Post-restart: Alice encrypt → Bob decrypts.
-        let RatchetAction::SendOnLink { plain: ct2, .. } =
-            alice_resumed.encrypt_app(&bob_dest, b"post-restart", &mut store_a).unwrap()
-        else { unreachable!() };
-        let wire_a2 = wrap_for_ratchet(&ct2, &link_id, min_crypto::LINK_DIR_INITIATOR, F_MLS_APP_MESSAGE, &link_key);
-        let bob_app2 = bob.on_link_message(link_id, link_key, min_crypto::LINK_DIR_INITIATOR, &wire_a2, &bob_pid, alice_lookup, &mut store_b).unwrap();
-        let RatchetAction::DecryptedApp { plaintext, .. } = &bob_app2[0] else { unreachable!() };
+        let RatchetAction::SendOnLink { plain: ct2, .. } = alice_resumed
+            .encrypt_app(&bob_dest, b"post-restart", &mut store_a)
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let wire_a2 = wrap_for_ratchet(
+            &ct2,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_APP_MESSAGE,
+            &link_key,
+        );
+        let bob_app2 = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_a2,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .unwrap();
+        let RatchetAction::DecryptedApp { plaintext, .. } = &bob_app2[0] else {
+            unreachable!()
+        };
         assert_eq!(plaintext, b"post-restart");
 
         // Bob → Alice также работает (decrypt restored session).
-        let RatchetAction::SendOnLink { plain: ct3, .. } =
-            bob.encrypt_app(&alice_dest, b"bob-msg", &mut store_b).unwrap()
-        else { unreachable!() };
-        let wire_b1 = wrap_for_ratchet(&ct3, &link_id, min_crypto::LINK_DIR_RESPONDER, F_MLS_APP_MESSAGE, &link_key);
-        let alice_app = alice_resumed.on_link_message(link_id, link_key, min_crypto::LINK_DIR_RESPONDER, &wire_b1, &alice_pid, bob_lookup, &mut store_a).unwrap();
-        let RatchetAction::DecryptedApp { plaintext, .. } = &alice_app[0] else { unreachable!() };
+        let RatchetAction::SendOnLink { plain: ct3, .. } = bob
+            .encrypt_app(&alice_dest, b"bob-msg", &mut store_b)
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let wire_b1 = wrap_for_ratchet(
+            &ct3,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_APP_MESSAGE,
+            &link_key,
+        );
+        let alice_app = alice_resumed
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire_b1,
+                &alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
+            .unwrap();
+        let RatchetAction::DecryptedApp { plaintext, .. } = &alice_app[0] else {
+            unreachable!()
+        };
         assert_eq!(plaintext, b"bob-msg");
 
         // Версия в store монотонно растёт.
         let row_final = store_a.mls_state_load(&bob_dest).unwrap().unwrap();
-        assert!(row_final.version > row.version, "version should grow after post-restart ops");
+        assert!(
+            row_final.version > row.version,
+            "version should grow after post-restart ops"
+        );
     }
 
     /// Contact-delete S2: remove очищает entry+link_to_dest для peer'а,
@@ -1222,8 +1440,12 @@ mod tests {
         let (_, bob_dest, _) = make("lxmf");
         let (_, eve_dest, _) = make("lxmf");
         let mut alice = RatchetRegistry::new(alice_dest);
-        alice.start_initiator(bob_dest, &alice_pid).expect("bob-start");
-        alice.start_initiator(eve_dest, &alice_pid).expect("eve-start");
+        alice
+            .start_initiator(bob_dest, &alice_pid)
+            .expect("bob-start");
+        alice
+            .start_initiator(eve_dest, &alice_pid)
+            .expect("eve-start");
         // Симулируем link_to_dest mapping (без полного handshake).
         alice.link_to_dest.insert([0x10; 16], bob_dest);
         alice.link_to_dest.insert([0x11; 16], bob_dest);

@@ -16,10 +16,7 @@ fn serialize_then_restore_yields_identical_storage_map() {
     let restored = Identity::restore_state(&blob).expect("restore_state");
 
     let again = restored.serialize_state().expect("re-serialize");
-    assert_eq!(
-        blob, again,
-        "double round-trip должен быть detrministic"
-    );
+    assert_eq!(blob, again, "double round-trip должен быть detrministic");
 }
 
 /// E2E: A↔B handshake → A.serialize → drop A → restore A → новый ratchet
@@ -33,8 +30,7 @@ fn restored_session_continues_message_exchange() {
 
     let mut alice_session = Session::create_group(alice).expect("create group");
     let artifacts = alice_session.add_member(&bob_kp).expect("add bob");
-    let mut bob_session =
-        Session::join_from_welcome(bob, &artifacts.welcome).expect("bob join");
+    let mut bob_session = Session::join_from_welcome(bob, &artifacts.welcome).expect("bob join");
 
     // pre-restart exchange
     let ct1 = alice_session.encrypt(b"hello-1").expect("encrypt");
@@ -49,7 +45,9 @@ fn restored_session_continues_message_exchange() {
     let mut alice_resumed = Session::reload(restored_identity, &gid).expect("reload session");
 
     // post-restart exchange — критический инвариант
-    let ct2 = alice_resumed.encrypt(b"hello-after-restart").expect("encrypt-2");
+    let ct2 = alice_resumed
+        .encrypt(b"hello-after-restart")
+        .expect("encrypt-2");
     assert_eq!(
         bob_session.decrypt(&ct2).expect("decrypt-2"),
         b"hello-after-restart"
@@ -76,8 +74,7 @@ fn session_self_contained_snapshot_roundtrip() {
 
     let mut alice_session = Session::create_group(alice).expect("create");
     let artifacts = alice_session.add_member(&bob_kp).expect("add");
-    let mut bob_session =
-        Session::join_from_welcome(bob, &artifacts.welcome).expect("join");
+    let mut bob_session = Session::join_from_welcome(bob, &artifacts.welcome).expect("join");
 
     let ct1 = alice_session.encrypt(b"pre-snap").expect("enc");
     assert_eq!(bob_session.decrypt(&ct1).unwrap(), b"pre-snap");

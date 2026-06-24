@@ -32,8 +32,7 @@ fn full_handshake_via_bytes_then_app_round_trip() {
     assert_eq!(bundle_req[0], HS_TYPE_BUNDLE_REQUEST);
 
     // RT1↓
-    let (got_alice_dest, response_kp) =
-        bob.on_bundle_request(&bundle_req).expect("bob processes");
+    let (got_alice_dest, response_kp) = bob.on_bundle_request(&bundle_req).expect("bob processes");
     assert_eq!(
         got_alice_dest, alice_dest,
         "initiator_lxmf_dest_hash байт-в-байт пробрасывается caller'у"

@@ -153,7 +153,8 @@ impl ResourceSender {
         // hashmap: map_hash каждого sdu-среза ШИФРОТЕКСТА + collision-guard.
         let mut parts = Vec::with_capacity(total_parts);
         let mut hashmap = Vec::with_capacity(total_parts * MAPHASH_LEN);
-        let mut guard: std::collections::VecDeque<[u8; MAPHASH_LEN]> = std::collections::VecDeque::new();
+        let mut guard: std::collections::VecDeque<[u8; MAPHASH_LEN]> =
+            std::collections::VecDeque::new();
         for i in 0..total_parts {
             let chunk = stream[i * sdu..((i + 1) * sdu).min(size)].to_vec();
             let mh = map_hash(&chunk, resource_random);
@@ -261,16 +262,14 @@ impl ResourceSender {
                         break;
                     }
                 }
-                self.receiver_min_consecutive_height =
-                    part_index.saturating_sub(1 + WINDOW_MAX);
+                self.receiver_min_consecutive_height = part_index.saturating_sub(1 + WINDOW_MAX);
 
                 if part_index % HASHMAP_MAX_LEN == 0 {
                     let segment = part_index / HASHMAP_MAX_LEN;
                     let hstart = segment * HASHMAP_MAX_LEN;
                     let hend = ((segment + 1) * HASHMAP_MAX_LEN).min(self.parts.len());
                     let slice = &self.hashmap[hstart * MAPHASH_LEN..hend * MAPHASH_LEN];
-                    actions.hmu =
-                        Some(pack_resource_hmu(&self.hash, segment as u64, slice));
+                    actions.hmu = Some(pack_resource_hmu(&self.hash, segment as u64, slice));
                 }
                 // part_index % HASHMAP_MAX_LEN != 0 → python: sequencing
                 // error → cancel. Здесь: не шлём HMU (драйвер увидит
@@ -407,8 +406,7 @@ mod tests {
             let act = sender.on_request(&req);
             if let Some(hmu) = &act.hmu {
                 // драйвер: unpack HMU → receiver.on_hashmap_update
-                let (_h, seg, hm) =
-                    min_packet::resource::unpack_resource_hmu(hmu).expect("hmu");
+                let (_h, seg, hm) = min_packet::resource::unpack_resource_hmu(hmu).expect("hmu");
                 rx.on_hashmap_update(seg, &hm);
             }
             let mut ready = false;
@@ -468,7 +466,14 @@ mod tests {
         for seed in 0u8..16 {
             let rr = [seed, 0x5A, 0xC3, 0x0F];
             if let Ok((s, _a)) = ResourceSender::new(
-                &payload, &payload, false, &prefix_r, &rr, crate::consts::SDU, None, identity,
+                &payload,
+                &payload,
+                false,
+                &prefix_r,
+                &rr,
+                crate::consts::SDU,
+                None,
+                identity,
             ) {
                 sender = Some(s);
                 break;

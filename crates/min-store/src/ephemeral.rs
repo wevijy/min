@@ -113,6 +113,10 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         seed_inbox(&s, 10, Some(100));
         assert_eq!(s.purge_expired(1_000).unwrap(), 1);
-        assert_eq!(s.purge_expired(1_000).unwrap(), 0, "повторный sweep — no-op");
+        assert_eq!(
+            s.purge_expired(1_000).unwrap(),
+            0,
+            "повторный sweep — no-op"
+        );
     }
 }

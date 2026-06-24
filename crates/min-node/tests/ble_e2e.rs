@@ -177,7 +177,10 @@ async fn lxmf_over_ble_2node_mock_pair() {
     .expect("node-B не доставил LXMF по BLE за 30s");
 
     assert_eq!(content, payload, "LXMF-контент байт-в-байт через BLE");
-    assert!(verified, "подпись отправителя verified (alice в path_table)");
+    assert!(
+        verified,
+        "подпись отправителя verified (alice в path_table)"
+    );
 
     cancel_a.cancel();
     cancel_b.cancel();

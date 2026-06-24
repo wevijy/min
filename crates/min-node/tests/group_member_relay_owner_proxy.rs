@@ -205,7 +205,10 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
 
     // wire-уровень: source == Bob (relayer, delivery-dest), но owner-override
     // == Alice (opaque-токен, как Bob записал в свой GroupEntry на L139).
-    assert_eq!(lxmf.source_hash, bob_dest, "wire-source = relayer Bob (delivery-dest)");
+    assert_eq!(
+        lxmf.source_hash, bob_dest,
+        "wire-source = relayer Bob (delivery-dest)"
+    );
     assert_eq!(
         lxmf.mls_welcome_owner_override,
         Some(alice_id),
@@ -225,7 +228,10 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     assert!(
         PublicIdentity::from_bytes(&anchor.owner_pubkey)
             .unwrap()
-            .verify(&min_node::welcome_owner_anchor_msg(&out_c.welcome_bytes), &anchor.owner_sig),
+            .verify(
+                &min_node::welcome_owner_anchor_msg(&out_c.welcome_bytes),
+                &anchor.owner_sig
+            ),
         "anchor-подпись Alice валидна над welcome'ом",
     );
 

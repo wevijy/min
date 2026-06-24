@@ -17,8 +17,12 @@ use serde_json::Value;
 const VECTORS: &str = include_str!("../../../tests/interop/channel_vectors.json");
 
 fn hexd(v: &Value, key: &str) -> Vec<u8> {
-    hex::decode(v[key].as_str().unwrap_or_else(|| panic!("hex string at {key}")))
-        .unwrap_or_else(|_| panic!("decode hex at {key}"))
+    hex::decode(
+        v[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("hex string at {key}")),
+    )
+    .unwrap_or_else(|_| panic!("decode hex at {key}"))
 }
 
 #[test]
@@ -41,7 +45,11 @@ fn channel_golden_vectors_byte_exact() {
         let data = hexd(v, "data_hex");
         let expected = hexd(v, "raw_hex");
 
-        let env = Envelope { msgtype, sequence, data: data.clone() };
+        let env = Envelope {
+            msgtype,
+            sequence,
+            data: data.clone(),
+        };
         assert_eq!(
             hex::encode(env.to_bytes()),
             hex::encode(&expected),
@@ -49,8 +57,14 @@ fn channel_golden_vectors_byte_exact() {
         );
 
         let decoded = Envelope::from_bytes(&expected).expect("envelope decode");
-        assert_eq!(decoded.msgtype, msgtype, "envelope[{idx}] msgtype roundtrip");
-        assert_eq!(decoded.sequence, sequence, "envelope[{idx}] sequence roundtrip");
+        assert_eq!(
+            decoded.msgtype, msgtype,
+            "envelope[{idx}] msgtype roundtrip"
+        );
+        assert_eq!(
+            decoded.sequence, sequence,
+            "envelope[{idx}] sequence roundtrip"
+        );
         assert_eq!(decoded.data, data, "envelope[{idx}] data roundtrip");
     }
 
@@ -64,7 +78,12 @@ fn channel_golden_vectors_byte_exact() {
         let data = hexd(v, "data_hex");
         let expected = hexd(v, "raw_hex");
 
-        let m = StreamDataMessage { stream_id, eof, compressed, data: data.clone() };
+        let m = StreamDataMessage {
+            stream_id,
+            eof,
+            compressed,
+            data: data.clone(),
+        };
         assert_eq!(
             hex::encode(m.to_bytes().expect("sdm encode")),
             hex::encode(&expected),
@@ -125,5 +144,8 @@ fn stream_id_overflow_is_rejected() {
         compressed: false,
         data: vec![],
     };
-    assert_eq!(m.to_bytes(), Err(ChannelCodecError::StreamIdTooLarge(0x4000)));
+    assert_eq!(
+        m.to_bytes(),
+        Err(ChannelCodecError::StreamIdTooLarge(0x4000))
+    );
 }

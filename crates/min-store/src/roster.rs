@@ -257,7 +257,9 @@ impl Store {
         )?;
         let dek_ref = self.dek.as_deref();
         let mut rows = stmt.query(params![&roster_id[..]])?;
-        let Some(r) = rows.next()? else { return Ok(None) };
+        let Some(r) = rows.next()? else {
+            return Ok(None);
+        };
         let oid: Vec<u8> = r.get(0)?;
         let sealed: Vec<u8> = r.get(1)?;
         let policy_s: String = r.get(2)?;
@@ -280,9 +282,10 @@ impl Store {
 
     /// Удалить roster — каскадно снимает всех members через FK.
     pub fn roster_delete(&self, roster_id: &[u8; 16]) -> Result<u64> {
-        let n = self
-            .conn
-            .execute("DELETE FROM rosters WHERE roster_id = ?1", params![&roster_id[..]])?;
+        let n = self.conn.execute(
+            "DELETE FROM rosters WHERE roster_id = ?1",
+            params![&roster_id[..]],
+        )?;
         Ok(n as u64)
     }
 
@@ -436,15 +439,13 @@ impl Store {
 }
 
 fn bytes_to_array16(v: &[u8]) -> Result<[u8; 16]> {
-    v.try_into().map_err(|_| {
-        StoreError::Migration(format!("expected 16B blob, got {}", v.len()))
-    })
+    v.try_into()
+        .map_err(|_| StoreError::Migration(format!("expected 16B blob, got {}", v.len())))
 }
 
 fn bytes_to_array64(v: &[u8]) -> Result<[u8; 64]> {
-    v.try_into().map_err(|_| {
-        StoreError::Migration(format!("expected 64B blob, got {}", v.len()))
-    })
+    v.try_into()
+        .map_err(|_| StoreError::Migration(format!("expected 64B blob, got {}", v.len())))
 }
 
 #[cfg(test)]
@@ -536,13 +537,19 @@ mod tests {
             .roster_create(&owner, "g", RosterPolicy::Group, 10)
             .unwrap();
         let m1 = ident(0xAA);
-        s.roster_add_member(&rid, &m1, RosterRole::Member, 20).unwrap();
-        s.roster_add_member(&rid, &m1, RosterRole::Admin, 30).unwrap(); // OR IGNORE
+        s.roster_add_member(&rid, &m1, RosterRole::Member, 20)
+            .unwrap();
+        s.roster_add_member(&rid, &m1, RosterRole::Admin, 30)
+            .unwrap(); // OR IGNORE
         let members = s.roster_list_members(&rid).unwrap();
         assert_eq!(members.len(), 2, "owner + m1, дубликат проигнорирован");
         assert!(members.iter().any(|m| m.member_identity == owner));
         assert_eq!(
-            members.iter().find(|m| m.member_identity == m1).unwrap().role,
+            members
+                .iter()
+                .find(|m| m.member_identity == m1)
+                .unwrap()
+                .role,
             RosterRole::Member,
             "первая вставка зафиксировала role; OR IGNORE НЕ обновляет"
         );
@@ -589,7 +596,10 @@ mod tests {
             .conn
             .query_row("SELECT name FROM rosters LIMIT 1", [], |r| r.get(0))
             .unwrap();
-        assert_ne!(raw, b"\xd1\x81\xd0\xb5\xd0\xba\xd1\x80\xd0\xb5\xd1\x82".to_vec());
+        assert_ne!(
+            raw,
+            b"\xd1\x81\xd0\xb5\xd0\xba\xd1\x80\xd0\xb5\xd1\x82".to_vec()
+        );
         assert!(min_crypto::at_rest::is_sealed(&raw), "должно быть sealed");
         // Read через API расшифровывает.
         let got = s.roster_list().unwrap();
@@ -606,9 +616,12 @@ mod tests {
             rand::random::<u64>()
         ));
         let mut s = Store::open(&path, Some(dek())).unwrap();
-        s.roster_create(&ident(1), "ok", RosterPolicy::Channel, 1).unwrap();
+        s.roster_create(&ident(1), "ok", RosterPolicy::Channel, 1)
+            .unwrap();
         s.lock();
-        let e = s.roster_create(&ident(2), "ng", RosterPolicy::Group, 2).unwrap_err();
+        let e = s
+            .roster_create(&ident(2), "ng", RosterPolicy::Group, 2)
+            .unwrap_err();
         assert!(matches!(e, StoreError::Locked));
         let e2 = s.roster_list().unwrap_err();
         assert!(matches!(e2, StoreError::Locked));
@@ -647,15 +660,11 @@ mod tests {
             .roster_create(&owner, "g", RosterPolicy::Group, 1)
             .unwrap();
         let src = [0x66u8; 16];
-        let id1 = s
-            .roster_post_insert(&rid, &src, b"x", 50.0, 100)
-            .unwrap();
+        let id1 = s.roster_post_insert(&rid, &src, b"x", 50.0, 100).unwrap();
         assert!(id1 > 0);
         // Тот же (roster, source, lxmf_ts) — fan-out по двум путям ⇒
         // INSERT OR IGNORE silently no-op (id=0).
-        let id2 = s
-            .roster_post_insert(&rid, &src, b"x", 50.0, 200)
-            .unwrap();
+        let id2 = s.roster_post_insert(&rid, &src, b"x", 50.0, 200).unwrap();
         assert_eq!(id2, 0, "dedup сработал");
         assert_eq!(s.roster_posts_count(&rid).unwrap(), 1);
     }
@@ -691,10 +700,16 @@ mod tests {
         let rid = s
             .roster_create(&owner, "g", RosterPolicy::Channel, 1)
             .unwrap();
-        s.roster_post_insert(&rid, &[1u8; 16], b"x", 1.0, 1).unwrap();
-        s.roster_post_insert(&rid, &[2u8; 16], b"y", 2.0, 2).unwrap();
+        s.roster_post_insert(&rid, &[1u8; 16], b"x", 1.0, 1)
+            .unwrap();
+        s.roster_post_insert(&rid, &[2u8; 16], b"y", 2.0, 2)
+            .unwrap();
         s.roster_delete(&rid).unwrap();
-        assert_eq!(s.roster_posts_count(&rid).unwrap(), 0, "FK CASCADE снёс посты");
+        assert_eq!(
+            s.roster_posts_count(&rid).unwrap(),
+            0,
+            "FK CASCADE снёс посты"
+        );
     }
 
     #[test]
@@ -709,7 +724,8 @@ mod tests {
         let rid = s
             .roster_create(&owner, "c", RosterPolicy::Channel, 1)
             .unwrap();
-        s.roster_post_insert(&rid, &[1u8; 16], "секрет".as_bytes(), 1.0, 1).unwrap();
+        s.roster_post_insert(&rid, &[1u8; 16], "секрет".as_bytes(), 1.0, 1)
+            .unwrap();
         let raw: Vec<u8> = s
             .conn
             .query_row("SELECT content FROM roster_posts LIMIT 1", [], |r| r.get(0))

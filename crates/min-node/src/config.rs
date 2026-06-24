@@ -299,8 +299,8 @@ impl Config {
         }
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("read config {}", path.display()))?;
-        let cfg: Self = toml::from_str(&text)
-            .with_context(|| format!("parse config {}", path.display()))?;
+        let cfg: Self =
+            toml::from_str(&text).with_context(|| format!("parse config {}", path.display()))?;
         Ok(cfg)
     }
 
@@ -362,10 +362,8 @@ mod tests {
 
     #[test]
     fn propagation_section_parses() {
-        let cfg: Config = toml::from_str(
-            "[propagation]\nenabled = true\nenforce_stamps = true",
-        )
-        .unwrap();
+        let cfg: Config =
+            toml::from_str("[propagation]\nenabled = true\nenforce_stamps = true").unwrap();
         assert!(cfg.propagation.enabled);
         assert!(cfg.propagation.enforce_stamps);
         // partial: только enabled → enforce_stamps дефолт false
@@ -374,23 +372,20 @@ mod tests {
         assert!(!p.propagation.enforce_stamps);
 
         // node_dest_hex: валидный hex → Some([u8;16]).
-        let nd: Config = toml::from_str(
-            r#"propagation.node_dest_hex = "0123456789abcdef0123456789abcdef""#,
-        )
-        .unwrap();
+        let nd: Config =
+            toml::from_str(r#"propagation.node_dest_hex = "0123456789abcdef0123456789abcdef""#)
+                .unwrap();
         assert_eq!(
             nd.propagation.node_dest(),
             Some([
-                0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45,
-                0x67, 0x89, 0xab, 0xcd, 0xef
+                0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab,
+                0xcd, 0xef
             ])
         );
         // невалидный hex / неверная длина → None (клиент просто не пушит).
-        let bad: Config =
-            toml::from_str(r#"propagation.node_dest_hex = "zz""#).unwrap();
+        let bad: Config = toml::from_str(r#"propagation.node_dest_hex = "zz""#).unwrap();
         assert!(bad.propagation.node_dest().is_none());
-        let short: Config =
-            toml::from_str(r#"propagation.node_dest_hex = "0123""#).unwrap();
+        let short: Config = toml::from_str(r#"propagation.node_dest_hex = "0123""#).unwrap();
         assert!(short.propagation.node_dest().is_none());
     }
 
@@ -481,10 +476,11 @@ mod tests {
     fn unknown_interface_mode_rejected_l0() {
         // L0 deferral: пока поддерживается ТОЛЬКО "full". Любое другое значение —
         // ошибка парсинга, чтобы пользователь увидел что фича не реализована.
-        let err =
-            toml::from_str::<Config>(r#"[interface.x]
-mode = "roaming""#)
-                .unwrap_err();
+        let err = toml::from_str::<Config>(
+            r#"[interface.x]
+mode = "roaming""#,
+        )
+        .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("roaming") || msg.to_lowercase().contains("unknown"),
@@ -539,9 +535,11 @@ ifac_size = 64"#,
     #[test]
     fn ifac_absent_defaults_tcp16() {
         // Только mode → IFAC выключен, размер = TCP DEFAULT_IFAC_SIZE (16 байт).
-        let cfg: Config = toml::from_str(r#"[interface.x]
-mode = "full""#)
-            .unwrap();
+        let cfg: Config = toml::from_str(
+            r#"[interface.x]
+mode = "full""#,
+        )
+        .unwrap();
         let x = cfg.interface.get("x").unwrap();
         assert_eq!(x.network_name, None);
         assert_eq!(x.passphrase, None);
@@ -563,21 +561,21 @@ mode = "full""#)
     #[test]
     fn ifac_size_below_min_falls_back() {
         // RNS-гейт: принимается лишь >= IFAC_MIN_SIZE*8 (=8 бит); иначе default.
-        let cfg: Config = toml::from_str(r#"[interface.s]
+        let cfg: Config = toml::from_str(
+            r#"[interface.s]
 mode = "full"
 passphrase = "p"
-ifac_size = 4"#)
-            .unwrap();
+ifac_size = 4"#,
+        )
+        .unwrap();
         assert_eq!(cfg.interface.get("s").unwrap().ifac_size_bytes(), 16);
     }
 
     #[test]
     fn ifac_enabled_with_only_passphrase() {
         // RNS: IFAC активен при netname ИЛИ netkey — passphrase в одиночку годится.
-        let cfg: Config = toml::from_str(
-            "[interface.s]\nmode = \"full\"\npassphrase = \"only\"",
-        )
-        .unwrap();
+        let cfg: Config =
+            toml::from_str("[interface.s]\nmode = \"full\"\npassphrase = \"only\"").unwrap();
         assert!(cfg.interface.get("s").unwrap().ifac_enabled());
     }
 

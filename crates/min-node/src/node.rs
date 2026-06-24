@@ -22,22 +22,21 @@ use zeroize::Zeroizing;
 use crate::announce_rate::{AnnounceRateLimiter, IncomingPerSourceLimiter};
 use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SECS};
 use crate::events::{NodeCommand, NodeEvent, SendStatus};
-use min_packet::ProofKind;
 use crate::handlers::{
-    build_self_announce, handle_incoming_announce, handle_incoming_data,
-    handle_incoming_link_data, handle_incoming_link_request, handle_incoming_proof,
-    warm_up_path_table,
+    build_self_announce, handle_incoming_announce, handle_incoming_data, handle_incoming_link_data,
+    handle_incoming_link_request, handle_incoming_proof, warm_up_path_table,
 };
 use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};
 use crate::pathfinder::random_tag;
-use crate::relay::{
-    prepare_relayed_announce, prepare_relayed_data, prepare_relayed_path_request, TagCache,
-};
 use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
 };
+use crate::relay::{
+    prepare_relayed_announce, prepare_relayed_data, prepare_relayed_path_request, TagCache,
+};
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
+use min_packet::ProofKind;
 
 /// Один waiter за path-разрешением: исходящий LXMF ждёт, пока разрешится
 /// общий destination. Plaintext title/content держим in-memory, payload
@@ -260,13 +259,8 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
                     let signed_lxmf =
                         min_lxmf::build_kp_response(me, *recipient_dest, now_f64, &kp_bytes);
-                    send_opportunistic(
-                        transport,
-                        *recipient_dest,
-                        recipient_pub,
-                        &signed_lxmf,
-                    )
-                    .await;
+                    send_opportunistic(transport, *recipient_dest, recipient_pub, &signed_lxmf)
+                        .await;
                     tracing::debug!(
                         peer = %hex::encode(recipient_dest),
                         "GROUP-FS F4: kp_resp sent opportunistic",
@@ -305,13 +299,8 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         now_f64,
                         &out.welcome_bytes,
                     );
-                    send_opportunistic(
-                        transport,
-                        *recipient_dest,
-                        recipient_pub,
-                        &signed_lxmf,
-                    )
-                    .await;
+                    send_opportunistic(transport, *recipient_dest, recipient_pub, &signed_lxmf)
+                        .await;
                     tracing::debug!(
                         peer = %hex::encode(recipient_dest),
                         group = %hex::encode(&out.group_id),
@@ -329,11 +318,9 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // на старой epoch'е и не decrypt'нет следующий app-msg — S3
                 // retry лечит). Mirror F5 SendGroupMessage resolution.
                 for cred in &out.existing_members_credentials {
-                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
-                        .destinations()
-                        .find_map(|(d, entry)| {
-                            (entry.public_identity.sign_pub_bytes().as_slice()
-                                == cred.as_slice())
+                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                        path_table.destinations().find_map(|(d, entry)| {
+                            (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                                 .then(|| (*d, entry.public_identity.clone()))
                         });
                     let Some((dest_hash, member_pub)) = resolved else {
@@ -344,12 +331,8 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         );
                         continue;
                     };
-                    let signed_lxmf = min_lxmf::build_mls_commit(
-                        me,
-                        dest_hash,
-                        now_f64,
-                        &out.commit_bytes,
-                    );
+                    let signed_lxmf =
+                        min_lxmf::build_mls_commit(me, dest_hash, now_f64, &out.commit_bytes);
                     send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
                     tracing::debug!(
                         peer = %hex::encode(dest_hash),
@@ -394,11 +377,9 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 let owner_pubkey = me.public_bytes();
                 let owner_sig = me.sign(&welcome_owner_anchor_msg(&out.welcome_bytes));
                 for cred in &out.existing_members_credentials {
-                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
-                        .destinations()
-                        .find_map(|(d, entry)| {
-                            (entry.public_identity.sign_pub_bytes().as_slice()
-                                == cred.as_slice())
+                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                        path_table.destinations().find_map(|(d, entry)| {
+                            (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                                 .then(|| (*d, entry.public_identity.clone()))
                         });
                     let Some((dest_hash, member_pub)) = resolved else {
@@ -479,10 +460,8 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 let verified_owner = min_identity::PublicIdentity::from_bytes(&anchor.owner_pubkey)
                     .ok()
                     .filter(|owner_pub| {
-                        owner_pub.verify(
-                            &welcome_owner_anchor_msg(welcome_bytes),
-                            &anchor.owner_sig,
-                        )
+                        owner_pub
+                            .verify(&welcome_owner_anchor_msg(welcome_bytes), &anchor.owner_sig)
                     })
                     .map(|owner_pub| lxmf_dest_hash_of(&owner_pub));
                 let Some(owner_dest) = verified_owner else {
@@ -656,10 +635,9 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         }
         // HIT-only forward: lookup target в path_table. Если нет — drop
         // (другой member может зарелейнуть, либо S3 retry дотолкает позже).
-        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
-            path_table.destinations().find_map(|(d, entry)| {
-                (*d == target).then(|| (*d, entry.public_identity.clone()))
-            });
+        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+            .destinations()
+            .find_map(|(d, entry)| (*d == target).then(|| (*d, entry.public_identity.clone())));
         let Some((dest_hash, target_pub)) = resolved else {
             tracing::debug!(
                 target = %hex::encode(target),
@@ -801,7 +779,12 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         }
         match group_registry.leave_group(group_id, store) {
             Ok(_) => {
-                emit(tx, NodeEvent::GroupKicked { group_id: group_id.clone() });
+                emit(
+                    tx,
+                    NodeEvent::GroupKicked {
+                        group_id: group_id.clone(),
+                    },
+                );
                 tracing::debug!(
                     source = %hex::encode(lxmf.source_hash),
                     group = %hex::encode(group_id),
@@ -995,8 +978,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         let scanner_dest = *scanner_dest;
         let recipient_pub = recipient_pub.clone();
         let now_ms = min_store::now_ms();
-        let Some(group_id) = group_registry.consume_invite_token(token_bytes, now_ms)
-        else {
+        let Some(group_id) = group_registry.consume_invite_token(token_bytes, now_ms) else {
             tracing::debug!(
                 source = %hex::encode(scanner_dest),
                 "GROUP-FS F10 S4: qr_invite token unknown/expired — drop",
@@ -1055,8 +1037,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // что хотя бы один член группы дошёл до текущего epoch'а.
                 // Снимаем outstandings с target_epoch <= current.
                 let observed_epoch = session.current_epoch();
-                let acked = group_registry
-                    .ack_outstanding_for_group(&app.group_id, observed_epoch);
+                let acked = group_registry.ack_outstanding_for_group(&app.group_id, observed_epoch);
                 if acked > 0 {
                     tracing::debug!(
                         group = %hex::encode(&app.group_id),
@@ -1185,7 +1166,12 @@ fn emit_lxmf_or_apply_receipt(
         // MSGR-TYPING: meta-marker — fire event, не пишем в store. SEC-5
         // обеспечивает что unverified-typing обнулён до сюда.
         if lxmf.typing {
-            emit(tx, NodeEvent::TypingReceived { peer_hash: lxmf.source_hash });
+            emit(
+                tx,
+                NodeEvent::TypingReceived {
+                    peer_hash: lxmf.source_hash,
+                },
+            );
             return;
         }
         // SCRSEC-2 A: peer прислал screen-policy (min:noss). Persist + FLAG_
@@ -1202,7 +1188,12 @@ fn emit_lxmf_or_apply_receipt(
         }
         // SCRSEC-2 уведомление: peer сделал скриншот (min:ss_taken).
         if lxmf.ss_taken {
-            emit(tx, NodeEvent::ScreenshotTaken { peer_hash: lxmf.source_hash });
+            emit(
+                tx,
+                NodeEvent::ScreenshotTaken {
+                    peer_hash: lxmf.source_hash,
+                },
+            );
             return;
         }
         // GROUP-leave-wire S2: member выходит из roster. Я-owner-R?
@@ -1361,13 +1352,7 @@ fn apply_incoming_reaction(
             );
         }
     };
-    match store.outbox_set_reaction(
-        peer_hash,
-        ts,
-        min_store::ReactionSide::Theirs,
-        &emoji,
-        now,
-    ) {
+    match store.outbox_set_reaction(peer_hash, ts, min_store::ReactionSide::Theirs, &emoji, now) {
         Ok(n) if n > 0 => {
             try_apply("outbox", n);
             return;
@@ -1379,13 +1364,7 @@ fn apply_incoming_reaction(
         }
     }
     // Fallback: peer self-react на собственное сообщение (наш inbox).
-    match store.inbox_set_reaction(
-        peer_hash,
-        ts,
-        min_store::ReactionSide::Theirs,
-        &emoji,
-        now,
-    ) {
+    match store.inbox_set_reaction(peer_hash, ts, min_store::ReactionSide::Theirs, &emoji, now) {
         Ok(n) => try_apply("inbox", n),
         Err(e) => warn!(error = %e, "inbox_set_reaction failed (incoming react drop)"),
     }
@@ -1705,10 +1684,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         tokio::task::spawn_blocking(move || {
             let mut path_table = PathTable::new();
             warm_up_path_table(&store, &mut path_table);
-            let nonce_load = store.nonce_journal_load_recent(
-                min_store::now_ms(),
-                crate::nonce_cache::DEFAULT_TTL_MS,
-            );
+            let nonce_load = store
+                .nonce_journal_load_recent(min_store::now_ms(), crate::nonce_cache::DEFAULT_TTL_MS);
             let mut group_registry = crate::group_session::GroupRegistry::new();
             let group_restore = group_registry.restore_from_store(&me_boot, &store);
             (store, path_table, nonce_load, group_registry, group_restore)
@@ -1745,25 +1722,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut nonce_persist_tick = tokio::time::interval(Duration::from_millis(500));
     nonce_persist_tick.tick().await; // skip immediate
 
-    let deadline = (seconds > 0)
-        .then(|| tokio::time::Instant::now() + Duration::from_secs(seconds));
+    let deadline =
+        (seconds > 0).then(|| tokio::time::Instant::now() + Duration::from_secs(seconds));
 
     let mut announce_tick = tokio::time::interval(self_announce_interval);
 
     let mut watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
 
-    let mut path_gc_tick =
-        tokio::time::interval(Duration::from_secs(PATH_GC_INTERVAL_SECS));
+    let mut path_gc_tick = tokio::time::interval(Duration::from_secs(PATH_GC_INTERVAL_SECS));
     path_gc_tick.tick().await; // skip immediate tick
 
-    let mut outbox_tick = tokio::time::interval(Duration::from_secs(
-        config.outbox.tick_interval_secs.max(1),
-    ));
+    let mut outbox_tick =
+        tokio::time::interval(Duration::from_secs(config.outbox.tick_interval_secs.max(1)));
     outbox_tick.tick().await;
     let mut proof_gc_tick = tokio::time::interval(Duration::from_secs(60));
     proof_gc_tick.tick().await;
-    let mut ephemeral_tick =
-        tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
+    let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
     ephemeral_tick.tick().await; // skip immediate (startup-sweep ниже)
 
     let mut announce_limiter = AnnounceRateLimiter::new(
@@ -1812,13 +1786,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     match group_restore {
         Ok(0) => {}
         Ok(n) => tracing::info!(restored = n, "GROUP restored active sessions from store"),
-        Err(e) => warn!(error = %e, "GROUP restore_from_store failed (SQL-level); continuing fresh"),
+        Err(e) => {
+            warn!(error = %e, "GROUP restore_from_store failed (SQL-level); continuing fresh")
+        }
     }
-    let mut group_pending_tick =
-        tokio::time::interval(Duration::from_secs(60));
+    let mut group_pending_tick = tokio::time::interval(Duration::from_secs(60));
     group_pending_tick.tick().await; // skip immediate
-    let mut path_retry_tick =
-        tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
+    let mut path_retry_tick = tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
 
     // Stage-4 Phase 3c: startup replay — поднимаем outbox после рестарта.
@@ -3917,8 +3891,7 @@ async fn handle_command<T: Transport>(
                 // молча шлём обрезанное). Без вложений — путь не тронут.
                 let built = if is_channel_post {
                     // G-S1: rel_from-aware billder если задан.
-                    let cid =
-                        channel_id_hex.as_deref().expect("is_channel_post ⇒ Some");
+                    let cid = channel_id_hex.as_deref().expect("is_channel_post ⇒ Some");
                     if let Some(rf) = rel_from_hex.as_deref() {
                         let lxmf_bytes = min_lxmf::build_channel_post_relayed(
                             me,
@@ -3963,8 +3936,14 @@ async fn handle_command<T: Transport>(
                     )
                 } else {
                     build_lxmf_datapacket(
-                        me, &recipient_pub, recipient_hash, &title, &content, timestamp,
-                        ttl_secs, reply_quote.as_deref(),
+                        me,
+                        &recipient_pub,
+                        recipient_hash,
+                        &title,
+                        &content,
+                        timestamp,
+                        ttl_secs,
+                        reply_quote.as_deref(),
                     )
                 };
                 let (wire, packet_hash) = match built {
@@ -3995,26 +3974,33 @@ async fn handle_command<T: Transport>(
                                 len = lxmf_wire.len(),
                                 "attachment exceeds Resource MAX_EFFICIENT_SIZE"
                             );
-                            emit(events_tx, NodeEvent::SendReceipt {
-                                send_id,
-                                status: SendStatus::Failed {
-                                    reason: "attachment exceeds Resource \
+                            emit(
+                                events_tx,
+                                NodeEvent::SendReceipt {
+                                    send_id,
+                                    status: SendStatus::Failed {
+                                        reason: "attachment exceeds Resource \
                                              MAX_EFFICIENT_SIZE (1 MiB-1)"
-                                        .to_string(),
+                                            .to_string(),
+                                    },
                                 },
-                            });
+                            );
                             return;
                         }
                         // PROD-STORE-TX: атомарный insert исходящего + всех
                         // производных (ttl/reply/ts/вложение) одним INSERT'ом
                         // вместо insert+4 сеттера (краш между = частичная строка).
                         let f0 = files.first();
-                        let outbox_id = match store.outbox_insert_full(
-                            min_store::outbox::OutboxInsertFull {
+                        let outbox_id =
+                            match store.outbox_insert_full(min_store::outbox::OutboxInsertFull {
                                 send_id: &send_id,
                                 dest_hash: recipient_hash,
                                 payload: &lxmf_wire,
-                                title: if title.is_empty() { None } else { Some(&title[..]) },
+                                title: if title.is_empty() {
+                                    None
+                                } else {
+                                    Some(&title[..])
+                                },
                                 content: &content,
                                 now_ms,
                                 expires_at_ms: ttl_deadline(now_ms, ttl_secs),
@@ -4024,26 +4010,31 @@ async fn handle_command<T: Transport>(
                                 image_type: image.as_ref().map(|(t, _)| t.as_str()),
                                 file_name: f0.map(|(n, _)| n.as_bytes()),
                                 file_bytes: f0.map(|(_, b)| b.as_slice()),
-                            },
-                        ) {
-                            Ok(id) => id,
-                            Err(e) => {
-                                warn!(error = %e, send_id = %send_id,
+                            }) {
+                                Ok(id) => id,
+                                Err(e) => {
+                                    warn!(error = %e, send_id = %send_id,
                                     "outbox_insert (resource) failed");
-                                emit(events_tx, NodeEvent::SendReceipt {
-                                    send_id,
-                                    status: SendStatus::Failed {
-                                        reason: format!("store: {e}"),
-                                    },
-                                });
-                                return;
-                            }
-                        };
+                                    emit(
+                                        events_tx,
+                                        NodeEvent::SendReceipt {
+                                            send_id,
+                                            status: SendStatus::Failed {
+                                                reason: format!("store: {e}"),
+                                            },
+                                        },
+                                    );
+                                    return;
+                                }
+                            };
                         // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
-                        emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
-                            send_id: send_id.clone(),
-                            ts_f64: timestamp,
-                        });
+                        emit(
+                            events_tx,
+                            NodeEvent::OutboxLxmfTimestampSet {
+                                send_id: send_id.clone(),
+                                ts_f64: timestamp,
+                            },
+                        );
                         match store.outbox_promote_to_in_flight(outbox_id) {
                             Ok(_) => {}
                             Err(e) => warn!(error = %e, outbox_id,
@@ -4071,20 +4062,26 @@ async fn handle_command<T: Transport>(
                             link_id = %hex::encode(expected_link_id),
                             "R4b-integ: large attachment → direct-Link initiated"
                         );
-                        emit(events_tx, NodeEvent::SendReceipt {
-                            send_id,
-                            status: SendStatus::Sending,
-                        });
+                        emit(
+                            events_tx,
+                            NodeEvent::SendReceipt {
+                                send_id,
+                                status: SendStatus::Sending,
+                            },
+                        );
                         return;
                     }
                     Err(e) => {
                         warn!(error = %e, has_attach, "lxmf datapacket build failed");
-                        emit(events_tx, NodeEvent::SendReceipt {
-                            send_id,
-                            status: SendStatus::Failed {
-                                reason: format!("build: {e}"),
+                        emit(
+                            events_tx,
+                            NodeEvent::SendReceipt {
+                                send_id,
+                                status: SendStatus::Failed {
+                                    reason: format!("build: {e}"),
+                                },
                             },
-                        });
+                        );
                         return;
                     }
                 };
@@ -4097,7 +4094,11 @@ async fn handle_command<T: Transport>(
                         send_id: &send_id,
                         dest_hash: recipient_hash,
                         payload: &wire,
-                        title: if title.is_empty() { None } else { Some(&title[..]) },
+                        title: if title.is_empty() {
+                            None
+                        } else {
+                            Some(&title[..])
+                        },
                         content: &content,
                         now_ms,
                         expires_at_ms: ttl_deadline(now_ms, ttl_secs),
@@ -4112,35 +4113,56 @@ async fn handle_command<T: Transport>(
                     Ok(id) => id,
                     Err(e) => {
                         warn!(error = %e, send_id = %send_id, "outbox_insert_with_send_id failed");
-                        emit(events_tx, NodeEvent::SendReceipt {
-                            send_id,
-                            status: SendStatus::Failed { reason: format!("store: {e}") },
-                        });
+                        emit(
+                            events_tx,
+                            NodeEvent::SendReceipt {
+                                send_id,
+                                status: SendStatus::Failed {
+                                    reason: format!("store: {e}"),
+                                },
+                            },
+                        );
                         return;
                     }
                 };
                 // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
-                emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
-                    send_id: send_id.clone(),
-                    ts_f64: timestamp,
-                });
+                emit(
+                    events_tx,
+                    NodeEvent::OutboxLxmfTimestampSet {
+                        send_id: send_id.clone(),
+                        ts_f64: timestamp,
+                    },
+                );
 
                 match store.outbox_promote_to_in_flight(outbox_id) {
                     Ok(true) => {}
-                    Ok(false) => warn!(outbox_id,
-                        "promote_to_in_flight: row was not in pending after insert"),
+                    Ok(false) => warn!(
+                        outbox_id,
+                        "promote_to_in_flight: row was not in pending after insert"
+                    ),
                     Err(e) => warn!(error = %e, outbox_id, "promote_to_in_flight failed"),
                 }
 
-                emit(events_tx, NodeEvent::SendReceipt {
-                    send_id: send_id.clone(),
-                    status: SendStatus::Queued,
-                });
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id: send_id.clone(),
+                        status: SendStatus::Queued,
+                    },
+                );
 
                 send_lxmf_now(
-                    send_id, outbox_id, recipient_hash, wire, packet_hash,
-                    store, transport, events_tx, now_ms,
-                ).await;
+                    send_id,
+                    outbox_id,
+                    recipient_hash,
+                    wire,
+                    packet_hash,
+                    store,
+                    transport,
+                    events_tx,
+                    now_ms,
+                )
+                .await;
                 return;
             }
 
@@ -4155,38 +4177,48 @@ async fn handle_command<T: Transport>(
             // lxmf_timestamp_f64=None). Вложение персистим уже на MISS-insert
             // (sender-баббл с картинкой переживёт рестарт во время path-ожидания).
             let f0 = files.first();
-            let outbox_id = match store.outbox_insert_full(
-                min_store::outbox::OutboxInsertFull {
-                    send_id: &send_id,
-                    dest_hash: recipient_hash,
-                    payload: &[],
-                    title: if title.is_empty() { None } else { Some(&title[..]) },
-                    content: &content,
-                    now_ms,
-                    expires_at_ms: ttl_deadline(now_ms, ttl_secs),
-                    reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
-                    lxmf_timestamp_f64: None,
-                    image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
-                    image_type: image.as_ref().map(|(t, _)| t.as_str()),
-                    file_name: f0.map(|(n, _)| n.as_bytes()),
-                    file_bytes: f0.map(|(_, b)| b.as_slice()),
+            let outbox_id = match store.outbox_insert_full(min_store::outbox::OutboxInsertFull {
+                send_id: &send_id,
+                dest_hash: recipient_hash,
+                payload: &[],
+                title: if title.is_empty() {
+                    None
+                } else {
+                    Some(&title[..])
                 },
-            ) {
+                content: &content,
+                now_ms,
+                expires_at_ms: ttl_deadline(now_ms, ttl_secs),
+                reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
+                lxmf_timestamp_f64: None,
+                image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
+                image_type: image.as_ref().map(|(t, _)| t.as_str()),
+                file_name: f0.map(|(n, _)| n.as_bytes()),
+                file_bytes: f0.map(|(_, b)| b.as_slice()),
+            }) {
                 Ok(id) => id,
                 Err(e) => {
                     warn!(error = %e, send_id = %send_id,
                         "outbox_insert_with_send_id (empty payload) failed");
-                    emit(events_tx, NodeEvent::SendReceipt {
-                        send_id,
-                        status: SendStatus::Failed { reason: format!("store: {e}") },
-                    });
+                    emit(
+                        events_tx,
+                        NodeEvent::SendReceipt {
+                            send_id,
+                            status: SendStatus::Failed {
+                                reason: format!("store: {e}"),
+                            },
+                        },
+                    );
                     return;
                 }
             };
-            emit(events_tx, NodeEvent::SendReceipt {
-                send_id: send_id.clone(),
-                status: SendStatus::Queued,
-            });
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id: send_id.clone(),
+                    status: SendStatus::Queued,
+                },
+            );
 
             let waiter = PathWaiter {
                 send_id: send_id.clone(),
@@ -4216,10 +4248,13 @@ async fn handle_command<T: Transport>(
                     });
                 }
             }
-            emit(events_tx, NodeEvent::SendReceipt {
-                send_id,
-                status: SendStatus::Resolving,
-            });
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Resolving,
+                },
+            );
         }
         NodeCommand::SendEdit {
             send_id,
@@ -4278,7 +4313,10 @@ async fn handle_command<T: Transport>(
             // (мутирует loop-local). Сюда не доходит; арм только для
             // exhaustiveness. debug_assert ловит регресс в тестах, release
             // — тихий no-op (узел переживает).
-            debug_assert!(false, "SetBackgroundDelivery должен перехватываться в node_loop");
+            debug_assert!(
+                false,
+                "SetBackgroundDelivery должен перехватываться в node_loop"
+            );
         }
         NodeCommand::ForgetContact { peer_hash } => {
             // Contact-delete S2: атомарный hard-wipe per-peer state'а
@@ -4456,8 +4494,7 @@ async fn handle_command<T: Transport>(
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
-            let signed_lxmf =
-                min_lxmf::build_read_receipt(me, peer_hash, now_f64, read_to_f64);
+            let signed_lxmf = min_lxmf::build_read_receipt(me, peer_hash, now_f64, read_to_f64);
             send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
@@ -4571,7 +4608,10 @@ async fn handle_command<T: Transport>(
                 "SendTyping: sent opportunistic",
             );
         }
-        NodeCommand::SendScreenPolicy { peer_hash, no_screenshot } => {
+        NodeCommand::SendScreenPolicy {
+            peer_hash,
+            no_screenshot,
+        } => {
             // SCRSEC-2 A: meta-LXMF с текущей политикой A. HIT-only
             // opportunistic (volatile sync); path-miss → silent drop.
             let path_entry = match path_table.get(&peer_hash) {
@@ -4622,7 +4662,10 @@ async fn handle_command<T: Transport>(
                 "SendScreenshotTaken: sent opportunistic",
             );
         }
-        NodeCommand::SendRosterLeave { owner_hash, roster_id_hex } => {
+        NodeCommand::SendRosterLeave {
+            owner_hash,
+            roster_id_hex,
+        } => {
             // GROUP-leave-wire S2: HIT-only opportunistic; Android уже
             // выполнил roster_delete локально, здесь только wire-нотификация
             // owner'а. Path-miss → silent drop (volatile membership-sync).
@@ -4698,7 +4741,10 @@ async fn handle_command<T: Transport>(
                 Err(e) => warn!(error = ?e, "SendRosterRemove builder failed"),
             }
         }
-        NodeCommand::CreateGroup { name, initial_members } => {
+        NodeCommand::CreateGroup {
+            name,
+            initial_members,
+        } => {
             // GROUP-FS F4: создаём MLS-группу + emit GroupCreated + шлём
             // kp_req к каждому initial_member opportunistic HIT-only (mirror
             // SendTyping). Pending-invite TTL (1h) регистрируется внутри
@@ -4706,12 +4752,7 @@ async fn handle_command<T: Transport>(
             // GroupMemberInviteFailed на TTL expire.
             let _ = name; // F4-scope: name пока не персистится на wire-уровне
             let now_ms = min_store::now_ms();
-            let group_id = match group_registry.create_group(
-                me,
-                &initial_members,
-                store,
-                now_ms,
-            ) {
+            let group_id = match group_registry.create_group(me, &initial_members, store, now_ms) {
                 Ok(gid) => gid,
                 Err(e) => {
                     warn!(error = ?e, "CreateGroup: registry.create_group failed");
@@ -4753,28 +4794,38 @@ async fn handle_command<T: Transport>(
                 );
             }
         }
-        NodeCommand::SendGroupMessage { send_id, group_id, plaintext } => {
+        NodeCommand::SendGroupMessage {
+            send_id,
+            group_id,
+            plaintext,
+        } => {
             // GROUP-FS F5: MLS encrypt → fan-out HIT-only к known members.
             // Encrypt ОДИН раз (общий group key MLS); тот же ciphertext
             // едет каждому. Per-member ack (read-receipt aggregation) — F6.
             let Some(session) = group_registry.session_mut(&group_id) else {
-                emit(events_tx, NodeEvent::SendReceipt {
-                    send_id,
-                    status: SendStatus::Failed {
-                        reason: format!("group {} unknown", hex::encode(&group_id)),
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: format!("group {} unknown", hex::encode(&group_id)),
+                        },
                     },
-                });
+                );
                 return;
             };
             let ciphertext = match session.encrypt(&plaintext) {
                 Ok(ct) => ct,
                 Err(e) => {
-                    emit(events_tx, NodeEvent::SendReceipt {
-                        send_id,
-                        status: SendStatus::Failed {
-                            reason: format!("MLS encrypt: {e}"),
+                    emit(
+                        events_tx,
+                        NodeEvent::SendReceipt {
+                            send_id,
+                            status: SendStatus::Failed {
+                                reason: format!("MLS encrypt: {e}"),
+                            },
                         },
-                    });
+                    );
                     return;
                 }
             };
@@ -4782,12 +4833,15 @@ async fn handle_command<T: Transport>(
             if recipients.is_empty() {
                 // Owner до Welcome: только мы в группе. Encrypt прошёл,
                 // но fan-out некуда — UX-честный Failed.
-                emit(events_tx, NodeEvent::SendReceipt {
-                    send_id,
-                    status: SendStatus::Failed {
-                        reason: "no known members yet (pending invites)".into(),
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: "no known members yet (pending invites)".into(),
+                        },
                     },
-                });
+                );
                 return;
             }
             let now_f64 = SystemTime::now()
@@ -4802,9 +4856,8 @@ async fn handle_command<T: Transport>(
             // (mirror F4 source_resolved паттерн node.rs:200-205).
             let mut wire_sent: usize = 0;
             for cred in &recipients {
-                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
-                    .destinations()
-                    .find_map(|(d, entry)| {
+                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                    path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
                     });
@@ -4816,9 +4869,8 @@ async fn handle_command<T: Transport>(
                     );
                     continue;
                 };
-                let signed_lxmf = min_lxmf::build_mls_app_msg(
-                    me, dest_hash, now_f64, &group_id, &ciphertext,
-                );
+                let signed_lxmf =
+                    min_lxmf::build_mls_app_msg(me, dest_hash, now_f64, &group_id, &ciphertext);
                 send_opportunistic(transport, dest_hash, &recipient_pub, &signed_lxmf).await;
                 wire_sent += 1;
                 tracing::debug!(
@@ -4828,7 +4880,9 @@ async fn handle_command<T: Transport>(
                 );
             }
             let status = if wire_sent > 0 {
-                SendStatus::Delivered { kind: ProofKind::Packet }
+                SendStatus::Delivered {
+                    kind: ProofKind::Packet,
+                }
             } else {
                 SendStatus::Failed {
                     reason: "all members unreachable (no paths)".into(),
@@ -4852,7 +4906,10 @@ async fn handle_command<T: Transport>(
             }
             emit(events_tx, NodeEvent::SendReceipt { send_id, status });
         }
-        NodeCommand::AddGroupMember { group_id, member_dest_hash } => {
+        NodeCommand::AddGroupMember {
+            group_id,
+            member_dest_hash,
+        } => {
             // GROUP-FS F6 S2: добавить нового члена в существующую группу.
             // Регистрируем pending-invite (TTL 1h) и шлём kp_req к новому
             // члену opportunistic HIT-only (mirror CreateGroup invite path).
@@ -4879,11 +4936,9 @@ async fn handle_command<T: Transport>(
                 return;
             }
             let now_ms = min_store::now_ms();
-            if let Err(e) = group_registry.register_pending_invite(
-                &group_id,
-                member_dest_hash,
-                now_ms,
-            ) {
+            if let Err(e) =
+                group_registry.register_pending_invite(&group_id, member_dest_hash, now_ms)
+            {
                 warn!(error = ?e, "AddGroupMember: register_pending_invite failed");
                 emit(
                     events_tx,
@@ -4916,15 +4971,14 @@ async fn handle_command<T: Transport>(
                 "AddGroupMember: kp_req sent opportunistic",
             );
         }
-        NodeCommand::RemoveGroupMember { group_id, member_dest_hash } => {
+        NodeCommand::RemoveGroupMember {
+            group_id,
+            member_dest_hash,
+        } => {
             // GROUP-FS F8 S1: удалить члена. Commit fan-out HIT-only к
             // оставшимся (mirror F6 S2 add). Failure (unknown group /
             // dest_hash / self) — silent log: MVP без RemoveFailed-event.
-            let outcome = match group_registry.remove_member(
-                &group_id,
-                member_dest_hash,
-                store,
-            ) {
+            let outcome = match group_registry.remove_member(&group_id, member_dest_hash, store) {
                 Ok(o) => o,
                 Err(e) => {
                     warn!(
@@ -4946,11 +5000,9 @@ async fn handle_command<T: Transport>(
             // Commit fan-out HIT-only к оставшимся членам. Path-miss =
             // silent drop (S3 retry лечит — outstanding queue ниже).
             for cred in &outcome.fanout_targets {
-                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
-                    .destinations()
-                    .find_map(|(d, entry)| {
-                        (entry.public_identity.sign_pub_bytes().as_slice()
-                            == cred.as_slice())
+                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                    path_table.destinations().find_map(|(d, entry)| {
+                        (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
                     });
                 let Some((dest_hash, member_pub)) = resolved else {
@@ -4961,12 +5013,8 @@ async fn handle_command<T: Transport>(
                     );
                     continue;
                 };
-                let signed_lxmf = min_lxmf::build_mls_commit(
-                    me,
-                    dest_hash,
-                    now_f64,
-                    &outcome.commit_bytes,
-                );
+                let signed_lxmf =
+                    min_lxmf::build_mls_commit(me, dest_hash, now_f64, &outcome.commit_bytes);
                 send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
@@ -4981,9 +5029,7 @@ async fn handle_command<T: Transport>(
                 group_registry.record_outstanding(
                     group_id.clone(),
                     cred.clone(),
-                    crate::group_session::FanoutKind::Commit(
-                        outcome.commit_bytes.clone(),
-                    ),
+                    crate::group_session::FanoutKind::Commit(outcome.commit_bytes.clone()),
                     outcome.new_epoch,
                     now_ms,
                 );
@@ -5001,12 +5047,7 @@ async fn handle_command<T: Transport>(
                 .destinations()
                 .find_map(|(d, entry)| (*d == kicked_dest).then(|| entry.public_identity.clone()));
             if let Some(target_pub) = kicked_pub {
-                let signed_lxmf = min_lxmf::build_mls_kicked(
-                    me,
-                    kicked_dest,
-                    now_f64,
-                    &group_id,
-                );
+                let signed_lxmf = min_lxmf::build_mls_kicked(me, kicked_dest, now_f64, &group_id);
                 send_opportunistic(transport, kicked_dest, &target_pub, &signed_lxmf).await;
                 tracing::debug!(
                     target = %hex::encode(kicked_dest),
@@ -5051,11 +5092,9 @@ async fn handle_command<T: Transport>(
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
             for cred in &outcome.fanout_targets {
-                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
-                    .destinations()
-                    .find_map(|(d, entry)| {
-                        (entry.public_identity.sign_pub_bytes().as_slice()
-                            == cred.as_slice())
+                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                    path_table.destinations().find_map(|(d, entry)| {
+                        (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
                     });
                 let Some((dest_hash, member_pub)) = resolved else {
@@ -5066,12 +5105,7 @@ async fn handle_command<T: Transport>(
                     );
                     continue;
                 };
-                let signed_lxmf = min_lxmf::build_mls_left(
-                    me,
-                    dest_hash,
-                    now_f64,
-                    &group_id,
-                );
+                let signed_lxmf = min_lxmf::build_mls_left(me, dest_hash, now_f64, &group_id);
                 send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
@@ -5079,12 +5113,12 @@ async fn handle_command<T: Transport>(
                     "F8 mls_left hint sent opportunistic",
                 );
             }
-            emit(
-                events_tx,
-                NodeEvent::GroupLeft { group_id },
-            );
+            emit(events_tx, NodeEvent::GroupLeft { group_id });
         }
-        NodeCommand::BlockGroupMember { group_id, member_dest_hash } => {
+        NodeCommand::BlockGroupMember {
+            group_id,
+            member_dest_hash,
+        } => {
             // GROUP-ROLES S6c (`[F10-admin-block-sync]`): signed admin-block.
             dispatch_member_block(
                 group_id,
@@ -5099,7 +5133,10 @@ async fn handle_command<T: Transport>(
             )
             .await;
         }
-        NodeCommand::UnblockGroupMember { group_id, member_dest_hash } => {
+        NodeCommand::UnblockGroupMember {
+            group_id,
+            member_dest_hash,
+        } => {
             // GROUP-ROLES S6c: signed admin-unblock (зеркало).
             dispatch_member_block(
                 group_id,
@@ -5133,7 +5170,10 @@ async fn handle_command<T: Transport>(
                 }
             }
         }
-        NodeCommand::AcceptInviteByQr { inviter_dest_hash, token } => {
+        NodeCommand::AcceptInviteByQr {
+            inviter_dest_hash,
+            token,
+        } => {
             // GROUP-FS F10 S4: scanner-side. Отправляем к inviter LXMF
             // с `min:qr_invite=<token>`. Inviter валидирует token →
             // triggers AddGroupMember(self). Welcome придёт обычным
@@ -5163,7 +5203,11 @@ async fn handle_command<T: Transport>(
                 "GROUP-FS F10 S4: qr_invite acceptance sent (S6b owner-pin armed)",
             );
         }
-        NodeCommand::ChangeGroupRole { group_id, target_dest_hash, new_role } => {
+        NodeCommand::ChangeGroupRole {
+            group_id,
+            target_dest_hash,
+            new_role,
+        } => {
             // GROUP-ROLES S4: admin-действие смены роли. actor=self —
             // owner-pin покрывает owner (owner_dest_hash == наш LXMF dest),
             // иначе локальная RoleTable. apply_role_change enforce'ит
@@ -5203,12 +5247,11 @@ async fn handle_command<T: Transport>(
                     // расхождение. `now_f64` (выше) = тот же ts, что в self-apply.
                     let role_byte = applied.to_u8();
                     for cred in group_registry.other_members_credentials(&group_id) {
-                        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
-                            .destinations()
-                            .find_map(|(d, entry)| {
+                        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                            path_table.destinations().find_map(|(d, entry)| {
                                 (entry.public_identity.sign_pub_bytes().as_slice()
                                     == cred.as_slice())
-                                    .then(|| (*d, entry.public_identity.clone()))
+                                .then(|| (*d, entry.public_identity.clone()))
                             });
                         let Some((dest_hash, member_pub)) = resolved else {
                             tracing::debug!(
@@ -5262,7 +5305,11 @@ async fn handle_command<T: Transport>(
             // oneshot: NodeCommand=Clone). Live-дельты — отдельным GroupRoleChanged.
             let members: Vec<([u8; 16], u8)> = dests
                 .iter()
-                .filter_map(|d| group_registry.role_of(&group_id, d).map(|r| (*d, r.to_u8())))
+                .filter_map(|d| {
+                    group_registry
+                        .role_of(&group_id, d)
+                        .map(|r| (*d, r.to_u8()))
+                })
                 .collect();
             let open = group_registry
                 .openness_of(&group_id)
@@ -5355,9 +5402,8 @@ async fn dispatch_member_block<T: Transport>(
     // mirror role_change S4). Path-miss = silent drop: конвергенция по ts лечит
     // расхождение при следующем действии.
     for cred in group_registry.other_members_credentials(&group_id) {
-        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
-            .destinations()
-            .find_map(|(d, entry)| {
+        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+            path_table.destinations().find_map(|(d, entry)| {
                 (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                     .then(|| (*d, entry.public_identity.clone()))
             });
@@ -5465,16 +5511,19 @@ async fn drive_pending_path<T: Transport>(
                     };
                     let grace = Duration::from_secs(pathfinder_cfg.retry_grace_secs)
                         + Duration::from_millis(jitter_ms);
-                    wait.phase = PathPhase::Grace { retry_at: now + grace };
+                    wait.phase = PathPhase::Grace {
+                        retry_at: now + grace,
+                    };
                 } else {
                     to_fail.push(*dest);
                 }
             }
             PathPhase::Grace { retry_at } if retry_at <= now => {
                 wait.attempt += 1;
-                let new_deadline = now
-                    + Duration::from_secs(pathfinder_cfg.request_timeout_secs);
-                wait.phase = PathPhase::AwaitingResponse { deadline: new_deadline };
+                let new_deadline = now + Duration::from_secs(pathfinder_cfg.request_timeout_secs);
+                wait.phase = PathPhase::AwaitingResponse {
+                    deadline: new_deadline,
+                };
                 to_broadcast.push(*dest);
             }
             _ => {}
@@ -5504,26 +5553,30 @@ async fn drive_pending_path<T: Transport>(
                 .get(&dest)
                 .map(|e| e.public_identity.clone())
                 .or_else(|| {
-                    store
-                        .known_dest_load_all()
-                        .ok()
-                        .and_then(|entries| {
-                            entries
-                                .into_iter()
-                                .find(|kd| kd.dest_hash == dest)
-                                .and_then(|kd| {
-                                    min_identity::PublicIdentity::from_bytes(&kd.identity_pub).ok()
-                                })
-                        })
+                    store.known_dest_load_all().ok().and_then(|entries| {
+                        entries
+                            .into_iter()
+                            .find(|kd| kd.dest_hash == dest)
+                            .and_then(|kd| {
+                                min_identity::PublicIdentity::from_bytes(&kd.identity_pub).ok()
+                            })
+                    })
                 });
 
             for waiter in resolve.waiters {
-                if let (Some((node_hash, _)), Some(rp)) =
-                    (node_pub.as_ref().map(|(h, _)| (*h, ())), recipient_pub.as_ref())
-                {
+                if let (Some((node_hash, _)), Some(rp)) = (
+                    node_pub.as_ref().map(|(h, _)| (*h, ())),
+                    recipient_pub.as_ref(),
+                ) {
                     let pushed = try_propagation_fallback(
-                        &waiter, dest, node_hash, rp,
-                        me, &mut *store, transport, events_tx,
+                        &waiter,
+                        dest,
+                        node_hash,
+                        rp,
+                        me,
+                        &mut *store,
+                        transport,
+                        events_tx,
                     )
                     .await;
                     if pushed {
@@ -5536,9 +5589,7 @@ async fn drive_pending_path<T: Transport>(
                         continue;
                     }
                 }
-                if let Err(e) =
-                    store.outbox_mark_dead(waiter.outbox_id, "NoPath exhausted")
-                {
+                if let Err(e) = store.outbox_mark_dead(waiter.outbox_id, "NoPath exhausted") {
                     warn!(error = %e, outbox_id = waiter.outbox_id,
                         "outbox_mark_dead failed on pathfinder exhaustion");
                 }
@@ -5548,10 +5599,15 @@ async fn drive_pending_path<T: Transport>(
                     attempts = attempt + 1,
                     "pathfinder exhausted — emitting Failed{{NoPath}}"
                 );
-                emit(events_tx, NodeEvent::SendReceipt {
-                    send_id: waiter.send_id,
-                    status: SendStatus::Failed { reason: "NoPath".to_string() },
-                });
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id: waiter.send_id,
+                        status: SendStatus::Failed {
+                            reason: "NoPath".to_string(),
+                        },
+                    },
+                );
             }
         }
     }
@@ -5589,15 +5645,16 @@ async fn try_propagation_fallback<T: Transport>(
 
     // C-S2 envelope: encrypted_token = `0xC0||ver||dest_hash||eph_pub||Token`
     // под per-recipient ephemeral X25519. Нода физически не может decrypt.
-    let envelope =
-        min_crypto::propagation::seal_envelope(recipient_pub, recipient, &lxmf_raw);
+    let envelope = min_crypto::propagation::seal_envelope(recipient_pub, recipient, &lxmf_raw);
     let packet = DataPacket::new(node_dest, envelope, min_packet::CONTEXT_NONE);
     let wire = packet.to_bytes();
     let packet_hash = match min_packet::compute_packet_hash(&wire) {
         Some(h) => h,
         None => {
-            warn!(outbox_id = waiter.outbox_id,
-                "propagation fallback: compute_packet_hash failed");
+            warn!(
+                outbox_id = waiter.outbox_id,
+                "propagation fallback: compute_packet_hash failed"
+            );
             return false;
         }
     };
@@ -5610,8 +5667,15 @@ async fn try_propagation_fallback<T: Transport>(
 
     let now_ms = min_store::now_ms();
     send_lxmf_now(
-        waiter.send_id.clone(), waiter.outbox_id, node_dest, wire, packet_hash,
-        store, transport, events_tx, now_ms,
+        waiter.send_id.clone(),
+        waiter.outbox_id,
+        node_dest,
+        wire,
+        packet_hash,
+        store,
+        transport,
+        events_tx,
+        now_ms,
     )
     .await;
     true
@@ -5655,13 +5719,22 @@ async fn resume_pending_send<T: Transport>(
             timestamp,
             waiter.ttl_secs,
             waiter.reply_quote.as_deref(),
-            waiter.image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+            waiter
+                .image
+                .as_ref()
+                .map(|(t, b)| (t.as_str(), b.as_slice())),
             &waiter.files,
         )
     } else {
         build_lxmf_datapacket(
-            me, recipient_pub, dest_hash, &waiter.title, &waiter.content, timestamp,
-            waiter.ttl_secs, waiter.reply_quote.as_deref(),
+            me,
+            recipient_pub,
+            dest_hash,
+            &waiter.title,
+            &waiter.content,
+            timestamp,
+            waiter.ttl_secs,
+            waiter.reply_quote.as_deref(),
         )
     };
 
@@ -5677,7 +5750,10 @@ async fn resume_pending_send<T: Transport>(
                 &waiter.content,
                 waiter.ttl_secs,
                 waiter.reply_quote.as_deref(),
-                waiter.image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+                waiter
+                    .image
+                    .as_ref()
+                    .map(|(t, b)| (t.as_str(), b.as_slice())),
                 &waiter.files,
             );
             if lxmf_wire.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
@@ -5689,14 +5765,17 @@ async fn resume_pending_send<T: Transport>(
                     waiter.outbox_id,
                     "attachment exceeds Resource MAX_EFFICIENT_SIZE",
                 );
-                emit(events_tx, NodeEvent::SendReceipt {
-                    send_id: waiter.send_id,
-                    status: SendStatus::Failed {
-                        reason: "attachment exceeds Resource \
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id: waiter.send_id,
+                        status: SendStatus::Failed {
+                            reason: "attachment exceeds Resource \
                                  MAX_EFFICIENT_SIZE (1 MiB-1)"
-                            .to_string(),
+                                .to_string(),
+                        },
                     },
-                });
+                );
                 return;
             }
             // Обновляем outbox payload финальным wire (был пустой при MISS-инсёрте).
@@ -5710,10 +5789,13 @@ async fn resume_pending_send<T: Transport>(
                     "set_lxmf_timestamp (resume large-attach) failed");
             }
             // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
-            emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
-                send_id: waiter.send_id.clone(),
-                ts_f64: timestamp,
-            });
+            emit(
+                events_tx,
+                NodeEvent::OutboxLxmfTimestampSet {
+                    send_id: waiter.send_id.clone(),
+                    ts_f64: timestamp,
+                },
+            );
             if let Err(e) = store.outbox_promote_to_in_flight(waiter.outbox_id) {
                 warn!(error = %e, outbox_id = waiter.outbox_id,
                     "promote_to_in_flight failed (resume large-attach)");
@@ -5741,20 +5823,28 @@ async fn resume_pending_send<T: Transport>(
                 attempts = attempt + 1,
                 "R4b-integ-MISS: pathfinder resolved → large attach → direct-Link initiated"
             );
-            emit(events_tx, NodeEvent::SendReceipt {
-                send_id: waiter.send_id,
-                status: SendStatus::Sending,
-            });
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id: waiter.send_id,
+                    status: SendStatus::Sending,
+                },
+            );
             return;
         }
         Err(e) => {
             warn!(error = %e, outbox_id = waiter.outbox_id, has_attach,
                 "build_lxmf_datapacket failed on resume");
             let _ = store.outbox_mark_dead(waiter.outbox_id, "resume build failed");
-            emit(events_tx, NodeEvent::SendReceipt {
-                send_id: waiter.send_id,
-                status: SendStatus::Failed { reason: format!("build: {e}") },
-            });
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id: waiter.send_id,
+                    status: SendStatus::Failed {
+                        reason: format!("build: {e}"),
+                    },
+                },
+            );
             return;
         }
     };
@@ -5769,14 +5859,19 @@ async fn resume_pending_send<T: Transport>(
             "set_lxmf_timestamp on resume failed");
     }
     // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
-    emit(events_tx, NodeEvent::OutboxLxmfTimestampSet {
-        send_id: waiter.send_id.clone(),
-        ts_f64: timestamp,
-    });
+    emit(
+        events_tx,
+        NodeEvent::OutboxLxmfTimestampSet {
+            send_id: waiter.send_id.clone(),
+            ts_f64: timestamp,
+        },
+    );
     match store.outbox_promote_to_in_flight(waiter.outbox_id) {
         Ok(true) => {}
-        Ok(false) => warn!(outbox_id = waiter.outbox_id,
-            "promote_to_in_flight on resume: row not in pending"),
+        Ok(false) => warn!(
+            outbox_id = waiter.outbox_id,
+            "promote_to_in_flight on resume: row not in pending"
+        ),
         Err(e) => warn!(error = %e, outbox_id = waiter.outbox_id,
             "promote_to_in_flight failed on resume"),
     }
@@ -5790,9 +5885,17 @@ async fn resume_pending_send<T: Transport>(
     );
 
     send_lxmf_now(
-        waiter.send_id, waiter.outbox_id, dest_hash, wire, packet_hash,
-        store, transport, events_tx, now_ms,
-    ).await;
+        waiter.send_id,
+        waiter.outbox_id,
+        dest_hash,
+        wire,
+        packet_hash,
+        store,
+        transport,
+        events_tx,
+        now_ms,
+    )
+    .await;
 }
 
 /// Доставить очередённые propagation-сообщения получателю `dest_hash`
@@ -5823,8 +5926,7 @@ async fn deliver_propagation_queue<T: Transport>(
         "propagation delivery: recipient online, flushing queue"
     );
     for entry in queued {
-        let packet =
-            DataPacket::new(dest_hash, entry.payload.clone(), min_packet::CONTEXT_NONE);
+        let packet = DataPacket::new(dest_hash, entry.payload.clone(), min_packet::CONTEXT_NONE);
         let wire = packet.to_bytes();
         let sent = transport.broadcast(wire).await;
         tracing::debug!(
@@ -5863,10 +5965,13 @@ async fn send_lxmf_now<T: Transport>(
         packet_hash = %hex::encode(packet_hash),
         "LXMF send broadcast"
     );
-    emit(events_tx, NodeEvent::SendReceipt {
-        send_id,
-        status: SendStatus::Sending,
-    });
+    emit(
+        events_tx,
+        NodeEvent::SendReceipt {
+            send_id,
+            status: SendStatus::Sending,
+        },
+    );
 }
 
 /// MSGR-GROUP G-S1: если incoming channel-post содержит `rel_from`, и
@@ -5882,8 +5987,12 @@ fn prepare_relay_packets(
     store: &min_store::Store,
     me: &PrivateIdentity,
 ) -> Vec<Vec<u8>> {
-    let Some(roster_id_hex) = lxmf.channel_id.as_deref() else { return Vec::new() };
-    let Some(rel_from_hex) = lxmf.relayed_from.as_deref() else { return Vec::new() };
+    let Some(roster_id_hex) = lxmf.channel_id.as_deref() else {
+        return Vec::new();
+    };
+    let Some(rel_from_hex) = lxmf.relayed_from.as_deref() else {
+        return Vec::new();
+    };
     if roster_id_hex.len() != 32 || rel_from_hex.len() != 64 {
         return Vec::new();
     }
@@ -5932,22 +6041,21 @@ fn prepare_relay_packets(
         if member.member_identity == me_identity || member.member_identity == rel_from_bytes {
             continue;
         }
-        let member_pub =
-            match min_identity::PublicIdentity::from_bytes(&member.member_identity) {
-                Ok(p) => p,
-                Err(e) => {
-                    warn!(error = %e, "relay: member identity invalid");
-                    continue;
-                }
-            };
-        let dest =
-            match min_identity::Destination::single_input(&member_pub, "lxmf", &["delivery"]) {
-                Ok(d) => d,
-                Err(e) => {
-                    warn!(error = %e, "relay: dest build failed");
-                    continue;
-                }
-            };
+        let member_pub = match min_identity::PublicIdentity::from_bytes(&member.member_identity) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!(error = %e, "relay: member identity invalid");
+                continue;
+            }
+        };
+        let dest = match min_identity::Destination::single_input(&member_pub, "lxmf", &["delivery"])
+        {
+            Ok(d) => d,
+            Err(e) => {
+                warn!(error = %e, "relay: dest build failed");
+                continue;
+            }
+        };
         let lxmf_bytes = min_lxmf::build_channel_post_relayed(
             me,
             dest.hash,
@@ -5969,7 +6077,6 @@ async fn broadcast_relay_packets<T: Transport>(packets: Vec<Vec<u8>>, transport:
         transport.broadcast(p).await;
     }
 }
-
 
 /// MSGR-EDITDEL B4: общий обработчик SendEdit/SendDelete. `new_content=Some`
 /// ⇒ edit, `None` ⇒ delete. HIT-only first cut: при path-miss эмитим
@@ -6007,10 +6114,15 @@ async fn handle_send_edit_or_delete<T: Transport>(
             dest = %hex::encode(recipient_hash),
             "edit/delete: no path — MISS resume = carry"
         );
-        emit(events_tx, NodeEvent::SendReceipt {
-            send_id,
-            status: SendStatus::Failed { reason: "no path".into() },
-        });
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: "no path".into(),
+                },
+            },
+        );
         return;
     };
     let recipient_pub = path_entry.public_identity.clone();
@@ -6042,10 +6154,15 @@ async fn handle_send_edit_or_delete<T: Transport>(
         Ok(t) => t,
         Err(e) => {
             warn!(error = ?e, "edit/delete builder failed");
-            emit(events_tx, NodeEvent::SendReceipt {
-                send_id,
-                status: SendStatus::Failed { reason: format!("{e:?}") },
-            });
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Failed {
+                        reason: format!("{e:?}"),
+                    },
+                },
+            );
             return;
         }
     };
@@ -6056,10 +6173,13 @@ async fn handle_send_edit_or_delete<T: Transport>(
         kind = if new_content.is_some() { "edit" } else { "delete" },
         "edit/delete broadcast"
     );
-    emit(events_tx, NodeEvent::SendReceipt {
-        send_id,
-        status: SendStatus::Sending,
-    });
+    emit(
+        events_tx,
+        NodeEvent::SendReceipt {
+            send_id,
+            status: SendStatus::Sending,
+        },
+    );
 }
 
 /// R4b-integ: 4 случайных байта для `prefix_random`/`resource_random`
@@ -6107,27 +6227,35 @@ async fn process_outbox_row<T: Transport>(
         if let Err(e) = store.outbox_mark_dead(entry.id, "payload lost after restart") {
             warn!(error = %e, outbox_id = entry.id, "mark_dead failed during replay");
         }
-        emit(events_tx, NodeEvent::SendReceipt {
-            send_id,
-            status: SendStatus::Failed {
-                reason: "lost-during-resolution".to_string(),
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: "lost-during-resolution".to_string(),
+                },
             },
-        });
+        );
         return;
     }
 
     let packet_hash = match min_packet::compute_packet_hash(&entry.payload) {
         Some(h) => h,
         None => {
-            warn!(outbox_id = entry.id,
-                "outbox replay: compute_packet_hash failed — marking dead");
+            warn!(
+                outbox_id = entry.id,
+                "outbox replay: compute_packet_hash failed — marking dead"
+            );
             let _ = store.outbox_mark_dead(entry.id, "malformed payload");
-            emit(events_tx, NodeEvent::SendReceipt {
-                send_id,
-                status: SendStatus::Failed {
-                    reason: "malformed-payload".to_string(),
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Failed {
+                        reason: "malformed-payload".to_string(),
+                    },
                 },
-            });
+            );
             return;
         }
     };
@@ -6135,8 +6263,10 @@ async fn process_outbox_row<T: Transport>(
     match store.outbox_promote_to_in_flight(entry.id) {
         Ok(true) => {}
         Ok(false) => {
-            tracing::debug!(outbox_id = entry.id,
-                "outbox replay: row не в pending — пропуск");
+            tracing::debug!(
+                outbox_id = entry.id,
+                "outbox replay: row не в pending — пропуск"
+            );
             return;
         }
         Err(e) => {
@@ -6148,9 +6278,17 @@ async fn process_outbox_row<T: Transport>(
 
     let now_ms = min_store::now_ms();
     send_lxmf_now(
-        send_id, entry.id, entry.dest_hash, entry.payload, packet_hash,
-        store, transport, events_tx, now_ms,
-    ).await;
+        send_id,
+        entry.id,
+        entry.dest_hash,
+        entry.payload,
+        packet_hash,
+        store,
+        transport,
+        events_tx,
+        now_ms,
+    )
+    .await;
 }
 
 /// Startup-replay: вызывается после `warm_up_path_table`, до главного
@@ -6171,7 +6309,10 @@ async fn replay_outbox_at_startup<T: Transport>(
         }
     };
     if resurrected > 0 {
-        info!(resurrected, "outbox replay: reset in_flight rows to pending");
+        info!(
+            resurrected,
+            "outbox replay: reset in_flight rows to pending"
+        );
     }
 
     let entries = match store.outbox_list_pending(now_ms, 256) {
@@ -6184,7 +6325,10 @@ async fn replay_outbox_at_startup<T: Transport>(
     if entries.is_empty() {
         return;
     }
-    info!(count = entries.len(), "outbox replay: processing pending rows");
+    info!(
+        count = entries.len(),
+        "outbox replay: processing pending rows"
+    );
 
     for entry in entries {
         let send_id = match &entry.send_id {
@@ -6196,10 +6340,13 @@ async fn replay_outbox_at_startup<T: Transport>(
                 s
             }
         };
-        emit(events_tx, NodeEvent::SendReceipt {
-            send_id: send_id.clone(),
-            status: SendStatus::Queued,
-        });
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id: send_id.clone(),
+                status: SendStatus::Queued,
+            },
+        );
         process_outbox_row(entry, send_id, store, transport, events_tx).await;
     }
 }
@@ -6254,9 +6401,7 @@ mod tests {
         let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);
         let (receipts_tx, _receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
         let metrics = Arc::new(Metrics::default());
-        let sink = Some(
-            EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)),
-        );
+        let sink = Some(EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)));
 
         let rx_event = || NodeEvent::LxmfReceived {
             source_hash: [0x33; 16],
@@ -6272,18 +6417,27 @@ mod tests {
         };
 
         // tx + spooled идут в reliable-полосу (unbounded) — не дропаются.
-        emit(&sink, NodeEvent::SendReceipt {
-            send_id: "s1".into(),
-            status: SendStatus::Sending,
-        });
-        emit(&sink, NodeEvent::BackgroundMessageSpooled {
-            source_hash: [0x44; 16],
-        });
+        emit(
+            &sink,
+            NodeEvent::SendReceipt {
+                send_id: "s1".into(),
+                status: SendStatus::Sending,
+            },
+        );
+        emit(
+            &sink,
+            NodeEvent::BackgroundMessageSpooled {
+                source_hash: [0x44; 16],
+            },
+        );
         // Не-Sending receipt не должен инкрементить tx.
-        emit(&sink, NodeEvent::SendReceipt {
-            send_id: "s1".into(),
-            status: SendStatus::Queued,
-        });
+        emit(
+            &sink,
+            NodeEvent::SendReceipt {
+                send_id: "s1".into(),
+                status: SendStatus::Queued,
+            },
+        );
         // Первый rx помещается, второй переполняет events-полосу.
         emit(&sink, rx_event());
         emit(&sink, rx_event());
@@ -6348,7 +6502,11 @@ mod tests {
 
         super::drain_inbound_spool(&store, &me, &None);
 
-        assert_eq!(store.spool_count().unwrap(), 0, "обе строки убраны из spool");
+        assert_eq!(
+            store.spool_count().unwrap(),
+            0,
+            "обе строки убраны из spool"
+        );
         let inbox = store.inbox_list(10).unwrap();
         assert_eq!(inbox.len(), 1, "только валидная строка доставлена");
         assert_eq!(inbox[0].content, b"good");
@@ -6518,9 +6676,10 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // source_hash = LXMF delivery-dest владельца (python-LXMF compat),
         // не identity-hash — owner-verify сверяет именно dest-hash.
-        let owner_dest = min_identity::Destination::single_input(&owner.public(), "lxmf", &["delivery"])
-            .unwrap()
-            .hash;
+        let owner_dest =
+            min_identity::Destination::single_input(&owner.public(), "lxmf", &["delivery"])
+                .unwrap()
+                .hash;
         let outcome = fake_outcome_channel(owner_dest, &rid_hex, b"hello");
         emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
         let ev = rx.try_recv().expect("должно прийти событие");
@@ -6596,19 +6755,28 @@ mod tests {
             .roster_create(&owner_id, "g", RosterPolicy::Group, 1_000)
             .unwrap();
         store
-            .roster_add_member(&rid, &member_id, min_store::roster::RosterRole::Member, 1_000)
+            .roster_add_member(
+                &rid,
+                &member_id,
+                min_store::roster::RosterRole::Member,
+                1_000,
+            )
             .unwrap();
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // source_hash = delivery-dest члена (python-LXMF compat), не identity-hash —
         // roster_leave сверяет dest-hash против roster-members.
-        let member_dest = min_identity::Destination::single_input(&member.public(), "lxmf", &["delivery"])
-            .unwrap()
-            .hash;
+        let member_dest =
+            min_identity::Destination::single_input(&member.public(), "lxmf", &["delivery"])
+                .unwrap()
+                .hash;
         let outcome = fake_outcome_roster_leave(member_dest, &rid_hex, true);
         emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &owner, outcome);
         match rx.try_recv().expect("должно прийти событие") {
-            NodeEvent::RosterMemberLeft { roster_id_hex, member_source_hash } => {
+            NodeEvent::RosterMemberLeft {
+                roster_id_hex,
+                member_source_hash,
+            } => {
                 assert_eq!(roster_id_hex, rid_hex);
                 assert_eq!(member_source_hash, member_dest);
             }
@@ -6634,7 +6802,10 @@ mod tests {
         let wire = min_lxmf::build_roster_leave(&alice, bob_dest, 1.0, &rid_hex);
         let parsed = min_lxmf::parse(&wire).expect("parse roster_leave");
         let stripped = LxmfOutcome::from_parsed(parsed.clone(), false);
-        assert!(stripped.roster_leave.is_none(), "SEC-5: roster_leave обнулён");
+        assert!(
+            stripped.roster_leave.is_none(),
+            "SEC-5: roster_leave обнулён"
+        );
         let kept = LxmfOutcome::from_parsed(parsed, true);
         assert_eq!(kept.roster_leave.as_deref(), Some(rid_hex.as_str()));
         // roster_remove round-trip
@@ -6642,7 +6813,10 @@ mod tests {
         let wire2 = min_lxmf::build_roster_remove(&alice, bob_dest, 1.0, &rid_hex, &mid_hex);
         let parsed2 = min_lxmf::parse(&wire2).expect("parse roster_remove");
         let stripped2 = LxmfOutcome::from_parsed(parsed2.clone(), false);
-        assert!(stripped2.roster_remove.is_none(), "SEC-5: roster_remove обнулён");
+        assert!(
+            stripped2.roster_remove.is_none(),
+            "SEC-5: roster_remove обнулён"
+        );
         let kept2 = LxmfOutcome::from_parsed(parsed2, true);
         let rr = kept2.roster_remove.expect("verified ветка пробрасывает");
         assert_eq!(rr.roster_id_hex, rid_hex);
@@ -6824,9 +6998,6 @@ mod receipt_lane_tests {
                 status: SendStatus::Sending,
             },
         );
-        assert!(matches!(
-            erx.try_recv(),
-            Ok(NodeEvent::SendReceipt { .. })
-        ));
+        assert!(matches!(erx.try_recv(), Ok(NodeEvent::SendReceipt { .. })));
     }
 }

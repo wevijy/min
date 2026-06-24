@@ -25,8 +25,8 @@ use min_packet::link::{
     MODE_AES256_CBC, RNS_MTU,
 };
 use min_ratchet::pqxdh::{
-    initiator_finish, initiator_start, link_handshake_context, responder_complete,
-    InitiatorBundle, InitiatorEphemeral, ResponderResponse,
+    initiator_finish, initiator_start, link_handshake_context, responder_complete, InitiatorBundle,
+    InitiatorEphemeral, ResponderResponse,
 };
 use zeroize::Zeroizing;
 
@@ -429,7 +429,11 @@ mod tests {
 
         let (lp, resp_base) = respond_pq_link(&built.lr, &responder).expect("respond");
         let init_base = finish_pq_link(built.pending, &lp).expect("finish");
-        assert_eq!(&init_base[..], &resp_base[..], "session-base должен совпасть");
+        assert_eq!(
+            &init_base[..],
+            &resp_base[..],
+            "session-base должен совпасть"
+        );
     }
 
     /// Подпись над CT: tamper в CT ⇒ initiator verify падает ⇒ None.
@@ -558,9 +562,11 @@ mod tests {
             epoch: 7,
             fingerprint: [0x99u8; 16],
         };
-        let built =
-            build_pq_restore_link_request([0xCD; 16], responder.public().to_bytes(), fp);
-        assert!(built.lr.initiator_mlkem_ek.is_some(), "restore-LR несёт ML-KEM EK");
+        let built = build_pq_restore_link_request([0xCD; 16], responder.public().to_bytes(), fp);
+        assert!(
+            built.lr.initiator_mlkem_ek.is_some(),
+            "restore-LR несёт ML-KEM EK"
+        );
         assert_eq!(
             built.lr.restore_marker.map(|m| (m.epoch, m.fingerprint)),
             Some((7, [0x99u8; 16])),

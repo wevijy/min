@@ -226,11 +226,7 @@ impl<'a> Cur<'a> {
             }
         };
         let s = self.take(len)?;
-        Ok(if len == 1 {
-            Some(s[0] as char)
-        } else {
-            None
-        })
+        Ok(if len == 1 { Some(s[0] as char) } else { None })
     }
 
     fn read_uint(&mut self) -> Result<u64, ResourceCodecError> {
@@ -651,7 +647,10 @@ mod tests {
             assert_eq!(compose_adv_flags(e, c, s, u, p, x), f);
         }
         // Точечно: `Resource.py:1307` пример — encrypted+compressed.
-        assert_eq!(compose_adv_flags(true, true, false, false, false, false), 0b11);
+        assert_eq!(
+            compose_adv_flags(true, true, false, false, false, false),
+            0b11
+        );
         assert_eq!(
             compose_adv_flags(false, false, false, false, false, true),
             0b100000
@@ -718,7 +717,7 @@ mod tests {
     fn req_payload_roundtrip_both_branches() {
         let hash = vec![0xAB; RESOURCE_HASH_LEN];
         let reqh = vec![1, 2, 3, 4, 5, 6, 7, 8]; // 2 map-hash'а
-        // not-exhausted: нет last_map_hash, pad=1
+                                                 // not-exhausted: нет last_map_hash, pad=1
         let p = pack_resource_req(HASHMAP_IS_NOT_EXHAUSTED, None, &hash, &reqh);
         assert_eq!(p[0], 0x00);
         let r = unpack_resource_req(&p).unwrap();

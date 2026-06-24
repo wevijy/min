@@ -19,7 +19,9 @@ fn identify_golden_vectors_byte_exact() {
 
     // Контекст-байт залочен против python `RNS.Packet.LINKIDENTIFY`.
     assert_eq!(
-        root["linkidentify_context"].as_u64().expect("linkidentify_context"),
+        root["linkidentify_context"]
+            .as_u64()
+            .expect("linkidentify_context"),
         LINKIDENTIFY_CONTEXT as u64,
         "LINKIDENTIFY_CONTEXT разошёлся с python-rns Packet.LINKIDENTIFY"
     );
@@ -46,7 +48,10 @@ fn identify_golden_vectors_byte_exact() {
         let expected_signed = hex::decode(signed_hex).unwrap();
         let expected_proof = hex::decode(proof_data_hex).unwrap();
 
-        let proof = IdentifyProof { pubkey64, signature };
+        let proof = IdentifyProof {
+            pubkey64,
+            signature,
+        };
 
         // (1) pack byte-exact == python-rns proof_data.
         let packed = proof.pack();

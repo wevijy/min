@@ -544,13 +544,11 @@ impl Store {
     /// отправки read-receipt'а пиру (`min:read_to = max_ts`). `None` если
     /// сообщений от пира нет либо ни одно не имеет lxmf_timestamp_f64.
     pub fn inbox_max_lxmf_timestamp(&self, peer_hash: [u8; 16]) -> Result<Option<f64>> {
-        let v: Option<f64> = self
-            .conn
-            .query_row(
-                "SELECT MAX(lxmf_timestamp_f64) FROM inbox WHERE from_hash = ?1",
-                params![&peer_hash[..]],
-                |row| row.get(0),
-            )?;
+        let v: Option<f64> = self.conn.query_row(
+            "SELECT MAX(lxmf_timestamp_f64) FROM inbox WHERE from_hash = ?1",
+            params![&peer_hash[..]],
+            |row| row.get(0),
+        )?;
         Ok(v)
     }
 
@@ -575,8 +573,11 @@ impl Store {
             ReactionSide::Mine => ("reaction_mine_emoji", "reaction_mine_at_ms"),
             ReactionSide::Theirs => ("reaction_theirs_emoji", "reaction_theirs_at_ms"),
         };
-        let (emoji_val, at_val): (Option<&str>, Option<i64>) =
-            if emoji.is_empty() { (None, None) } else { (Some(emoji), Some(now_ms)) };
+        let (emoji_val, at_val): (Option<&str>, Option<i64>) = if emoji.is_empty() {
+            (None, None)
+        } else {
+            (Some(emoji), Some(now_ms))
+        };
         // SQL формируется из enum-маппа (whitelist колонок), НЕ из user-
         // input — injection невозможен (только две константных пары).
         let sql = format!(
@@ -602,9 +603,7 @@ mod tests {
         store
             .inbox_insert([1; 16], Some(b"t1"), b"old", 1000)
             .unwrap();
-        store
-            .inbox_insert([2; 16], None, b"new", 2000)
-            .unwrap();
+        store.inbox_insert([2; 16], None, b"new", 2000).unwrap();
         let list = store.inbox_list(10).unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].content, b"new");
@@ -660,7 +659,11 @@ mod tests {
         // expires_at_ms (нет в InboxEntry — читаем колонку напрямую).
         let exp: Option<i64> = store
             .conn
-            .query_row("SELECT expires_at_ms FROM inbox WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row(
+                "SELECT expires_at_ms FROM inbox WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(exp, Some(9000));
     }
@@ -716,9 +719,11 @@ mod tests {
     fn raw_content(store: &Store, id: i64) -> Vec<u8> {
         store
             .conn
-            .query_row("SELECT content FROM inbox WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT content FROM inbox WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .unwrap()
     }
 
@@ -732,7 +737,10 @@ mod tests {
                 .unwrap();
             // На диске — ciphertext (MNK1), НЕ plaintext.
             let raw = raw_content(&store, id);
-            assert!(min_crypto::at_rest::is_sealed(&raw), "content sealed на диске");
+            assert!(
+                min_crypto::at_rest::is_sealed(&raw),
+                "content sealed на диске"
+            );
             assert!(!raw.windows(11).any(|w| w == b"secret-body"));
             // list расшифровывает обратно byte-exact.
             let list = store.inbox_list(10).unwrap();
@@ -779,10 +787,7 @@ mod tests {
         }
         {
             let s = Store::open(&path, Some([0x11; 32])).unwrap(); // чужой DEK
-            assert!(matches!(
-                s.inbox_list(10).unwrap_err(),
-                StoreError::Decrypt
-            ));
+            assert!(matches!(s.inbox_list(10).unwrap_err(), StoreError::Decrypt));
         }
         let _ = std::fs::remove_file(&path);
     }
@@ -809,7 +814,9 @@ mod tests {
         let id = store.inbox_insert([1; 16], None, b"answer", 1000).unwrap();
         // До set: None.
         assert!(store.inbox_list(1).unwrap()[0].reply_quote.is_none());
-        store.inbox_set_reply_quote(id, Some(b"orig msg snippet")).unwrap();
+        store
+            .inbox_set_reply_quote(id, Some(b"orig msg snippet"))
+            .unwrap();
         assert_eq!(
             store.inbox_list(1).unwrap()[0].reply_quote.as_deref(),
             Some(&b"orig msg snippet"[..])
@@ -827,12 +834,21 @@ mod tests {
         {
             let store = Store::open(&path, Some(dek())).unwrap();
             let id = store.inbox_insert([1; 16], None, b"reply", 1000).unwrap();
-            store.inbox_set_reply_quote(id, Some(b"sensitive-quote")).unwrap();
+            store
+                .inbox_set_reply_quote(id, Some(b"sensitive-quote"))
+                .unwrap();
             let raw: Vec<u8> = store
                 .conn
-                .query_row("SELECT reply_quote FROM inbox WHERE id = ?1", params![id], |r| r.get(0))
+                .query_row(
+                    "SELECT reply_quote FROM inbox WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
                 .unwrap();
-            assert!(min_crypto::at_rest::is_sealed(&raw), "reply_quote sealed на диске");
+            assert!(
+                min_crypto::at_rest::is_sealed(&raw),
+                "reply_quote sealed на диске"
+            );
             assert!(!raw.windows(15).any(|w| w == b"sensitive-quote"));
             // list расшифровывает обратно.
             assert_eq!(
@@ -944,7 +960,10 @@ mod tests {
 
         // Неверный ts → None; неверный peer → None.
         assert!(store.inbox_get_attachment(peer, 9.9).unwrap().is_none());
-        assert!(store.inbox_get_attachment([0xCC; 16], 7.5).unwrap().is_none());
+        assert!(store
+            .inbox_get_attachment([0xCC; 16], 7.5)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -957,19 +976,33 @@ mod tests {
             let id = store.inbox_insert([1; 16], None, b"c", 1000).unwrap();
             store
                 .inbox_set_attachment(
-                    id, Some(b"secret-image"), Some("png"),
-                    Some(b"secret.pdf"), Some(b"secret-file"),
+                    id,
+                    Some(b"secret-image"),
+                    Some("png"),
+                    Some(b"secret.pdf"),
+                    Some(b"secret-file"),
                 )
                 .unwrap();
             let raw_img: Vec<u8> = store
                 .conn
-                .query_row("SELECT image_bytes FROM inbox WHERE id=?1", params![id], |r| r.get(0))
+                .query_row(
+                    "SELECT image_bytes FROM inbox WHERE id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
                 .unwrap();
-            assert!(min_crypto::at_rest::is_sealed(&raw_img), "image_bytes sealed");
+            assert!(
+                min_crypto::at_rest::is_sealed(&raw_img),
+                "image_bytes sealed"
+            );
             assert!(!raw_img.windows(12).any(|w| w == b"secret-image"));
             let raw_type: String = store
                 .conn
-                .query_row("SELECT image_type FROM inbox WHERE id=?1", params![id], |r| r.get(0))
+                .query_row(
+                    "SELECT image_type FROM inbox WHERE id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
                 .unwrap();
             assert_eq!(raw_type, "png", "image_type plain на диске");
             // list расшифровывает byte-exact.
@@ -1003,7 +1036,9 @@ mod tests {
         store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
 
         // mine = 👍
-        let n = store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap();
+        let n = store
+            .inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000)
+            .unwrap();
         assert_eq!(n, 1);
         let row = &store.inbox_list(1).unwrap()[0];
         assert_eq!(row.reaction_mine_emoji.as_deref(), Some("👍"));
@@ -1011,10 +1046,16 @@ mod tests {
         assert!(row.reaction_theirs_emoji.is_none());
 
         // theirs = ❤️
-        let n = store.inbox_set_reaction(alice, 1.5, ReactionSide::Theirs, "❤️", 3_000).unwrap();
+        let n = store
+            .inbox_set_reaction(alice, 1.5, ReactionSide::Theirs, "❤️", 3_000)
+            .unwrap();
         assert_eq!(n, 1);
         let row = &store.inbox_list(1).unwrap()[0];
-        assert_eq!(row.reaction_mine_emoji.as_deref(), Some("👍"), "mine не задет");
+        assert_eq!(
+            row.reaction_mine_emoji.as_deref(),
+            Some("👍"),
+            "mine не задет"
+        );
         assert_eq!(row.reaction_theirs_emoji.as_deref(), Some("❤️"));
         assert_eq!(row.reaction_theirs_at_ms, Some(3_000));
     }
@@ -1026,9 +1067,13 @@ mod tests {
         let alice = [0xAA; 16];
         let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
         store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
-        store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap();
+        store
+            .inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000)
+            .unwrap();
         // clear:
-        let n = store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "", 4_000).unwrap();
+        let n = store
+            .inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "", 4_000)
+            .unwrap();
         assert_eq!(n, 1);
         let row = &store.inbox_list(1).unwrap()[0];
         assert!(row.reaction_mine_emoji.is_none(), "emoji NULL");
@@ -1043,21 +1088,27 @@ mod tests {
         let alice = [0xAA; 16];
         let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
         let _ = id; // namespace_кl
-        // ts не выставлен ⇒ NULL ≠ 1.5
+                    // ts не выставлен ⇒ NULL ≠ 1.5
         assert_eq!(
-            store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap(),
+            store
+                .inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000)
+                .unwrap(),
             0
         );
         // правильный ts, но чужой peer:
         store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
         let other = [0xBB; 16];
         assert_eq!(
-            store.inbox_set_reaction(other, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap(),
+            store
+                .inbox_set_reaction(other, 1.5, ReactionSide::Mine, "👍", 2_000)
+                .unwrap(),
             0
         );
         // целевой ОК:
         assert_eq!(
-            store.inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000).unwrap(),
+            store
+                .inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000)
+                .unwrap(),
             1
         );
     }
@@ -1070,7 +1121,12 @@ mod tests {
         // 5 строк, received_at_ms = 100..500.
         for i in 1..=5 {
             store
-                .inbox_insert([i as u8; 16], None, format!("m{i}").as_bytes(), (i as i64) * 100)
+                .inbox_insert(
+                    [i as u8; 16],
+                    None,
+                    format!("m{i}").as_bytes(),
+                    (i as i64) * 100,
+                )
                 .unwrap();
         }
         // Оставить 2 самых свежих → удалить 3.
@@ -1118,7 +1174,13 @@ mod tests {
         store
             .inbox_set_attachment(id, Some(&ok), Some("png"), None, None)
             .unwrap();
-        assert_eq!(store.inbox_list(1).unwrap()[0].image_bytes.as_deref().map(|b| b.len()), Some(MAX_ATTACH_BYTES));
+        assert_eq!(
+            store.inbox_list(1).unwrap()[0]
+                .image_bytes
+                .as_deref()
+                .map(|b| b.len()),
+            Some(MAX_ATTACH_BYTES)
+        );
     }
 
     #[test]

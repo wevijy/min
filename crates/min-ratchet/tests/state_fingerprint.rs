@@ -20,8 +20,10 @@ fn synced_peers_compute_identical_fingerprint() {
 
     let fp_alice = alice.state_fingerprint();
     let fp_bob = bob.state_fingerprint();
-    assert_eq!(fp_alice, fp_bob,
-        "synced peers must produce identical fingerprints (drift-detection invariant)");
+    assert_eq!(
+        fp_alice, fp_bob,
+        "synced peers must produce identical fingerprints (drift-detection invariant)"
+    );
     assert_eq!(fp_alice.epoch, 1, "после первого add — epoch=1");
 }
 
@@ -40,10 +42,14 @@ fn fingerprint_changes_when_epoch_advances() {
     let _ = alice.add_member(&carol_kp).expect("invite carol");
     let fp_after_carol = alice.state_fingerprint();
 
-    assert_ne!(fp_after_bob.epoch, fp_after_carol.epoch,
-        "epoch продвинулся после второго Commit'а");
-    assert_ne!(fp_after_bob.fingerprint, fp_after_carol.fingerprint,
-        "fingerprint меняется на каждой epoch — основа drift-detection");
+    assert_ne!(
+        fp_after_bob.epoch, fp_after_carol.epoch,
+        "epoch продвинулся после второго Commit'а"
+    );
+    assert_ne!(
+        fp_after_bob.fingerprint, fp_after_carol.fingerprint,
+        "fingerprint меняется на каждой epoch — основа drift-detection"
+    );
 }
 
 #[test]
@@ -58,22 +64,31 @@ fn drift_detection_pre_apply_commit() {
 
     let mut alice = Session::create_group(alice_id).expect("alice group");
     let bob_artifacts = alice.add_member(&bob_kp).expect("invite bob");
-    let mut bob = Session::join_from_welcome(bob_id, &bob_artifacts.welcome)
-        .expect("bob joins");
+    let mut bob = Session::join_from_welcome(bob_id, &bob_artifacts.welcome).expect("bob joins");
 
     // Pre-drift: synced.
-    assert_eq!(alice.state_fingerprint(), bob.state_fingerprint(),
-        "до drift'а fingerprint'ы совпадают");
+    assert_eq!(
+        alice.state_fingerprint(),
+        bob.state_fingerprint(),
+        "до drift'а fingerprint'ы совпадают"
+    );
 
     // Alice добавляет Carol — epoch 1→2 на Alice'е, Bob ещё на 1.
     let carol_artifacts = alice.add_member(&carol_kp).expect("invite carol");
-    assert_ne!(alice.state_fingerprint(), bob.state_fingerprint(),
-        "drift detected: разные epoch'и");
+    assert_ne!(
+        alice.state_fingerprint(),
+        bob.state_fingerprint(),
+        "drift detected: разные epoch'и"
+    );
 
     // Bob apply'ит commit от Alice — снова синхронизируются.
-    bob.apply_commit(&carol_artifacts.commit).expect("bob applies commit");
-    assert_eq!(alice.state_fingerprint(), bob.state_fingerprint(),
-        "после apply_commit fingerprint'ы снова совпадают");
+    bob.apply_commit(&carol_artifacts.commit)
+        .expect("bob applies commit");
+    assert_eq!(
+        alice.state_fingerprint(),
+        bob.state_fingerprint(),
+        "после apply_commit fingerprint'ы снова совпадают"
+    );
 }
 
 #[test]
@@ -88,7 +103,10 @@ fn fingerprint_is_deterministic_on_same_state() {
 
     let fp1 = alice.state_fingerprint();
     let fp2 = alice.state_fingerprint();
-    assert_eq!(fp1, fp2, "stateless: повторный вызов даёт тот же fingerprint");
+    assert_eq!(
+        fp1, fp2,
+        "stateless: повторный вызов даёт тот же fingerprint"
+    );
 }
 
 #[test]

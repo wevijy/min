@@ -81,17 +81,9 @@ enum BMsg {
 #[derive(Debug)]
 enum B2Msg {
     AliceAnnounced,
-    SecureEstablished {
-        dest: [u8; 16],
-        role: LinkRole,
-    },
-    SecureFailed {
-        reason: String,
-    },
-    LxmfGot {
-        content: Vec<u8>,
-        verified: bool,
-    },
+    SecureEstablished { dest: [u8; 16], role: LinkRole },
+    SecureFailed { reason: String },
+    LxmfGot { content: Vec<u8>, verified: bool },
 }
 
 /// A-S1 S3c (S5 happy-path): restart node-A → re-establish через restore-LR →
@@ -176,10 +168,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     });
 
     // Хелпер: дождаться от node-A событие SecureSessionEstablished{bob, Initiator}.
-    async fn wait_alice_established(
-        rx: &mut mpsc::Receiver<NodeEvent>,
-        bob_dest_hash: [u8; 16],
-    ) {
+    async fn wait_alice_established(rx: &mut mpsc::Receiver<NodeEvent>, bob_dest_hash: [u8; 16]) {
         loop {
             match rx.recv().await {
                 Some(NodeEvent::SecureSessionEstablished { dest_hash, role })
@@ -245,9 +234,12 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     };
     let join_a = tokio::spawn(async move { node_loop(alice_client, ctx_a).await });
 
-    tokio::time::timeout(Duration::from_secs(15), wait_alice_path_hit(&mut eva_rx, bob_dest_hash))
-        .await
-        .expect("path HIT bob #1");
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        wait_alice_path_hit(&mut eva_rx, bob_dest_hash),
+    )
+    .await
+    .expect("path HIT bob #1");
     // Bob должен знать alice (identity-binding precond для verify).
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -267,12 +259,18 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         })
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(15), wait_alice_established(&mut eva_rx, bob_dest_hash))
-        .await
-        .expect("alice Established #1 (vanilla)");
-    tokio::time::timeout(Duration::from_secs(15), wait_bob_established(&mut b_rx, alice_dest_hash))
-        .await
-        .expect("bob Established #1 (vanilla)");
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        wait_alice_established(&mut eva_rx, bob_dest_hash),
+    )
+    .await
+    .expect("alice Established #1 (vanilla)");
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        wait_bob_established(&mut b_rx, alice_dest_hash),
+    )
+    .await
+    .expect("bob Established #1 (vanilla)");
 
     // ===== Phase 2: cancel node-A (persisted session остаётся на диске) =====
     cancel_a.cancel();
@@ -310,9 +308,12 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     };
     let join_a2 = tokio::spawn(async move { node_loop(alice_client2, ctx_a2).await });
 
-    tokio::time::timeout(Duration::from_secs(15), wait_alice_path_hit(&mut eva_rx2, bob_dest_hash))
-        .await
-        .expect("path HIT bob #2 (restart)");
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        wait_alice_path_hit(&mut eva_rx2, bob_dest_hash),
+    )
+    .await
+    .expect("path HIT bob #2 (restart)");
 
     cmd_tx2
         .send(NodeCommand::EstablishSecureSession {
@@ -325,12 +326,18 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     // restore НЕ сматчился, initiator ждал бы RATCHET_LINK_TTL (10s) и только
     // потом fallback'нулся на vanilla → Established пришёл бы > 10s. Окно 9s ⇒
     // прохождение доказывает resume-путь (S3c), а не timeout→BUNDLE.
-    tokio::time::timeout(Duration::from_secs(9), wait_alice_established(&mut eva_rx2, bob_dest_hash))
-        .await
-        .expect("alice Established #2 via RESUME (<9s ⇒ не vanilla-fallback)");
-    tokio::time::timeout(Duration::from_secs(9), wait_bob_established(&mut b_rx, alice_dest_hash))
-        .await
-        .expect("bob Established #2 via RESUME");
+    tokio::time::timeout(
+        Duration::from_secs(9),
+        wait_alice_established(&mut eva_rx2, bob_dest_hash),
+    )
+    .await
+    .expect("alice Established #2 via RESUME (<9s ⇒ не vanilla-fallback)");
+    tokio::time::timeout(
+        Duration::from_secs(9),
+        wait_bob_established(&mut b_rx, alice_dest_hash),
+    )
+    .await
+    .expect("bob Established #2 via RESUME");
 
     // ===== Phase 4: secure app-message через возобновлённый ratchet =====
     let secure_content = b"resumed-session message";
@@ -361,7 +368,10 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         content, secure_content,
         "secure LXMF byte-equal через возобновлённый MLS-ratchet"
     );
-    assert!(verified, "secure LXMF подпись verified (alice в path_table)");
+    assert!(
+        verified,
+        "secure LXMF подпись verified (alice в path_table)"
+    );
 
     // Shutdown.
     cancel_a2.cancel();

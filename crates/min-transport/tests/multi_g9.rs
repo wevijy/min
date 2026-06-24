@@ -66,14 +66,34 @@ async fn g9_dedups_relay_at_n2() {
     let mt = MultiTransport::new(vec![Iface::Ble(h1), Iface::Ble(h2)]);
 
     // Первый relay пакета: fan-out на оба iface (по 1 пиру) = 2.
-    assert_eq!(mt.broadcast_except(other_addr(), b"loop-pkt".to_vec()).await, 2);
+    assert_eq!(
+        mt.broadcast_except(other_addr(), b"loop-pkt".to_vec())
+            .await,
+        2
+    );
     // Тот же пакет вернулся петлёй через другой iface ⇒ G9 подавил.
-    assert_eq!(mt.broadcast_except(other_addr(), b"loop-pkt".to_vec()).await, 0);
-    assert_eq!(mt.broadcast_except(other_addr(), b"loop-pkt".to_vec()).await, 0);
+    assert_eq!(
+        mt.broadcast_except(other_addr(), b"loop-pkt".to_vec())
+            .await,
+        0
+    );
+    assert_eq!(
+        mt.broadcast_except(other_addr(), b"loop-pkt".to_vec())
+            .await,
+        0
+    );
     // Другой пакет — релеится нормально.
-    assert_eq!(mt.broadcast_except(other_addr(), b"other-pkt".to_vec()).await, 2);
+    assert_eq!(
+        mt.broadcast_except(other_addr(), b"other-pkt".to_vec())
+            .await,
+        2
+    );
     // И он тоже теперь под dedup.
-    assert_eq!(mt.broadcast_except(other_addr(), b"other-pkt".to_vec()).await, 0);
+    assert_eq!(
+        mt.broadcast_except(other_addr(), b"other-pkt".to_vec())
+            .await,
+        0
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

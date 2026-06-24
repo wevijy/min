@@ -70,7 +70,13 @@ pub fn seal(suite: CryptoSuite, key: &[u8; 32], aad_context: &[u8], plaintext: &
     let cipher = XChaCha20Poly1305::new(key.into());
     // encrypt с AAD не падает на корректных входах (alloc-feature on).
     let ct = cipher
-        .encrypt(nonce, Payload { msg: plaintext, aad: &aad })
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad: &aad,
+            },
+        )
         .expect("XChaCha20-Poly1305 encrypt (alloc) не падает на валидных входах");
 
     let mut out = Vec::with_capacity(SUITE_TAG_LEN + AEAD_NONCE_LEN + ct.len());
@@ -96,7 +102,10 @@ pub fn nonce_of(wire: &[u8]) -> Option<[u8; AEAD_NONCE_LEN]> {
 /// проверив привязку `aad_context`. Fail-closed по suite_tag.
 pub fn open(key: &[u8; 32], aad_context: &[u8], wire: &[u8]) -> Result<Vec<u8>, AeadError> {
     if wire.len() < AEAD_MIN_WIRE_LEN {
-        return Err(AeadError::TooShort { got: wire.len(), min: AEAD_MIN_WIRE_LEN });
+        return Err(AeadError::TooShort {
+            got: wire.len(),
+            min: AEAD_MIN_WIRE_LEN,
+        });
     }
     let suite_tag = wire[0];
     // Распознать suite fail-closed (legacy/unknown ⇒ Err до любой крипто-работы).
@@ -123,7 +132,12 @@ mod tests {
 
     #[test]
     fn seal_open_roundtrip() {
-        for pt in [b"".as_ref(), b"a".as_ref(), b"Hello, mesh!".as_ref(), &[0xABu8; 500]] {
+        for pt in [
+            b"".as_ref(),
+            b"a".as_ref(),
+            b"Hello, mesh!".as_ref(),
+            &[0xABu8; 500],
+        ] {
             let wire = seal(SUITE, &KEY, b"ctx", pt);
             assert_eq!(open(&KEY, b"ctx", &wire).unwrap(), pt);
         }
@@ -163,9 +177,15 @@ mod tests {
     fn downgrade_suite_tag_rejected() {
         let mut wire = seal(SUITE, &KEY, b"ctx", b"secret");
         wire[0] = SUITE_TAG_CLASSIC_RNS_CBC; // попытка downgrade на legacy
-        assert!(matches!(open(&KEY, b"ctx", &wire), Err(AeadError::Suite(_))));
+        assert!(matches!(
+            open(&KEY, b"ctx", &wire),
+            Err(AeadError::Suite(_))
+        ));
         wire[0] = 0x7f; // неизвестный suite
-        assert!(matches!(open(&KEY, b"ctx", &wire), Err(AeadError::Suite(_))));
+        assert!(matches!(
+            open(&KEY, b"ctx", &wire),
+            Err(AeadError::Suite(_))
+        ));
     }
 
     #[test]
@@ -182,13 +202,20 @@ mod tests {
         let n = nonce_of(&wire).expect("wire длиннее suite_tag+nonce");
         // nonce живёт сразу после suite_tag-байта.
         assert_eq!(&n[..], &wire[1..1 + AEAD_NONCE_LEN]);
-        assert_eq!(nonce_of(&[0u8; AEAD_NONCE_LEN]), None, "слишком короткий → None");
+        assert_eq!(
+            nonce_of(&[0u8; AEAD_NONCE_LEN]),
+            None,
+            "слишком короткий → None"
+        );
     }
 
     #[test]
     fn nonce_is_random_per_seal() {
         let a = seal(SUITE, &KEY, b"ctx", b"same");
         let b = seal(SUITE, &KEY, b"ctx", b"same");
-        assert_ne!(a, b, "две печати того же plaintext должны различаться по nonce");
+        assert_ne!(
+            a, b,
+            "две печати того же plaintext должны различаться по nonce"
+        );
     }
 }

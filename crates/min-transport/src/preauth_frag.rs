@@ -382,7 +382,10 @@ mod tests {
         poison[last] ^= 0xFF;
         assert_eq!(
             reasm.receive_fragment(&poison),
-            Err(FragError::DuplicateConflict { hs_id: HS_A, seq: 0 })
+            Err(FragError::DuplicateConflict {
+                hs_id: HS_A,
+                seq: 0
+            })
         );
         assert_eq!(reasm.buffer_count(), 1); // НЕ стёрт
 
@@ -460,7 +463,10 @@ mod tests {
         other[HS_ID_LEN + 3] = 9; // total=9, seq=0
         assert_eq!(
             reasm.receive_fragment(&other),
-            Err(FragError::DuplicateConflict { hs_id: HS_A, seq: 0 })
+            Err(FragError::DuplicateConflict {
+                hs_id: HS_A,
+                seq: 0
+            })
         );
         assert_eq!(reasm.buffer_count(), 1);
     }
@@ -503,7 +509,7 @@ mod tests {
         let mut reasm = PreauthReassembler::with_limits(limits);
         let frags = fr.fragment(HS_A, &vec![9u8; 300]); // 3 фрагмента ×100B
         assert_eq!(reasm.receive_fragment(&frags[0]).unwrap(), None); // 100B
-        // второй довёл бы до 200 > 150 → overflow
+                                                                      // второй довёл бы до 200 > 150 → overflow
         assert_eq!(
             reasm.receive_fragment(&frags[1]),
             Err(FragError::BufferOverflow(150))

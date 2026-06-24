@@ -9,9 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use min_ffi::{
-    FfiError, FfiProofKind, HistoryItem, MsgStatus, NodeApi, NodeEvent, SendStatus,
-};
+use min_ffi::{FfiError, FfiProofKind, HistoryItem, MsgStatus, NodeApi, NodeEvent, SendStatus};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::sender::build_lxmf_datapacket;
 use min_packet::AnnouncePacket;
@@ -71,7 +69,8 @@ async fn send_announce_to(addr: &str, name: &str) {
 fn lifecycle_start_announce_recv_stop_restart() {
     let dir = temp_dir("happy");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("alice".to_string(), false, false).unwrap();
+    api.identity_create("alice".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -89,7 +88,10 @@ fn lifecycle_start_announce_recv_stop_restart() {
             )
             .await
             .expect("start_listen failed");
-        assert!(addr.starts_with("127.0.0.1:"), "addr should be loopback: {addr}");
+        assert!(
+            addr.starts_with("127.0.0.1:"),
+            "addr should be loopback: {addr}"
+        );
 
         // --- AlreadyRunning guard ---
         let err = api
@@ -178,7 +180,8 @@ fn start_listen_unknown_identity_returns_not_found() {
 fn start_auto_blocked_when_listen_is_running() {
     let dir = temp_dir("auto-overlap");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("alice".to_string(), false, false).unwrap();
+    api.identity_create("alice".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -241,7 +244,8 @@ fn stop_without_running_returns_not_running() {
 fn recv_event_returns_none_after_stop() {
     let dir = temp_dir("recv-after-stop");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("alice".to_string(), false, false).unwrap();
+    api.identity_create("alice".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -261,8 +265,7 @@ fn recv_event_returns_none_after_stop() {
 
         // После stop канал должен быть закрыт → None.
         // На баге recv_event повиснет → timeout → Err.
-        let result =
-            tokio::time::timeout(Duration::from_secs(2), api.recv_event()).await;
+        let result = tokio::time::timeout(Duration::from_secs(2), api.recv_event()).await;
         assert!(
             matches!(result, Ok(None)),
             "expected Ok(None) after stop, got {result:?}"
@@ -279,7 +282,8 @@ fn recv_event_returns_none_after_stop() {
 fn concurrent_start_listen_returns_already_running() {
     let dir = temp_dir("toctou");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("alice".to_string(), false, false).unwrap();
+    api.identity_create("alice".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -329,7 +333,8 @@ fn concurrent_start_listen_returns_already_running() {
 fn restart_does_not_replay_old_events() {
     let dir = temp_dir("restart-replay");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("alice".to_string(), false, false).unwrap();
+    api.identity_create("alice".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -363,8 +368,7 @@ fn restart_does_not_replay_old_events() {
             .expect("restart failed");
 
         // Канал должен быть пуст. recv_event ждёт → timeout = успех.
-        let result =
-            tokio::time::timeout(Duration::from_millis(500), api.recv_event()).await;
+        let result = tokio::time::timeout(Duration::from_millis(500), api.recv_event()).await;
         api.stop().await.ok();
         assert!(
             result.is_err(),
@@ -397,8 +401,11 @@ fn start_client_connects_and_receives_announce_from_listener() {
     write_fast_announce_config(&dir_b);
     let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None);
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None);
-    alice.identity_create("alice".to_string(), false, false).unwrap();
-    bob.identity_create("bob".to_string(), false, false).unwrap();
+    alice
+        .identity_create("alice".to_string(), false, false)
+        .unwrap();
+    bob.identity_create("bob".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -425,7 +432,10 @@ fn start_client_connects_and_receives_announce_from_listener() {
             )
             .await
             .expect("bob start_client");
-        assert_eq!(resolved, alice_addr, "resolved peer должен == alice's listen addr");
+        assert_eq!(
+            resolved, alice_addr,
+            "resolved peer должен == alice's listen addr"
+        );
 
         // Bob должен получить (a) PeerConnected (мы только что подключились)
         // и (b) AnnounceReceived от alice (alice шлёт self-announce каждые
@@ -467,8 +477,11 @@ fn send_lxmf_to_known_peer_emits_receipts() {
     write_fast_announce_config(&dir_b);
     let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None);
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None);
-    let alice_info = alice.identity_create("alice".to_string(), false, false).unwrap();
-    bob.identity_create("bob".to_string(), false, false).unwrap();
+    let alice_info = alice
+        .identity_create("alice".to_string(), false, false)
+        .unwrap();
+    bob.identity_create("bob".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -574,7 +587,10 @@ fn send_lxmf_to_known_peer_emits_receipts() {
             } = ev
             {
                 assert_eq!(content, "hello alice");
-                assert!(verified, "LXMF must be verified — bob's announce did seed alice");
+                assert!(
+                    verified,
+                    "LXMF must be verified — bob's announce did seed alice"
+                );
                 alice_got_lxmf = true;
                 break;
             }
@@ -638,7 +654,8 @@ retries = 1
     .unwrap();
 
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("bob".to_string(), false, false).unwrap();
+    api.identity_create("bob".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -710,9 +727,11 @@ retries = 1
         );
 
         // stop() не должен висеть после pathfinder exhaustion.
-        let stop_result =
-            tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
-        assert!(matches!(stop_result, Ok(Ok(()))), "stop hung or errored: {stop_result:?}");
+        let stop_result = tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
+        assert!(
+            matches!(stop_result, Ok(Ok(()))),
+            "stop hung or errored: {stop_result:?}"
+        );
     });
 
     std::fs::remove_dir_all(&dir).ok();
@@ -743,7 +762,8 @@ retries = 1
     .unwrap();
 
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("bob".to_string(), false, false).unwrap();
+    api.identity_create("bob".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -763,11 +783,29 @@ retries = 1
         // Один и тот же неизвестный destination для обоих сообщений.
         let dest = "0123456789abcdef0123456789abcdef".to_string();
         let send_id_a = api
-            .send_lxmf(None, dest.clone(), "".to_string(), "msg-A".to_string(), None, None, None, Vec::new())
+            .send_lxmf(
+                None,
+                dest.clone(),
+                "".to_string(),
+                "msg-A".to_string(),
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
             .await
             .expect("send_lxmf A returned error");
         let send_id_b = api
-            .send_lxmf(None, dest.clone(), "".to_string(), "msg-B".to_string(), None, None, None, Vec::new())
+            .send_lxmf(
+                None,
+                dest.clone(),
+                "".to_string(),
+                "msg-B".to_string(),
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
             .await
             .expect("send_lxmf B returned error");
         assert_ne!(send_id_a, send_id_b, "send_id'ы должны быть различны");
@@ -813,8 +851,7 @@ retries = 1
             "send_id_b (msg-B) должен Failed{{NoPath}}, got {reason_b:?}"
         );
 
-        let stop_result =
-            tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
+        let stop_result = tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
         assert!(
             matches!(stop_result, Ok(Ok(()))),
             "stop hung or errored: {stop_result:?}"
@@ -852,7 +889,8 @@ tick_interval_secs = 1
     .unwrap();
 
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("bob".to_string(), false, false).unwrap();
+    api.identity_create("bob".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -922,8 +960,7 @@ tick_interval_secs = 1
             "ожидался штатный Failed{{NoPath}} от исчерпания pathfinder'а"
         );
 
-        let stop_result =
-            tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
+        let stop_result = tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
         assert!(
             matches!(stop_result, Ok(Ok(()))),
             "stop hung or errored: {stop_result:?}"
@@ -969,7 +1006,8 @@ fn send_lxmf_when_idle_returns_not_running() {
 fn send_lxmf_rejects_bad_recipient_hash() {
     let dir = temp_dir("sendlxmf-badhex");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("alice".to_string(), false, false).unwrap();
+    api.identity_create("alice".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -988,7 +1026,16 @@ fn send_lxmf_rejects_bad_recipient_hash() {
 
         // Слишком короткий hex.
         let err = api
-            .send_lxmf(None, "deadbeef".to_string(), "".to_string(), "x".to_string(), None, None, None, Vec::new())
+            .send_lxmf(
+                None,
+                "deadbeef".to_string(),
+                "".to_string(),
+                "x".to_string(),
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
@@ -1073,9 +1120,7 @@ fn seed_known_dest(
 
 /// Декодировать FFI hex-полей IdentityInfo в `[u8; 16]` (destination_hash)
 /// и `PublicIdentity` (по 64 byte public_key_hex).
-fn decode_identity_info(
-    info: &min_ffi::IdentityInfo,
-) -> ([u8; 16], PublicIdentity) {
+fn decode_identity_info(info: &min_ffi::IdentityInfo) -> ([u8; 16], PublicIdentity) {
     let dest_bytes = hex::decode(&info.destination_hash_hex).unwrap();
     let mut dest = [0u8; 16];
     dest.copy_from_slice(&dest_bytes);
@@ -1095,8 +1140,12 @@ fn outbox_replay_after_restart_resends_pending_row() {
 
     let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None);
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None);
-    let alice_info = alice.identity_create("alice".to_string(), false, false).unwrap();
-    let bob_info = bob.identity_create("bob".to_string(), false, false).unwrap();
+    let alice_info = alice
+        .identity_create("alice".to_string(), false, false)
+        .unwrap();
+    let bob_info = bob
+        .identity_create("bob".to_string(), false, false)
+        .unwrap();
 
     let (alice_dest, alice_pub) = decode_identity_info(&alice_info);
     let (bob_dest, bob_pub) = decode_identity_info(&bob_info);
@@ -1106,9 +1155,7 @@ fn outbox_replay_after_restart_resends_pending_row() {
     let bob_id_path = std::fs::read_dir(&dir_b)
         .unwrap()
         .flatten()
-        .find(|e| {
-            e.path().extension().and_then(|s| s.to_str()) == Some("identity")
-        })
+        .find(|e| e.path().extension().and_then(|s| s.to_str()) == Some("identity"))
         .expect("bob identity file present")
         .path();
     let bob_priv = min_identity::storage::load_identity(&bob_id_path).unwrap();
@@ -1130,13 +1177,8 @@ fn outbox_replay_after_restart_resends_pending_row() {
 
     // Bob's store: in_flight outbox row + alice's identity в known_destinations
     // (чтобы bob.warm_up_path_table знал alice'у для PROOF verify).
-    let _outbox_id = inject_in_flight_outbox_row(
-        &dir_b,
-        "bob",
-        alice_dest,
-        &wire,
-        "replay-test-sid",
-    );
+    let _outbox_id =
+        inject_in_flight_outbox_row(&dir_b, "bob", alice_dest, &wire, "replay-test-sid");
     seed_known_dest(&dir_b, "bob", alice_pub.to_bytes().to_vec(), alice_dest);
 
     // Alice's store: только seed bob's identity (без outbox-инжекта),
@@ -1158,13 +1200,9 @@ fn outbox_replay_after_restart_resends_pending_row() {
             )
             .await
             .expect("alice start_listen");
-        bob.start_client(
-            "bob".to_string(),
-            alice_addr,
-            "delivery".to_string(),
-        )
-        .await
-        .expect("bob start_client");
+        bob.start_client("bob".to_string(), alice_addr, "delivery".to_string())
+            .await
+            .expect("bob start_client");
 
         // bob startup-replay сразу должен эмитнуть Queued + Sending + (затем
         // PROOF от alice) Delivered{Packet} + Delivered{Lxmf}.
@@ -1225,7 +1263,8 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     write_fast_announce_config(&dir);
 
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("alice".to_string(), false, false).unwrap();
+    api.identity_create("alice".to_string(), false, false)
+        .unwrap();
 
     // Открываем store напрямую, вставляем legacy row (`outbox_insert` без send_id).
     let store_dir = dir.join("alice");
@@ -1286,7 +1325,9 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     let store = Store::open(&store_path, None).unwrap();
     let entry = store.outbox_get(outbox_id).unwrap().unwrap();
     assert!(
-        entry.send_id.as_deref()
+        entry
+            .send_id
+            .as_deref()
             .map(|s| s.starts_with("snd-replay-"))
             .unwrap_or(false),
         "send_id was not persisted for legacy row: {:?}",
@@ -1302,7 +1343,8 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
 fn start_client_refused_returns_transport_error() {
     let dir = temp_dir("client-refused");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
-    api.identity_create("bob".to_string(), false, false).unwrap();
+    api.identity_create("bob".to_string(), false, false)
+        .unwrap();
 
     let test_rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1329,7 +1371,6 @@ fn start_client_refused_returns_transport_error() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-
 // ---- Phase iter2: history readback (chat persistence) ----
 
 #[test]
@@ -1345,7 +1386,12 @@ fn history_returns_merged_inbox_outbox_sorted() {
             .unwrap();
         store
             .outbox_insert_with_send_id(
-                "sid-a", [2u8; 16], b"wire", Some(b"t-out"), b"hello-out", 2000,
+                "sid-a",
+                [2u8; 16],
+                b"wire",
+                Some(b"t-out"),
+                b"hello-out",
+                2000,
             )
             .unwrap();
     }
@@ -1388,9 +1434,7 @@ fn history_skips_legacy_null_content_outbox_row() {
         store.outbox_insert([9u8; 16], b"legacy-wire", 500).unwrap();
         // v3: с plaintext — должна попасть.
         store
-            .outbox_insert_with_send_id(
-                "sid-v3", [7u8; 16], b"wire", None, b"kept", 1500,
-            )
+            .outbox_insert_with_send_id("sid-v3", [7u8; 16], b"wire", None, b"kept", 1500)
             .unwrap();
     }
 

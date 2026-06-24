@@ -246,10 +246,9 @@ pub fn initiator_finish(
     response: &ResponderResponse,
     context: &[u8],
 ) -> Result<[u8; PQXDH_HYBRID_SECRET_LEN], RatchetError> {
-    let ct: MlkemCt = <Array<u8, <MlKem1024 as Kem>::CiphertextSize>>::try_from(
-        &response.mlkem_ct[..],
-    )
-    .map_err(|_| RatchetError::Library("ml-kem ct длина не 1568".into()))?;
+    let ct: MlkemCt =
+        <Array<u8, <MlKem1024 as Kem>::CiphertextSize>>::try_from(&response.mlkem_ct[..])
+            .map_err(|_| RatchetError::Library("ml-kem ct длина не 1568".into()))?;
     let mlkem_ss = eph.mlkem_dk.decapsulate(&ct);
 
     let resp_x_pub = X25519Pub::from(response.x25519_pub);
@@ -320,10 +319,8 @@ mod tests {
     #[test]
     fn different_context_produces_different_secret() {
         let (eph, bundle) = initiator_start();
-        let (resp_secret, response) =
-            responder_complete(&bundle, b"context-A").expect("responder");
-        let init_secret =
-            initiator_finish(eph, &response, b"context-B").expect("initiator finish");
+        let (resp_secret, response) = responder_complete(&bundle, b"context-A").expect("responder");
+        let init_secret = initiator_finish(eph, &response, b"context-B").expect("initiator finish");
         // Contexts mismatch ⇒ обе стороны получили разные HKDF-OKM.
         assert_ne!(resp_secret, init_secret);
     }
@@ -387,7 +384,10 @@ mod tests {
         let init_secret =
             initiator_finish(eph, &response_decoded, b"wire-ctx").expect("initiator finish");
 
-        assert_eq!(resp_secret, init_secret, "wire-handshake даёт тот же secret");
+        assert_eq!(
+            resp_secret, init_secret,
+            "wire-handshake даёт тот же secret"
+        );
     }
 
     #[test]
@@ -436,8 +436,7 @@ mod tests {
         // уровне внешнего Token-wrapper'а (HMAC), а не KEM-FO.
         let (eph, bundle) = initiator_start();
         let context = b"corrupt-test";
-        let (resp_secret, mut response) =
-            responder_complete(&bundle, context).expect("responder");
+        let (resp_secret, mut response) = responder_complete(&bundle, context).expect("responder");
         response.mlkem_ct[0] ^= 0xFF;
         let init_secret = initiator_finish(eph, &response, context).expect("decap не падает");
         assert_ne!(resp_secret, init_secret);

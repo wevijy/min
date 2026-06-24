@@ -206,14 +206,17 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
 
     // ---- Phase 1: mutual discovery — Alice знает Bob/Carol/Dave/Eve. ----
     for d in [bob_dest, carol_dest, dave_dest, eve_dest] {
-        wait_for_tag("alice-discover", &mut eva_rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::AnnounceReceived { destination_hash, .. }
-                if *destination_hash == d =>
-            {
-                Some(())
-            }
-            _ => None,
-        })
+        wait_for_tag(
+            "alice-discover",
+            &mut eva_rx,
+            Duration::from_secs(60),
+            |ev| match ev {
+                NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } if *destination_hash == d => Some(()),
+                _ => None,
+            },
+        )
         .await;
     }
 
@@ -225,15 +228,25 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         })
         .await
         .unwrap();
-    let gid = wait_for_tag("alice-gid", &mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
-        _ => None,
-    })
+    let gid = wait_for_tag(
+        "alice-gid",
+        &mut eva_rx,
+        Duration::from_secs(60),
+        |ev| match ev {
+            NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+            _ => None,
+        },
+    )
     .await;
-    wait_for_tag("bob-gid", &mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { .. } => Some(()),
-        _ => None,
-    })
+    wait_for_tag(
+        "bob-gid",
+        &mut evb_rx,
+        Duration::from_secs(60),
+        |ev| match ev {
+            NodeEvent::GroupCreated { .. } => Some(()),
+            _ => None,
+        },
+    )
     .await;
     for (idx, target) in [carol_dest, dave_dest].into_iter().enumerate() {
         let expected_epoch = (idx as u64) + 2;
@@ -284,10 +297,15 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
     )
     .await;
     assert_eq!(eve_added_epoch, 4, "Add Eve ⇒ epoch=4 (5-member)");
-    wait_for_tag("eve-welcome", &mut eve_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } if group_id == &gid => Some(()),
-        _ => None,
-    })
+    wait_for_tag(
+        "eve-welcome",
+        &mut eve_rx,
+        Duration::from_secs(60),
+        |ev| match ev {
+            NodeEvent::GroupCreated { group_id, .. } if group_id == &gid => Some(()),
+            _ => None,
+        },
+    )
     .await;
 
     // ---- Phase 4: Remove 1 (Eve) → epoch=5; back to 4 живых. ----
@@ -326,11 +344,11 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         (&mut evd_rx, "dave-e5"),
     ] {
         wait_for_tag(tag, rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::GroupCommitApplied { group_id, new_epoch, .. }
-                if group_id == &gid && *new_epoch == 5 =>
-            {
-                Some(())
-            }
+            NodeEvent::GroupCommitApplied {
+                group_id,
+                new_epoch,
+                ..
+            } if group_id == &gid && *new_epoch == 5 => Some(()),
             _ => None,
         })
         .await;
@@ -350,11 +368,11 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         (&mut evd_rx, "dave-app"),
     ] {
         let got = wait_for_tag(tag, rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::GroupMessageReceived { group_id, plaintext, .. }
-                if group_id == &gid =>
-            {
-                Some(plaintext.clone())
-            }
+            NodeEvent::GroupMessageReceived {
+                group_id,
+                plaintext,
+                ..
+            } if group_id == &gid => Some(plaintext.clone()),
             _ => None,
         })
         .await;

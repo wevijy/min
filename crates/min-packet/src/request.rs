@@ -89,15 +89,21 @@ impl Request {
         cur.expect_array(3)?;
         let time_s = cur.read_f64()?;
         let path_hash_vec = cur.read_bin()?;
-        let path_hash: [u8; TRUNCATED_HASH_LEN] = path_hash_vec
-            .try_into()
-            .map_err(|v: Vec<u8>| RequestCodecError::Decode(format!(
-                "path_hash len {}, expected {}",
-                v.len(), TRUNCATED_HASH_LEN,
-            )))?;
+        let path_hash: [u8; TRUNCATED_HASH_LEN] =
+            path_hash_vec.try_into().map_err(|v: Vec<u8>| {
+                RequestCodecError::Decode(format!(
+                    "path_hash len {}, expected {}",
+                    v.len(),
+                    TRUNCATED_HASH_LEN,
+                ))
+            })?;
         let data = cur.read_bin_or_nil()?;
         cur.expect_eof()?;
-        Ok(Request { time_s, path_hash, data })
+        Ok(Request {
+            time_s,
+            path_hash,
+            data,
+        })
     }
 }
 
@@ -129,15 +135,20 @@ impl Response {
         let mut cur = Cursor::new(buf);
         cur.expect_array(2)?;
         let req_id_vec = cur.read_bin()?;
-        let request_id: [u8; TRUNCATED_HASH_LEN] = req_id_vec
-            .try_into()
-            .map_err(|v: Vec<u8>| RequestCodecError::Decode(format!(
-                "request_id len {}, expected {}",
-                v.len(), TRUNCATED_HASH_LEN,
-            )))?;
+        let request_id: [u8; TRUNCATED_HASH_LEN] =
+            req_id_vec.try_into().map_err(|v: Vec<u8>| {
+                RequestCodecError::Decode(format!(
+                    "request_id len {}, expected {}",
+                    v.len(),
+                    TRUNCATED_HASH_LEN,
+                ))
+            })?;
         let response = cur.read_bin_or_nil()?;
         cur.expect_eof()?;
-        Ok(Response { request_id, response })
+        Ok(Response {
+            request_id,
+            response,
+        })
     }
 }
 
@@ -270,10 +281,7 @@ mod tests {
     fn truncated_hash_matches_sha256_prefix() {
         // SHA-256("") = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
         let h = truncated_hash(b"");
-        assert_eq!(
-            hex::encode(h),
-            "e3b0c44298fc1c149afbf4c8996fb924"
-        );
+        assert_eq!(hex::encode(h), "e3b0c44298fc1c149afbf4c8996fb924");
     }
 
     #[test]

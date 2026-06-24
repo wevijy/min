@@ -103,7 +103,9 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
     let jb = tokio::spawn(async move { node_loop(tb, ctx_b).await });
 
     // --- Alice (client → Bob) ---
-    let alice_client = connect_persistent(&bob_addr, None).await.expect("alice connect");
+    let alice_client = connect_persistent(&bob_addr, None)
+        .await
+        .expect("alice connect");
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
@@ -123,16 +125,16 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
 
     // 1. Mutual discovery.
     wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == bob_dest => {
-            Some(())
-        }
+        NodeEvent::AnnounceReceived {
+            destination_hash, ..
+        } if *destination_hash == bob_dest => Some(()),
         _ => None,
     })
     .await;
     wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == alice_dest => {
-            Some(())
-        }
+        NodeEvent::AnnounceReceived {
+            destination_hash, ..
+        } if *destination_hash == alice_dest => Some(()),
         _ => None,
     })
     .await;

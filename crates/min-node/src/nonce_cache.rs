@@ -124,12 +124,18 @@ pub struct NonceTracker {
 impl NonceTracker {
     /// Создать tracker с дефолтным кэшем (10k / 1ч).
     pub fn new() -> Self {
-        Self { cache: NonceCache::with_defaults(), pending: Vec::new() }
+        Self {
+            cache: NonceCache::with_defaults(),
+            pending: Vec::new(),
+        }
     }
 
     /// Создать tracker с заданным кэшем (тесты, кастом конфиг).
     pub fn with_cache(cache: NonceCache) -> Self {
-        Self { cache, pending: Vec::new() }
+        Self {
+            cache,
+            pending: Vec::new(),
+        }
     }
 
     /// Проверить nonce и записать. `true` — впервые видим, caller продолжает

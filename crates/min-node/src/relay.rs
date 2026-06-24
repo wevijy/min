@@ -87,10 +87,7 @@ pub fn prepare_relayed_announce(
 }
 
 /// Подготовить relayed-копию data-пакета. Возвращает `None` если hops превышен.
-pub fn prepare_relayed_data(
-    src: &DataPacket,
-    our_transport_id: [u8; 16],
-) -> Option<DataPacket> {
+pub fn prepare_relayed_data(src: &DataPacket, our_transport_id: [u8; 16]) -> Option<DataPacket> {
     if src.hops >= MAX_HOPS {
         return None;
     }
@@ -149,7 +146,11 @@ mod tests {
         let mut c = TagCache::new();
         let t0 = Instant::now();
         c.try_record([1; 16], [2; 16], t0);
-        let later = c.try_record([1; 16], [2; 16], t0 + TAG_CACHE_TTL + Duration::from_secs(1));
+        let later = c.try_record(
+            [1; 16],
+            [2; 16],
+            t0 + TAG_CACHE_TTL + Duration::from_secs(1),
+        );
         assert!(later);
     }
 

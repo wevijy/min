@@ -137,7 +137,11 @@ async fn resource_2node_loopback_100kb_byte_equal() {
     let tok_a = min_crypto::Token::from_derived_key_256(&dk_a);
     let mut a_state = ResourceLinkState::new(dk_a);
     let (_h, (ctx0, adv0)) = a_state
-        .start_send(&payload, &[0xA1, 0xA2, 0xA3, 0xA4], &[0xC1, 0xC2, 0xC3, 0xC4])
+        .start_send(
+            &payload,
+            &[0xA1, 0xA2, 0xA3, 0xA4],
+            &[0xC1, 0xC2, 0xC3, 0xC4],
+        )
         .expect("start_send");
     let adv_pkt = DataPacket::new_for_link(lid, tok_a.encrypt(&adv0), ctx0);
     client.send_data(&adv_pkt).await.expect("send ADV");

@@ -78,7 +78,10 @@ fn commit_oversized_dropped_silently() {
     let huge = vec![0xCDu8; (MAX_COMMIT_BYTES + 1) as usize];
     let wire = build_mls_commit(&me, peer_dest, 1.0, &huge);
     let parsed = parse(&wire).expect("parse");
-    assert!(parsed.mls_commit.is_none(), "oversized commit dropped silently");
+    assert!(
+        parsed.mls_commit.is_none(),
+        "oversized commit dropped silently"
+    );
     // Wire НЕ должен содержать ключ — сообщение полностью «empty meta».
     assert!(
         !wire.windows(14).any(|s| s == b"min:mls_commit"),

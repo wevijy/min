@@ -12,16 +12,12 @@ use std::time::{Duration, Instant};
 use min_crypto::encrypt as identity_encrypt;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::handlers::{
-    build_self_announce, handle_incoming_data, handle_incoming_link_data,
-};
+use min_node::handlers::{build_self_announce, handle_incoming_data, handle_incoming_link_data};
+use min_node::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
 use min_node::nonce_cache::NonceTracker;
-use min_path::PathTable;
-use min_node::link_state::{
-    LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind,
-};
 use min_node::{node_loop, NodeContext};
 use min_packet::{AnnouncePacket, DataPacket, CONTEXT_NONE};
+use min_path::PathTable;
 use min_store::Store;
 use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
@@ -53,13 +49,7 @@ fn batch_datapacket(messages: &[Vec<u8>]) -> DataPacket {
     plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages));
     // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
     // LINK_DIR_INITIATOR. seal_link заменяет Token+WireToken-обёртку.
-    let encrypted = min_crypto::seal_link(
-        &KEY,
-        &LINK_ID,
-        LinkRole::Responder.rx_dir(),
-        0,
-        &plain,
-    );
+    let encrypted = min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Responder.rx_dir(), 0, &plain);
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 
@@ -79,13 +69,8 @@ fn two_msgs_for(bob: &PrivateIdentity) -> ([u8; 16], Vec<Vec<u8>>) {
 fn envelope_link_datapacket(envelope: &[u8]) -> DataPacket {
     // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
     // LINK_DIR_INITIATOR. seal_link заменяет Token+WireToken-обёртку.
-    let encrypted = min_crypto::seal_link(
-        &KEY,
-        &LINK_ID,
-        LinkRole::Responder.rx_dir(),
-        0,
-        envelope,
-    );
+    let encrypted =
+        min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Responder.rx_dir(), 0, envelope);
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 
@@ -115,7 +100,10 @@ fn propagation_link_envelope_ingests_opaque() {
 
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert_eq!(q.len(), 1, "envelope ingested как opaque payload");
-    assert_eq!(q[0].payload, envelope, "stored payload = byte-identical envelope");
+    assert_eq!(
+        q[0].payload, envelope,
+        "stored payload = byte-identical envelope"
+    );
     // Privacy инвариант: нода держит opaque, без recipient_priv decrypt fail'ит.
     let node_pretend = PrivateIdentity::generate();
     assert!(
@@ -146,7 +134,10 @@ fn propagation_link_legacy_batch_dropped_under_cc1() {
     );
 
     assert!(
-        store.propagation_list_for_dest(&bob_dest).unwrap().is_empty(),
+        store
+            .propagation_list_for_dest(&bob_dest)
+            .unwrap()
+            .is_empty(),
         "legacy plain-batch не должен ингеститься"
     );
 }
@@ -173,7 +164,10 @@ fn delivery_link_data_does_not_ingest() {
     );
 
     assert!(
-        store.propagation_list_for_dest(&bob_dest).unwrap().is_empty(),
+        store
+            .propagation_list_for_dest(&bob_dest)
+            .unwrap()
+            .is_empty(),
         "delivery-link не должен ингестить в propagation-очередь"
     );
 }
@@ -209,10 +203,8 @@ fn batch_plain(messages: &[Vec<u8>]) -> Vec<u8> {
 fn datapacket_not_our_dest_is_ignored() {
     let store = Store::open_in_memory().unwrap();
     let node = PrivateIdentity::generate();
-    let node_lxmf =
-        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
-    let node_prop =
-        Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
+    let node_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let node_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
     let bob = PrivateIdentity::generate();
     let (bob_dest, msgs) = two_msgs_for(&bob);
 
@@ -232,7 +224,10 @@ fn datapacket_not_our_dest_is_ignored() {
 
     assert!(out.proofs.is_empty(), "не наш dest → ноль PROOF");
     assert!(out.lxmf.is_none());
-    assert!(store.propagation_list_for_dest(&bob_dest).unwrap().is_empty());
+    assert!(store
+        .propagation_list_for_dest(&bob_dest)
+        .unwrap()
+        .is_empty());
 }
 
 /// MSGR-EPHEMERAL E2-wire recipient: входящий LXMF с `fields[0xFD]
@@ -245,14 +240,12 @@ fn datapacket_not_our_dest_is_ignored() {
 fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
     let store = Store::open_in_memory().unwrap();
     let node = PrivateIdentity::generate();
-    let node_lxmf =
-        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let node_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
 
     // Отправитель Alice должен быть в PathTable, иначе source_pub не
     // найден → verify пропускается → inbox_insert не вызывается.
     let alice = PrivateIdentity::generate();
-    let alice_lxmf =
-        Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let mut table = PathTable::new();
     table.record(
         &build_self_announce(&alice, "alice", &alice_lxmf),
@@ -301,11 +294,9 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
 fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     let store = Store::open_in_memory().unwrap();
     let node = PrivateIdentity::generate();
-    let node_lxmf =
-        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let node_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
     let alice = PrivateIdentity::generate();
-    let alice_lxmf =
-        Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let mut table = PathTable::new();
     table.record(
         &build_self_announce(&alice, "alice", &alice_lxmf),
@@ -355,7 +346,8 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         true, // FT-net4: background_delivery (store не залочен)
     );
     assert_eq!(
-        out2.lxmf.expect("delivery").reply_quote, None,
+        out2.lxmf.expect("delivery").reply_quote,
+        None,
         "сообщение без цитаты ⇒ None (regression-safe)"
     );
 }
@@ -396,8 +388,7 @@ async fn announce_flushes_propagation_queue() {
     let node_id = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice = PrivateIdentity::generate();
-    let bob_lxmf =
-        Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
     // Pre-seed: оффлайн-сообщение alice→bob в очереди.
     let raw = min_lxmf::build(&alice, bob_lxmf.hash, 1.0, b"offline-msg");
@@ -409,10 +400,8 @@ async fn announce_flushes_propagation_queue() {
             .unwrap());
     }
 
-    let node_lxmf =
-        Destination::single_input(&node_id.public(), "lxmf", &["delivery"]).unwrap();
-    let node_prop =
-        Destination::single_input(&node_id.public(), "lxmf", &["propagation"]).unwrap();
+    let node_lxmf = Destination::single_input(&node_id.public(), "lxmf", &["delivery"]).unwrap();
+    let node_prop = Destination::single_input(&node_id.public(), "lxmf", &["propagation"]).unwrap();
     let mut config = Config::default();
     config.propagation.enabled = true;
 
@@ -486,10 +475,8 @@ impl Transport for CapturingTransport {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn propagation_node_announces_both_delivery_and_propagation_dests() {
     let node = PrivateIdentity::generate();
-    let node_lxmf =
-        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
-    let node_prop =
-        Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
+    let node_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let node_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
     let lxmf_hash = node_lxmf.hash;
     let prop_hash = node_prop.hash;
 
@@ -515,7 +502,14 @@ async fn propagation_node_announces_both_delivery_and_propagation_dests() {
         commands: None,
     };
     let join = tokio::spawn(async move {
-        node_loop(CapturingTransport { rx: tr_rx, sent: sent_tx }, ctx).await
+        node_loop(
+            CapturingTransport {
+                rx: tr_rx,
+                sent: sent_tx,
+            },
+            ctx,
+        )
+        .await
     });
 
     // Первый announce_tick срабатывает сразу; ждём ещё цикл для надёжности.

@@ -47,11 +47,7 @@ fn fast_announce(relay: bool) -> Config {
     c
 }
 
-async fn wait_for<F, T>(
-    rx: &mut mpsc::Receiver<NodeEvent>,
-    timeout: Duration,
-    mut pick: F,
-) -> T
+async fn wait_for<F, T>(rx: &mut mpsc::Receiver<NodeEvent>, timeout: Duration, mut pick: F) -> T
 where
     F: FnMut(&NodeEvent) -> Option<T>,
 {
@@ -192,11 +188,9 @@ async fn five_node_group_fanout() {
     let want_destinations = [bob_dest, carol_dest, dave_dest, eve_dest];
     for d in want_destinations {
         wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::AnnounceReceived { destination_hash, .. }
-                if *destination_hash == d =>
-            {
-                Some(())
-            }
+            NodeEvent::AnnounceReceived {
+                destination_hash, ..
+            } if *destination_hash == d => Some(()),
             _ => None,
         })
         .await;

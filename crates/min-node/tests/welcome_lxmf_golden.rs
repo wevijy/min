@@ -101,7 +101,10 @@ fn welcome_oversized_dropped_silently() {
     let huge = vec![0xABu8; (MAX_WELCOME_BYTES + 1) as usize];
     let wire = build_mls_welcome(&me, peer_dest, 1.0, &huge);
     let parsed = parse(&wire).expect("parse");
-    assert!(parsed.mls_welcome.is_none(), "oversized welcome dropped silently");
+    assert!(
+        parsed.mls_welcome.is_none(),
+        "oversized welcome dropped silently"
+    );
     assert!(
         !wire.windows(15).any(|s| s == b"min:mls_welcome"),
         "wire не должен содержать min:mls_welcome ключ"

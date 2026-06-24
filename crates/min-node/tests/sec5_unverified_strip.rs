@@ -28,8 +28,7 @@ fn prop_datapacket(
 fn unverified_lxmf_strips_content_and_attachments() {
     let store = Store::open_in_memory().unwrap();
     let node = PrivateIdentity::generate();
-    let node_lxmf =
-        Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let node_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
 
     // Alice сгенерирована, НО в PathTable не положена ⇒ source_pub=None ⇒
     // verified=false (для verified=true путь сравнения см. recipient_lxmf_*
@@ -63,7 +62,9 @@ fn unverified_lxmf_strips_content_and_attachments() {
     // delivery-dest отправителя (python-LXMF compat), не identity-hash.
     assert_eq!(
         lxmf.source_hash,
-        Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap().hash,
+        Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash,
     );
     assert_eq!(lxmf.timestamp, 1700.0);
     // SEC-5 strip: plaintext-поля пусты.

@@ -20,7 +20,10 @@ use crate::IncomingPacket;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportAddr {
     Tcp(SocketAddr),
-    Udp { addr: Ipv6Addr, scope_id: u32 },
+    Udp {
+        addr: Ipv6Addr,
+        scope_id: u32,
+    },
     /// BLE-пир (Шаг 6). Ключ = 16-байтовый identity-hash, НЕ MAC/RPA
     /// (D2: ble-reticulum ключует `spawned_interfaces[id_hash]`;
     /// MAC-ротация решается Kotlin-стороной, в Rust не протекает).
@@ -198,11 +201,9 @@ impl Transport for TcpClientHandle {
 
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
         match addr {
-            TransportAddr::Tcp(a) if a == self.peer_addr() => self
-                .sender()
-                .send(bytes)
-                .await
-                .map_err(io::Error::other),
+            TransportAddr::Tcp(a) if a == self.peer_addr() => {
+                self.sender().send(bytes).await.map_err(io::Error::other)
+            }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "TcpClientHandle: send_to address is not the connected peer",

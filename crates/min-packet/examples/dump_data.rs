@@ -51,7 +51,10 @@ fn main() {
         i += 1;
     }
 
-    let prv_bytes = parse_hex("recipient-priv", &recipient_priv.expect("--recipient-priv-hex"));
+    let prv_bytes = parse_hex(
+        "recipient-priv",
+        &recipient_priv.expect("--recipient-priv-hex"),
+    );
     assert_eq!(prv_bytes.len(), 64, "recipient-priv должен быть 64 байта");
     let mut arr = [0u8; 64];
     arr.copy_from_slice(&prv_bytes);
@@ -69,6 +72,9 @@ fn main() {
     let wire = packet.to_bytes();
 
     println!("destination_hash_hex={}", hex::encode(dest.hash));
-    println!("encrypted_token_hex={}", hex::encode(&packet.encrypted_token));
+    println!(
+        "encrypted_token_hex={}",
+        hex::encode(&packet.encrypted_token)
+    );
     println!("packet_bytes_hex={}", hex::encode(wire));
 }

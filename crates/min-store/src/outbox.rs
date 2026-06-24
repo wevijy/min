@@ -139,12 +139,7 @@ pub struct OutboxInsertFull<'a> {
 
 impl Store {
     /// Вставить новое исходящее сообщение. Возвращает row-id.
-    pub fn outbox_insert(
-        &self,
-        dest_hash: [u8; 16],
-        payload: &[u8],
-        now_ms: i64,
-    ) -> Result<i64> {
+    pub fn outbox_insert(&self, dest_hash: [u8; 16], payload: &[u8], now_ms: i64) -> Result<i64> {
         let sealed_payload = self.seal_col(payload)?;
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
@@ -266,7 +261,10 @@ impl Store {
                 row_to_raw,
             )
             .optional()?;
-        Ok(self.finalize_outbox_rows(raw.into_iter().collect())?.into_iter().next())
+        Ok(self
+            .finalize_outbox_rows(raw.into_iter().collect())?
+            .into_iter()
+            .next())
     }
 
     /// Прописать сгенерированный send_id в существующую строку. Идемпотентно
@@ -405,8 +403,11 @@ impl Store {
             ReactionSide::Mine => ("reaction_mine_emoji", "reaction_mine_at_ms"),
             ReactionSide::Theirs => ("reaction_theirs_emoji", "reaction_theirs_at_ms"),
         };
-        let (emoji_val, at_val): (Option<&str>, Option<i64>) =
-            if emoji.is_empty() { (None, None) } else { (Some(emoji), Some(now_ms)) };
+        let (emoji_val, at_val): (Option<&str>, Option<i64>) = if emoji.is_empty() {
+            (None, None)
+        } else {
+            (Some(emoji), Some(now_ms))
+        };
         let sql = format!(
             "UPDATE outbox SET {emoji_col} = ?3, {at_col} = ?4 \
              WHERE dest_hash = ?1 AND lxmf_timestamp_f64 = ?2"
@@ -459,11 +460,7 @@ impl Store {
     /// Список `pending` строк с `next_attempt_at_ms <= now_ms`, без mutation
     /// статуса. Caller сам решает, какие промоутить (`outbox_promote_to_in_flight`).
     /// Используется для startup-replay и periodic re-send.
-    pub fn outbox_list_pending(
-        &self,
-        now_ms: i64,
-        limit: usize,
-    ) -> Result<Vec<OutboxEntry>> {
+    pub fn outbox_list_pending(&self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(
                 "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
@@ -688,7 +685,10 @@ impl Store {
                 row_to_raw,
             )
             .optional()?;
-        Ok(self.finalize_outbox_rows(raw.into_iter().collect())?.into_iter().next())
+        Ok(self
+            .finalize_outbox_rows(raw.into_iter().collect())?
+            .into_iter()
+            .next())
     }
 
     /// Все исходящие строки (любой статус), старые → новые. Для history-readback
@@ -1107,9 +1107,7 @@ mod tests {
         let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
         store.outbox_claim_due(1000, 10).unwrap();
 
-        store
-            .outbox_mark_delivered(id, ProofKind::Packet)
-            .unwrap();
+        store.outbox_mark_delivered(id, ProofKind::Packet).unwrap();
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().status,
             Status::DeliveredPacket
@@ -1127,7 +1125,12 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let id = store
             .outbox_insert_with_send_id(
-                "sid-1", [0x22; 16], b"payload", Some(b"subj"), b"hello", 1000,
+                "sid-1",
+                [0x22; 16],
+                b"payload",
+                Some(b"subj"),
+                b"hello",
+                1000,
             )
             .unwrap();
         let by_id = store.outbox_get(id).unwrap().unwrap();
@@ -1180,7 +1183,11 @@ mod tests {
         // expires_at_ms (нет в OutboxEntry — читаем колонку напрямую).
         let exp: Option<i64> = store
             .conn
-            .query_row("SELECT expires_at_ms FROM outbox WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row(
+                "SELECT expires_at_ms FROM outbox WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(exp, Some(7000));
     }
@@ -1255,7 +1262,10 @@ mod tests {
         assert_eq!(got.file_name.as_deref(), Some(&b"a.bin"[..]));
         assert_eq!(got.file_bytes.as_deref(), Some(&b"file-bytes"[..]));
         assert!(store.outbox_get_attachment(dest, 9.9).unwrap().is_none());
-        assert!(store.outbox_get_attachment([0xEE; 16], 3.25).unwrap().is_none());
+        assert!(store
+            .outbox_get_attachment([0xEE; 16], 3.25)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -1401,9 +1411,7 @@ mod tests {
         store.outbox_claim_due(1000, 10).unwrap();
         store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
         // Out-of-order: Packet-PROOF приехал после LXMF-PROOF — игнорируем.
-        store
-            .outbox_mark_delivered(id, ProofKind::Packet)
-            .unwrap();
+        store.outbox_mark_delivered(id, ProofKind::Packet).unwrap();
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().status,
             Status::DeliveredLxmf
@@ -1464,7 +1472,13 @@ mod tests {
             .outbox_set_attachment(id, Some(&ok), Some("png"), None, None)
             .unwrap();
         assert_eq!(
-            store.outbox_get(id).unwrap().unwrap().image_bytes.as_deref().map(|b| b.len()),
+            store
+                .outbox_get(id)
+                .unwrap()
+                .unwrap()
+                .image_bytes
+                .as_deref()
+                .map(|b| b.len()),
             Some(MAX_ATTACH_BYTES)
         );
     }
@@ -1498,11 +1512,19 @@ mod tests {
             let s = Store::open(&path, Some(dek())).unwrap();
             let id = s
                 .outbox_insert_with_send_id(
-                    "sid", [7; 16], b"wire-bytes", Some(b"subj"), b"body-text", 1000,
+                    "sid",
+                    [7; 16],
+                    b"wire-bytes",
+                    Some(b"subj"),
+                    b"body-text",
+                    1000,
                 )
                 .unwrap();
             let raw = raw_payload(&s, id);
-            assert!(min_crypto::at_rest::is_sealed(&raw), "payload sealed на диске");
+            assert!(
+                min_crypto::at_rest::is_sealed(&raw),
+                "payload sealed на диске"
+            );
             assert!(!raw.windows(10).any(|w| w == b"wire-bytes"));
             // get / get_by_send_id / list расшифровывают byte-exact.
             let e = s.outbox_get(id).unwrap().unwrap();
@@ -1513,7 +1535,10 @@ mod tests {
                 s.outbox_get_by_send_id("sid").unwrap().unwrap().payload,
                 b"wire-bytes"
             );
-            assert_eq!(s.outbox_list(10).unwrap()[0].content.as_deref(), Some(b"body-text".as_ref()));
+            assert_eq!(
+                s.outbox_list(10).unwrap()[0].content.as_deref(),
+                Some(b"body-text".as_ref())
+            );
         }
         let _ = std::fs::remove_file(&path);
     }
@@ -1584,7 +1609,7 @@ mod tests {
         let a = store.outbox_insert([1; 16], b"a", 1000).unwrap();
         let b = store.outbox_insert([2; 16], b"b", 1000).unwrap();
         store.outbox_set_expires(a, Some(500)).unwrap(); // истёк к now=1000
-        // b — без TTL (NULL) → вечный.
+                                                         // b — без TTL (NULL) → вечный.
         assert_eq!(store.purge_expired(1000).unwrap(), 1);
         assert!(store.outbox_get(a).unwrap().is_none(), "истёкший удалён");
         assert!(store.outbox_get(b).unwrap().is_some(), "NULL-TTL выжил");
@@ -1615,9 +1640,16 @@ mod tests {
             .outbox_insert_with_send_id("sid", [1; 16], b"wire", None, b"my reply", 1000)
             .unwrap();
         assert!(store.outbox_get(id).unwrap().unwrap().reply_quote.is_none());
-        store.outbox_set_reply_quote(id, Some(b"quoted bit")).unwrap();
+        store
+            .outbox_set_reply_quote(id, Some(b"quoted bit"))
+            .unwrap();
         assert_eq!(
-            store.outbox_get(id).unwrap().unwrap().reply_quote.as_deref(),
+            store
+                .outbox_get(id)
+                .unwrap()
+                .unwrap()
+                .reply_quote
+                .as_deref(),
             Some(&b"quoted bit"[..])
         );
         assert_eq!(
@@ -1637,18 +1669,26 @@ mod tests {
             let id = s
                 .outbox_insert_with_send_id("sid", [1; 16], b"wire", None, b"body", 1000)
                 .unwrap();
-            s.outbox_set_reply_quote(id, Some(b"original-snippet")).unwrap();
+            s.outbox_set_reply_quote(id, Some(b"original-snippet"))
+                .unwrap();
             // На диске ciphertext.
             let raw: Vec<u8> = s
                 .conn
-                .query_row("SELECT reply_quote FROM outbox WHERE id = ?1", params![id], |r| r.get(0))
+                .query_row(
+                    "SELECT reply_quote FROM outbox WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
                 .unwrap();
             assert!(min_crypto::at_rest::is_sealed(&raw));
             assert!(!raw.windows(16).any(|w| w == b"original-snippet"));
             // claim_due расшифровывает reply_quote.
             let due = s.outbox_claim_due(1500, 10).unwrap();
             assert_eq!(due.len(), 1);
-            assert_eq!(due[0].reply_quote.as_deref(), Some(&b"original-snippet"[..]));
+            assert_eq!(
+                due[0].reply_quote.as_deref(),
+                Some(&b"original-snippet"[..])
+            );
         }
         let _ = std::fs::remove_file(&path);
     }
@@ -1665,7 +1705,11 @@ mod tests {
                 .unwrap();
             assert!(s.outbox_get(id).unwrap().unwrap().image_bytes.is_none());
             s.outbox_set_attachment(
-                id, Some(b"my-image"), Some("jpg"), Some(b"a.pdf"), Some(b"file-data"),
+                id,
+                Some(b"my-image"),
+                Some("jpg"),
+                Some(b"a.pdf"),
+                Some(b"file-data"),
             )
             .unwrap();
             // get/list расшифровывают byte-exact.
@@ -1681,7 +1725,11 @@ mod tests {
             // На диске image_bytes — ciphertext, image_type — plain.
             let raw_img: Vec<u8> = s
                 .conn
-                .query_row("SELECT image_bytes FROM outbox WHERE id=?1", params![id], |r| r.get(0))
+                .query_row(
+                    "SELECT image_bytes FROM outbox WHERE id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
                 .unwrap();
             assert!(min_crypto::at_rest::is_sealed(&raw_img));
             assert!(!raw_img.windows(8).any(|w| w == b"my-image"));
@@ -1706,11 +1754,23 @@ mod tests {
 
         let marked = store.outbox_mark_read_to(peer, 150.0, 9999).unwrap();
         assert_eq!(marked, 1, "ровно id1 (ts=100 <= 150)");
-        assert_eq!(store.outbox_get(id1).unwrap().unwrap().read_at_ms, Some(9999));
-        assert_eq!(store.outbox_get(id2).unwrap().unwrap().read_at_ms, None, "id2 ts=200 > cursor");
-        assert_eq!(store.outbox_get(id3).unwrap().unwrap().read_at_ms, None, "NULL ts пропускается");
         assert_eq!(
-            store.outbox_get(id_other).unwrap().unwrap().read_at_ms, None,
+            store.outbox_get(id1).unwrap().unwrap().read_at_ms,
+            Some(9999)
+        );
+        assert_eq!(
+            store.outbox_get(id2).unwrap().unwrap().read_at_ms,
+            None,
+            "id2 ts=200 > cursor"
+        );
+        assert_eq!(
+            store.outbox_get(id3).unwrap().unwrap().read_at_ms,
+            None,
+            "NULL ts пропускается"
+        );
+        assert_eq!(
+            store.outbox_get(id_other).unwrap().unwrap().read_at_ms,
+            None,
             "чужой пир не тронут",
         );
     }
@@ -1728,7 +1788,8 @@ mod tests {
         let again = store.outbox_mark_read_to(peer, 200.0, 7777).unwrap();
         assert_eq!(again, 0, "уже прочитано — игнор");
         assert_eq!(
-            store.outbox_get(id).unwrap().unwrap().read_at_ms, Some(5000),
+            store.outbox_get(id).unwrap().unwrap().read_at_ms,
+            Some(5000),
             "оригинальный read_at_ms не перетёрт",
         );
     }
@@ -1743,7 +1804,9 @@ mod tests {
         let id = store.outbox_insert(peer, b"hi", 1_000).unwrap();
         store.outbox_set_lxmf_timestamp(id, 1.5).unwrap();
 
-        let n = store.outbox_set_reaction(peer, 1.5, ReactionSide::Theirs, "👍", 2_000).unwrap();
+        let n = store
+            .outbox_set_reaction(peer, 1.5, ReactionSide::Theirs, "👍", 2_000)
+            .unwrap();
         assert_eq!(n, 1);
         let row = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(row.reaction_theirs_emoji.as_deref(), Some("👍"));
@@ -1751,14 +1814,22 @@ mod tests {
         assert!(row.reaction_mine_emoji.is_none());
 
         // Добавить mine отдельно.
-        let n = store.outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "🔥", 2_500).unwrap();
+        let n = store
+            .outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "🔥", 2_500)
+            .unwrap();
         assert_eq!(n, 1);
         let row = store.outbox_get(id).unwrap().unwrap();
-        assert_eq!(row.reaction_theirs_emoji.as_deref(), Some("👍"), "theirs не задет");
+        assert_eq!(
+            row.reaction_theirs_emoji.as_deref(),
+            Some("👍"),
+            "theirs не задет"
+        );
         assert_eq!(row.reaction_mine_emoji.as_deref(), Some("🔥"));
 
         // Clear theirs (empty emoji).
-        let n = store.outbox_set_reaction(peer, 1.5, ReactionSide::Theirs, "", 3_000).unwrap();
+        let n = store
+            .outbox_set_reaction(peer, 1.5, ReactionSide::Theirs, "", 3_000)
+            .unwrap();
         assert_eq!(n, 1);
         let row = store.outbox_get(id).unwrap().unwrap();
         assert!(row.reaction_theirs_emoji.is_none());
@@ -1774,19 +1845,25 @@ mod tests {
         let id = store.outbox_insert(peer, b"hi", 1_000).unwrap();
         // Без set_lxmf_timestamp колонка NULL ≠ 1.5
         assert_eq!(
-            store.outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "👍", 1).unwrap(),
+            store
+                .outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "👍", 1)
+                .unwrap(),
             0
         );
         store.outbox_set_lxmf_timestamp(id, 1.5).unwrap();
         // Чужой peer.
         let other = [0xCC; 16];
         assert_eq!(
-            store.outbox_set_reaction(other, 1.5, ReactionSide::Mine, "👍", 1).unwrap(),
+            store
+                .outbox_set_reaction(other, 1.5, ReactionSide::Mine, "👍", 1)
+                .unwrap(),
             0
         );
         // Целевой ОК.
         assert_eq!(
-            store.outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "👍", 1).unwrap(),
+            store
+                .outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "👍", 1)
+                .unwrap(),
             1
         );
     }

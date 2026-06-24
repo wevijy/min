@@ -99,7 +99,10 @@ pub fn open_link(
     wire: &[u8],
 ) -> Result<(u8, Vec<u8>), AeadError> {
     if wire.is_empty() {
-        return Err(AeadError::TooShort { got: 0, min: 1 + aead::AEAD_MIN_WIRE_LEN });
+        return Err(AeadError::TooShort {
+            got: 0,
+            min: 1 + aead::AEAD_MIN_WIRE_LEN,
+        });
     }
     let flags = wire[0];
     let aad = link_aad(link_id, dir, flags);
@@ -133,7 +136,10 @@ pub fn link_nonce_of(wire: &[u8]) -> Option<[u8; aead::AEAD_NONCE_LEN]> {
 /// `link_id` вычисляется из LinkRequest (`min_packet::link::compute_link_id`),
 /// одинаково обеими сторонами. Возвращаемые 64 байта — `signing_key (32) || encryption_key (32)`
 /// в порядке, ожидаемом `Token::new` для 64-байтового ключа.
-pub fn derive_session_key(shared_x25519: &[u8; 32], link_id: &[u8; 16]) -> [u8; SESSION_KEY_LEN_AES256] {
+pub fn derive_session_key(
+    shared_x25519: &[u8; 32],
+    link_id: &[u8; 16],
+) -> [u8; SESSION_KEY_LEN_AES256] {
     let mut bytes = derive(shared_x25519, Some(link_id), b"", SESSION_KEY_LEN_AES256);
     let mut out = [0u8; SESSION_KEY_LEN_AES256];
     out.copy_from_slice(&bytes);

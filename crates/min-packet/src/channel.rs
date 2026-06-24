@@ -161,7 +161,11 @@ mod tests {
 
     #[test]
     fn envelope_empty_data_header_only() {
-        let env = Envelope { msgtype: 0xFF00, sequence: 0, data: vec![] };
+        let env = Envelope {
+            msgtype: 0xFF00,
+            sequence: 0,
+            data: vec![],
+        };
         let raw = env.to_bytes();
         assert_eq!(raw, hex::decode("ff00000000 00".replace(' ', "")).unwrap());
         assert_eq!(raw.len(), ENVELOPE_HEADER_LEN);

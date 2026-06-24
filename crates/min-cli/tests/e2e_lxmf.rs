@@ -42,7 +42,9 @@ fn alice_to_bob_full_stack() {
     // source_hash = delivery-dest отправителя (python-LXMF compat), не identity-hash.
     assert_eq!(
         msg.source_hash,
-        Destination::single_input(&alice.public(), LXMF_APP, &[LXMF_ASPECT]).unwrap().hash,
+        Destination::single_input(&alice.public(), LXMF_APP, &[LXMF_ASPECT])
+            .unwrap()
+            .hash,
     );
     assert_eq!(msg.content, content);
     assert!((msg.timestamp - timestamp).abs() < 1e-6);

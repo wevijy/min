@@ -167,7 +167,10 @@ mod tests {
             .conn
             .query_row("SELECT COUNT(*) FROM proof_index", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(proof_count_after, 0, "FK cascade должен почистить proof_index");
+        assert_eq!(
+            proof_count_after, 0,
+            "FK cascade должен почистить proof_index"
+        );
     }
 
     #[test]

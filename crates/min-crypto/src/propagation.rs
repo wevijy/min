@@ -109,7 +109,9 @@ fn derive_key32(shared: &[u8], dest_hash: &[u8; DEST_HASH_LEN]) -> [u8; 32] {
 /// Распарсить outer-слой БЕЗ криптографии. Node-side: всё что нужно для
 /// `propagation_queue` routing. Privacy: node физически не имеет ключа,
 /// чтобы decrypt'ить `token_bytes`.
-pub fn parse_envelope_outer(bytes: &[u8]) -> Result<PropagationEnvelopeOuter<'_>, PropagationEnvelopeError> {
+pub fn parse_envelope_outer(
+    bytes: &[u8],
+) -> Result<PropagationEnvelopeOuter<'_>, PropagationEnvelopeError> {
     if bytes.len() < PROPAGATION_ENVELOPE_HEADER_LEN {
         return Err(PropagationEnvelopeError::TooShort {
             got: bytes.len(),
@@ -256,7 +258,10 @@ mod tests {
         let mut bytes = vec![0u8; PROPAGATION_ENVELOPE_HEADER_LEN + 48];
         bytes[0] = 0xAA;
         let err = parse_envelope_outer(&bytes).unwrap_err();
-        assert!(matches!(err, PropagationEnvelopeError::WrongPrefix { got: 0xAA }));
+        assert!(matches!(
+            err,
+            PropagationEnvelopeError::WrongPrefix { got: 0xAA }
+        ));
     }
 
     #[test]
@@ -267,7 +272,10 @@ mod tests {
         let err = parse_envelope_outer(&bytes).unwrap_err();
         assert!(matches!(
             err,
-            PropagationEnvelopeError::WrongVersion { got: 9, expected: 2 }
+            PropagationEnvelopeError::WrongVersion {
+                got: 9,
+                expected: 2
+            }
         ));
     }
 

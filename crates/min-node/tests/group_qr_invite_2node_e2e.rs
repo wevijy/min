@@ -100,7 +100,9 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
 
     // --- Bob (client → Alice; scanner side; шлёт AcceptInviteByQr) ---
-    let bob_client = connect_persistent(&alice_addr, None).await.expect("bob connect");
+    let bob_client = connect_persistent(&alice_addr, None)
+        .await
+        .expect("bob connect");
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
     let ctx_b = NodeContext {
@@ -120,16 +122,16 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
 
     // 1. Mutual discovery.
     wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == bob_dest => {
-            Some(())
-        }
+        NodeEvent::AnnounceReceived {
+            destination_hash, ..
+        } if *destination_hash == bob_dest => Some(()),
         _ => None,
     })
     .await;
     wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == alice_dest => {
-            Some(())
-        }
+        NodeEvent::AnnounceReceived {
+            destination_hash, ..
+        } if *destination_hash == alice_dest => Some(()),
         _ => None,
     })
     .await;
@@ -163,7 +165,10 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     })
     .await;
     assert_eq!(token.len(), 32);
-    assert!(token.iter().any(|&b| b != 0), "token не должен быть нулевым");
+    assert!(
+        token.iter().any(|&b| b != 0),
+        "token не должен быть нулевым"
+    );
 
     // 4. Bob "сканирует QR" → AcceptInviteByQr(alice_dest, token).
     cmd_tx_b

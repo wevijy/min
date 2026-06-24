@@ -69,10 +69,14 @@ fn main() {
     }
 
     let dest = parse_hex_array::<16>(&dest_hash.expect("--dest-hash"), "--dest-hash");
-    let init_xpub =
-        parse_hex_array::<32>(&init_x25519.expect("--initiator-x25519-pub"), "--initiator-x25519-pub");
-    let init_edpub =
-        parse_hex_array::<32>(&init_ed25519.expect("--initiator-ed25519-pub"), "--initiator-ed25519-pub");
+    let init_xpub = parse_hex_array::<32>(
+        &init_x25519.expect("--initiator-x25519-pub"),
+        "--initiator-x25519-pub",
+    );
+    let init_edpub = parse_hex_array::<32>(
+        &init_ed25519.expect("--initiator-ed25519-pub"),
+        "--initiator-ed25519-pub",
+    );
     let resp_eph_seed = parse_hex_array::<64>(
         &responder_ephemeral_seed.expect("--responder-ephemeral-seed"),
         "--responder-ephemeral-seed",
@@ -135,7 +139,10 @@ fn main() {
     println!("init_x25519_pub_hex={}", hex::encode(init_xpub));
     println!("init_ed25519_pub_hex={}", hex::encode(init_edpub));
     println!("link_id_hex={}", hex::encode(link_id));
-    println!("responder_x25519_pub_hex={}", hex::encode(responder_x25519_pub));
+    println!(
+        "responder_x25519_pub_hex={}",
+        hex::encode(responder_x25519_pub)
+    );
     println!(
         "responder_long_term_ed25519_pub_hex={}",
         hex::encode(responder_long_term_ed25519_pub)

@@ -10,9 +10,7 @@
 //! но кросс-валидация against MLS = достаточно).
 
 use min_identity::PrivateIdentity;
-use min_lxmf::{
-    build_mls_welcome_relay, parse, verify, MAX_WELCOME_BYTES,
-};
+use min_lxmf::{build_mls_welcome_relay, parse, verify, MAX_WELCOME_BYTES};
 use min_node::group_session::GroupRegistry;
 
 fn make_alice_with_bob_group() -> (PrivateIdentity, Vec<u8>, [u8; 16], Vec<u8>) {
@@ -24,7 +22,9 @@ fn make_alice_with_bob_group() -> (PrivateIdentity, Vec<u8>, [u8; 16], Vec<u8>) 
     let bob_src: [u8; 16] = bob.public().hash();
     let mut store = min_store::Store::open_in_memory().unwrap();
     let mut reg = GroupRegistry::new();
-    let gid = reg.create_group(&alice, &[bob_src], &mut store, 1_000).unwrap();
+    let gid = reg
+        .create_group(&alice, &[bob_src], &mut store, 1_000)
+        .unwrap();
     let bob_kp = {
         let mut bob_reg = GroupRegistry::new();
         bob_reg.handle_kp_request(&bob).unwrap()
@@ -45,7 +45,14 @@ fn welcome_relay_real_mls_welcome_roundtrip_byte_exact() {
         "real MLS Welcome ~1.5-2.5KB должно поместиться в cap 8KB"
     );
     let bob_relayer = [4u8; 16];
-    let w = build_mls_welcome_relay(&alice, bob_relayer, 5.0, &carol_target, &welcome_bytes, &gid);
+    let w = build_mls_welcome_relay(
+        &alice,
+        bob_relayer,
+        5.0,
+        &carol_target,
+        &welcome_bytes,
+        &gid,
+    );
     let parsed = parse(&w).expect("parse relay wire");
     let relay = parsed.welcome_relay.clone().expect("relay parsed");
     assert_eq!(relay.target_dest_hash, carol_target);
@@ -62,7 +69,14 @@ fn welcome_relay_real_mls_signed_part_covers_relay_field() {
     // verify должен упасть (signed_part покрывает relay-payload).
     let (alice, welcome_bytes, carol_target, gid) = make_alice_with_bob_group();
     let bob_relayer = [4u8; 16];
-    let mut w = build_mls_welcome_relay(&alice, bob_relayer, 5.0, &carol_target, &welcome_bytes, &gid);
+    let mut w = build_mls_welcome_relay(
+        &alice,
+        bob_relayer,
+        5.0,
+        &carol_target,
+        &welcome_bytes,
+        &gid,
+    );
     // Tamper: найти первый байт welcome'а на wire'е (после `min:mls_welcome_relay`
     // ключа, через скан) и поменять его. Простой подход — XOR последний байт.
     let last_idx = w.len() - 1;

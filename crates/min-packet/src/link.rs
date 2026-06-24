@@ -39,9 +39,9 @@ pub const RESTORE_MARKER_LEN: usize = 8 + 16; // 24
 const LR_PAYLOAD_RESTORE_MIN: usize = LR_PAYLOAD_MIN + RESTORE_MARKER_LEN; // 88
 /// LR-payload с signalling + с restore-marker'ом.
 const LR_PAYLOAD_RESTORE_MAX: usize = LR_PAYLOAD_MAX + RESTORE_MARKER_LEN; // 91
-// S6-A4: greedy-декодер больше не матчит фикс-размеры, но size-консты
-// остаются документацией wire-ладдера; compile-time проверка связности
-// (заодно потребляет LR_PAYLOAD_RESTORE_MIN в lib-сборке).
+                                                                           // S6-A4: greedy-декодер больше не матчит фикс-размеры, но size-консты
+                                                                           // остаются документацией wire-ладдера; compile-time проверка связности
+                                                                           // (заодно потребляет LR_PAYLOAD_RESTORE_MIN в lib-сборке).
 const _: () = assert!(
     LR_PAYLOAD_RESTORE_MIN == LR_PAYLOAD_MIN + RESTORE_MARKER_LEN
         && LR_PAYLOAD_RESTORE_MAX == LR_PAYLOAD_MAX + RESTORE_MARKER_LEN,
@@ -61,8 +61,7 @@ pub fn signalling_bytes(mtu: u32, mode: u8) -> [u8; SIGNALLING_LEN] {
 
 /// Декодировать `signalling_bytes` обратно в `(mtu, mode)`.
 pub fn parse_signalling(bytes: [u8; SIGNALLING_LEN]) -> (u32, u8) {
-    let value =
-        ((bytes[0] as u32) << 16) | ((bytes[1] as u32) << 8) | (bytes[2] as u32);
+    let value = ((bytes[0] as u32) << 16) | ((bytes[1] as u32) << 8) | (bytes[2] as u32);
     let mtu = value & 0x1F_FFFF;
     let mode = ((value >> 16) & 0xE0) >> 5;
     (mtu, mode as u8)
@@ -227,7 +226,10 @@ impl LinkRequest {
             expected_max: LR_PAYLOAD_RESTORE_MAX + MLKEM_EK_LEN,
             got: payload.len(),
         };
-        let mut rem = payload.len().checked_sub(LR_PAYLOAD_MIN).ok_or_else(bad_len)?;
+        let mut rem = payload
+            .len()
+            .checked_sub(LR_PAYLOAD_MIN)
+            .ok_or_else(bad_len)?;
         let has_pq = rem >= MLKEM_EK_LEN;
         if has_pq {
             rem -= MLKEM_EK_LEN;
@@ -347,7 +349,10 @@ impl LinkProof {
             expected_max: LP_PAYLOAD_MAX + MLKEM_CT_LEN,
             got: payload.len(),
         };
-        let mut rem = payload.len().checked_sub(LP_PAYLOAD_MIN).ok_or_else(bad_len)?;
+        let mut rem = payload
+            .len()
+            .checked_sub(LP_PAYLOAD_MIN)
+            .ok_or_else(bad_len)?;
         let has_pq = rem >= MLKEM_CT_LEN;
         if has_pq {
             rem -= MLKEM_CT_LEN;
@@ -573,7 +578,10 @@ mod tests {
         for (i, b) in fp.iter_mut().enumerate() {
             *b = 0xE0 + i as u8;
         }
-        RestoreMarker { epoch: 42, fingerprint: fp }
+        RestoreMarker {
+            epoch: 42,
+            fingerprint: fp,
+        }
     }
 
     #[test]
@@ -648,8 +656,10 @@ mod tests {
         bytes.truncate(LR_HEADER_LEN); // 19 байт header
         bytes.extend_from_slice(&[0u8; 70]); // +70 байт junk payload
         let err = LinkRequest::from_bytes(&bytes).err();
-        assert!(matches!(err, Some(LinkParseError::BadPayloadLen { .. })),
-            "got {err:?}");
+        assert!(
+            matches!(err, Some(LinkParseError::BadPayloadLen { .. })),
+            "got {err:?}"
+        );
     }
 
     #[test]

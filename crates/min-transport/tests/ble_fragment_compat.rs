@@ -20,8 +20,12 @@ use serde_json::Value;
 const VECTORS: &str = include_str!("../../../tests/interop/ble_fragment_vectors.json");
 
 fn hexd(v: &Value, key: &str) -> Vec<u8> {
-    hex::decode(v[key].as_str().unwrap_or_else(|| panic!("hex string at {key}")))
-        .unwrap_or_else(|_| panic!("decode hex at {key}"))
+    hex::decode(
+        v[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("hex string at {key}")),
+    )
+    .unwrap_or_else(|_| panic!("decode hex at {key}"))
 }
 
 #[test]
@@ -49,7 +53,8 @@ fn ble_fragment_golden_byte_exact() {
 
         let got = BleFragmenter::new(mtu).fragment_packet(&payload);
         assert_eq!(
-            got, expected,
+            got,
+            expected,
             "вектор #{idx} (mtu={mtu}, len={}) разошёлся с golden",
             payload.len()
         );
@@ -69,7 +74,11 @@ fn ble_fragment_golden_byte_exact() {
                     out = Some(p);
                 }
             }
-            assert_eq!(out.as_deref(), Some(payload.as_slice()), "round-trip #{idx}");
+            assert_eq!(
+                out.as_deref(),
+                Some(payload.as_slice()),
+                "round-trip #{idx}"
+            );
         }
     }
 }
@@ -83,7 +92,9 @@ fn reassemble_out_of_order_and_types() {
     assert!(frags.len() >= 3, "ожидался START+CONTINUE+END");
     assert_eq!(frags[0][0], TYPE_START);
     assert_eq!(*frags.last().unwrap().first().unwrap(), TYPE_END);
-    assert!(frags[1..frags.len() - 1].iter().all(|f| f[0] == TYPE_CONTINUE));
+    assert!(frags[1..frags.len() - 1]
+        .iter()
+        .all(|f| f[0] == TYPE_CONTINUE));
 
     let mut re = BleReassembler::new();
     let mut out = None;

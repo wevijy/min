@@ -160,8 +160,8 @@ fn parse(blob: &[u8]) -> Result<Parsed<'_>, BackupError> {
     }
     let salt_off = MAGIC.len() + 1;
     let salt = &blob[salt_off..salt_off + SALT_LEN];
-    let arm_len = u16::from_be_bytes([blob[salt_off + SALT_LEN], blob[salt_off + SALT_LEN + 1]])
-        as usize;
+    let arm_len =
+        u16::from_be_bytes([blob[salt_off + SALT_LEN], blob[salt_off + SALT_LEN + 1]]) as usize;
     let arm_p_off = HEADER_LEN;
     let arm_m_off = arm_p_off + arm_len;
     let content_off = arm_m_off + arm_len;
@@ -203,10 +203,7 @@ pub fn unwrap_with_passphrase(blob: &[u8], passphrase: &str) -> Result<Vec<u8>, 
 
 /// Восстановить содержимое по **мнемонике** (mnemonic-плечо). SEC-17:
 /// slice (16 или 32 байт).
-pub fn unwrap_with_mnemonic(
-    blob: &[u8],
-    mnemonic_entropy: &[u8],
-) -> Result<Vec<u8>, BackupError> {
+pub fn unwrap_with_mnemonic(blob: &[u8], mnemonic_entropy: &[u8]) -> Result<Vec<u8>, BackupError> {
     let p = parse(blob)?;
     let kek = mnemonic_kek(mnemonic_entropy);
     let cek = cek_from_arm(p.arm_m, &kek, BACKUP_WRAP_MNEM_DOMAIN)

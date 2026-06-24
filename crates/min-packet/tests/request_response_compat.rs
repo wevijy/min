@@ -94,7 +94,9 @@ fn request_golden_vectors_byte_exact() {
 #[test]
 fn response_golden_vectors_byte_exact() {
     let root: Value = serde_json::from_str(VECTORS).expect("parse vectors");
-    let vectors = root["response_vectors"].as_array().expect("response_vectors");
+    let vectors = root["response_vectors"]
+        .as_array()
+        .expect("response_vectors");
     assert!(!vectors.is_empty());
 
     for (idx, v) in vectors.iter().enumerate() {

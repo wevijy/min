@@ -65,7 +65,10 @@ fn lxmf_fields_golden_byte_exact_and_decode() {
     let ts = root["fixed"]["timestamp"].as_f64().unwrap();
     let content = hex::decode(root["fixed"]["content"].as_str().unwrap()).unwrap();
     let vectors = root["vectors"].as_array().expect("vectors array");
-    assert!(!vectors.is_empty(), "пустой golden — генератор не отработал");
+    assert!(
+        !vectors.is_empty(),
+        "пустой golden — генератор не отработал"
+    );
 
     // build_with_ttl payload identity-независим (payload =
     // [ts,title,content,fields], без identity); любой ключ годится.
@@ -86,14 +89,7 @@ fn lxmf_fields_golden_byte_exact_and_decode() {
         // порядок ttl→reply обязан совпасть с umsgpack-порядком dict
         // в генераторе (golden red-line, 6-е применение).
         if !label.contains("unknown") {
-            let wire = build_with_fields(
-                &alice,
-                bob_dest,
-                ts,
-                &content,
-                ttl,
-                reply.as_deref(),
-            );
+            let wire = build_with_fields(&alice, bob_dest, ts, &content, ttl, reply.as_deref());
             let payload = &wire[HEADER_LEN..];
             assert_eq!(
                 hex::encode(payload),
@@ -107,7 +103,9 @@ fn lxmf_fields_golden_byte_exact_and_decode() {
         // рядом с 0xFD не должно ронять parse; ttl И reply извлекаются.
         let mut wire = vec![0u8; HEADER_LEN];
         wire.extend_from_slice(&golden);
-        let msg = parse(&wire).unwrap_or_else(|e| panic!("vector '{label}': parse упал ({e:?}) — forward-compat нарушен"));
+        let msg = parse(&wire).unwrap_or_else(|e| {
+            panic!("vector '{label}': parse упал ({e:?}) — forward-compat нарушен")
+        });
         assert_eq!(
             msg.ttl_secs, ttl,
             "vector '{label}': decode ttl_secs мismatch"
@@ -129,7 +127,10 @@ fn lxmf_attach_golden_byte_exact_and_decode() {
     let ts = root["fixed"]["timestamp"].as_f64().unwrap();
     let content = hex::decode(root["fixed"]["content"].as_str().unwrap()).unwrap();
     let attach = root["attach"].as_array().expect("attach array");
-    assert!(!attach.is_empty(), "пустой attach golden — генератор не отработал");
+    assert!(
+        !attach.is_empty(),
+        "пустой attach golden — генератор не отработал"
+    );
 
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();

@@ -904,7 +904,14 @@ pub fn build_mls_welcome(
     timestamp: f64,
     welcome_bytes: &[u8],
 ) -> Vec<u8> {
-    build_mls_welcome_inner(source, destination_hash, timestamp, welcome_bytes, None, None)
+    build_mls_welcome_inner(
+        source,
+        destination_hash,
+        timestamp,
+        welcome_bytes,
+        None,
+        None,
+    )
 }
 
 /// SEC-1 P1 (welcome-relay owner-proxy v1): как [`build_mls_welcome`], но
@@ -1350,7 +1357,11 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
 
 /// Проверить подпись `msg` против `source_public`. `source_public.hash()` должен
 /// совпадать с `msg.source_hash`, иначе подпись отвергается даже если математика сошлась.
-pub fn verify(msg: &LxmfMessage, source_public: &PublicIdentity, wire: &[u8]) -> Result<(), LxmfError> {
+pub fn verify(
+    msg: &LxmfMessage,
+    source_public: &PublicIdentity,
+    wire: &[u8],
+) -> Result<(), LxmfError> {
     // source_hash = LXMF delivery-dest отправителя (не identity-hash) — см.
     // [`lxmf_source_hash`]. Сверяем dest-hash источника, не identity-hash.
     if lxmf_source_hash(source_public) != msg.source_hash {
@@ -1401,8 +1412,7 @@ pub fn encode_propagation_batch(timebase: f64, messages: &[Vec<u8>]) -> Vec<u8> 
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 2).expect("write_array_len");
     rmp::encode::write_f64(&mut buf, timebase).expect("write_f64 timebase");
-    rmp::encode::write_array_len(&mut buf, messages.len() as u32)
-        .expect("write_array_len msgs");
+    rmp::encode::write_array_len(&mut buf, messages.len() as u32).expect("write_array_len msgs");
     for m in messages {
         rmp::encode::write_bin(&mut buf, m).expect("write_bin lxmf");
     }
@@ -1565,8 +1575,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // Atomic: оба ключа валидны или ни одного (regression-safe).
     let rost_remove: Option<(&str, &str)> = roster_remove.and_then(|(r, m)| {
         let r_ok = r.len() == ROSTER_ID_HEX_LEN && r.chars().all(|c| c.is_ascii_hexdigit());
-        let m_ok =
-            m.len() == MEMBER_IDENTITY_HEX_LEN && m.chars().all(|c| c.is_ascii_hexdigit());
+        let m_ok = m.len() == MEMBER_IDENTITY_HEX_LEN && m.chars().all(|c| c.is_ascii_hexdigit());
         (r_ok && m_ok).then_some((r, m))
     });
     let rost_remove_keys = if rost_remove.is_some() { 2 } else { 0 };
@@ -1596,8 +1605,8 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // GROUP-FS F6 S4: welcome_relay — атомарная тройка (target+welcome+
     // group_id). target длина гарантирована типом; welcome cap MAX_WELCOME_
     // BYTES; group_id cap MAX_GROUP_ID_BYTES; gid пустой ⇒ невалидно.
-    let relay: Option<(&[u8; DESTINATION_LEN], &[u8], &[u8])> = welcome_relay
-        .filter(|(_, w, g)| {
+    let relay: Option<(&[u8; DESTINATION_LEN], &[u8], &[u8])> =
+        welcome_relay.filter(|(_, w, g)| {
             (w.len() as u64) <= MAX_WELCOME_BYTES
                 && !w.is_empty()
                 && (g.len() as u64) <= MAX_GROUP_ID_BYTES
@@ -1605,25 +1614,24 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         });
     // GROUP-FS F8 S2: mls_left — raw group_id bytes, cap MAX_GROUP_ID_BYTES,
     // непустой. Невалид ⇒ молча НЕ выписываем (forward-compat).
-    let left: Option<&[u8]> = mls_left
-        .filter(|g| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
+    let left: Option<&[u8]> =
+        mls_left.filter(|g| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
     // GROUP-FS F9 S3: mls_kicked — raw group_id bytes (зеркало mls_left,
     // от owner'а удалённому). Cap MAX_GROUP_ID_BYTES, непустой.
-    let kicked: Option<&[u8]> = mls_kicked
-        .filter(|g| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
+    let kicked: Option<&[u8]> =
+        mls_kicked.filter(|g| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
     // GROUP-FS F10 S4: qr_invite_token — фикс 32 байта. Любая другая длина ⇒
     // молча НЕ выписываем (sender-баг = wire-degradation; не сильный crash).
-    let qr_tok: Option<&[u8]> = qr_invite_token
-        .filter(|t| t.len() == QR_INVITE_TOKEN_LEN);
+    let qr_tok: Option<&[u8]> = qr_invite_token.filter(|t| t.len() == QR_INVITE_TOKEN_LEN);
     // GROUP-ROLES S2: role_change — group_id непустой ≤ MAX_GROUP_ID_BYTES
     // (target длина гарантирована типом; new_role — любой u8, семантику
     // проверяет S3). Невалид ⇒ молча НЕ выписываем (forward-compat).
-    let role_chg: Option<(&[u8], &[u8; DESTINATION_LEN], u8)> = role_change
-        .filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
+    let role_chg: Option<(&[u8], &[u8; DESTINATION_LEN], u8)> =
+        role_change.filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
     // GROUP-ROLES S6c: member_block — те же cap'ы, что role_change (group_id
     // непустой ≤ MAX_GROUP_ID_BYTES; target гарантирован типом; blocked — bool).
-    let mb_chg: Option<(&[u8], &[u8; DESTINATION_LEN], bool)> = member_block
-        .filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
+    let mb_chg: Option<(&[u8], &[u8; DESTINATION_LEN], bool)> =
+        member_block.filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
     // GROUP-ROLES S5: owner-anchor выписывается ТОЛЬКО когда есть welcome или
     // welcome_relay для заякоривания (без них поле бессмысленно). Длины
     // гарантированы типом ([u8;64]). В конце meta-map ⇒ regression-safe.
@@ -1658,8 +1666,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
-    let fields_count =
-        u32::from(has_files) + u32::from(has_image) + u32::from(meta_count > 0);
+    let fields_count = u32::from(has_files) + u32::from(has_image) + u32::from(meta_count > 0);
     rmp::encode::write_map_len(&mut buf, fields_count).expect("write_map_len fields");
     if fields_count == 0 {
         return buf; // байт-идентично прежнему build (regression-safe)
@@ -1686,8 +1693,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         rmp::encode::write_bin(&mut buf, idata).expect("write image bytes");
     }
     if meta_count > 0 {
-        rmp::encode::write_uint(&mut buf, u64::from(FIELD_CUSTOM_META))
-            .expect("write 0xFD key");
+        rmp::encode::write_uint(&mut buf, u64::from(FIELD_CUSTOM_META)).expect("write 0xFD key");
         rmp::encode::write_map_len(&mut buf, meta_count).expect("write_map_len meta");
         // Порядок мета-ключей фикс: ttl_s → reply → read_to →
         // react_t → react_e. react в конце ⇒ ttl/reply/read_to
@@ -1747,11 +1753,9 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         }
         // GROUP-remove-wire (10-11-й min:-keys, paired): rost_rem_r → rost_rem_m.
         if let Some((r, m)) = rost_remove {
-            rmp::encode::write_str(&mut buf, MIN_ROST_REM_R_KEY)
-                .expect("write min:rost_rem_r key");
+            rmp::encode::write_str(&mut buf, MIN_ROST_REM_R_KEY).expect("write min:rost_rem_r key");
             rmp::encode::write_str(&mut buf, r).expect("write min:rost_rem_r value");
-            rmp::encode::write_str(&mut buf, MIN_ROST_REM_M_KEY)
-                .expect("write min:rost_rem_m key");
+            rmp::encode::write_str(&mut buf, MIN_ROST_REM_M_KEY).expect("write min:rost_rem_m key");
             rmp::encode::write_str(&mut buf, m).expect("write min:rost_rem_m value");
         }
         // GROUP-FS F3 (12-13-й min:-keys): kp_req → kp_resp. В конце meta-map
@@ -1787,8 +1791,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         // В конце meta-map ⇒ все прежние комбинации без commit остаются
         // байт-идентичны (regression-safe; mirror F4 mls_welcome pattern).
         if let Some(c) = commit {
-            rmp::encode::write_str(&mut buf, MIN_MLS_COMMIT_KEY)
-                .expect("write min:mls_commit key");
+            rmp::encode::write_str(&mut buf, MIN_MLS_COMMIT_KEY).expect("write min:mls_commit key");
             rmp::encode::write_bin(&mut buf, c).expect("write min:mls_commit value");
         }
         // GROUP-FS F6 S4 (17-й min:-key): mls_welcome_relay — array[bin
@@ -1808,24 +1811,21 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         // meta-map ⇒ все прежние комбинации без mls_left остаются
         // байт-идентичны (regression-safe).
         if let Some(g) = left {
-            rmp::encode::write_str(&mut buf, MIN_MLS_LEFT_KEY)
-                .expect("write min:mls_left key");
+            rmp::encode::write_str(&mut buf, MIN_MLS_LEFT_KEY).expect("write min:mls_left key");
             rmp::encode::write_bin(&mut buf, g).expect("write min:mls_left value");
         }
         // GROUP-FS F9 S3 (19-й min:-key): mls_kicked — bin group_id. Зеркало
         // mls_left от owner'а к удалённому. В конце meta-map ⇒ все прежние
         // комбинации без mls_kicked остаются байт-идентичны (regression-safe).
         if let Some(g) = kicked {
-            rmp::encode::write_str(&mut buf, MIN_MLS_KICKED_KEY)
-                .expect("write min:mls_kicked key");
+            rmp::encode::write_str(&mut buf, MIN_MLS_KICKED_KEY).expect("write min:mls_kicked key");
             rmp::encode::write_bin(&mut buf, g).expect("write min:mls_kicked value");
         }
         // GROUP-FS F10 S4 (20-й min:-key): qr_invite — bin 32 байта токена.
         // В конце meta-map ⇒ все прежние комбинации без qr_invite остаются
         // байт-идентичны (regression-safe; mirror F9 S3 mls_kicked pattern).
         if let Some(t) = qr_tok {
-            rmp::encode::write_str(&mut buf, MIN_QR_INVITE_KEY)
-                .expect("write min:qr_invite key");
+            rmp::encode::write_str(&mut buf, MIN_QR_INVITE_KEY).expect("write min:qr_invite key");
             rmp::encode::write_bin(&mut buf, t).expect("write min:qr_invite value");
         }
         // SEC-1 P1 (21-й min:-key): mls_welcome_owner — owner-override для
@@ -2173,10 +2173,16 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
     // Атомарная сборка: оба ключа обязательны (forward-compat —
     // одиночный ключ ⇒ малформ ⇒ молча игнор).
     if let (Some(t), Some(e)) = (react_ts, react_emoji) {
-        out.reaction = Some(ReactionRef { target_ts: t, emoji: e });
+        out.reaction = Some(ReactionRef {
+            target_ts: t,
+            emoji: e,
+        });
     }
     if let (Some(t), Some(c)) = (edit_ts, edit_content) {
-        out.edit_ref = Some(EditRef { target_ts: t, new_content: c });
+        out.edit_ref = Some(EditRef {
+            target_ts: t,
+            new_content: c,
+        });
     }
     if let (Some(r), Some(m)) = (rost_rem_r, rost_rem_m) {
         out.roster_remove = Some(RosterRemoveRef {
@@ -2492,9 +2498,7 @@ fn parse_group_msg_slice(bytes: &[u8]) -> Option<GroupMessageRef> {
 /// Размерные cap'ы: target ровно 16 байт; welcome ≤ `MAX_WELCOME_BYTES`;
 /// group_id ≤ `MAX_GROUP_ID_BYTES`.
 fn parse_welcome_relay_slice(bytes: &[u8]) -> Option<WelcomeRelayRef> {
-    if bytes.len() as u64
-        > MAX_WELCOME_BYTES + DESTINATION_LEN as u64 + MAX_GROUP_ID_BYTES + 32
-    {
+    if bytes.len() as u64 > MAX_WELCOME_BYTES + DESTINATION_LEN as u64 + MAX_GROUP_ID_BYTES + 32 {
         return None;
     }
     let mut c = Cursor::new(bytes);
@@ -2619,8 +2623,9 @@ fn skip_value(cursor: &mut Cursor<&[u8]>, depth: u32) -> Result<(), ()> {
         Ok(v)
     };
     match marker {
-        Marker::FixPos(_) | Marker::FixNeg(_) | Marker::Null | Marker::True
-        | Marker::False => Ok(()),
+        Marker::FixPos(_) | Marker::FixNeg(_) | Marker::Null | Marker::True | Marker::False => {
+            Ok(())
+        }
         Marker::U8 | Marker::I8 => advance(cursor, 1),
         Marker::U16 | Marker::I16 => advance(cursor, 2),
         Marker::U32 | Marker::I32 | Marker::F32 => advance(cursor, 4),
@@ -2692,7 +2697,9 @@ fn read_f64_flexible(cursor: &mut Cursor<&[u8]>) -> Result<f64, LxmfError> {
     let marker = read_marker(cursor).map_err(|e| LxmfError::MsgpackDecode(format!("{e:?}")))?;
     cursor.set_position(pos);
     match marker {
-        Marker::F64 => rmp::decode::read_f64(cursor).map_err(|e| LxmfError::MsgpackDecode(format!("{e:?}"))),
+        Marker::F64 => {
+            rmp::decode::read_f64(cursor).map_err(|e| LxmfError::MsgpackDecode(format!("{e:?}")))
+        }
         Marker::F32 => rmp::decode::read_f32(cursor)
             .map(|v| v as f64)
             .map_err(|e| LxmfError::MsgpackDecode(format!("{e:?}"))),
@@ -2807,7 +2814,10 @@ mod tests {
 
         let wire = build(&alice, bob_dest, 1.0, b"x");
         let msg = parse(&wire).unwrap();
-        assert!(matches!(verify(&msg, &mallory.public(), &wire), Err(LxmfError::BadSourceKey)));
+        assert!(matches!(
+            verify(&msg, &mallory.public(), &wire),
+            Err(LxmfError::BadSourceKey)
+        ));
     }
 
     #[test]
@@ -2869,7 +2879,10 @@ mod tests {
         let len = wire.len();
         wire[len - 1] ^= 0x01;
         let msg = parse(&wire).unwrap();
-        assert!(matches!(verify(&msg, &alice.public(), &wire), Err(LxmfError::BadSignature)));
+        assert!(matches!(
+            verify(&msg, &alice.public(), &wire),
+            Err(LxmfError::BadSignature)
+        ));
     }
 
     // --- MSGR-EPHEMERAL E2: ttl wire roundtrip + forward-compat decode ---
@@ -2890,7 +2903,10 @@ mod tests {
         let plain = build(&alice, bob_dest, 1.0, b"eph");
         assert_eq!(parse(&plain).unwrap().ttl_secs, None);
         assert_eq!(build_with_ttl(&alice, bob_dest, 1.0, b"eph", None), plain);
-        assert_eq!(build_with_ttl(&alice, bob_dest, 1.0, b"eph", Some(0)), plain);
+        assert_eq!(
+            build_with_ttl(&alice, bob_dest, 1.0, b"eph", Some(0)),
+            plain
+        );
     }
 
     /// Хелпер: собрать payload `[ts,"",content,fields]` и завернуть в
@@ -2964,7 +2980,10 @@ mod tests {
         // ttl + reply вместе.
         let w2 = build_with_fields(&a, d, 1.0, b"b", Some(3600), Some("q"));
         let m2 = parse(&w2).unwrap();
-        assert_eq!((m2.ttl_secs, m2.reply_quote.as_deref()), (Some(3600), Some("q")));
+        assert_eq!(
+            (m2.ttl_secs, m2.reply_quote.as_deref()),
+            (Some(3600), Some("q"))
+        );
 
         // char-safe cap: >120 символов → ровно 120 (не байт-срез UTF-8).
         let long: String = "д".repeat(300); // 2-байтные кодпоинты
@@ -3008,7 +3027,10 @@ mod tests {
         rmp::encode::write_str(&mut g, "min:reply").unwrap();
         rmp::encode::write_str(&mut g, "ok").unwrap();
         assert_eq!(
-            parse(&wire_with_fields(b"y", &g)).unwrap().reply_quote.as_deref(),
+            parse(&wire_with_fields(b"y", &g))
+                .unwrap()
+                .reply_quote
+                .as_deref(),
             Some("ok"),
         );
     }
@@ -3111,7 +3133,10 @@ mod tests {
         let alice = PrivateIdentity::generate();
         let bob_dest = make_dest(&PrivateIdentity::generate().public());
         let w = build_reaction(&alice, bob_dest, 1.0, 42.5, "");
-        let r = parse(&w).unwrap().reaction.expect("парные ключи отправлены");
+        let r = parse(&w)
+            .unwrap()
+            .reaction
+            .expect("парные ключи отправлены");
         assert_eq!(r.target_ts, 42.5);
         assert_eq!(r.emoji, "", "пустая ⇒ unreact-семантика сохранена");
     }
@@ -3157,9 +3182,13 @@ mod tests {
             encode(&mut f);
             wire_with_fields(b"x", &f)
         };
-        let only_ts = mk("min:react_t", &|b| { rmp::encode::write_f64(b, 1.5).unwrap(); });
+        let only_ts = mk("min:react_t", &|b| {
+            rmp::encode::write_f64(b, 1.5).unwrap();
+        });
         assert!(parse(&only_ts).unwrap().reaction.is_none(), "ts без e");
-        let only_e = mk("min:react_e", &|b| { rmp::encode::write_str(b, "👍").unwrap(); });
+        let only_e = mk("min:react_e", &|b| {
+            rmp::encode::write_str(b, "👍").unwrap();
+        });
         assert!(parse(&only_e).unwrap().reaction.is_none(), "e без ts");
 
         // wrong-type react_t (str вместо f64) — пара невалидна.
@@ -3171,7 +3200,10 @@ mod tests {
         rmp::encode::write_str(&mut f, "not-float").unwrap();
         rmp::encode::write_str(&mut f, "min:react_e").unwrap();
         rmp::encode::write_str(&mut f, "👍").unwrap();
-        assert!(parse(&wire_with_fields(b"x", &f)).unwrap().reaction.is_none());
+        assert!(parse(&wire_with_fields(b"x", &f))
+            .unwrap()
+            .reaction
+            .is_none());
     }
 
     #[test]
@@ -3187,7 +3219,10 @@ mod tests {
         rmp::encode::write_f64(&mut f, 1.0).unwrap();
         rmp::encode::write_str(&mut f, "min:react_e").unwrap();
         rmp::encode::write_str(&mut f, &huge).unwrap();
-        assert!(parse(&wire_with_fields(b"x", &f)).unwrap().reaction.is_none());
+        assert!(parse(&wire_with_fields(b"x", &f))
+            .unwrap()
+            .reaction
+            .is_none());
     }
 
     #[test]
@@ -3203,7 +3238,10 @@ mod tests {
             rmp::encode::write_f64(&mut f, bad).unwrap();
             rmp::encode::write_str(&mut f, "min:react_e").unwrap();
             rmp::encode::write_str(&mut f, "👍").unwrap();
-            assert!(parse(&wire_with_fields(b"x", &f)).unwrap().reaction.is_none());
+            assert!(parse(&wire_with_fields(b"x", &f))
+                .unwrap()
+                .reaction
+                .is_none());
         }
     }
 
@@ -3215,11 +3253,17 @@ mod tests {
         let bob = PrivateIdentity::generate();
         let bob_dest = make_dest(&bob.public());
         let plain = build(&alice, bob_dest, 1.0, b"hello");
-        assert!(!plain.windows(12).any(|w| w == b"min:react_t" || w == b"min:react_e"));
+        assert!(!plain
+            .windows(12)
+            .any(|w| w == b"min:react_t" || w == b"min:react_e"));
         let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hello", Some(60));
-        assert!(!with_ttl.windows(12).any(|w| w == b"min:react_t" || w == b"min:react_e"));
+        assert!(!with_ttl
+            .windows(12)
+            .any(|w| w == b"min:react_t" || w == b"min:react_e"));
         let receipt = build_read_receipt(&alice, bob_dest, 1.0, 42.0);
-        assert!(!receipt.windows(12).any(|w| w == b"min:react_t" || w == b"min:react_e"));
+        assert!(!receipt
+            .windows(12)
+            .any(|w| w == b"min:react_t" || w == b"min:react_e"));
     }
 
     // --- MSGR-CHANNEL C-S1: min:channel wire-extension ---
@@ -3287,7 +3331,10 @@ mod tests {
         let bad = "not-hex-at-all-1234567890123456"; // 32 char но не hex
         let w = build_channel_post(&alice, bob_dest, 1.0, b"x", bad);
         let m = parse(&w).unwrap();
-        assert_eq!(m.channel_id, None, "невалидный hex отбрасывается encoder'ом");
+        assert_eq!(
+            m.channel_id, None,
+            "невалидный hex отбрасывается encoder'ом"
+        );
         // Wire НЕ содержит min:channel (поле полностью отсутствует).
         assert!(!w.windows(11).any(|w| w == b"min:channel"));
     }
@@ -3334,7 +3381,9 @@ mod tests {
         let alice = PrivateIdentity::generate();
         let bob_dest = make_dest(&PrivateIdentity::generate().public());
         let plain = build(&alice, bob_dest, 1.0, b"hi");
-        assert!(!plain.windows(10).any(|w| w == b"min:edit_t" || w == b"min:edit_c" || w == b"min:del_t"));
+        assert!(!plain
+            .windows(10)
+            .any(|w| w == b"min:edit_t" || w == b"min:edit_c" || w == b"min:del_t"));
         let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
         assert!(!with_ttl.windows(10).any(|w| w == b"min:edit_t"));
         let react = build_reaction(&alice, bob_dest, 1.0, 5.0, "👍");
@@ -3350,7 +3399,10 @@ mod tests {
         rmp::encode::write_map_len(&mut f, 1).unwrap();
         rmp::encode::write_str(&mut f, "min:edit_t").unwrap();
         rmp::encode::write_f64(&mut f, 1.0).unwrap();
-        assert!(parse(&wire_with_fields(b"x", &f)).unwrap().edit_ref.is_none());
+        assert!(parse(&wire_with_fields(b"x", &f))
+            .unwrap()
+            .edit_ref
+            .is_none());
 
         // Только min:edit_c — тоже невалидно.
         let mut g = Vec::new();
@@ -3359,7 +3411,10 @@ mod tests {
         rmp::encode::write_map_len(&mut g, 1).unwrap();
         rmp::encode::write_str(&mut g, "min:edit_c").unwrap();
         rmp::encode::write_str(&mut g, "orphan").unwrap();
-        assert!(parse(&wire_with_fields(b"x", &g)).unwrap().edit_ref.is_none());
+        assert!(parse(&wire_with_fields(b"x", &g))
+            .unwrap()
+            .edit_ref
+            .is_none());
     }
 
     #[test]
@@ -3374,7 +3429,10 @@ mod tests {
         rmp::encode::write_f64(&mut f, 1.0).unwrap();
         rmp::encode::write_str(&mut f, "min:edit_c").unwrap();
         rmp::encode::write_str(&mut f, &huge).unwrap();
-        assert!(parse(&wire_with_fields(b"x", &f)).unwrap().edit_ref.is_none());
+        assert!(parse(&wire_with_fields(b"x", &f))
+            .unwrap()
+            .edit_ref
+            .is_none());
     }
 
     #[test]
@@ -3386,7 +3444,10 @@ mod tests {
             rmp::encode::write_map_len(&mut f, 1).unwrap();
             rmp::encode::write_str(&mut f, "min:del_t").unwrap();
             rmp::encode::write_f64(&mut f, bad).unwrap();
-            assert!(parse(&wire_with_fields(b"x", &f)).unwrap().delete_target_ts.is_none());
+            assert!(parse(&wire_with_fields(b"x", &f))
+                .unwrap()
+                .delete_target_ts
+                .is_none());
         }
     }
 
@@ -3483,7 +3544,8 @@ mod tests {
         let m = parse(&wire).expect("parse");
         // Atomic pair: одного ключа недостаточно — поле игнорируется.
         assert!(m.roster_remove.is_none());
-        let _ = alice; let _ = bob_dest;
+        let _ = alice;
+        let _ = bob_dest;
     }
 
     #[test]
@@ -3594,7 +3656,8 @@ mod tests {
         let typing = build_typing(&alice, bob_dest, 1.0);
         for w in [&plain, &with_ttl, &with_reply, &typing] {
             assert!(
-                !w.windows(10).any(|s| s == b"min:kp_req" || s == b"min:kp_res"),
+                !w.windows(10)
+                    .any(|s| s == b"min:kp_req" || s == b"min:kp_res"),
                 "wire не должен содержать kp_* ключи"
             );
         }
@@ -3759,7 +3822,10 @@ mod tests {
         let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
         let w = build_mls_welcome(&alice, bob_dest, 1.0, &huge);
         let m = parse(&w).expect("parse");
-        assert!(m.mls_welcome.is_none(), "oversize Welcome не должен быть в wire");
+        assert!(
+            m.mls_welcome.is_none(),
+            "oversize Welcome не должен быть в wire"
+        );
         assert!(!w.windows(15).any(|s| s == b"min:mls_welcome"));
     }
 
@@ -3903,7 +3969,10 @@ mod tests {
         assert_eq!(relay.welcome_bytes, welcome);
         assert_eq!(relay.group_id, gid);
         assert!(m.title.is_empty() && m.content.is_empty());
-        assert!(m.mls_welcome.is_none(), "relay не должен populate mls_welcome");
+        assert!(
+            m.mls_welcome.is_none(),
+            "relay не должен populate mls_welcome"
+        );
         verify(&m, &alice.public(), &w).expect("verify signature");
     }
 
@@ -4187,7 +4256,10 @@ mod tests {
         assert_eq!(rc.target_dest_hash, target);
         assert_eq!(rc.new_role, 1);
         assert!(m.title.is_empty() && m.content.is_empty());
-        assert!(m.mls_kicked.is_none(), "role_change не должен спутаться с kicked");
+        assert!(
+            m.mls_kicked.is_none(),
+            "role_change не должен спутаться с kicked"
+        );
         verify(&m, &alice.public(), &w).expect("signature verifies");
     }
 
@@ -4341,12 +4413,18 @@ mod tests {
         assert_eq!(mb.target_dest_hash, target);
         assert!(mb.blocked);
         assert!(m.title.is_empty() && m.content.is_empty());
-        assert!(m.role_change.is_none(), "member_block не путается с role_change");
+        assert!(
+            m.role_change.is_none(),
+            "member_block не путается с role_change"
+        );
         verify(&m, &alice.public(), &w).expect("signature verifies");
         // unblock=false тоже round-trip'ит (один ключ выражает оба).
         let w2 = build_member_block(&alice, dest, 8.0, &gid, &target, false);
         let m2 = parse(&w2).expect("parse");
-        assert!(!m2.member_block.expect("present").blocked, "unblock = false");
+        assert!(
+            !m2.member_block.expect("present").blocked,
+            "unblock = false"
+        );
     }
 
     #[test]

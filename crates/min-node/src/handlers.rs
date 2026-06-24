@@ -231,8 +231,7 @@ pub fn handle_incoming_data(
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
     let dest_is_delivery = data.destination_hash == *my_lxmf_dest_hash;
-    let dest_is_propagation =
-        my_propagation_dest_hash.is_some_and(|h| data.destination_hash == *h);
+    let dest_is_propagation = my_propagation_dest_hash.is_some_and(|h| data.destination_hash == *h);
     if !dest_is_delivery && !dest_is_propagation {
         return out;
     }
@@ -446,7 +445,12 @@ pub fn handle_incoming_data(
                                  suppress сломал бы MLS-handshake в фоне)");
                         } else {
                             spooled = spool_locked_inbound(
-                                s, &e, me, background_delivery, &lxmf, received_at,
+                                s,
+                                &e,
+                                me,
+                                background_delivery,
+                                &lxmf,
+                                received_at,
                             );
                         }
                     }
@@ -610,7 +614,12 @@ pub fn ingest_link_lxmf(
                                  — drop (group-meta handler обрабатывает отдельно)");
                         } else {
                             spooled = spool_locked_inbound(
-                                s, &e, me, background_delivery, &lxmf, received_at,
+                                s,
+                                &e,
+                                me,
+                                background_delivery,
+                                &lxmf,
+                                received_at,
                             );
                         }
                     }
@@ -687,13 +696,14 @@ pub fn handle_incoming_link_data(
         warn!(link_id = %hex::encode(link_id), "replay detected on link-data, drop");
         return LinkDataOutcome::default();
     }
-    let (_flags, plain) = match min_crypto::open_link(&key, &link_id, expected_dir, &data.encrypted_token) {
-        Ok(v) => v,
-        Err(e) => {
-            warn!(error = ?e, "open link data failed");
-            return LinkDataOutcome::default();
-        }
-    };
+    let (_flags, plain) =
+        match min_crypto::open_link(&key, &link_id, expected_dir, &data.encrypted_token) {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(error = ?e, "open link data failed");
+                return LinkDataOutcome::default();
+            }
+        };
 
     let now = std::time::Instant::now();
     let mut outcome = LinkDataOutcome::default();
@@ -877,7 +887,10 @@ fn handle_propagation_data(
         warn!("propagation link-data без store — drop");
         return;
     };
-    let prefix_match = matches!(plain.first(), Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX));
+    let prefix_match = matches!(
+        plain.first(),
+        Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
+    );
     let ver_match = plain
         .get(1)
         .copied()
@@ -1014,7 +1027,10 @@ pub fn handle_incoming_proof(
     let outbox = match store.outbox_get(outbox_id) {
         Ok(Some(o)) => o,
         Ok(None) => {
-            tracing::warn!(outbox_id, "proof_index указывает на отсутствующий outbox row");
+            tracing::warn!(
+                outbox_id,
+                "proof_index указывает на отсутствующий outbox row"
+            );
             return None;
         }
         Err(e) => {
@@ -1102,8 +1118,7 @@ mod channel_post_tests {
     fn channel_post_does_not_get_inserted_into_inbox() {
         let alice = PrivateIdentity::generate(); // owner
         let bob = PrivateIdentity::generate(); // subscriber
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         // Bob's store: roster owned by Alice (subscribed).
         let store = min_store::Store::open_in_memory().unwrap();
@@ -1165,8 +1180,7 @@ mod channel_post_tests {
         // путь — DM без channel_id всё ещё пишется в inbox.
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         let store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
@@ -1208,8 +1222,7 @@ mod channel_post_tests {
     fn screen_policy_not_inserted_into_inbox() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         let store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
@@ -1250,8 +1263,7 @@ mod channel_post_tests {
     fn screenshot_taken_not_inserted_into_inbox() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         let store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
@@ -1293,8 +1305,7 @@ mod channel_post_tests {
     fn role_change_not_inserted_into_inbox() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         let store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
@@ -1322,7 +1333,10 @@ mod channel_post_tests {
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
-        assert!(lxmf.role_change.is_some(), "role_change сохранён для consume");
+        assert!(
+            lxmf.role_change.is_some(),
+            "role_change сохранён для consume"
+        );
         let inbox = store.inbox_list(10).unwrap();
         assert!(
             inbox.is_empty(),
@@ -1337,8 +1351,7 @@ mod channel_post_tests {
     fn member_block_not_inserted_into_inbox() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         let store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
@@ -1346,7 +1359,8 @@ mod channel_post_tests {
 
         let group_id = [0x42u8; 16];
         let target = [0x07u8; 16];
-        let raw = min_lxmf::build_member_block(&alice, bob_lxmf.hash, 1.0, &group_id, &target, true);
+        let raw =
+            min_lxmf::build_member_block(&alice, bob_lxmf.hash, 1.0, &group_id, &target, true);
         let (wire, _) =
             crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
                 .unwrap();
@@ -1366,7 +1380,10 @@ mod channel_post_tests {
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
-        assert!(lxmf.member_block.is_some(), "member_block сохранён для consume");
+        assert!(
+            lxmf.member_block.is_some(),
+            "member_block сохранён для consume"
+        );
         let inbox = store.inbox_list(10).unwrap();
         assert!(
             inbox.is_empty(),
@@ -1382,8 +1399,7 @@ mod channel_post_tests {
     fn locked_inbound_spooled_when_background_on() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         let mut store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
@@ -1426,8 +1442,7 @@ mod channel_post_tests {
         );
         // M4: spooled_sender = delivery-dest отправителя ⇒ node.rs эмитит
         // контент-less BackgroundMessageSpooled (FGS-нотиф пока свёрнуто).
-        let alice_lxmf =
-            Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
         assert_eq!(
             outcome.spooled_sender,
             Some(alice_lxmf.hash),
@@ -1444,10 +1459,8 @@ mod channel_post_tests {
     fn resource_lxmf_attachment_spooled_when_locked_bg_on() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let alice_lxmf =
-            Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         let mut store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
@@ -1493,8 +1506,7 @@ mod channel_post_tests {
     fn locked_inbound_dropped_when_background_off() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         let mut store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
@@ -1542,8 +1554,7 @@ mod channel_post_tests {
     fn locked_group_meta_not_spooled_outcome_preserved() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         let mut store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
@@ -1592,8 +1603,7 @@ mod channel_post_tests {
     fn locked_inline_attachment_spooled() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
-        let bob_lxmf =
-            Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
         let mut store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
@@ -1691,9 +1701,7 @@ mod link_context_tests {
         let pkt = link_state::build_identify_packet(link_id, &key, &initiator)
             .expect("build_identify_packet");
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            &pkt, &mut registry, None, &mut nonce, 0, false,
-        );
+        let outcome = handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
 
         let expected_pub = initiator.public_bytes();
         assert_eq!(outcome.identified, Some((link_id, expected_pub)));
@@ -1718,25 +1726,28 @@ mod link_context_tests {
         let mut signature = initiator.sign(&signed);
         signature[0] ^= 0x01; // tamper
 
-        let proof = min_packet::identify::IdentifyProof { pubkey64, signature };
+        let proof = min_packet::identify::IdentifyProof {
+            pubkey64,
+            signature,
+        };
         let plain = proof.pack();
         let token = min_crypto::Token::from_derived_key_256(&key);
         let cipher_inner = token.encrypt(&plain);
-        let cipher = min_crypto::WireToken::wrap(
-            &cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, &key,
-        );
+        let cipher =
+            min_crypto::WireToken::wrap(&cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, &key);
         let pkt = min_packet::DataPacket::new_for_link(
-            link_id, cipher, min_packet::identify::LINKIDENTIFY_CONTEXT,
+            link_id,
+            cipher,
+            min_packet::identify::LINKIDENTIFY_CONTEXT,
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            &pkt, &mut registry, None, &mut nonce, 0, false,
-        );
+        let outcome = handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
 
         assert_eq!(outcome.identified, None, "tampered sig — нет identified");
         assert_eq!(
-            registry.verified_identity(&link_id), None,
+            registry.verified_identity(&link_id),
+            None,
             "verified_identity осталось None после провала verify"
         );
     }
@@ -1753,17 +1764,16 @@ mod link_context_tests {
         let garbage = vec![0xCDu8; 100];
         let token = min_crypto::Token::from_derived_key_256(&key);
         let cipher_inner = token.encrypt(&garbage);
-        let cipher = min_crypto::WireToken::wrap(
-            &cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, &key,
-        );
+        let cipher =
+            min_crypto::WireToken::wrap(&cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, &key);
         let pkt = min_packet::DataPacket::new_for_link(
-            link_id, cipher, min_packet::identify::LINKIDENTIFY_CONTEXT,
+            link_id,
+            cipher,
+            min_packet::identify::LINKIDENTIFY_CONTEXT,
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            &pkt, &mut registry, None, &mut nonce, 0, false,
-        );
+        let outcome = handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
 
         assert_eq!(outcome.identified, None);
         assert_eq!(registry.verified_identity(&link_id), None);
@@ -1791,20 +1801,27 @@ mod link_context_tests {
         let key = [0xD2u8; 64];
         let mut registry = link_state::LinkRegistry::new();
         registry.insert(session_with_role(
-            link_id, key, link_state::LinkRole::Responder,
+            link_id,
+            key,
+            link_state::LinkRole::Responder,
         ));
         let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
 
         let pkt = encrypt_link_packet(
-            link_id, &key, &[link_state::KEEPALIVE_PROBE],
-            min_packet::CONTEXT_KEEPALIVE, link_state::LinkRole::Responder,
+            link_id,
+            &key,
+            &[link_state::KEEPALIVE_PROBE],
+            min_packet::CONTEXT_KEEPALIVE,
+            link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            &pkt, &mut registry, None, &mut nonce, 0, false,
-        );
+        let outcome = handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
 
-        assert_eq!(outcome.keepalive_reply, Some(link_id), "echo-reply запрошен");
+        assert_eq!(
+            outcome.keepalive_reply,
+            Some(link_id),
+            "echo-reply запрошен"
+        );
         assert!(
             registry.get(&link_id).unwrap().last_inbound > inserted_inbound,
             "last_inbound освежён probe'ом"
@@ -1819,18 +1836,21 @@ mod link_context_tests {
         let key = [0xD4u8; 64];
         let mut registry = link_state::LinkRegistry::new();
         registry.insert(session_with_role(
-            link_id, key, link_state::LinkRole::Initiator,
+            link_id,
+            key,
+            link_state::LinkRole::Initiator,
         ));
         let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
 
         let pkt = encrypt_link_packet(
-            link_id, &key, &[link_state::KEEPALIVE_REPLY],
-            min_packet::CONTEXT_KEEPALIVE, link_state::LinkRole::Initiator,
+            link_id,
+            &key,
+            &[link_state::KEEPALIVE_REPLY],
+            min_packet::CONTEXT_KEEPALIVE,
+            link_state::LinkRole::Initiator,
         );
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            &pkt, &mut registry, None, &mut nonce, 0, false,
-        );
+        let outcome = handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
 
         assert_eq!(outcome, LinkDataOutcome::default(), "без echo на reply");
         assert!(
@@ -1847,22 +1867,26 @@ mod link_context_tests {
         let key = [0xD6u8; 64];
         let mut registry = link_state::LinkRegistry::new();
         registry.insert(session_with_role(
-            link_id, key, link_state::LinkRole::Initiator,
+            link_id,
+            key,
+            link_state::LinkRole::Initiator,
         ));
         let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
 
         let pkt = encrypt_link_packet(
-            link_id, &key, &[link_state::KEEPALIVE_PROBE],
-            min_packet::CONTEXT_KEEPALIVE, link_state::LinkRole::Initiator,
+            link_id,
+            &key,
+            &[link_state::KEEPALIVE_PROBE],
+            min_packet::CONTEXT_KEEPALIVE,
+            link_state::LinkRole::Initiator,
         );
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            &pkt, &mut registry, None, &mut nonce, 0, false,
-        );
+        let outcome = handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
 
         assert_eq!(outcome, LinkDataOutcome::default());
         assert_eq!(
-            registry.get(&link_id).unwrap().last_inbound, inserted_inbound,
+            registry.get(&link_id).unwrap().last_inbound,
+            inserted_inbound,
             "probe на initiator-стороне не освежает last_inbound"
         );
     }
@@ -1882,19 +1906,26 @@ mod link_context_tests {
             data: Some(b"ping".to_vec()),
         };
         let pkt = encrypt_link_packet(
-            link_id, &key, &req.pack(), min_packet::request::REQUEST_CONTEXT,
+            link_id,
+            &key,
+            &req.pack(),
+            min_packet::request::REQUEST_CONTEXT,
             link_state::LinkRole::Responder,
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            &pkt, &mut registry, None, &mut nonce, 0, false,
-        );
+        let outcome = handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
 
-        assert_eq!(outcome, LinkDataOutcome::default(),
-            "G8 v1 не мутирует outcome (no consumer)");
-        assert_eq!(registry.verified_identity(&link_id), None,
-            "REQUEST не должен трогать identity-слот");
+        assert_eq!(
+            outcome,
+            LinkDataOutcome::default(),
+            "G8 v1 не мутирует outcome (no consumer)"
+        );
+        assert_eq!(
+            registry.verified_identity(&link_id),
+            None,
+            "REQUEST не должен трогать identity-слот"
+        );
     }
 
     #[test]
@@ -1909,14 +1940,15 @@ mod link_context_tests {
             response: Some(b"pong".to_vec()),
         };
         let pkt = encrypt_link_packet(
-            link_id, &key, &resp.pack(), min_packet::request::RESPONSE_CONTEXT,
+            link_id,
+            &key,
+            &resp.pack(),
+            min_packet::request::RESPONSE_CONTEXT,
             link_state::LinkRole::Responder,
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            &pkt, &mut registry, None, &mut nonce, 0, false,
-        );
+        let outcome = handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
 
         assert_eq!(outcome, LinkDataOutcome::default());
         assert_eq!(registry.verified_identity(&link_id), None);
@@ -1931,14 +1963,14 @@ mod link_context_tests {
 
         // 5 байт мусора — не msgpack-array-3.
         let pkt = encrypt_link_packet(
-            link_id, &key, &[0x00, 0x01, 0x02, 0x03, 0x04],
+            link_id,
+            &key,
+            &[0x00, 0x01, 0x02, 0x03, 0x04],
             min_packet::request::REQUEST_CONTEXT,
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            &pkt, &mut registry, None, &mut nonce, 0, false,
-        );
+        let outcome = handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
         assert_eq!(outcome, LinkDataOutcome::default());
     }
 }

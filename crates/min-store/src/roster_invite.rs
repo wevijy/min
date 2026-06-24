@@ -83,7 +83,9 @@ pub fn sign_invite(
 ) -> Result<Vec<u8>, InviteError> {
     let name_bytes = name.as_bytes();
     if name_bytes.len() > MAX_NAME_LEN {
-        return Err(InviteError::NameTooLong { got: name_bytes.len() });
+        return Err(InviteError::NameTooLong {
+            got: name_bytes.len(),
+        });
     }
     let owner_id = owner.public().to_bytes();
     let mut buf = Vec::with_capacity(HEADER_LEN + name_bytes.len() + SIG_LEN);
@@ -179,8 +181,8 @@ mod tests {
     #[test]
     fn sign_then_parse_roundtrips_channel() {
         let owner = fake_priv(0x11);
-        let blob = sign_invite(&owner, "общий-канал", RosterPolicy::Channel, 1_700_000_000)
-            .unwrap();
+        let blob =
+            sign_invite(&owner, "общий-канал", RosterPolicy::Channel, 1_700_000_000).unwrap();
         let parsed = parse_invite(&blob).unwrap();
         assert_eq!(parsed.owner_identity, owner.public().to_bytes());
         assert_eq!(parsed.name, "общий-канал");
@@ -226,7 +228,10 @@ mod tests {
         // PublicIdentity::from_bytes падает (Ed25519 invalid encoding) — обе
         // ветки = honest reject.
         assert!(
-            matches!(err, InviteError::BadSignature | InviteError::InvalidOwnerIdentity(_)),
+            matches!(
+                err,
+                InviteError::BadSignature | InviteError::InvalidOwnerIdentity(_)
+            ),
             "{err:?}"
         );
     }
@@ -237,7 +242,10 @@ mod tests {
         let blob = sign_invite(&owner, "x", RosterPolicy::Channel, 1).unwrap();
         let half = &blob[..blob.len() / 2];
         let err = parse_invite(half).unwrap_err();
-        assert!(matches!(err, InviteError::TooShort(_) | InviteError::NameLenMismatch { .. }));
+        assert!(matches!(
+            err,
+            InviteError::TooShort(_) | InviteError::NameLenMismatch { .. }
+        ));
     }
 
     #[test]

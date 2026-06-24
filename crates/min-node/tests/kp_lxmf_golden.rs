@@ -56,7 +56,10 @@ fn kp_response_roundtrip_with_real_keypackage() {
     let resp_wire = build_kp_response(&bob_min, alice_dest, 2.0, &kp_bytes);
     let resp_msg = parse(&resp_wire).expect("parse kp_resp");
     assert!(!resp_msg.kp_request, "не должно быть request marker'а");
-    let received_kp = resp_msg.kp_response.as_deref().expect("kp_response present");
+    let received_kp = resp_msg
+        .kp_response
+        .as_deref()
+        .expect("kp_response present");
     assert_eq!(received_kp, kp_bytes.as_slice(), "byte-exact roundtrip");
     verify(&resp_msg, &bob_min.public(), &resp_wire).expect("bob sig");
 }

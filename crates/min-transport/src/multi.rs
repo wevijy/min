@@ -62,12 +62,7 @@ impl TunnelTable {
         }
         if self.seen.len() >= TUNNEL_CAP {
             // вытеснить старейшую запись (LRU по времени вставки).
-            if let Some(oldest) = self
-                .seen
-                .iter()
-                .min_by_key(|(_, t)| **t)
-                .map(|(k, _)| *k)
-            {
+            if let Some(oldest) = self.seen.iter().min_by_key(|(_, t)| **t).map(|(k, _)| *k) {
                 self.seen.remove(&oldest);
             }
         }
@@ -175,11 +170,7 @@ impl Transport for MultiTransport {
         let start = self.next;
         self.next = (self.next + 1) % len;
 
-        let mut futs: Vec<_> = self
-            .ifaces
-            .iter_mut()
-            .map(|i| Box::pin(i.recv()))
-            .collect();
+        let mut futs: Vec<_> = self.ifaces.iter_mut().map(|i| Box::pin(i.recv())).collect();
 
         poll_fn(|cx| {
             for off in 0..len {

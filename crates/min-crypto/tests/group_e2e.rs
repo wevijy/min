@@ -7,15 +7,13 @@
 //! инварианты. UX (инвайт/QR, контакт-бук «кто это», метка «незнакомец»)
 //! = поздний Android/FFI-слайс; здесь только крипто/auth-ядро.
 
-use min_crypto::{
-    open_group_message, seal_group_message, ChannelMsgError, GroupSecret,
-};
+use min_crypto::{open_group_message, seal_group_message, ChannelMsgError, GroupSecret};
 use min_identity::{Destination, PrivateIdentity};
 
 fn group_fixture() -> (GroupSecret, [u8; 16]) {
     let owner = PrivateIdentity::generate();
-    let dest = Destination::group_input(&owner.public(), "min", &["group", "yard"])
-        .expect("group_input");
+    let dest =
+        Destination::group_input(&owner.public(), "min", &["group", "yard"]).expect("group_input");
     let secret = GroupSecret::from_bytes(&[0x7Cu8; 64]).expect("64B PSK");
     (secret, dest.hash)
 }
@@ -50,7 +48,10 @@ fn empty_and_large_payload_roundtrip() {
     let m = PrivateIdentity::generate();
     for payload in [&b""[..], &vec![0x42u8; 8192][..]] {
         let wire = seal_group_message(&secret, &m, &dh, payload);
-        assert_eq!(open_group_message(&secret, &dh, &wire).unwrap().payload, payload);
+        assert_eq!(
+            open_group_message(&secret, &dh, &wire).unwrap().payload,
+            payload
+        );
     }
 }
 

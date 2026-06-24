@@ -157,7 +157,13 @@ impl PreauthGuard {
             }
             None => {
                 if is_new {
-                    self.meta.insert(hs_id, HsMeta { source, started: now });
+                    self.meta.insert(
+                        hs_id,
+                        HsMeta {
+                            source,
+                            started: now,
+                        },
+                    );
                     *self.per_source.entry(source).or_insert(0) += 1;
                 }
                 Ok(GuardOutcome::Pending)
