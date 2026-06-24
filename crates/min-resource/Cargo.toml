@@ -12,10 +12,7 @@ min-packet = { path = "../min-packet" }
 min-identity = { path = "../min-identity" }
 min-crypto = { path = "../min-crypto" }
 thiserror = { workspace = true }
-# bzip2 0.6 → backend `libbz2-rs-sys` (PURE-RUST порт libbz2, НЕ C
-# `bzip2-sys`). Reuse S4a parity-red-line (`min-channel` golden 6/6):
-# Resource жмёт тело `bz2.compress` level-9 так же, как Buffer.
-bzip2 = "0.6"
+zstd = "0.13.3"
 
 [dev-dependencies]
 hex = { workspace = true }

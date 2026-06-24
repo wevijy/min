@@ -1,22 +1,26 @@
-//! Условное bz2-сжатие на стороне отправителя (P2, roadmap §4.3).
+//! Условное zstd-сжатие на стороне отправителя (WIRE-CRYPTO-2 S7, §4.3).
 //!
-//! python-rns сжимает поток Resource bz2, **только если** размер
-//! `≤ AUTO_COMPRESS_MAX_SIZE` И сжатое строго меньше сырого
-//! (`Resource.py` `__init__`: `compressed_data = bz2.compress(self.data)`;
-//! `if len(compressed_data) < len(self.data): … self.compressed = True`).
-//! Min раньше хардкодил `compressed=false` (`sender.rs`/`resource_
-//! session.rs`) — декомпрессия на приёме уже работала
-//! (`receiver::decompress_bombguarded`), отправка просто не сжимала.
+//! Эвристика RNS сохранена: сжимаем **только если** размер
+//! `≤ AUTO_COMPRESS_MAX_SIZE` И сжатое строго меньше сырого; иначе —
+//! сырьё (уже-сжатые jpg/png/mp4/zip остаются как есть, только разовая
+//! CPU-проба). Флаг `c` в advertisement по-прежнему «сжато/нет» — wire
+//! не форкается, меняется только алгоритм за флагом.
 //!
-//! Это **byte-compatible, без wire-форка**: флаг `c` в advertisement
-//! уже есть, приёмник уже умеет обе ветки. Уже-сжатые форматы
-//! (jpg/png/mp4/zip) bz2 не уменьшит ⇒ условие `compressed < raw`
-//! оставит их сырыми (только разовая CPU-проба, как в RNS).
+//! **S7 cutover:** алгоритм сменён bz2→zstd. Это НЕ byte-compatible с
+//! python-rns (тот ждёт bz2), но WIRE-CRYPTO-2 уже выполнил hard cutover
+//! на собственный suite (RNS-совместимость не держим, ноль пользователей).
+//! zstd даёт лучший ratio/скорость на mesh-нагрузке; уровень
+//! [`ZSTD_LEVEL`] = max-практичный (приоритет ratio над CPU — узкое место
+//! на BLE/LoRa = линк, не CPU; сжатие разовое на отправке).
 
 use crate::consts::AUTO_COMPRESS_MAX_SIZE;
-use std::io::Write;
 
-/// Попытаться bz2-сжать `data`. Возвращает `(stream, compressed)`:
+/// Уровень zstd для авто-сжатия Resource. 19 = max-практичный ratio
+/// (22 — экстремум с непропорциональной ценой CPU). Slow-link rationale:
+/// линк дороже CPU, сжатие разовое.
+const ZSTD_LEVEL: i32 = 19;
+
+/// Попытаться zstd-сжать `data`. Возвращает `(stream, compressed)`:
 /// что подавать в `ResourceSender::new` как `payload_stream` + флаг `c`.
 /// Сжатое возвращается ТОЛЬКО если строго короче сырого и размер
 /// исходных данных `≤ AUTO_COMPRESS_MAX_SIZE`; иначе — сырьё + `false`.
@@ -24,11 +28,7 @@ pub fn auto_compress(data: &[u8]) -> (Vec<u8>, bool) {
     if data.len() > AUTO_COMPRESS_MAX_SIZE {
         return (data.to_vec(), false);
     }
-    let mut enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
-    if enc.write_all(data).is_err() {
-        return (data.to_vec(), false);
-    }
-    match enc.finish() {
+    match zstd::encode_all(data, ZSTD_LEVEL) {
         Ok(compressed) if compressed.len() < data.len() => (compressed, true),
         _ => (data.to_vec(), false),
     }

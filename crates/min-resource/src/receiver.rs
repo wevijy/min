@@ -449,13 +449,15 @@ impl ResourceReceiver {
     }
 }
 
-/// bz2-распаковка с decompression-bomb guard (`Resource.py:686-692`:
-/// `BZ2Decompressor().decompress(data, max_length=max_decompressed_
-/// size)`; `if not decompressor.eof: CORRUPT`). Лимит =
-/// `AUTO_COMPRESS_MAX_SIZE` (64 MiB). Паттерн зеркалит min-channel
-/// `decompress_chunk`, но без upfront-аллокации лимита (64 MiB).
+/// zstd-распаковка с decompression-bomb guard (WIRE-CRYPTO-2 S7;
+/// сменён bz2→zstd симметрично [`crate::compress::auto_compress`]).
+/// Стриминговый декодер + лимит `AUTO_COMPRESS_MAX_SIZE` (64 MiB) на
+/// выходной размер — bomb-guard НЕ полагается на доверие к заголовку.
 fn decompress_bombguarded(data: &[u8], limit: usize) -> Result<Vec<u8>, ReceiverError> {
-    let mut dec = bzip2::read::BzDecoder::new(data);
+    let mut dec = match zstd::stream::read::Decoder::new(data) {
+        Ok(d) => d,
+        Err(e) => return Err(ReceiverError::Decompress(e.to_string())),
+    };
     let mut out: Vec<u8> = Vec::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -560,14 +562,10 @@ mod tests {
 
     #[test]
     fn receiver_compressed_path_roundtrip() {
-        use std::io::Write;
         let payload: Vec<u8> = (0..3000u32).map(|x| (x % 17) as u8).collect();
         let random_hash = vec![0x09, 0x08, 0x07, 0x06];
-        // sender: stream = random_hash[:4] + bz2(payload)
-        let mut enc =
-            bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
-        enc.write_all(&payload).unwrap();
-        let compressed = enc.finish().unwrap();
+        // sender: stream = random_hash[:4] + zstd(payload) (S7 cutover)
+        let compressed = zstd::encode_all(&payload[..], 19).unwrap();
         let mut stream = random_hash.clone();
         stream.extend_from_slice(&compressed);
         let rhash = resource_hash(&payload, &random_hash);
@@ -602,6 +600,17 @@ mod tests {
             AssembleOutcome::Complete(a) => assert_eq!(a.data, payload),
             AssembleOutcome::Corrupt => panic!("compressed round-trip должен собраться"),
         }
+    }
+
+    /// S7: sender-side `auto_compress` и receiver-side `decompress_bombguarded`
+    /// симметричны (один алгоритм zstd) — отправитель сжал, приёмник восстановил.
+    #[test]
+    fn sender_compress_then_receiver_decompress_symmetric() {
+        let payload: Vec<u8> = (0..5000u32).map(|x| (x % 13) as u8).collect();
+        let (stream, compressed) = crate::compress::auto_compress(&payload);
+        assert!(compressed, "повторяющийся payload zstd сожмёт");
+        let restored = decompress_bombguarded(&stream, AUTO_COMPRESS_MAX_SIZE).unwrap();
+        assert_eq!(restored, payload, "round-trip auto_compress→decompress");
     }
 
     #[test]
