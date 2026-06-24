@@ -474,6 +474,11 @@ async fn run_client(
                 // PROOF в client-mode не отслеживаем (outbox-state живёт в server).
                 tracing::debug!("PROOF в client-mode не поддерживается, игнор");
             }
+            Ok(Some(IncomingPacket::PreauthFragment(_))) => {
+                // S6-A4c: pre-Link PQ-handshake фрагмент — обрабатывается только
+                // полным node_loop'ом (PreauthGuard), не CLI client-mode.
+                tracing::debug!("PreauthFragment в client-mode не поддерживается, игнор");
+            }
             Ok(None) => {} // recv-таймаут, продолжаем — проверим пора ли ре-announce
             Err(min_transport::ClientError::PeerClosed) => {
                 warn!("peer closed connection, exiting run");

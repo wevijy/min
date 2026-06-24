@@ -21,7 +21,7 @@ pub use ifac::{
 };
 pub use tcp_client::{
     connect_persistent, send_announce, ClientError, ClientEvent, IncomingPacket,
-    TcpAnnounceClient, TcpClientHandle, TcpClientSender, TcpClientSendError,
+    TcpAnnounceClient, TcpClientHandle, TcpClientSender, TcpClientSendError, PREAUTH_FRAG_MARKER,
 };
 pub use ble::{
     mock_ble_pair, mock_ble_pair_with_mtu, start_ble_transport, BleInbound, BleOutbound,

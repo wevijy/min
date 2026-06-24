@@ -98,6 +98,49 @@ pub fn build_pq_link_request(
     }
 }
 
+/// S6-A4c restore-leg (P2-1/R6): вариант [`build_pq_link_request`] с
+/// persisted-state `restore_marker` — несёт И свежий ML-KEM EK, И marker
+/// для MLS-resume без BUNDLE. Restore PQ-Link = свежий X25519+ML-KEM
+/// handshake (P0-A инвариант: никогда не reattach старый key) + marker как
+/// post-LP-семантика (не trust-anchor; не contributes в link_id, mirror
+/// classical). Responder реассемблит как обычный PQ-LR; marker резолвится
+/// тем же `resolve_restore_marker`-путём после установления сессии.
+pub fn build_pq_restore_link_request(
+    dest_hash: [u8; 16],
+    responder_long_term_pub: [u8; 64],
+    fingerprint: min_ratchet::StateFingerprint,
+) -> BuiltPqLinkRequest {
+    let (ephemeral, bundle) = initiator_start();
+    let ed_eph = PrivateIdentity::generate();
+    let mut initiator_ed25519_pub = [0u8; 32];
+    initiator_ed25519_pub.copy_from_slice(&ed_eph.public().to_bytes()[32..]);
+
+    let lr = LinkRequest {
+        destination_hash: dest_hash,
+        hops: 0,
+        initiator_x25519_pub: bundle.x25519_pub,
+        initiator_ed25519_pub,
+        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        restore_marker: Some(min_packet::link::RestoreMarker {
+            epoch: fingerprint.epoch,
+            fingerprint: fingerprint.fingerprint,
+        }),
+        initiator_mlkem_ek: Some(Box::new(bundle.mlkem_ek)),
+    };
+    let expected_link_id = compute_link_id(&lr);
+    let lr_wire = lr.to_bytes();
+    BuiltPqLinkRequest {
+        lr,
+        pending: PqPendingLink {
+            expected_link_id,
+            ephemeral,
+            responder_long_term_pub,
+            dest_hash,
+            lr_wire,
+        },
+    }
+}
+
 /// Responder: по PQ-LR построить PQ-LP (CT + подпись над CT) и вывести 64B
 /// Link session-base. `None` — LR без ML-KEM EK (PQ-incapable, fail-closed)
 /// либо KEM-decode упал. Адресацию/registry проверяет caller (A4c).
@@ -174,6 +217,199 @@ pub fn finish_pq_link(pending: PqPendingLink, lp: &LinkProof) -> Option<Zeroizin
     Some(pq_session_base(&hybrid))
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// S6-A4c: async node-loop glue. Чистые (sync) helper'ы — node.rs делает
+// только I/O (transport.broadcast/send_to). Состояние pre-Link handshake'а
+// (guard + cookie-secret + pending-таблицы) держится в [`PqLinkState`].
+// ─────────────────────────────────────────────────────────────────────────
+
+use std::time::Instant;
+
+use min_packet::link::{compute_link_id as compute_lr_id, RNS_MTU as LINK_RNS_MTU};
+use min_transport::preauth_frag::{peek_hs_id, HandshakeId, PreauthFragmenter};
+use min_transport::preauth_guard::{GuardOutcome, PreauthGuard};
+use min_transport::transport::TransportAddr;
+use min_transport::PREAUTH_FRAG_MARKER;
+
+/// MTU фрагментации pre-Link handshake'а на wire. Берём RNS-MTU (наихудший
+/// для TCP/UDP велик, но дробить корректно — BLE-транспорт ниже сам режёт на
+/// GATT-чанки, double-fragment безопасен: внешний слой = generic-codec,
+/// внутренний = BLE-codec).
+const PREAUTH_FRAG_MTU: usize = LINK_RNS_MTU as usize;
+
+/// Префиксовать generic-фрагмент marker-байтом [`PREAUTH_FRAG_MARKER`] для
+/// отправки в транспорт (распознаётся `try_parse_packet`).
+fn frame_fragment(frag: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + frag.len());
+    out.push(PREAUTH_FRAG_MARKER);
+    out.extend_from_slice(frag);
+    out
+}
+
+/// Результат инициации PQ-Link: framed-фрагменты LR (caller broadcast'ит) +
+/// `expected_link_id` (caller трекает pending-сессию по нему).
+pub struct PqInitiation {
+    /// Готовые к отправке framed-фрагменты PQ-`LinkRequest` (marker уже есть).
+    pub framed_fragments: Vec<Vec<u8>>,
+    /// `compute_link_id(lr)` — ожидаемый id для LP-match.
+    pub expected_link_id: [u8; 16],
+}
+
+/// Что node.rs должен сделать после reassembly целого pre-Link-пакета.
+pub enum PqDispatch {
+    /// Reassembled LR обработан как responder: установить эту сессию
+    /// (`link_id`, 64B base) и отправить framed-фрагменты LP обратно.
+    RespondAndEstablish {
+        link_id: [u8; 16],
+        base: Zeroizing<[u8; 64]>,
+        framed_lp_fragments: Vec<Vec<u8>>,
+    },
+    /// Reassembled LP завершил инициированный handshake: установить сессию
+    /// (`link_id`, 64B base) на стороне инициатора.
+    FinishAndEstablish {
+        link_id: [u8; 16],
+        dest_hash: [u8; 16],
+        base: Zeroizing<[u8; 64]>,
+    },
+    /// Фрагмент принят, ждём ещё / пакет нерелевантен (no-op для caller'а).
+    Pending,
+}
+
+/// Состояние pre-Link PQ-handshake'а одного узла. Держит DoS-guard
+/// (per-source cap + TTL + dedup — R2 primary-defense на mesh), ротируемый
+/// cookie-secret (anti-amplification, A4c-followup для полного echo) и
+/// pending-таблицу инициированных handshake'ов (по `expected_link_id`).
+pub struct PqLinkState {
+    guard: PreauthGuard,
+    fragmenter: PreauthFragmenter,
+    /// Инициированные нами PQ-Link'и: link_id → (hs_id, pending). hs_id
+    /// нужен, чтобы не реассемблить собственные LP-фрагменты обратно.
+    initiated: std::collections::HashMap<[u8; 16], PqPendingLink>,
+    /// S6-A4c R2: ротируемый 32B cookie-secret (anti-amplification).
+    /// Полный round-trip echo = A4c-followup; на mesh primary = guard
+    /// per-source cap + TTL (см. doc cookie.rs).
+    #[allow(dead_code)]
+    cookie_secret: [u8; min_crypto::cookie::COOKIE_SECRET_LEN],
+}
+
+impl PqLinkState {
+    /// Новое состояние с заданным cookie-secret (узел ротирует его извне).
+    pub fn new(cookie_secret: [u8; min_crypto::cookie::COOKIE_SECRET_LEN]) -> Self {
+        Self {
+            guard: PreauthGuard::new(),
+            fragmenter: PreauthFragmenter::new(PREAUTH_FRAG_MTU),
+            initiated: std::collections::HashMap::new(),
+            cookie_secret,
+        }
+    }
+
+    /// Инициатор: построить PQ-`LinkRequest` к `dest_hash`, нарезать на
+    /// framed-фрагменты (hs_id = `hs_id`), запомнить pending по link_id.
+    /// Caller broadcast'ит `framed_fragments`.
+    pub fn initiate(
+        &mut self,
+        dest_hash: [u8; 16],
+        responder_long_term_pub: [u8; 64],
+        hs_id: HandshakeId,
+    ) -> PqInitiation {
+        let built = build_pq_link_request(dest_hash, responder_long_term_pub);
+        let expected_link_id = built.pending.expected_link_id;
+        let lr_wire = built.lr.to_bytes();
+        let framed_fragments = self
+            .fragmenter
+            .fragment(hs_id, &lr_wire)
+            .iter()
+            .map(|f| frame_fragment(f))
+            .collect();
+        self.initiated.insert(expected_link_id, built.pending);
+        PqInitiation {
+            framed_fragments,
+            expected_link_id,
+        }
+    }
+
+    /// Приём одного pre-Link-фрагмента от `from`. `frag` = сырой
+    /// `[hs_id|seq|total|payload]` (marker уже снят парсером). Реассемблит
+    /// через guard; на Complete парсит LR/LP и возвращает [`PqDispatch`].
+    ///
+    /// `me` — наша long-term identity (для подписи LP responder'ом /
+    /// адресной проверки). `is_for_me` — предикат «LR адресован нам?»
+    /// (caller сверяет `lr.destination_hash` со своими destination'ами —
+    /// делегируем, т.к. node знает delivery/propagation hash'и).
+    pub fn on_fragment<F: Fn(&LinkRequest) -> bool>(
+        &mut self,
+        frag: &[u8],
+        from: TransportAddr,
+        now: Instant,
+        me: &PrivateIdentity,
+        is_for_me: F,
+    ) -> PqDispatch {
+        let Some(hs_id) = peek_hs_id(frag) else {
+            return PqDispatch::Pending;
+        };
+        let bytes = match self.guard.receive(frag, from, now) {
+            Ok(GuardOutcome::Complete(b)) => b,
+            Ok(GuardOutcome::Pending) => return PqDispatch::Pending,
+            Err(e) => {
+                tracing::trace!(error = %e, ?from, "preauth guard отверг фрагмент");
+                return PqDispatch::Pending;
+            }
+        };
+
+        // Reassembled пакет — это LR (responder-сторона) либо LP (initiator).
+        // Различаем по flags-байту через типизированные парсеры: LR =
+        // LinkRequest+Single, LP = Proof+Link (оба from_bytes валидируют flags).
+        if let Ok(lr) = LinkRequest::from_bytes(&bytes) {
+            if lr.initiator_mlkem_ek.is_none() {
+                tracing::debug!(?from, "PQ pre-Link LR без ML-KEM EK — fail-closed");
+                return PqDispatch::Pending;
+            }
+            if !is_for_me(&lr) {
+                tracing::debug!(?from, "PQ LR не к нашему destination — игнор");
+                return PqDispatch::Pending;
+            }
+            let Some((lp, base)) = respond_pq_link(&lr, me) else {
+                tracing::debug!(?from, "respond_pq_link fail-closed");
+                return PqDispatch::Pending;
+            };
+            let link_id = compute_lr_id(&lr);
+            // Echo тот же hs_id на LP-фрагментах ⇒ инициатор коррелирует.
+            let framed_lp_fragments = self
+                .fragmenter
+                .fragment(hs_id, &lp.to_bytes())
+                .iter()
+                .map(|f| frame_fragment(f))
+                .collect();
+            return PqDispatch::RespondAndEstablish {
+                link_id,
+                base,
+                framed_lp_fragments,
+            };
+        }
+
+        if let Ok(lp) = LinkProof::from_bytes(&bytes) {
+            let Some(pending) = self.initiated.remove(&lp.link_id) else {
+                tracing::debug!(?from, "PQ LP без матчинг pending — игнор");
+                return PqDispatch::Pending;
+            };
+            let dest_hash = pending.dest_hash;
+            let link_id = pending.expected_link_id;
+            let Some(base) = finish_pq_link(pending, &lp) else {
+                tracing::debug!(?from, "finish_pq_link отверг LP (verify/CT)");
+                return PqDispatch::Pending;
+            };
+            return PqDispatch::FinishAndEstablish {
+                link_id,
+                dest_hash,
+                base,
+            };
+        }
+
+        tracing::trace!(?from, len = bytes.len(), "reassembled пакет не LR и не LP");
+        PqDispatch::Pending
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +471,97 @@ mod tests {
         let (lp_a, _) = respond_pq_link(&built_a.lr, &responder).expect("respond A");
         // pending B + LP A ⇒ link_id не совпадёт
         assert!(finish_pq_link(built_b.pending, &lp_a).is_none());
+    }
+
+    /// A4c glue: PqLinkState прогоняет полный handshake через framed-фрагменты
+    /// (initiate → responder.on_fragment → initiator.on_fragment) ⇒ обе
+    /// стороны выводят идентичный 64B session-base, link_id совпадает.
+    #[test]
+    fn pq_link_state_full_glue_roundtrip() {
+        let now = Instant::now();
+        let init_addr = TransportAddr::Ble([0x1A; 16]);
+        let resp_addr = TransportAddr::Ble([0x2B; 16]);
+        let responder = PrivateIdentity::generate();
+        let responder_lt_pub = responder.public().to_bytes();
+        let dest = [0x42; 16];
+
+        let mut init_state = PqLinkState::new([0xC0; 32]);
+        let mut resp_state = PqLinkState::new([0xC1; 32]);
+
+        // Initiator строит PQ-LR + framed-фрагменты.
+        let hs_id: HandshakeId = [0x77; 16];
+        let init = init_state.initiate(dest, responder_lt_pub, hs_id);
+        assert!(init.framed_fragments.len() >= 4, "PQ-LR > MTU ⇒ ≥4 фрага");
+        // marker присутствует на каждом фрагменте.
+        assert!(init
+            .framed_fragments
+            .iter()
+            .all(|f| f[0] == PREAUTH_FRAG_MARKER));
+
+        // Responder реассемблит LR (marker снимаем, как парсер транспорта).
+        let mut resp_out = None;
+        for framed in &init.framed_fragments {
+            let frag = &framed[1..];
+            match resp_state.on_fragment(frag, init_addr, now, &responder, |_| true) {
+                PqDispatch::RespondAndEstablish {
+                    link_id,
+                    base,
+                    framed_lp_fragments,
+                } => {
+                    assert_eq!(link_id, init.expected_link_id);
+                    resp_out = Some((link_id, base, framed_lp_fragments));
+                }
+                PqDispatch::Pending => {}
+                PqDispatch::FinishAndEstablish { .. } => panic!("responder не finish'ит"),
+            }
+        }
+        let (resp_link_id, resp_base, lp_frags) = resp_out.expect("responder собрал LR + ответил");
+
+        // Initiator реассемблит LP → finish.
+        let mut init_out = None;
+        let init_me = PrivateIdentity::generate(); // initiator long-term не нужен для LP-verify
+        for framed in &lp_frags {
+            let frag = &framed[1..];
+            match init_state.on_fragment(frag, resp_addr, now, &init_me, |_| true) {
+                PqDispatch::FinishAndEstablish {
+                    link_id,
+                    dest_hash,
+                    base,
+                } => {
+                    assert_eq!(link_id, init.expected_link_id);
+                    assert_eq!(dest_hash, dest);
+                    init_out = Some((link_id, base));
+                }
+                PqDispatch::Pending => {}
+                PqDispatch::RespondAndEstablish { .. } => panic!("initiator не respond'ит"),
+            }
+        }
+        let (init_link_id, init_base) = init_out.expect("initiator собрал LP + finish'нул");
+
+        assert_eq!(init_link_id, resp_link_id, "link_id совпадает");
+        assert_eq!(&init_base[..], &resp_base[..], "session-base идентичен");
+    }
+
+    /// Restore-LR PQ (R6): несёт И ML-KEM EK И restore_marker; handshake
+    /// крипто-симметричен (marker = post-LP semantic, не trust-anchor).
+    #[test]
+    fn pq_restore_lr_carries_ek_and_marker() {
+        let responder = PrivateIdentity::generate();
+        let fp = min_ratchet::StateFingerprint {
+            epoch: 7,
+            fingerprint: [0x99u8; 16],
+        };
+        let built =
+            build_pq_restore_link_request([0xCD; 16], responder.public().to_bytes(), fp);
+        assert!(built.lr.initiator_mlkem_ek.is_some(), "restore-LR несёт ML-KEM EK");
+        assert_eq!(
+            built.lr.restore_marker.map(|m| (m.epoch, m.fingerprint)),
+            Some((7, [0x99u8; 16])),
+            "restore-marker на wire"
+        );
+        // Полный handshake над restore-LR ⇒ симметричный base.
+        let (lp, resp_base) = respond_pq_link(&built.lr, &responder).expect("respond");
+        let init_base = finish_pq_link(built.pending, &lp).expect("finish");
+        assert_eq!(&init_base[..], &resp_base[..]);
     }
 }

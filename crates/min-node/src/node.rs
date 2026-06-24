@@ -1792,6 +1792,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
     let mut pending_ratchet_links: HashMap<[u8; 16], PendingRatchetLink> = HashMap::new();
+    // S6-A4c: pre-Link PQ-handshake состояние (фрагментация + DoS-guard +
+    // initiated-pending). Cookie-secret = свежий 32B на жизнь loop'а (ротация
+    // = A4c-followup). Транспортный PQ-Link слой ортогонален ratchet/MLS
+    // (in-tunnel PQXDH цел — advisor P1-B).
+    let mut pq_link_state = {
+        use rand::RngCore;
+        let mut secret = [0u8; min_crypto::cookie::COOKIE_SECRET_LEN];
+        rand::thread_rng().fill_bytes(&mut secret);
+        crate::pq_link::PqLinkState::new(secret)
+    };
     // A-S4c2-miss-resume: dest'ы с отложенным EstablishSecureSession, ждущие
     // path-resolution (MISS). Resume на AnnounceReceived; TTL-эвикт в тике.
     let mut pending_secure_establish: HashMap<[u8; 16], tokio::time::Instant> = HashMap::new();
@@ -1958,6 +1968,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         &mut ratchet_registry,
                         &mut group_registry,
                         &pathfinder_cfg,
+                        &mut pq_link_state,
                     ).await;
                 }
             }
@@ -2449,7 +2460,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 }
                                 IncomingPacket::LinkRequest(_)
                                 | IncomingPacket::LinkProof(_)
-                                | IncomingPacket::Proof(_) => {}
+                                | IncomingPacket::Proof(_)
+                                // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
+                                // (point-to-point pre-auth handshake).
+                                | IncomingPacket::PreauthFragment(_) => {}
                             }
                         }
 
@@ -3394,6 +3408,114 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     }
                                 }
                             }
+                            IncomingPacket::PreauthFragment(frag) => {
+                                // S6-A4c: pre-Link PQ-handshake. Реассемблим
+                                // через guard (DoS-cap+TTL); на Complete →
+                                // respond (responder) / finish (initiator) →
+                                // регистрируем 64B hybrid-base как Link-сессию.
+                                let now = std::time::Instant::now();
+                                let my_delivery = my_lxmf_dest.hash;
+                                let my_prop =
+                                    my_propagation_dest.as_ref().map(|d| d.hash);
+                                let dispatch = pq_link_state.on_fragment(
+                                    &frag, from, now, &me,
+                                    |lr| {
+                                        lr.destination_hash == my_delivery
+                                            || my_prop == Some(lr.destination_hash)
+                                    },
+                                );
+                                match dispatch {
+                                    crate::pq_link::PqDispatch::RespondAndEstablish {
+                                        link_id, base, framed_lp_fragments,
+                                    } => {
+                                        // target_kind: PQ-Link v1 обслуживает
+                                        // delivery (общий случай); propagation-
+                                        // PQ-Link идентичен по session-key —
+                                        // тег уточняется в // A4c-followup.
+                                        link_registry.insert(link_state::LinkSession {
+                                            link_id,
+                                            derived_key: base,
+                                            role: link_state::LinkRole::Responder,
+                                            target_kind:
+                                                link_state::LinkTargetKind::Delivery,
+                                            state: link_state::LinkState::Active,
+                                            activated_at: now,
+                                            last_inbound: now,
+                                            last_keepalive_sent: None,
+                                            verified_identity: None,
+                                        });
+                                        // R4b-integ symmetry: пир может слать
+                                        // Resource поверх этого PQ-Link'а.
+                                        if let Some(dk) =
+                                            link_registry.derived_key(&link_id)
+                                        {
+                                            resource_links
+                                                .entry(link_id)
+                                                .or_insert_with(|| {
+                                                    ResourceLinkContext::new(
+                                                        dk, link_id,
+                                                        crate::events::LinkRole::Responder,
+                                                    )
+                                                });
+                                        }
+                                        for f in framed_lp_fragments {
+                                            if let Err(e) =
+                                                transport.send_to(from, f).await
+                                            {
+                                                tracing::debug!(error = %e, ?from,
+                                                    "PQ-LP fragment send_to failed");
+                                            }
+                                        }
+                                        info!(
+                                            link_id = %hex::encode(link_id),
+                                            peer = ?from,
+                                            "S6-A4c: PQ-Link established (responder)"
+                                        );
+                                        emit(&events_tx, NodeEvent::LinkEstablished {
+                                            link_id,
+                                            role: crate::events::LinkRole::Responder,
+                                        });
+                                    }
+                                    crate::pq_link::PqDispatch::FinishAndEstablish {
+                                        link_id, dest_hash, base,
+                                    } => {
+                                        link_registry.insert(link_state::LinkSession {
+                                            link_id,
+                                            derived_key: base,
+                                            role: link_state::LinkRole::Initiator,
+                                            target_kind:
+                                                link_state::LinkTargetKind::Delivery,
+                                            state: link_state::LinkState::Active,
+                                            activated_at: now,
+                                            last_inbound: now,
+                                            last_keepalive_sent: None,
+                                            verified_identity: None,
+                                        });
+                                        if let Some(dk) =
+                                            link_registry.derived_key(&link_id)
+                                        {
+                                            resource_links
+                                                .entry(link_id)
+                                                .or_insert_with(|| {
+                                                    ResourceLinkContext::new(
+                                                        dk, link_id,
+                                                        crate::events::LinkRole::Initiator,
+                                                    )
+                                                });
+                                        }
+                                        info!(
+                                            link_id = %hex::encode(link_id),
+                                            dest = %hex::encode(dest_hash),
+                                            "S6-A4c: PQ-Link established (initiator)"
+                                        );
+                                        emit(&events_tx, NodeEvent::LinkEstablished {
+                                            link_id,
+                                            role: crate::events::LinkRole::Initiator,
+                                        });
+                                    }
+                                    crate::pq_link::PqDispatch::Pending => {}
+                                }
+                            }
                         }
                     }
                 }
@@ -3751,6 +3873,7 @@ async fn handle_command<T: Transport>(
     ratchet_registry: &mut RatchetRegistry,
     group_registry: &mut crate::group_session::GroupRegistry,
     pathfinder_cfg: &PathfinderConfig,
+    pq_link_state: &mut crate::pq_link::PqLinkState,
 ) {
     match cmd {
         NodeCommand::SendLxmf {
@@ -4241,6 +4364,30 @@ async fn handle_command<T: Transport>(
                     );
                 }
             }
+        }
+        NodeCommand::InitiatePqLink {
+            dest_hash,
+            responder_pub64,
+        } => {
+            // S6-A4c: построить PQ-LR (X25519+ML-KEM-1024), нарезать на
+            // framed-фрагменты под random hs_id, broadcast'нуть. Responder
+            // реассемблит → respond_pq_link → шлёт LP-фрагменты обратно;
+            // на их reassembly initiator finish'ит сессию (см. recv-arm).
+            let hs_id: [u8; 16] = {
+                use rand::RngCore;
+                let mut h = [0u8; 16];
+                rand::thread_rng().fill_bytes(&mut h);
+                h
+            };
+            let init = pq_link_state.initiate(dest_hash, responder_pub64, hs_id);
+            for f in init.framed_fragments {
+                transport.broadcast(f).await;
+            }
+            info!(
+                dest = %hex::encode(dest_hash),
+                link_id = %hex::encode(init.expected_link_id),
+                "S6-A4c: PQ-Link initiated (suite 0x02, fragmented)"
+            );
         }
         NodeCommand::ResolveContact { dest_hash } => {
             // FT-1: bootstrap identity-обмена при QR-add. (1) self-announce —

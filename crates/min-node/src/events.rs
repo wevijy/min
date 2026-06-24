@@ -534,6 +534,17 @@ pub enum NodeCommand {
     /// MISS (path неизвестен) → SecureSessionFailed{reason="no path"};
     /// pathfinder-resume для secure-сессий = carry `[A-S4c2-miss-resume]`.
     EstablishSecureSession { dest_hash: [u8; 16] },
+    /// S6-A4c: инициировать pre-Link **PQ transport-handshake** к пиру
+    /// (X25519 + ML-KEM-1024 hybrid Link session-key, фрагментируется на
+    /// wire). Ортогонален [`NodeCommand::EstablishSecureSession`] (тот —
+    /// in-tunnel PQXDH→MLS; advisor P1-B: защищают РАЗНОЕ). `responder_pub64`
+    /// = long-term `x25519‖ed25519` пира (resolved из path-table/announce);
+    /// нужен для verify LinkProof-подписи. Hard-cutover suite-tag `0x02`.
+    /// На успехе обе стороны эмитят `LinkEstablished`.
+    InitiatePqLink {
+        dest_hash: [u8; 16],
+        responder_pub64: [u8; 64],
+    },
     /// FT-1: проактивный bootstrap identity-обмена при добавлении контакта
     /// через QR (QR несёт только dest_hash, без pub-ключа). Делает две вещи:
     /// (1) immediate self-announce — чтобы peer (владелец QR) узнал наш

@@ -213,6 +213,15 @@ impl TcpAnnounceClient {
     }
 }
 
+/// S6-A4c marker-байт pre-Link фрагмента PQ-handshake'а. Префиксует КАЖДЫЙ
+/// generic-фрагмент ([`crate::preauth_frag`]) на wire. Значение `0xFF` =
+/// верхние 2 бита `11`, что НЕ может быть валидным RNS `flags`-байтом
+/// (`header_type` ∈ {00, 01}) ⇒ нулевая коллизия с классическим
+/// SINGLE/announce/Data/LinkRequest/Proof framing'ом. Marker снимается на
+/// парсе; `IncomingPacket::PreauthFragment` несёт сырой фрагмент
+/// (`[hs_id|seq|total|payload]`).
+pub const PREAUTH_FRAG_MARKER: u8 = 0xFF;
+
 #[derive(Debug)]
 pub enum IncomingPacket {
     Announce(AnnouncePacket),
@@ -221,6 +230,10 @@ pub enum IncomingPacket {
     LinkProof(LinkProof),
     PathRequest(PathRequest),
     Proof(min_packet::ProofPacket),
+    /// S6-A4c: фрагмент pre-Link PQ-handshake'а (`[hs_id|seq|total|payload]`,
+    /// marker-байт уже снят). Реассемблится node-loop'ом через
+    /// [`crate::preauth_guard::PreauthGuard`] до парса LR/LP.
+    PreauthFragment(Vec<u8>),
 }
 
 /// Попытаться распарсить wire-байты как один из известных пакет-типов.
@@ -231,6 +244,12 @@ pub enum IncomingPacket {
 pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
     if raw.is_empty() {
         return None;
+    }
+    // S6-A4c: pre-Link PQ-handshake фрагмент. Marker `0xFF` структурно
+    // отличим от любого валидного RNS `flags`-байта (см. PREAUTH_FRAG_MARKER)
+    // ⇒ проверяем ДО unpack flags. Снимаем marker, отдаём сырой фрагмент.
+    if raw[0] == PREAUTH_FRAG_MARKER {
+        return Some(IncomingPacket::PreauthFragment(raw[1..].to_vec()));
     }
     let flags = PacketFlags::unpack(raw[0]);
     match (flags.packet_type, flags.destination_type) {
@@ -511,4 +530,32 @@ async fn drain_client_frames(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S6-A4c: marker `0xFF` распознаётся как PreauthFragment, marker снят.
+    #[test]
+    fn preauth_marker_recognized_and_stripped() {
+        let frag = [PREAUTH_FRAG_MARKER, 0xAA, 0xBB, 0xCC];
+        match try_parse_packet(&frag) {
+            Some(IncomingPacket::PreauthFragment(body)) => {
+                assert_eq!(body, vec![0xAA, 0xBB, 0xCC], "marker снят, тело сохранено");
+            }
+            other => panic!("ожидался PreauthFragment, получено {other:?}"),
+        }
+    }
+
+    /// Классический announce-flags-байт (0x01) НЕ перехватывается marker'ом.
+    #[test]
+    fn classical_flags_not_misparsed_as_preauth() {
+        // 0x01 = announce-single; парсер пойдёт в AnnouncePacket-ветку (и
+        // вернёт None на коротком вводе) — но НЕ в PreauthFragment.
+        assert!(!matches!(
+            try_parse_packet(&[0x01, 0x00]),
+            Some(IncomingPacket::PreauthFragment(_))
+        ));
+    }
 }
