@@ -8,11 +8,12 @@
 //! **AND-composition vs OR-gate (отличие от IDEXPORT #3).** В IDEXPORT #3
 //! recovery-bundle защищается ИЛИ паролем ИЛИ мнемоникой (OR-gate): добавление
 //! ml-kem туда было бы PQ-театром — слабое звено = классический passphrase-arm,
-//! и злоумышленник идёт через него. Здесь же ikm — конкатенация
-//! `X25519_ss ‖ MLKEM_ss ‖ context` под одним HKDF: компрометация любого
-//! одного KEM/DH секрета сама по себе НЕ раскрывает hybrid_secret (другая
-//! половина остаётся в ikm и пропускается через HKDF-Extract). Это
-//! стандартная конструкция Signal/IETF (см. PQXDH whitepaper).
+//! и злоумышленник идёт через него. Здесь же ikm — конкатенация секретов
+//! `X25519_ss ‖ MLKEM_ss` под одним HKDF (S6-A3/R3: публичный `context` ушёл в
+//! HKDF-**info**, NIST SP800-56C): компрометация любого одного KEM/DH секрета
+//! сама по себе НЕ раскрывает hybrid_secret (другая половина остаётся в ikm и
+//! пропускается через HKDF-Extract). Это стандартная конструкция Signal/IETF
+//! (см. PQXDH whitepaper).
 //!
 //! Wire-transport механизм для bundle/response (отдельный pre-MLS обмен или
 //! KeyPackage-extension) — design choice; A-S2 scaffold реализует чистую
@@ -257,17 +258,46 @@ pub fn initiator_finish(
     Ok(hkdf_combine(x_ss.as_bytes(), mlkem_ss.as_slice(), context))
 }
 
+/// Длина transcript-привязанного context'а PQ-Link-handshake:
+/// `link_id(16) ‖ suite_tag(1) ‖ sha256(lr_wire)(32)`.
+pub const LINK_HANDSHAKE_CONTEXT_LEN: usize = 16 + 1 + 32;
+
+/// S6-A3/R4 transcript-binding: строит `context` для PQ-Link-handshake,
+/// крипто-привязывая KEM-обмен к ЭТОМУ Link (нет splice KEM-обмена на чужой
+/// Link). `lr_wire` — байт-точный wire-образ LinkRequest (X25519-eph ‖
+/// ML-KEM EK ‖ link-поля); хэшируется SHA256. Целостность ОТВЕТНОГО CT
+/// закрывает Ed25519-подпись LinkProof над CT (A4), поэтому CT в context не
+/// входит — он выход `responder_complete` (chicken-egg). Обе стороны подают
+/// идентичный результат в `responder_complete`/`initiator_finish`.
+pub fn link_handshake_context(link_id: &[u8; 16], suite_tag: u8, lr_wire: &[u8]) -> Vec<u8> {
+    let lr_hash = <Sha256 as sha2::Digest>::digest(lr_wire);
+    let mut ctx = Vec::with_capacity(LINK_HANDSHAKE_CONTEXT_LEN);
+    ctx.extend_from_slice(link_id);
+    ctx.push(suite_tag);
+    ctx.extend_from_slice(&lr_hash);
+    ctx
+}
+
 fn hkdf_combine(x_ss: &[u8], mlkem_ss: &[u8], context: &[u8]) -> [u8; PQXDH_HYBRID_SECRET_LEN] {
-    let mut ikm = Vec::with_capacity(x_ss.len() + mlkem_ss.len() + context.len());
+    // WIRE-CRYPTO-2 S6-A3/R3: `context` (публичные transcript/binding-данные)
+    // идёт в HKDF **info**, НЕ в ikm. ikm = ТОЛЬКО секреты `x_ss ‖ mlkem_ss`
+    // (оба фикс-32B ⇒ граница неоднозначной быть не может). Это и есть
+    // NIST SP800-56C two-step (FixedInfo в Expand-info, не в IKM); прежняя
+    // схема (context-в-ikm, salt=None) цитату не выполняла. AND-composition
+    // секретов сохранена: компрометация одной половины не раскрывает output.
+    let mut ikm = Vec::with_capacity(x_ss.len() + mlkem_ss.len());
     ikm.extend_from_slice(x_ss);
     ikm.extend_from_slice(mlkem_ss);
-    ikm.extend_from_slice(context);
     let h = Hkdf::<Sha256>::new(None, &ikm);
     // SEC-zeroize: ikm аккумулирует X25519/ML-KEM секреты; занулить после
     // HKDF-Extract (PRK уже внутри `h`). Output не меняется.
     ikm.zeroize();
+    // info = context ‖ PQXDH_INFO (domain-sep константа в конце).
+    let mut info = Vec::with_capacity(context.len() + PQXDH_INFO.len());
+    info.extend_from_slice(context);
+    info.extend_from_slice(PQXDH_INFO);
     let mut out = [0u8; PQXDH_HYBRID_SECRET_LEN];
-    h.expand(PQXDH_INFO, &mut out)
+    h.expand(&info, &mut out)
         .expect("HKDF-SHA256 expand 32 bytes не должен падать");
     out
 }
@@ -358,6 +388,43 @@ mod tests {
             initiator_finish(eph, &response_decoded, b"wire-ctx").expect("initiator finish");
 
         assert_eq!(resp_secret, init_secret, "wire-handshake даёт тот же secret");
+    }
+
+    #[test]
+    fn link_context_is_deterministic_and_sized() {
+        let link_id = [0x11u8; 16];
+        let lr = b"linkrequest-wire-image";
+        let c1 = link_handshake_context(&link_id, 0x02, lr);
+        let c2 = link_handshake_context(&link_id, 0x02, lr);
+        assert_eq!(c1, c2);
+        assert_eq!(c1.len(), LINK_HANDSHAKE_CONTEXT_LEN);
+        // префикс = link_id ‖ suite_tag (transcript-hash в хвосте).
+        assert_eq!(&c1[..16], &link_id);
+        assert_eq!(c1[16], 0x02);
+    }
+
+    #[test]
+    fn link_context_differs_on_binding_change() {
+        let lr = b"lr";
+        let base = link_handshake_context(&[0x11; 16], 0x02, lr);
+        // другой link_id
+        assert_ne!(base, link_handshake_context(&[0x22; 16], 0x02, lr));
+        // другой suite_tag (anti-downgrade)
+        assert_ne!(base, link_handshake_context(&[0x11; 16], 0x01, lr));
+        // другой transcript
+        assert_ne!(base, link_handshake_context(&[0x11; 16], 0x02, b"lr2"));
+    }
+
+    #[test]
+    fn spliced_link_context_breaks_handshake() {
+        // KEM-обмен под context Link-A нельзя «приклеить» к Link-B: разный
+        // context ⇒ разный hybrid-секрет ⇒ MLS-PSK не сойдётся.
+        let (eph, bundle) = initiator_start();
+        let ctx_a = link_handshake_context(&[0xAA; 16], 0x02, b"lr-A");
+        let ctx_b = link_handshake_context(&[0xBB; 16], 0x02, b"lr-B");
+        let (resp_secret, response) = responder_complete(&bundle, &ctx_a).expect("responder");
+        let init_secret = initiator_finish(eph, &response, &ctx_b).expect("initiator");
+        assert_ne!(resp_secret, init_secret);
     }
 
     #[test]
