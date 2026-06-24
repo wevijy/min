@@ -18,6 +18,7 @@ pub mod link_state;
 pub mod node;
 pub mod nonce_cache;
 pub mod pathfinder;
+pub mod pq_link;
 pub mod propagation;
 pub mod ratchet_session;
 pub mod relay;
