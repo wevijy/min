@@ -73,6 +73,15 @@ UX-группировка экранов (`FT-9`/`FT-10`/`FT-11`).
 `R4b-integ` крупный Resource-over-Link, `MSGR-NOTIFY` live-receive,
 `SEC-BLE` mutual-auth on-device.
 
+### 6. UI-редизайн (design-track, отдельная ветка) (P2, parallel-track)
+Выравнивание 4 экранов (Список чатов / Чат / Поблизости / Настройки) под мокапы
+из внешний дизайн-инструмент: folder-tabs, статус-чип вместо баннера, liquid-glass нижний
+бар, Telegram-точность бабблов/строк, per-message delivery-индикатор, новый
+под-экран «Интерфейс». Токены палитры уже совпадают с `Color.kt` — дельта
+структурная. Делается на ветке `ui-redesign` (от `ft-batch-integration`),
+мердж после багфиксов. Handoff-spec + план по майлстоунам →
+`docs/ui-redesign/README.md`. Статус → `CONTINUITY.md §Open backlog → UI-REDESIGN`.
+
 ## Red lines (вне roadmap навсегда)
 
 - **Zero-Beechat:** ни одной зависимости от BeechatNetworkSystemsLtd
