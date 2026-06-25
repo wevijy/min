@@ -6,6 +6,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
@@ -52,9 +53,24 @@ private val DarkMinColors = MinColors(
 
 val LocalMinColors = staticCompositionLocalOf { LightMinColors }
 
+/** IFACE-BACKING: активен ли тёмный режим (для выбора обоев чата). */
+val LocalIsDarkTheme = staticCompositionLocalOf { false }
+
 /** Эргономичный доступ к [MinColors] из любого Composable под [MinTheme]. */
 val MaterialTheme.minColors: MinColors
     @Composable get() = LocalMinColors.current
+
+/**
+ * IFACE-BACKING: цвет-заливка обоев чата по индексу из
+ * [org.min.android.InterfaceStore.wallpaper]. Индекс 0 (или невалидный) →
+ * `fallback` (фон темы). Тонкая solid-заливка, не фото.
+ */
+@Composable
+fun chatWallpaperColor(index: Int, fallback: Color): Color {
+    if (index <= 0) return fallback
+    val choices = if (LocalIsDarkTheme.current) ChatWallpaperDark else ChatWallpaperLight
+    return choices.getOrNull(index - 1) ?: fallback
+}
 
 private val LightColors = lightColorScheme(
     primary = PalALightPrimary,
@@ -86,19 +102,37 @@ private val DarkColors = darkColorScheme(
 
 /**
  * Тема Min. Dynamic color ВЫКЛ намеренно — бренд-цвет фиксирован.
- * Следует системному light/dark.
+ *
+ * IFACE-BACKING: `useDarkTheme`/`accentIndex`/`textScale` приходят из
+ * [org.min.android.InterfaceStore] (через MainActivity). Дефолты сохраняют
+ * прежнее поведение (системный light/dark, бренд-primary, 1.0 scale), чтобы
+ * существующие вызовы (превью/тесты) не ломались. Акцент подменяет
+ * `colorScheme.primary`; размер текста масштабирует типографику.
  */
 @Composable
 fun MinTheme(
     useDarkTheme: Boolean = isSystemInDarkTheme(),
+    accentIndex: Int = 0,
+    textScale: Float = 1f,
     content: @Composable () -> Unit,
 ) {
+    val base = if (useDarkTheme) DarkColors else LightColors
+    val accents = if (useDarkTheme) AccentChoicesDark else AccentChoicesLight
+    val colorScheme = accents.getOrNull(accentIndex)
+        ?.takeIf { accentIndex != 0 }
+        ?.let { base.copy(primary = it) }
+        ?: base
+    // Мемоизируем scaled-Typography по scale: иначе non-default размер (S/L)
+    // аллоцировал бы новый Typography на каждый root-recompose (смена темы/
+    // акцента) → лишняя глубокая перекомпозиция MaterialTheme.
+    val typography = remember(textScale) { scaledTypography(textScale) }
     CompositionLocalProvider(
         LocalMinColors provides if (useDarkTheme) DarkMinColors else LightMinColors,
+        LocalIsDarkTheme provides useDarkTheme,
     ) {
         MaterialTheme(
-            colorScheme = if (useDarkTheme) DarkColors else LightColors,
-            typography = MinTypography,
+            colorScheme = colorScheme,
+            typography = typography,
             content = content,
         )
     }

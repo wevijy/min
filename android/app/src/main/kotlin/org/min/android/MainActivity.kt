@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.exclude
@@ -122,7 +123,19 @@ class MainActivity : FragmentActivity() {
         lockEnabled.value = appLockVault.isEnabled()
         consumeChatExtra()
         setContent {
-            MinTheme {
+            // IFACE-BACKING: тема/акцент/размер текста из InterfaceStore
+            // (snapshot-state) → весь UI перекомпозируется при смене настройки.
+            val iface = MinApp.from(this).interfaceStore
+            val useDark = when (iface.themeMode) {
+                InterfaceStore.ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                InterfaceStore.ThemeMode.LIGHT -> false
+                InterfaceStore.ThemeMode.DARK -> true
+            }
+            MinTheme(
+                useDarkTheme = useDark,
+                accentIndex = iface.accentIndex,
+                textScale = iface.textScale,
+            ) {
                 Surface(
                     // FT-7: Surface заполняет весь экран БЕЗ inset'а — брендовый
                     // background рисуется edge-to-edge (в т.ч. за прозрачным

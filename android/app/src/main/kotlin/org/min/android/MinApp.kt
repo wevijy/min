@@ -143,6 +143,9 @@ class MinApp : Application() {
     /** IDEXPORT #1 recovery-сеанс (StateFlow + атомарные переходы). */
     val recoverySession: RecoverySession by lazy { RecoverySession.real(prefs) }
 
+    /** IFACE-BACKING: персистентные UI-настройки экрана «Интерфейс». */
+    val interfaceStore: InterfaceStore by lazy { InterfaceStore(prefs) }
+
     /** B2: после logout'а узел НЕ стартует, пока не введён recovery-пароль. */
     val requiresPassphrase: Boolean
         get() = prefs.getBoolean(RecoverySession.KEY_REQUIRES_PASSPHRASE, false)
