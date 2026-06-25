@@ -1865,7 +1865,7 @@ impl NodeApi {
         // device-DEK: plaintext entropy at-rest недопустим (честно: без
         // DEK мнемоника отдаётся лишь сейчас, повторно не восстановима).
         self.write_sealed_entropy(&name, &phrase, force)?;
-        Ok(build_identity_info(&name, &id, Some(phrase))?)
+        build_identity_info(&name, &id, Some(phrase))
     }
 
     pub fn identity_load(&self, name: String) -> Result<IdentityInfo, FfiError> {
@@ -1874,7 +1874,7 @@ impl NodeApi {
             return Err(FfiError::NotFound(name));
         }
         let id = self.read_identity(&path)?;
-        Ok(build_identity_info(&name, &id, None)?)
+        build_identity_info(&name, &id, None)
     }
 
     /// FT-4: переименовать identity (`old_name` → `new_name`). Имя — первичный
@@ -1948,7 +1948,7 @@ impl NodeApi {
             }
         }
         let id = self.read_identity(&new_id)?;
-        Ok(build_identity_info(&new_name, &id, None)?)
+        build_identity_info(&new_name, &id, None)
     }
 
     /// Повторно показать backup-мнемонику (identity создана моделью A и
