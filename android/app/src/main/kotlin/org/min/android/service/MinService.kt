@@ -210,6 +210,7 @@ class MinService : Service() {
         wifi: Boolean,
         ble: Boolean,
         device: String?,
+        tcpPeer: String?,
     ) = transportMutex.withLock {
         // 1. bare-stop текущего (любого) режима. NotRunning = уже стоит → ок.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
@@ -224,6 +225,13 @@ class MinService : Service() {
         updateNotification()
         // 2. старт целевого режима.
         when {
+            // ANDROID-TCP-CLIENT: исходящий TCP-клиент = третий
+            // взаимоисключающий режим (один node_loop). Приоритет выше
+            // wifi/ble — но на практике handler уже сбросил wifiOn/bleOn при
+            // включении TCP (и наоборот), так что комбинация не доходит сюда.
+            // НЕ берём MulticastLock (TCP не Wi-Fi multicast); НЕ используем
+            // device (host:port ≠ имя интерфейса — wifi-путь не ломаем).
+            tcpPeer != null -> nodeApi.startClient(identity, tcpPeer, ASPECT)
             wifi && ble -> {
                 if (device != null) {
                     spawnBleRadio(nodeApi.startBleAuto(identity, device, ASPECT), identity)
@@ -418,18 +426,32 @@ class MinService : Service() {
             ACTION_SET_TRANSPORT -> {
                 // FT-net bug-2: независимые тогглы Wi-Fi/BLE. Любая комбинация
                 // → applyTransport (bare-stop + старт целевого режима).
+                // ANDROID-TCP-CLIENT: EXTRA_TCP_PEER (host:port) включает
+                // исходящий TCP-клиент — третий взаимоисключающий режим
+                // (один node_loop). Различаем интенты по наличию tcpPeer.
+                val tcpPeer = intent.getStringExtra(EXTRA_TCP_PEER)?.takeIf { it.isNotBlank() }
                 val wifi = intent.getBooleanExtra(EXTRA_WIFI, false)
                 val ble = intent.getBooleanExtra(EXTRA_BLE, false)
                 val device = intent.getStringExtra(EXTRA_DEVICE)
-                // FT-net4 bug-3: персистим целевой набор — переживает
-                // process-kill (reapply в else-ветке на null-intent).
+                // FT-net4 bug-3 / ANDROID-TCP-CLIENT: персистим целевой режим —
+                // переживает process-kill (reapply в else-ветке на null-intent).
+                // Три режима взаимоисключающи (один node_loop): TCP гасит
+                // wifi/ble, wifi/ble гасят TCP.
                 MinApp.from(this).let { app ->
-                    app.wifiOn = wifi
-                    app.bleOn = ble
+                    if (tcpPeer != null) {
+                        app.tcpOn = true
+                        app.wifiOn = false
+                        app.bleOn = false
+                        app.lastNodeAddress = tcpPeer
+                    } else {
+                        app.wifiOn = wifi
+                        app.bleOn = ble
+                        app.tcpOn = false
+                    }
                 }
                 if (identity != null) {
                     scope.launchFfi("setTransport") {
-                        applyTransport(identity, wifi, ble, device)
+                        applyTransport(identity, wifi, ble, device, tcpPeer)
                     }
                 }
             }
@@ -457,7 +479,19 @@ class MinService : Service() {
                 val app = MinApp.from(this)
                 val wifi = app.wifiOn
                 val ble = app.bleOn
-                if ((wifi || ble) && identity != null && !transportArmed) {
+                // ANDROID-TCP-CLIENT: TCP-режим взаимоисключающ с wifi/ble —
+                // пере-армируем его первым по тому же transportArmed-гарду.
+                val tcpPeer = if (app.tcpOn) app.lastNodeAddress?.takeIf { it.isNotBlank() } else null
+                if (tcpPeer != null && identity != null && !transportArmed) {
+                    transportArmed = true
+                    scope.launchFfi("reapplyTransport") {
+                        try {
+                            applyTransport(identity, false, false, null, tcpPeer)
+                        } finally {
+                            transportArmed = false
+                        }
+                    }
+                } else if ((wifi || ble) && identity != null && !transportArmed) {
                     transportArmed = true
                     val device = if (wifi) pickWifiInterface() else null
                     if (wifi && device == null) {
@@ -466,7 +500,7 @@ class MinService : Service() {
                     } else {
                         scope.launchFfi("reapplyTransport") {
                             try {
-                                applyTransport(identity, wifi, ble, device)
+                                applyTransport(identity, wifi, ble, device, null)
                             } finally {
                                 transportArmed = false
                             }
@@ -696,6 +730,10 @@ class MinService : Service() {
         const val EXTRA_DEVICE = "device"
         const val EXTRA_WIFI = "wifi"
         const val EXTRA_BLE = "ble"
+
+        // ANDROID-TCP-CLIENT: host:port исходящего TCP-клиента (взаимоисключающ
+        // с wifi/ble). Отдельно от EXTRA_DEVICE (имя Wi-Fi-интерфейса).
+        const val EXTRA_TCP_PEER = "tcp_peer"
 
         // MSGR-NOTIFY N2: single-sender deep-link → конкретный чат.
         const val EXTRA_OPEN_CHAT_HASH = "open_chat_hash"

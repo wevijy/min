@@ -39,7 +39,6 @@ import org.min.android.ui.chats.FeedItem
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.AttachmentBlob
-import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.RosterInfo
 import uniffi.min_ffi.SendStatus
@@ -351,7 +350,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         getApplication<MinApp>().let { app ->
             val wifi = app.wifiOn
             val ble = app.bleOn
-            if (wifi || ble) {
+            // ANDROID-TCP-CLIENT: TCP-режим тоже гидрируем в nodeRunning — иначе
+            // после process-restart сервис пере-армировал бы TCP-клиент (FGS),
+            // а UI показал бы кнопку «Подключиться» вместо «Отключить» (running
+            // = nodeRunning), и пользователь не смог бы остановить живой узел.
+            // wifiOn/bleOn остаются false (взаимоисключающий режим).
+            val tcp = app.tcpOn
+            if (wifi || ble || tcp) {
                 _state.update {
                     it.copy(wifiOn = wifi, bleOn = ble, nodeRunning = true)
                 }
@@ -1912,31 +1917,34 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearError() = _state.update { it.copy(error = null) }
 
+    /**
+     * ANDROID-TCP-CLIENT: подключиться к узлу по host:port исходящим
+     * персистентным TCP-клиентом. Раньше звали `startClient` напрямую через
+     * binder — это работало, но TCP-режим не персистился: его не пере-армировал
+     * START_STICKY-рестарт сервиса (only wifi/ble), и он терялся при следующем
+     * флипе wifi/ble (bare-stop узла). Теперь идём тем же путём, что
+     * [setTransport]: ACTION_SET_TRANSPORT с EXTRA_TCP_PEER → [MinService]
+     * персистит tcpOn + lastNodeAddress и применяет режим в FGS (взаимоисключающ
+     * с wifi/ble, переживает рестарт). Liveness/ошибка — через events/лог
+     * (mirror тогглов); optimistic-state ставим сразу.
+     */
     fun connect(peerAddr: String) {
-        val binder = AppContainer.binder.value
-        val identity = getApplication<MinApp>().activeIdentity
-        if (binder == null || identity == null) {
+        val app = getApplication<MinApp>()
+        val identity = app.activeIdentity
+        if (AppContainer.binder.value == null || identity == null) {
             _state.update { it.copy(error = "service/identity not ready") }
             return
         }
-        // PROD-ANDROID-CONC: UniFFI startClient на IO; on*-колбэки трогают только _state.
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { binder.nodeApi.startClient(identity, peerAddr, ASPECT) }
-                .onSuccess { _state.update { it.copy(nodeRunning = true, error = null) } }
-                .onFailure { e ->
-                    if (e is FfiException.AlreadyRunning) {
-                        // FFI-loop (process-scoped singleton в MinApp) пережил
-                        // пересоздание Activity или отвал пира, а activity-scoped
-                        // _state сбросил nodeRunning=false. Поднимаем флаг, чтобы
-                        // стал доступен Disconnect — иначе дедлок (B4). Типизир.
-                        // проверка вместо substring — устойчиво к locale/тексту.
-                        _state.update { it.copy(nodeRunning = true, error = null) }
-                    } else {
-                        _state.update {
-                            it.copy(error = e.message?.ifBlank { "connect failed" } ?: "connect failed")
-                        }
-                    }
-                }
+        // lastNodeAddress + tcpOn персистит MinService-handler (источник истины,
+        // mirror setTransport → wifiOn/bleOn) — здесь не дублируем.
+        app.startService(
+            Intent(app, MinService::class.java)
+                .setAction(MinService.ACTION_SET_TRANSPORT)
+                .putExtra(MinService.EXTRA_TCP_PEER, peerAddr),
+        )
+        // TCP взаимоисключающ с wifi/ble (один node_loop) — гасим их в UI.
+        _state.update {
+            it.copy(wifiOn = false, bleOn = false, nodeRunning = true, error = null)
         }
     }
 
@@ -2032,7 +2040,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
-        const val ASPECT = "delivery"
         const val HISTORY_LIMIT = 500u
         // MSGR-SEARCH: кап на число совпадений глобального поиска (свежие-первыми).
         const val SEARCH_LIMIT = 200u
