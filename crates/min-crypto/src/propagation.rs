@@ -21,7 +21,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use thiserror::Error;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::{self, AeadError};
 use crate::hkdf_kdf::derive;
@@ -85,8 +85,10 @@ pub fn seal_envelope(
     let recipient_pub_bytes = recipient_pub.encryption_pub_bytes();
     let peer_pub = X25519Pub::from(recipient_pub_bytes);
     let shared = eph_priv.diffie_hellman(&peer_pub);
+    let mut shared_bytes = Zeroizing::new(*shared.as_bytes());
 
-    let key = derive_key32(shared.as_bytes(), &dest_hash);
+    let key = derive_key32(shared_bytes.as_slice(), &dest_hash);
+    shared_bytes.zeroize();
     let eph = *eph_pub.as_bytes();
     // AAD=`suite‖eph_pub‖nonce` (P0-B). dest_hash связан через KDF-salt.
     let aead_wire = aead::seal(SUITE, &key, &eph, batch);
@@ -100,10 +102,11 @@ pub fn seal_envelope(
     out
 }
 
-/// HKDF-SHA256 → 32-байтный AEAD-ключ (salt=dest_hash, см. модульный KDF-док).
-fn derive_key32(shared: &[u8], dest_hash: &[u8; DEST_HASH_LEN]) -> [u8; 32] {
-    let d = derive(shared, Some(dest_hash), KDF_INFO, 32);
-    d.as_slice().try_into().expect("derive(...,32) → 32 байта")
+/// HKDF-SHA256 → 32-байтный AEAD-ключ (salt=dest_hash, см. модульный KDF-dok).
+fn derive_key32(shared: &[u8], dest_hash: &[u8; DEST_HASH_LEN]) -> Zeroizing<[u8; 32]> {
+    let d = Zeroizing::new(derive(shared, Some(dest_hash), KDF_INFO, 32));
+    let arr: [u8; 32] = d.as_slice().try_into().expect("derive(...,32) → 32 байта");
+    Zeroizing::new(arr)
 }
 
 /// Распарсить outer-слой БЕЗ криптографии. Node-side: всё что нужно для
@@ -151,8 +154,9 @@ pub fn open_envelope(
     nonce_id_out: Option<&mut [u8; 32]>,
 ) -> Result<([u8; DEST_HASH_LEN], Vec<u8>), PropagationEnvelopeError> {
     let outer = parse_envelope_outer(bytes)?;
-    let shared = me.diffie_hellman(&outer.eph_pub);
-    let key = derive_key32(&shared, &outer.dest_hash);
+    let mut shared = Zeroizing::new(me.diffie_hellman(&outer.eph_pub));
+    let key = derive_key32(shared.as_slice(), &outer.dest_hash);
+    shared.zeroize();
 
     if let Some(slot) = nonce_id_out {
         if let Some(nonce) = aead::nonce_of(outer.token_bytes) {

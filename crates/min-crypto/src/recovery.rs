@@ -23,6 +23,7 @@
 //! параметрами).
 
 use argon2::{Algorithm, Argon2, Params, Version};
+use rand::rngs::OsRng;
 use rand::RngCore;
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -75,7 +76,7 @@ fn derive_kek(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; DEK_LEN]>, 
 /// КАЖДЫЙ вызов (один пароль → разные blob'ы; KDF не реюзится).
 pub fn wrap(dek: &[u8; DEK_LEN], password: &str) -> Result<Vec<u8>, RecoveryError> {
     let mut salt = [0u8; SALT_LEN];
-    rand::thread_rng().fill_bytes(&mut salt);
+    OsRng.fill_bytes(&mut salt);
     let kek = derive_kek(password.as_bytes(), &salt)?;
     let inner = at_rest::seal(dek, &kek, RECOVERY_DOMAIN);
     let mut out = Vec::with_capacity(HEADER_LEN + inner.len());

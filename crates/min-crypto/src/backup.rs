@@ -36,6 +36,7 @@
 //! p=1`. Тюнинг ⇒ bump MAGIC `MNB1`→`MNB2` (param-agility).
 
 use argon2::{Algorithm, Argon2, Params, Version};
+use rand::rngs::OsRng;
 use rand::RngCore;
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -110,14 +111,13 @@ pub fn wrap(
     passphrase: &str,
     mnemonic_entropy: &[u8],
 ) -> Result<Vec<u8>, BackupError> {
-    let mut rng = rand::thread_rng();
     let cek = Zeroizing::new({
         let mut k = [0u8; DEK_LEN];
-        rng.fill_bytes(&mut k);
+        OsRng.fill_bytes(&mut k);
         k
     });
     let mut salt = [0u8; SALT_LEN];
-    rng.fill_bytes(&mut salt);
+    OsRng.fill_bytes(&mut salt);
 
     let sealed_content = at_rest::seal(content, &cek, BACKUP_CONTENT_DOMAIN);
 

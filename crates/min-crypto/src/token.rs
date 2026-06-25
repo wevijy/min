@@ -12,6 +12,8 @@
 
 use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use hmac::{Hmac, Mac};
+use rand::rngs::OsRng;
+use rand::RngCore;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -131,7 +133,8 @@ impl Token {
 
     /// Зашифровать со случайным IV (стандартный путь для encrypt).
     pub fn encrypt(&self, plaintext: &[u8]) -> Vec<u8> {
-        let iv: [u8; IV_LEN] = rand::random();
+        let mut iv = [0u8; IV_LEN];
+        OsRng.fill_bytes(&mut iv);
         self.encrypt_with_iv(plaintext, iv)
     }
 

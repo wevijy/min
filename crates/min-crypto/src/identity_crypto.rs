@@ -17,7 +17,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use thiserror::Error;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::{self, AeadError, AEAD_MIN_WIRE_LEN};
 use crate::hkdf_kdf::derive;
@@ -54,9 +54,11 @@ pub fn encrypt(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
     let recipient_pub_bytes = recipient.encryption_pub_bytes();
     let peer_pub = X25519Pub::from(recipient_pub_bytes);
     let shared = ephemeral_priv.diffie_hellman(&peer_pub);
+    let mut shared_bytes = Zeroizing::new(*shared.as_bytes());
 
     let salt = recipient.hash();
-    let key = derive_key32(shared.as_bytes(), &salt);
+    let key = derive_key32(shared_bytes.as_slice(), &salt);
+    shared_bytes.zeroize();
 
     let eph = *ephemeral_pub.as_bytes();
     let wire = aead::seal(SUITE, &key, &eph, plaintext);
@@ -83,18 +85,20 @@ pub fn decrypt(
     peer_pub.copy_from_slice(&envelope[..EPHEMERAL_PUB_LEN]);
     let wire = &envelope[EPHEMERAL_PUB_LEN..];
 
-    let shared = my_identity.diffie_hellman(&peer_pub);
+    let mut shared = Zeroizing::new(my_identity.diffie_hellman(&peer_pub));
     let salt = my_identity.hash();
-    let key = derive_key32(&shared, &salt);
+    let key = derive_key32(shared.as_slice(), &salt);
+    shared.zeroize();
 
     Ok(aead::open(&key, &peer_pub, wire)?)
 }
 
 /// HKDF-SHA256 → 32-байтный AEAD-ключ. 32 (не 64 как в прежнем CBC+HMAC):
 /// AEAD не нуждается в отдельном HMAC-ключе.
-fn derive_key32(shared: &[u8], salt: &[u8]) -> [u8; 32] {
-    let d = derive(shared, Some(salt), KDF_INFO, 32);
-    d.as_slice().try_into().expect("derive(...,32) → 32 байта")
+fn derive_key32(shared: &[u8], salt: &[u8]) -> Zeroizing<[u8; 32]> {
+    let d = Zeroizing::new(derive(shared, Some(salt), KDF_INFO, 32));
+    let arr: [u8; 32] = d.as_slice().try_into().expect("derive(...,32) → 32 байта");
+    Zeroizing::new(arr)
 }
 
 #[cfg(test)]
