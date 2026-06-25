@@ -22,69 +22,81 @@ class InterfaceStore(private val prefs: SharedPreferences) {
     /** Режим темы: следовать системе / форсить светлую / форсить тёмную. */
     enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
-    var themeMode: ThemeMode by mutableStateOf(loadThemeMode())
-        private set
+    // Backing держим в приватных `_`-полях, наружу — read-only `val` с
+    // геттером; мутация только через `setX(...)`. Так Kotlin не генерирует
+    // публичный `setX`-аксессор свойства, который клэшился бы по JVM-сигнатуре
+    // с явными `fun setX(...)` (Platform declaration clash).
+    private var _themeMode by mutableStateOf(loadThemeMode())
+
+    /** Режим темы: следовать системе / форсить светлую / форсить тёмную. */
+    val themeMode: ThemeMode get() = _themeMode
+
+    private var _accentIndex by mutableIntStateOf(prefs.getInt(KEY_ACCENT, 0))
 
     /** Индекс акцент-цвета `[0..3]` (см. `AccentChoices*` в `ui/theme/Color.kt`). */
-    var accentIndex: Int by mutableIntStateOf(prefs.getInt(KEY_ACCENT, 0))
-        private set
+    val accentIndex: Int get() = _accentIndex
+
+    private var _textSize by mutableIntStateOf(prefs.getInt(KEY_TEXT_SIZE, DEFAULT_TEXT_SIZE))
 
     /** Размер текста `[0..2]` (S/M/L) → [textScale]. */
-    var textSize: Int by mutableIntStateOf(prefs.getInt(KEY_TEXT_SIZE, DEFAULT_TEXT_SIZE))
-        private set
+    val textSize: Int get() = _textSize
+
+    private var _showRead by mutableStateOf(prefs.getBoolean(KEY_SHOW_READ, true))
 
     /** Показывать ли read-галочки в пузырях (MSGR-READ). */
-    var showRead: Boolean by mutableStateOf(prefs.getBoolean(KEY_SHOW_READ, true))
-        private set
+    val showRead: Boolean get() = _showRead
+
+    private var _deliveryDetailed by mutableStateOf(prefs.getBoolean(KEY_DELIVERY_DETAILED, false))
 
     /** Подробные статусы доставки (false = минимально, нейтральная галочка). */
-    var deliveryDetailed: Boolean by mutableStateOf(prefs.getBoolean(KEY_DELIVERY_DETAILED, false))
-        private set
+    val deliveryDetailed: Boolean get() = _deliveryDetailed
+
+    private var _autoplayNotes by mutableStateOf(prefs.getBoolean(KEY_AUTOPLAY, false))
 
     /** Автовоспроизведение голосовых/видео-кружков (stubbed — нет триггера). */
-    var autoplayNotes: Boolean by mutableStateOf(prefs.getBoolean(KEY_AUTOPLAY, false))
-        private set
+    val autoplayNotes: Boolean get() = _autoplayNotes
+
+    private var _wallpaper by mutableIntStateOf(prefs.getInt(KEY_WALLPAPER, 0))
 
     /** Индекс обоев чата `[0..2]` (0 = нет; см. `chatWallpaperColor`). */
-    var wallpaper: Int by mutableIntStateOf(prefs.getInt(KEY_WALLPAPER, 0))
-        private set
+    val wallpaper: Int get() = _wallpaper
 
     /** Множитель типографики из [textSize] (S=0.85, M=1.0, L=1.15). */
     val textScale: Float
         get() = TEXT_SCALES.getOrElse(textSize) { 1f }
 
     fun setThemeMode(mode: ThemeMode) {
-        themeMode = mode
+        _themeMode = mode
         prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
     }
 
     fun setAccentIndex(index: Int) {
-        accentIndex = index
+        _accentIndex = index
         prefs.edit().putInt(KEY_ACCENT, index).apply()
     }
 
     fun setTextSize(size: Int) {
-        textSize = size
+        _textSize = size
         prefs.edit().putInt(KEY_TEXT_SIZE, size).apply()
     }
 
     fun setShowRead(value: Boolean) {
-        showRead = value
+        _showRead = value
         prefs.edit().putBoolean(KEY_SHOW_READ, value).apply()
     }
 
     fun setDeliveryDetailed(value: Boolean) {
-        deliveryDetailed = value
+        _deliveryDetailed = value
         prefs.edit().putBoolean(KEY_DELIVERY_DETAILED, value).apply()
     }
 
     fun setAutoplayNotes(value: Boolean) {
-        autoplayNotes = value
+        _autoplayNotes = value
         prefs.edit().putBoolean(KEY_AUTOPLAY, value).apply()
     }
 
     fun setWallpaper(index: Int) {
-        wallpaper = index
+        _wallpaper = index
         prefs.edit().putInt(KEY_WALLPAPER, index).apply()
     }
 
