@@ -17,7 +17,8 @@
 //! (как S2c adaptive). Wire уже залочен R1 byte-exact.
 
 use crate::consts::{
-    AUTO_COMPRESS_MAX_SIZE, MAX_RETRIES, PART_RTX_TIMEOUT, WINDOW, WINDOW_FLEXIBILITY, WINDOW_MIN,
+    AUTO_COMPRESS_MAX_SIZE, MAX_PARTS, MAX_RETRIES, PART_RTX_TIMEOUT, WINDOW,
+    WINDOW_FLEXIBILITY, WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -148,6 +149,12 @@ impl ResourceReceiver {
         // total_parts = ceil(size / sdu); size = adv.t (transfer size).
         let size = adv.t as usize;
         let total_parts = size.div_ceil(sdu);
+        // P0: a crafted advertisement (large `t`, tiny `sdu`) would force a
+        // huge `vec![None; total_parts]` allocation before any byte arrives.
+        // Cap against MAX_PARTS so an untrusted peer cannot trigger OOM.
+        if total_parts > MAX_PARTS {
+            return Err(ReceiverError::InvalidAdvertisement("total_parts exceeds maximum"));
+        }
         let mut r = ResourceReceiver {
             encrypted: e,
             compressed: c,
@@ -197,6 +204,12 @@ impl ResourceReceiver {
     }
 
     fn absorb_hashmap(&mut self, segment: usize, hashmap: &[u8]) {
+        // P0: reject a hashmap blob larger than the (capped) part count allows.
+        // The per-iteration `break` below already prevents OOB writes; this is
+        // an explicit early-out so bogus oversized input cannot waste work.
+        if hashmap.len() > self.hashmap.len().saturating_mul(MAPHASH_LEN) {
+            return;
+        }
         let seg_len = HASHMAP_MAX_LEN;
         let hashes = hashmap.len() / MAPHASH_LEN;
         for i in 0..hashes {

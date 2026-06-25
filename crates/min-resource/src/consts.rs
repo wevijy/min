@@ -35,6 +35,18 @@
 /// Класс-дефолт `Resource.SDU = RNS.Packet.MDU` (когда нет Link).
 pub const SDU_DEFAULT: usize = 464;
 
+/// Minimum acceptable SDU in `ResourceReceiver::accept`.
+/// Legitimate links use 431 (Min↔Min Link.MDU) or 464 (class default);
+/// values below this are either misconfigured or adversarial.
+/// Enforced before buffer allocation to bound `total_parts`.
+pub const SDU_MIN: usize = 64;
+
+/// Hard cap on `total_parts` derived from advertisement fields.
+/// `MAX_EFFICIENT_SIZE / SDU_MIN` = upper bound when both caps are applied.
+/// Allocating beyond this before any byte arrives enables OOM on constrained
+/// devices (Android); advertisements exceeding this cap are rejected.
+pub const MAX_PARTS: usize = MAX_EFFICIENT_SIZE / SDU_MIN;
+
 /// Рабочий `sdu` для Min↔Min Link (`link.mdu = 431`). Якорь нарезки
 /// part'ов: `data[i*SDU..(i+1)*SDU]`, `total_parts = ceil(size/SDU)`.
 pub const SDU: usize = 431;
