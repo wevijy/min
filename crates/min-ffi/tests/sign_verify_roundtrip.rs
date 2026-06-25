@@ -32,7 +32,7 @@ fn fresh_api_with_identity(tag: &str) -> (Arc<NodeApi>, String, Vec<u8>, Vec<u8>
     let dir = temp_dir(tag);
     // DEK обязателен в продакшн-пути — фиксированный 32B для теста (sealed at-rest).
     let dek = vec![0xa1u8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     let name = "sec_ble_test".to_string();
     let _info = api
         .identity_create(name.clone(), false, false)

@@ -68,7 +68,7 @@ async fn send_announce_to(addr: &str, name: &str) {
 #[test]
 fn lifecycle_start_announce_recv_stop_restart() {
     let dir = temp_dir("happy");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
 
@@ -154,7 +154,7 @@ fn lifecycle_start_announce_recv_stop_restart() {
 #[test]
 fn start_listen_unknown_identity_returns_not_found() {
     let dir = temp_dir("missing-id");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -179,7 +179,7 @@ fn start_listen_unknown_identity_returns_not_found() {
 #[test]
 fn start_auto_blocked_when_listen_is_running() {
     let dir = temp_dir("auto-overlap");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
 
@@ -218,7 +218,7 @@ fn start_auto_blocked_when_listen_is_running() {
 #[test]
 fn stop_without_running_returns_not_running() {
     let dir = temp_dir("idle-stop");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -243,7 +243,7 @@ fn stop_without_running_returns_not_running() {
 #[test]
 fn recv_event_returns_none_after_stop() {
     let dir = temp_dir("recv-after-stop");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
 
@@ -281,7 +281,7 @@ fn recv_event_returns_none_after_stop() {
 #[test]
 fn concurrent_start_listen_returns_already_running() {
     let dir = temp_dir("toctou");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
 
@@ -332,7 +332,7 @@ fn concurrent_start_listen_returns_already_running() {
 #[test]
 fn restart_does_not_replay_old_events() {
     let dir = temp_dir("restart-replay");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
 
@@ -399,8 +399,8 @@ fn start_client_connects_and_receives_announce_from_listener() {
     let dir_b = temp_dir("client-bob");
     write_fast_announce_config(&dir_a);
     write_fast_announce_config(&dir_b);
-    let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None);
-    let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None);
+    let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None).unwrap();
+    let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
     alice
         .identity_create("alice".to_string(), false, false)
         .unwrap();
@@ -475,8 +475,8 @@ fn send_lxmf_to_known_peer_emits_receipts() {
     let dir_b = temp_dir("sendlxmf-bob");
     write_fast_announce_config(&dir_a);
     write_fast_announce_config(&dir_b);
-    let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None);
-    let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None);
+    let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None).unwrap();
+    let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
     let alice_info = alice
         .identity_create("alice".to_string(), false, false)
         .unwrap();
@@ -653,7 +653,7 @@ retries = 1
     )
     .unwrap();
 
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("bob".to_string(), false, false)
         .unwrap();
 
@@ -761,7 +761,7 @@ retries = 1
     )
     .unwrap();
 
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("bob".to_string(), false, false)
         .unwrap();
 
@@ -888,7 +888,7 @@ tick_interval_secs = 1
     )
     .unwrap();
 
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("bob".to_string(), false, false)
         .unwrap();
 
@@ -974,7 +974,7 @@ tick_interval_secs = 1
 #[test]
 fn send_lxmf_when_idle_returns_not_running() {
     let dir = temp_dir("sendlxmf-idle");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1005,7 +1005,7 @@ fn send_lxmf_when_idle_returns_not_running() {
 #[test]
 fn send_lxmf_rejects_bad_recipient_hash() {
     let dir = temp_dir("sendlxmf-badhex");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
 
@@ -1138,8 +1138,8 @@ fn outbox_replay_after_restart_resends_pending_row() {
     write_fast_announce_config(&dir_a);
     write_fast_announce_config(&dir_b);
 
-    let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None);
-    let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None);
+    let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None).unwrap();
+    let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
     let alice_info = alice
         .identity_create("alice".to_string(), false, false)
         .unwrap();
@@ -1272,7 +1272,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     let dir = temp_dir("replay-legacy");
     write_fast_announce_config(&dir);
 
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
 
@@ -1352,7 +1352,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
 #[test]
 fn start_client_refused_returns_transport_error() {
     let dir = temp_dir("client-refused");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("bob".to_string(), false, false)
         .unwrap();
 
@@ -1386,7 +1386,7 @@ fn start_client_refused_returns_transport_error() {
 #[test]
 fn history_returns_merged_inbox_outbox_sorted() {
     let dir = temp_dir("hist-merge");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     let store_dir = dir.join("alice");
     std::fs::create_dir_all(&store_dir).unwrap();
     {
@@ -1435,7 +1435,7 @@ fn history_returns_merged_inbox_outbox_sorted() {
 #[test]
 fn history_skips_legacy_null_content_outbox_row() {
     let dir = temp_dir("hist-legacy");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     let store_dir = dir.join("bob");
     std::fs::create_dir_all(&store_dir).unwrap();
     {
@@ -1460,7 +1460,7 @@ fn history_skips_legacy_null_content_outbox_row() {
 #[test]
 fn history_empty_when_no_store() {
     let dir = temp_dir("hist-empty");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     let items = api.history("ghost".to_string(), 10).unwrap();
     assert!(items.is_empty());
     std::fs::remove_dir_all(&dir).ok();

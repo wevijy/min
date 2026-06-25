@@ -20,7 +20,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 #[test]
 fn identity_create_then_load_roundtrips_hash() {
     let dir = temp_dir("roundtrip");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     let created = api
         .identity_create("alice".to_string(), false, false)
@@ -41,7 +41,7 @@ fn identity_create_then_load_roundtrips_hash() {
 #[test]
 fn identity_create_refuses_overwrite_without_force() {
     let dir = temp_dir("overwrite");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
@@ -59,7 +59,7 @@ fn identity_create_refuses_overwrite_without_force() {
 #[test]
 fn identity_create_with_force_overwrites() {
     let dir = temp_dir("force");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     let first = api
         .identity_create("alice".to_string(), false, false)
@@ -78,7 +78,7 @@ fn identity_create_with_force_overwrites() {
 #[test]
 fn identity_load_missing_returns_not_found() {
     let dir = temp_dir("missing");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     let err = api.identity_load("ghost".to_string()).unwrap_err();
     assert!(
@@ -96,7 +96,7 @@ fn identity_list_returns_sorted_hashed_stems() {
     // и что non-identity файлы не попадают в выборку. Human-name → hash
     // mapping (если/когда понадобится UI) = отдельная задача.
     let dir = temp_dir("list");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     api.identity_create("charlie".to_string(), false, false)
         .unwrap();
@@ -140,7 +140,7 @@ fn legacy_named_identity_migrates_on_load() {
 
     // load через FFI триггерит миграцию (identity_path → migrate +
     // hashed_stem).
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     let info = api.identity_load(name.clone()).unwrap();
     assert_eq!(info.identity_hash_hex, hex::encode(want_hash));
 
@@ -171,7 +171,7 @@ fn install_salt_file_is_created_and_stable() {
     // НЕ перегенерируется при повторных вызовах (иначе пути менялись бы
     // и identity нельзя было бы найти).
     let dir = temp_dir("salt-stable");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("a".to_string(), false, false).unwrap();
     let salt1 = std::fs::read(dir.join(".identity_salt")).unwrap();
     assert_eq!(salt1.len(), 16);
@@ -196,7 +196,7 @@ fn install_salt_file_is_created_and_stable() {
 fn identity_list_on_missing_dir_is_empty() {
     let dir = temp_dir("nodir");
     std::fs::remove_dir_all(&dir).ok();
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     let names = api.identity_list().unwrap();
     assert!(names.is_empty());
@@ -210,7 +210,7 @@ fn identity_rename_moves_identity_seed_and_db() {
     // вручную кладём `<old>/messages.db`, переименовываем и проверяем перенос
     // всех трёх артефактов + сохранение identity-hash (rename, не reseed).
     let dir = temp_dir("rename-move");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![3u8; 32]));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![3u8; 32])).unwrap();
 
     let created = api
         .identity_create("alice".to_string(), false, false)
@@ -255,7 +255,7 @@ fn identity_rename_moves_identity_seed_and_db() {
 #[test]
 fn identity_rename_missing_source_is_not_found() {
     let dir = temp_dir("rename-missing");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     let err = api
         .identity_rename("ghost".to_string(), "whatever".to_string())
         .unwrap_err();
@@ -266,7 +266,7 @@ fn identity_rename_missing_source_is_not_found() {
 #[test]
 fn identity_rename_onto_existing_is_already_exists() {
     let dir = temp_dir("rename-collide");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
     api.identity_create("bob".to_string(), false, false)
@@ -283,7 +283,7 @@ fn identity_rename_onto_existing_is_already_exists() {
 #[test]
 fn identity_rename_same_name_is_noop_load() {
     let dir = temp_dir("rename-noop");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     let created = api
         .identity_create("alice".to_string(), false, false)
         .unwrap();
@@ -297,7 +297,7 @@ fn identity_rename_same_name_is_noop_load() {
 #[test]
 fn identity_rename_rejects_bad_target_name() {
     let dir = temp_dir("rename-badname");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
     let err = api
@@ -312,7 +312,7 @@ fn identity_rename_rejects_bad_target_name() {
 #[test]
 fn identity_create_returns_mnemonic_load_does_not() {
     let dir = temp_dir("mnem-surface");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     let created = api
         .identity_create("alice".to_string(), false, false)
@@ -335,7 +335,7 @@ fn no_dek_means_no_recoverable_mnemonic() {
     // Честная граница: без device-DEK sealed-entropy не персистится
     // (plaintext entropy at-rest недопустим).
     let dir = temp_dir("mnem-nodek");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("bob".to_string(), false, false)
         .unwrap();
     let err = api.identity_mnemonic("bob".to_string()).unwrap_err();
@@ -346,7 +346,7 @@ fn no_dek_means_no_recoverable_mnemonic() {
 #[test]
 fn sealed_entropy_roundtrips_with_dek() {
     let dir = temp_dir("mnem-dek");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![7u8; 32]));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![7u8; 32])).unwrap();
 
     let created = api
         .identity_create("carol".to_string(), false, false)
@@ -370,7 +370,7 @@ fn sealed_entropy_roundtrips_with_dek() {
 #[test]
 fn identity_mnemonic_missing_identity_not_found() {
     let dir = temp_dir("mnem-ghost");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![1u8; 32]));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![1u8; 32])).unwrap();
     let err = api.identity_mnemonic("ghost".to_string()).unwrap_err();
     assert!(matches!(err, FfiError::NotFound(_)), "got {err:?}");
     std::fs::remove_dir_all(&dir).ok();
@@ -379,7 +379,7 @@ fn identity_mnemonic_missing_identity_not_found() {
 #[test]
 fn identity_create_rejects_path_separator_in_name() {
     let dir = temp_dir("badname");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None);
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     let err = api
         .identity_create("../escape".to_string(), false, false)

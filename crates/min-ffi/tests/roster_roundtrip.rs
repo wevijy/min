@@ -20,7 +20,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 fn create_channel_returns_invite_blob_owner_role() {
     let dir = temp_dir("create");
     let dek = vec![0x42u8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     api.identity_create("alice".into(), false, false).unwrap();
 
     let created = api
@@ -58,7 +58,7 @@ fn create_channel_returns_invite_blob_owner_role() {
 fn accept_invite_cross_identity_makes_subscriber_member_role() {
     let dir = temp_dir("accept");
     let dek = vec![0x55u8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     // Создаём две identity: alice (owner-канала) и bob (подписчик).
     api.identity_create("alice".into(), false, false).unwrap();
     api.identity_create("bob".into(), false, false).unwrap();
@@ -91,7 +91,7 @@ fn accept_invite_cross_identity_makes_subscriber_member_role() {
 fn accept_tampered_invite_rejected() {
     let dir = temp_dir("tamper");
     let dek = vec![0x66u8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     api.identity_create("alice".into(), false, false).unwrap();
     api.identity_create("bob".into(), false, false).unwrap();
 
@@ -111,7 +111,7 @@ fn accept_tampered_invite_rejected() {
 fn add_remove_member_by_hex_idempotent() {
     let dir = temp_dir("member");
     let dek = vec![0x77u8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     api.identity_create("owner".into(), false, false).unwrap();
     api.identity_create("subscriber".into(), false, false)
         .unwrap();
@@ -167,7 +167,7 @@ fn add_remove_member_by_hex_idempotent() {
 fn share_by_owner_succeeds_and_by_member_fails() {
     let dir = temp_dir("share");
     let dek = vec![0x88u8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     api.identity_create("alice".into(), false, false).unwrap();
     api.identity_create("bob".into(), false, false).unwrap();
 
@@ -199,7 +199,7 @@ fn share_by_owner_succeeds_and_by_member_fails() {
 fn delete_cascades_members() {
     let dir = temp_dir("delete");
     let dek = vec![0x99u8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     api.identity_create("alice".into(), false, false).unwrap();
     api.identity_create("bob".into(), false, false).unwrap();
 
@@ -240,7 +240,7 @@ async fn post_by_non_owner_rejected_before_state_lock() {
     // (НЕ NotRunning) — гейт раньше state.lock().
     let dir = temp_dir("post-perm");
     let dek = vec![0xCCu8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     api.identity_create("alice".into(), false, false).unwrap();
     api.identity_create("bob".into(), false, false).unwrap();
 
@@ -266,7 +266,7 @@ async fn post_by_non_owner_rejected_before_state_lock() {
 #[tokio::test]
 async fn post_on_unknown_roster_returns_not_found() {
     let dir = temp_dir("post-404");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0xDDu8; 32]));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0xDDu8; 32])).unwrap();
     api.identity_create("alice".into(), false, false).unwrap();
     let err = api
         .roster_post("alice".into(), "00".repeat(16), "x".into())
@@ -282,7 +282,7 @@ async fn post_by_owner_with_no_members_returns_empty_send_ids() {
     // НЕ доходит до state.lock (loop по members сразу пуст ⇒ Ok(vec![])).
     let dir = temp_dir("post-empty");
     let dek = vec![0xEEu8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     api.identity_create("alice".into(), false, false).unwrap();
     let created = api
         .roster_create("alice".into(), "solo".into(), FfiRosterPolicy::Channel)
@@ -307,7 +307,7 @@ async fn post_by_owner_with_members_but_node_off_returns_not_running() {
     // ДОШЛИ до wire-fan-out (не отрезаны permission-гейтом).
     let dir = temp_dir("post-notrun");
     let dek = vec![0xFFu8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     api.identity_create("alice".into(), false, false).unwrap();
     api.identity_create("bob".into(), false, false).unwrap();
 
@@ -335,7 +335,7 @@ async fn post_by_owner_with_members_but_node_off_returns_not_running() {
 #[test]
 fn bad_roster_id_hex_returns_invalid_argument() {
     let dir = temp_dir("badhex");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0xAA; 32]));
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0xAA; 32])).unwrap();
     api.identity_create("a".into(), false, false).unwrap();
 
     let err = api

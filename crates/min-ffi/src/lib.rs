@@ -555,7 +555,7 @@ pub fn backup_import_parse(blob: Vec<u8>, secret: BackupSecret) -> Result<Backup
     let (sign_seed, enc_seed) = mnemonic::derive_seeds(&parts.entropy);
     let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
     Ok(BackupContent {
-        identity: build_identity_info(&parts.name, &id, None),
+        identity: build_identity_info(&parts.name, &id, None)?,
         name: parts.name,
         dek: parts.dek.to_vec(),
         entropy: parts.entropy.to_vec(),
@@ -1791,19 +1791,21 @@ pub struct NodeMetrics {
 #[uniffi::export(async_runtime = "tokio")]
 impl NodeApi {
     #[uniffi::constructor]
-    pub fn new(config_dir: String, dek: Option<Vec<u8>>) -> Arc<Self> {
+    pub fn new(config_dir: String, dek: Option<Vec<u8>>) -> Result<Arc<Self>, FfiError> {
         // FT-net bug-1 diagnostics: один раз направляем tracing → logcat
         // (no-op на не-android). NodeApi — app-scoped singleton ⇒ вызов
         // на старте процесса, до discovery.
         init_android_tracing();
         // DEK приходит из НАШЕГО Android Keystore (Slice 3) — всегда ровно
-        // 32B (AES-256). Неверная длина = баг вызывающего → loud panic
-        // (консистентно со стилем `.expect` ниже; не silent-downgrade
-        // шифрования, не Result-blast-radius на 9 call-site + UniFFI).
-        let dek = dek.map(|d| {
-            <[u8; 32]>::try_from(d.as_slice())
-                .expect("SEC-1 DEK must be exactly 32 bytes (AES-256)")
-        });
+        // 32B (AES-256). Неверная длина = баг вызывающего → FfiError
+        // (под panic=abort это убивало процесс вместо возврата ошибки).
+        let dek = dek
+            .map(|d| {
+                <[u8; 32]>::try_from(d.as_slice()).map_err(|_| {
+                    FfiError::InvalidArgument("SEC-1 DEK must be exactly 32 bytes (AES-256)".into())
+                })
+            })
+            .transpose()?;
         // Кэп worker'ов на 2 — мобильному устройству избыточный параллелизм
         // не нужен (узел в основном I/O-bound), а в parallel тестах
         // `num_cpus`-default уровня раздул бы общее число worker'ов до
@@ -1812,8 +1814,8 @@ impl NodeApi {
             .worker_threads(2)
             .enable_all()
             .build()
-            .expect("failed to create tokio runtime");
-        Arc::new(Self {
+            .map_err(|e| FfiError::Transport(format!("failed to create tokio runtime: {e}")))?;
+        Ok(Arc::new(Self {
             config_dir: PathBuf::from(config_dir),
             dek: std::sync::Mutex::new(dek.map(Zeroizing::new)),
             runtime: std::sync::Mutex::new(Some(runtime)),
@@ -1823,7 +1825,7 @@ impl NodeApi {
             ble_inbound: Mutex::new(None),
             ble_outbound: Mutex::new(None),
             metrics: Arc::new(Metrics::default()),
-        })
+        }))
     }
 
     /// PROD-OBS-CRASH Part 2: snapshot счётчиков rx/tx/dropped/spooled
@@ -1863,7 +1865,7 @@ impl NodeApi {
         // device-DEK: plaintext entropy at-rest недопустим (честно: без
         // DEK мнемоника отдаётся лишь сейчас, повторно не восстановима).
         self.write_sealed_entropy(&name, &phrase, force)?;
-        Ok(build_identity_info(&name, &id, Some(phrase)))
+        Ok(build_identity_info(&name, &id, Some(phrase))?)
     }
 
     pub fn identity_load(&self, name: String) -> Result<IdentityInfo, FfiError> {
@@ -1872,7 +1874,7 @@ impl NodeApi {
             return Err(FfiError::NotFound(name));
         }
         let id = self.read_identity(&path)?;
-        Ok(build_identity_info(&name, &id, None))
+        Ok(build_identity_info(&name, &id, None)?)
     }
 
     /// FT-4: переименовать identity (`old_name` → `new_name`). Имя — первичный
@@ -1946,7 +1948,7 @@ impl NodeApi {
             }
         }
         let id = self.read_identity(&new_id)?;
-        Ok(build_identity_info(&new_name, &id, None))
+        Ok(build_identity_info(&new_name, &id, None)?)
     }
 
     /// Повторно показать backup-мнемонику (identity создана моделью A и
@@ -4070,18 +4072,22 @@ fn parse_member_identity_hex(s: &str) -> Result<Vec<u8>, FfiError> {
     Ok(v)
 }
 
-fn build_identity_info(name: &str, id: &PrivateIdentity, mnemonic: Option<String>) -> IdentityInfo {
+fn build_identity_info(
+    name: &str,
+    id: &PrivateIdentity,
+    mnemonic: Option<String>,
+) -> Result<IdentityInfo, FfiError> {
     let pub_id = id.public();
     let dest = Destination::single_input(&pub_id, LXMF_APP, LXMF_ASPECTS)
-        .expect("lxmf/delivery destination is constant-valid");
-    IdentityInfo {
+        .map_err(|e| FfiError::Identity(format!("lxmf destination: {e}")))?;
+    Ok(IdentityInfo {
         name: name.to_string(),
         identity_hash_hex: pub_id.hex_hash(),
         destination_hash_hex: dest.hex_hash(),
         public_key_hex: hex::encode(pub_id.to_bytes()),
         hybrid_identity_hex: hex::encode(id.public_hybrid_bytes()),
         mnemonic,
-    }
+    })
 }
 
 #[cfg(test)]
