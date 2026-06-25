@@ -246,6 +246,17 @@ class MinApp : Application() {
         get() = prefs.getBoolean(KEY_BLE_ON, false)
         set(value) = prefs.edit().putBoolean(KEY_BLE_ON, value).apply()
 
+    /**
+     * ANDROID-TCP-CLIENT: активен ли исходящий TCP-клиент к [lastNodeAddress].
+     * Третий взаимоисключающий транспорт-режим (один FFI node_loop за раз):
+     * включение TCP гасит wifiOn/bleOn и наоборот. Персистится, чтобы
+     * START_STICKY-рестарт сервиса (null-intent) пере-армировал TCP-клиент
+     * так же, как wifi/ble. Адрес пира — в [lastNodeAddress] (не дублируем).
+     */
+    var tcpOn: Boolean
+        get() = prefs.getBoolean(KEY_TCP_ON, false)
+        set(value) = prefs.edit().putBoolean(KEY_TCP_ON, value).apply()
+
     companion object {
         const val PREFS = "min_prefs"
         const val KEY_ONBOARDED = "onboarded"
@@ -257,6 +268,7 @@ class MinApp : Application() {
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default OFF)
         const val KEY_BLE_ON = "ble_on" // FT-net4 bug-3 (default OFF)
+        const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
 
         fun from(context: Context): MinApp = context.applicationContext as MinApp
     }
