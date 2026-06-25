@@ -22,8 +22,8 @@ fn pqxdh_hybrid_secret() -> [u8; pqxdh::PQXDH_HYBRID_SECRET_LEN] {
     let (resp_secret, response) =
         pqxdh::responder_complete(&bundle, context).expect("responder complete");
     let init_secret = pqxdh::initiator_finish(eph, &response, context).expect("initiator finish");
-    assert_eq!(resp_secret, init_secret, "hybrid secrets must match");
-    init_secret
+    assert_eq!(*resp_secret, *init_secret, "hybrid secrets must match");
+    *init_secret
 }
 
 #[test]

@@ -112,7 +112,7 @@ impl HandshakeInitiator {
             .take()
             .ok_or_else(|| RatchetError::Library("identity уже потреблена".into()))?;
         // PSK id создан Bob'ом — импортируем секрет под тем же id.
-        let psk_handle = identity.import_external_psk(&psk_id_bytes, &hybrid)?;
+        let psk_handle = identity.import_external_psk(&psk_id_bytes, &hybrid[..])?;
 
         let mut session = Session::create_group(identity)?;
         session.propose_external_psk(&psk_handle)?;
@@ -162,7 +162,7 @@ impl HandshakeResponder {
         let mut label = [0u8; PSK_LABEL_LEN];
         getrandom::fill(&mut label)
             .map_err(|e| RatchetError::Library(format!("getrandom psk_label: {e}")))?;
-        let psk_handle = identity_ref.register_new_external_psk(label.to_vec(), &hybrid)?;
+        let psk_handle = identity_ref.register_new_external_psk(label.to_vec(), &hybrid[..])?;
         let psk_id_bytes = psk_handle.id_bytes()?;
 
         let kp_bytes = identity_ref.keypackage()?;

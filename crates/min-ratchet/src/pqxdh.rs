@@ -29,7 +29,7 @@ use ml_kem::{Ciphertext, Decapsulate, Encapsulate, Kem, KeyExport, MlKem1024, Tr
 use rand_core::{TryCryptoRng, TryRng};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret as X25519Secret};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::RatchetError;
 
@@ -81,9 +81,21 @@ type MlkemEk = mlk::EncapsulationKey;
 type MlkemCt = Ciphertext<MlKem1024>;
 
 /// Эфемерное состояние инициатора PQXDH. Уничтожается после `complete`.
+///
+/// Zeroize approach: `MlkemDk` implements `ZeroizeOnDrop` (but not `Zeroize`
+/// directly), so `#[derive(ZeroizeOnDrop)]` cannot be used on the whole struct.
+/// Instead we provide a manual `Drop` that zeroizes `x25519_priv` explicitly;
+/// `mlkem_dk` is zeroized by its own `ZeroizeOnDrop` impl when dropped.
 pub struct InitiatorEphemeral {
     x25519_priv: X25519Secret,
     mlkem_dk: MlkemDk,
+}
+
+impl Drop for InitiatorEphemeral {
+    fn drop(&mut self) {
+        self.x25519_priv.zeroize();
+        // mlkem_dk is zeroized by its own ZeroizeOnDrop impl.
+    }
 }
 
 /// Public-bundle инициатора, передаётся ответчику.
@@ -208,7 +220,7 @@ pub fn initiator_start() -> (InitiatorEphemeral, InitiatorBundle) {
 pub fn responder_complete(
     bundle: &InitiatorBundle,
     context: &[u8],
-) -> Result<([u8; PQXDH_HYBRID_SECRET_LEN], ResponderResponse), RatchetError> {
+) -> Result<(Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>, ResponderResponse), RatchetError> {
     let ek_arr = <Key<MlkemEk>>::try_from(&bundle.mlkem_ek[..])
         .map_err(|_| RatchetError::Library("ml-kem ek длина не 1568".into()))?;
     let ek = <MlkemEk as TryKeyInit>::new(&ek_arr)
@@ -245,7 +257,7 @@ pub fn initiator_finish(
     eph: InitiatorEphemeral,
     response: &ResponderResponse,
     context: &[u8],
-) -> Result<[u8; PQXDH_HYBRID_SECRET_LEN], RatchetError> {
+) -> Result<Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>, RatchetError> {
     let ct: MlkemCt =
         <Array<u8, <MlKem1024 as Kem>::CiphertextSize>>::try_from(&response.mlkem_ct[..])
             .map_err(|_| RatchetError::Library("ml-kem ct длина не 1568".into()))?;
@@ -277,7 +289,7 @@ pub fn link_handshake_context(link_id: &[u8; 16], suite_tag: u8, lr_wire: &[u8])
     ctx
 }
 
-fn hkdf_combine(x_ss: &[u8], mlkem_ss: &[u8], context: &[u8]) -> [u8; PQXDH_HYBRID_SECRET_LEN] {
+fn hkdf_combine(x_ss: &[u8], mlkem_ss: &[u8], context: &[u8]) -> Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]> {
     // WIRE-CRYPTO-2 S6-A3/R3: `context` (публичные transcript/binding-данные)
     // идёт в HKDF **info**, НЕ в ikm. ikm = ТОЛЬКО секреты `x_ss ‖ mlkem_ss`
     // (оба фикс-32B ⇒ граница неоднозначной быть не может). Это и есть
@@ -295,8 +307,8 @@ fn hkdf_combine(x_ss: &[u8], mlkem_ss: &[u8], context: &[u8]) -> [u8; PQXDH_HYBR
     let mut info = Vec::with_capacity(context.len() + PQXDH_INFO.len());
     info.extend_from_slice(context);
     info.extend_from_slice(PQXDH_INFO);
-    let mut out = [0u8; PQXDH_HYBRID_SECRET_LEN];
-    h.expand(&info, &mut out)
+    let mut out = Zeroizing::new([0u8; PQXDH_HYBRID_SECRET_LEN]);
+    h.expand(&info, out.as_mut())
         .expect("HKDF-SHA256 expand 32 bytes не должен падать");
     out
 }
