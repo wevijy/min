@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -37,6 +38,7 @@ fun SettingsScreen(
     onOpenIdentity: () -> Unit,
     onOpenNet: () -> Unit,
     onOpenPrivacy: () -> Unit,
+    onOpenInterface: () -> Unit,
     onOpenRecoveryBackup: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
@@ -73,16 +75,18 @@ fun SettingsScreen(
                 Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3)
             }
             Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
-                SettingsRow(MinIcons.User, R.string.s_account, R.string.s_account_sub, onOpenIdentity)
-                SettingsRow(MinIcons.Sliders, R.string.s_net, R.string.s_net_sub, onOpenNet)
-                SettingsRow(MinIcons.Shield, R.string.s_privacy, R.string.s_privacy_sub, onOpenPrivacy)
+                SettingsRow(MinIcons.User, MaterialTheme.colorScheme.primary, R.string.s_account, R.string.s_account_sub, onOpenIdentity)
+                SettingsRow(MinIcons.Sliders, MaterialTheme.minColors.ok, R.string.s_net, R.string.s_net_sub, onOpenNet)
+                SettingsRow(MinIcons.Shield, MaterialTheme.colorScheme.error, R.string.s_privacy, R.string.s_privacy_sub, onOpenPrivacy)
+                SettingsRow(MinIcons.Eye, MaterialTheme.minColors.accent, R.string.s_interface, R.string.s_interface_sub, onOpenInterface)
                 SettingsRow(
                     MinIcons.Copy,
+                    MaterialTheme.colorScheme.primary,
                     R.string.s_recovery_backup,
                     R.string.s_recovery_backup_sub,
                     onOpenRecoveryBackup,
                 )
-                SettingsRow(MinIcons.Info, R.string.s_about, R.string.s_about_sub, onOpenAbout)
+                SettingsRow(MinIcons.Info, MaterialTheme.minColors.text2, R.string.s_about, R.string.s_about_sub, onOpenAbout)
             }
         }
         BottomTabBar(current = current, onTab = onTab)
@@ -90,7 +94,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsRow(icon: ImageVector, title: Int, sub: Int, onClick: () -> Unit) {
+private fun SettingsRow(icon: ImageVector, tile: Color, title: Int, sub: Int, onClick: () -> Unit) {
     MinRow(
         title = stringResource(title),
         subtitle = stringResource(sub),
@@ -98,12 +102,12 @@ private fun SettingsRow(icon: ImageVector, title: Int, sub: Int, onClick: () -> 
         left = {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.minColors.surface2),
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tile.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Icon(icon, null, tint = tile, modifier = Modifier.size(20.dp))
             }
         },
         right = { Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3) },

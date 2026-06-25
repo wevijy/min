@@ -94,6 +94,23 @@
     <string name="s_net_sub">Транспорты, адрес узла, ретранслятор</string>
     <string name="s_about">О приложении</string>
     <string name="s_about_sub">Версия, лицензия, наши обязательства</string>
+    <string name="s_interface">Интерфейс</string>
+    <string name="s_interface_sub">Тема, цвет акцента, размер текста</string>
+    <!-- interface sub-screen (M4 design-first shell) -->
+    <string name="iface_title">Интерфейс</string>
+    <string name="iface_appearance">Оформление</string>
+    <string name="iface_accent">Цвет акцента</string>
+    <string name="iface_dark_theme">Тёмная тема</string>
+    <string name="iface_wallpaper">Обои чата</string>
+    <string name="iface_wallpaper_sub">Фон ленты сообщений</string>
+    <string name="iface_text_size">Размер текста</string>
+    <string name="iface_messages">Сообщения</string>
+    <string name="iface_delivery">Статусы доставки</string>
+    <string name="iface_delivery_min">Минимально</string>
+    <string name="iface_delivery_full">Подробно</string>
+    <string name="iface_show_read">Показывать прочитано</string>
+    <string name="iface_show_read_sub">Галочки прочтения в чатах</string>
+    <string name="iface_autoplay">Автовоспроизведение кружков</string>
     <!-- U6 FT-8: экран «О приложении» -->
     <string name="about_title">О приложении</string>
     <string name="about_version">Версия</string>

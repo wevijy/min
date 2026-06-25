@@ -31,6 +31,7 @@ import org.min.android.ui.privacy.PrivacySettingsScreen
 import org.min.android.ui.recovery.RecoverySettingsScreen
 import org.min.android.ui.rosters.RosterViewScreen
 import org.min.android.ui.rosters.RostersScreen
+import org.min.android.ui.settings.InterfaceSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
 import org.min.android.ui.verify.VerifyScreen
@@ -42,6 +43,7 @@ object Routes {
     const val NET = "net"
     const val APPLOCK = "applock"
     const val PRIVACY = "privacy" // U6 FT-9: хаб (applock + blocked + scrsec)
+    const val INTERFACE = "interface" // UI-REDESIGN M4: оформление (design-first shell)
     const val RECOVERY = "recovery" // IDEXPORT #1: set/change pass + logout
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
     const val RECOVERY_BACKUP = "recovery_backup" // U6 FT-10: хаб (recovery + backup)
@@ -132,6 +134,7 @@ fun MinNavGraph(
                     onOpenIdentity = { navController.navigate(Routes.IDENTITY) },
                     onOpenNet = { navController.navigate(Routes.NET) },
                     onOpenPrivacy = { navController.navigate(Routes.PRIVACY) },
+                    onOpenInterface = { navController.navigate(Routes.INTERFACE) },
                     onOpenRecoveryBackup = { navController.navigate(Routes.RECOVERY_BACKUP) },
                     onOpenAbout = { navController.navigate(Routes.ABOUT) },
                 )
@@ -149,6 +152,9 @@ fun MinNavGraph(
                 onOpenAppLock = { navController.navigate(Routes.APPLOCK) },
                 onOpenBlocked = { navController.navigate(Routes.BLOCKED) },
             )
+        }
+        composable(Routes.INTERFACE) {
+            InterfaceSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.RECOVERY) {
             RecoverySettingsScreen(onBack = { navController.popBackStack() })

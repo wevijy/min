@@ -94,6 +94,23 @@
     <string name="s_net_sub">Transports, node address, relay</string>
     <string name="s_about">About</string>
     <string name="s_about_sub">Version, license, our commitments</string>
+    <string name="s_interface">Interface</string>
+    <string name="s_interface_sub">Theme, accent color, text size</string>
+    <!-- interface sub-screen (M4 design-first shell) -->
+    <string name="iface_title">Interface</string>
+    <string name="iface_appearance">Appearance</string>
+    <string name="iface_accent">Accent color</string>
+    <string name="iface_dark_theme">Dark theme</string>
+    <string name="iface_wallpaper">Chat wallpaper</string>
+    <string name="iface_wallpaper_sub">Message feed background</string>
+    <string name="iface_text_size">Text size</string>
+    <string name="iface_messages">Messages</string>
+    <string name="iface_delivery">Delivery status</string>
+    <string name="iface_delivery_min">Minimal</string>
+    <string name="iface_delivery_full">Detailed</string>
+    <string name="iface_show_read">Show read receipts</string>
+    <string name="iface_show_read_sub">Read marks in chats</string>
+    <string name="iface_autoplay">Autoplay video notes</string>
     <!-- U6 FT-8: About screen -->
     <string name="about_title">About</string>
     <string name="about_version">Version</string>
