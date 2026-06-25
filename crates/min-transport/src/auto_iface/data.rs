@@ -16,8 +16,12 @@ use tracing::{trace, warn};
 
 use crate::tcp_client::{try_parse_packet, IncomingPacket};
 
-/// Reticulum max packet ≈ 500B (MTU floor для LoRa), но запас берём щедрый.
-const RECV_BUF: usize = 4096;
+/// PQ-hybrid announce (S8c: 2016B identity ‖ ML-DSA-65 sig) даёт data-пакеты
+/// до ~5.5 КБ. Буфер 4096 обрезал UDP-датаграмму на recv (UDP отбрасывает
+/// хвост) → announce-парс падал «слишком короткий буфер: 4096, минимум 5428».
+/// Берём 64 КБ (= TCP `MAX_PENDING_FRAME`; UDP datagram max 65507) — ни один
+/// валидный пакет не усекается.
+const RECV_BUF: usize = 64 * 1024;
 
 /// Построить unicast IPv6 UDP-сокет на `port` для приёма data-пакетов.
 ///
