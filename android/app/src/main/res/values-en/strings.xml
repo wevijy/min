@@ -160,6 +160,9 @@
     <string name="chat_send_hint">Will be sent over local mesh</string>
     <string name="chat_unverified">unverified</string>
     <string name="chat_empty">No messages yet</string>
+    <!-- UI-REDESIGN M2: date-pill separators -->
+    <string name="chat_date_today">Today</string>
+    <string name="chat_date_yesterday">Yesterday</string>
     <!-- MSGR-BLOCK (mute-only): toggle in chat header menu -->
     <string name="chat_mute_notifs">Mute notifications</string>
     <string name="qr_title">Your QR code</string>

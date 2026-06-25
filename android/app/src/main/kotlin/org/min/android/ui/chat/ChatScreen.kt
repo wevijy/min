@@ -4,6 +4,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +76,9 @@ fun ChatScreen(
     val verifyRev by nodeVm.verifyRev.collectAsState()
     val verified = remember(peerHashHex, verifyRev) { nodeVm.isContactVerified(peerHashHex) }
     val messages = ui.messages[peerHashHex].orEmpty()
+    // UI-REDESIGN M2: подписи date-pill разделителей.
+    val todayStr = stringResource(R.string.chat_date_today)
+    val yesterdayStr = stringResource(R.string.chat_date_yesterday)
     var draft by rememberSaveable { mutableStateOf("") }
     // MSGR-EPHEMERAL E1b-UI: per-chat TTL «исчезающих». Сид из sealed-
     // prefs; re-seed при смене чата (ключ peerHashHex). Этот экран —
@@ -203,7 +209,8 @@ fun ChatScreen(
             IconButton(onClick = onBack) {
                 Icon(MinIcons.Back, "Назад", tint = MaterialTheme.colorScheme.onSurface)
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Avatar(name = peerName, size = 38.dp)
+            Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         peerName,
@@ -231,21 +238,33 @@ fun ChatScreen(
                         style = MaterialTheme.typography.labelMedium,
                     )
                 } else {
-                    Text(
-                        stringResource(
-                            when (conn) {
-                                ConnStatus.CONNECTED -> R.string.chat_conn_online
-                                ConnStatus.CONNECTING -> R.string.chat_conn_connecting
-                                ConnStatus.OFFLINE -> R.string.chat_conn_offline
-                            },
-                        ),
-                        color = when (conn) {
-                            ConnStatus.CONNECTED -> MaterialTheme.minColors.ok
-                            ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
-                            ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                    val statusColor = when (conn) {
+                        ConnStatus.CONNECTED -> MaterialTheme.minColors.ok
+                        ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
+                        ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(statusColor),
+                        )
+                        Text(
+                            stringResource(
+                                when (conn) {
+                                    ConnStatus.CONNECTED -> R.string.chat_conn_online
+                                    ConnStatus.CONNECTING -> R.string.chat_conn_connecting
+                                    ConnStatus.OFFLINE -> R.string.chat_conn_offline
+                                },
+                            ),
+                            color = statusColor,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
             Box {
@@ -353,7 +372,6 @@ fun ChatScreen(
                     },
                 )
             }
-            Avatar(name = peerName, size = 32.dp)
         }
 
         if (messages.isEmpty()) {
@@ -370,10 +388,14 @@ fun ChatScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
             ) {
-                items(messages, key = { it.id }) { msg ->
+                itemsIndexed(messages, key = { _, m -> m.id }) { index, msg ->
                     if (msg.system) {
                         SystemLine(msg.text)
-                        return@items
+                        return@itemsIndexed
+                    }
+                    val prev = messages.getOrNull(index - 1)
+                    if (prev == null || !sameDay(prev.timeMs, msg.timeMs)) {
+                        DatePill(dateLabel(msg.timeMs, todayStr, yesterdayStr))
                     }
                     // FT-net3 bug-1: цитата удалённого НЕ должна раскрывать
                     // его содержимое. Bubble рендерит плейсхолдер по deletedAtMs,
@@ -467,12 +489,15 @@ fun ChatScreen(
                 }
             }
         }
-        // input
+        // input — UI-REDESIGN M2: glass-pill (design-track)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                .border(1.dp, MaterialTheme.minColors.border, RoundedCornerShape(26.dp))
+                .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box {
@@ -523,8 +548,8 @@ fun ChatScreen(
                 maxLines = 4,
                 shape = RoundedCornerShape(20.dp),
                 colors = TextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.minColors.surface2,
-                    unfocusedContainerColor = MaterialTheme.minColors.surface2,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
@@ -634,4 +659,45 @@ private fun SystemLine(text: String) {
             textAlign = TextAlign.Center,
         )
     }
+}
+
+/**
+ * UI-REDESIGN M2: центрированная «пилюля»-разделитель дат (Telegram-style).
+ */
+@Composable
+private fun DatePill(label: String) {
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(13.dp))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
+                .padding(horizontal = 13.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.minColors.text2,
+            )
+        }
+    }
+}
+
+/** Один ли календарный день у двух epoch-ms таймстампов (локальная зона). */
+private fun sameDay(a: Long, b: Long): Boolean {
+    val ca = java.util.Calendar.getInstance().apply { timeInMillis = a }
+    val cb = java.util.Calendar.getInstance().apply { timeInMillis = b }
+    return ca.get(java.util.Calendar.YEAR) == cb.get(java.util.Calendar.YEAR) &&
+        ca.get(java.util.Calendar.DAY_OF_YEAR) == cb.get(java.util.Calendar.DAY_OF_YEAR)
+}
+
+/** Подпись date-pill: «Сегодня»/«Вчера»/«d MMMM». */
+private fun dateLabel(ms: Long, today: String, yesterday: String): String {
+    val now = System.currentTimeMillis()
+    if (sameDay(ms, now)) return today
+    if (sameDay(ms, now - 86_400_000L)) return yesterday
+    return java.text.SimpleDateFormat("d MMMM", java.util.Locale.getDefault())
+        .format(java.util.Date(ms))
 }

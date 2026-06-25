@@ -163,6 +163,9 @@
     <string name="chat_send_hint">Будет отправлено через локальную сеть</string>
     <string name="chat_unverified">не проверено</string>
     <string name="chat_empty">Сообщений пока нет</string>
+    <!-- UI-REDESIGN M2: date-pill разделители -->
+    <string name="chat_date_today">Сегодня</string>
+    <string name="chat_date_yesterday">Вчера</string>
     <!-- MSGR-BLOCK (mute-only): тоггл в header-меню чата -->
     <string name="chat_mute_notifs">Без уведомлений</string>
     <string name="qr_title">Ваш QR-код</string>
