@@ -7,15 +7,9 @@
     <string name="onb_tag">Stay in touch when networks go down</string>
     <string name="onb_pitch">Messages over Wi-Fi and Bluetooth — even with no internet.\nNo phone number, no account, no servers.</string>
     <string name="onb_start">Get started</string>
-    <string name="onb_next">Continue</string>
-    <string name="onb_skip">Skip</string>
     <string name="onb_name_label">Your name</string>
     <string name="onb_name_hint">How others nearby will see you</string>
-    <string name="onb_identity_ready">Done</string>
-    <string name="onb_identity_body">Your identity has been\ncreated on this device.\nNo one, including us,\nhas access to it.</string>
     <string name="onb_gen_keys">Creating your keys…</string>
-    <string name="onb_add_contact">Show this QR to a friend nearby —\nor scan theirs.</string>
-    <string name="onb_scan_qr">Scan a QR</string>
     <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
     <string name="onb_backup_title">Your backup phrase</string>
     <string name="onb_backup_hint">This is the only way to recover your account. Write the words down offline, in order, and keep them safe.</string>

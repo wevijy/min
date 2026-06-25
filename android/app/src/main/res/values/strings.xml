@@ -7,15 +7,9 @@
     <string name="onb_tag">Связь, когда сеть не работает</string>
     <string name="onb_pitch">Сообщения через Wi-Fi и Bluetooth — даже без интернета.\nБез номера телефона, без аккаунта, без серверов.</string>
     <string name="onb_start">Начать</string>
-    <string name="onb_next">Дальше</string>
-    <string name="onb_skip">Пропустить</string>
     <string name="onb_name_label">Ваше имя</string>
     <string name="onb_name_hint">Как вас увидят рядом</string>
-    <string name="onb_identity_ready">Готово</string>
-    <string name="onb_identity_body">Ваш идентификатор создан\nна этом устройстве.\nНикто, включая нас,\nне имеет к нему доступа.</string>
     <string name="onb_gen_keys">Создаём ваши ключи…</string>
-    <string name="onb_add_contact">Покажите этот QR другу рядом —\nили отсканируйте его QR.</string>
-    <string name="onb_scan_qr">Сканировать чужой QR</string>
     <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
     <string name="onb_backup_title">Ваша backup-фраза</string>
     <string name="onb_backup_hint">Это единственный способ восстановить аккаунт. Запишите слова офлайн по порядку и храните в надёжном месте.</string>
