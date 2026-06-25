@@ -105,6 +105,13 @@
     <string name="iface_show_read">Показывать прочитано</string>
     <string name="iface_show_read_sub">Галочки прочтения в чатах</string>
     <string name="iface_autoplay">Автовоспроизведение кружков</string>
+    <!-- IFACE-BACKING: режим темы + пресеты обоев -->
+    <string name="iface_theme_system">Система</string>
+    <string name="iface_theme_light">Светлая</string>
+    <string name="iface_theme_dark">Тёмная</string>
+    <string name="iface_wallpaper_none">Нет</string>
+    <string name="iface_wallpaper_warm">Тёплые</string>
+    <string name="iface_wallpaper_cool">Прохладные</string>
     <!-- U6 FT-8: экран «О приложении» -->
     <string name="about_title">О приложении</string>
     <string name="about_version">Версия</string>

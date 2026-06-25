@@ -63,6 +63,13 @@ import uniffi.min_ffi.AttachmentBlob
 fun Bubble(
     msg: ChatMsg,
     ephemeral: Boolean = false,
+    // IFACE-BACKING: показывать ли read-state (синяя ✓✓ прочтения). При false
+    // прочитанное визуально не отличается от доставленного.
+    showRead: Boolean = true,
+    // IFACE-BACKING: подробные статусы доставки. true = цветовое различие
+    // SENDING/DELIVERED/READ; false (минимально) = нейтральная галочка
+    // (FAILED всё равно красным — потерю нельзя скрывать).
+    deliveryDetailed: Boolean = true,
     // MSGR-ATTACH-progress: sender-side прогресс отправки крупного
     // вложения (Resource-over-Link) `[0.0..1.0]`. `null` = не показывать.
     // ChatScreen передаёт `ui.sendProgress[msg.sendId]`.
@@ -217,6 +224,9 @@ fun Bubble(
                         }.value
                     }
                     if (isVoice && voiceBytes != null) {
+                        // TODO autoplay: gate playback on InterfaceStore.autoplayNotes
+                        // when a voice/video-note auto-play trigger exists (chip is
+                        // tap-to-play only today — pref persisted, no trigger to gate).
                         VoicePlayerChip(
                             filename = fname,
                             bytes = voiceBytes,
@@ -333,17 +343,21 @@ fun Bubble(
                     style = MaterialTheme.typography.labelSmall,
                 )
                 if (mine) {
-                    // MSGR-READ: blue ✓✓ для прочитанных (readAtMs != null);
-                    // зелёное = доставлено-но-не-прочитано (DELIVERED + null);
-                    // красное = FAILED; серое = SENDING.
+                    // MSGR-READ + IFACE-BACKING: blue ✓✓ для прочитанных
+                    // (readAtMs != null) — только если showRead; красное =
+                    // FAILED; серое = SENDING. Минимальный режим
+                    // (!deliveryDetailed) гасит зелёное «доставлено» в
+                    // нейтральное (FAILED/SENDING сохраняются).
+                    val read = showRead && msg.readAtMs != null
                     val c = when {
                         msg.status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
                         msg.status == MsgStatus.SENDING -> MaterialTheme.minColors.text2
-                        msg.readAtMs != null -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.minColors.ok
+                        read -> MaterialTheme.colorScheme.primary
+                        deliveryDetailed -> MaterialTheme.minColors.ok
+                        else -> MaterialTheme.minColors.text2
                     }
                     val desc =
-                        if (msg.readAtMs != null) "READ"
+                        if (read) "READ"
                         else msg.status.name
                     Icon(
                         MinIcons.Check2,

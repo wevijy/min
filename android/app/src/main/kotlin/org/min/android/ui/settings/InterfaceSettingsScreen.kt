@@ -17,42 +17,39 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
+import org.min.android.InterfaceStore
+import org.min.android.MinApp
 import org.min.android.R
-import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.theme.AccentChoicesDark
+import org.min.android.ui.theme.AccentChoicesLight
+import org.min.android.ui.theme.LocalIsDarkTheme
 import org.min.android.ui.theme.minColors
 
 /**
- * UI-REDESIGN M4 «Интерфейс» — design-first визуальная оболочка оформления.
- * Контролы держат локальное (non-persisted) состояние; backing-фичи (тема,
- * read-receipt, delivery-detail, обои, размер текста, autoplay) подключаются
- * отдельной задачей «под дизайн» (решение автора 2026-06-25: сначала дизайн).
+ * UI-REDESIGN M4 «Интерфейс» + IFACE-BACKING: контролы оформления,
+ * подключённые к персистентному [InterfaceStore] (тема/акцент/размер текста/
+ * обои/read-receipt/delivery-detail/autoplay). Запись через store-сеттер
+ * сразу переживает рестарт и (для темы/акцента/размера) перекомпозирует весь
+ * UI через MainActivity. Autoplay — пока stub (нет триггера авто-проигрывания).
  */
 @Composable
 fun InterfaceSettingsScreen(onBack: () -> Unit) {
-    var accent by rememberSaveable { mutableIntStateOf(0) }
-    var darkTheme by rememberSaveable { mutableStateOf(true) }
-    var textSize by rememberSaveable { mutableIntStateOf(1) }
-    var deliveryDetailed by rememberSaveable { mutableStateOf(false) }
-    var showRead by rememberSaveable { mutableStateOf(true) }
-    var autoplayNotes by rememberSaveable { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val store = remember(ctx) { MinApp.from(ctx).interfaceStore }
 
     Column(
         modifier = Modifier
@@ -63,22 +60,32 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             SectionLabel(stringResource(R.string.iface_appearance))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                AccentRow(selected = accent, onSelect = { accent = it })
-                ToggleRow(
+                AccentRow(selected = store.accentIndex, onSelect = { store.setAccentIndex(it) })
+                SegmentRow(
                     title = stringResource(R.string.iface_dark_theme),
-                    on = darkTheme,
-                    onChange = { darkTheme = it },
+                    options = listOf(
+                        stringResource(R.string.iface_theme_system),
+                        stringResource(R.string.iface_theme_light),
+                        stringResource(R.string.iface_theme_dark),
+                    ),
+                    selected = store.themeMode.ordinal,
+                    onSelect = { store.setThemeMode(InterfaceStore.ThemeMode.entries[it]) },
                 )
-                NavRow(
+                SegmentRow(
                     title = stringResource(R.string.iface_wallpaper),
-                    subtitle = stringResource(R.string.iface_wallpaper_sub),
-                    onClick = {},
+                    options = listOf(
+                        stringResource(R.string.iface_wallpaper_none),
+                        stringResource(R.string.iface_wallpaper_warm),
+                        stringResource(R.string.iface_wallpaper_cool),
+                    ),
+                    selected = store.wallpaper,
+                    onSelect = { store.setWallpaper(it) },
                 )
                 SegmentRow(
                     title = stringResource(R.string.iface_text_size),
                     options = listOf("S", "M", "L"),
-                    selected = textSize,
-                    onSelect = { textSize = it },
+                    selected = store.textSize,
+                    onSelect = { store.setTextSize(it) },
                 )
             }
 
@@ -90,19 +97,19 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
                         stringResource(R.string.iface_delivery_min),
                         stringResource(R.string.iface_delivery_full),
                     ),
-                    selected = if (deliveryDetailed) 1 else 0,
-                    onSelect = { deliveryDetailed = it == 1 },
+                    selected = if (store.deliveryDetailed) 1 else 0,
+                    onSelect = { store.setDeliveryDetailed(it == 1) },
                 )
                 ToggleRow(
                     title = stringResource(R.string.iface_show_read),
                     subtitle = stringResource(R.string.iface_show_read_sub),
-                    on = showRead,
-                    onChange = { showRead = it },
+                    on = store.showRead,
+                    onChange = { store.setShowRead(it) },
                 )
                 ToggleRow(
                     title = stringResource(R.string.iface_autoplay),
-                    on = autoplayNotes,
-                    onChange = { autoplayNotes = it },
+                    on = store.autoplayNotes,
+                    onChange = { store.setAutoplayNotes(it) },
                 )
             }
             Spacer(modifier = Modifier.height(24.dp))
@@ -151,36 +158,11 @@ private fun ToggleRow(
 }
 
 @Composable
-private fun NavRow(title: String, subtitle: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                subtitle,
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-        Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3)
-    }
-}
-
-@Composable
 private fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
-    val swatches = listOf(
-        MaterialTheme.colorScheme.primary,
-        MaterialTheme.minColors.accent,
-        MaterialTheme.minColors.ok,
-        MaterialTheme.colorScheme.error,
-    )
+    // IFACE-BACKING: свотчи — стабильная accent-палитра (как в MinTheme-ремапе),
+    // НЕ живой colorScheme.primary: иначе выбранный акцент перезаписывал бы
+    // primary и свотч 0 дублировал бы выбранный цвет.
+    val swatches = if (LocalIsDarkTheme.current) AccentChoicesDark else AccentChoicesLight
     Row(
         modifier = Modifier
             .fillMaxWidth()

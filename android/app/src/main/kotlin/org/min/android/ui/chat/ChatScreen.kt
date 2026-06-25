@@ -57,11 +57,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import org.min.android.ConnStatus
 import org.min.android.MainActivity
+import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.connStatusOf
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
 
 @Composable
@@ -103,6 +105,9 @@ fun ChatScreen(
     // FIELD_IMAGE (малое opportunistic; большое → честный FAILED,
     // Resource-over-Link = R4b-integ carry).
     val ctx = LocalContext.current
+    // IFACE-BACKING: персистентные UI-настройки (обои фона + read/delivery-
+    // детализация пузырей). Snapshot-state → live-перекомпозиция при смене.
+    val iface = remember(ctx) { MinApp.from(ctx).interfaceStore }
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -196,7 +201,7 @@ fun ChatScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(chatWallpaperColor(iface.wallpaper, MaterialTheme.colorScheme.background)),
     ) {
         // header
         Row(
@@ -405,6 +410,10 @@ fun ChatScreen(
                     Bubble(
                         msg,
                         ephemeral = ttlSel != null,
+                        // IFACE-BACKING: read-receipt видимость + детализация
+                        // статуса доставки из персистентных настроек.
+                        showRead = iface.showRead,
+                        deliveryDetailed = iface.deliveryDetailed,
                         // MSGR-ATTACH-progress: прогресс крупных вложений
                         // (Resource-over-Link). sender-side: `mine` ⇒
                         // sendProgress[sendId]. receiver-side: `!mine` ⇒

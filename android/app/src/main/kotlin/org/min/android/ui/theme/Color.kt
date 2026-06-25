@@ -38,3 +38,14 @@ val PalADarkText2 = Color(0xFF8B95A0)
 val PalADarkText3 = Color(0xFF5C6670)
 val PalADarkBubbleMe = Color(0xFF2C5556)
 val PalADarkBubbleThem = Color(0xFF222B36)
+
+// IFACE-BACKING: 4 акцент-варианта (индекс 0..3) — порядок совпадает со
+// свотчами AccentRow (primary / accent / ok / error). Индекс 0 = бренд-primary
+// (без ремапа). MinTheme подменяет colorScheme.primary выбранным цветом.
+val AccentChoicesLight = listOf(PalALightPrimary, PalALightAccent, PalALightOk, PalALightErr)
+val AccentChoicesDark = listOf(PalADarkPrimary, PalADarkAccent, PalADarkOk, PalADarkErr)
+
+// IFACE-BACKING: обои чата (индекс 1..2; 0 = нет, фон темы). Тонкая заливка
+// ленты сообщений, не фото — privacy-first, без ресурсов в APK.
+val ChatWallpaperLight = listOf(PalALightBubbleMe, PalALightSurface2)
+val ChatWallpaperDark = listOf(PalADarkBubbleMe, PalADarkSurface2)

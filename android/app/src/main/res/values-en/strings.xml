@@ -105,6 +105,13 @@
     <string name="iface_show_read">Show read receipts</string>
     <string name="iface_show_read_sub">Read marks in chats</string>
     <string name="iface_autoplay">Autoplay video notes</string>
+    <!-- IFACE-BACKING: theme mode + wallpaper presets -->
+    <string name="iface_theme_system">System</string>
+    <string name="iface_theme_light">Light</string>
+    <string name="iface_theme_dark">Dark</string>
+    <string name="iface_wallpaper_none">None</string>
+    <string name="iface_wallpaper_warm">Warm</string>
+    <string name="iface_wallpaper_cool">Cool</string>
     <!-- U6 FT-8: About screen -->
     <string name="about_title">About</string>
     <string name="about_version">Version</string>

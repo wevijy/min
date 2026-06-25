@@ -29,13 +29,36 @@ private fun s(
     line: Int,
     weight: FontWeight = FontWeight.Normal,
     tracking: Double = 0.0,
+    scale: Float = 1f,
 ) = TextStyle(
     fontFamily = AppFontFamily,
     fontWeight = weight,
-    fontSize = size.sp,
-    lineHeight = line.sp,
+    fontSize = (size * scale).sp,
+    lineHeight = (line * scale).sp,
     letterSpacing = tracking.sp,
 )
+
+/**
+ * IFACE-BACKING: типографика с user-множителем размера (S=0.85, M=1.0,
+ * L=1.15 из [org.min.android.InterfaceStore.textScale]). Все размеры/
+ * line-height масштабируются одним коэффициентом — централизованно, без
+ * правок экранов. `scale == 1f` отдаёт идентичный [MinTypography].
+ */
+fun scaledTypography(scale: Float): Typography {
+    if (scale == 1f) return MinTypography
+    return Typography(
+        displaySmall = s(26, 32, FontWeight.SemiBold, -0.4, scale),
+        headlineSmall = s(22, 28, FontWeight.SemiBold, -0.2, scale),
+        titleLarge = s(17, 22, FontWeight.SemiBold, scale = scale),
+        titleMedium = s(15, 20, FontWeight.SemiBold, scale = scale),
+        bodyLarge = s(15, 21, FontWeight.Normal, scale = scale),
+        bodyMedium = s(14, 20, FontWeight.Normal, scale = scale),
+        bodySmall = s(13, 18, FontWeight.Normal, scale = scale),
+        labelLarge = s(15, 20, FontWeight.Medium, scale = scale),
+        labelMedium = s(12, 16, FontWeight.Medium, scale = scale),
+        labelSmall = s(11, 14, FontWeight.Medium, scale = scale),
+    )
+}
 
 val MinTypography = Typography(
     // Крупные заголовки экранов ("Чаты", онбординг-тег).
