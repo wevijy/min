@@ -20,9 +20,16 @@ import androidx.compose.ui.unit.sp
  * Аватар «градиент + инициал» из имени — формула совпадает с Min.html Avatar:
  * hue = (code0*37 + code1*7) % 360, s=30%, gradient hsl(h,32%) → hsl(h+25,22%)
  * под 135° (top-left → bottom-right). Инициал — первая буква/цифра, белый.
+ *
+ * MSGR-PROFILE: [imageUri] — локально выбранное фото профиля (content-URI).
+ * Когда задано И есть image-loader — рендерим фото; иначе fallback на
+ * имя-дериватив (инициал+градиент). [hueOverride] перебивает hue из имени.
  */
 @Composable
-fun Avatar(name: String, size: Dp = 40.dp, hueOverride: Int? = null) {
+fun Avatar(name: String, size: Dp = 40.dp, hueOverride: Int? = null, imageUri: String? = null) {
+    // TODO image avatar needs image-loader dep — Coil/Glide НЕ в build.gradle.kts.
+    // Когда добавят: при imageUri != null рендерить фото (AsyncImage(model = imageUri)).
+    // Пока image-loader'а нет — imageUri игнорируется, падаем на инициал-аватар ниже.
     val code0 = name.firstOrNull()?.code ?: 0
     val code1 = name.getOrNull(1)?.code ?: 0
     val hue = (hueOverride ?: ((code0 * 37 + code1 * 7) % 360)).toFloat()

@@ -1,6 +1,7 @@
 package org.min.android.ui.identity
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,6 +14,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -29,16 +33,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
+import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import org.min.android.ui.components.QrImage
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.min.android.ContactPrefs
+import org.min.android.MinApp
+import org.min.android.PrefSealer
+import org.min.android.ProfileStore
 import org.min.android.R
+import org.min.android.SealingContactPrefs
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
@@ -102,6 +117,24 @@ private fun IdentityBody(
     // переживает recreate.
     var showQr by rememberSaveable { mutableStateOf(false) }
     var showEditName by rememberSaveable { mutableStateOf(false) }
+
+    // MSGR-PROFILE: локальный профиль (статус/акцент/фото) активной identity.
+    // Ключ — имя identity (= MinApp.activeIdentity). Store читается синхронно из
+    // sealed-prefs; re-init при смене identity (remember(name)).
+    val profileStore = rememberProfileStore()
+    var statusDraft by remember(name) { mutableStateOf(profileStore.statusText(name) ?: "") }
+    var savedStatus by remember(name) { mutableStateOf(profileStore.statusText(name)) }
+    var hueOverride by remember(name) { mutableStateOf(profileStore.avatarHueOverride(name)) }
+    var avatarUri by remember(name) { mutableStateOf(profileStore.avatarImageUri(name)) }
+    val pickPhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val s = uri.toString()
+            avatarUri = s
+            profileStore.setAvatarImageUri(name, s)
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -139,19 +172,108 @@ private fun IdentityBody(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Avatar(name = name, size = 92.dp)
+            Avatar(name = name, size = 92.dp, hueOverride = hueOverride, imageUri = avatarUri)
             Spacer(Modifier.height(14.dp))
             Text(
                 name,
                 color = MaterialTheme.colorScheme.onBackground,
                 style = MaterialTheme.typography.headlineSmall,
             )
+            savedStatus?.let { status ->
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    status,
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
             TextButton(onClick = { showEditName = true }) {
                 Text(
                     stringResource(R.string.id_change_name),
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.bodyMedium,
                 )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // карточка: локальный профиль (статус, акцент аватара, фото)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(16.dp),
+        ) {
+            Text(
+                stringResource(R.string.profile_status).uppercase(),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = statusDraft,
+                onValueChange = { statusDraft = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.profile_status_hint)) },
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = {
+                        val trimmed = statusDraft.trim()
+                        profileStore.setStatusText(name, trimmed)
+                        savedStatus = trimmed.ifEmpty { null }
+                    },
+                    enabled = statusDraft.trim() != (savedStatus ?: ""),
+                ) {
+                    Text(
+                        stringResource(R.string.id_save),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.profile_avatar_color).uppercase(),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Spacer(Modifier.height(8.dp))
+            AvatarHueRow(
+                selected = hueOverride,
+                onSelect = {
+                    hueOverride = it
+                    profileStore.setAvatarHueOverride(name, it)
+                },
+            )
+
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { pickPhoto.launch("image/*") }) {
+                    Text(
+                        stringResource(R.string.profile_set_photo),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (avatarUri != null) {
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(
+                        onClick = {
+                            avatarUri = null
+                            profileStore.setAvatarImageUri(name, null)
+                        },
+                    ) {
+                        Text(
+                            stringResource(R.string.profile_clear_photo),
+                            color = MaterialTheme.minColors.text2,
+                        )
+                    }
+                }
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -262,6 +384,80 @@ private fun EditNameDialog(
                                     else MaterialTheme.minColors.text2,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * MSGR-PROFILE: [ProfileStore] поверх того же sealed prefs-шва, что
+ * [org.min.android.service.NodeViewModel] строит для ContactStore/GroupStore
+ * (Keystore AES-256-GCM, namespace "profile.*" — без коллизий с "contact."/
+ * "group."). Создаётся один раз на композицию.
+ */
+@Composable
+private fun rememberProfileStore(): ProfileStore {
+    val ctx = LocalContext.current.applicationContext
+    return remember {
+        ProfileStore(
+            SealingContactPrefs(
+                object : ContactPrefs {
+                    private val p =
+                        ctx.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
+                    override fun getString(key: String): String? = p.getString(key, null)
+                    override fun putString(key: String, value: String) {
+                        p.edit().putString(key, value).apply()
+                    }
+                    override fun remove(key: String) {
+                        p.edit().remove(key).apply()
+                    }
+                },
+                PrefSealer,
+            ),
+        )
+    }
+}
+
+/**
+ * MSGR-PROFILE: палитра акцентов аватара. Первый свотч — «авто» (hue из имени,
+ * [selected] == null), остальные задают [ProfileStore.avatarHueOverride].
+ */
+@Composable
+private fun AvatarHueRow(selected: Int?, onSelect: (Int?) -> Unit) {
+    val hues = listOf<Int?>(null, 0, 40, 120, 200, 270, 320)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        hues.forEach { hue ->
+            val swatch = if (hue == null) {
+                MaterialTheme.minColors.text2
+            } else {
+                Color.hsl(hue.toFloat(), 0.30f, 0.32f)
+            }
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(swatch)
+                    .then(
+                        if (hue == selected) {
+                            Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clickable { onSelect(hue) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (hue == null) {
+                    Text(
+                        "A",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 13.sp,
+                    )
                 }
             }
         }
