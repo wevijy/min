@@ -62,6 +62,15 @@
     <string name="ban_none">Сеть недоступна · включите Wi-Fi или подключитесь к узлу</string>
     <string name="ban_local">Рядом: %1$d · сообщения идут локально</string>
 
+    <!-- UI-REDESIGN M1: статус-чип (Список чатов) + folder-tabs -->
+    <string name="status_online">В сети · %1$d рядом</string>
+    <string name="status_local">Локально · %1$d рядом</string>
+    <string name="status_offline">Нет сети · уйдёт позже</string>
+    <string name="folder_all">Все</string>
+    <string name="folder_direct">Личные</string>
+    <string name="folder_groups">Группы</string>
+    <string name="folder_channels">Каналы</string>
+
     <!-- nearby -->
     <string name="nearby_title">Поблизости</string>
     <string name="nearby_hint">Имена устройств — то, как они себя называют. Идентификатор виден в подробностях.</string>

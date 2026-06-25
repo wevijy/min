@@ -62,6 +62,15 @@
     <string name="ban_none">Network unavailable · turn on Wi-Fi or connect to a node</string>
     <string name="ban_local">Nearby: %1$d · messages going local</string>
 
+    <!-- UI-REDESIGN M1: status chip (chat list) + folder tabs -->
+    <string name="status_online">Online · %1$d nearby</string>
+    <string name="status_local">Local · %1$d nearby</string>
+    <string name="status_offline">No network · will send later</string>
+    <string name="folder_all">All</string>
+    <string name="folder_direct">Direct</string>
+    <string name="folder_groups">Groups</string>
+    <string name="folder_channels">Channels</string>
+
     <!-- nearby -->
     <string name="nearby_title">Nearby</string>
     <string name="nearby_hint">Device names are how they introduce themselves. Identity hash is in details.</string>

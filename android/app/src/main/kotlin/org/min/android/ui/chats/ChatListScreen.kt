@@ -52,7 +52,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinIcons
-import org.min.android.ui.components.NetworkBanner
+import org.min.android.ui.components.StatusChip
 import org.min.android.ui.theme.minColors
 
 /**
@@ -93,6 +93,9 @@ fun ChatListScreen(
     // recreate (поворот/scan-QR). Пустой запрос ⇒ обычная лента; иначе результаты.
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MsgSearchResult>>(emptyList()) }
+    // UI-REDESIGN M1: search свёрнут под иконку (design-track); folder-tabs фильтр.
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var folderIdx by rememberSaveable { mutableStateOf(0) }
     // Debounce: не дёргаем FFI на каждый символ (decode-on-query расшифровывает).
     LaunchedEffect(searchQuery) {
         val q = searchQuery.trim()
@@ -174,42 +177,81 @@ fun ChatListScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
+        // UI-REDESIGN M1: app-bar = заголовок + статус-чип слева, search справа.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                stringResource(R.string.chats_title),
-                color = MaterialTheme.colorScheme.onBackground,
-                style = MaterialTheme.typography.displaySmall,
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    stringResource(R.string.chats_title),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.displaySmall,
+                )
+                StatusChip(
+                    peerCount = ui.peers.size,
+                    onClick = { onTab("nearby") },
+                )
+            }
+            IconButton(onClick = {
+                searchOpen = !searchOpen
+                if (!searchOpen) searchQuery = ""
+            }) {
+                Icon(
+                    MinIcons.Search,
+                    contentDescription = stringResource(R.string.search_hint),
+                    tint = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+        }
+        if (searchOpen) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.search_hint)) },
+                leadingIcon = {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = stringResource(R.string.search_clear),
+                            )
+                        }
+                    }
+                },
             )
         }
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            singleLine = true,
-            placeholder = { Text(stringResource(R.string.search_hint)) },
-            leadingIcon = {
-                Icon(Icons.Default.Search, contentDescription = null)
-            },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = stringResource(R.string.search_clear),
-                        )
-                    }
-                }
-            },
-        )
-        NetworkBanner(peerCount = ui.peers.size)
+        // Folder-tabs скрыты, когда активен режим результатов поиска.
+        if (searchQuery.isBlank()) {
+            ChatFolderTabs(
+                selected = ChatFolder.entries[folderIdx],
+                onSelect = { folderIdx = it.ordinal },
+                counts = mapOf(
+                    ChatFolder.All to feed.size,
+                    ChatFolder.Direct to feed.count { it is FeedItem.Direct },
+                    ChatFolder.Groups to feed.count { it is FeedItem.Group },
+                    ChatFolder.Channels to feed.count { it is FeedItem.Channel },
+                ),
+            )
+        }
+        val filteredFeed = when (ChatFolder.entries[folderIdx]) {
+            ChatFolder.All -> feed
+            ChatFolder.Direct -> feed.filterIsInstance<FeedItem.Direct>()
+            ChatFolder.Groups -> feed.filterIsInstance<FeedItem.Group>()
+            ChatFolder.Channels -> feed.filterIsInstance<FeedItem.Channel>()
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (searchQuery.isNotBlank()) {
                 // MSGR-SEARCH: режим результатов. Каждое совпадение → открыть чат.
@@ -232,7 +274,7 @@ fun ChatListScreen(
                         }
                     }
                 }
-            } else if (feed.isEmpty()) {
+            } else if (filteredFeed.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         stringResource(R.string.chats_empty),
@@ -243,7 +285,7 @@ fun ChatListScreen(
                 }
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(feed, key = { it.stableKey }) { item ->
+                    items(filteredFeed, key = { it.stableKey }) { item ->
                         when (item) {
                             is FeedItem.Direct -> DirectRow(
                                 item = item,
@@ -271,6 +313,7 @@ fun ChatListScreen(
             }
             FloatingActionButton(
                 onClick = { showNewConv = true },
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(20.dp),
@@ -334,18 +377,31 @@ private fun DirectRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (item.unread > 0) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                ) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val time = formatChatTime(item.lastActivityMs)
+                if (time.isNotEmpty()) {
                     Text(
-                        item.unread.toString(),
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        time,
+                        color = MaterialTheme.minColors.text2,
                         style = MaterialTheme.typography.labelSmall,
                     )
+                }
+                if (item.unread > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            item.unread.toString(),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 }
             }
         }
@@ -422,6 +478,14 @@ private fun FeedRow(
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val time = formatChatTime(item.lastActivityMs)
+        if (time.isNotEmpty()) {
+            Text(
+                time,
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.labelSmall,
             )
         }
     }
@@ -516,4 +580,20 @@ private fun RenameContactDialog(
             }
         },
     )
+}
+
+/**
+ * UI-REDESIGN M1: правый таймстамп строки чата (Telegram-style). Сегодня →
+ * «HH:mm»; иначе → «dd.MM». «Вчера»/день недели — polish (позже). 0/неизвестно
+ * → пусто (group/channel без активности).
+ */
+private fun formatChatTime(ms: Long): String {
+    if (ms <= 0L) return ""
+    val now = java.util.Calendar.getInstance()
+    val then = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+    val sameDay = now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) &&
+        now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)
+    val pattern = if (sameDay) "HH:mm" else "dd.MM"
+    return java.text.SimpleDateFormat(pattern, java.util.Locale.getDefault())
+        .format(java.util.Date(ms))
 }

@@ -1,19 +1,24 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -29,40 +34,65 @@ enum class MinTab(val route: String, val icon: ImageVector, val labelRes: Int) {
     Settings("settings", MinIcons.Settings, R.string.tab_settings),
 }
 
+/**
+ * UI-REDESIGN M1: liquid-glass нижний бар (design-track) — плавающая
+ * скруглённая панель с полупрозрачным фоном, тонкой рамкой и active-pill под
+ * иконкой. True backdrop-blur в Compose дёшево не делается → приближаем
+ * полупрозрачным surface поверх фона (визуально близко). Сигнатура не менялась
+ * — компонент рендерится тремя таб-экранами без правок их вызовов.
+ */
 @Composable
 fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = Modifier) {
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(top = 8.dp, bottom = 18.dp),
+            .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 12.dp),
     ) {
-        MinTab.entries.forEach { tab ->
-            val active = current == tab.route
-            val tint =
-                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onTab(tab.route) }
-                    .padding(top = 8.dp, bottom = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Icon(
-                    imageVector = tab.icon,
-                    contentDescription = stringResource(tab.labelRes),
-                    tint = tint,
-                    modifier = Modifier.size(24.dp),
-                )
-                Text(
-                    text = stringResource(tab.labelRes),
-                    color = tint,
-                    style = MaterialTheme.typography.labelSmall,
-                )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                .border(1.dp, MaterialTheme.minColors.border, RoundedCornerShape(24.dp))
+                .padding(top = 9.dp, bottom = 9.dp),
+        ) {
+            MinTab.entries.forEach { tab ->
+                val active = current == tab.route
+                val tint =
+                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onTab(tab.route) }
+                        .padding(top = 2.dp, bottom = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                                else Color.Transparent,
+                            )
+                            .padding(horizontal = 18.dp, vertical = 3.dp),
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = stringResource(tab.labelRes),
+                            tint = tint,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Text(
+                        text = stringResource(tab.labelRes),
+                        color = tint,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
         }
     }
