@@ -34,6 +34,12 @@
     <!-- U6 FT-3: gate before revealing the backup phrase when app-lock is on -->
     <string name="id_gate_title">Confirm access</string>
     <string name="id_gate_sub">Enter your PIN to show the backup phrase</string>
+    <!-- MSGR-PROFILE: local profile (status / accent / photo) -->
+    <string name="profile_status">Status</string>
+    <string name="profile_status_hint">What are you up to?</string>
+    <string name="profile_avatar_color">Avatar color</string>
+    <string name="profile_set_photo">Set photo</string>
+    <string name="profile_clear_photo">Remove photo</string>
 
     <!-- chats placeholder + temp nav -->
     <string name="chats_title">Chats</string>
