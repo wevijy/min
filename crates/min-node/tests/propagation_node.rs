@@ -47,7 +47,7 @@ fn session(kind: LinkTargetKind) -> LinkSession {
 /// C-S1b (scope=2 non-Resource Link-data): payload обёрнут `WireToken::wrap`.
 fn batch_datapacket(messages: &[Vec<u8>]) -> DataPacket {
     let mut plain = vec![0xC0u8];
-    plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages));
+    plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages).unwrap());
     // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
     // LINK_DIR_INITIATOR. seal_link заменяет Token+WireToken-обёртку.
     let encrypted = min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Responder.rx_dir(), 0, &plain);
@@ -188,7 +188,7 @@ fn prop_datapacket(
 
 fn batch_plain(messages: &[Vec<u8>]) -> Vec<u8> {
     let mut p = vec![0xC0u8];
-    p.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages));
+    p.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages).unwrap());
     p
 }
 

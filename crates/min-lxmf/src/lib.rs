@@ -285,6 +285,17 @@ const MAX_REACT_EMOJI_BYTES: u64 = 32;
 /// (forward-compat decode): превышение ⇒ малформенно ⇒ ttl=None, но
 /// `parse()` НЕ падает (DoS-резист, цель п.8).
 const MAX_SKIP_DEPTH: u32 = 32;
+/// DoS-резист cap для одного bin/str поля в `read_bin_or_str`.
+/// Bin32/Str32 с untrusted wire-len аллоцируют до 4 GiB без этой защиты.
+/// 512 KiB — разумный верхний предел для любого поля LXMF-payload.
+const MAX_BIN_OR_STR_BYTES: u32 = 524_288;
+/// DoS-резист cap для `title` в LXMF-payload (декодирование).
+pub const MAX_TITLE_BYTES: u32 = 1_024;
+/// DoS-резист cap для `content` в LXMF-payload (декодирование).
+pub const MAX_CONTENT_BYTES: u32 = 262_144;
+/// DoS-резист cap для числа элементов одного Array16/32 или Map16/32
+/// в `skip_value` (плоская итерация; depth-guard не закрывает flat loop).
+const MAX_SKIP_ELEMENTS: u64 = 65_536;
 
 /// MSGR-REACT: атомарная пара `(target_ts, emoji)` из `fields[0xFD]`
 /// (Min-extension). Конструируется только если ОБА ключа
@@ -579,6 +590,8 @@ pub enum LxmfError {
     BadSignature,
     #[error("публичный ключ источника невалиден")]
     BadSourceKey,
+    #[error("batch содержит слишком много сообщений: {0} > u32::MAX")]
+    BatchTooLarge(usize),
 }
 
 /// Собрать LXMF-сообщение и его подпись.
@@ -1414,15 +1427,20 @@ pub fn transient_id(lxmf_wire: &[u8]) -> [u8; 32] {
 /// Контейнер пачки для propagation: `msgpack([timebase_f64, [lxmf_bytes,…]])`
 /// (reference LXMF `LXMRouter.propagation_packet` / peering payload).
 /// Используется client→node ingestion (Шаг 4.5 Phase 2/3).
-pub fn encode_propagation_batch(timebase: f64, messages: &[Vec<u8>]) -> Vec<u8> {
+pub fn encode_propagation_batch(
+    timebase: f64,
+    messages: &[Vec<u8>],
+) -> Result<Vec<u8>, LxmfError> {
+    let count =
+        u32::try_from(messages.len()).map_err(|_| LxmfError::BatchTooLarge(messages.len()))?;
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 2).expect("write_array_len");
     rmp::encode::write_f64(&mut buf, timebase).expect("write_f64 timebase");
-    rmp::encode::write_array_len(&mut buf, messages.len() as u32).expect("write_array_len msgs");
+    rmp::encode::write_array_len(&mut buf, count).expect("write_array_len msgs");
     for m in messages {
         rmp::encode::write_bin(&mut buf, m).expect("write_bin lxmf");
     }
-    buf
+    Ok(buf)
 }
 
 /// Распарсить propagation-пачку. Возвращает `(timebase, lxmf_msgs)`.
@@ -1439,7 +1457,7 @@ pub fn parse_propagation_batch(buf: &[u8]) -> Result<(f64, Vec<Vec<u8>>), LxmfEr
         .map_err(|e| LxmfError::MsgpackDecode(format!("{e:?}")))?;
     let mut messages = Vec::with_capacity(n as usize);
     for _ in 0..n {
-        messages.push(read_bin_or_str(&mut cursor)?);
+        messages.push(read_bin_or_str(&mut cursor, MAX_BIN_OR_STR_BYTES)?);
     }
     // PROD-WIRE-TS-GUARD: timebase — untrusted wire-f64 (propagation pickup).
     Ok((finite_or_zero(timebase), messages))
@@ -1956,8 +1974,8 @@ fn decode_payload(payload: &[u8]) -> Result<DecodedPayload, LxmfError> {
     }
 
     let timestamp = read_f64_flexible(&mut cursor)?;
-    let title = read_bin_or_str(&mut cursor)?;
-    let content = read_bin_or_str(&mut cursor)?;
+    let title = read_bin_or_str(&mut cursor, MAX_TITLE_BYTES)?;
+    let content = read_bin_or_str(&mut cursor, MAX_CONTENT_BYTES)?;
     // fields[0xFD] — Min-extensions; всё прочее толерантно пропускаем.
     // stamp ([4]) не читаем (нам нужен только [3]).
     let fields = decode_min_fields(&mut cursor);
@@ -2039,8 +2057,8 @@ fn parse_image_field(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
     if rmp::decode::read_array_len(&mut c).ok()? != 2 {
         return None;
     }
-    let itype = read_bin_or_str(&mut c).ok()?;
-    let idata = read_bin_or_str(&mut c).ok()?;
+    let itype = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
+    let idata = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     Some((String::from_utf8(itype).ok()?, idata))
 }
 
@@ -2056,10 +2074,10 @@ fn parse_files_field(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
         if rmp::decode::read_array_len(&mut c).ok() != Some(2) {
             return out;
         }
-        let Ok(name) = read_bin_or_str(&mut c) else {
+        let Ok(name) = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES) else {
             return out;
         };
-        let Ok(data) = read_bin_or_str(&mut c) else {
+        let Ok(data) = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES) else {
             return out;
         };
         let Ok(name) = String::from_utf8(name) else {
@@ -2094,7 +2112,7 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
         return out;
     };
     for _ in 0..n {
-        let Ok(key) = read_bin_or_str(&mut c) else {
+        let Ok(key) = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES) else {
             return out;
         };
         let start = c.position() as usize;
@@ -2205,7 +2223,7 @@ fn parse_roster_id_hex_slice(bytes: &[u8]) -> Option<String> {
     if bytes.len() as u64 > 64 {
         return None;
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() != ROSTER_ID_HEX_LEN {
         return None;
     }
@@ -2222,7 +2240,7 @@ fn parse_member_identity_hex_slice(bytes: &[u8]) -> Option<String> {
     if bytes.len() as u64 > 192 {
         return None;
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() != MEMBER_IDENTITY_HEX_LEN {
         return None;
     }
@@ -2239,7 +2257,7 @@ fn parse_rel_from_slice(bytes: &[u8]) -> Option<String> {
     if bytes.len() as u64 > 96 {
         return None; // declared-span sanity
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() != REL_FROM_HEX_LEN {
         return None;
     }
@@ -2258,7 +2276,7 @@ fn parse_capped_edit_content(bytes: &[u8]) -> Option<String> {
     if bytes.len() as u64 > MAX_EDIT_CONTENT_BYTES + 8 {
         return None;
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() as u64 > MAX_EDIT_CONTENT_BYTES {
         return None;
     }
@@ -2280,7 +2298,7 @@ fn parse_kp_response_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() as u64 > MAX_KP_RESP_BYTES + 16 {
         return None; // declared span сам слишком велик
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() as u64 > MAX_KP_RESP_BYTES {
         return None;
     }
@@ -2294,7 +2312,7 @@ fn parse_welcome_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() as u64 > MAX_WELCOME_BYTES + 16 {
         return None;
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() as u64 > MAX_WELCOME_BYTES {
         return None;
     }
@@ -2309,7 +2327,7 @@ fn parse_welcome_owner_slice(bytes: &[u8]) -> Option<[u8; DESTINATION_LEN]> {
     if bytes.len() as u64 > DESTINATION_LEN as u64 + 8 {
         return None;
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() != DESTINATION_LEN {
         return None;
     }
@@ -2325,7 +2343,7 @@ fn parse_commit_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() as u64 > MAX_COMMIT_BYTES + 16 {
         return None;
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() as u64 > MAX_COMMIT_BYTES {
         return None;
     }
@@ -2338,7 +2356,7 @@ fn parse_mls_left_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() as u64 > MAX_GROUP_ID_BYTES + 16 {
         return None;
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.is_empty() || (raw.len() as u64) > MAX_GROUP_ID_BYTES {
         return None;
     }
@@ -2352,7 +2370,7 @@ fn parse_mls_kicked_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() as u64 > MAX_GROUP_ID_BYTES + 16 {
         return None;
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.is_empty() || (raw.len() as u64) > MAX_GROUP_ID_BYTES {
         return None;
     }
@@ -2375,11 +2393,11 @@ fn parse_role_change_slice(bytes: &[u8]) -> Option<RoleChangeRef> {
     if rmp::decode::read_array_len(&mut c).ok()? != 3 {
         return None;
     }
-    let gid = read_bin_or_str(&mut c).ok()?;
+    let gid = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if gid.is_empty() || (gid.len() as u64) > MAX_GROUP_ID_BYTES {
         return None;
     }
-    let target_raw = read_bin_or_str(&mut c).ok()?;
+    let target_raw = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if target_raw.len() != DESTINATION_LEN {
         return None;
     }
@@ -2408,11 +2426,11 @@ fn parse_member_block_slice(bytes: &[u8]) -> Option<MemberBlockRef> {
     if rmp::decode::read_array_len(&mut c).ok()? != 3 {
         return None;
     }
-    let gid = read_bin_or_str(&mut c).ok()?;
+    let gid = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if gid.is_empty() || (gid.len() as u64) > MAX_GROUP_ID_BYTES {
         return None;
     }
-    let target_raw = read_bin_or_str(&mut c).ok()?;
+    let target_raw = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if target_raw.len() != DESTINATION_LEN {
         return None;
     }
@@ -2440,11 +2458,11 @@ fn parse_welcome_owner_sig_slice(bytes: &[u8]) -> Option<WelcomeOwnerAnchor> {
     if rmp::decode::read_array_len(&mut c).ok()? != 2 {
         return None;
     }
-    let pubkey_raw = read_bin_or_str(&mut c).ok()?;
+    let pubkey_raw = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if pubkey_raw.len() != HYBRID_IDENTITY_LEN {
         return None;
     }
-    let sig_raw = read_bin_or_str(&mut c).ok()?;
+    let sig_raw = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if sig_raw.len() != 64 {
         return None;
     }
@@ -2465,7 +2483,7 @@ fn parse_qr_invite_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() > QR_INVITE_TOKEN_LEN + 16 {
         return None;
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() != QR_INVITE_TOKEN_LEN {
         return None;
     }
@@ -2484,11 +2502,11 @@ fn parse_group_msg_slice(bytes: &[u8]) -> Option<GroupMessageRef> {
     if rmp::decode::read_array_len(&mut c).ok()? != 2 {
         return None;
     }
-    let gid = read_bin_or_str(&mut c).ok()?;
+    let gid = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if gid.is_empty() || (gid.len() as u64) > MAX_GROUP_ID_BYTES {
         return None;
     }
-    let ct = read_bin_or_str(&mut c).ok()?;
+    let ct = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if ct.is_empty() || (ct.len() as u64) > MAX_GROUP_MSG_BYTES {
         return None;
     }
@@ -2510,15 +2528,15 @@ fn parse_welcome_relay_slice(bytes: &[u8]) -> Option<WelcomeRelayRef> {
     if rmp::decode::read_array_len(&mut c).ok()? != 3 {
         return None;
     }
-    let target_raw = read_bin_or_str(&mut c).ok()?;
+    let target_raw = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if target_raw.len() != DESTINATION_LEN {
         return None;
     }
-    let welcome = read_bin_or_str(&mut c).ok()?;
+    let welcome = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if welcome.is_empty() || (welcome.len() as u64) > MAX_WELCOME_BYTES {
         return None;
     }
-    let group_id = read_bin_or_str(&mut c).ok()?;
+    let group_id = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
     if group_id.is_empty() || (group_id.len() as u64) > MAX_GROUP_ID_BYTES {
         return None;
     }
@@ -2552,7 +2570,7 @@ fn parse_channel_id_slice(bytes: &[u8]) -> Option<String> {
     if bytes.len() as u64 > 64 {
         return None;
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() != ROSTER_ID_HEX_LEN {
         return None;
     }
@@ -2572,7 +2590,7 @@ fn parse_capped_emoji(bytes: &[u8]) -> Option<String> {
     if bytes.len() as u64 > MAX_REACT_EMOJI_BYTES + 8 {
         return None; // declared span слишком велик
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() as u64 > MAX_REACT_EMOJI_BYTES {
         return None;
     }
@@ -2588,7 +2606,7 @@ fn parse_capped_reply(bytes: &[u8]) -> Option<String> {
     if bytes.len() as u64 > MAX_REPLY_BYTES + 8 {
         return None; // declared span сам велик → не аллоцируем
     }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes)).ok()?;
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() as u64 > MAX_REPLY_BYTES {
         return None;
     }
@@ -2656,6 +2674,9 @@ fn skip_value(cursor: &mut Cursor<&[u8]>, depth: u32) -> Result<(), ()> {
         }
         Marker::Array16 | Marker::Array32 => {
             let cnt = len_pfx(cursor, if marker == Marker::Array16 { 2 } else { 4 })?;
+            if cnt > MAX_SKIP_ELEMENTS {
+                return Err(());
+            }
             for _ in 0..cnt {
                 skip_value(cursor, depth + 1)?;
             }
@@ -2669,6 +2690,9 @@ fn skip_value(cursor: &mut Cursor<&[u8]>, depth: u32) -> Result<(), ()> {
         }
         Marker::Map16 | Marker::Map32 => {
             let cnt = len_pfx(cursor, if marker == Marker::Map16 { 2 } else { 4 })?;
+            if cnt > MAX_SKIP_ELEMENTS {
+                return Err(());
+            }
             for _ in 0..(cnt * 2) {
                 skip_value(cursor, depth + 1)?;
             }
@@ -2713,7 +2737,10 @@ fn read_f64_flexible(cursor: &mut Cursor<&[u8]>) -> Result<f64, LxmfError> {
 }
 
 /// Прочитать `bin` или `str` msgpack тип. Reference LXMF кодирует bytes как `bin`.
-fn read_bin_or_str(cursor: &mut Cursor<&[u8]>) -> Result<Vec<u8>, LxmfError> {
+/// `max_bytes` — hard cap на declared-len; превышение ⇒ `BadPayloadShape`.
+/// Передайте `MAX_BIN_OR_STR_BYTES` для общих полей или более жёсткий cap
+/// для title/content.
+fn read_bin_or_str(cursor: &mut Cursor<&[u8]>, max_bytes: u32) -> Result<Vec<u8>, LxmfError> {
     use rmp::decode::read_marker;
     use rmp::Marker;
     use std::io::Read;
@@ -2744,6 +2771,9 @@ fn read_bin_or_str(cursor: &mut Cursor<&[u8]>) -> Result<Vec<u8>, LxmfError> {
         Marker::FixStr(n) => n as u32,
         _ => return Err(LxmfError::BadPayloadShape),
     };
+    if len > max_bytes {
+        return Err(LxmfError::BadPayloadShape);
+    }
     let mut buf = vec![0u8; len as usize];
     cursor
         .read_exact(&mut buf)
@@ -2849,7 +2879,7 @@ mod tests {
         let m1 = build(&alice, bob_dest, 1.0, b"first");
         let m2 = build(&alice, bob_dest, 2.0, b"second");
 
-        let encoded = encode_propagation_batch(1700.5, &[m1.clone(), m2.clone()]);
+        let encoded = encode_propagation_batch(1700.5, &[m1.clone(), m2.clone()]).unwrap();
         let (timebase, msgs) = parse_propagation_batch(&encoded).unwrap();
         assert!((timebase - 1700.5).abs() < 1e-6);
         assert_eq!(msgs.len(), 2);
