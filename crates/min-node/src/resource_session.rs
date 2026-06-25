@@ -64,6 +64,10 @@ pub struct ResourceLinkState {
     derived_key: Zeroizing<[u8; 64]>,
     outgoing: HashMap<Vec<u8>, ResourceSender>,
     incoming: HashMap<Vec<u8>, ResourceReceiver>,
+    /// RNS-C2-S3b: измеренный link-RTT (сек), если известен (LRRTT). Применяется
+    /// к part-rtx-таймауту КАЖДОГО нового sender/receiver. `None` → консервативный
+    /// ASSUMED_RTT-default (нулевая регрессия для линков без RTT).
+    rtt: Option<f64>,
 }
 
 impl ResourceLinkState {
@@ -73,7 +77,15 @@ impl ResourceLinkState {
             derived_key: Zeroizing::new(derived_key),
             outgoing: HashMap::new(),
             incoming: HashMap::new(),
+            rtt: None,
         }
+    }
+
+    /// RNS-C2-S3b: обновить измеренный link-RTT (драйвер зовёт из
+    /// `link_registry.rtt(link_id)`). Влияет на таймауты ВНОВЬ создаваемых
+    /// sender/receiver (уже идущие transfer'ы держат свой таймаут).
+    pub fn set_rtt(&mut self, rtt: Option<f64>) {
+        self.rtt = rtt;
     }
 
     fn token(&self) -> Result<min_crypto::Token, String> {
@@ -99,7 +111,7 @@ impl ResourceLinkState {
         // если выгодно). Byte-compatible — приёмник уже декомпрессит по
         // флагу `c`; hash считается над сырым `data` на обеих сторонах.
         let (stream, compressed) = min_resource::compress::auto_compress(data);
-        let (sender, adv) = ResourceSender::new(
+        let (mut sender, adv) = ResourceSender::new(
             data,    // original (для resource_hash — над сырым)
             &stream, // payload_stream: bz2 либо raw
             compressed,
@@ -110,6 +122,8 @@ impl ResourceLinkState {
             |p| token.encrypt(p),
         )
         .map_err(|e: SenderError| e.to_string())?;
+        // RNS-C2-S3b: part-rtx-таймаут из измеренного link-RTT (fallback default).
+        sender.set_part_rtx_timeout(min_resource::consts::part_rtx_timeout_for_rtt(self.rtt));
         let rhash = adv.h.clone();
         let adv_payload = adv.pack(0);
         self.outgoing.insert(rhash.clone(), sender);
@@ -140,9 +154,11 @@ impl ResourceLinkState {
         if self.incoming.contains_key(&rhash) {
             return; // уже принимаем (RNS: ignore dup adv)
         }
-        let Ok(rx) = ResourceReceiver::accept(&adv, SDU) else {
+        let Ok(mut rx) = ResourceReceiver::accept(&adv, SDU) else {
             return;
         };
+        // RNS-C2-S3b: part-rtx-таймаут из измеренного link-RTT (fallback default).
+        rx.set_part_rtx_timeout(min_resource::consts::part_rtx_timeout_for_rtt(self.rtt));
         self.incoming.insert(rhash.clone(), rx);
         // первый REQ
         if let Some(req) = self.incoming.get_mut(&rhash).unwrap().take_request() {
@@ -372,6 +388,12 @@ impl ResourceLinkContext {
             link_id,
             role,
         }
+    }
+
+    /// RNS-C2-S3b: прокинуть измеренный link-RTT в состояние (драйвер зовёт из
+    /// `link_registry.rtt(link_id)`). Влияет на таймауты новых sender/receiver.
+    pub fn set_rtt(&mut self, rtt: Option<f64>) {
+        self.state.set_rtt(rtt);
     }
 
     /// S4 внешний Link-слой: XChaCha20-Poly1305 seal исходящего resource-payload

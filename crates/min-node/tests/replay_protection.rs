@@ -32,6 +32,7 @@ fn session() -> LinkSession {
         last_inbound: now,
         last_keepalive_sent: None,
         verified_identity: None,
+        rtt: None,
     }
 }
 

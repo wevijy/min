@@ -105,6 +105,10 @@ pub struct ResourceSender {
     /// Монотонный маркер: +1 на каждый `on_request` (peer жив/просит).
     /// Растёт ⇒ передача активна; замер ⇒ peer молчит.
     progress_marker: u64,
+    /// RNS-C2-S3b: part-rtx-таймаут (с). Default [`PART_RTX_TIMEOUT`]
+    /// (консервативный ASSUMED_RTT); драйвер переопределяет из измеренного
+    /// link-RTT через [`ResourceSender::set_part_rtx_timeout`].
+    part_rtx_timeout: f64,
 }
 
 impl ResourceSender {
@@ -207,9 +211,17 @@ impl ResourceSender {
                 tick_retries: 0,
                 tick_marker: 0,
                 progress_marker: 0,
+                part_rtx_timeout: PART_RTX_TIMEOUT,
             },
             adv,
         ))
+    }
+
+    /// RNS-C2-S3b: переопределить part-rtx-таймаут (с) из измеренного link-RTT
+    /// (драйвер зовёт сразу после `new`, см. [`crate::consts::
+    /// part_rtx_timeout_for_rtt`]). Без вызова — консервативный default.
+    pub fn set_part_rtx_timeout(&mut self, timeout: f64) {
+        self.part_rtx_timeout = timeout;
     }
 
     /// `request(request_data)` (`:982-1074`): отдать запрошенные
@@ -318,7 +330,7 @@ impl ResourceSender {
             return TxTick::Idle;
         }
         let Some(deadline) = self.tick_deadline else {
-            self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+            self.tick_deadline = Some(now + self.part_rtx_timeout);
             self.tick_marker = self.progress_marker;
             return TxTick::Idle;
         };
@@ -329,7 +341,7 @@ impl ResourceSender {
             // peer слал REQ с прошлого дедлайна — передача активна.
             self.tick_marker = self.progress_marker;
             self.tick_retries = 0;
-            self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+            self.tick_deadline = Some(now + self.part_rtx_timeout);
             return TxTick::Idle;
         }
         self.tick_retries += 1;
@@ -337,7 +349,7 @@ impl ResourceSender {
             self.status = STATUS_FAILED;
             return TxTick::Failed;
         }
-        self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+        self.tick_deadline = Some(now + self.part_rtx_timeout);
         self.tick_marker = self.progress_marker;
         TxTick::Idle
     }

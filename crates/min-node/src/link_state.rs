@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use min_packet::identify::{IdentifyProof, LINKIDENTIFY_CONTEXT, LINK_ID_LEN};
-use min_packet::{DataPacket, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE};
+use min_packet::{encode_rtt, DataPacket, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, LRRTT_CONTEXT};
 use zeroize::Zeroizing;
 
 /// Default keepalive interval. Reference: `Link.py::KEEPALIVE_MAX = 360`.
@@ -117,6 +117,12 @@ pub struct LinkSession {
     /// Link работает и без identify). Mirror python-rns `Link.set_remote_
     /// identity()` (`Link.py:1020-1024`).
     pub verified_identity: Option<[u8; 64]>,
+    /// RNS-C2-S3b (LRRTT): измеренный round-trip-time линка в секундах.
+    /// Initiator меряет handshake-RTT (`now - LR_sent`) и шлёт его peer'у
+    /// LRRTT-пакетом (`Link.py:440`); responder заполняет из входящего LRRTT.
+    /// `None` пока не измерен. Потребляется Resource-ретрансмиссией
+    /// (`PART_TIMEOUT_FACTOR * rtt` вместо `ASSUMED_RTT`-константы).
+    pub rtt: Option<f64>,
 }
 
 /// Действия, которые должен выполнить caller после `tick`.
@@ -176,6 +182,24 @@ impl LinkRegistry {
     /// идентифицировался ИЛИ link не найден).
     pub fn verified_identity(&self, link_id: &[u8; 16]) -> Option<[u8; 64]> {
         self.sessions.get(link_id).and_then(|s| s.verified_identity)
+    }
+
+    /// RNS-C2-S3b: записать измеренный RTT (сек) для линка. Возвращает `true`
+    /// если сессия найдена. Идемпотентно (последнее значение побеждает —
+    /// LRRTT шлётся однократно после establish, mirror `Link.py:440`).
+    pub fn note_rtt(&mut self, link_id: &[u8; 16], rtt: f64) -> bool {
+        if let Some(s) = self.sessions.get_mut(link_id) {
+            s.rtt = Some(rtt);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// RNS-C2-S3b: измеренный RTT (сек) линка (`None` если не измерен ИЛИ
+    /// link не найден). Потребляется Resource-ретрансмиссией.
+    pub fn rtt(&self, link_id: &[u8; 16]) -> Option<f64> {
+        self.sessions.get(link_id).and_then(|s| s.rtt)
     }
 
     /// Отметить что мы получили валидный пакет на этот link (любой context: data, keepalive).
@@ -316,6 +340,20 @@ fn build_keepalive_with(
     Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_KEEPALIVE))
 }
 
+/// RNS-C2-S3b: построить LRRTT-пакет (initiator → responder, `Link.py:440`).
+/// Payload = msgpack-f64 измеренного handshake-RTT (сек), encrypt'нутый через
+/// `seal_link` (dir=Initiator — LRRTT шлёт ТОЛЬКО initiator), context=0xFE.
+pub fn build_lrrtt_packet(link_id: [u8; 16], derived_key: &[u8; 64], rtt: f64) -> DataPacket {
+    let cipher = min_crypto::seal_link(
+        derived_key,
+        &link_id,
+        min_crypto::LINK_DIR_INITIATOR,
+        0,
+        &encode_rtt(rtt),
+    );
+    DataPacket::new_for_link(link_id, cipher, LRRTT_CONTEXT)
+}
+
 /// G7 initiator-side helper: построить LINKIDENTIFY-пакет.
 ///
 /// Mirror python-rns `Link.identify()` (`Link.py:459-475`):
@@ -394,6 +432,7 @@ mod tests {
             last_inbound: at,
             last_keepalive_sent: None,
             verified_identity: None,
+            rtt: None,
         }
     }
 

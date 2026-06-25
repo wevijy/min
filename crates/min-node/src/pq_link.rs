@@ -301,6 +301,9 @@ pub enum PqDispatch {
         link_id: [u8; 16],
         dest_hash: [u8; 16],
         base: Zeroizing<[u8; 64]>,
+        /// RNS-C2-S3b: измеренный handshake-RTT (сек) = `now − LR_sent`, если
+        /// `initiate` записал отметку времени. Caller шлёт его LRRTT-пакетом.
+        rtt: Option<f64>,
     },
     /// Фрагмент принят, ждём ещё / пакет нерелевантен (no-op для caller'а).
     Pending,
@@ -316,6 +319,9 @@ pub struct PqLinkState {
     /// Инициированные нами PQ-Link'и: link_id → (hs_id, pending). hs_id
     /// нужен, чтобы не реассемблить собственные LP-фрагменты обратно.
     initiated: std::collections::HashMap<[u8; 16], PqPendingLink>,
+    /// RNS-C2-S3b: момент отправки LR по link_id — для измерения handshake-RTT
+    /// на finish (`now − sent`). Снимается вместе с pending.
+    sent_at: std::collections::HashMap<[u8; 16], Instant>,
     /// S6-A4c R2: ротируемый 32B cookie-secret (anti-amplification).
     /// Полный round-trip echo = A4c-followup; на mesh primary = guard
     /// per-source cap + TTL (см. doc cookie.rs).
@@ -330,6 +336,7 @@ impl PqLinkState {
             guard: PreauthGuard::new(),
             fragmenter: PreauthFragmenter::new(PREAUTH_FRAG_MTU),
             initiated: std::collections::HashMap::new(),
+            sent_at: std::collections::HashMap::new(),
             cookie_secret,
         }
     }
@@ -343,6 +350,7 @@ impl PqLinkState {
         responder_long_term_pub: [u8; 64],
         responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
         hs_id: HandshakeId,
+        now: Instant,
     ) -> PqInitiation {
         let built =
             build_pq_link_request(dest_hash, responder_long_term_pub, responder_mldsa_pub);
@@ -355,6 +363,8 @@ impl PqLinkState {
             .map(|f| frame_fragment(f))
             .collect();
         self.initiated.insert(expected_link_id, built.pending);
+        // RNS-C2-S3b: запомнить момент отправки LR для измерения RTT на finish.
+        self.sent_at.insert(expected_link_id, now);
         PqInitiation {
             framed_fragments,
             expected_link_id,
@@ -428,6 +438,11 @@ impl PqLinkState {
             };
             let dest_hash = pending.dest_hash;
             let link_id = pending.expected_link_id;
+            // RNS-C2-S3b: handshake-RTT = now − момент отправки LR.
+            let rtt = self
+                .sent_at
+                .remove(&link_id)
+                .map(|t| now.saturating_duration_since(t).as_secs_f64());
             let Some(base) = finish_pq_link(pending, &lp) else {
                 tracing::debug!(?from, "finish_pq_link отверг LP (verify/CT)");
                 return PqDispatch::Pending;
@@ -436,6 +451,7 @@ impl PqLinkState {
                 link_id,
                 dest_hash,
                 base,
+                rtt,
             };
         }
 
@@ -553,6 +569,7 @@ mod tests {
             responder_lt_pub,
             Some(Box::new(responder.mldsa_public_bytes())),
             hs_id,
+            now,
         );
         assert!(init.framed_fragments.len() >= 4, "PQ-LR > MTU ⇒ ≥4 фрага");
         // marker присутствует на каждом фрагменте.
@@ -592,9 +609,11 @@ mod tests {
                     link_id,
                     dest_hash,
                     base,
+                    rtt,
                 } => {
                     assert_eq!(link_id, init.expected_link_id);
                     assert_eq!(dest_hash, dest);
+                    assert!(rtt.is_some(), "RTT измерен (initiate записал sent_at)");
                     init_out = Some((link_id, base));
                 }
                 PqDispatch::Pending => {}

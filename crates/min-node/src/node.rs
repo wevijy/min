@@ -2267,6 +2267,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     .map(|d| d.as_secs_f64())
                     .unwrap_or(0.0);
                 for (link_id, rctx) in resource_links.iter_mut() {
+                    // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
+                    // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
+                    // part-rtx-таймаут вместо консервативного ASSUMED_RTT.
+                    rctx.set_rtt(link_registry.rtt(link_id));
                     let rt = rctx.tick(res_now);
                     for (ctx, payload) in rt.sends {
                         let pkt = DataPacket::new_for_link(*link_id, payload, ctx);
@@ -2727,6 +2731,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     {
                                         let rctx =
                                             resource_links.get_mut(&link_id).unwrap();
+                                        // RNS-C2-S3b: освежить link-RTT до route'а —
+                                        // входящий ADV создаёт receiver с адаптивным
+                                        // part-rtx-таймаутом (если LRRTT уже пришёл).
+                                        rctx.set_rtt(link_registry.rtt(&link_id));
                                         let r = rctx.on_link_packet(
                                             data.context, &data.encrypted_token,
                                         );
@@ -3166,6 +3174,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     last_inbound: now,
                                                     last_keepalive_sent: None,
                                                     verified_identity: None,
+                                                    rtt: None,
                                                 },
                                             );
                                             emit(&events_tx, NodeEvent::LinkEstablished {
@@ -3302,6 +3311,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     last_inbound: now,
                                                     last_keepalive_sent: None,
                                                     verified_identity: None,
+                                                    rtt: None,
                                                 },
                                             );
                                             emit(&events_tx,
@@ -3448,6 +3458,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             last_inbound: now,
                                             last_keepalive_sent: None,
                                             verified_identity: None,
+                                            rtt: None,
                                         });
                                         // R4b-integ symmetry: пир может слать
                                         // Resource поверх этого PQ-Link'а.
@@ -3482,7 +3493,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         });
                                     }
                                     crate::pq_link::PqDispatch::FinishAndEstablish {
-                                        link_id, dest_hash, base,
+                                        link_id, dest_hash, base, rtt,
                                     } => {
                                         link_registry.insert(link_state::LinkSession {
                                             link_id,
@@ -3495,7 +3506,27 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             last_inbound: now,
                                             last_keepalive_sent: None,
                                             verified_identity: None,
+                                            rtt,
                                         });
+                                        // RNS-C2-S3b (LRRTT, Link.py:440): initiator
+                                        // знает handshake-RTT ⇒ шлёт его responder'у
+                                        // (питает его Resource-ретрансмиссию). rtt
+                                        // уже в нашей сессии (поле выше).
+                                        if let (Some(rtt), Some(dk)) =
+                                            (rtt, link_registry.derived_key(&link_id))
+                                        {
+                                            let pkt = link_state::build_lrrtt_packet(
+                                                link_id, &dk, rtt,
+                                            );
+                                            let _ = transport
+                                                .broadcast(pkt.to_bytes())
+                                                .await;
+                                            tracing::debug!(
+                                                link_id = %hex::encode(link_id),
+                                                rtt_s = rtt,
+                                                "LRRTT sent (initiator → responder)"
+                                            );
+                                        }
                                         if let Some(dk) =
                                             link_registry.derived_key(&link_id)
                                         {
@@ -4449,8 +4480,13 @@ async fn handle_command<T: Transport>(
                 rand::thread_rng().fill_bytes(&mut h);
                 h
             };
-            let init =
-                pq_link_state.initiate(dest_hash, responder_pub64, responder_mldsa_pub, hs_id);
+            let init = pq_link_state.initiate(
+                dest_hash,
+                responder_pub64,
+                responder_mldsa_pub,
+                hs_id,
+                std::time::Instant::now(),
+            );
             for f in init.framed_fragments {
                 transport.broadcast(f).await;
             }

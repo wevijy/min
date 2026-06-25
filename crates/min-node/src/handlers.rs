@@ -865,6 +865,38 @@ pub fn handle_incoming_link_data(
                 }
             }
         }
+        min_packet::LRRTT_CONTEXT => {
+            // RNS-C2-S3b: peer (initiator) прислал измеренный handshake-RTT
+            // (`Link.py:440`). Decode → сохранить в сессии (питает Resource-
+            // ретрансмиссию). bad-decode = ignore + keep-link: пакет дешифрован
+            // (AEAD-аутентичен), но payload кривой ⇒ только дропаем значение,
+            // линк живёт (note_inbound уже освежил keepalive).
+            registry.note_inbound(&link_id, now);
+            match min_packet::decode_rtt(&plain) {
+                Ok(rtt) if rtt.is_finite() && rtt >= 0.0 => {
+                    registry.note_rtt(&link_id, rtt);
+                    tracing::debug!(
+                        link_id = %hex::encode(link_id),
+                        rtt_s = rtt,
+                        "LRRTT received — link RTT recorded"
+                    );
+                }
+                Ok(bad) => {
+                    tracing::debug!(
+                        link_id = %hex::encode(link_id),
+                        rtt_s = bad,
+                        "LRRTT с невалидным RTT (neg/nan/inf), ignore + keep-link"
+                    );
+                }
+                Err(e) => {
+                    tracing::debug!(
+                        link_id = %hex::encode(link_id),
+                        error = %e,
+                        "LRRTT decode failed, ignore + keep-link"
+                    );
+                }
+            }
+        }
         other => {
             registry.note_inbound(&link_id, now);
             tracing::debug!(
@@ -989,6 +1021,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
         last_inbound: now,
         last_keepalive_sent: None,
         verified_identity: None,
+        rtt: None,
     });
 
     // SEC-7: НЕ логируем материал session-ключа (даже preview).
@@ -1695,6 +1728,7 @@ mod link_context_tests {
             last_inbound: then,
             last_keepalive_sent: None,
             verified_identity: None,
+            rtt: None,
         }
     }
 
@@ -1834,6 +1868,62 @@ mod link_context_tests {
         assert!(
             registry.get(&link_id).unwrap().last_inbound > inserted_inbound,
             "last_inbound освежён probe'ом"
+        );
+    }
+
+    #[test]
+    fn lrrtt_records_link_rtt() {
+        // RNS-C2-S3b: валидный LRRTT-пакет → registry.rtt заполнен, link жив.
+        let link_id = [0xE1u8; 16];
+        let key = [0xE2u8; 64];
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(session_with_role(link_id, key, link_state::LinkRole::Responder));
+        let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
+
+        let pkt = encrypt_link_packet(
+            link_id,
+            &key,
+            &min_packet::encode_rtt(0.0428),
+            min_packet::LRRTT_CONTEXT,
+            link_state::LinkRole::Responder,
+        );
+        let mut nonce = NonceTracker::new();
+        handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
+
+        assert_eq!(
+            registry.rtt(&link_id).map(f64::to_bits),
+            Some(0.0428f64.to_bits()),
+            "RTT записан bit-exact"
+        );
+        assert!(
+            registry.get(&link_id).unwrap().last_inbound > inserted_inbound,
+            "last_inbound освежён LRRTT-пакетом"
+        );
+    }
+
+    #[test]
+    fn lrrtt_bad_decode_keeps_link() {
+        // RNS-C2-S3b: кривой LRRTT-payload (не msgpack f64) → rtt остаётся
+        // None, но линк ЖИВ (ignore + keep-link, не teardown).
+        let link_id = [0xE3u8; 16];
+        let key = [0xE4u8; 64];
+        let mut registry = link_state::LinkRegistry::new();
+        registry.insert(session_with_role(link_id, key, link_state::LinkRole::Responder));
+
+        let pkt = encrypt_link_packet(
+            link_id,
+            &key,
+            &[0xCA, 0x3F, 0x00, 0x00], // msgpack float32 — decode_rtt отвергнет
+            min_packet::LRRTT_CONTEXT,
+            link_state::LinkRole::Responder,
+        );
+        let mut nonce = NonceTracker::new();
+        handle_incoming_link_data(&pkt, &mut registry, None, &mut nonce, 0, false);
+
+        assert_eq!(registry.rtt(&link_id), None, "кривой RTT не записан");
+        assert!(
+            registry.get(&link_id).is_some(),
+            "линк жив после bad-LRRTT (ignore + keep-link)"
         );
     }
 

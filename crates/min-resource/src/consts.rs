@@ -120,6 +120,25 @@ pub const ASSUMED_RTT: f64 = 1.5;
 /// до fail (sender): `PART_TIMEOUT_FACTOR * ASSUMED_RTT` = 6.0 с.
 pub const PART_RTX_TIMEOUT: f64 = PART_TIMEOUT_FACTOR * ASSUMED_RTT;
 
+/// RNS-C2-S3b: нижний порог part-таймаута при известном RTT. На быстром
+/// линке `PART_TIMEOUT_FACTOR_AFTER_RTT * rtt` может дать слишком агрессивный
+/// re-request (флуд) — клампим снизу. 1 с >> typical mesh-RTT, << default 6 с.
+pub const MIN_PART_RTX_TIMEOUT: f64 = 1.0;
+
+/// RNS-C2-S3b: вывести part-rtx-таймаут из измеренного link-RTT (`Link.py`
+/// `Resource.py:583` деривация). Известен RTT → `PART_TIMEOUT_FACTOR_AFTER_RTT
+/// * rtt` (RNS снижает фактор 4→2 после измерения), клампнутый снизу
+/// [`MIN_PART_RTX_TIMEOUT`]; неизвестен/невалиден → консервативный
+/// [`PART_RTX_TIMEOUT`] (= prior поведение, нулевая регрессия).
+pub fn part_rtx_timeout_for_rtt(rtt: Option<f64>) -> f64 {
+    match rtt {
+        Some(r) if r.is_finite() && r > 0.0 => {
+            (PART_TIMEOUT_FACTOR_AFTER_RTT * r).max(MIN_PART_RTX_TIMEOUT)
+        }
+        _ => PART_RTX_TIMEOUT,
+    }
+}
+
 // ─────────────── HMU-сентинел (Resource.py:139-140) ───────────────
 // Канонически живут в `min_packet::resource` (wire-байт
 // `request_data[0]` в RESOURCE_REQ) — слой-разделение; здесь

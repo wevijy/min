@@ -130,6 +130,10 @@ pub struct ResourceReceiver {
     /// Монотонный маркер прогресса: +1 на каждый сохранённый part и на
     /// каждый новый hashmap-хеш (HMU). Растёт ⇒ передача жива.
     progress_marker: u64,
+    /// RNS-C2-S3b: part-rtx-таймаут (с). Default [`PART_RTX_TIMEOUT`];
+    /// драйвер переопределяет из измеренного link-RTT через
+    /// [`ResourceReceiver::set_part_rtx_timeout`].
+    part_rtx_timeout: f64,
 }
 
 impl ResourceReceiver {
@@ -167,10 +171,18 @@ impl ResourceReceiver {
             tick_retries: 0,
             tick_marker: 0,
             progress_marker: 0,
+            part_rtx_timeout: PART_RTX_TIMEOUT,
         };
         // accept → resource.hashmap_update(0, resource.hashmap_raw)
         r.absorb_hashmap(0, &adv.m);
         Ok(r)
+    }
+
+    /// RNS-C2-S3b: переопределить part-rtx-таймаут (с) из измеренного link-RTT
+    /// (драйвер зовёт сразу после `accept`, см. [`crate::consts::
+    /// part_rtx_timeout_for_rtt`]). Без вызова — консервативный default.
+    pub fn set_part_rtx_timeout(&mut self, timeout: f64) {
+        self.part_rtx_timeout = timeout;
     }
 
     /// `hashmap_update(segment, hashmap)` (`:492-503`) — без
@@ -409,7 +421,7 @@ impl ResourceReceiver {
         }
         let Some(deadline) = self.tick_deadline else {
             // первый tick — задать точку отсчёта и снимок прогресса.
-            self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+            self.tick_deadline = Some(now + self.part_rtx_timeout);
             self.tick_marker = self.progress_marker;
             return RxTick::Idle;
         };
@@ -420,7 +432,7 @@ impl ResourceReceiver {
             // прогресс с прошлого дедлайна — передача жива.
             self.tick_marker = self.progress_marker;
             self.tick_retries = 0;
-            self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+            self.tick_deadline = Some(now + self.part_rtx_timeout);
             return RxTick::Idle;
         }
         // тишина в окно part-timeout.
