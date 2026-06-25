@@ -554,42 +554,46 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // before-commit ordering на mesh-релее.
                 let buffered = group_registry.flush_buffered_for_group(&out.group_id);
                 if !buffered.is_empty() {
-                    let session = group_registry
-                        .session_mut(&out.group_id)
-                        .expect("session exists after apply_commit");
-                    let mut redelivered = 0;
-                    for b in buffered {
-                        if let Ok(plaintext) = session.decrypt(&b.ciphertext) {
-                            // F5-group-history-ffi: persist на тот же ts что emit
-                            // (lxmf.received_at_ms у нас нет в buffered — используем
-                            // текущий тик; buffered-redeliver ≠ оригинальный приём
-                            // по семантике, UI отсортирует по ts_ms).
-                            if let Err(e) = store.group_inbox_insert(
-                                &out.group_id,
-                                b.sender_hint,
-                                false,
-                                &plaintext,
-                                min_store::now_ms(),
-                            ) {
-                                tracing::warn!(error = %e,
-                                    "F5 group_inbox_insert (redeliver) failed");
+                    if let Some(session) = group_registry.session_mut(&out.group_id) {
+                        let mut redelivered = 0;
+                        for b in buffered {
+                            if let Ok(plaintext) = session.decrypt(&b.ciphertext) {
+                                // F5-group-history-ffi: persist на тот же ts что emit
+                                // (lxmf.received_at_ms у нас нет в buffered — используем
+                                // текущий тик; buffered-redeliver ≠ оригинальный приём
+                                // по семантике, UI отсортирует по ts_ms).
+                                if let Err(e) = store.group_inbox_insert(
+                                    &out.group_id,
+                                    b.sender_hint,
+                                    false,
+                                    &plaintext,
+                                    min_store::now_ms(),
+                                ) {
+                                    tracing::warn!(error = %e,
+                                        "F5 group_inbox_insert (redeliver) failed");
+                                }
+                                emit(
+                                    tx,
+                                    NodeEvent::GroupMessageReceived {
+                                        group_id: out.group_id.clone(),
+                                        sender: b.sender_hint,
+                                        plaintext,
+                                    },
+                                );
+                                redelivered += 1;
                             }
-                            emit(
-                                tx,
-                                NodeEvent::GroupMessageReceived {
-                                    group_id: out.group_id.clone(),
-                                    sender: b.sender_hint,
-                                    plaintext,
-                                },
-                            );
-                            redelivered += 1;
                         }
+                        tracing::debug!(
+                            group = %hex::encode(&out.group_id),
+                            redelivered,
+                            "GROUP-FS F6 S3: buffered app-msg'и пере-decrypt'нуты",
+                        );
+                    } else {
+                        tracing::warn!(
+                            group = %hex::encode(&out.group_id),
+                            "GROUP-FS F6: session gone after apply_commit; skipping redeliver"
+                        );
                     }
-                    tracing::debug!(
-                        group = %hex::encode(&out.group_id),
-                        redelivered,
-                        "GROUP-FS F6 S3: buffered app-msg'и пере-decrypt'нуты",
-                    );
                 }
             }
             Ok(None) => {
@@ -2589,10 +2593,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             // S4: роль Link-сессии → dir AAD
                                             // (anti-reflection). peer_dir для open
                                             // входящего, my_dir для seal ответов.
-                                            let link_role = link_registry
+                                            let Some(link_role) = link_registry
                                                 .get(&link_id)
                                                 .map(|s| s.role)
-                                                .expect("link session exists (dk fetched)");
+                                            else {
+                                                tracing::warn!(
+                                                    link = %hex::encode(link_id),
+                                                    "link session gone after dk fetch (TOCTOU); dropping packet"
+                                                );
+                                                continue;
+                                            };
                                             let peer_dir = link_role.rx_dir();
                                             let my_dir = link_role.tx_dir();
                                             let me_bg = Arc::clone(&me);
@@ -3869,10 +3879,21 @@ async fn handle_send_secure<T: Transport>(
         return (store, registry);
     };
     // S4: dir = tx_dir нашей роли в Link (anti-reflection).
-    let my_dir = link_registry
-        .get(&link_id)
-        .map(|s| s.role.tx_dir())
-        .expect("link session exists (key fetched)");
+    let Some(my_dir) = link_registry.get(&link_id).map(|s| s.role.tx_dir()) else {
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: format!(
+                        "link {} session gone after key fetch (teardown?)",
+                        hex::encode(link_id)
+                    ),
+                },
+            },
+        );
+        return (store, registry);
+    };
     let wrapped = wrap_for_ratchet(&plain, &link_id, my_dir, wrapper_flags, &link_key);
     let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
     transport.broadcast(pkt.to_bytes()).await;
@@ -3948,7 +3969,13 @@ async fn handle_command<T: Transport>(
                 // молча шлём обрезанное). Без вложений — путь не тронут.
                 let built = if is_channel_post {
                     // G-S1: rel_from-aware billder если задан.
-                    let cid = channel_id_hex.as_deref().expect("is_channel_post ⇒ Some");
+                    let Some(cid) = channel_id_hex.as_deref() else {
+                        tracing::warn!(
+                            send_id = %send_id,
+                            "is_channel_post set but channel_id_hex is None; dropping send"
+                        );
+                        return;
+                    };
                     if let Some(rf) = rel_from_hex.as_deref() {
                         let lxmf_bytes = min_lxmf::build_channel_post_relayed(
                             me,
