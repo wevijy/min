@@ -506,11 +506,14 @@ pub enum NodeCommand {
     /// wire). Ортогонален [`NodeCommand::EstablishSecureSession`] (тот —
     /// in-tunnel PQXDH→MLS; advisor P1-B: защищают РАЗНОЕ). `responder_pub64`
     /// = long-term `x25519‖ed25519` пира (resolved из path-table/announce);
-    /// нужен для verify LinkProof-подписи. Hard-cutover suite-tag `0x02`.
-    /// На успехе обе стороны эмитят `LinkEstablished`.
+    /// нужен для verify Ed25519 LinkProof-подписи. Hard-cutover suite-tag `0x02`.
+    /// `responder_mldsa_pub` (S8c-6) = bound ML-DSA-65 pub пира (1952B), вшитый
+    /// в его dest_hash через S8c; `Some(_)` ⇒ инициатор verify'ит ML-DSA подпись
+    /// LP против него (anti-PQ-театр). На успехе обе стороны эмитят `LinkEstablished`.
     InitiatePqLink {
         dest_hash: [u8; 16],
         responder_pub64: [u8; 64],
+        responder_mldsa_pub: Option<Box<[u8; min_identity::ML_DSA_65_PUB_LEN]>>,
     },
     /// FT-1: проактивный bootstrap identity-обмена при добавлении контакта
     /// через QR (QR несёт только dest_hash, без pub-ключа). Делает две вещи:

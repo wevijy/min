@@ -193,6 +193,7 @@ mod tests {
                 responder_x25519_pub: resp_x25519_pub,
                 signalling: Some(signalling),
                 responder_mlkem_ct: None,
+                responder_mldsa_sig: None, // S8c-6: classical Link-path (PQ-proof в pq_link.rs)
             },
             derived,
         )

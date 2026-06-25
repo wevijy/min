@@ -132,6 +132,7 @@ fn main() {
         responder_x25519_pub,
         signalling: Some(signalling),
         responder_mlkem_ct: None,
+        responder_mldsa_sig: None,
     };
     let lp_bytes = lp.to_bytes();
 

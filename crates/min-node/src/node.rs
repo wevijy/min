@@ -4437,6 +4437,7 @@ async fn handle_command<T: Transport>(
         NodeCommand::InitiatePqLink {
             dest_hash,
             responder_pub64,
+            responder_mldsa_pub,
         } => {
             // S6-A4c: построить PQ-LR (X25519+ML-KEM-1024), нарезать на
             // framed-фрагменты под random hs_id, broadcast'нуть. Responder
@@ -4448,7 +4449,8 @@ async fn handle_command<T: Transport>(
                 rand::thread_rng().fill_bytes(&mut h);
                 h
             };
-            let init = pq_link_state.initiate(dest_hash, responder_pub64, hs_id);
+            let init =
+                pq_link_state.initiate(dest_hash, responder_pub64, responder_mldsa_pub, hs_id);
             for f in init.framed_fragments {
                 transport.broadcast(f).await;
             }

@@ -69,7 +69,11 @@ fn pq_link_full_pipeline_matching_base() {
     // ── Initiator: строим PQ-LR ────────────────────────────────────────
     let responder = PrivateIdentity::generate();
     let responder_lt_pub = responder.public().to_bytes();
-    let built = build_pq_link_request([0x42; 16], responder_lt_pub);
+    let built = build_pq_link_request(
+        [0x42; 16],
+        responder_lt_pub,
+        Some(Box::new(responder.mldsa_public_bytes())),
+    );
     let lr_wire = built.lr.to_bytes();
     // PQ-LR крупнее MTU ⇒ реально фрагментируется (ML-KEM EK 1568B).
     assert!(lr_wire.len() > RNS_MTU, "PQ-LR должен превышать MTU");
@@ -132,12 +136,18 @@ fn tampered_lp_fragment_rejected_at_finish() {
     let now = Instant::now();
     let fr = PreauthFragmenter::new(RNS_MTU);
     let responder = PrivateIdentity::generate();
-    let built = build_pq_link_request([0x42; 16], responder.public().to_bytes());
+    let built = build_pq_link_request(
+        [0x42; 16],
+        responder.public().to_bytes(),
+        Some(Box::new(responder.mldsa_public_bytes())),
+    );
 
     let lr = LinkRequest::from_bytes(&built.lr.to_bytes()).unwrap();
     let (lp, _) = respond_pq_link(&lr, &responder).expect("respond");
     let mut lp_wire = lp.to_bytes();
-    // портим байт в CT-области (последние 1568B — хвост payload'а).
+    // S8c-6: хвост payload'а теперь = ML-DSA-65 подпись (3309B, последний
+    // опциональный компонент wire-порядка). Порча последнего байта ⇒ ML-DSA
+    // verify против bound-ключа провалится.
     let n = lp_wire.len();
     lp_wire[n - 1] ^= 0xFF;
 
@@ -146,6 +156,6 @@ fn tampered_lp_fragment_rejected_at_finish() {
     let resp_addr = TransportAddr::Ble([0x2B; 16]);
     let lp_bytes = reassemble(&mut init_guard, &lp_frags, resp_addr, now);
     let lp_parsed = LinkProof::from_bytes(&lp_bytes).expect("parse LP");
-    // CT испорчен ⇒ Ed25519-подпись над signed_data_for_proof_pq не верна.
+    // ML-DSA подпись испорчена ⇒ verify против bound ML-DSA pub не проходит.
     assert!(finish_pq_link(built.pending, &lp_parsed).is_none());
 }

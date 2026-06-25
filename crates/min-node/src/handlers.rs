@@ -975,6 +975,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
         responder_x25519_pub: my_x25519_pub,
         signalling: Some(signalling),
         responder_mlkem_ct: None, // S6-A4b: PQ-leg wiring в Link-SM
+        responder_mldsa_sig: None, // S8c-6: ML-DSA-proof только на PQ-Link (pq_link.rs)
     };
 
     let now = std::time::Instant::now();

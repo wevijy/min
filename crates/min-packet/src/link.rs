@@ -4,7 +4,7 @@
 //!
 //! Reference: `python-rns/RNS/Link.py` (читается как описание формата).
 
-use min_identity::TRUNCATED_HASH_LEN;
+use min_identity::{ML_DSA_65_SIG_LEN, TRUNCATED_HASH_LEN};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -27,6 +27,8 @@ const SIG_LEN: usize = 64;
 pub const MLKEM_EK_LEN: usize = 1568;
 /// S6-A4: длина ML-KEM-1024 ciphertext в PQ-LinkProof.
 pub const MLKEM_CT_LEN: usize = 1568;
+/// S8c-6: длина ML-DSA-65 подписи в PQ-LinkProof (hybrid Ed25519+ML-DSA proof).
+pub const MLDSA_SIG_LEN: usize = ML_DSA_65_SIG_LEN; // 3309
 
 const LR_HEADER_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
 const LR_PAYLOAD_MIN: usize = ECPUB_LEN * 2; // 64
@@ -137,6 +139,13 @@ pub struct LinkProof {
     /// → PQ-LP; `None` → classical. Подписан через
     /// [`signed_data_for_proof_pq`] (R4: целостность CT — Ed25519, не link_id).
     pub responder_mlkem_ct: Option<Box<[u8; MLKEM_CT_LEN]>>,
+    /// S8c-6: ML-DSA-65 подпись responder'а над тем же `signed_data_for_proof_pq`
+    /// transcript'ом, что и Ed25519 [`signature`]. `Some(_)` → PQ-LP с PQ-proof
+    /// (responder всегда подписывает); `None` → classical LP. Инициатор verify'ит
+    /// её против **bound** ML-DSA pub пира (вшит в dest_hash через S8c) — не
+    /// против ключа в самом LP (anti-PQ-театр: квантовый forge Ed25519 без
+    /// валидной ML-DSA подписи против привязанного адреса не проходит).
+    pub responder_mldsa_sig: Option<Box<[u8; MLDSA_SIG_LEN]>>,
 }
 
 #[derive(Debug, Error)]
@@ -299,7 +308,8 @@ impl LinkProof {
         let payload_len = SIG_LEN
             + ECPUB_LEN
             + self.signalling.map_or(0, |_| SIGNALLING_LEN)
-            + self.responder_mlkem_ct.as_ref().map_or(0, |_| MLKEM_CT_LEN);
+            + self.responder_mlkem_ct.as_ref().map_or(0, |_| MLKEM_CT_LEN)
+            + self.responder_mldsa_sig.as_ref().map_or(0, |_| MLDSA_SIG_LEN);
         let mut out = Vec::with_capacity(LP_HEADER_LEN + payload_len);
         out.push(flags.pack());
         out.push(self.hops);
@@ -312,6 +322,9 @@ impl LinkProof {
         }
         if let Some(ct) = &self.responder_mlkem_ct {
             out.extend_from_slice(ct.as_slice());
+        }
+        if let Some(sig) = &self.responder_mldsa_sig {
+            out.extend_from_slice(sig.as_slice());
         }
         out
     }
@@ -343,16 +356,22 @@ impl LinkProof {
             });
         }
         let payload = &buf[ctx_pos + 1..];
-        // S6-A4: greedy декомпозиция {pq:1568, signalling:3} над базой 96.
+        // S8c-6: greedy декомпозиция {mldsa_sig:3309, mlkem_ct:1568, signalling:3}
+        // над базой 96. Superincreasing сверху (3309 > 1568+3, 1568 > 3) ⇒
+        // greedy-largest-first декодирует однозначно; leftover ≠ 0 ⇒ невалидный LP.
         let bad_len = || LinkParseError::BadPayloadLen {
             expected_min: LP_PAYLOAD_MIN,
-            expected_max: LP_PAYLOAD_MAX + MLKEM_CT_LEN,
+            expected_max: LP_PAYLOAD_MAX + MLKEM_CT_LEN + MLDSA_SIG_LEN,
             got: payload.len(),
         };
         let mut rem = payload
             .len()
             .checked_sub(LP_PAYLOAD_MIN)
             .ok_or_else(bad_len)?;
+        let has_mldsa = rem >= MLDSA_SIG_LEN;
+        if has_mldsa {
+            rem -= MLDSA_SIG_LEN;
+        }
         let has_pq = rem >= MLKEM_CT_LEN;
         if has_pq {
             rem -= MLKEM_CT_LEN;
@@ -368,7 +387,7 @@ impl LinkProof {
         signature.copy_from_slice(&payload[..SIG_LEN]);
         let mut responder_x25519_pub = [0u8; ECPUB_LEN];
         responder_x25519_pub.copy_from_slice(&payload[SIG_LEN..SIG_LEN + ECPUB_LEN]);
-        // wire-порядок: signalling, mlkem_ct (mirror to_bytes).
+        // wire-порядок: signalling, mlkem_ct, mldsa_sig (mirror to_bytes).
         let mut off = SIG_LEN + ECPUB_LEN;
         let signalling = if has_signalling {
             let mut s = [0u8; SIGNALLING_LEN];
@@ -381,7 +400,15 @@ impl LinkProof {
         let responder_mlkem_ct = if has_pq {
             let mut ct = Box::new([0u8; MLKEM_CT_LEN]);
             ct.copy_from_slice(&payload[off..off + MLKEM_CT_LEN]);
+            off += MLKEM_CT_LEN;
             Some(ct)
+        } else {
+            None
+        };
+        let responder_mldsa_sig = if has_mldsa {
+            let mut sig = Box::new([0u8; MLDSA_SIG_LEN]);
+            sig.copy_from_slice(&payload[off..off + MLDSA_SIG_LEN]);
+            Some(sig)
         } else {
             None
         };
@@ -392,6 +419,7 @@ impl LinkProof {
             responder_x25519_pub,
             signalling,
             responder_mlkem_ct,
+            responder_mldsa_sig,
         })
     }
 }
@@ -549,6 +577,7 @@ mod tests {
             responder_x25519_pub: x25519,
             signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
             responder_mlkem_ct: None,
+            responder_mldsa_sig: None,
         };
         let bytes = lp.to_bytes();
         assert_eq!(bytes.len(), LP_HEADER_LEN + LP_PAYLOAD_MAX);
@@ -714,6 +743,14 @@ mod tests {
         ct
     }
 
+    fn fixed_mldsa_sig() -> Box<[u8; MLDSA_SIG_LEN]> {
+        let mut sig = Box::new([0u8; MLDSA_SIG_LEN]);
+        for (i, b) in sig.iter_mut().enumerate() {
+            *b = (0xA5 ^ (i % 256)) as u8;
+        }
+        sig
+    }
+
     /// PQ-LR round-trip во всех 4 комбо (signalling × marker), greedy decode.
     #[test]
     fn pq_link_request_roundtrip_all_combos() {
@@ -745,26 +782,31 @@ mod tests {
         assert_eq!(compute_link_id(&base), compute_link_id(&pq));
     }
 
-    /// PQ-LP round-trip (с CT, с/без signalling).
+    /// PQ-LP round-trip во всех комбо (signalling × CT × ML-DSA sig), greedy decode.
     #[test]
     fn pq_link_proof_roundtrip() {
         for sig in [true, false] {
-            let lp = LinkProof {
-                link_id: [0xAB; TRUNCATED_HASH_LEN],
-                hops: 0,
-                signature: [0x11; SIG_LEN],
-                responder_x25519_pub: [0x22; ECPUB_LEN],
-                signalling: if sig {
-                    Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC))
-                } else {
-                    None
-                },
-                responder_mlkem_ct: Some(fixed_ct()),
-            };
-            let bytes = lp.to_bytes();
-            let parsed = LinkProof::from_bytes(&bytes).unwrap();
-            assert_eq!(parsed, lp, "sig={sig}");
-            assert!(parsed.responder_mlkem_ct.is_some());
+            for ct in [true, false] {
+                for mldsa in [true, false] {
+                    let lp = LinkProof {
+                        link_id: [0xAB; TRUNCATED_HASH_LEN],
+                        hops: 0,
+                        signature: [0x11; SIG_LEN],
+                        responder_x25519_pub: [0x22; ECPUB_LEN],
+                        signalling: if sig {
+                            Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC))
+                        } else {
+                            None
+                        },
+                        responder_mlkem_ct: if ct { Some(fixed_ct()) } else { None },
+                        responder_mldsa_sig: if mldsa { Some(fixed_mldsa_sig()) } else { None },
+                    };
+                    let bytes = lp.to_bytes();
+                    let parsed = LinkProof::from_bytes(&bytes)
+                        .unwrap_or_else(|e| panic!("sig={sig} ct={ct} mldsa={mldsa}: {e:?}"));
+                    assert_eq!(parsed, lp, "sig={sig} ct={ct} mldsa={mldsa}");
+                }
+            }
         }
     }
 

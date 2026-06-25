@@ -39,6 +39,7 @@ async fn pq_link_handshake_2node_mock_pair() {
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let bob_pub64 = bob.public().to_bytes();
+    let bob_mldsa_pub = bob.mldsa_public_bytes();
     let bob_dest_hash = bob_lxmf.hash;
 
     let pair = mock_ble_pair();
@@ -82,12 +83,15 @@ async fn pq_link_handshake_2node_mock_pair() {
     let transport_a = MultiTransport::new(vec![Iface::Ble(pair.a)]);
     let join_a = tokio::spawn(async move { node_loop(transport_a, ctx_a).await });
 
-    // node-A инициирует PQ-Link к bob (responder_pub64 = bob long-term;
-    // в реале резолвится из announce/path-table — тут даём прямо).
+    // node-A инициирует PQ-Link к bob (responder_pub64 = bob long-term,
+    // responder_mldsa_pub = bob bound ML-DSA; в реале резолвятся из announce/
+    // path-table — тут даём прямо). S8c-6: bound ML-DSA pub ⇒ инициатор verify'ит
+    // ML-DSA подпись LP против него (полный anti-PQ-театр путь через node_loop).
     cmd_tx
         .send(NodeCommand::InitiatePqLink {
             dest_hash: bob_dest_hash,
             responder_pub64: bob_pub64,
+            responder_mldsa_pub: Some(Box::new(bob_mldsa_pub)),
         })
         .await
         .unwrap();

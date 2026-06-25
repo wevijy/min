@@ -19,7 +19,7 @@
 //! + suite-tag cutover) = A4c; здесь — только crypto-compute.
 
 use min_crypto::suite::SUITE_TAG_XCHACHA_PQ_HYBRID;
-use min_identity::{PrivateIdentity, PublicIdentity};
+use min_identity::{mldsa_verify, PrivateIdentity, PublicIdentity, ML_DSA_65_PUB_LEN};
 use min_packet::link::{
     compute_link_id, signalling_bytes, signed_data_for_proof_pq, LinkProof, LinkRequest,
     MODE_AES256_CBC, RNS_MTU,
@@ -37,8 +37,15 @@ pub struct PqPendingLink {
     /// pqxdh-эфемерал инициатора (X25519-priv + ML-KEM-dk); `finish`
     /// потребляет его по значению.
     pub ephemeral: InitiatorEphemeral,
-    /// Long-term 64B pub пира (x25519‖ed25519) для verify LP-подписи.
+    /// Long-term 64B pub пира (x25519‖ed25519) для verify Ed25519 LP-подписи.
     pub responder_long_term_pub: [u8; 64],
+    /// S8c-6: bound ML-DSA-65 pub пира (1952B) — вшит в его dest_hash через
+    /// S8c-биндинг, резолвится инициатором из path-table/announce (НЕ из LP).
+    /// `Some(_)` ⇒ `finish_pq_link` ОБЯЗАН проверить ML-DSA подпись LP против
+    /// этого ключа (fail-closed: нет валидной PQ-подписи ⇒ нет сессии); `None`
+    /// ⇒ classical-only verify (pre-bind/тест-режим, downgrade невозможен —
+    /// решение локальное на доверенных данных, не атакуемо с wire).
+    pub responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
     /// Кому инициируем.
     pub dest_hash: [u8; 16],
     /// Байт-точный wire-образ нашего LR — для transcript-context на finish
@@ -68,6 +75,7 @@ fn pq_session_base(hybrid: &[u8; 32]) -> Zeroizing<[u8; 64]> {
 pub fn build_pq_link_request(
     dest_hash: [u8; 16],
     responder_long_term_pub: [u8; 64],
+    responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
 ) -> BuiltPqLinkRequest {
     let (ephemeral, bundle) = initiator_start();
     // Эфемерный Ed25519 для поля initiator_ed25519_pub (link_id-binding).
@@ -92,6 +100,7 @@ pub fn build_pq_link_request(
             expected_link_id,
             ephemeral,
             responder_long_term_pub,
+            responder_mldsa_pub,
             dest_hash,
             lr_wire,
         },
@@ -108,6 +117,7 @@ pub fn build_pq_link_request(
 pub fn build_pq_restore_link_request(
     dest_hash: [u8; 16],
     responder_long_term_pub: [u8; 64],
+    responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
     fingerprint: min_ratchet::StateFingerprint,
 ) -> BuiltPqLinkRequest {
     let (ephemeral, bundle) = initiator_start();
@@ -135,6 +145,7 @@ pub fn build_pq_restore_link_request(
             expected_link_id,
             ephemeral,
             responder_long_term_pub,
+            responder_mldsa_pub,
             dest_hash,
             lr_wire,
         },
@@ -170,6 +181,10 @@ pub fn respond_pq_link(
         &response.mlkem_ct,
     );
     let signature = me.sign(&signed);
+    // S8c-6: ML-DSA-65 подпись над тем же transcript'ом. Адрес responder'а
+    // вшит в его ML-DSA pub (S8c) ⇒ инициатор verify'ит это против привязанного
+    // ключа. Ed25519 один = PQ-театр: квантовый forge подменил бы Link.
+    let mldsa_signature = me.mldsa_sign(&signed);
     let lp = LinkProof {
         link_id,
         hops: 0,
@@ -177,6 +192,7 @@ pub fn respond_pq_link(
         responder_x25519_pub: response.x25519_pub,
         signalling: Some(signalling),
         responder_mlkem_ct: Some(Box::new(response.mlkem_ct)),
+        responder_mldsa_sig: Some(Box::new(mldsa_signature)),
     };
     Some((lp, base))
 }
@@ -203,6 +219,17 @@ pub fn finish_pq_link(pending: PqPendingLink, lp: &LinkProof) -> Option<Zeroizin
     let responder_pub = PublicIdentity::from_bytes(&pending.responder_long_term_pub).ok()?;
     if !responder_pub.verify(&signed, &lp.signature) {
         return None;
+    }
+    // S8c-6: если ML-DSA pub пира известен (bound в его dest_hash через S8c) —
+    // ОБЯЗАТЕЛЬНО verify ML-DSA подпись LP против него. fail-closed: нет подписи
+    // в LP ⇒ None; невалидна ⇒ None. Verify против ПРИВЯЗАННОГО ключа (из path-
+    // table/announce), НЕ против ключа в самом LP ⇒ квантовый forge Ed25519 без
+    // ML-DSA-секрета привязанного адреса не проходит (anti-PQ-театр).
+    if let Some(mldsa_pub) = &pending.responder_mldsa_pub {
+        let mldsa_sig = lp.responder_mldsa_sig.as_ref()?;
+        if !mldsa_verify(mldsa_pub, &signed, mldsa_sig) {
+            return None;
+        }
     }
     let response = ResponderResponse {
         x25519_pub: lp.responder_x25519_pub,
@@ -314,9 +341,11 @@ impl PqLinkState {
         &mut self,
         dest_hash: [u8; 16],
         responder_long_term_pub: [u8; 64],
+        responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
         hs_id: HandshakeId,
     ) -> PqInitiation {
-        let built = build_pq_link_request(dest_hash, responder_long_term_pub);
+        let built =
+            build_pq_link_request(dest_hash, responder_long_term_pub, responder_mldsa_pub);
         let expected_link_id = built.pending.expected_link_id;
         let lr_wire = built.lr.to_bytes();
         let framed_fragments = self
@@ -425,7 +454,11 @@ mod tests {
     fn pq_handshake_roundtrip_matching_base() {
         let responder = PrivateIdentity::generate();
         let responder_lt_pub = responder.public().to_bytes();
-        let built = build_pq_link_request([0x42; 16], responder_lt_pub);
+        let built = build_pq_link_request(
+            [0x42; 16],
+            responder_lt_pub,
+            Some(Box::new(responder.mldsa_public_bytes())),
+        );
 
         let (lp, resp_base) = respond_pq_link(&built.lr, &responder).expect("respond");
         let init_base = finish_pq_link(built.pending, &lp).expect("finish");
@@ -441,7 +474,11 @@ mod tests {
     fn tampered_ct_fails_signature() {
         let responder = PrivateIdentity::generate();
         let responder_lt_pub = responder.public().to_bytes();
-        let built = build_pq_link_request([0x42; 16], responder_lt_pub);
+        let built = build_pq_link_request(
+            [0x42; 16],
+            responder_lt_pub,
+            Some(Box::new(responder.mldsa_public_bytes())),
+        );
         let (mut lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
         // портим CT — подпись над signed_data_for_proof_pq не сойдётся
         if let Some(ct) = lp.responder_mlkem_ct.as_mut() {
@@ -456,7 +493,11 @@ mod tests {
         let responder = PrivateIdentity::generate();
         let attacker = PrivateIdentity::generate();
         // pending ждёт ATTACKER'а, а LP подписан RESPONDER'ом
-        let built = build_pq_link_request([0x42; 16], attacker.public().to_bytes());
+        let built = build_pq_link_request(
+            [0x42; 16],
+            attacker.public().to_bytes(),
+            Some(Box::new(attacker.mldsa_public_bytes())),
+        );
         let (lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
         assert!(finish_pq_link(built.pending, &lp).is_none());
     }
@@ -465,7 +506,7 @@ mod tests {
     #[test]
     fn non_pq_lr_rejected_fail_closed() {
         let responder = PrivateIdentity::generate();
-        let mut built = build_pq_link_request([0x42; 16], responder.public().to_bytes());
+        let mut built = build_pq_link_request([0x42; 16], responder.public().to_bytes(), None);
         built.lr.initiator_mlkem_ek = None; // classical LR
         assert!(respond_pq_link(&built.lr, &responder).is_none());
     }
@@ -475,8 +516,16 @@ mod tests {
     fn lp_link_id_mismatch_rejected() {
         let responder = PrivateIdentity::generate();
         let responder_lt_pub = responder.public().to_bytes();
-        let built_a = build_pq_link_request([0x11; 16], responder_lt_pub);
-        let built_b = build_pq_link_request([0x22; 16], responder_lt_pub);
+        let built_a = build_pq_link_request(
+            [0x11; 16],
+            responder_lt_pub,
+            Some(Box::new(responder.mldsa_public_bytes())),
+        );
+        let built_b = build_pq_link_request(
+            [0x22; 16],
+            responder_lt_pub,
+            Some(Box::new(responder.mldsa_public_bytes())),
+        );
         let (lp_a, _) = respond_pq_link(&built_a.lr, &responder).expect("respond A");
         // pending B + LP A ⇒ link_id не совпадёт
         assert!(finish_pq_link(built_b.pending, &lp_a).is_none());
@@ -499,7 +548,12 @@ mod tests {
 
         // Initiator строит PQ-LR + framed-фрагменты.
         let hs_id: HandshakeId = [0x77; 16];
-        let init = init_state.initiate(dest, responder_lt_pub, hs_id);
+        let init = init_state.initiate(
+            dest,
+            responder_lt_pub,
+            Some(Box::new(responder.mldsa_public_bytes())),
+            hs_id,
+        );
         assert!(init.framed_fragments.len() >= 4, "PQ-LR > MTU ⇒ ≥4 фрага");
         // marker присутствует на каждом фрагменте.
         assert!(init
@@ -562,7 +616,12 @@ mod tests {
             epoch: 7,
             fingerprint: [0x99u8; 16],
         };
-        let built = build_pq_restore_link_request([0xCD; 16], responder.public().to_bytes(), fp);
+        let built = build_pq_restore_link_request(
+            [0xCD; 16],
+            responder.public().to_bytes(),
+            Some(Box::new(responder.mldsa_public_bytes())),
+            fp,
+        );
         assert!(
             built.lr.initiator_mlkem_ek.is_some(),
             "restore-LR несёт ML-KEM EK"
@@ -576,5 +635,57 @@ mod tests {
         let (lp, resp_base) = respond_pq_link(&built.lr, &responder).expect("respond");
         let init_base = finish_pq_link(built.pending, &lp).expect("finish");
         assert_eq!(&init_base[..], &resp_base[..]);
+    }
+
+    /// S8c-6 ядро (anti-PQ-театр): Ed25519-подпись валидна, но ML-DSA pong
+    /// привязан к ДРУГОМУ ключу (как при квантовом forge Ed25519 + подмене
+    /// ML-DSA) ⇒ finish отвергает (verify против bound-ключа из path-table).
+    #[test]
+    fn bound_mldsa_mismatch_rejected_even_with_valid_ed25519() {
+        let responder = PrivateIdentity::generate();
+        let attacker = PrivateIdentity::generate();
+        // pending: core (Ed25519/x25519) responder'а ⇒ Ed25519 verify пройдёт;
+        // но bound ML-DSA pub = attacker'а ⇒ ML-DSA verify провалится.
+        let built = build_pq_link_request(
+            [0x42; 16],
+            responder.public().to_bytes(),
+            Some(Box::new(attacker.mldsa_public_bytes())),
+        );
+        let (lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
+        assert!(
+            finish_pq_link(built.pending, &lp).is_none(),
+            "Ed25519 ok, но bound ML-DSA ≠ подписавший ⇒ reject"
+        );
+    }
+
+    /// S8c-6: tamper в ML-DSA подписи LP ⇒ finish отвергает (Ed25519 цел).
+    #[test]
+    fn tampered_mldsa_sig_rejected() {
+        let responder = PrivateIdentity::generate();
+        let built = build_pq_link_request(
+            [0x42; 16],
+            responder.public().to_bytes(),
+            Some(Box::new(responder.mldsa_public_bytes())),
+        );
+        let (mut lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
+        if let Some(sig) = lp.responder_mldsa_sig.as_mut() {
+            sig[0] ^= 0xFF;
+        }
+        assert!(finish_pq_link(built.pending, &lp).is_none());
+    }
+
+    /// S8c-6 fail-closed: bound ML-DSA pub известен, но LP без ML-DSA подписи
+    /// (downgrade-попытка) ⇒ finish отвергает.
+    #[test]
+    fn missing_mldsa_sig_rejected_when_bound() {
+        let responder = PrivateIdentity::generate();
+        let built = build_pq_link_request(
+            [0x42; 16],
+            responder.public().to_bytes(),
+            Some(Box::new(responder.mldsa_public_bytes())),
+        );
+        let (mut lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
+        lp.responder_mldsa_sig = None; // strip PQ-proof
+        assert!(finish_pq_link(built.pending, &lp).is_none());
     }
 }
