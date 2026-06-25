@@ -77,6 +77,12 @@
     <string name="nearby_wifi">Over Wi-Fi</string>
     <string name="nearby_ble">Over Bluetooth</string>
     <string name="nearby_empty">No one yet. Connect to a node in “Network”.</string>
+    <string name="nearby_hero_count">%1$d near you</string>
+    <string name="nearby_hero_none">No one nearby yet</string>
+    <string name="nearby_hero_invisible">You are not visible on the internet</string>
+    <string name="nearby_toggle_on">Searching nearby</string>
+    <string name="nearby_toggle_off">Off</string>
+    <string name="nearby_my_qr">My QR</string>
     <string name="btn_write">Message</string>
     <string name="btn_add">Add</string>
 

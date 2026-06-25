@@ -77,6 +77,12 @@
     <string name="nearby_wifi">Через Wi-Fi</string>
     <string name="nearby_ble">Через Bluetooth</string>
     <string name="nearby_empty">Пока никого. Подключитесь к узлу в «Сеть».</string>
+    <string name="nearby_hero_count">Рядом с вами: %1$d</string>
+    <string name="nearby_hero_none">Пока никого рядом</string>
+    <string name="nearby_hero_invisible">В интернете вас не видно</string>
+    <string name="nearby_toggle_on">Ищет рядом</string>
+    <string name="nearby_toggle_off">Выключен</string>
+    <string name="nearby_my_qr">Мой QR</string>
     <string name="btn_write">Написать</string>
     <string name="btn_add">Добавить</string>
 

@@ -124,6 +124,7 @@ fun MinNavGraph(
                     current = tab,
                     onTab = { tab = it },
                     onOpenChat = openChat,
+                    onOpenIdentity = { navController.navigate(Routes.IDENTITY) },
                 )
                 else -> SettingsScreen(
                     current = tab,
