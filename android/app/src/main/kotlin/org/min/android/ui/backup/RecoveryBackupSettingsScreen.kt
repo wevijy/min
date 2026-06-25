@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -40,15 +41,15 @@ fun RecoveryBackupSettingsScreen(
     ) {
         ScreenHeader(title = stringResource(R.string.recovery_backup_title), onBack = onBack)
         Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-            NavRow(MinIcons.User, R.string.s_recovery, R.string.s_recovery_sub, onOpenRecovery)
-            NavRow(MinIcons.Copy, R.string.s_backup, R.string.s_backup_sub, onOpenBackup)
+            NavRow(MinIcons.Lock, MaterialTheme.colorScheme.primary, R.string.s_recovery, R.string.s_recovery_sub, onOpenRecovery)
+            NavRow(MinIcons.Copy, MaterialTheme.minColors.accent, R.string.s_backup, R.string.s_backup_sub, onOpenBackup)
         }
     }
 }
 
 /** Строка-переход (тот же стиль, что в [SettingsScreen]). */
 @Composable
-private fun NavRow(icon: ImageVector, title: Int, sub: Int, onClick: () -> Unit) {
+private fun NavRow(icon: ImageVector, tint: Color, title: Int, sub: Int, onClick: () -> Unit) {
     MinRow(
         title = stringResource(title),
         subtitle = stringResource(sub),
@@ -56,12 +57,12 @@ private fun NavRow(icon: ImageVector, title: Int, sub: Int, onClick: () -> Unit)
         left = {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.minColors.surface2),
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tint.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
             }
         },
         right = { Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3) },

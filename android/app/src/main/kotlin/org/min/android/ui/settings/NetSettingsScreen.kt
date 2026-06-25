@@ -232,16 +232,22 @@ private fun TransportRow(
     ) {
         androidx.compose.foundation.layout.Box(
             modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.minColors.surface2),
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    if (on) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                    } else {
+                        MaterialTheme.minColors.surface2
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 icon,
                 null,
                 tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text3,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
         Text(

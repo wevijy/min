@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -26,6 +26,7 @@ import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.Toggle
 import org.min.android.ui.theme.minColors
 
 /**
@@ -55,10 +56,11 @@ fun PrivacySettingsScreen(
     ) {
         ScreenHeader(title = stringResource(R.string.privacy_title), onBack = onBack)
         Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-            NavRow(MinIcons.Shield, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
-            NavRow(MinIcons.Shield, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
+            NavRow(MinIcons.Lock, MaterialTheme.colorScheme.primary, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
+            NavRow(MinIcons.Shield, MaterialTheme.colorScheme.error, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
             ToggleRow(
                 MinIcons.Shield,
+                MaterialTheme.minColors.accent,
                 R.string.s_ask_noss,
                 R.string.s_ask_noss_sub,
                 askNoss,
@@ -70,6 +72,7 @@ fun PrivacySettingsScreen(
             }
             ToggleRow(
                 MinIcons.Eye,
+                MaterialTheme.minColors.ok,
                 R.string.s_scrsec,
                 R.string.s_scrsec_sub,
                 selfScr,
@@ -81,6 +84,7 @@ fun PrivacySettingsScreen(
             }
             ToggleRow(
                 MinIcons.Shield,
+                MaterialTheme.colorScheme.primary,
                 R.string.s_bg_delivery,
                 R.string.s_bg_delivery_sub,
                 bgDelivery,
@@ -96,12 +100,12 @@ fun PrivacySettingsScreen(
 
 /** Строка-переход (тот же стиль, что в [SettingsScreen]). */
 @Composable
-private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: Int, sub: Int, onClick: () -> Unit) {
+private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, title: Int, sub: Int, onClick: () -> Unit) {
     MinRow(
         title = stringResource(title),
         subtitle = stringResource(sub),
         onClick = onClick,
-        left = { RowIcon(icon) },
+        left = { RowIcon(icon, tint) },
         right = { Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3) },
     )
 }
@@ -110,6 +114,7 @@ private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title:
 @Composable
 private fun ToggleRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
     title: Int,
     sub: Int,
     checked: Boolean,
@@ -119,20 +124,20 @@ private fun ToggleRow(
         title = stringResource(title),
         subtitle = stringResource(sub),
         onClick = { onChange(!checked) },
-        left = { RowIcon(icon) },
-        right = { Switch(checked = checked, onCheckedChange = onChange) },
+        left = { RowIcon(icon, tint) },
+        right = { Toggle(on = checked, onChange = onChange) },
     )
 }
 
 @Composable
-private fun RowIcon(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+private fun RowIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color) {
     Box(
         modifier = Modifier
-            .size(32.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.minColors.surface2),
+            .size(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = 0.15f)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+        Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
     }
 }
