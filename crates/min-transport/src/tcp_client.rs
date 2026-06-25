@@ -228,6 +228,11 @@ impl TcpAnnounceClient {
 /// (`[hs_id|seq|total|payload]`).
 pub const PREAUTH_FRAG_MARKER: u8 = 0xFF;
 
+// Variant sizes are inherently large and skewed by post-quantum wire material
+// (ML-KEM ct / ML-DSA sig in Announce and LinkProof). This is a parse-dispatch
+// enum consumed immediately after construction, so boxing every large variant
+// would only add allocation churn on the hot recv path for marginal stack savings.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum IncomingPacket {
     Announce(AnnouncePacket),

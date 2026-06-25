@@ -113,7 +113,7 @@ impl PeerTable {
             }
             let should_reverse = state
                 .last_reverse_sent
-                .map_or(true, |t| now.duration_since(t) > reverse_interval);
+                .is_none_or(|t| now.duration_since(t) > reverse_interval);
             if should_reverse {
                 outcome.reverse_targets.push((state.addr, state.scope_id));
             }
