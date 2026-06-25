@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -26,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -36,17 +38,17 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
 import org.min.android.ui.components.MinLogo
 import org.min.android.ui.components.PillButton
+import org.min.android.ui.components.Toggle
 import org.min.android.ui.theme.minColors
 
 /**
- * Онбординг 3 шага (Min.html Onboard, Variant A):
- *  0 — лого/тег/питч + поле имени → создание identity (genKeys);
- *  1 — NodesArt + «Готово»;
- *  2 — FakeQr + Сканировать/Пропустить → onComplete.
+ * Онбординг (упрощён M6 — 2 шага вместо 4):
+ *  0 — лого/тег/питч + имя + opt-in 24-слов security → создание identity;
+ *  1 — backup-фраза (обязательно для новой identity) → «Сохранил» → onComplete.
  *
- * Отклонение от Min.html-мока: добавлено поле имени на шаге 0 — `identityCreate`
- * требует имя (мок его не собирал; «Алексей» в Identity-моке подразумевал
- * источник). Альтернатива (auto-generate) отклонена: имя — seed аватара/UX.
+ * Прежние декоративные шаги «identity ready» (NodesArt) и фейковый «scan QR»
+ * (FakeQr; обе кнопки всё равно вели в onComplete) убраны как филлер — добавление
+ * контактов делается в приложении (Поблизости/QR), не в онбординге.
  */
 @Composable
 fun OnboardingScreen(
@@ -59,9 +61,13 @@ fun OnboardingScreen(
     // SEC-17 UI: opt-in toggle для 24-слов backup-фразы.
     var highSecurity by rememberSaveable { mutableStateOf(false) }
 
-    // M4: свежесозданная identity (есть мнемоника) → обязательный backup-step
-    // (step 1) ДО экрана «готово». Повторный вход (мнемоники нет) → сразу step 2.
-    LaunchedEffect(ui.done) { if (ui.done) step = if (ui.mnemonic != null) 1 else 2 }
+    // Свежесозданная identity (есть мнемоника) → обязательный backup-step (1).
+    // Повторный вход без мнемоники → онбординг не нужен, сразу завершаем.
+    LaunchedEffect(ui.done) {
+        if (ui.done) {
+            if (ui.mnemonic != null) step = 1 else onComplete()
+        }
+    }
     val clipboard = LocalClipboardManager.current
 
     Column(
@@ -83,9 +89,7 @@ fun OnboardingScreen(
                     highSecurity = highSecurity,
                     onHighSecurity = { highSecurity = it },
                 )
-                1 -> StepBackup(phrase = ui.mnemonic.orEmpty())
-                2 -> Step1()
-                else -> Step2()
+                else -> StepBackup(phrase = ui.mnemonic.orEmpty())
             }
         }
         Column(
@@ -129,7 +133,7 @@ fun OnboardingScreen(
                         )
                     }
                 }
-                1 -> {
+                else -> {
                     TextButton(
                         onClick = {
                             clipboard.setText(AnnotatedString(ui.mnemonic.orEmpty()))
@@ -144,34 +148,10 @@ fun OnboardingScreen(
                     }
                     PillButton(
                         text = stringResource(R.string.onb_backup_saved),
-                        onClick = { step = 2 },
-                        modifier = Modifier.fillMaxWidth(),
-                        primary = true,
-                    )
-                }
-                2 -> PillButton(
-                    text = stringResource(R.string.onb_next),
-                    onClick = { step = 3 },
-                    modifier = Modifier.fillMaxWidth(),
-                    primary = true,
-                )
-                else -> {
-                    PillButton(
-                        text = stringResource(R.string.onb_scan_qr),
                         onClick = onComplete,
                         modifier = Modifier.fillMaxWidth(),
                         primary = true,
                     )
-                    TextButton(
-                        onClick = onComplete,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            stringResource(R.string.onb_skip),
-                            color = MaterialTheme.minColors.text2,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
                 }
             }
         }
@@ -215,7 +195,11 @@ private fun Step0(
         )
         Spacer(Modifier.height(16.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -230,10 +214,8 @@ private fun Step0(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            androidx.compose.material3.Switch(
-                checked = highSecurity,
-                onCheckedChange = onHighSecurity,
-            )
+            Spacer(Modifier.size(12.dp))
+            Toggle(on = highSecurity, onChange = onHighSecurity)
         }
     }
 }
@@ -264,6 +246,7 @@ private fun StepBackup(phrase: String) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
                 .background(MaterialTheme.colorScheme.surface)
                 .padding(16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -293,45 +276,5 @@ private fun StepBackup(phrase: String) {
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-    }
-}
-
-@Composable
-private fun Step1() {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        NodesArt()
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.onb_identity_ready),
-            color = MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.headlineSmall,
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = stringResource(R.string.onb_identity_body),
-            color = MaterialTheme.minColors.text2,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
-@Composable
-private fun Step2() {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            text = stringResource(R.string.onb_add_contact),
-            color = MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(24.dp))
-        FakeQr()
     }
 }
