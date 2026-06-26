@@ -156,7 +156,18 @@
     <string name="net_nearby_label">Nearby</string>
     <string name="net_transport_off_hint">Turn on Wi-Fi or Bluetooth to find nearby devices</string>
 
-    <string name="net_prop_label">Relay node</string>
+    <string name="net_prop_label">Relays</string>
+    <string name="net_nodes_label">Connection nodes</string>
+    <string name="net_node_add">Add node</string>
+    <string name="net_node_connected">Connected</string>
+    <string name="net_node_local_saved">Local · saved</string>
+    <string name="net_node_saved">Saved</string>
+    <string name="net_relay_body">Hold messages while the recipient is offline and deliver them later. Tried in order — drag to change priority.</string>
+    <string name="net_relay_add">Add relay</string>
+    <string name="net_relay_active">Active · priority %1$d</string>
+    <string name="net_relay_standby">Standby · priority %1$d</string>
+    <string name="net_add_confirm">Add</string>
+    <string name="net_add_cancel">Cancel</string>
     <string name="net_prop_body">Holds messages while the recipient is offline and delivers them later. Paste the node hex address (32 chars) or leave empty.</string>
     <string name="net_prop_hint">32 hex chars of the propagation node address</string>
     <string name="net_prop_save">Save</string>

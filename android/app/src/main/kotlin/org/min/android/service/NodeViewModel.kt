@@ -122,6 +122,11 @@ data class NodeUiState(
     // один node_loop за раз.
     val wifiOn: Boolean = false,
     val bleOn: Boolean = false,
+    // ANDROID-TCP-CLIENT: активен исходящий персистентный TCP-клиент к
+    // lastNodeAddress. Взаимоисключающ с wifiOn/bleOn (один node_loop).
+    // Драйвит Connect/Disconnect в секции «адрес узла» (а не общий
+    // nodeRunning, который true и под wifi/ble).
+    val tcpOn: Boolean = false,
     // FFI node-loop запущен (≠ «есть подключённый пир»). Драйвит
     // Connect/Disconnect: пир может отвалиться при живом loop'е (B4).
     val nodeRunning: Boolean = false,
@@ -358,7 +363,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             val tcp = app.tcpOn
             if (wifi || ble || tcp) {
                 _state.update {
-                    it.copy(wifiOn = wifi, bleOn = ble, nodeRunning = true)
+                    it.copy(wifiOn = wifi, bleOn = ble, tcpOn = tcp, nodeRunning = true)
                 }
             }
         }
@@ -1944,7 +1949,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         )
         // TCP взаимоисключающ с wifi/ble (один node_loop) — гасим их в UI.
         _state.update {
-            it.copy(wifiOn = false, bleOn = false, nodeRunning = true, error = null)
+            it.copy(wifiOn = false, bleOn = false, tcpOn = true, nodeRunning = true, error = null)
         }
     }
 
@@ -1989,7 +1994,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     .putExtra(MinService.EXTRA_DEVICE, device),
             )
             _state.update {
-                it.copy(wifiOn = wifi, bleOn = ble, nodeRunning = wifi || ble, error = null)
+                // wifi/ble взаимоисключающи с TCP — включение любого гасит tcpOn.
+                it.copy(wifiOn = wifi, bleOn = ble, tcpOn = false, nodeRunning = wifi || ble, error = null)
             }
         }
     }
@@ -2033,6 +2039,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 nearby = emptyList(),
                 wifiOn = false,
                 bleOn = false,
+                tcpOn = false,
                 nodeRunning = false,
                 error = null,
             )

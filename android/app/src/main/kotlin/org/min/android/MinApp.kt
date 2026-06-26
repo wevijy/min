@@ -257,6 +257,38 @@ class MinApp : Application() {
         get() = prefs.getBoolean(KEY_TCP_ON, false)
         set(value) = prefs.edit().putBoolean(KEY_TCP_ON, value).apply()
 
+    /**
+     * NET-REDESIGN: список сохранённых узлов подключения (host:port). Порядок
+     * = порядок добавления. Активный TCP-узел (зелёная точка) — тот, что в
+     * [lastNodeAddress] при [tcpOn]. Хранится newline-разделённой строкой
+     * (адрес не содержит `\n`). Миграция: при пустом ключе сидируем из
+     * legacy single [lastNodeAddress], чтобы старые установки не теряли узел.
+     */
+    var nodeAddresses: List<String>
+        get() = prefs.getString(KEY_NODE_ADDRS, null)
+            ?.split('\n')?.filter { it.isNotBlank() }
+            ?: listOfNotNull(lastNodeAddress?.takeIf { it.isNotBlank() })
+        set(value) = prefs.edit()
+            .putString(KEY_NODE_ADDRS, value.joinToString("\n")).apply()
+
+    /**
+     * NET-REDESIGN: список ретрансляторов (propagation) по приоритету —
+     * index 0 = «Активен · приоритет 1». Backend сейчас одно-релейный
+     * (config.toml `[propagation] node_dest_hex` читается на старте), поэтому
+     * активным применяется ТОЛЬКО первый: сеттер делегирует в
+     * [propagationNodeHex] (тот пишет config.toml). Многорелейный failover
+     * по списку — backend-gap (нет в min-node). Миграция из legacy single.
+     */
+    var relayNodes: List<String>
+        get() = prefs.getString(KEY_RELAY_NODES, null)
+            ?.split('\n')?.filter { it.isNotBlank() }
+            ?: listOfNotNull(propagationNodeHex?.takeIf { it.isNotBlank() })
+        set(value) {
+            prefs.edit().putString(KEY_RELAY_NODES, value.joinToString("\n")).apply()
+            // Активный релей = приоритет 1 → config.toml backing (или off, если пусто).
+            propagationNodeHex = value.firstOrNull()
+        }
+
     companion object {
         const val PREFS = "min_prefs"
         const val KEY_ONBOARDED = "onboarded"
@@ -269,6 +301,8 @@ class MinApp : Application() {
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default OFF)
         const val KEY_BLE_ON = "ble_on" // FT-net4 bug-3 (default OFF)
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
+        const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
+        const val KEY_RELAY_NODES = "relay_nodes" // NET-REDESIGN (newline list, priority order)
 
         fun from(context: Context): MinApp = context.applicationContext as MinApp
     }
