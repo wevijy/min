@@ -203,181 +203,40 @@ fun ChatScreen(
             .fillMaxSize()
             .background(chatWallpaperColor(iface.wallpaper, MaterialTheme.colorScheme.background)),
     ) {
-        // header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(MinIcons.Back, "Назад", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            Avatar(name = peerName, size = 38.dp)
-            Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        peerName,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    if (verified) {
-                        Icon(
-                            MinIcons.Check2,
-                            "Идентичность подтверждена",
-                            tint = MaterialTheme.minColors.ok,
-                            modifier = Modifier.padding(start = 6.dp).size(18.dp),
-                        )
-                    }
+        // header — извлечён в ChatHeader (FT-QR-STARTCHAT-CRASH: монолитный
+        // ChatScreen вылезал за 256 регистров → ART VerifyError при загрузке
+        // класса; разбиение на под-composable снимает register-pressure).
+        val secureEstablished = ui.secureSessions.contains(peerHashHex)
+        val securePending = ui.securePending.contains(peerHashHex)
+        ChatHeader(
+            peerName = peerName,
+            verified = verified,
+            conn = connStatusOf(ui.peers.size, ui.nodeRunning),
+            isPeerTyping = peerHashHex in ui.typingPeers,
+            ttlSel = ttlSel,
+            ttlMenuOpen = ttlMenuOpen,
+            onTtlMenuOpen = { ttlMenuOpen = it },
+            onTtlSelect = { secs ->
+                ttlSel = secs
+                nodeVm.setContactTtlSeconds(peerHashHex, secs)
+                ttlMenuOpen = false
+            },
+            muted = muted,
+            onMutedToggle = {
+                muted = !muted
+                nodeVm.setContactMuted(peerHashHex, muted)
+                ttlMenuOpen = false
+            },
+            secureEstablished = secureEstablished,
+            securePending = securePending,
+            onBack = onBack,
+            onVerify = onVerify,
+            onEstablishSecure = {
+                if (!secureEstablished && !securePending) {
+                    nodeVm.establishSecure(peerHashHex)
                 }
-                val conn = connStatusOf(ui.peers.size, ui.nodeRunning)
-                // MSGR-TYPING: индикатор "X печатает…" вместо conn-статуса
-                // когда peer активно набирает (8s visibility). Заменяет
-                // строку, чтобы не плодить три line в header'е.
-                val isPeerTyping = peerHashHex in ui.typingPeers
-                if (isPeerTyping) {
-                    Text(
-                        text = stringResource(R.string.chat_typing),
-                        color = MaterialTheme.minColors.ok,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                } else {
-                    val statusColor = when (conn) {
-                        ConnStatus.CONNECTED -> MaterialTheme.minColors.ok
-                        ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
-                        ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(statusColor),
-                        )
-                        Text(
-                            stringResource(
-                                when (conn) {
-                                    ConnStatus.CONNECTED -> R.string.chat_conn_online
-                                    ConnStatus.CONNECTING -> R.string.chat_conn_connecting
-                                    ConnStatus.OFFLINE -> R.string.chat_conn_offline
-                                },
-                            ),
-                            color = statusColor,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                }
-            }
-            Box {
-                val ttlActive = ttlSel != null
-                IconButton(onClick = { ttlMenuOpen = true }) {
-                    Icon(
-                        MinIcons.Clock,
-                        stringResource(R.string.chat_ephemeral),
-                        tint = if (ttlActive) MaterialTheme.minColors.ok
-                        else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                DropdownMenu(
-                    expanded = ttlMenuOpen,
-                    onDismissRequest = { ttlMenuOpen = false },
-                ) {
-                    // Честная подсказка (think-фаза A2): не end-to-end
-                    // enforced — копию получателя его клиент может не удалить.
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(R.string.chat_ephemeral_hint),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.minColors.text2,
-                            )
-                        },
-                        onClick = {},
-                        enabled = false,
-                    )
-                    listOf(
-                        null to R.string.chat_ephemeral_off,
-                        3600 to R.string.chat_ephemeral_1h,
-                        86400 to R.string.chat_ephemeral_1d,
-                    ).forEach { (secs, label) ->
-                        DropdownMenuItem(
-                            text = { Text(stringResource(label)) },
-                            trailingIcon = {
-                                if (ttlSel == secs) {
-                                    Icon(
-                                        MinIcons.Check2,
-                                        null,
-                                        tint = MaterialTheme.minColors.ok,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            },
-                            onClick = {
-                                ttlSel = secs
-                                nodeVm.setContactTtlSeconds(peerHashHex, secs)
-                                ttlMenuOpen = false
-                            },
-                        )
-                    }
-                    HorizontalDivider()
-                    // MSGR-BLOCK (mute-only): сообщения по-прежнему
-                    // приходят, гасится лишь missed-нотификация.
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.chat_mute_notifs)) },
-                        trailingIcon = {
-                            if (muted) {
-                                Icon(
-                                    MinIcons.Check2,
-                                    null,
-                                    tint = MaterialTheme.minColors.ok,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        },
-                        onClick = {
-                            muted = !muted
-                            nodeVm.setContactMuted(peerHashHex, muted)
-                            ttlMenuOpen = false
-                        },
-                    )
-                }
-            }
-            IconButton(onClick = onVerify) {
-                Icon(
-                    MinIcons.Shield,
-                    "Сверка безопасности",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            // A-S4d: Lock-icon = secure-session indicator.
-            // gray=Off, animated=Pending, green=Established. Tap @ gray →
-            // EstablishSecureSession; @ animated/green → no-op (carry:
-            // явный «disable secure» — [A-S4c2-multiple-secure-per-peer]).
-            val secureEstablished = ui.secureSessions.contains(peerHashHex)
-            val securePending = ui.securePending.contains(peerHashHex)
-            IconButton(
-                onClick = {
-                    if (!secureEstablished && !securePending) {
-                        nodeVm.establishSecure(peerHashHex)
-                    }
-                },
-                enabled = !securePending,
-            ) {
-                Icon(
-                    MinIcons.Lock,
-                    contentDescription = stringResource(R.string.chat_secure_session),
-                    tint = when {
-                        secureEstablished -> MaterialTheme.minColors.ok
-                        securePending -> MaterialTheme.minColors.text2
-                        else -> MaterialTheme.colorScheme.onSurface
-                    },
-                )
-            }
-        }
+            },
+        )
 
         if (messages.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -498,109 +357,39 @@ fun ChatScreen(
                 }
             }
         }
-        // input — UI-REDESIGN M2: glass-pill (design-track)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(26.dp))
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-                .border(1.dp, MaterialTheme.minColors.border, RoundedCornerShape(26.dp))
-                .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box {
-                IconButton(onClick = { attachMenu = true }) {
-                    Icon(MinIcons.Paperclip, null, tint = MaterialTheme.minColors.text2)
+        // input — UI-REDESIGN M2: glass-pill (design-track). Извлечён в
+        // ChatInputBar (FT-QR-STARTCHAT-CRASH register-pressure, см. header).
+        ChatInputBar(
+            draft = draft,
+            onDraftChange = {
+                draft = it
+                // MSGR-TYPING: пнуть marker (debounced в ViewModel).
+                // Только при непустом draft — пустое = «стёр», не печатает.
+                if (it.isNotEmpty()) nodeVm.sendTyping(peerHashHex)
+            },
+            attachMenu = attachMenu,
+            onAttachMenu = { attachMenu = it },
+            onPickImage = {
+                pickImage.launch(
+                    PickVisualMediaRequest(
+                        ActivityResultContracts.PickVisualMedia.ImageOnly,
+                    ),
+                )
+            },
+            onPickFile = { pickFile.launch("*/*") },
+            onVoice = { showVoiceDialog = true },
+            onSend = {
+                // A-S4d: если есть Established secure session — шлём через
+                // sendSecure (MLS app-message); иначе opportunistic путь.
+                if (ui.secureSessions.contains(peerHashHex)) {
+                    nodeVm.sendSecure(peerHashHex, draft.trim())
+                } else {
+                    nodeVm.send(peerHashHex, draft.trim(), pendingReply)
                 }
-                DropdownMenu(
-                    expanded = attachMenu,
-                    onDismissRequest = { attachMenu = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.attach_image)) },
-                        onClick = {
-                            attachMenu = false
-                            pickImage.launch(
-                                PickVisualMediaRequest(
-                                    ActivityResultContracts.PickVisualMedia.ImageOnly,
-                                ),
-                            )
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.attach_file)) },
-                        onClick = {
-                            attachMenu = false
-                            pickFile.launch("*/*")
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.attach_voice)) },
-                        onClick = {
-                            attachMenu = false
-                            showVoiceDialog = true
-                        },
-                    )
-                }
-            }
-            TextField(
-                value = draft,
-                onValueChange = {
-                    draft = it
-                    // MSGR-TYPING: пнуть marker (debounced в ViewModel).
-                    // Только при непустом draft — пустое = «стёр», не печатает.
-                    if (it.isNotEmpty()) nodeVm.sendTyping(peerHashHex)
-                },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text(stringResource(R.string.chat_input)) },
-                maxLines = 4,
-                shape = RoundedCornerShape(20.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
-            )
-            val canSend = draft.isNotBlank()
-            // A-S4d: если есть Established secure session к этому пиру —
-            // шлём через `sendSecure` (MLS app-message); иначе обычный
-            // opportunistic путь. UX-инвариант: green-Lock в header виден
-            // юзеру = secure-режим явен.
-            val secureActive = ui.secureSessions.contains(peerHashHex)
-            IconButton(
-                onClick = {
-                    if (secureActive) {
-                        nodeVm.sendSecure(peerHashHex, draft.trim())
-                    } else {
-                        nodeVm.send(peerHashHex, draft.trim(), pendingReply)
-                    }
-                    draft = ""
-                    pendingReply = null
-                },
-                enabled = canSend,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (canSend) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.minColors.surface2,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        MinIcons.Send,
-                        "send",
-                        tint = if (canSend) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.minColors.text3,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
+                draft = ""
+                pendingReply = null
+            },
+        )
 
         // MSGR-EDITDEL B5: Edit-диалог (открывается из Bubble long-press →
         // «Изменить»). Pre-fill текущим editContent ?: text; save → sendEdit.
@@ -645,6 +434,287 @@ fun ChatScreen(
                 },
                 onDismiss = { showVoiceDialog = false },
             )
+        }
+    }
+}
+
+/**
+ * FT-QR-STARTCHAT-CRASH: шапка чата, извлечённая из [ChatScreen]. State
+ * остаётся hoisted в [ChatScreen] — сюда приходят значения + колбэки.
+ * Извлечение снижает число регистров метода ChatScreen ниже ART-лимита 256.
+ */
+@Composable
+private fun ChatHeader(
+    peerName: String,
+    verified: Boolean,
+    conn: ConnStatus,
+    isPeerTyping: Boolean,
+    ttlSel: Int?,
+    ttlMenuOpen: Boolean,
+    onTtlMenuOpen: (Boolean) -> Unit,
+    onTtlSelect: (Int?) -> Unit,
+    muted: Boolean,
+    onMutedToggle: () -> Unit,
+    secureEstablished: Boolean,
+    securePending: Boolean,
+    onBack: () -> Unit,
+    onVerify: () -> Unit,
+    onEstablishSecure: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(MinIcons.Back, "Назад", tint = MaterialTheme.colorScheme.onSurface)
+        }
+        Avatar(name = peerName, size = 38.dp)
+        Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    peerName,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                if (verified) {
+                    Icon(
+                        MinIcons.Check2,
+                        "Идентичность подтверждена",
+                        tint = MaterialTheme.minColors.ok,
+                        modifier = Modifier.padding(start = 6.dp).size(18.dp),
+                    )
+                }
+            }
+            // MSGR-TYPING: индикатор "X печатает…" вместо conn-статуса
+            // когда peer активно набирает (8s visibility). Заменяет
+            // строку, чтобы не плодить три line в header'е.
+            if (isPeerTyping) {
+                Text(
+                    text = stringResource(R.string.chat_typing),
+                    color = MaterialTheme.minColors.ok,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            } else {
+                val statusColor = when (conn) {
+                    ConnStatus.CONNECTED -> MaterialTheme.minColors.ok
+                    ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
+                    ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusColor),
+                    )
+                    Text(
+                        stringResource(
+                            when (conn) {
+                                ConnStatus.CONNECTED -> R.string.chat_conn_online
+                                ConnStatus.CONNECTING -> R.string.chat_conn_connecting
+                                ConnStatus.OFFLINE -> R.string.chat_conn_offline
+                            },
+                        ),
+                        color = statusColor,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+        Box {
+            val ttlActive = ttlSel != null
+            IconButton(onClick = { onTtlMenuOpen(true) }) {
+                Icon(
+                    MinIcons.Clock,
+                    stringResource(R.string.chat_ephemeral),
+                    tint = if (ttlActive) MaterialTheme.minColors.ok
+                    else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            DropdownMenu(
+                expanded = ttlMenuOpen,
+                onDismissRequest = { onTtlMenuOpen(false) },
+            ) {
+                // Честная подсказка (think-фаза A2): не end-to-end
+                // enforced — копию получателя его клиент может не удалить.
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(R.string.chat_ephemeral_hint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.minColors.text2,
+                        )
+                    },
+                    onClick = {},
+                    enabled = false,
+                )
+                listOf(
+                    null to R.string.chat_ephemeral_off,
+                    3600 to R.string.chat_ephemeral_1h,
+                    86400 to R.string.chat_ephemeral_1d,
+                ).forEach { (secs, label) ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(label)) },
+                        trailingIcon = {
+                            if (ttlSel == secs) {
+                                Icon(
+                                    MinIcons.Check2,
+                                    null,
+                                    tint = MaterialTheme.minColors.ok,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        },
+                        onClick = { onTtlSelect(secs) },
+                    )
+                }
+                HorizontalDivider()
+                // MSGR-BLOCK (mute-only): сообщения по-прежнему
+                // приходят, гасится лишь missed-нотификация.
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_mute_notifs)) },
+                    trailingIcon = {
+                        if (muted) {
+                            Icon(
+                                MinIcons.Check2,
+                                null,
+                                tint = MaterialTheme.minColors.ok,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    },
+                    onClick = onMutedToggle,
+                )
+            }
+        }
+        IconButton(onClick = onVerify) {
+            Icon(
+                MinIcons.Shield,
+                "Сверка безопасности",
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        // A-S4d: Lock-icon = secure-session indicator.
+        // gray=Off, animated=Pending, green=Established. Tap @ gray →
+        // EstablishSecureSession; @ animated/green → no-op (carry:
+        // явный «disable secure» — [A-S4c2-multiple-secure-per-peer]).
+        IconButton(
+            onClick = onEstablishSecure,
+            enabled = !securePending,
+        ) {
+            Icon(
+                MinIcons.Lock,
+                contentDescription = stringResource(R.string.chat_secure_session),
+                tint = when {
+                    secureEstablished -> MaterialTheme.minColors.ok
+                    securePending -> MaterialTheme.minColors.text2
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+            )
+        }
+    }
+}
+
+/**
+ * FT-QR-STARTCHAT-CRASH: нижняя input-панель чата, извлечённая из [ChatScreen]
+ * (glass-pill, UI-REDESIGN M2). State hoisted в [ChatScreen]. Извлечение —
+ * часть снижения register-pressure ChatScreen ниже ART-лимита 256.
+ */
+@Composable
+private fun ChatInputBar(
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    attachMenu: Boolean,
+    onAttachMenu: (Boolean) -> Unit,
+    onPickImage: () -> Unit,
+    onPickFile: () -> Unit,
+    onVoice: () -> Unit,
+    onSend: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(26.dp))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+            .border(1.dp, MaterialTheme.minColors.border, RoundedCornerShape(26.dp))
+            .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            IconButton(onClick = { onAttachMenu(true) }) {
+                Icon(MinIcons.Paperclip, null, tint = MaterialTheme.minColors.text2)
+            }
+            DropdownMenu(
+                expanded = attachMenu,
+                onDismissRequest = { onAttachMenu(false) },
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.attach_image)) },
+                    onClick = {
+                        onAttachMenu(false)
+                        onPickImage()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.attach_file)) },
+                    onClick = {
+                        onAttachMenu(false)
+                        onPickFile()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.attach_voice)) },
+                    onClick = {
+                        onAttachMenu(false)
+                        onVoice()
+                    },
+                )
+            }
+        }
+        TextField(
+            value = draft,
+            onValueChange = onDraftChange,
+            modifier = Modifier.weight(1f),
+            placeholder = { Text(stringResource(R.string.chat_input)) },
+            maxLines = 4,
+            shape = RoundedCornerShape(20.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
+        val canSend = draft.isNotBlank()
+        IconButton(
+            onClick = onSend,
+            enabled = canSend,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (canSend) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.minColors.surface2,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    MinIcons.Send,
+                    "send",
+                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.minColors.text3,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
