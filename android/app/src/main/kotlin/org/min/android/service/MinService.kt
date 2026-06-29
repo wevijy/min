@@ -223,34 +223,23 @@ class MinService : Service() {
         // ble-only/off и на failed-start с device==null).
         releaseMulticast()
         updateNotification()
-        // 2. старт целевого режима.
-        when {
-            // ANDROID-TCP-CLIENT: исходящий TCP-клиент = третий
-            // взаимоисключающий режим (один node_loop). Приоритет выше
-            // wifi/ble — но на практике handler уже сбросил wifiOn/bleOn при
-            // включении TCP (и наоборот), так что комбинация не доходит сюда.
-            // НЕ берём MulticastLock (TCP не Wi-Fi multicast); НЕ используем
-            // device (host:port ≠ имя интерфейса — wifi-путь не ломаем).
-            tcpPeer != null -> nodeApi.startClient(identity, tcpPeer, ASPECT)
-            wifi && ble -> {
-                if (device != null) {
-                    spawnBleRadio(nodeApi.startBleAuto(identity, device, ASPECT), identity)
-                    acquireMulticast()
-                } else {
-                    Timber.w("setTransport wifi+ble без device — пропуск старта")
-                }
-            }
-            ble -> spawnBleRadio(nodeApi.startBle(identity, ASPECT), identity)
-            wifi -> {
-                if (device != null) {
-                    nodeApi.startAuto(identity, device, ASPECT)
-                    acquireMulticast()
-                } else {
-                    Timber.w("setTransport wifi без device — пропуск старта")
-                }
-            }
-            else -> {} // off: остаёмся остановленными
+        // 2. старт целевого режима — АДДИТИВНАЯ комбинация транспортов в одном
+        // node_loop (start_combined: TCP-client + Wi-Fi + BLE независимо).
+        // TCP больше не гасит wifi/ble — «автотранспорт при полном включении».
+        // Wi-Fi требует device (имя интерфейса); без него гасим только Wi-Fi-
+        // половину, TCP/BLE поднимаем. MulticastLock держим только когда Wi-Fi
+        // реально стартовал. НЕ используем device для TCP (host:port ≠ интерфейс).
+        if (wifi && device == null) {
+            Timber.w("applyTransport wifi без device — пропуск Wi-Fi половины")
         }
+        val effectiveWifi = wifi && device != null
+        if (tcpPeer != null || effectiveWifi || ble) {
+            val result = nodeApi.startCombined(identity, tcpPeer, effectiveWifi, ble, device, ASPECT)
+            // Возврат "ble://<hex16>" нужен только BLE-стороне (advertise).
+            if (ble) spawnBleRadio(result, identity)
+            if (effectiveWifi) acquireMulticast()
+        }
+        // else off: остаёмся остановленными
         // PROD-ANDROID-FGS: тип FGS = активная работа (BLE ⇒ +connectedDevice).
         updateForegroundType(ble)
         // FT-net4 bug-2/7: re-push тогла «Доставка в фоне» после (ре)старта
@@ -433,21 +422,17 @@ class MinService : Service() {
                 val wifi = intent.getBooleanExtra(EXTRA_WIFI, false)
                 val ble = intent.getBooleanExtra(EXTRA_BLE, false)
                 val device = intent.getStringExtra(EXTRA_DEVICE)
-                // FT-net4 bug-3 / ANDROID-TCP-CLIENT: персистим целевой режим —
-                // переживает process-kill (reapply в else-ветке на null-intent).
-                // Три режима взаимоисключающи (один node_loop): TCP гасит
-                // wifi/ble, wifi/ble гасят TCP.
+                // FT-net4 bug-3 / ANDROID-TCP-CLIENT (additive): персистим ПОЛНЫЙ
+                // набор режимов — переживает process-kill (reapply в else-ветке на
+                // null-intent). Режимы НЕЗАВИСИМЫ (combo в одном node_loop через
+                // start_combined): VM шлёт полную комбинацию каждый раз, сервис —
+                // stateless-зеркало. tcpOn = есть ли peer; lastNodeAddress только
+                // при наличии peer (disconnect TCP не затирает адрес узла в списке).
                 MinApp.from(this).let { app ->
-                    if (tcpPeer != null) {
-                        app.tcpOn = true
-                        app.wifiOn = false
-                        app.bleOn = false
-                        app.lastNodeAddress = tcpPeer
-                    } else {
-                        app.wifiOn = wifi
-                        app.bleOn = ble
-                        app.tcpOn = false
-                    }
+                    app.wifiOn = wifi
+                    app.bleOn = ble
+                    app.tcpOn = tcpPeer != null
+                    if (tcpPeer != null) app.lastNodeAddress = tcpPeer
                 }
                 if (identity != null) {
                     scope.launchFfi("setTransport") {
@@ -479,31 +464,22 @@ class MinService : Service() {
                 val app = MinApp.from(this)
                 val wifi = app.wifiOn
                 val ble = app.bleOn
-                // ANDROID-TCP-CLIENT: TCP-режим взаимоисключающ с wifi/ble —
-                // пере-армируем его первым по тому же transportArmed-гарду.
+                // ANDROID-TCP-CLIENT (additive): пере-армируем ВЕСЬ персистнутый
+                // набор разом (TCP + wifi + ble в одном node_loop), не выбирая один.
                 val tcpPeer = if (app.tcpOn) app.lastNodeAddress?.takeIf { it.isNotBlank() } else null
-                if (tcpPeer != null && identity != null && !transportArmed) {
-                    transportArmed = true
-                    scope.launchFfi("reapplyTransport") {
-                        try {
-                            applyTransport(identity, false, false, null, tcpPeer)
-                        } finally {
-                            transportArmed = false
-                        }
-                    }
-                } else if ((wifi || ble) && identity != null && !transportArmed) {
+                if ((wifi || ble || tcpPeer != null) && identity != null && !transportArmed) {
                     transportArmed = true
                     val device = if (wifi) pickWifiInterface() else null
                     if (wifi && device == null) {
-                        Timber.w("transport reapply: wifi без интерфейса — пропуск")
-                        transportArmed = false
-                    } else {
-                        scope.launchFfi("reapplyTransport") {
-                            try {
-                                applyTransport(identity, wifi, ble, device, null)
-                            } finally {
-                                transportArmed = false
-                            }
+                        Timber.w("transport reapply: wifi без интерфейса — пропуск Wi-Fi половины")
+                    }
+                    // applyTransport сам гасит Wi-Fi-половину при device==null и
+                    // поднимает остальные; пустой набор туда не дойдёт (гард выше).
+                    scope.launchFfi("reapplyTransport") {
+                        try {
+                            applyTransport(identity, wifi, ble, device, tcpPeer)
+                        } finally {
+                            transportArmed = false
                         }
                     }
                 }

@@ -247,11 +247,12 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_BLE_ON, value).apply()
 
     /**
-     * ANDROID-TCP-CLIENT: активен ли исходящий TCP-клиент к [lastNodeAddress].
-     * Третий взаимоисключающий транспорт-режим (один FFI node_loop за раз):
-     * включение TCP гасит wifiOn/bleOn и наоборот. Персистится, чтобы
-     * START_STICKY-рестарт сервиса (null-intent) пере-армировал TCP-клиент
-     * так же, как wifi/ble. Адрес пира — в [lastNodeAddress] (не дублируем).
+     * ANDROID-TCP-CLIENT (additive): активен ли исходящий TCP-клиент к
+     * [lastNodeAddress]. НЕЗАВИСИМ от [wifiOn]/[bleOn] — все три режима живут в
+     * одном node_loop (`start_combined`), TCP подключается ПОВЕРХ mesh, не гасит
+     * его («автотранспорт при полном включении»). Персистится, чтобы
+     * START_STICKY-рестарт сервиса (null-intent) пере-армировал весь набор.
+     * Адрес пира — в [lastNodeAddress] (не дублируем).
      */
     var tcpOn: Boolean
         get() = prefs.getBoolean(KEY_TCP_ON, false)

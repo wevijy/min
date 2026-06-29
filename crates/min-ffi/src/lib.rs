@@ -2945,6 +2945,149 @@ impl NodeApi {
         Ok(format!("ble://{own_id_hex}"))
     }
 
+    /// ANDROID-TCP-CLIENT (additive): запустить узел с ПРОИЗВОЛЬНОЙ комбинацией
+    /// транспортов в ОДНОМ `node_loop` — TCP-client `и` Wi-Fi(AutoInterface) `и`
+    /// BLE одновременно (`MultiTransport[Iface::Client?, Iface::Auto?, Iface::Ble?]`).
+    /// Снимает взаимоисключение TCP↔Wi-Fi/BLE: подключение к фикс-узлу больше не
+    /// гасит локальный mesh — пакет с любого iface релеится на остальные (G9
+    /// anti-loop, как [`start_ble_auto`]).
+    ///
+    /// Обобщает [`start_client`]/[`start_auto`]/[`start_ble`]/[`start_ble_auto`]:
+    /// `tcp_peer`/`wifi`/`ble` независимы. `wifi=true` требует `device` (имя
+    /// интерфейса). Fallible-половины (TCP connect, Wi-Fi link-local) стартуют
+    /// ДО инфаллибельной BLE — ошибка не оставляет полузапущенный node_loop.
+    /// Пустая комбинация (всё false / tcp_peer=None) = `InvalidArgument` (off-
+    /// ветку Kotlin не зовёт FFI вовсе). Возврат `ble://<hex16>` (как
+    /// `start_ble_auto`): Kotlin `spawnBleRadio` использует его лишь когда `ble`.
+    ///
+    /// [`start_client`]: NodeApi::start_client
+    /// [`start_auto`]: NodeApi::start_auto
+    /// [`start_ble`]: NodeApi::start_ble
+    /// [`start_ble_auto`]: NodeApi::start_ble_auto
+    pub async fn start_combined(
+        &self,
+        identity: String,
+        tcp_peer: Option<String>,
+        wifi: bool,
+        ble: bool,
+        device: Option<String>,
+        aspect: String,
+    ) -> Result<String, FfiError> {
+        use min_transport::auto_iface::{
+            compute_multicast_group, find_link_local, start_auto_interface, DiscoveryConfig,
+            MulticastAddressType, MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
+            DEFAULT_GROUP_ID,
+        };
+
+        let mut guard = self.state.lock().await;
+        if guard.is_some() {
+            return Err(FfiError::AlreadyRunning);
+        }
+
+        // PROD-ASYNC-BLOCKING-IO: blocking prep вынесен в spawn_blocking.
+        let (me, store, config) = self.prepare_node(&identity).await?;
+        let aspect_refs: Vec<&str> = vec![aspect.as_str()];
+        let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
+            .map_err(|e| FfiError::Identity(e.to_string()))?;
+        let own_id_hex = hex::encode(me.public().hash());
+
+        // Собираем iface'ы условно. Порядок: fallible (TCP connect, Wi-Fi
+        // link-local) ДО инфаллибельного BLE — ранний Err не плодит висячий port.
+        let mut ifaces: Vec<Iface> = Vec::new();
+
+        if let Some(peer) = tcp_peer.as_deref() {
+            let client =
+                min_transport::tcp_client::connect_persistent(peer, config.resolve_ifac())
+                    .await
+                    .map_err(|e| FfiError::Transport(e.to_string()))?;
+            ifaces.push(Iface::Client(client));
+        }
+
+        if wifi {
+            let device = device.as_deref().ok_or_else(|| {
+                FfiError::InvalidArgument("start_combined: wifi=true требует device".into())
+            })?;
+            let (own_addr, ifindex) = find_link_local(device)
+                .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
+            let mcast_addr = compute_multicast_group(
+                DEFAULT_GROUP_ID,
+                MulticastAddressType::Temporary,
+                MulticastScope::Link,
+            );
+            let cfg = DiscoveryConfig {
+                group_id: DEFAULT_GROUP_ID.to_vec(),
+                mcast_addr,
+                ifname: device.to_string(),
+                ifindex,
+                own_link_local: own_addr,
+                discovery_port: DEFAULT_DISCOVERY_PORT,
+                announce_interval: ANNOUNCE_INTERVAL,
+            };
+            let handle = start_auto_interface(cfg)
+                .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
+            ifaces.push(Iface::Auto(handle));
+        }
+
+        // BLE (инфаллибельно) — последним, чтобы port создавался только при успехе.
+        let ble_port = if ble {
+            let (handle, port) = start_ble_transport();
+            ifaces.push(Iface::Ble(handle));
+            Some(port)
+        } else {
+            None
+        };
+
+        if ifaces.is_empty() {
+            return Err(FfiError::InvalidArgument(
+                "start_combined: не выбран ни один транспорт".into(),
+            ));
+        }
+
+        let cancel = CancellationToken::new();
+        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
+        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
+        let my_propagation_dest = if config.propagation.enabled {
+            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
+        } else {
+            None
+        };
+        let ctx = NodeContext {
+            identity_name: identity,
+            me,
+            my_lxmf_dest,
+            my_propagation_dest,
+            store,
+            seconds: 0,
+            config,
+            events_tx: Some(
+                EventSink::new(events_tx.clone(), receipts_tx.clone())
+                    .with_metrics(self.metrics.clone()),
+            ),
+            shutdown: Some(cancel.clone()),
+            commands: Some(commands_rx),
+        };
+
+        let runtime_handle = self.runtime_handle()?;
+        let transport = MultiTransport::new(ifaces);
+        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
+
+        *self.events_rx.lock().await = Some(events_rx);
+        *self.receipts_rx.lock().await = Some(receipts_rx);
+        if let Some(port) = ble_port {
+            *self.ble_inbound.lock().await = Some(port.inbound_tx);
+            *self.ble_outbound.lock().await = Some(port.outbound_rx);
+        }
+        *guard = Some(RunState {
+            cancel,
+            join,
+            events_tx,
+            receipts_tx,
+            commands_tx,
+        });
+        Ok(format!("ble://{own_id_hex}"))
+    }
+
     /// Шаг 6 S5 (D7): BLE battery-профиль из конфига
     /// (`[ble] power_mode`, default `balanced`). Kotlin
     /// `BleRadioManager` мапит в Scan/AdvertiseSettings-режимы.

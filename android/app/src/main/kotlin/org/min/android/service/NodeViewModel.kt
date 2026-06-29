@@ -1934,22 +1934,52 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * (mirror тогглов); optimistic-state ставим сразу.
      */
     fun connect(peerAddr: String) {
+        // ANDROID-TCP-CLIENT (additive): TCP подключается ПОВЕРХ текущих
+        // wifi/ble (один node_loop через start_combined) — не гасит mesh.
+        val s = _state.value
+        applyTransportIntent(wifi = s.wifiOn, ble = s.bleOn, tcpPeer = peerAddr)
+    }
+
+    /**
+     * ANDROID-TCP-CLIENT (additive): единая точка отправки целевого НАБОРА
+     * транспортов в [MinService]. VM шлёт ПОЛНУЮ комбинацию (wifi/ble/tcp),
+     * сервис — stateless-зеркало (персистит набор + start_combined в одном
+     * node_loop). `device` (имя Wi-Fi-интерфейса) деривим на IO (NetworkInterface
+     * — потенциально блокирующий syscall, иначе ANR). Optimistic-state ставим
+     * сразу; liveness/ошибка прилетит через events/лог.
+     */
+    private fun applyTransportIntent(wifi: Boolean, ble: Boolean, tcpPeer: String?) {
         val app = getApplication<MinApp>()
         val identity = app.activeIdentity
         if (AppContainer.binder.value == null || identity == null) {
             _state.update { it.copy(error = "service/identity not ready") }
             return
         }
-        // lastNodeAddress + tcpOn персистит MinService-handler (источник истины,
-        // mirror setTransport → wifiOn/bleOn) — здесь не дублируем.
-        app.startService(
-            Intent(app, MinService::class.java)
-                .setAction(MinService.ACTION_SET_TRANSPORT)
-                .putExtra(MinService.EXTRA_TCP_PEER, peerAddr),
-        )
-        // TCP взаимоисключающ с wifi/ble (один node_loop) — гасим их в UI.
-        _state.update {
-            it.copy(wifiOn = false, bleOn = false, tcpOn = true, nodeRunning = true, error = null)
+        viewModelScope.launch {
+            val device: String? =
+                if (wifi) withContext(Dispatchers.IO) { pickWifiInterface() } else null
+            if (wifi && device == null) {
+                _state.update { it.copy(error = "Wi-Fi-интерфейс не найден — включите Wi-Fi") }
+                return@launch
+            }
+            // MulticastLock держит MinService (FGS), не эта VM (FT-net2).
+            app.startService(
+                Intent(app, MinService::class.java)
+                    .setAction(MinService.ACTION_SET_TRANSPORT)
+                    .putExtra(MinService.EXTRA_WIFI, wifi)
+                    .putExtra(MinService.EXTRA_BLE, ble)
+                    .putExtra(MinService.EXTRA_DEVICE, device)
+                    .apply { if (tcpPeer != null) putExtra(MinService.EXTRA_TCP_PEER, tcpPeer) },
+            )
+            _state.update {
+                it.copy(
+                    wifiOn = wifi,
+                    bleOn = ble,
+                    tcpOn = tcpPeer != null,
+                    nodeRunning = wifi || ble || tcpPeer != null,
+                    error = null,
+                )
+            }
         }
     }
 
@@ -1967,37 +1997,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * ставим optimistic-state.
      */
     fun setTransport(wifi: Boolean, ble: Boolean) {
+        // FT-net bug-2 / ANDROID-TCP-CLIENT (additive): тоггл Wi-Fi/BLE СОХРАНЯЕТ
+        // текущий TCP-режим (все три в одном node_loop). Полную комбинацию
+        // собирает [applyTransportIntent].
         val app = getApplication<MinApp>()
-        val identity = app.activeIdentity
-        if (AppContainer.binder.value == null || identity == null) {
-            _state.update { it.copy(error = "service/identity not ready") }
-            return
+        val tcpPeer = if (_state.value.tcpOn) {
+            app.lastNodeAddress?.takeIf { it.isNotBlank() }
+        } else {
+            null
         }
-        // PROD-ANDROID-CONC: pickWifiInterface() перебирает NetworkInterface
-        // (потенциально блокирующий syscall) — уводим перебор с Main, чтобы
-        // не словить ANR. startService/_state остаются на Main (быстрые).
-        viewModelScope.launch {
-            val device: String? =
-                if (wifi) withContext(Dispatchers.IO) { pickWifiInterface() } else null
-            if (wifi && device == null) {
-                _state.update { it.copy(error = "Wi-Fi-интерфейс не найден — включите Wi-Fi") }
-                return@launch
-            }
-            // FT-net2: MulticastLock держит MinService (FGS), а не эта Activity-
-            // scoped VM — иначе destroy фоновой Activity снимал бы lock у живого
-            // FGS-узла (приём multicast умирал, отправка нет).
-            app.startService(
-                Intent(app, MinService::class.java)
-                    .setAction(MinService.ACTION_SET_TRANSPORT)
-                    .putExtra(MinService.EXTRA_WIFI, wifi)
-                    .putExtra(MinService.EXTRA_BLE, ble)
-                    .putExtra(MinService.EXTRA_DEVICE, device),
-            )
-            _state.update {
-                // wifi/ble взаимоисключающи с TCP — включение любого гасит tcpOn.
-                it.copy(wifiOn = wifi, bleOn = ble, tcpOn = false, nodeRunning = wifi || ble, error = null)
-            }
-        }
+        applyTransportIntent(wifi = wifi, ble = ble, tcpPeer = tcpPeer)
     }
 
     /** Первый up/non-loopback интерфейс с fe80::* (Wi-Fi `wlan*` приоритетно). */
@@ -2014,35 +2023,20 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }.getOrNull()
 
     fun disconnect() {
-        val app = getApplication<MinApp>()
-        if (AppContainer.binder.value == null) return
-        // FT-net bug-2: единый teardown любого режима (wifi/ble/both/client)
-        // через сервис — он владелец [BleRadioManager] и делает bare-stop
-        // (radio.stop + nodeApi.stop) без shutdown(), чтобы FGS/event-loop
-        // остались живы. ACTION_SET_TRANSPORT(false,false) == «всё выключить».
-        app.startService(
-            Intent(app, MinService::class.java)
-                .setAction(MinService.ACTION_SET_TRANSPORT)
-                .putExtra(MinService.EXTRA_WIFI, false)
-                .putExtra(MinService.EXTRA_BLE, false),
-        )
-        // MulticastLock освобождает сам сервис в applyTransport(false,false).
-        nearbyMap.clear()
-        // Сбрасываем только сетевое состояние. chatMap/msgMap — это
-        // персистентный UX (peers перестают анонсить при отключении,
-        // но переписка должна оставаться на экране). Прежний
-        // `_state.value = NodeUiState()` визуально стирал чаты (B1).
-        _state.update {
-            it.copy(
-                running = false,
-                peers = emptySet(),
-                nearby = emptyList(),
-                wifiOn = false,
-                bleOn = false,
-                tcpOn = false,
-                nodeRunning = false,
-                error = null,
-            )
+        // ANDROID-TCP-CLIENT (additive): «отключить узел» = снять ТОЛЬКО TCP;
+        // wifi/ble (если включены) продолжают работать в том же node_loop.
+        // Полную комбинацию (tcpPeer=null) пере-применяет [applyTransportIntent]
+        // через bare-stop+restart сервиса (владелец BleRadioManager/MulticastLock).
+        val s = _state.value
+        applyTransportIntent(wifi = s.wifiOn, ble = s.bleOn, tcpPeer = null)
+        // Если после снятия TCP не осталось ни одного транспорта — узел встаёт,
+        // announce-список устаревает: чистим (как прежний полный teardown).
+        // chatMap/msgMap НЕ трогаем — переписка персистентна.
+        if (!s.wifiOn && !s.bleOn) {
+            nearbyMap.clear()
+            _state.update {
+                it.copy(running = false, peers = emptySet(), nearby = emptyList())
+            }
         }
     }
 
