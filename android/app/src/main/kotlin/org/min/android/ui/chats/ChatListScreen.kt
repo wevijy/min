@@ -194,7 +194,9 @@ fun ChatListScreen(
                     style = MaterialTheme.typography.displaySmall,
                 )
                 StatusChip(
-                    peerCount = ui.peers.size,
+                    // Бейдж «N вблизи» = announce-личности (как экран Nearby),
+                    // НЕ transport-пиры: иначе «1 рядом» при пустом Nearby.
+                    peerCount = ui.nearby.size,
                     onClick = { onTab("nearby") },
                 )
             }
