@@ -211,6 +211,21 @@ fun RosterViewScreen(
             // не enforce'ит — для full enforcement нужно wire-сигналом
             // удаления уведомить removed-peer'а, что carry).
             canRemove = (myRole == FfiRosterRole.OWNER),
+            blockedProvider = {
+                withContext(Dispatchers.IO) {
+                    app.nodeApi.rosterBlockedAuthors(activeIdentity, rosterIdHex)
+                }
+            },
+            onBlock = { edHex ->
+                withContext(Dispatchers.IO) {
+                    app.nodeApi.rosterBlockAuthor(activeIdentity, rosterIdHex, edHex)
+                }
+            },
+            onUnblock = { edHex ->
+                withContext(Dispatchers.IO) {
+                    app.nodeApi.rosterUnblockAuthor(activeIdentity, rosterIdHex, edHex)
+                }
+            },
             onRemove = { memberHex ->
                 scope.launch {
                     try {
@@ -371,13 +386,26 @@ private fun MembersDialog(
     membersProvider: suspend () -> List<RosterMemberInfo>,
     canRemove: Boolean,
     onRemove: (String) -> Unit,
+    // A-S4-group-wire S3 (D4): owner-only модерация канала. Блок-ключ =
+    // 32B Ed25519 (64 hex) автора. blockedProvider возвращает текущий список
+    // (64-hex lowercase из hex::encode); on[Un]Block применяют изменение.
+    blockedProvider: suspend () -> List<String>,
+    onBlock: suspend (String) -> Unit,
+    onUnblock: suspend (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var members by remember(rosterIdHex) { mutableStateOf<List<RosterMemberInfo>?>(null) }
     var err by remember(rosterIdHex) { mutableStateOf<String?>(null) }
     var refreshTick by remember(rosterIdHex) { mutableStateOf(0) }
+    var blocked by remember(rosterIdHex) { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(rosterIdHex, refreshTick) {
         try { members = membersProvider() } catch (t: Throwable) { err = t.message }
+    }
+    LaunchedEffect(rosterIdHex) {
+        if (canRemove) {
+            try { blocked = blockedProvider().toSet() } catch (_: Throwable) {}
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -404,6 +432,40 @@ private fun MembersDialog(
                             // (роль Owner на себе — нельзя выкинуть себя через
                             // remove, для этого Delete group).
                             if (canRemove && mem.role != FfiRosterRole.OWNER) {
+                                // A-S4-group-wire S3: block-ключ = Ed25519-
+                                // половина member_identity ([32..64] core =
+                                // hex-символы [64..128]) — совпадает с rel_from,
+                                // который owner проверяет при re-fan-out.
+                                val edHex = mem.memberIdentityHex
+                                    .takeIf { it.length >= 128 }
+                                    ?.substring(64, 128)
+                                    ?.lowercase()
+                                if (edHex != null) {
+                                    val isBlocked = edHex in blocked
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            try {
+                                                if (isBlocked) onUnblock(edHex) else onBlock(edHex)
+                                                blocked = blockedProvider().toSet()
+                                            } catch (t: Throwable) {
+                                                err = t.message
+                                            }
+                                        }
+                                    }) {
+                                        Text(
+                                            stringResource(
+                                                if (isBlocked) R.string.rosters_member_unblock
+                                                else R.string.rosters_member_block,
+                                            ),
+                                            color = if (isBlocked) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                }
                                 TextButton(onClick = {
                                     onRemove(mem.memberIdentityHex)
                                     refreshTick += 1
