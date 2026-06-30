@@ -6110,8 +6110,12 @@ fn prepare_relay_packets(
     if row.owner_identity.get(..64) != Some(&me_identity[..]) {
         return Vec::new();
     }
-    let mut rel_from_bytes = [0u8; 64];
-    for i in 0..64 {
+    // rel_from = 32B Ed25519 verifying-key автора (REL_FROM_HEX_LEN=64 hex,
+    // guard выше). Membership-match идёт по Ed25519-половине member_identity
+    // (core-layout = X25519[0..32] || Ed25519[32..64]); Ed25519-pub
+    // однозначно идентифицирует члена.
+    let mut rel_from_bytes = [0u8; 32];
+    for i in 0..32 {
         match u8::from_str_radix(&rel_from_hex[i * 2..i * 2 + 2], 16) {
             Ok(b) => rel_from_bytes[i] = b,
             Err(_) => return Vec::new(),
@@ -6124,10 +6128,11 @@ fn prepare_relay_packets(
             return Vec::new();
         }
     };
-    // rel_from обязан быть реальным member'ом (forge защита).
+    // rel_from обязан быть реальным member'ом (forge защита). Сверяем
+    // 32B Ed25519 против Ed25519-половины member_identity ([32..64] core).
     if !members
         .iter()
-        .any(|m| m.member_identity.get(..64) == Some(&rel_from_bytes[..]))
+        .any(|m| m.member_identity.get(32..64) == Some(&rel_from_bytes[..]))
     {
         warn!(roster = %roster_id_hex, "relay: rel_from ∉ members — drop");
         return Vec::new();
@@ -6139,8 +6144,10 @@ fn prepare_relay_packets(
 
     let mut out = Vec::new();
     for member in members {
+        // Пропускаем себя (owner, 64B core) и автора (rel_from, 32B Ed25519
+        // против [32..64]) — им post не ретранслируем.
         if member.member_identity.get(..64) == Some(&me_identity[..])
-            || member.member_identity.get(..64) == Some(&rel_from_bytes[..])
+            || member.member_identity.get(32..64) == Some(&rel_from_bytes[..])
         {
             continue;
         }
@@ -6675,6 +6682,94 @@ mod tests {
             via_relay: false,
             spooled_sender: None,
         }
+    }
+
+    // A-S4-group-wire S2.5: channel-relay rel_from = 32B Ed25519 (64 hex).
+    // Регрессионный пин против пред-существующего дефекта: rel_from слался
+    // 2016B-hybrid hex (4032 char) → parse дропал → relay мёртв; а 64-char
+    // rel_from вызывал бы slice-OOB panic в (старом) `for i in 0..64`.
+    #[test]
+    fn channel_relay_rel_from_32b_no_panic_and_attributes() {
+        let owner = PrivateIdentity::generate();
+        let author = PrivateIdentity::generate();
+        let other1 = PrivateIdentity::generate();
+        let other2 = PrivateIdentity::generate();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Channel, 1)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        for (i, m) in [&author, &other1, &other2].iter().enumerate() {
+            store
+                .roster_add_member(
+                    &rid,
+                    &m.public_hybrid_bytes(),
+                    min_store::roster::RosterRole::Member,
+                    2 + i as i64,
+                )
+                .unwrap();
+        }
+
+        // rel_from = 32B Ed25519 автора (64 hex) — канон после фикса S2.5.
+        let author_hex = hex::encode(author.public().sign_pub_bytes());
+        let mut lxmf = fake_outcome_channel([7u8; 16], &rid_hex, b"relayed hello");
+        lxmf.relayed_from = Some(author_hex.clone());
+
+        // No panic + re-fanout на остальных members (КРОМЕ owner и author).
+        let pkts = super::prepare_relay_packets(&lxmf, &store, &owner);
+        assert_eq!(
+            pkts.len(),
+            2,
+            "owner re-fans на other1+other2 (исключая self+author)",
+        );
+
+        // Атрибуция доезжает: каждый пакет расшифровывается одним из other-
+        // членов и несёт rel_from=author + content byte-exact + owner-подпись.
+        let mut decoded = 0;
+        for pkt_bytes in &pkts {
+            let pkt = min_packet::DataPacket::from_bytes(pkt_bytes).expect("DataPacket");
+            for recip in [&other1, &other2] {
+                if let Ok(plain) = min_crypto::decrypt(recip, &pkt.encrypted_token) {
+                    let parsed = min_lxmf::parse(&plain).expect("parse relayed");
+                    assert_eq!(parsed.relayed_from.as_deref(), Some(author_hex.as_str()));
+                    assert_eq!(parsed.channel_id.as_deref(), Some(rid_hex.as_str()));
+                    assert_eq!(parsed.content, b"relayed hello");
+                    min_lxmf::verify(&parsed, &owner.public(), &plain).expect("owner-signed");
+                    decoded += 1;
+                }
+            }
+        }
+        assert_eq!(decoded, 2, "оба relay-пакета расшифрованы и атрибутированы");
+    }
+
+    #[test]
+    fn channel_relay_forged_rel_from_not_member_dropped() {
+        // forge-защита цела после S2.5: rel_from не-член → пустой relay.
+        let owner = PrivateIdentity::generate();
+        let member = PrivateIdentity::generate();
+        let outsider = PrivateIdentity::generate();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Channel, 1)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        store
+            .roster_add_member(
+                &rid,
+                &member.public_hybrid_bytes(),
+                min_store::roster::RosterRole::Member,
+                2,
+            )
+            .unwrap();
+
+        let mut lxmf = fake_outcome_channel([7u8; 16], &rid_hex, b"x");
+        lxmf.relayed_from = Some(hex::encode(outsider.public().sign_pub_bytes()));
+        assert!(
+            super::prepare_relay_packets(&lxmf, &store, &owner).is_empty(),
+            "rel_from ∉ members ⇒ no relay (forge-protection)",
+        );
     }
 
     /// GROUP-leave-wire S2: empty-meta outcome.

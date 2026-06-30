@@ -2286,10 +2286,13 @@ impl NodeApi {
             // G-S1: rel_from = моя identity (член группы). Owner re-fan'нет
             // при receive (prepare_relay_packets), используя этот hex как
             // membership-check + attribution для других members.
-            let my_id_hex = hex::encode(owner_id); // owner_id = priv_id.public().to_bytes()
-                                                   // Wait: owner_id назван в начале функции (`let owner_id =
-                                                   // priv_id.public().to_bytes()`), но это identity ТЕКУЩЕЙ ноды.
-                                                   // Для member-arm это и есть наш rel_from.
+            // G-S1: rel_from = 32B Ed25519 verifying-key члена (ровно
+            // REL_FROM_HEX_LEN=64 hex). `owner_id` выше = 2016B hybrid — НЕ
+            // годится как rel_from (parse_rel_from_slice дропнул бы по длине,
+            // атрибуция терялась бы безмолвно). Owner матчит этот ключ против
+            // Ed25519-половины member_identity ([32..64] core) в
+            // prepare_relay_packets.
+            let my_id_hex = hex::encode(priv_id.public().sign_pub_bytes());
             let cmd = CoreCommand::SendLxmf {
                 send_id: send_id.clone(),
                 recipient_hash: dest.hash,
