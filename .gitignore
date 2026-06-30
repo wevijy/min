@@ -29,3 +29,8 @@ __pycache__/
 /android/keystore.properties
 /android/**/*.jks
 /android/**/*.keystore
+
+# Build artifacts / large binaries — keep out of the doc tree
+*.apk
+*.idsig
+*.zip
