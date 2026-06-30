@@ -298,6 +298,9 @@ fun ChatListScreen(
                                 onBlock = {
                                     nodeVm.setContactBlocked(item.peerHashHex, true)
                                 },
+                                onDelete = {
+                                    nodeVm.forgetContact(item.peerHashHex)
+                                },
                             )
                             is FeedItem.Group -> FeedRow(
                                 item = item,
@@ -337,9 +340,11 @@ private fun DirectRow(
     onOpen: () -> Unit,
     onRename: (String) -> Unit,
     onBlock: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
+    var deleteOpen by remember { mutableStateOf(false) }
     if (renameOpen) {
         RenameContactDialog(
             currentName = item.title,
@@ -347,6 +352,26 @@ private fun DirectRow(
             onConfirm = { newName ->
                 renameOpen = false
                 onRename(newName)
+            },
+        )
+    }
+    if (deleteOpen) {
+        AlertDialog(
+            onDismissRequest = { deleteOpen = false },
+            title = { Text(stringResource(R.string.chat_delete_dialog_title)) },
+            text = { Text(stringResource(R.string.chat_delete_dialog_body, item.title)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteOpen = false
+                    onDelete()
+                }) {
+                    Text(stringResource(R.string.chat_delete_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteOpen = false }) {
+                    Text(stringResource(R.string.chat_delete_cancel))
+                }
             },
         )
     }
@@ -423,6 +448,13 @@ private fun DirectRow(
                 onClick = {
                     menuOpen = false
                     onBlock()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_delete_contact)) },
+                onClick = {
+                    menuOpen = false
+                    deleteOpen = true
                 },
             )
         }

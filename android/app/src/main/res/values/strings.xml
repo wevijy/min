@@ -232,6 +232,17 @@
     <string name="chat_rename_hint">Имя</string>
     <string name="chat_rename_save">Сохранить</string>
     <string name="chat_rename_cancel">Отмена</string>
+    <!-- UX-D-slice3: удаление контакта (forget_contact). -->
+    <string name="chat_delete_contact">Удалить контакт</string>
+    <string name="chat_delete_dialog_title">Удалить контакт?</string>
+    <string name="chat_delete_dialog_body">Переписка и все данные «%1$s» будут удалены без возможности восстановления.</string>
+    <string name="chat_delete_confirm">Удалить</string>
+    <string name="chat_delete_cancel">Отмена</string>
+    <!-- A-S1-S4b: desync-prompt (сброс рассинхронизованной MLS-сессии). -->
+    <string name="desync_title">Сессия рассинхронизирована</string>
+    <string name="desync_body">Защищённая сессия с этим контактом рассинхронизировалась (эпохи %1$d и %2$d). Сбросьте её, чтобы продолжить безопасную переписку — старые сообщения не пострадают.</string>
+    <string name="desync_reset">Сбросить</string>
+    <string name="desync_dismiss">Позже</string>
     <string name="chat_image_attachment">Изображение-вложение</string>
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
     <string name="chat_secure_session">Защищённая сессия</string>

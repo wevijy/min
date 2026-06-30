@@ -229,6 +229,17 @@
     <string name="chat_rename_hint">Name</string>
     <string name="chat_rename_save">Save</string>
     <string name="chat_rename_cancel">Cancel</string>
+    <!-- UX-D-slice3: contact deletion (forget_contact). -->
+    <string name="chat_delete_contact">Delete contact</string>
+    <string name="chat_delete_dialog_title">Delete contact?</string>
+    <string name="chat_delete_dialog_body">The conversation and all data for \"%1$s\" will be permanently deleted.</string>
+    <string name="chat_delete_confirm">Delete</string>
+    <string name="chat_delete_cancel">Cancel</string>
+    <!-- A-S1-S4b: desync prompt (reset a desynchronized MLS session). -->
+    <string name="desync_title">Session out of sync</string>
+    <string name="desync_body">The secure session with this contact got out of sync (epochs %1$d and %2$d). Reset it to continue secure messaging — your old messages stay intact.</string>
+    <string name="desync_reset">Reset</string>
+    <string name="desync_dismiss">Later</string>
     <string name="chat_image_attachment">Image attachment</string>
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
     <string name="chat_secure_session">Secure session</string>

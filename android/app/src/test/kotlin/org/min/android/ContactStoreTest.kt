@@ -211,4 +211,47 @@ class ContactStoreTest {
         ContactStore(prefs).setTtlSeconds("h", 86400)
         assertEquals(86400, ContactStore(prefs).ttlSeconds("h")) // переживает «рестарт»
     }
+
+    // --- UX-D-slice3: forget() — атомарный снос всех device-local меток ---
+
+    @Test
+    fun forget_clears_all_per_hash_keys() {
+        val prefs = FakePrefs()
+        val s = ContactStore(prefs)
+        s.setName("h", "Ivan")
+        s.setCachedName("h", "ivan-announce")
+        s.setVerified("h", true)
+        s.setTtlSeconds("h", 3600)
+        s.setMuted("h", true)
+        s.setBlocked("h", true)
+        s.setPeerNoScreenshot("h", true)
+
+        s.forget("h")
+
+        assertNull(s.nameFor("h"))
+        assertNull(s.cachedName("h"))
+        assertFalse(s.isVerified("h"))
+        assertNull(s.ttlSeconds("h"))
+        assertFalse(s.isMuted("h"))
+        assertFalse(s.isBlocked("h"))
+        assertFalse(s.peerNoScreenshot("h"))
+        assertTrue(prefs.map.isEmpty()) // ни одного остаточного ключа
+    }
+
+    @Test
+    fun forget_is_per_dest_hash_isolated() {
+        val s = ContactStore(FakePrefs())
+        s.setName("hashA", "Alice")
+        s.setName("hashB", "Bob")
+        s.forget("hashA")
+        assertNull(s.nameFor("hashA"))
+        assertEquals("Bob", s.nameFor("hashB")) // другой контакт не задет
+    }
+
+    @Test
+    fun forget_is_idempotent_on_unknown_hash() {
+        val s = ContactStore(FakePrefs())
+        s.forget("never-seen") // не должно бросать
+        assertNull(s.nameFor("never-seen"))
+    }
 }

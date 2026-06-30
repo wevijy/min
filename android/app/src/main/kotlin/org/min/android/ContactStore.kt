@@ -156,4 +156,21 @@ class ContactStore(private val prefs: ContactPrefs) {
             prefs.remove(nossKey(hash))
         }
     }
+
+    /**
+     * UX-D-slice3: полностью забыть контакт — снести ВСЕ device-local
+     * метки по dest-hash (alias/cached-name/verified/ttl/mute/block/noss).
+     * Парный к Rust `NodeApi.forget_contact` (тот чистит inbox/outbox/
+     * known_destinations/path_table/ratchet); здесь — Android-сторона.
+     * Idempotent: отсутствующие ключи `remove`-ятся без ошибки.
+     */
+    fun forget(hash: String) {
+        prefs.remove(key(hash))
+        prefs.remove(cachedNameKey(hash))
+        prefs.remove(verifiedKey(hash))
+        prefs.remove(ttlKey(hash))
+        prefs.remove(mutedKey(hash))
+        prefs.remove(blockedKey(hash))
+        prefs.remove(nossKey(hash))
+    }
 }

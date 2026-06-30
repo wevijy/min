@@ -2,6 +2,7 @@ package org.min.android.navigation
 
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -17,6 +18,7 @@ import androidx.navigation.compose.rememberNavController
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
+import org.min.android.ui.desync.DesyncDialog
 import org.min.android.ui.groups.GroupChatScreen
 import org.min.android.ui.groups.GroupsScreen
 import org.min.android.ui.identity.IdentityScreen
@@ -83,6 +85,11 @@ fun MinNavGraph(
         }
         onDeepLinkConsumed()
     }
+    // A-S1-S4b: activity-scoped VM на уровне графа — нужен для глобального
+    // desync-prompt'а поверх любого экрана (NavHost ниже его хостит).
+    val rootActivity = LocalContext.current as ComponentActivity
+    val rootNodeVm: NodeViewModel = viewModel(viewModelStoreOwner = rootActivity)
+    Box {
     NavHost(
         navController = navController,
         startDestination = if (isOnboarded) Routes.MAIN else Routes.ONBOARDING,
@@ -253,5 +260,8 @@ fun MinNavGraph(
                 nodeVm = nodeVm,
             )
         }
+    }
+        // A-S1-S4b: глобальный desync-prompt поверх текущего экрана.
+        DesyncDialog(rootNodeVm)
     }
 }

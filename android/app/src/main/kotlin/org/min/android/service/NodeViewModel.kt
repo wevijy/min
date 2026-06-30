@@ -265,6 +265,26 @@ data class NodeUiState(
      * Из того же `GroupRolesSnapshot`. Default false (closed) до загрузки.
      */
     val groupOpen: Map<String, Boolean> = emptyMap(),
+    /**
+     * A-S1-S4b: активный prompt о рассинхронизации MLS-сессии (из
+     * `NodeEvent.SessionDesyncDetected`). UI показывает глобальный диалог
+     * «Сессия рассинхронизирована — сбросить?»; по Reset зовётся
+     * [NodeViewModel.resetRatchet], по отмене — [NodeViewModel.dismissDesync].
+     * `null` = нет открытого prompt'а. Live-only (не персистится).
+     */
+    val desyncPrompt: DesyncInfo? = null,
+)
+
+/**
+ * A-S1-S4b: данные desync-prompt'а. `peerCredentialPkHex` = тот же
+ * ключ, что нужен [NodeViewModel.resetRatchet] (= MLS-credential пира,
+ * пришёл в `NodeEvent.SessionDesyncDetected`). Эпохи — для диагностики
+ * («N vs M» в диалоге).
+ */
+data class DesyncInfo(
+    val peerCredentialPkHex: String,
+    val ownEpoch: Long,
+    val peerEpoch: Long,
 )
 
 /**
@@ -967,6 +987,45 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * UX-D-slice3: полностью забыть контакт. Rust-сторона
+     * ([NodeApi.forgetContact]) сносит inbox/outbox/known_destinations/
+     * path_table/ratchet по dest-hash; Android-сторона ([ContactStore.forget])
+     * — все device-local метки (alias/verified/ttl/mute/block/noss).
+     * Чат немедленно исчезает из ленты (msgMap/chatMap/nearbyMap + blocked-set).
+     * Idempotent; FFI fire-and-forget (log-only) — UI не блокируем.
+     */
+    fun forgetContact(hash: String) {
+        viewModelScope.launchFfi("forgetContact") {
+            getApplication<MinApp>().nodeApi.forgetContact(hash)
+        }
+        contactStore.forget(hash)
+        msgMap.remove(hash)
+        chatMap.remove(hash)
+        nearbyMap.remove(hash)
+        _state.update { it.copy(blocked = it.blocked - hash) }
+        publish()
+    }
+
+    /**
+     * A-S1-S4b: сбросить рассинхронизованную MLS-сессию с пиром (по Reset
+     * в desync-диалоге). FFI [NodeApi.resetRatchet] удаляет persisted
+     * `mls_state` по credential-ключу; новый handshake поднимется
+     * автоматически при следующей отправке (`establishSecureSession`).
+     * Закрывает prompt сразу (fire-and-forget, log-only).
+     */
+    fun resetRatchet(peerCredentialPkHex: String) {
+        viewModelScope.launchFfi("resetRatchet") {
+            getApplication<MinApp>().nodeApi.resetRatchet(peerCredentialPkHex)
+        }
+        dismissDesync()
+    }
+
+    /** A-S1-S4b: закрыть desync-prompt без сброса сессии. */
+    fun dismissDesync() {
+        _state.update { it.copy(desyncPrompt = null) }
+    }
+
     private fun publish() {
         _state.update {
             it.copy(
@@ -1477,6 +1536,21 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 if (me != null && target == me) {
                     groupStore.setRole(gid, role)
                     refreshGroups()
+                }
+            }
+            is NodeEvent.SessionDesyncDetected -> {
+                // A-S1-S4b: responder обнаружил drift MLS-эпох через restore-LR.
+                // Поднимаем глобальный prompt; user решает Reset (resetRatchet)
+                // или отмену. Перезаписываем единственный slot — последний
+                // detected важнее (один диалог за раз, не очередь).
+                _state.update {
+                    it.copy(
+                        desyncPrompt = DesyncInfo(
+                            peerCredentialPkHex = ev.peerCredentialPkHex,
+                            ownEpoch = ev.ownEpoch.toLong(),
+                            peerEpoch = ev.peerEpoch.toLong(),
+                        ),
+                    )
                 }
             }
             else -> {}
