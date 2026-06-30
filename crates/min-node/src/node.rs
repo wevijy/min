@@ -6137,6 +6137,21 @@ fn prepare_relay_packets(
         warn!(roster = %roster_id_hex, "relay: rel_from ∉ members — drop");
         return Vec::new();
     }
+    // A-S4-group-wire S3 (D4): owner-only модерация канала — если автор
+    // заблокирован в этом roster, НЕ ретранслируем пост (block-check ДО
+    // re-fan-out). Ошибка чтения block-таблицы ⇒ fail-closed drop (как и
+    // прочие store-ошибки в этой функции).
+    match store.roster_is_blocked(&rid, &rel_from_bytes) {
+        Ok(true) => {
+            warn!(roster = %roster_id_hex, "relay: автор заблокирован owner'ом — drop");
+            return Vec::new();
+        }
+        Ok(false) => {}
+        Err(e) => {
+            warn!(error = %e, "relay: roster_is_blocked failed — drop");
+            return Vec::new();
+        }
+    }
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -6769,6 +6784,57 @@ mod tests {
         assert!(
             super::prepare_relay_packets(&lxmf, &store, &owner).is_empty(),
             "rel_from ∉ members ⇒ no relay (forge-protection)",
+        );
+    }
+
+    #[test]
+    fn channel_relay_blocked_author_not_refanned() {
+        // A-S4-group-wire S3 (D4): owner блокирует автора → re-fanout пуст;
+        // unblock возвращает ретрансляцию.
+        let owner = PrivateIdentity::generate();
+        let author = PrivateIdentity::generate();
+        let other = PrivateIdentity::generate();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Channel, 1)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        for (i, m) in [&author, &other].iter().enumerate() {
+            store
+                .roster_add_member(
+                    &rid,
+                    &m.public_hybrid_bytes(),
+                    min_store::roster::RosterRole::Member,
+                    2 + i as i64,
+                )
+                .unwrap();
+        }
+
+        let author_ed = author.public().sign_pub_bytes();
+        let mut lxmf = fake_outcome_channel([7u8; 16], &rid_hex, b"blocked post");
+        lxmf.relayed_from = Some(hex::encode(author_ed));
+
+        // Sanity: до блока пост ретранслируется на `other`.
+        assert_eq!(
+            super::prepare_relay_packets(&lxmf, &store, &owner).len(),
+            1,
+            "до блока — re-fanout на other",
+        );
+
+        // Owner блокирует автора → re-fanout пуст (block-check ДО fan-out).
+        store.roster_block_author(&rid, &author_ed, 100).unwrap();
+        assert!(
+            super::prepare_relay_packets(&lxmf, &store, &owner).is_empty(),
+            "заблокированный автор не ретранслируется (S3 owner-модерация)",
+        );
+
+        // Unblock → ретрансляция восстановлена.
+        store.roster_unblock_author(&rid, &author_ed).unwrap();
+        assert_eq!(
+            super::prepare_relay_packets(&lxmf, &store, &owner).len(),
+            1,
+            "после unblock — re-fanout снова на other",
         );
     }
 

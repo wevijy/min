@@ -324,6 +324,66 @@ impl Store {
         Ok(n as u64)
     }
 
+    /// A-S4-group-wire S3: заблокировать автора в roster (owner-side
+    /// модерация канала, D4). `blocked_identity` = 32B Ed25519 verifying-key
+    /// (= канон `rel_from`, S2.5). `INSERT OR IGNORE` ⇒ повторный блок
+    /// idempotent. Lock-независим — публичный ключ не sealed.
+    pub fn roster_block_author(
+        &self,
+        roster_id: &[u8; 16],
+        blocked_identity: &[u8],
+        now_ms: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO roster_blocks (roster_id, blocked_identity, blocked_at_ms) \
+             VALUES (?1, ?2, ?3)",
+            params![&roster_id[..], blocked_identity, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// A-S4-group-wire S3: снять блок автора. Возврат — число снятых строк
+    /// (0 если не был заблокирован).
+    pub fn roster_unblock_author(
+        &self,
+        roster_id: &[u8; 16],
+        blocked_identity: &[u8],
+    ) -> Result<u64> {
+        let n = self.conn.execute(
+            "DELETE FROM roster_blocks WHERE roster_id = ?1 AND blocked_identity = ?2",
+            params![&roster_id[..], blocked_identity],
+        )?;
+        Ok(n as u64)
+    }
+
+    /// A-S4-group-wire S3: заблокирован ли автор в roster. Hot-path в
+    /// `prepare_relay_packets` ДО re-fan-out (PK-lookup).
+    pub fn roster_is_blocked(
+        &self,
+        roster_id: &[u8; 16],
+        blocked_identity: &[u8],
+    ) -> Result<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM roster_blocks WHERE roster_id = ?1 AND blocked_identity = ?2",
+            params![&roster_id[..], blocked_identity],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// A-S4-group-wire S3: список заблокированных авторов (32B Ed25519),
+    /// новые сверху — для UI-модерации канала.
+    pub fn roster_blocked_list(&self, roster_id: &[u8; 16]) -> Result<Vec<Vec<u8>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT blocked_identity FROM roster_blocks WHERE roster_id = ?1 \
+             ORDER BY blocked_at_ms DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![&roster_id[..]], |r| r.get::<_, Vec<u8>>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// ROSTER R-S4: вставить полученный channel-post (sender-verified C-S2).
     /// `INSERT OR IGNORE` через `UNIQUE(roster_id, source_hash, lxmf_ts)` —
     /// дубликат (fan-out по двум путям) silently no-op. `content` sealed
@@ -483,6 +543,43 @@ mod tests {
         assert_eq!(members.len(), 1);
         assert_eq!(members[0].member_identity, owner);
         assert_eq!(members[0].role, RosterRole::Owner);
+    }
+
+    #[test]
+    fn block_author_idempotent_query_and_unblock() {
+        let s = Store::open_in_memory().unwrap();
+        let owner = ident(0x11);
+        let rid = s
+            .roster_create(&owner, "ch", RosterPolicy::Channel, 1_000)
+            .unwrap();
+        let author_ed = [0xABu8; 32]; // 32B Ed25519 verifying-key (канон rel_from)
+
+        assert!(!s.roster_is_blocked(&rid, &author_ed).unwrap());
+        s.roster_block_author(&rid, &author_ed, 5_000).unwrap();
+        assert!(s.roster_is_blocked(&rid, &author_ed).unwrap());
+
+        // idempotent: повторный блок не дублирует строку.
+        s.roster_block_author(&rid, &author_ed, 6_000).unwrap();
+        let list = s.roster_blocked_list(&rid).unwrap();
+        assert_eq!(list.len(), 1, "повторный блок idempotent");
+        assert_eq!(list[0], author_ed.to_vec());
+
+        // unblock возвращает число снятых строк; повторный — 0.
+        assert_eq!(s.roster_unblock_author(&rid, &author_ed).unwrap(), 1);
+        assert!(!s.roster_is_blocked(&rid, &author_ed).unwrap());
+        assert!(s.roster_blocked_list(&rid).unwrap().is_empty());
+        assert_eq!(s.roster_unblock_author(&rid, &author_ed).unwrap(), 0);
+    }
+
+    #[test]
+    fn block_list_cascades_on_roster_delete() {
+        let s = Store::open_in_memory().unwrap();
+        let owner = ident(0x44);
+        let rid = s.roster_create(&owner, "ch", RosterPolicy::Channel, 1).unwrap();
+        s.roster_block_author(&rid, &[0x01u8; 32], 2).unwrap();
+        s.roster_delete(&rid).unwrap();
+        // FK CASCADE снял блок-список вместе с roster'ом.
+        assert!(s.roster_blocked_list(&rid).unwrap().is_empty());
     }
 
     #[test]

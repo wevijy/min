@@ -2342,6 +2342,56 @@ impl NodeApi {
             .collect())
     }
 
+    /// A-S4-group-wire S3 (D4): owner блокирует автора в канале (per-roster
+    /// модерация). `author_ed25519_hex` = 64-hex Ed25519 verifying-key
+    /// (rel_from в roster-view). node применит block-check при re-fan-out —
+    /// заблокированный автор больше не ретранслируется членам. Idempotent.
+    pub fn roster_block_author(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+        author_ed25519_hex: String,
+    ) -> Result<(), FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        let blocked = parse_ed25519_hex(&author_ed25519_hex)?;
+        let store = self.open_store(&identity)?;
+        store
+            .roster_block_author(&rid, &blocked, current_time_ms())
+            .map_err(|e| FfiError::Store(e.to_string()))
+    }
+
+    /// A-S4-group-wire S3: снять блок автора (idempotent — снятие
+    /// несуществующего блока не ошибка).
+    pub fn roster_unblock_author(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+        author_ed25519_hex: String,
+    ) -> Result<(), FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        let blocked = parse_ed25519_hex(&author_ed25519_hex)?;
+        let store = self.open_store(&identity)?;
+        store
+            .roster_unblock_author(&rid, &blocked)
+            .map(|_| ())
+            .map_err(|e| FfiError::Store(e.to_string()))
+    }
+
+    /// A-S4-group-wire S3: список заблокированных авторов (64-hex Ed25519),
+    /// новые сверху — для UI-модерации канала.
+    pub fn roster_blocked_authors(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+    ) -> Result<Vec<String>, FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        let store = self.open_store(&identity)?;
+        let rows = store
+            .roster_blocked_list(&rid)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(rows.into_iter().map(hex::encode).collect())
+    }
+
     /// Сгенерировать свежий invite-blob для уже-owned roster'а (для повторной
     /// раздачи). Требует, чтобы текущая identity была owner'ом — иначе
     /// `InvalidArgument`.
@@ -4199,6 +4249,15 @@ fn parse_roster_id_hex(s: &str) -> Result<[u8; 16], FfiError> {
     let v = hex::decode(s).map_err(|e| FfiError::InvalidArgument(format!("roster_id_hex: {e}")))?;
     <[u8; 16]>::try_from(v.as_slice()).map_err(|_| {
         FfiError::InvalidArgument(format!("roster_id_hex: expected 16 bytes, got {}", v.len()))
+    })
+}
+
+/// A-S4-group-wire S3: 64-hex Ed25519 verifying-key (= rel_from автора в
+/// roster-view) → 32B. Канон blocked_identity для per-roster block-списка.
+fn parse_ed25519_hex(s: &str) -> Result<[u8; 32], FfiError> {
+    let v = hex::decode(s).map_err(|e| FfiError::InvalidArgument(format!("ed25519_hex: {e}")))?;
+    <[u8; 32]>::try_from(v.as_slice()).map_err(|_| {
+        FfiError::InvalidArgument(format!("ed25519_hex: expected 32 bytes, got {}", v.len()))
     })
 }
 
