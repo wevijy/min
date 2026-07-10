@@ -10,8 +10,8 @@ package org.min.android
  * Backing — тот же [ContactPrefs]-шов, что у [ContactStore], обёрнутый
  * [SealingContactPrefs] (SEC-1c, Keystore AES-256-GCM) на call-site. Ключи
  * привязаны к **активной identity** (namespace "profile.<id>.*") — у каждой
- * identity свой профиль; ротация имени = новый профиль (как у contact-alias
- * привязка к dest-hash).
+ * identity свой профиль. При переименовании профиль переносится на новое
+ * имя ([migrate], вызывается из `IdentityViewModel.renameProfile`).
  *
  * Фото хранится как строка content-URI (байты НЕ копируются) — рендер-слой
  * сам загружает её при наличии image-loader (см. [org.min.android.ui.components.Avatar]).
@@ -70,5 +70,19 @@ class ProfileStore(private val prefs: ContactPrefs) {
         prefs.remove(statusKey(id))
         prefs.remove(hueKey(id))
         prefs.remove(avatarUriKey(id))
+    }
+
+    /**
+     * MSGR-PROFILE: перенести профиль (статус/акцент/фото) со старого имени
+     * на новое после `identity_rename`. Ключи привязаны к имени, поэтому без
+     * миграции профиль «пропадает» при переименовании. Копирует только
+     * заданные поля, затем стирает старые. No-op при [oldId] == [newId].
+     */
+    fun migrate(oldId: String, newId: String) {
+        if (oldId == newId) return
+        statusText(oldId)?.let { setStatusText(newId, it) }
+        avatarHueOverride(oldId)?.let { setAvatarHueOverride(newId, it) }
+        avatarImageUri(oldId)?.let { setAvatarImageUri(newId, it) }
+        clear(oldId)
     }
 }

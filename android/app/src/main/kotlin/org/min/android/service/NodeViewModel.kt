@@ -945,6 +945,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     /** MSGR-VERIFY: out-of-band verified-флаг контакта (per-dest-hash). */
     fun isContactVerified(hash: String): Boolean = contactStore.isVerified(hash)
 
+    /** MSGR-PROFILE: статус пира из последнего announce (`null` если нет). */
+    fun peerStatus(hash: String): String? = contactStore.cachedStatus(hash)
+
     /** MSGR-VERIFY: пометить/снять verified (sealed at-rest, SEC-1c). */
     fun setContactVerified(hash: String, verified: Boolean) {
         contactStore.setVerified(hash, verified)
@@ -1049,6 +1052,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 if (ev.appData.isNotBlank()) {
                     contactStore.setCachedName(ev.destinationHashHex, ev.appData)
                 }
+                // MSGR-PROFILE: персистим статус пира из announce (profile-v1).
+                // Blank (пир не задал / legacy announce) → setCachedStatus снимет
+                // ключ. Читается для показа под именем пира.
+                contactStore.setCachedStatus(ev.destinationHashHex, ev.statusText)
                 nearbyMap[ev.destinationHashHex] = NearbyPeer(ev.destinationHashHex, name)
                 chatMap.putIfAbsent(
                     ev.destinationHashHex,

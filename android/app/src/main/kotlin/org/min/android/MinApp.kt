@@ -231,6 +231,59 @@ class MinApp : Application() {
         }
     }
 
+    // MSGR-PROFILE: sealed (SEC-1c) ProfileStore для self-статуса активной
+    // identity — тот же namespace "profile.*", что IdentityScreen/NodeViewModel
+    // (Keystore AES-256-GCM). Читается на re-push статуса после старта узла.
+    private val profileStore: ProfileStore by lazy {
+        ProfileStore(
+            SealingContactPrefs(
+                object : ContactPrefs {
+                    override fun getString(key: String): String? = prefs.getString(key, null)
+                    override fun putString(key: String, value: String) {
+                        prefs.edit().putString(key, value).apply()
+                    }
+                    override fun remove(key: String) {
+                        prefs.edit().remove(key).apply()
+                    }
+                },
+                PrefSealer,
+            ),
+        )
+    }
+
+    /**
+     * MSGR-PROFILE: протолкнуть self-статус в живой узел (announce `app_data`).
+     * Fire-and-forget (образец [setBackgroundDeliveryAsync]); NotRunning =
+     * best-effort (узел подхватит на следующем [pushProfileStatusAsync] при
+     * старте транспорта).
+     */
+    fun setProfileStatusAsync(status: String) {
+        val api = _nodeApi ?: return
+        sec9Scope.launch {
+            runCatching { api.setProfileStatus(status) }
+                .onFailure { Timber.w(it, "setProfileStatus failed") }
+        }
+    }
+
+    /**
+     * MSGR-PROFILE: re-push сохранённого статуса активной identity после
+     * (ре)старта узла — иначе announce после рестарта нёс бы пустой статус.
+     * No-op, если identity не выбрана.
+     */
+    fun pushProfileStatusAsync() {
+        val id = activeIdentity ?: return
+        setProfileStatusAsync(profileStore.statusText(id) ?: "")
+    }
+
+    /**
+     * MSGR-PROFILE: перенести локальный профиль (статус/акцент/фото) на новое
+     * имя после `identity_rename` — ключи [ProfileStore] привязаны к имени,
+     * иначе профиль «пропадает» при переименовании.
+     */
+    fun migrateProfile(oldId: String, newId: String) {
+        profileStore.migrate(oldId, newId)
+    }
+
     /**
      * FT-net4 bug-3: целевой набор транспортов (тогглы Wi-Fi/BLE) персистится,
      * чтобы START_STICKY-рестарт сервиса (null-intent) и cold-start процесса

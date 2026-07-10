@@ -77,6 +77,9 @@ fun ChatScreen(
     val ui by nodeVm.state.collectAsState()
     val verifyRev by nodeVm.verifyRev.collectAsState()
     val verified = remember(peerHashHex, verifyRev) { nodeVm.isContactVerified(peerHashHex) }
+    // MSGR-PROFILE: статус пира из announce; re-read при новом announce
+    // (ui.nearby пересобирается на приёме).
+    val peerStatus = remember(peerHashHex, ui.nearby) { nodeVm.peerStatus(peerHashHex) }
     val messages = ui.messages[peerHashHex].orEmpty()
     // UI-REDESIGN M2: подписи date-pill разделителей.
     val todayStr = stringResource(R.string.chat_date_today)
@@ -210,6 +213,7 @@ fun ChatScreen(
         val securePending = ui.securePending.contains(peerHashHex)
         ChatHeader(
             peerName = peerName,
+            peerStatus = peerStatus,
             verified = verified,
             conn = connStatusOf(ui.peers.size, ui.nodeRunning),
             isPeerTyping = peerHashHex in ui.typingPeers,
@@ -446,6 +450,7 @@ fun ChatScreen(
 @Composable
 private fun ChatHeader(
     peerName: String,
+    peerStatus: String?,
     verified: Boolean,
     conn: ConnStatus,
     isPeerTyping: Boolean,
@@ -487,6 +492,16 @@ private fun ChatHeader(
                         modifier = Modifier.padding(start = 6.dp).size(18.dp),
                     )
                 }
+            }
+            // MSGR-PROFILE: статус пира из announce (под именем, если задан).
+            if (!peerStatus.isNullOrBlank()) {
+                Text(
+                    text = peerStatus,
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             // MSGR-TYPING: индикатор "X печатает…" вместо conn-статуса
             // когда peer активно набирает (8s visibility). Заменяет

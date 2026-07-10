@@ -26,6 +26,7 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun mutedKey(hash: String) = "contact.$hash.muted"
     private fun blockedKey(hash: String) = "contact.$hash.blocked"
     private fun nossKey(hash: String) = "contact.$hash.noss"
+    private fun cachedStatusKey(hash: String) = "contact.$hash.cached_status"
 
     /** Сохранённый alias, либо `null` если не задан. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
@@ -46,6 +47,24 @@ class ContactStore(private val prefs: ContactPrefs) {
             prefs.remove(cachedNameKey(hash))
         } else {
             prefs.putString(cachedNameKey(hash), trimmed)
+        }
+    }
+
+    /**
+     * MSGR-PROFILE: последний статус пира из его announce (`app_data`
+     * profile-v1 `status_text`). Как [cachedName] — сетевой артефакт (не
+     * ручная метка), sealed at-rest (SEC-1c). `null` если пир не задал
+     * статус или прислал legacy plain-name announce.
+     */
+    fun cachedStatus(hash: String): String? = prefs.getString(cachedStatusKey(hash))
+
+    /** Сохранить/очистить cached announce-статус (blank/null — удалить). */
+    fun setCachedStatus(hash: String, status: String?) {
+        val trimmed = status?.trim()
+        if (trimmed.isNullOrEmpty()) {
+            prefs.remove(cachedStatusKey(hash))
+        } else {
+            prefs.putString(cachedStatusKey(hash), trimmed)
         }
     }
 
@@ -172,5 +191,6 @@ class ContactStore(private val prefs: ContactPrefs) {
         prefs.remove(mutedKey(hash))
         prefs.remove(blockedKey(hash))
         prefs.remove(nossKey(hash))
+        prefs.remove(cachedStatusKey(hash))
     }
 }

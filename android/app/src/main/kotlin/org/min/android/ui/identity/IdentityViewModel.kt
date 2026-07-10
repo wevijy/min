@@ -77,9 +77,10 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * FT-4: переименовать профиль через FFI `identityRename`. Аватар выводится
-     * из имени (см. `Avatar`), отдельного icon-хранилища нет — смена имени =
-     * смена и иконки.
+     * FT-4: переименовать профиль через FFI `identityRename`. MSGR-PROFILE:
+     * статус/акцент/фото хранятся в [ProfileStore] по ключу-имени и
+     * переносятся на новое имя ([MinApp.migrateProfile]); авто-цвет/инициал
+     * аватара (без override) деривится из нового имени (см. `Avatar`).
      *
      * Имя — первичный ключ identity: `identityRename` переносит `.identity`,
      * `.seed` и каталог `<name>/messages.db` под hashed-стем нового имени
@@ -107,6 +108,10 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
             }
             r.fold(
                 onSuccess = { info ->
+                    // MSGR-PROFILE: перенести профиль на новое имя ДО обновления
+                    // activeIdentity/рестарта узла — иначе статус/акцент/фото
+                    // (ключи по имени) «пропадут» при переименовании.
+                    app.migrateProfile(old, info.name)
                     app.activeIdentity = info.name
                     activeName = info.name
                     val grouped = info.destinationHashHex.chunked(4).joinToString(" ")

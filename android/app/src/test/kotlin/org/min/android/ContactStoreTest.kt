@@ -225,6 +225,7 @@ class ContactStoreTest {
         s.setMuted("h", true)
         s.setBlocked("h", true)
         s.setPeerNoScreenshot("h", true)
+        s.setCachedStatus("h", "на связи")
 
         s.forget("h")
 
@@ -235,7 +236,18 @@ class ContactStoreTest {
         assertFalse(s.isMuted("h"))
         assertFalse(s.isBlocked("h"))
         assertFalse(s.peerNoScreenshot("h"))
+        assertNull(s.cachedStatus("h"))
         assertTrue(prefs.map.isEmpty()) // ни одного остаточного ключа
+    }
+
+    @Test
+    fun cached_status_round_trip_and_blank_clears() {
+        val s = ContactStore(FakePrefs())
+        assertNull(s.cachedStatus("h")) // default
+        s.setCachedStatus("h", "  online  ")
+        assertEquals("online", s.cachedStatus("h")) // trimmed
+        s.setCachedStatus("h", "   ")
+        assertNull(s.cachedStatus("h")) // blank → удалён
     }
 
     @Test

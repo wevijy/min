@@ -122,6 +122,7 @@ private fun IdentityBody(
     // Ключ — имя identity (= MinApp.activeIdentity). Store читается синхронно из
     // sealed-prefs; re-init при смене identity (remember(name)).
     val profileStore = rememberProfileStore()
+    val appContext = LocalContext.current.applicationContext
     var statusDraft by remember(name) { mutableStateOf(profileStore.statusText(name) ?: "") }
     var savedStatus by remember(name) { mutableStateOf(profileStore.statusText(name)) }
     var hueOverride by remember(name) { mutableStateOf(profileStore.avatarHueOverride(name)) }
@@ -227,6 +228,9 @@ private fun IdentityBody(
                         val trimmed = statusDraft.trim()
                         profileStore.setStatusText(name, trimmed)
                         savedStatus = trimmed.ifEmpty { null }
+                        // MSGR-PROFILE: сразу протолкнуть статус в живой узел →
+                        // следующий announce несёт его пирам (без рестарта).
+                        MinApp.from(appContext).setProfileStatusAsync(trimmed)
                     },
                     enabled = statusDraft.trim() != (savedStatus ?: ""),
                 ) {
