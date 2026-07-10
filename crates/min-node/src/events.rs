@@ -493,6 +493,13 @@ pub enum NodeCommand {
     /// `background_delivery`), НЕ в `handle_command`. См.
     /// `plans/sealed-inbound-spool.md` (M3).
     SetBackgroundDelivery { enabled: bool },
+    /// MSGR-PROFILE: обновить self-статус в live announce `app_data`.
+    /// Перехватывается в `node_loop` (mirror [`Self::SetBackgroundDelivery`]) —
+    /// мутирует loop-local `profile_status` и пересобирает `announce_app_data`
+    /// (`profile::encode(name, status)`), следующий announce-тик несёт новый
+    /// статус. НЕ в `handle_command`. Источник истины — Android `ProfileStore`;
+    /// push после старта узла + при редактировании статуса.
+    SetProfileStatus { status: String },
     /// A-S4c2 strict-explicit (НЕ auto-route на SendLxmf): инициировать
     /// PQXDH→MLS handshake к пиру. HIT (path известен) → direct-Link
     /// initiator → BUNDLE_REQUEST поверх Link. Дублирующий вызов к тому

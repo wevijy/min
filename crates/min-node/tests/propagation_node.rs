@@ -249,7 +249,7 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let mut table = PathTable::new();
     table.record(
-        &build_self_announce(&alice, "alice", &alice_lxmf),
+        &build_self_announce(&alice, b"alice", &alice_lxmf),
         alice.public(),
     );
 
@@ -300,7 +300,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let mut table = PathTable::new();
     table.record(
-        &build_self_announce(&alice, "alice", &alice_lxmf),
+        &build_self_announce(&alice, b"alice", &alice_lxmf),
         alice.public(),
     );
 
@@ -425,7 +425,7 @@ async fn announce_flushes_propagation_queue() {
     let join = tokio::spawn(async move { node_loop(MemTransport { rx: tr_rx }, ctx).await });
 
     // Bob анонсится (self-signed → handle_incoming_announce verify + path_table).
-    let ann = build_self_announce(&bob, "bob", &bob_lxmf);
+    let ann = build_self_announce(&bob, b"bob", &bob_lxmf);
     tr_tx
         .send(TransportEvent::Packet {
             from: TransportAddr::Tcp("127.0.0.1:9".parse().unwrap()),

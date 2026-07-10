@@ -38,17 +38,17 @@ pub fn generate_random_hash() -> [u8; 10] {
 }
 
 /// Собрать AnnouncePacket с нашим LXMF-destination и random_hash.
+///
+/// `app_data` — уже закодированная полезная нагрузка announce (MSGR-PROFILE:
+/// `profile::encode(name, status)`); собирается один раз в `node_loop` как
+/// loop-local `announce_app_data`, поэтому все announce-сайты (тик,
+/// propagation, PathRequest-reply, ResolveContact) байт-идентичны.
 pub fn build_self_announce(
     me: &PrivateIdentity,
-    identity_name: &str,
+    app_data: &[u8],
     my_lxmf_dest: &Destination,
 ) -> AnnouncePacket {
-    AnnouncePacket::build(
-        me,
-        my_lxmf_dest,
-        generate_random_hash(),
-        identity_name.as_bytes(),
-    )
+    AnnouncePacket::build(me, my_lxmf_dest, generate_random_hash(), app_data)
 }
 
 /// Загрузить snapshot known_destinations с диска и засеять in-RAM PathTable.

@@ -1734,6 +1734,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // god-сигнатуру `handle_command`).
     let mut background_delivery = true;
 
+    // MSGR-PROFILE: self-профиль (display-name + status) в announce app_data.
+    // `identity_name` фиксируется на старте; `profile_status` — loop-local,
+    // мутируется `NodeCommand::SetProfileStatus` (перехват в cmd-арме ниже,
+    // mirror `background_delivery`). `announce_app_data` = `profile::encode`,
+    // пересобирается при смене статуса и используется ВСЕМИ announce-сайтами
+    // (тик/propagation/PathRequest-reply/ResolveContact) ⇒ они байт-идентичны.
+    // Источник статуса — Android ProfileStore (push после старта + при edit).
+    let mut profile_status = String::new();
+    let mut announce_app_data = crate::profile::encode(&identity_name, &profile_status);
+
     // C-S3 SEC-8 anti-replay: in-memory NonceTracker (10k/1h) + persist
     // в `nonce_journal`. На boot восстанавливаем кэш за TTL (загружен в
     // boot-spawn_blocking выше) — captured-replay в окне TTL отлавливается
@@ -1874,7 +1884,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
         tokio::select! {
             _ = announce_tick.tick() => {
-                let raw = build_self_announce(&me, &identity_name, &my_lxmf_dest).to_bytes();
+                let raw = build_self_announce(&me, &announce_app_data, &my_lxmf_dest).to_bytes();
                 let bytes = raw.len() as u64;
                 let now = std::time::Instant::now();
                 if !announce_limiter.can_send(now, bytes) {
@@ -1896,7 +1906,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 // `node_dest_hex`. Тот же rate-cap (announce_limiter общий).
                 if let Some(prop_dest) = &my_propagation_dest {
                     let praw =
-                        build_self_announce(&me, &identity_name, prop_dest).to_bytes();
+                        build_self_announce(&me, &announce_app_data, prop_dest).to_bytes();
                     let pbytes = praw.len() as u64;
                     let pnow = std::time::Instant::now();
                     if !announce_limiter.can_send(pnow, pbytes) {
@@ -1925,6 +1935,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     if let NodeCommand::SetBackgroundDelivery { enabled } = command {
                         background_delivery = enabled;
                         info!(enabled, "FT-net4: background_delivery toggle применён");
+                        continue;
+                    }
+                    // MSGR-PROFILE: обновить self-статус → пересобрать
+                    // announce_app_data (mirror SetBackgroundDelivery: loop-local,
+                    // перехват до god-сигнатуры handle_command). Следующий
+                    // announce-тик несёт новый статус.
+                    if let NodeCommand::SetProfileStatus { status } = command {
+                        profile_status = status;
+                        announce_app_data =
+                            crate::profile::encode(&identity_name, &profile_status);
+                        info!(
+                            status_len = profile_status.len(),
+                            "MSGR-PROFILE: self-статус обновлён"
+                        );
                         continue;
                     }
                     // OPT-2-followup: MLS encrypt + CAS-save уходят в
@@ -1958,7 +1982,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     handle_command(
                         command,
                         &me,
-                        &identity_name,
+                        &announce_app_data,
                         &my_lxmf_dest,
                         &mut announce_limiter,
                         &mut path_table,
@@ -3135,7 +3159,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             .expect("for_propagation ⇒ Some")
                                     };
                                     let raw =
-                                        build_self_announce(&me, &identity_name, dest)
+                                        build_self_announce(&me, &announce_app_data, dest)
                                             .to_bytes();
                                     let bytes = raw.len() as u64;
                                     if announce_limiter.can_send(now_pr, bytes) {
@@ -3916,7 +3940,7 @@ async fn handle_send_secure<T: Transport>(
 async fn handle_command<T: Transport>(
     cmd: NodeCommand,
     me: &PrivateIdentity,
-    identity_name: &str,
+    announce_app_data: &[u8],
     my_lxmf_dest: &Destination,
     announce_limiter: &mut AnnounceRateLimiter,
     path_table: &mut PathTable,
@@ -4402,6 +4426,12 @@ async fn handle_command<T: Transport>(
                 "SetBackgroundDelivery должен перехватываться в node_loop"
             );
         }
+        NodeCommand::SetProfileStatus { .. } => {
+            // MSGR-PROFILE: перехватывается в node_loop до dispatch (мутирует
+            // loop-local profile_status/announce_app_data). Сюда не доходит;
+            // арм только для exhaustiveness (mirror SetBackgroundDelivery).
+            debug_assert!(false, "SetProfileStatus должен перехватываться в node_loop");
+        }
         NodeCommand::ForgetContact { peer_hash } => {
             // Contact-delete S2: атомарный hard-wipe per-peer state'а
             // (Store + path_table + ratchet_registry). Поэтапно, не
@@ -4533,7 +4563,7 @@ async fn handle_command<T: Transport>(
             // Self-announce через общий `announce_limiter` (инвариант "rate-cap
             // общий", node.rs тик/propagation) — не плодим uncapped announce.
             let now_rc = std::time::Instant::now();
-            let raw = build_self_announce(me, identity_name, my_lxmf_dest).to_bytes();
+            let raw = build_self_announce(me, announce_app_data, my_lxmf_dest).to_bytes();
             let bytes = raw.len() as u64;
             let n_ann = if announce_limiter.can_send(now_rc, bytes) {
                 let n = transport.broadcast(raw).await;

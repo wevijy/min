@@ -117,6 +117,7 @@ fn lifecycle_start_announce_recv_stop_restart() {
                 ref app_data,
                 ref identity_hash_hex,
                 ref destination_hash_hex,
+                ..
             } = ev
             {
                 assert_eq!(app_data, "bob-mobile");

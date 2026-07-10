@@ -1010,7 +1010,14 @@ pub enum NodeEvent {
         destination_hash_hex: String,
         identity_hash_hex: String,
         /// `app_data` reference RNS, обычно — отображаемое имя узла.
+        /// MSGR-PROFILE: декодированное display-name пира (из profile-v1
+        /// app_data либо legacy plain-name fallback). Kotlin кладёт в
+        /// `ContactStore.cachedName`.
         app_data: String,
+        /// MSGR-PROFILE: статус пира из announce (profile-v1). Пуст, если
+        /// пир не задал статус или прислал legacy plain-name announce.
+        /// Kotlin кладёт в `ContactStore.cachedStatus`.
+        status_text: String,
     },
     LxmfReceived {
         source_hash_hex: String,
@@ -1371,11 +1378,17 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             destination_hash,
             identity_hash,
             app_data,
-        } => NodeEvent::AnnounceReceived {
-            destination_hash_hex: hex::encode(destination_hash),
-            identity_hash_hex: hex::encode(identity_hash),
-            app_data: String::from_utf8_lossy(&app_data).into_owned(),
-        },
+        } => {
+            // MSGR-PROFILE: app_data — profile-v1 (name+status) либо legacy
+            // plain-name; decode различает по тегу и делает fallback.
+            let profile = min_node::profile::decode(&app_data);
+            NodeEvent::AnnounceReceived {
+                destination_hash_hex: hex::encode(destination_hash),
+                identity_hash_hex: hex::encode(identity_hash),
+                app_data: profile.name,
+                status_text: profile.status,
+            }
+        }
         CoreEvent::LxmfReceived {
             source_hash,
             timestamp,
@@ -3806,6 +3819,28 @@ impl NodeApi {
             state
                 .commands_tx
                 .try_send(CoreCommand::SetBackgroundDelivery { enabled })
+                .map_err(|e| match e {
+                    mpsc::error::TrySendError::Full(_) => {
+                        FfiError::Transport("command buffer full".to_string())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+                })?;
+        }
+        Ok(())
+    }
+
+    /// MSGR-PROFILE: обновить self-статус в live announce `app_data`.
+    /// Fire-and-forget по образцу `set_background_delivery`: команда
+    /// перехватывается в `node_loop`, пересобирает `announce_app_data`, и
+    /// следующий announce-тик несёт новый статус пирам. Android — источник
+    /// истины (`ProfileStore`); push после старта узла + при редактировании.
+    /// `NotRunning` = best-effort (узел подхватит статус на следующем push).
+    pub async fn set_profile_status(&self, status: String) -> Result<(), FfiError> {
+        let guard = self.state.lock().await;
+        if let Some(state) = guard.as_ref() {
+            state
+                .commands_tx
+                .try_send(CoreCommand::SetProfileStatus { status })
                 .map_err(|e| match e {
                     mpsc::error::TrySendError::Full(_) => {
                         FfiError::Transport("command buffer full".to_string())
