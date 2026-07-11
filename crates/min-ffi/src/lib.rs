@@ -2214,19 +2214,35 @@ impl NodeApi {
         content: String,
     ) -> Result<Vec<String>, FfiError> {
         let rid = parse_roster_id_hex(&roster_id_hex)?;
-        let priv_id = self.read_identity(&self.identity_path(&identity)?)?;
+        // PROD-ASYNC-BLOCKING-IO (C4): identity-decrypt (argon2/AES-класс) +
+        // SQLite open/migrate + roster_get — синхронный FS/SQLite прямо на
+        // tokio-воркере голодал бы второй воркер (node_loop) на холодном
+        // вызове. Уводим на blocking-пул тем же паттерном, что `prepare_node`:
+        // owned id_path/store_path/dek → 'static-замыкание, возвращаем готовые
+        // (PrivateIdentity, Store, RosterRow), затем `.await`.
+        let id_path = self.identity_path(&identity)?;
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_copy();
+        let roster_id_hex_err = roster_id_hex.clone();
+        let (priv_id, store, row) = tokio::task::spawn_blocking(move || {
+            let priv_id = Self::read_identity_with_dek(&id_path, dek)?;
+            let store = min_store::Store::open(&store_path, dek)
+                .map_err(|e| FfiError::Store(e.to_string()))?;
+            let row = store
+                .roster_get(&rid)
+                .map_err(|e| FfiError::Store(e.to_string()))?
+                .ok_or_else(|| FfiError::NotFound(format!("roster {roster_id_hex_err}")))?;
+            Ok::<_, FfiError>((priv_id, store, row))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("roster_post join: {e}")))??;
         let owner_id = priv_id.public_hybrid_bytes(); // S8c: 2016B hybrid
-        let store = self.open_store(&identity)?;
-        let row = store
-            .roster_get(&rid)
-            .map_err(|e| FfiError::Store(e.to_string()))?
-            .ok_or_else(|| FfiError::NotFound(format!("roster {roster_id_hex}")))?;
-        // MSGR-CHANNEL/GROUP permission gates:
-        //   Channel: только Owner. Member-attempt → InvalidArgument.
-        //   Group   : Owner → direct fan-out (rel_from=None).
-        //             Member → send to OWNER one-shot с rel_from=my_pubkey;
-        //             owner-side re-fan через `prepare_relay_packets`
-        //             в node_loop (G-S1).
+                                                      // MSGR-CHANNEL/GROUP permission gates:
+                                                      //   Channel: только Owner. Member-attempt → InvalidArgument.
+                                                      //   Group   : Owner → direct fan-out (rel_from=None).
+                                                      //             Member → send to OWNER one-shot с rel_from=my_pubkey;
+                                                      //             owner-side re-fan через `prepare_relay_packets`
+                                                      //             в node_loop (G-S1).
         let am_owner = row.my_role == RosterRole::Owner && row.owner_identity == owner_id;
         match row.policy {
             min_store::roster::RosterPolicy::Channel => {
@@ -2257,7 +2273,9 @@ impl NodeApi {
             }
             let guard = self.state.lock().await;
             let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-            for member in recipients {
+            let total = recipients.len();
+            let mut full_count = 0usize;
+            for (idx, member) in recipients.into_iter().enumerate() {
                 let member_pub = PublicIdentity::from_hybrid_bytes(&member.member_identity)
                     .map_err(|e| FfiError::Identity(format!("member identity: {e}")))?;
                 let dest = Destination::single_input(&member_pub, LXMF_APP, &aspect_refs)
@@ -2275,13 +2293,37 @@ impl NodeApi {
                     channel_id_hex: Some(roster_id_hex.clone()),
                     rel_from_hex: None,
                 };
-                state.commands_tx.try_send(cmd).map_err(|e| match e {
-                    mpsc::error::TrySendError::Full(_) => {
-                        FfiError::Transport("command buffer full".into())
+                // C5: НЕ рвём fan-out на первой `Full`. Ранний `?` бросал бы
+                // первую `Full` наружу, теряя уже-накопленные send_id'ы →
+                // caller видит «пост не отправлен» → ретрай → повторный фанаут
+                // ВСЕМ → дубли у members, которым уже поставилось. Full →
+                // warn + skip (не теряя доставленных); Closed → NotRunning
+                // (узел лёг — жёсткий выход, дальнейший fan-out бессмыслен).
+                match state.commands_tx.try_send(cmd) {
+                    Ok(()) => send_ids.push(send_id),
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        return Err(FfiError::NotRunning);
                     }
-                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-                })?;
-                send_ids.push(send_id);
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        full_count += 1;
+                        tracing::warn!(
+                            member_idx = idx,
+                            delivered = send_ids.len(),
+                            total,
+                            "roster_post fan-out: command buffer full, skipping member"
+                        );
+                    }
+                }
+            }
+            // C5: тотальный провал (НИ один member не поставился) →
+            // `Transport`-ошибка, чтобы caller знал. Частичный успех → лог +
+            // `Ok(send_ids)`: UI видит доставленные и НЕ провоцирует полный
+            // ретрай-фанаут (дубли). Остаточный контракт-вопрос (сообщить UI
+            // список неудавшихся members) — отдельная Kotlin-задача.
+            if send_ids.is_empty() && full_count > 0 {
+                return Err(FfiError::Transport(
+                    "command buffer full: no roster members enqueued".into(),
+                ));
             }
         } else {
             // GROUP member-side: один single LXMF на OWNER, с rel_from=me.
@@ -3062,10 +3104,9 @@ impl NodeApi {
         let mut ifaces: Vec<Iface> = Vec::new();
 
         if let Some(peer) = tcp_peer.as_deref() {
-            let client =
-                min_transport::tcp_client::connect_persistent(peer, config.resolve_ifac())
-                    .await
-                    .map_err(|e| FfiError::Transport(e.to_string()))?;
+            let client = min_transport::tcp_client::connect_persistent(peer, config.resolve_ifac())
+                .await
+                .map_err(|e| FfiError::Transport(e.to_string()))?;
             ifaces.push(Iface::Client(client));
         }
 
