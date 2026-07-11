@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
@@ -30,6 +31,20 @@ pub const TYPE_END: u8 = 0x03;
 /// `if num_fragments > 65535`). Недостижимо для Reticulum-пакетов
 /// (≤500B, минимальный payload при MTU=23 → ≤28 фрагментов).
 pub const MAX_FRAGMENTS: usize = 65535;
+
+/// Потолок одновременных partial-буферов реассемблера (общий на все пиры
+/// одного converter-task). Без него аутентифицированный пир, оставаясь
+/// connected, пинит до ~65534 незавершённых буферов, шля START-only
+/// фрагменты с уникальными `total` (C3, resource-DoS). Сверено с
+/// `preauth_frag::DEFAULT_MAX_BUFFERS` (256) — здесь ниже, т.к. BLE-mesh
+/// держит единицы одновременных пиров, легит in-flight ≈ 1 на пира.
+pub const MAX_PARTIAL_BUFFERS: usize = 64;
+
+/// TTL незавершённого буфера от ПЕРВОГО фрагмента. По истечении `sweep`
+/// выселяет его, не дожидаясь `PeerDisconnected` (C3 — slow-drip не
+/// продлевает аренду памяти). ~30s покрывает медленный BLE-GATT
+/// reassembly-RTT с запасом (сверено с `multi::TUNNEL_TTL`).
+pub const PARTIAL_BUFFER_TTL: Duration = Duration::from_secs(30);
 
 /// Идентификатор отправителя для реассембли. Шаг 6: 16-байтовый
 /// identity-hash пира (D2 — peer ключуется по identity, НЕ MAC).
@@ -125,11 +140,17 @@ pub enum FragError {
     /// duplicate-with-different-data ⇒ discard + raise).
     #[error("duplicate seq {0} с конфликтующими данными — буфер сброшен")]
     DuplicateConflict(u16),
+    /// Достигнут потолок [`MAX_PARTIAL_BUFFERS`] — новый `total`-ключ
+    /// отвергнут (C3 resource-DoS guard).
+    #[error("partial-buffer cap {0} reached")]
+    CapacityExhausted(usize),
 }
 
 #[derive(Debug)]
 struct Buffer {
     total: u16,
+    /// Момент первого фрагмента этого буфера — база TTL для `sweep` (C3).
+    started: Instant,
     fragments: BTreeMap<u16, Vec<u8>>,
 }
 
@@ -140,6 +161,11 @@ struct Buffer {
 /// `seq < total` ⇒ `seq // total == 0` всегда — эквивалентно
 /// `(sender_id, total)`. Ограничение источника (один in-flight пакет
 /// на `(sender, total)`) сохранено осознанно (faithful-boundary).
+///
+/// Structural bounds (C3): [`MAX_PARTIAL_BUFFERS`]-потолок на число
+/// одновременных partial-буферов + [`PARTIAL_BUFFER_TTL`] с выселением
+/// через [`BleReassembler::sweep`] — незавершённые буферы не пинятся до
+/// `PeerDisconnected` (см. `clear_peer`).
 #[derive(Debug, Default)]
 pub struct BleReassembler {
     buffers: HashMap<(SenderId, u16), Buffer>,
@@ -153,10 +179,24 @@ impl BleReassembler {
     /// Принять один фрагмент. `Ok(Some(packet))` — пакет собран целиком;
     /// `Ok(None)` — ждём ещё (или дубликат с теми же данными —
     /// игнорируется как в источнике).
+    ///
+    /// Часы (`Instant::now()`) для TTL берутся автоматически; тесты, где
+    /// нужен инжектируемый clock, зовут [`Self::receive_fragment_at`].
     pub fn receive_fragment(
         &mut self,
         fragment: &[u8],
         sender_id: SenderId,
+    ) -> Result<Option<Vec<u8>>, FragError> {
+        self.receive_fragment_at(fragment, sender_id, Instant::now())
+    }
+
+    /// Как [`Self::receive_fragment`], но с инжектируемыми часами `now`
+    /// (детерминированный тест TTL/cap). Прод зовёт обёртку.
+    pub fn receive_fragment_at(
+        &mut self,
+        fragment: &[u8],
+        sender_id: SenderId,
+        now: Instant,
     ) -> Result<Option<Vec<u8>>, FragError> {
         if fragment.len() < HEADER_SIZE {
             return Err(FragError::HeaderTooShort(fragment.len()));
@@ -174,8 +214,21 @@ impl BleReassembler {
         }
 
         let key = (sender_id, total);
+
+        // C3: потолок одновременных partial-буферов. Новый `total`-ключ
+        // сверх cap отвергается; существующие буферы достраиваются как
+        // прежде (аналог `preauth_frag` CapacityExhausted).
+        if !self.buffers.contains_key(&key) && self.buffers.len() >= MAX_PARTIAL_BUFFERS {
+            tracing::debug!(
+                cap = MAX_PARTIAL_BUFFERS,
+                "ble: partial-buffer cap reached, fragment dropped"
+            );
+            return Err(FragError::CapacityExhausted(MAX_PARTIAL_BUFFERS));
+        }
+
         let buf = self.buffers.entry(key).or_insert_with(|| Buffer {
             total,
+            started: now,
             fragments: BTreeMap::new(),
         });
 
@@ -184,6 +237,7 @@ impl BleReassembler {
         if buf.total != total {
             *buf = Buffer {
                 total,
+                started: now,
                 fragments: BTreeMap::new(),
             };
         }
@@ -223,6 +277,21 @@ impl BleReassembler {
     /// (SEC-2, fix BleReassembler leak).
     pub fn clear_peer(&mut self, peer: SenderId) {
         self.buffers.retain(|(p, _), _| *p != peer);
+    }
+
+    /// Выселить незавершённые буферы старше [`PARTIAL_BUFFER_TTL`] (по
+    /// времени ПЕРВОГО фрагмента). Зовётся периодически из converter-task
+    /// (`transport_handle`), чтобы slow-drip partial'ы не пинили память до
+    /// `PeerDisconnected` (C3 resource-DoS). Успешная сборка удаляет буфер
+    /// раньше, поэтому здесь остаются только реально незавершённые.
+    pub fn sweep(&mut self, now: Instant) {
+        let before = self.buffers.len();
+        self.buffers
+            .retain(|_, buf| now.saturating_duration_since(buf.started) <= PARTIAL_BUFFER_TTL);
+        let evicted = before - self.buffers.len();
+        if evicted > 0 {
+            tracing::debug!(evicted, "ble: swept expired partial-buffers");
+        }
     }
 
     /// Сколько partial-буферов для `peer` сейчас в памяти
@@ -283,6 +352,80 @@ mod tests {
         let mut reasm = BleReassembler::new();
         reasm.clear_peer([0x42; 16]);
         assert_eq!(reasm.buffer_count_for_peer([0x42; 16]), 0);
+    }
+
+    /// C3: cap на partial-буферы — новый `total`-ключ сверх
+    /// [`MAX_PARTIAL_BUFFERS`] отвергнут; существующий ключ достраивается.
+    #[test]
+    fn cap_rejects_new_total_keys_over_limit() {
+        let peer: SenderId = [0xCC; 16];
+        let t0 = Instant::now();
+        let mut reasm = BleReassembler::new();
+
+        // Заполняем cap уникальными total-ключами (START seq=0 —
+        // никогда не достроятся без остальных seq).
+        for total in 2..(2 + MAX_PARTIAL_BUFFERS as u16) {
+            let f = build_fragment(TYPE_START, 0, total, &[0x00]);
+            assert_eq!(reasm.receive_fragment_at(&f, peer, t0), Ok(None));
+        }
+        assert_eq!(reasm.buffer_count_for_peer(peer), MAX_PARTIAL_BUFFERS);
+
+        // Новый total сверх cap — отвергнут.
+        let over = build_fragment(TYPE_START, 0, 0xFFFF, &[0x00]);
+        assert_eq!(
+            reasm.receive_fragment_at(&over, peer, t0),
+            Err(FragError::CapacityExhausted(MAX_PARTIAL_BUFFERS))
+        );
+        assert_eq!(reasm.buffer_count_for_peer(peer), MAX_PARTIAL_BUFFERS);
+
+        // Существующий ключ (total=2) по-прежнему принимает фрагменты и
+        // достраивается — cap не блокирует уже открытые буферы.
+        let end = build_fragment(TYPE_END, 1, 2, &[0x11]);
+        assert_eq!(
+            reasm.receive_fragment_at(&end, peer, t0),
+            Ok(Some(vec![0x00, 0x11]))
+        );
+    }
+
+    /// C3: `sweep` выселяет протухший незавершённый буфер, но не трогает
+    /// свежий (TTL по времени первого фрагмента).
+    #[test]
+    fn sweep_evicts_stale_keeps_fresh() {
+        let peer: SenderId = [0xDD; 16];
+        let t0 = Instant::now();
+        let mut reasm = BleReassembler::new();
+
+        // Старый partial в t0.
+        let stale = build_fragment(TYPE_START, 0, 3, &[0xA0]);
+        assert_eq!(reasm.receive_fragment_at(&stale, peer, t0), Ok(None));
+
+        // Свежий partial (другой total-ключ) спустя TTL.
+        let t_fresh = t0 + PARTIAL_BUFFER_TTL;
+        let fresh = build_fragment(TYPE_START, 0, 4, &[0xB0]);
+        assert_eq!(reasm.receive_fragment_at(&fresh, peer, t_fresh), Ok(None));
+        assert_eq!(reasm.buffer_count_for_peer(peer), 2);
+
+        // Sweep спустя TTL+1s от t0: старый (age > TTL) выселен,
+        // свежий (age = 1s) жив.
+        reasm.sweep(t_fresh + Duration::from_secs(1));
+        assert_eq!(reasm.buffer_count_for_peer(peer), 1);
+    }
+
+    /// C3: успешная сборка в пределах лимитов не сломана (регресс-guard).
+    #[test]
+    fn assembly_within_limits_unbroken() {
+        let peer: SenderId = [0xEE; 16];
+        let t0 = Instant::now();
+        let mut reasm = BleReassembler::new();
+
+        let start = build_fragment(TYPE_START, 0, 2, &[0x01, 0x02]);
+        let end = build_fragment(TYPE_END, 1, 2, &[0x03]);
+        assert_eq!(reasm.receive_fragment_at(&start, peer, t0), Ok(None));
+        assert_eq!(
+            reasm.receive_fragment_at(&end, peer, t0),
+            Ok(Some(vec![0x01, 0x02, 0x03]))
+        );
+        assert_eq!(reasm.buffer_count_for_peer(peer), 0);
     }
 
     fn build_fragment(frag_type: u8, seq: u16, total: u16, data: &[u8]) -> Vec<u8> {

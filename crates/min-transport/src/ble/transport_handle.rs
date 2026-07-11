@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, RwLock};
 use tokio::task::JoinHandle;
@@ -24,6 +25,11 @@ use crate::transport::{Transport, TransportAddr, TransportEvent};
 /// Дефолтный GATT MTU (ble-reticulum `BLEFragmenter.__init__(mtu=185)`);
 /// per-peer negotiated MTU передаётся в [`BleInbound::PeerConnected`].
 pub const DEFAULT_BLE_MTU: u16 = 185;
+
+/// Период `sweep`'а незавершённых reassembly-буферов (C3 TTL-очистка).
+/// Меньше `fragment::PARTIAL_BUFFER_TTL` ⇒ протухший буфер выселяется
+/// максимум через один интервал после истечения TTL.
+const BLE_REASM_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Событие/данные ОТ радио (Kotlin/Mock) В handle.
 #[derive(Debug)]
@@ -74,7 +80,21 @@ pub fn start_ble_transport() -> (BleTransportHandle, BleRadioPort) {
 
     let converter_task = tokio::spawn(async move {
         let mut reasm = BleReassembler::new();
-        while let Some(ev) = inbound_rx.recv().await {
+        let mut sweep_tick = tokio::time::interval(BLE_REASM_SWEEP_INTERVAL);
+        sweep_tick.tick().await; // пропустить немедленный тик (буферов нет)
+        loop {
+            let ev = tokio::select! {
+                maybe_ev = inbound_rx.recv() => match maybe_ev {
+                    Some(ev) => ev,
+                    None => break,
+                },
+                _ = sweep_tick.tick() => {
+                    // C3: выселить незавершённые partial-буферы старше TTL,
+                    // не дожидаясь PeerDisconnected (slow-drip DoS).
+                    reasm.sweep(Instant::now());
+                    continue;
+                }
+            };
             match ev {
                 BleInbound::PeerConnected { peer, mtu } => {
                     peers_conv.write().await.insert(peer, mtu);
