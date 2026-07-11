@@ -948,6 +948,32 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     /** MSGR-PROFILE: статус пира из последнего announce (`null` если нет). */
     fun peerStatus(hash: String): String? = contactStore.cachedStatus(hash)
 
+    /**
+     * SEC-15 TOFU: нужно ли подтверждение перед отправкой этому контакту.
+     * `true` = контакт НЕ QR-верифицирован И пользователь ещё не подтверждал
+     * отправку ему (одноразовый ack). Verified-контакт → `false` (диалога нет).
+     */
+    fun needsUnverifiedConfirm(hash: String): Boolean =
+        !contactStore.isVerified(hash) && !contactStore.unverifiedAck(hash)
+
+    /** SEC-15: пользователь подтвердил отправку неверифицированному контакту. */
+    fun ackUnverified(hash: String) = contactStore.setUnverifiedAck(hash, true)
+
+    /**
+     * SEC-15 TOFU: возможная подмена по имени — другой ИЗВЕСТНЫЙ контакт
+     * (иной dest-hash) носит то же отображаемое имя, что [hash]. Т.к. dest-hash
+     * коммитит к ключу (S8c), смена ключа = новый адрес ⇒ impersonation
+     * выглядит как контакт-двойник с тем же именем. Детект in-memory над
+     * сессионными картами (без перечисления prefs). Hex-заглушка (контакт без
+     * имени) коллизией не считается.
+     */
+    fun nameCollision(hash: String): Boolean {
+        val target = nameFor(hash)
+        if (target == hash.take(8)) return false // безымянный контакт
+        val others = (chatMap.keys + nearbyMap.keys + msgMap.keys).toSet() - hash
+        return others.any { nameFor(it).equals(target, ignoreCase = true) }
+    }
+
     /** MSGR-VERIFY: пометить/снять verified (sealed at-rest, SEC-1c). */
     fun setContactVerified(hash: String, verified: Boolean) {
         contactStore.setVerified(hash, verified)

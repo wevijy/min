@@ -5,6 +5,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -111,6 +112,14 @@ fun ChatScreen(
     // IFACE-BACKING: персистентные UI-настройки (обои фона + read/delivery-
     // детализация пузырей). Snapshot-state → live-перекомпозиция при смене.
     val iface = remember(ctx) { MinApp.from(ctx).interfaceStore }
+    // SEC-15 TOFU: если контакт неверифицирован и юзер ещё не подтверждал
+    // (needsUnverifiedConfirm), отправка откладывается — сохраняем действие
+    // и показываем диалог перед 1-й отправкой. После «Отправить» ставим ack и
+    // выполняем action; verified/ack делают флаг неактуальным (диалог исчезает).
+    var pendingSend by remember(peerHashHex) { mutableStateOf<(() -> Unit)?>(null) }
+    val guardedSend: (() -> Unit) -> Unit = { action ->
+        if (nodeVm.needsUnverifiedConfirm(peerHashHex)) pendingSend = action else action()
+    }
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -124,9 +133,11 @@ fun ChatScreen(
                     mime.contains("webp") -> "webp"
                     else -> "jpg"
                 }
-                nodeVm.send(peerHashHex, draft.trim(), pendingReply, image = type to bytes)
-                draft = ""
-                pendingReply = null
+                guardedSend {
+                    nodeVm.send(peerHashHex, draft.trim(), pendingReply, image = type to bytes)
+                    draft = ""
+                    pendingReply = null
+                }
             }
         }
     }
@@ -145,9 +156,11 @@ fun ChatScreen(
                     arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
                     null, null, null,
                 )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
-                nodeVm.send(peerHashHex, draft.trim(), pendingReply, file = name to bytes)
-                draft = ""
-                pendingReply = null
+                guardedSend {
+                    nodeVm.send(peerHashHex, draft.trim(), pendingReply, file = name to bytes)
+                    draft = ""
+                    pendingReply = null
+                }
             }
         }
     }
@@ -241,6 +254,16 @@ fun ChatScreen(
                 }
             },
         )
+
+        // SEC-15 TOFU: баннер доверия для неверифицированного контакта. При
+        // коллизии имени (другой контакт носит то же имя) эскалируем в
+        // предупреждение о подмене. Тап по баннеру ведёт на QR-сверку.
+        if (!verified) {
+            val collision = remember(peerHashHex, verifyRev, ui.nearby, ui.chats) {
+                nodeVm.nameCollision(peerHashHex)
+            }
+            ChatTrustBanner(collision = collision, onVerify = onVerify)
+        }
 
         if (messages.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -385,13 +408,17 @@ fun ChatScreen(
             onSend = {
                 // A-S4d: если есть Established secure session — шлём через
                 // sendSecure (MLS app-message); иначе opportunistic путь.
-                if (ui.secureSessions.contains(peerHashHex)) {
-                    nodeVm.sendSecure(peerHashHex, draft.trim())
-                } else {
-                    nodeVm.send(peerHashHex, draft.trim(), pendingReply)
+                // SEC-15: обёрнуто в guardedSend (диалог перед 1-й отправкой
+                // неверифицированному контакту).
+                guardedSend {
+                    if (ui.secureSessions.contains(peerHashHex)) {
+                        nodeVm.sendSecure(peerHashHex, draft.trim())
+                    } else {
+                        nodeVm.send(peerHashHex, draft.trim(), pendingReply)
+                    }
+                    draft = ""
+                    pendingReply = null
                 }
-                draft = ""
-                pendingReply = null
             },
         )
 
@@ -432,11 +459,32 @@ fun ChatScreen(
         if (showVoiceDialog) {
             VoiceRecordDialog(
                 onSend = { filename, bytes ->
-                    nodeVm.send(peerHashHex, draft.trim(), pendingReply, file = filename to bytes)
-                    draft = ""
-                    pendingReply = null
+                    guardedSend {
+                        nodeVm.send(peerHashHex, draft.trim(), pendingReply, file = filename to bytes)
+                        draft = ""
+                        pendingReply = null
+                    }
                 },
                 onDismiss = { showVoiceDialog = false },
+            )
+        }
+
+        // SEC-15 TOFU: диалог подтверждения перед 1-й отправкой
+        // неверифицированному контакту. «Отправить» → ack + выполнить
+        // отложенное действие; «Проверить» → QR-сверка; scrim/back → отмена.
+        pendingSend?.let { action ->
+            UnverifiedSendDialog(
+                peerName = peerName,
+                onSendAnyway = {
+                    nodeVm.ackUnverified(peerHashHex)
+                    action()
+                    pendingSend = null
+                },
+                onVerify = {
+                    pendingSend = null
+                    onVerify()
+                },
+                onDismiss = { pendingSend = null },
             )
         }
     }
@@ -732,6 +780,76 @@ private fun ChatInputBar(
             }
         }
     }
+}
+
+/**
+ * SEC-15 TOFU: баннер доверия под шапкой чата для неверифицированного
+ * контакта. Базовый вид — нейтральное «сверьте по QR»; при [collision]
+ * (другой контакт носит то же имя, [NodeViewModel.nameCollision]) —
+ * эскалация в красное предупреждение о возможной подмене. S8c: смена ключа
+ * даёт новый dest-hash (= новый контакт), поэтому единственный реальный
+ * TOFU-вектор здесь — подмена именем. Тап ведёт на QR-сверку ([onVerify]).
+ * Извлечён отдельным composable ради register-pressure ChatScreen (ART 256).
+ */
+@Composable
+private fun ChatTrustBanner(collision: Boolean, onVerify: () -> Unit) {
+    val text = if (collision) {
+        stringResource(R.string.sec_impersonation_banner)
+    } else {
+        stringResource(R.string.sec_unverified_banner)
+    }
+    val tint = if (collision) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.minColors.text2
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onVerify)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(MinIcons.Shield, null, tint = tint, modifier = Modifier.size(16.dp))
+        Text(
+            text = text,
+            color = tint,
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}
+
+/**
+ * SEC-15 TOFU: диалог подтверждения перед первой отправкой сообщения
+ * неверифицированному контакту (enforcement «confirm before 1st send»).
+ * «Отправить» ([onSendAnyway]) — пометить ack и выполнить отправку;
+ * «Проверить» ([onVerify]) — уйти на QR-сверку; scrim/back ([onDismiss]) —
+ * отмена. Извлечён ради register-pressure ChatScreen (ART 256).
+ */
+@Composable
+private fun UnverifiedSendDialog(
+    peerName: String,
+    onSendAnyway: () -> Unit,
+    onVerify: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.sec_send_unverified_title)) },
+        text = { Text(stringResource(R.string.sec_send_unverified_body, peerName)) },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = onSendAnyway) {
+                Text(stringResource(R.string.sec_send_anyway))
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onVerify) {
+                Text(stringResource(R.string.sec_verify_now))
+            }
+        },
+    )
 }
 
 /**

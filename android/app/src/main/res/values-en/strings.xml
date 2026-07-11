@@ -200,6 +200,14 @@
     <string name="chat_conn_offline">Offline · connect a node</string>
     <string name="chat_send_hint">Will be sent over local mesh</string>
     <string name="chat_unverified">unverified</string>
+    <!-- SEC-15 TOFU: unverified banner + name-impersonation detect + confirm
+         dialog before first send. -->
+    <string name="sec_unverified_banner">Identity not verified — check via QR</string>
+    <string name="sec_impersonation_banner">⚠ Another contact uses this same name — possible impersonation. Check via QR</string>
+    <string name="sec_send_unverified_title">Contact not verified</string>
+    <string name="sec_send_unverified_body">Identity “%1$s” is not verified via QR. Send anyway?</string>
+    <string name="sec_send_anyway">Send</string>
+    <string name="sec_verify_now">Verify</string>
     <string name="chat_empty">No messages yet</string>
     <!-- UI-REDESIGN M2: date-pill separators -->
     <string name="chat_date_today">Today</string>

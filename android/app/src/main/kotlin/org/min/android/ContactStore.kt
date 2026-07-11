@@ -27,6 +27,7 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun blockedKey(hash: String) = "contact.$hash.blocked"
     private fun nossKey(hash: String) = "contact.$hash.noss"
     private fun cachedStatusKey(hash: String) = "contact.$hash.cached_status"
+    private fun unverifiedAckKey(hash: String) = "contact.$hash.unverified_ack"
 
     /** Сохранённый alias, либо `null` если не задан. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
@@ -65,6 +66,24 @@ class ContactStore(private val prefs: ContactPrefs) {
             prefs.remove(cachedStatusKey(hash))
         } else {
             prefs.putString(cachedStatusKey(hash), trimmed)
+        }
+    }
+
+    /**
+     * SEC-15 TOFU: подтвердил ли пользователь отправку ЭТОМУ (пока
+     * неверифицированному) контакту. `true` после «Отправить всё равно» в
+     * подтверждающем диалоге — чтобы не переспрашивать на каждое сообщение.
+     * Привязан к **dest-hash**; QR-верификация делает флаг неактуальным
+     * (verified-контакт диалог не показывает). Sealed at-rest (SEC-1c).
+     */
+    fun unverifiedAck(hash: String): Boolean = prefs.getString(unverifiedAckKey(hash)) == "1"
+
+    /** Пометить/снять ack отправки неверифицированному контакту. */
+    fun setUnverifiedAck(hash: String, ack: Boolean) {
+        if (ack) {
+            prefs.putString(unverifiedAckKey(hash), "1")
+        } else {
+            prefs.remove(unverifiedAckKey(hash))
         }
     }
 
@@ -192,5 +211,6 @@ class ContactStore(private val prefs: ContactPrefs) {
         prefs.remove(blockedKey(hash))
         prefs.remove(nossKey(hash))
         prefs.remove(cachedStatusKey(hash))
+        prefs.remove(unverifiedAckKey(hash))
     }
 }

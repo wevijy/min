@@ -226,6 +226,7 @@ class ContactStoreTest {
         s.setBlocked("h", true)
         s.setPeerNoScreenshot("h", true)
         s.setCachedStatus("h", "на связи")
+        s.setUnverifiedAck("h", true)
 
         s.forget("h")
 
@@ -237,7 +238,18 @@ class ContactStoreTest {
         assertFalse(s.isBlocked("h"))
         assertFalse(s.peerNoScreenshot("h"))
         assertNull(s.cachedStatus("h"))
+        assertFalse(s.unverifiedAck("h"))
         assertTrue(prefs.map.isEmpty()) // ни одного остаточного ключа
+    }
+
+    @Test
+    fun unverified_ack_round_trip() {
+        val s = ContactStore(FakePrefs())
+        assertFalse(s.unverifiedAck("h")) // default
+        s.setUnverifiedAck("h", true)
+        assertTrue(s.unverifiedAck("h"))
+        s.setUnverifiedAck("h", false)
+        assertFalse(s.unverifiedAck("h"))
     }
 
     @Test

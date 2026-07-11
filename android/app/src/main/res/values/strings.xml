@@ -203,6 +203,16 @@
     <string name="chat_conn_offline">Нет сети · подключите узел</string>
     <string name="chat_send_hint">Будет отправлено через локальную сеть</string>
     <string name="chat_unverified">не проверено</string>
+    <!-- SEC-15 TOFU: баннер над чатом (неверифицированный контакт) + детект
+         подмены по имени + диалог подтверждения перед 1-й отправкой. S8c: смена
+         ключа = новый dest-hash = новый контакт, поэтому реальная угроза —
+         подмена именем, а не «тот же контакт сменил ключ». -->
+    <string name="sec_unverified_banner">Личность не подтверждена — сверьте по QR</string>
+    <string name="sec_impersonation_banner">⚠ Другой контакт использует это же имя — возможна подмена. Сверьте по QR</string>
+    <string name="sec_send_unverified_title">Контакт не подтверждён</string>
+    <string name="sec_send_unverified_body">Личность «%1$s» не подтверждена по QR. Отправить всё равно?</string>
+    <string name="sec_send_anyway">Отправить</string>
+    <string name="sec_verify_now">Проверить</string>
     <string name="chat_empty">Сообщений пока нет</string>
     <!-- UI-REDESIGN M2: date-pill разделители -->
     <string name="chat_date_today">Сегодня</string>
