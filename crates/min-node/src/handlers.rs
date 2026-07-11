@@ -1006,7 +1006,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
         signature,
         responder_x25519_pub: my_x25519_pub,
         signalling: Some(signalling),
-        responder_mlkem_ct: None, // S6-A4b: PQ-leg wiring в Link-SM
+        responder_mlkem_ct: None,  // S6-A4b: PQ-leg wiring в Link-SM
         responder_mldsa_sig: None, // S8c-6: ML-DSA-proof только на PQ-Link (pq_link.rs)
     };
 
@@ -1877,7 +1877,11 @@ mod link_context_tests {
         let link_id = [0xE1u8; 16];
         let key = [0xE2u8; 64];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(session_with_role(link_id, key, link_state::LinkRole::Responder));
+        registry.insert(session_with_role(
+            link_id,
+            key,
+            link_state::LinkRole::Responder,
+        ));
         let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
 
         let pkt = encrypt_link_packet(
@@ -1908,7 +1912,11 @@ mod link_context_tests {
         let link_id = [0xE3u8; 16];
         let key = [0xE4u8; 64];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(session_with_role(link_id, key, link_state::LinkRole::Responder));
+        registry.insert(session_with_role(
+            link_id,
+            key,
+            link_state::LinkRole::Responder,
+        ));
 
         let pkt = encrypt_link_packet(
             link_id,

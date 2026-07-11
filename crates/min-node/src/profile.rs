@@ -138,7 +138,10 @@ mod tests {
     #[test]
     fn golden_vector_v1() {
         // "ab" (name) + "" (status): тег 0x01, len=2 "ab", len=0.
-        assert_eq!(encode("ab", ""), vec![0x01, 0x00, 0x02, b'a', b'b', 0x00, 0x00]);
+        assert_eq!(
+            encode("ab", ""),
+            vec![0x01, 0x00, 0x02, b'a', b'b', 0x00, 0x00]
+        );
         // "a" + "hi": тег, 1 "a", 2 "hi".
         assert_eq!(
             encode("a", "hi"),

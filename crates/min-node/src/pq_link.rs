@@ -352,8 +352,7 @@ impl PqLinkState {
         hs_id: HandshakeId,
         now: Instant,
     ) -> PqInitiation {
-        let built =
-            build_pq_link_request(dest_hash, responder_long_term_pub, responder_mldsa_pub);
+        let built = build_pq_link_request(dest_hash, responder_long_term_pub, responder_mldsa_pub);
         let expected_link_id = built.pending.expected_link_id;
         let lr_wire = built.lr.to_bytes();
         let framed_fragments = self

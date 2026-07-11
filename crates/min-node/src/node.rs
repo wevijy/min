@@ -466,10 +466,10 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                     min_identity::PublicIdentity::from_hybrid_bytes(&anchor.owner_pubkey)
                         .ok()
                         .filter(|owner_pub| {
-                        owner_pub
-                            .verify(&welcome_owner_anchor_msg(welcome_bytes), &anchor.owner_sig)
-                    })
-                    .map(|owner_pub| lxmf_dest_hash_of(&owner_pub));
+                            owner_pub
+                                .verify(&welcome_owner_anchor_msg(welcome_bytes), &anchor.owner_sig)
+                        })
+                        .map(|owner_pub| lxmf_dest_hash_of(&owner_pub));
                 let Some(owner_dest) = verified_owner else {
                     warn!(
                         source = %hex::encode(lxmf.source_hash),
@@ -1977,6 +1977,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         .await;
                         store = st;
                         ratchet_registry = reg;
+                        continue;
+                    }
+                    // C1: DekUnlock — drain spool'а после unlock тяжёлый
+                    // (blocking-IO на каждую строку) ⇒ уносится в spawn_blocking
+                    // с owned-Store-move (недостижимо через &mut в god-сигнатуре
+                    // handle_command). Перехват до dispatch (mirror
+                    // SendLxmfSecure), владение Store возвращается из хелпера.
+                    if let NodeCommand::DekUnlock { dek } = command {
+                        store = handle_dek_unlock(dek, Arc::clone(&me), store, &events_tx).await;
                         continue;
                     }
                     handle_command(
@@ -3714,20 +3723,22 @@ async fn initiate_ratchet_link<T: Transport>(
 /// Corrupt-строка (unseal/decode fail) → `spool_delete` (poison-row не должна
 /// блокировать будущие drain'ы). `inbox_insert` всё ещё `Err` (напр. снова
 /// Locked гонкой) → строку ОСТАВЛЯЕМ (retry на следующем unlock).
-fn drain_inbound_spool(
-    store: &min_store::Store,
-    me: &PrivateIdentity,
-    events_tx: &Option<EventSink>,
-) {
+/// C1: sync-часть drain'а spool'а — `store` unseal + `inbox_insert_full` +
+/// `spool_delete` на каждую строку. Тяжёлый blocking-IO ⇒ зовётся ТОЛЬКО из
+/// `spawn_blocking` (см. `handle_dek_unlock`), НЕ на executor-потоке node_loop.
+/// Возвращает `Vec<NodeEvent>` вместо inline-emit — caller эмитит после
+/// `.await` (emit = non-blocking try_send). Семантика 1:1 со старым inline-drain.
+fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> Vec<NodeEvent> {
+    let mut events = Vec::new();
     let rows = match store.spool_list() {
         Ok(r) => r,
         Err(e) => {
             warn!(error = %e, "FT-net4: spool_list на drain failed — пропуск");
-            return;
+            return events;
         }
     };
     if rows.is_empty() {
-        return;
+        return events;
     }
     info!(count = rows.len(), "FT-net4: drain inbound spool на unlock");
     for (id, sealed) in rows {
@@ -3771,30 +3782,27 @@ fn drain_inbound_spool(
                     .as_deref()
                     .and_then(|b| std::str::from_utf8(b).ok())
                     .map(|s| s.to_string());
-                emit(
-                    events_tx,
-                    NodeEvent::LxmfReceived {
-                        source_hash: rec.source_hash,
-                        timestamp: rec.lxmf_timestamp,
-                        title: rec.title.unwrap_or_default(),
-                        content: rec.content,
-                        // SEC-инвариант: true БЕЗ ре-проверки Ed25519 — HMAC
-                        // seal'а гарантирует, что запись писал этот узел, а
-                        // spool_append зовётся ТОЛЬКО из verified-ветки
-                        // (spool_locked_inbound внутри `if verified`). Если
-                        // когда-нибудь spool начнёт принимать unverified —
-                        // этот флаг обязан стать полем SpoolRecord.
-                        verified: true,
-                        reply_quote,
-                        // FT-net4 follow-up: inline image/file восстановлены из
-                        // SpoolRecord v2 (drain отдаёт тот же контент, что live).
-                        image: rec.image,
-                        files: rec.file.map(|f| vec![f]).unwrap_or_default(),
-                        resource_rhash_hex: None,
-                        // via_relay не сохранялся в spool (cosmetic UX-D-3).
-                        via_relay: false,
-                    },
-                );
+                events.push(NodeEvent::LxmfReceived {
+                    source_hash: rec.source_hash,
+                    timestamp: rec.lxmf_timestamp,
+                    title: rec.title.unwrap_or_default(),
+                    content: rec.content,
+                    // SEC-инвариант: true БЕЗ ре-проверки Ed25519 — HMAC
+                    // seal'а гарантирует, что запись писал этот узел, а
+                    // spool_append зовётся ТОЛЬКО из verified-ветки
+                    // (spool_locked_inbound внутри `if verified`). Если
+                    // когда-нибудь spool начнёт принимать unverified —
+                    // этот флаг обязан стать полем SpoolRecord.
+                    verified: true,
+                    reply_quote,
+                    // FT-net4 follow-up: inline image/file восстановлены из
+                    // SpoolRecord v2 (drain отдаёт тот же контент, что live).
+                    image: rec.image,
+                    files: rec.file.map(|f| vec![f]).unwrap_or_default(),
+                    resource_rhash_hex: None,
+                    // via_relay не сохранялся в spool (cosmetic UX-D-3).
+                    via_relay: false,
+                });
             }
             Err(e) => {
                 warn!(error = %e, spool_id = id,
@@ -3802,6 +3810,38 @@ fn drain_inbound_spool(
             }
         }
     }
+    events
+}
+
+/// C1: SEC-9 APPLOCK unlock (`NodeCommand::DekUnlock`), вынесен из
+/// `handle_command`. После восстановления DEK нужно распечатать spool,
+/// накопленный за фоновый период (unseal + `inbox_insert_full` + `spool_delete`
+/// на каждую строку — тяжёлый синхронный blocking-IO). Прямой вызов на
+/// executor-потоке фризил бы весь node_loop (announce/watchdog/keepalive/
+/// dispatch) на сотни мс–секунды при большом спуле → линки уходят в STALE.
+/// Drain уносится в `spawn_blocking` с owned-Store-move (паттерн OPT-2 /
+/// PROD-ASYNC-BLOCKING-IO); владение `Store` возвращается caller'у. Порядок
+/// «drain до того как UI увидит unlocked» сохранён — `emit` после `.await`.
+async fn handle_dek_unlock(
+    dek: [u8; 32],
+    me: Arc<PrivateIdentity>,
+    mut store: min_store::Store,
+    events_tx: &Option<EventSink>,
+) -> min_store::Store {
+    // unlock — дешёвая in-memory операция (восстановление DEK), безопасна на
+    // executor-потоке. Тяжёлый drain уходит в spawn_blocking ниже.
+    store.unlock(dek);
+    info!("SEC-9: Store unlocked — at-rest операции возобновлены");
+    let (store, events) = tokio::task::spawn_blocking(move || {
+        let evs = drain_inbound_spool_sync(&store, &me);
+        (store, evs)
+    })
+    .await
+    .expect("drain_inbound_spool blocking task panicked");
+    for ev in events {
+        emit(events_tx, ev);
+    }
+    store
 }
 
 /// A-S4c2 secure-send (`NodeCommand::SendLxmfSecure`), вынесен из
@@ -4407,14 +4447,12 @@ async fn handle_command<T: Transport>(
             store.lock();
             info!("SEC-9: Store locked — DEK обнулён, новые seal/open будут отклонены");
         }
-        NodeCommand::DekUnlock { dek } => {
-            // SEC-9: APPLOCK unlock — восстановить DEK после успешной
-            // PIN/биометрии. Caller (Kotlin) re-unseal'ит Keystore-blob.
-            store.unlock(dek);
-            info!("SEC-9: Store unlocked — at-rest операции возобновлены");
-            // FT-net4 bug-2/7: DEK снова есть ⇒ распечатать spool, накопленный
-            // за фоновый период, и перенести входящее в inbox (+emit/notify).
-            drain_inbound_spool(store, me, events_tx);
+        NodeCommand::DekUnlock { .. } => {
+            // C1: перехватывается в node_loop до dispatch (owned-Store-move в
+            // spawn_blocking для тяжёлого spool-drain'а — недостижимо через
+            // &mut в god-сигнатуре handle_command). Сюда не доходит; арм только
+            // для exhaustiveness (mirror SetBackgroundDelivery/SetProfileStatus).
+            debug_assert!(false, "DekUnlock должен перехватываться в node_loop");
         }
         NodeCommand::SetBackgroundDelivery { .. } => {
             // FT-net4 bug-2/7 (M3): перехватывается в node_loop до dispatch
@@ -6198,15 +6236,14 @@ fn prepare_relay_packets(
         }
         // S8c: member_identity = hybrid (2016B) ⇒ BOUND ⇒ dest = binding-адрес,
         // на котором член реально слушает.
-        let member_pub = match min_identity::PublicIdentity::from_hybrid_bytes(
-            &member.member_identity,
-        ) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(error = %e, "relay: member identity invalid");
-                continue;
-            }
-        };
+        let member_pub =
+            match min_identity::PublicIdentity::from_hybrid_bytes(&member.member_identity) {
+                Ok(p) => p,
+                Err(e) => {
+                    warn!(error = %e, "relay: member identity invalid");
+                    continue;
+                }
+            };
         let dest = match min_identity::Destination::single_input(&member_pub, "lxmf", &["delivery"])
         {
             Ok(d) => d,
@@ -6629,7 +6666,12 @@ mod tests {
         store.spool_append(&sealed, rec.received_at).unwrap();
         assert_eq!(store.spool_count().unwrap(), 1);
 
-        super::drain_inbound_spool(&store, &me, &None);
+        let events = super::drain_inbound_spool_sync(&store, &me);
+        assert_eq!(
+            events.len(),
+            1,
+            "drain вернул событие для перенесённой строки"
+        );
 
         let inbox = store.inbox_list(10).unwrap();
         assert_eq!(inbox.len(), 1, "drain перенёс запись в inbox");
@@ -6659,7 +6701,8 @@ mod tests {
         store.spool_append(&sealed, rec.received_at).unwrap();
         assert_eq!(store.spool_count().unwrap(), 2);
 
-        super::drain_inbound_spool(&store, &me, &None);
+        let events = super::drain_inbound_spool_sync(&store, &me);
+        assert_eq!(events.len(), 1, "только валидная строка дала событие");
 
         assert_eq!(
             store.spool_count().unwrap(),
@@ -6669,6 +6712,49 @@ mod tests {
         let inbox = store.inbox_list(10).unwrap();
         assert_eq!(inbox.len(), 1, "только валидная строка доставлена");
         assert_eq!(inbox[0].content, b"good");
+    }
+
+    // C1: drain большого спула не паникует и сохраняет порядок (FIFO по
+    // spool-id). Это sync-часть, что уходит в spawn_blocking — тест гоняет её
+    // напрямую (blocking-обёртку не проверяем: она — тонкий spawn_blocking +
+    // emit, требует tokio-рантайма и ничего не меняет в семантике drain'а).
+    #[test]
+    fn drain_large_spool_preserves_order_no_panic() {
+        let me = min_identity::PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let count = 64usize;
+        for i in 0..count {
+            let rec = crate::spool::SpoolRecord {
+                source_hash: [0x33; 16],
+                title: None,
+                content: format!("msg-{i:03}").into_bytes(),
+                received_at: 1_000 + i as i64,
+                ttl_secs: None,
+                reply_quote: None,
+                lxmf_timestamp: i as f64,
+                image: None,
+                file: None,
+            };
+            let sealed = crate::spool::seal_to_self(&me.public(), &rec);
+            store.spool_append(&sealed, rec.received_at).unwrap();
+        }
+        assert_eq!(store.spool_count().unwrap(), count as i64);
+
+        let events = super::drain_inbound_spool_sync(&store, &me);
+
+        assert_eq!(events.len(), count, "каждая строка дала ровно одно событие");
+        for (i, ev) in events.iter().enumerate() {
+            let super::NodeEvent::LxmfReceived { content, .. } = ev else {
+                panic!("ожидался LxmfReceived, получено {ev:?}");
+            };
+            assert_eq!(
+                content,
+                format!("msg-{i:03}").as_bytes(),
+                "порядок drain'а FIFO сохранён на позиции {i}"
+            );
+        }
+        assert_eq!(store.spool_count().unwrap(), 0, "spool опустошён");
+        assert_eq!(store.inbox_list(128).unwrap().len(), count);
     }
 
     // MSGR-CHANNEL C-S2 — channel-post dispatcher unit tests.

@@ -146,7 +146,10 @@ fn channel_post_relayed_wire_on_xchacha_suite() {
         Some(author_hex.as_str()),
         "rel_from-атрибуция byte-exact через wire",
     );
-    assert_eq!(parsed.content, content, "content byte-exact через wire (relayed)");
+    assert_eq!(
+        parsed.content, content,
+        "content byte-exact через wire (relayed)"
+    );
 }
 
 /// Canary/cutover: канальный wire наследует hard-cutover S3 — downgrade на
