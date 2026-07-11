@@ -554,9 +554,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // death between this call and the async `GroupCreated` event.
         groupStore.addPendingCreateName(trimmed, System.currentTimeMillis())
         val nodeApi = getApplication<MinApp>().nodeApi
-        viewModelScope.launch(Dispatchers.IO) {
+        // C8: launch на Main, в IO уводим ТОЛЬКО FFI-вызов. onFailure-откат
+        // мутирует pendingCreateNames (ArrayDeque, не thread-safe), который
+        // так же мутируется из reduce(GroupCreated) на Main — прежний
+        // launch(IO){...onFailure} правил дек с IO-потока = гонка (misname
+        // группы либо AIOOBE/NoSuchElement-краш в коллекторе событий).
+        // Зеркалит паттерн send()/sendSecure().
+        viewModelScope.launch {
             runCatching {
-                nodeApi.createGroup(trimmed, initialMembersHex)
+                withContext(Dispatchers.IO) {
+                    nodeApi.createGroup(trimmed, initialMembersHex)
+                }
             }.onFailure {
                 Timber.w(it, "createGroup failed")
                 // Откатить имя на случай отказа FFI (не было события)
@@ -2015,9 +2023,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     /** Повторная отправка FAILED-сообщения: удаляем старый пузырь, шлём заново. */
     fun retry(peerHashHex: String, msg: ChatMsg) {
         val list = msgMap[peerHashHex] ?: return
+        // C7: протянуть вложение при ретрае. Раньше слали только text/reply —
+        // байты картинки/файла терялись, а attach-only сообщение исчезало
+        // молча (send() ранний-return по blank+null → пузырь уже удалён).
+        val image = msg.imageType?.let { t -> msg.imageBytes?.let { b -> t to b } }
+        val file = msg.fileName?.let { n -> msg.fileBytes?.let { b -> n to b } }
+        // Если это вложение-only сообщение из истории без байтов (есть только
+        // размер) — переслать нечем: не удаляем пузырь, чтобы не потерять молча.
+        if (msg.text.isBlank() && image == null && file == null) return
         list.removeAll { it.id == msg.id }
         publish()
-        send(peerHashHex, msg.text, msg.replyQuote)
+        send(peerHashHex, msg.text, msg.replyQuote, image = image, file = file)
     }
 
     fun markRead(peerHashHex: String) {
