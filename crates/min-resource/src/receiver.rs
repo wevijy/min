@@ -17,8 +17,8 @@
 //! (как S2c adaptive). Wire уже залочен R1 byte-exact.
 
 use crate::consts::{
-    AUTO_COMPRESS_MAX_SIZE, MAX_PARTS, MAX_RETRIES, PART_RTX_TIMEOUT, WINDOW,
-    WINDOW_FLEXIBILITY, WINDOW_MIN,
+    AUTO_COMPRESS_MAX_SIZE, MAX_PARTS, MAX_RETRIES, PART_RTX_TIMEOUT, WINDOW, WINDOW_FLEXIBILITY,
+    WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -153,7 +153,9 @@ impl ResourceReceiver {
         // huge `vec![None; total_parts]` allocation before any byte arrives.
         // Cap against MAX_PARTS so an untrusted peer cannot trigger OOM.
         if total_parts > MAX_PARTS {
-            return Err(ReceiverError::InvalidAdvertisement("total_parts exceeds maximum"));
+            return Err(ReceiverError::InvalidAdvertisement(
+                "total_parts exceeds maximum",
+            ));
         }
         let mut r = ResourceReceiver {
             encrypted: e,
@@ -290,8 +292,16 @@ impl ResourceReceiver {
         let ci = self.consecutive_completed_height.max(0) as usize;
         let scan_end = (ci + self.window).min(self.hashmap.len());
         let mut idx = ci;
+        // C6: исход считаем ТОЛЬКО если этот part реально совпал в этом
+        // вызове. Демультиплексор (min-node) примеряет part на каждом
+        // приёмнике: у чужого нет совпадения ⇒ `matched=false` ⇒ настоящий
+        // no-op (InFlight). Иначе хвост ниже пересчитывал бы окно по
+        // текущему `outstanding_parts==0` (напр. `waiting_for_hmu`) и молча
+        // раздувал flow-control `window`/`window_min` без роста `progress`.
+        let mut matched = false;
         while idx < scan_end {
             if self.hashmap[idx] == Some(part_hash) && self.parts[idx].is_none() {
+                matched = true;
                 self.parts[idx] = Some(part_data.to_vec());
                 self.received_count += 1;
                 self.progress_marker += 1;
@@ -306,6 +316,10 @@ impl ResourceReceiver {
                 }
             }
             idx += 1;
+        }
+
+        if !matched {
+            return PartOutcome::InFlight;
         }
 
         if self.received_count == self.total_parts {
@@ -702,5 +716,39 @@ mod tests {
             now += PART_RTX_TIMEOUT + 0.5;
         }
         assert!(failed, "приёмник обязан провалиться после MAX_RETRIES");
+    }
+
+    /// C6: демультиплексор (min-node) примеряет каждый входящий part на
+    /// всех приёмниках Link'а. Чужой part НЕ должен раздувать flow-control
+    /// приёмника-невладельца. Регрессия: при `outstanding_parts==0` хвост
+    /// `on_part` инкрементил `window`/`window_min` по несовпавшему part'у.
+    #[test]
+    fn on_part_no_match_at_zero_outstanding_is_pure_noop() {
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, _parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+
+        // Свежий приёмник: outstanding_parts==0, прогресса нет.
+        assert_eq!(rx.outstanding_parts, 0);
+        let window_before = rx.window;
+        let window_min_before = rx.window_min;
+        let progress_before = rx.progress_marker;
+
+        // Чужой part (не из этого ресурса) — совпадений в hashmap нет.
+        let foreign = b"this chunk belongs to another resource entirely";
+        assert_eq!(rx.on_part(foreign), PartOutcome::InFlight);
+
+        // Настоящий no-op: окно и прогресс не сдвинулись.
+        assert_eq!(
+            rx.window, window_before,
+            "чужой part не должен растить window"
+        );
+        assert_eq!(
+            rx.window_min, window_min_before,
+            "чужой part не должен растить window_min"
+        );
+        assert_eq!(rx.progress_marker, progress_before);
+        assert_eq!(rx.received_count, 0);
     }
 }
