@@ -309,7 +309,10 @@ impl LinkProof {
             + ECPUB_LEN
             + self.signalling.map_or(0, |_| SIGNALLING_LEN)
             + self.responder_mlkem_ct.as_ref().map_or(0, |_| MLKEM_CT_LEN)
-            + self.responder_mldsa_sig.as_ref().map_or(0, |_| MLDSA_SIG_LEN);
+            + self
+                .responder_mldsa_sig
+                .as_ref()
+                .map_or(0, |_| MLDSA_SIG_LEN);
         let mut out = Vec::with_capacity(LP_HEADER_LEN + payload_len);
         out.push(flags.pack());
         out.push(self.hops);

@@ -1427,10 +1427,7 @@ pub fn transient_id(lxmf_wire: &[u8]) -> [u8; 32] {
 /// Контейнер пачки для propagation: `msgpack([timebase_f64, [lxmf_bytes,…]])`
 /// (reference LXMF `LXMRouter.propagation_packet` / peering payload).
 /// Используется client→node ingestion (Шаг 4.5 Phase 2/3).
-pub fn encode_propagation_batch(
-    timebase: f64,
-    messages: &[Vec<u8>],
-) -> Result<Vec<u8>, LxmfError> {
+pub fn encode_propagation_batch(timebase: f64, messages: &[Vec<u8>]) -> Result<Vec<u8>, LxmfError> {
     let count =
         u32::try_from(messages.len()).map_err(|_| LxmfError::BatchTooLarge(messages.len()))?;
     let mut buf = Vec::new();

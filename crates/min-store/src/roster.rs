@@ -358,11 +358,7 @@ impl Store {
 
     /// A-S4-group-wire S3: заблокирован ли автор в roster. Hot-path в
     /// `prepare_relay_packets` ДО re-fan-out (PK-lookup).
-    pub fn roster_is_blocked(
-        &self,
-        roster_id: &[u8; 16],
-        blocked_identity: &[u8],
-    ) -> Result<bool> {
+    pub fn roster_is_blocked(&self, roster_id: &[u8; 16], blocked_identity: &[u8]) -> Result<bool> {
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM roster_blocks WHERE roster_id = ?1 AND blocked_identity = ?2",
             params![&roster_id[..], blocked_identity],
@@ -575,7 +571,9 @@ mod tests {
     fn block_list_cascades_on_roster_delete() {
         let s = Store::open_in_memory().unwrap();
         let owner = ident(0x44);
-        let rid = s.roster_create(&owner, "ch", RosterPolicy::Channel, 1).unwrap();
+        let rid = s
+            .roster_create(&owner, "ch", RosterPolicy::Channel, 1)
+            .unwrap();
         s.roster_block_author(&rid, &[0x01u8; 32], 2).unwrap();
         s.roster_delete(&rid).unwrap();
         // FK CASCADE снял блок-список вместе с roster'ом.

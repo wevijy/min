@@ -289,7 +289,11 @@ pub fn link_handshake_context(link_id: &[u8; 16], suite_tag: u8, lr_wire: &[u8])
     ctx
 }
 
-fn hkdf_combine(x_ss: &[u8], mlkem_ss: &[u8], context: &[u8]) -> Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]> {
+fn hkdf_combine(
+    x_ss: &[u8],
+    mlkem_ss: &[u8],
+    context: &[u8],
+) -> Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]> {
     // WIRE-CRYPTO-2 S6-A3/R3: `context` (публичные transcript/binding-данные)
     // идёт в HKDF **info**, НЕ в ikm. ikm = ТОЛЬКО секреты `x_ss ‖ mlkem_ss`
     // (оба фикс-32B ⇒ граница неоднозначной быть не может). Это и есть
