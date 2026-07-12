@@ -983,6 +983,22 @@ pub struct RosterMemberInfo {
     pub added_at_ms: i64,
 }
 
+/// HUNT-C5: результат [`NodeApi::roster_post`] owner-fan-out'а.
+///
+/// `send_ids` — по одному на успешно поставленную в очередь отправку (caller
+/// коррелирует с `SendReceipt`). `skipped_members` — **LXMF dest_hash** (hex,
+/// 32 символа) участников, которым fan-out НЕ поставился из-за переполнения
+/// command-буфера (`try_send` Full): пост до них не дошёл и авто-ретрая нет ⇒
+/// UI резолвит имя по dest_hash и показывает «кому не доставлено»
+/// (`HUNT-C5-residual`). Пусто = доставлено всем. Member-side пост (не-owner)
+/// всегда даёт `skipped_members` пустым (одна отправка owner'у; частичного
+/// fan-out там нет).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RosterPostOutcome {
+    pub send_ids: Vec<String>,
+    pub skipped_members: Vec<String>,
+}
+
 /// GROUP-ROLES S7: одна `(member, role)` пара в [`NodeEvent::GroupRolesSnapshot`].
 /// `dest_hash_hex` — LXMF dest-hash члена (hex, lowercase); `role` —
 /// стабильный wire-байт `Role::to_u8` (0=Owner/1=Admin/2=Member).
@@ -2204,15 +2220,16 @@ impl NodeApi {
     /// иначе `InvalidArgument`. Group-policy (members_can_post) =
     /// будущий G-S1; в C-S1 канал = owner-only.
     ///
-    /// Возвращает `Vec<send_id>` — по одному send_id на отправку (caller
-    /// может коррелировать с `SendReceipt` событиями). Empty roster
-    /// (только owner, без members) ⇒ Ok(empty).
+    /// Возвращает [`RosterPostOutcome`]: `send_ids` (по одному на отправку,
+    /// corr. с `SendReceipt`) + `skipped_members` (HUNT-C5: `member_identity_hex`
+    /// тех, кому fan-out не поставился из-за Full-буфера — UI показывает «кому
+    /// не доставлено»). Empty roster ⇒ оба пустые. Тотальный Full ⇒ `Err`.
     pub async fn roster_post(
         &self,
         identity: String,
         roster_id_hex: String,
         content: String,
-    ) -> Result<Vec<String>, FfiError> {
+    ) -> Result<RosterPostOutcome, FfiError> {
         let rid = parse_roster_id_hex(&roster_id_hex)?;
         // PROD-ASYNC-BLOCKING-IO (C4): identity-decrypt (argon2/AES-класс) +
         // SQLite open/migrate + roster_get — синхронный FS/SQLite прямо на
@@ -2258,6 +2275,9 @@ impl NodeApi {
         }
         let aspect_refs: Vec<&str> = LXMF_ASPECTS.to_vec();
         let mut send_ids = Vec::new();
+        // HUNT-C5: `member_identity_hex` участников, которым fan-out не поставился
+        // (Full-буфер). Наполняется только на owner-пути; отдаётся в UI.
+        let mut skipped_members: Vec<String> = Vec::new();
         if am_owner {
             // Direct fan-out на остальных members. rel_from=None
             // (owner — оригинальный автор).
@@ -2269,12 +2289,14 @@ impl NodeApi {
                 .filter(|m| m.member_identity != owner_id)
                 .collect();
             if recipients.is_empty() {
-                return Ok(Vec::new());
+                return Ok(RosterPostOutcome {
+                    send_ids: Vec::new(),
+                    skipped_members: Vec::new(),
+                });
             }
             let guard = self.state.lock().await;
             let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
             let total = recipients.len();
-            let mut full_count = 0usize;
             for (idx, member) in recipients.into_iter().enumerate() {
                 let member_pub = PublicIdentity::from_hybrid_bytes(&member.member_identity)
                     .map_err(|e| FfiError::Identity(format!("member identity: {e}")))?;
@@ -2305,7 +2327,9 @@ impl NodeApi {
                         return Err(FfiError::NotRunning);
                     }
                     Err(mpsc::error::TrySendError::Full(_)) => {
-                        full_count += 1;
+                        // dest_hash (не identity-pubkey): UI резолвит имя через
+                        // contact-store по dest_hash. `dest` ещё в scope (hash Copy).
+                        skipped_members.push(hex::encode(dest.hash));
                         tracing::warn!(
                             member_idx = idx,
                             delivered = send_ids.len(),
@@ -2316,11 +2340,11 @@ impl NodeApi {
                 }
             }
             // C5: тотальный провал (НИ один member не поставился) →
-            // `Transport`-ошибка, чтобы caller знал. Частичный успех → лог +
-            // `Ok(send_ids)`: UI видит доставленные и НЕ провоцирует полный
-            // ретрай-фанаут (дубли). Остаточный контракт-вопрос (сообщить UI
-            // список неудавшихся members) — отдельная Kotlin-задача.
-            if send_ids.is_empty() && full_count > 0 {
+            // `Transport`-ошибка, чтобы caller знал (узел перегружен, повтор
+            // позже). Частичный успех → `Ok(outcome)`: UI видит доставленные И
+            // `skipped_members` (HUNT-C5-residual: «кому не доставлено»), НЕ
+            // провоцируя полный ретрай-фанаут (дубли доставленным).
+            if send_ids.is_empty() && !skipped_members.is_empty() {
                 return Err(FfiError::Transport(
                     "command buffer full: no roster members enqueued".into(),
                 ));
@@ -2368,7 +2392,10 @@ impl NodeApi {
             self.dispatch_command(cmd).await?;
             send_ids.push(send_id);
         }
-        Ok(send_ids)
+        Ok(RosterPostOutcome {
+            send_ids,
+            skipped_members,
+        })
     }
 
     /// R-S4: history-load постов roster'а. Sender-verified строки из

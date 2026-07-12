@@ -379,6 +379,8 @@
     <string name="rosters_role_member">Member</string>
     <string name="rosters_invite_loading">Preparing QR…</string>
     <string name="rosters_invite_error">Could not fetch invite</string>
+    <string name="channel_post_undelivered">⚠ Not delivered to: %1$s</string>
+    <string name="channel_post_send_failed">⚠ Not sent — node busy, try again</string>
     <string name="rosters_invite_hint">Show this QR — the other person scans it to join.</string>
     <string name="rosters_cancel">Cancel</string>
     <!-- UI-2: scan invite + member-list + delete -->

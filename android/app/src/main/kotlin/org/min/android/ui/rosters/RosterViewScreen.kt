@@ -341,6 +341,23 @@ private fun PostBubble(post: ChannelPost, mine: Boolean) {
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            // HUNT-C5-residual: delivery-предупреждение для своих постов.
+            if (mine && post.sendFailed) {
+                Text(
+                    text = stringResource(R.string.channel_post_send_failed),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            } else if (mine && post.undeliveredTo.isNotEmpty()) {
+                Text(
+                    text = stringResource(
+                        R.string.channel_post_undelivered,
+                        post.undeliveredTo.joinToString(", "),
+                    ),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
         }
     }
 }

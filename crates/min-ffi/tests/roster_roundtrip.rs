@@ -288,7 +288,7 @@ async fn post_by_owner_with_no_members_returns_empty_send_ids() {
         .roster_create("alice".into(), "solo".into(), FfiRosterPolicy::Channel)
         .unwrap();
     // Никого не добавляли → только owner в members. fan-out исключает owner.
-    let send_ids = api
+    let outcome = api
         .roster_post(
             "alice".into(),
             created.roster_id_hex.clone(),
@@ -296,7 +296,10 @@ async fn post_by_owner_with_no_members_returns_empty_send_ids() {
         )
         .await
         .unwrap();
-    assert!(send_ids.is_empty(), "fan-out с 0 member ≠ owner ⇒ пусто");
+    assert!(
+        outcome.send_ids.is_empty() && outcome.skipped_members.is_empty(),
+        "fan-out с 0 member ≠ owner ⇒ пусто"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

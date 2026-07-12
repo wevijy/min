@@ -108,6 +108,13 @@ data class ChannelPost(
     /// post пришёл через owner-relay (group-policy). UI рисует «Bob:».
     /// `null` для прямых owner-постов / каналов.
     val relayedFromHex: String? = null,
+    /// HUNT-C5-residual: display-имена участников, которым owner-fan-out НЕ
+    /// поставился (буфер Full) — пост до них не дошёл. Пусто = доставлено всем.
+    /// Только для своих постов (`sourceHashHex` пуст).
+    val undeliveredTo: List<String> = emptyList(),
+    /// HUNT-C5-residual: тотальный провал fan-out'а (узел перегружен, никому
+    /// не поставилось) — отдельно от partial `undeliveredTo`.
+    val sendFailed: Boolean = false,
 )
 
 data class NodeUiState(
@@ -1782,11 +1789,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // Local-echo: используем плейсхолдер для sourceHash до получения
         // реального события (которое НЕ пройдёт fan-out себе — owner НЕ
         // в recipient-list). Простая UX: показать сразу.
+        val postId = "cp-mine-$now-${_state.value.channelPosts[rosterIdHex]?.size ?: 0}"
         _state.update { st ->
             val cur = st.channelPosts[rosterIdHex] ?: emptyList()
             st.copy(
                 channelPosts = st.channelPosts + (rosterIdHex to (cur + ChannelPost(
-                    id = "cp-mine-$now-${cur.size}",
+                    id = postId,
                     rosterIdHex = rosterIdHex,
                     sourceHashHex = "",
                     timestampUnix = (now / 1000.0),
@@ -1795,8 +1803,37 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 ))),
             )
         }
-        viewModelScope.launchFfi("rosterPost") {
-            nodeApi.rosterPost(identity, rosterIdHex, content)
+        // HUNT-C5-residual: НЕ fire-and-forget — ловим outcome fan-out'а.
+        // `skippedMembers` (dest_hash тех, кому буфер Full не дал поставиться)
+        // → имена → помечаем пост «кому не доставлено». Тотальный провал =
+        // FfiException → `sendFailed` (узел перегружен, повтор).
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { nodeApi.rosterPost(identity, rosterIdHex, content) }
+                .onSuccess { outcome ->
+                    if (outcome.skippedMembers.isNotEmpty()) {
+                        val names = outcome.skippedMembers.map { nameFor(it) }
+                        updateChannelPost(rosterIdHex, postId) { it.copy(undeliveredTo = names) }
+                    }
+                }
+                .onFailure { e ->
+                    Timber.w(e, "rosterPost failed")
+                    updateChannelPost(rosterIdHex, postId) { it.copy(sendFailed = true) }
+                }
+        }
+    }
+
+    /** HUNT-C5-residual: точечно обновить свой channel-post по id (delivery-статус). */
+    private fun updateChannelPost(
+        rosterIdHex: String,
+        postId: String,
+        transform: (ChannelPost) -> ChannelPost,
+    ) {
+        _state.update { st ->
+            val cur = st.channelPosts[rosterIdHex] ?: return@update st
+            st.copy(
+                channelPosts = st.channelPosts +
+                    (rosterIdHex to cur.map { if (it.id == postId) transform(it) else it }),
+            )
         }
     }
 
