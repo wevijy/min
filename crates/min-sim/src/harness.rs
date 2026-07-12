@@ -1,0 +1,403 @@
+//! Харнес S2: спавн N реальных `node_loop` поверх [`SimNet`] + исполнение
+//! [`Workload`] + сбор [`RunReport`].
+//!
+//! Обобщает паттерны `tests/loopback_sim.rs::spawn_pair` (2 узла) и
+//! `min-node/tests/group_5node_scale.rs` (hub-relay) на произвольную
+//! [`crate::Topology`]. Store каждого узла — in-memory SQLite
+//! (persistence-сценарии — точечно отдельными тестами).
+//!
+//! Требования к рантайму — те же, что у всего крейта: current-thread +
+//! `start_paused = true` (см. crate-level docs).
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use min_identity::{Destination, PrivateIdentity};
+use min_node::config::Config;
+use min_node::{node_loop, EventSink, NodeCommand, NodeContext, NodeEvent};
+use min_store::Store;
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::net::{NodeId, SimNet};
+use crate::report::{LatencyStats, RunReport, WorkloadReport};
+use crate::scenario::{PairSelection, Scenario, Workload};
+
+/// Ёмкость bounded event-канала каждого узла. Дефолтные 256 (как в ручных
+/// тестах) на N узлов с нагрузкой приводят к try_send-drop'ам внутри
+/// `EventSink` и искажают метрики — коллекторы харнеса дренируют жадно,
+/// но буфер держим с запасом.
+pub const EVENT_CHANNEL_CAP: usize = 4096;
+/// Ёмкость канала команд узла (как в существующих тестах).
+const CMD_CHANNEL_CAP: usize = 16;
+/// Окно дожима «хвостовых» доставок после последней отправки workload'а
+/// (виртуальные мс — под paused-часами проходит мгновенно).
+const DRAIN_GRACE_MS: u64 = 10_000;
+/// Соль workload-RNG: поток случайности выбора пар независим от
+/// SimNet-RNG (loss/dup/reorder) при общем `Scenario::seed`.
+const WORKLOAD_SEED_SALT: u64 = 0x5349_4d31_574b_4c44; // "SIM1WKLD"
+
+/// Аргументы [`spawn_scenario`] (RORO).
+pub struct SpawnArgs<'a> {
+    pub scenario: &'a Scenario,
+    /// Per-node конфиг: харнес не навязывает политику — relay-узлы
+    /// (`TransportMode::On`), announce-интервалы и т.п. задаёт вызывающий.
+    pub config_fn: &'a dyn Fn(NodeId) -> Config,
+}
+
+/// Хэндл одного заспавненного узла.
+pub struct SimNodeHandle {
+    pub id: NodeId,
+    /// LXMF delivery dest-hash узла (адресат для `SendLxmf`).
+    pub dest_hash: [u8; 16],
+    pub cmd_tx: mpsc::Sender<NodeCommand>,
+    pub cancel: CancellationToken,
+    pub join: JoinHandle<anyhow::Result<()>>,
+}
+
+/// Запущенный прогон: N узлов над одним [`SimNet`] + агрегированный поток
+/// событий (стемплённых виртуальным временем на момент приёма).
+pub struct SimRun {
+    pub net: SimNet,
+    pub nodes: Vec<SimNodeHandle>,
+    scenario: Scenario,
+    agg_rx: mpsc::UnboundedReceiver<(NodeId, u64, NodeEvent)>,
+    e2e: Option<WorkloadReport>,
+}
+
+/// Построить сеть по сценарию и заспавнить `node_loop` каждого узла.
+/// Идентичности генерируются на месте (`sim-{i}`), store — in-memory.
+pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
+    let scenario = args.scenario.clone();
+    let (net, ifaces) = scenario.build()?;
+    let (agg_tx, agg_rx) = mpsc::unbounded_channel();
+
+    let mut nodes = Vec::with_capacity(ifaces.len());
+    for (i, iface) in ifaces.into_iter().enumerate() {
+        let id = NodeId(i as u32);
+        let me = PrivateIdentity::generate();
+        let lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])
+            .map_err(|e| anyhow::anyhow!("lxmf destination node {i}: {e:?}"))?;
+        let dest_hash = lxmf_dest.hash;
+        let store = Store::open_in_memory()
+            .map_err(|e| anyhow::anyhow!("in-memory store node {i}: {e:?}"))?;
+
+        let cancel = CancellationToken::new();
+        let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(EVENT_CHANNEL_CAP);
+        let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(CMD_CHANNEL_CAP);
+
+        let ctx = NodeContext {
+            identity_name: format!("sim-{i}"),
+            me,
+            my_lxmf_dest: lxmf_dest,
+            my_propagation_dest: None,
+            store,
+            seconds: 0,
+            config: (args.config_fn)(id),
+            events_tx: Some(EventSink::test(ev_tx)),
+            shutdown: Some(cancel.clone()),
+            commands: Some(cmd_rx),
+        };
+        let join = tokio::spawn(node_loop(iface, ctx));
+
+        // Коллектор: жадно дренирует событийный канал узла, стемплит
+        // виртуальным временем приёма (для e2e-латентностей) и шлёт в
+        // общий агрегат. Завершается при закрытии любой из сторон.
+        let agg = agg_tx.clone();
+        let net_for_stamp = net.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = ev_rx.recv().await {
+                if agg.send((id, net_for_stamp.now_ms(), ev)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        nodes.push(SimNodeHandle {
+            id,
+            dest_hash,
+            cmd_tx,
+            cancel,
+            join,
+        });
+    }
+
+    Ok(SimRun {
+        net,
+        nodes,
+        scenario,
+        agg_rx,
+        e2e: None,
+    })
+}
+
+/// `NodeCommand::SendLxmf` с минимальным набором полей (без вложений/
+/// каналов) — общий конструктор для workload'а и ручных тестов.
+pub fn plain_send_lxmf(send_id: &str, recipient_hash: [u8; 16], content: Vec<u8>) -> NodeCommand {
+    NodeCommand::SendLxmf {
+        send_id: send_id.to_string(),
+        recipient_hash,
+        title: Vec::new(),
+        content,
+        ttl_secs: None,
+        reply_quote: None,
+        image: None,
+        files: Vec::new(),
+        channel_id_hex: None,
+        rel_from_hex: None,
+    }
+}
+
+/// Payload workload-сообщения: `send_id`-маркер + zero-padding до
+/// `payload_bytes` (маркер длиннее — payload равен маркеру).
+fn marker_payload(send_id: &str, payload_bytes: usize) -> Vec<u8> {
+    let mut payload = send_id.as_bytes().to_vec();
+    if payload.len() < payload_bytes {
+        payload.resize(payload_bytes, 0);
+    }
+    payload
+}
+
+/// Обратный разбор маркера: байты до первого `\0` как UTF-8.
+fn parse_marker(content: &[u8]) -> Option<&str> {
+    let end = content
+        .iter()
+        .position(|b| *b == 0)
+        .unwrap_or(content.len());
+    std::str::from_utf8(&content[..end]).ok()
+}
+
+struct PendingSend {
+    sent_at_ms: u64,
+    recipient: NodeId,
+}
+
+impl SimRun {
+    /// Следующее событие любого узла: `(узел, виртуальное_время_приёма_ms,
+    /// событие)`. Для ручных сценариев (`Workload::None` без [`SimRun::run`]),
+    /// когда тест сам шлёт команды и ждёт конкретных событий.
+    pub async fn next_event(&mut self) -> Option<(NodeId, u64, NodeEvent)> {
+        self.agg_rx.recv().await
+    }
+
+    /// Исполнить workload сценария и enforce'нуть `duration_ms`
+    /// (в виртуальном времени — под `start_paused` возвращается сразу).
+    pub async fn run(&mut self) -> anyhow::Result<()> {
+        match self.scenario.workload.clone() {
+            Workload::None => {
+                let sleep = tokio::time::sleep(Duration::from_millis(self.scenario.duration_ms));
+                tokio::pin!(sleep);
+                loop {
+                    tokio::select! {
+                        _ = &mut sleep => break,
+                        ev = self.agg_rx.recv() => {
+                            if ev.is_none() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                self.e2e = None;
+                Ok(())
+            }
+            Workload::Uniform {
+                warmup_ms,
+                period_ms,
+                payload_bytes,
+                pairs,
+            } => {
+                self.run_uniform(warmup_ms, period_ms, payload_bytes, pairs)
+                    .await
+            }
+        }
+    }
+
+    async fn run_uniform(
+        &mut self,
+        warmup_ms: u64,
+        period_ms: u64,
+        payload_bytes: usize,
+        pairs: PairSelection,
+    ) -> anyhow::Result<()> {
+        let mut rng = StdRng::seed_from_u64(self.scenario.seed ^ WORKLOAD_SEED_SALT);
+        let mut pending: HashMap<String, PendingSend> = HashMap::new();
+        let mut sent: u64 = 0;
+        let mut delivered: u64 = 0;
+        let mut latencies_ms: Vec<u64> = Vec::new();
+        let mut round_robin: usize = 0;
+
+        tokio::time::sleep(Duration::from_millis(warmup_ms)).await;
+        // Warmup-события (announce и пр.) для e2e-метрик не нужны.
+        while self.agg_rx.try_recv().is_ok() {}
+
+        // Окно отправок = duration_ms ПОСЛЕ warmup'а: warmup — конвергенция,
+        // не часть бюджета нагрузки.
+        let start_ms = self.net.now_ms();
+        let deadline_ms = start_ms + self.scenario.duration_ms;
+
+        while self.net.now_ms() < deadline_ms {
+            let (sender, recipient) = self.pick_pair(&pairs, &mut rng, &mut round_robin);
+            let send_id = format!("wl-{sent}");
+            let content = marker_payload(&send_id, payload_bytes);
+            let cmd = plain_send_lxmf(
+                &send_id,
+                self.nodes[recipient.0 as usize].dest_hash,
+                content,
+            );
+            self.nodes[sender.0 as usize]
+                .cmd_tx
+                .send(cmd)
+                .await
+                .map_err(|_| anyhow::anyhow!("cmd-канал узла {sender:?} закрыт"))?;
+            pending.insert(
+                send_id,
+                PendingSend {
+                    sent_at_ms: self.net.now_ms(),
+                    recipient,
+                },
+            );
+            sent += 1;
+
+            let period = tokio::time::sleep(Duration::from_millis(period_ms));
+            tokio::pin!(period);
+            loop {
+                tokio::select! {
+                    _ = &mut period => break,
+                    ev = self.agg_rx.recv() => {
+                        match ev {
+                            Some(stamped) => Self::note_delivery(
+                                &mut pending, &mut delivered, &mut latencies_ms, stamped,
+                            ),
+                            None => break,
+                        }
+                    }
+                }
+            }
+        }
+
+        // Дожим хвостовых доставок.
+        let grace = tokio::time::sleep(Duration::from_millis(DRAIN_GRACE_MS));
+        tokio::pin!(grace);
+        loop {
+            tokio::select! {
+                _ = &mut grace => break,
+                ev = self.agg_rx.recv() => {
+                    match ev {
+                        Some(stamped) => Self::note_delivery(
+                            &mut pending, &mut delivered, &mut latencies_ms, stamped,
+                        ),
+                        None => break,
+                    }
+                }
+            }
+        }
+
+        let delivery_ratio = if sent == 0 {
+            0.0
+        } else {
+            delivered as f64 / sent as f64
+        };
+        self.e2e = Some(WorkloadReport {
+            sent,
+            delivered,
+            delivery_ratio,
+            latency: LatencyStats::from_samples(&latencies_ms),
+        });
+        Ok(())
+    }
+
+    fn pick_pair(
+        &self,
+        pairs: &PairSelection,
+        rng: &mut StdRng,
+        round_robin: &mut usize,
+    ) -> (NodeId, NodeId) {
+        let nodes = self.nodes.len() as u32;
+        match pairs {
+            PairSelection::RandomPairs => {
+                let sender = rng.gen_range(0..nodes);
+                let mut recipient = rng.gen_range(0..nodes);
+                while recipient == sender {
+                    recipient = rng.gen_range(0..nodes);
+                }
+                (NodeId(sender), NodeId(recipient))
+            }
+            PairSelection::Fixed(list) => {
+                let pair = list[*round_robin % list.len()];
+                *round_robin += 1;
+                pair
+            }
+            PairSelection::AllToOne { sink } => {
+                let senders: Vec<u32> = (0..nodes).filter(|i| *i != sink.0).collect();
+                let sender = senders[*round_robin % senders.len()];
+                *round_robin += 1;
+                (NodeId(sender), *sink)
+            }
+        }
+    }
+
+    /// Матчинг входящего события против отправленных маркеров: доставка
+    /// засчитывается только адресату (`recipient`), латентность — по
+    /// коллектор-стемпу виртуального времени.
+    fn note_delivery(
+        pending: &mut HashMap<String, PendingSend>,
+        delivered: &mut u64,
+        latencies_ms: &mut Vec<u64>,
+        (node, at_ms, event): (NodeId, u64, NodeEvent),
+    ) {
+        let NodeEvent::LxmfReceived { content, .. } = event else {
+            return;
+        };
+        let Some(marker) = parse_marker(&content) else {
+            return;
+        };
+        let Some(entry) = pending.get(marker) else {
+            return;
+        };
+        if entry.recipient != node {
+            return;
+        }
+        let sent_at = entry.sent_at_ms;
+        pending.remove(marker);
+        *delivered += 1;
+        latencies_ms.push(at_ms.saturating_sub(sent_at));
+    }
+
+    /// Остановить все узлы и собрать итоговый отчёт.
+    pub async fn shutdown(mut self) -> RunReport {
+        for handle in &self.nodes {
+            handle.cancel.cancel();
+        }
+        for handle in self.nodes.drain(..) {
+            let _ = tokio::time::timeout(Duration::from_secs(5), handle.join).await;
+        }
+        let transport = self.net.report();
+        RunReport {
+            transport_latency: transport.latency_stats(),
+            transport,
+            e2e: self.e2e,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_payload_pads_and_parses_back() {
+        let payload = marker_payload("wl-7", 32);
+        assert_eq!(payload.len(), 32);
+        assert_eq!(parse_marker(&payload), Some("wl-7"));
+    }
+
+    #[test]
+    fn marker_longer_than_payload_bytes_wins() {
+        let payload = marker_payload("wl-123456", 4);
+        assert_eq!(payload, b"wl-123456".to_vec());
+        assert_eq!(parse_marker(&payload), Some("wl-123456"));
+    }
+}

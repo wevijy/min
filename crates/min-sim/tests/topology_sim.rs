@@ -1,0 +1,330 @@
+//! SIM-1 S2 — multi-node топологии поверх harness'а: relay-доставка через
+//! цепочку, звезда all-to-one, разрыв/восстановление ребра.
+//!
+//! `#[tokio::test(start_paused = true)]` без multi_thread — см. crate-docs
+//! min-sim. До S1b (Clock-инъекция в node.rs) часть внутренних дедлайнов
+//! min-node живёт на реальных часах ⇒ при параллельном прогоне возможен
+//! flake (изолированно тесты стабильны) — известная граница, снимается S1b.
+
+use std::time::Duration;
+
+use min_node::config::{Config, TransportMode};
+use min_node::NodeEvent;
+use min_sim::{
+    spawn_scenario, LinkModel, NodeId, PairSelection, Scenario, SpawnArgs, Topology, Workload,
+};
+
+/// Быстрый announce (1s) — та же ускоренная конвергенция, что в
+/// `loopback_sim.rs` / `group_5node_scale.rs`.
+fn fast_announce() -> Config {
+    let mut c = Config::default();
+    c.announce.self_interval_secs = 1;
+    c
+}
+
+/// Быстрый announce + relay (`TransportMode::On`) — для транзитных узлов.
+fn fast_announce_relay() -> Config {
+    let mut c = fast_announce();
+    c.transport.mode = TransportMode::On;
+    c
+}
+
+fn wired_link() -> LinkModel {
+    LinkModel {
+        latency_ms: 10,
+        bandwidth_bps: 1_000_000,
+        loss_p: 0.0,
+        dup_p: 0.0,
+        reorder_p: 0.0,
+        mtu: 65_536,
+    }
+}
+
+/// Line-3, B = relay: announce узла C доходит до A транзитом через B
+/// (2 хопа). Чистый транспорт+relay уровень — не зависит от семантики
+/// 1-1 тела (PQ-BODY). Это пререквизит любой 2-hop доставки.
+#[tokio::test(start_paused = true)]
+async fn announce_relays_across_line3() {
+    let scenario = Scenario {
+        seed: 3,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: wired_link(),
+        link_overrides: Vec::new(),
+        duration_ms: 30_000,
+        workload: Workload::None,
+    };
+    let config_fn = |id: NodeId| {
+        if id == NodeId(1) {
+            fast_announce_relay()
+        } else {
+            fast_announce()
+        }
+    };
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line-3");
+
+    let c_dest = run.nodes[2].dest_hash;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let (node, _, ev) = run.next_event().await.expect("events живы");
+            if node == NodeId(0) {
+                if let NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } = ev
+                {
+                    if destination_hash == c_dest {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("announce C должен дойти до A через relay B за 20s");
+
+    run.shutdown().await;
+}
+
+/// Line-3 `A—B—C`, B = relay: workload шлёт A→C, доставка возможна только
+/// транзитом через B (прямого ребра нет). Идеальные линки ⇒ ratio == 1.0.
+#[tokio::test(start_paused = true)]
+async fn line3_relay_delivers_end_to_end() {
+    let scenario = Scenario {
+        seed: 11,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: wired_link(),
+        link_overrides: Vec::new(),
+        duration_ms: 20_000,
+        workload: Workload::Uniform {
+            warmup_ms: 15_000,
+            period_ms: 2_000,
+            payload_bytes: 64,
+            pairs: PairSelection::Fixed(vec![(NodeId(0), NodeId(2))]),
+        },
+    };
+    let config_fn = |id: NodeId| {
+        if id == NodeId(1) {
+            fast_announce_relay()
+        } else {
+            fast_announce()
+        }
+    };
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line-3");
+
+    run.run().await.expect("workload run");
+    let report = run.shutdown().await;
+
+    let e2e = report.e2e.expect("Uniform workload даёт e2e-отчёт");
+    assert!(
+        e2e.sent >= 5,
+        "за 20s/2s должно уйти >=5 отправок, got {}",
+        e2e.sent
+    );
+    assert_eq!(
+        e2e.delivered, e2e.sent,
+        "идеальные линки ⇒ полная доставка A→C через relay B (ratio={})",
+        e2e.delivery_ratio
+    );
+    let latency = e2e.latency.expect("есть сэмплы латентности");
+    assert!(
+        latency.p50_ms >= 20,
+        "2 хопа по 10ms ⇒ p50 >= 20ms, got {}",
+        latency.p50_ms
+    );
+}
+
+/// Star-4 (hub=0, relay): hub + листья 2/3 шлют sink'у-листу 1 — путь
+/// 2→1 и 3→1 идёт транзитом через hub. Идеальные линки ⇒ ratio == 1.0.
+#[tokio::test(start_paused = true)]
+async fn star4_all_to_one_via_hub() {
+    let scenario = Scenario {
+        seed: 23,
+        nodes: 4,
+        topology: Topology::Star { hub: NodeId(0) },
+        default_link: wired_link(),
+        link_overrides: Vec::new(),
+        duration_ms: 18_000,
+        workload: Workload::Uniform {
+            warmup_ms: 15_000,
+            period_ms: 2_000,
+            payload_bytes: 48,
+            pairs: PairSelection::AllToOne { sink: NodeId(1) },
+        },
+    };
+    let config_fn = |id: NodeId| {
+        if id == NodeId(0) {
+            fast_announce_relay()
+        } else {
+            fast_announce()
+        }
+    };
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn star-4");
+
+    run.run().await.expect("workload run");
+    let report = run.shutdown().await;
+
+    let e2e = report.e2e.expect("Uniform workload даёт e2e-отчёт");
+    assert!(e2e.sent >= 5, "sent={}", e2e.sent);
+    assert_eq!(
+        e2e.delivered, e2e.sent,
+        "идеальные линки ⇒ полная доставка all-to-one (ratio={})",
+        e2e.delivery_ratio
+    );
+}
+
+/// `SimNet::disconnect`: после разрыва единственного ребра поток announce
+/// прекращается, после повторного `connect` — возобновляется.
+///
+/// Тест сознательно живёт на announce-уровне (транспортный примитив), а не
+/// на 1-1 LXMF-доставке: семантика 1-1 тела прямо сейчас переводится на
+/// secure-default (PQ-BODY-1 P1, fail-closed) — app-слой здесь проверяют
+/// workload-тесты выше.
+#[tokio::test(start_paused = true)]
+async fn disconnect_stops_delivery_reconnect_resumes() {
+    let scenario = Scenario {
+        seed: 5,
+        nodes: 2,
+        topology: Topology::Direct,
+        default_link: wired_link(),
+        link_overrides: Vec::new(),
+        duration_ms: 60_000,
+        workload: Workload::None,
+    };
+    let config_fn = |_: NodeId| fast_announce();
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn direct-2");
+
+    // Дождаться взаимной announce-конвергенции (обе стороны видят пира).
+    let b_dest = run.nodes[1].dest_hash;
+    let a_dest = run.nodes[0].dest_hash;
+    let mut a_sees_b = false;
+    let mut b_sees_a = false;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !(a_sees_b && b_sees_a) {
+            let (node, _, ev) = run.next_event().await.expect("events живы");
+            if let NodeEvent::AnnounceReceived {
+                destination_hash, ..
+            } = ev
+            {
+                if node == NodeId(0) && destination_hash == b_dest {
+                    a_sees_b = true;
+                }
+                if node == NodeId(1) && destination_hash == a_dest {
+                    b_sees_a = true;
+                }
+            }
+        }
+    })
+    .await
+    .expect("announce-конвергенция direct-2");
+
+    // Разрыв: пакеты «в полёте» долетают (по контракту disconnect) —
+    // даём им 2s осесть и сбрасываем очередь событий.
+    run.net.disconnect(NodeId(0), NodeId(1));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    while tokio::time::timeout(Duration::from_millis(1), run.next_event())
+        .await
+        .is_ok()
+    {}
+
+    // Announce тикает каждую 1s — отсутствие приёма за 10s = канал мёртв.
+    let got = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (node, _, ev) = run.next_event().await.expect("events живы");
+            if node == NodeId(0) {
+                if let NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } = ev
+                {
+                    if destination_hash == b_dest {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await;
+    assert!(
+        got.is_err(),
+        "после disconnect announce от B не должен доходить до A"
+    );
+
+    // Восстановление ребра: поток announce возобновляется.
+    run.net.connect(NodeId(0), NodeId(1), wired_link());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (node, _, ev) = run.next_event().await.expect("events живы");
+            if node == NodeId(0) {
+                if let NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } = ev
+                {
+                    if destination_hash == b_dest {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("после reconnect announce от B снова доходит до A");
+
+    run.shutdown().await;
+}
+
+/// Детерминизм: два прогона одного сценария с одним seed дают идентичные
+/// счётчики. До S1b нестабильно (std-часы в node.rs) — прогонять изолированно:
+/// `cargo test -p min-sim --test topology_sim -- --ignored --test-threads=1`.
+#[tokio::test(start_paused = true)]
+#[ignore = "S1b pending: детерминизм требует Clock-инъекции в node.rs (см. CONTINUITY SIM-1)"]
+async fn same_seed_same_counts() {
+    async fn one_run() -> (u64, u64) {
+        let scenario = Scenario {
+            seed: 42,
+            nodes: 4,
+            topology: Topology::FullMesh,
+            default_link: LinkModel {
+                loss_p: 0.1,
+                ..wired_link()
+            },
+            link_overrides: Vec::new(),
+            duration_ms: 20_000,
+            workload: Workload::Uniform {
+                warmup_ms: 10_000,
+                period_ms: 1_000,
+                payload_bytes: 64,
+                pairs: PairSelection::RandomPairs,
+            },
+        };
+        let config_fn = |_: NodeId| fast_announce();
+        let mut run = spawn_scenario(SpawnArgs {
+            scenario: &scenario,
+            config_fn: &config_fn,
+        })
+        .expect("spawn mesh-4");
+        run.run().await.expect("workload run");
+        let report = run.shutdown().await;
+        let e2e = report.e2e.expect("e2e");
+        (e2e.sent, e2e.delivered)
+    }
+
+    let first = one_run().await;
+    let second = one_run().await;
+    assert_eq!(first, second, "один seed ⇒ идентичные sent/delivered");
+}

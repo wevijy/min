@@ -29,7 +29,9 @@ impl VirtualClock {
 
     /// Сколько виртуальных миллисекунд прошло с `start()`.
     pub fn now_ms(&self) -> u64 {
-        Instant::now().saturating_duration_since(self.epoch).as_millis() as u64
+        Instant::now()
+            .saturating_duration_since(self.epoch)
+            .as_millis() as u64
     }
 }
 

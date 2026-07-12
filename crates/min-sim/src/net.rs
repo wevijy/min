@@ -49,7 +49,7 @@ fn id_of_addr(addr: TransportAddr) -> Option<NodeId> {
 }
 
 /// Нормализует пару узлов для симметричного ключа `links` (неориентированное ребро).
-fn edge_key(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
+pub(crate) fn edge_key(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
     if a <= b {
         (a, b)
     } else {
@@ -128,6 +128,30 @@ impl SimNet {
         }
     }
 
+    /// Разорвать ребро `a`—`b`: снять adjacency в обе стороны, убрать
+    /// `LinkModel`, эмитить `TransportEvent::PeerDisconnected` обоим
+    /// (зеркалит `connect`). Пакеты, уже запланированные к доставке
+    /// (`schedule_delivery` до разрыва), долетают — «в полёте» их разрыв
+    /// канала не отменяет (физическая семантика). Ребра нет — no-op.
+    pub fn disconnect(&self, a: NodeId, b: NodeId) {
+        let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+        if inner.links.remove(&edge_key(a, b)).is_none() {
+            return;
+        }
+        if let Some(peers) = inner.peers.get_mut(&a) {
+            peers.retain(|p| *p != b);
+        }
+        if let Some(peers) = inner.peers.get_mut(&b) {
+            peers.retain(|p| *p != a);
+        }
+        if let Some(tx) = inner.inboxes.get(&a) {
+            let _ = tx.send(TransportEvent::PeerDisconnected(synth_addr_transport(b)));
+        }
+        if let Some(tx) = inner.inboxes.get(&b) {
+            let _ = tx.send(TransportEvent::PeerDisconnected(synth_addr_transport(a)));
+        }
+    }
+
     pub(crate) fn addr_of(&self, id: NodeId) -> TransportAddr {
         synth_addr_transport(id)
     }
@@ -138,12 +162,20 @@ impl SimNet {
 
     /// Виртуальное время сети (мс с момента `SimNet::new`).
     pub fn now_ms(&self) -> u64 {
-        self.inner.lock().expect("SimNet mutex poisoned").clock.now_ms()
+        self.inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .clock
+            .now_ms()
     }
 
     /// Снимок метрик, накопленных на текущий момент.
     pub fn report(&self) -> SimReport {
-        self.inner.lock().expect("SimNet mutex poisoned").report.clone()
+        self.inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .report
+            .clone()
     }
 
     /// `from` шлёт `bytes` всем peer'ам, кроме `except` (если задан).
@@ -229,7 +261,11 @@ impl SimNet {
                     0
                 };
                 let dup = inner.rng.gen_bool(link.dup_p.clamp(0.0, 1.0));
-                (false, base_delay.saturating_add(jitter), if dup { 2 } else { 1 })
+                (
+                    false,
+                    base_delay.saturating_add(jitter),
+                    if dup { 2 } else { 1 },
+                )
             }
         };
         if drop_pkt {

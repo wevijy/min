@@ -13,14 +13,15 @@ path = "src/lib.rs"
 
 [dependencies]
 min-transport = { path = "../min-transport" }
-tokio = { workspace = true }
-rand = { workspace = true }
-tracing = { workspace = true }
-
-[dev-dependencies]
 min-node = { path = "../min-node" }
 min-identity = { path = "../min-identity" }
 min-store = { path = "../min-store" }
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true }
 tokio-util = { workspace = true }
+rand = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
 anyhow = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

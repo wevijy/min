@@ -23,12 +23,19 @@
 //! инъекция виртуальных часов в `min-node` — отдельный слайс (S1b, вне
 //! периметра SIM-1 S1).
 //!
-//! ## S1 scope
+//! ## S2 scope (текущий)
 //!
-//! 2 узла, один канал (`Topology::Direct`), без workload-генератора, без
-//! перцентильных метрик, без ретрансмит-счётчика. Carry → S2.
+//! Топологии line/ring/star/mesh/произвольный граф + per-edge
+//! [`LinkOverride`], harness ([`harness::spawn_scenario`]) — N реальных
+//! `node_loop` поверх одного [`SimNet`], workload-генератор
+//! ([`Workload::Uniform`]) с e2e-метриками и перцентилями
+//! ([`LatencyStats`]), duration-enforcement, [`SimNet::disconnect`].
+//! Carry: ретрансмит/announce-телеметрия из min-node
+//! (`NodeEvent::TelemetrySnapshot` — node.rs-слайс, после мержа PQ-BODY-1)
+//! и радио-модель/пресеты/schedule (S3).
 
 mod clock;
+pub mod harness;
 mod interface;
 mod link;
 mod net;
@@ -36,8 +43,9 @@ mod report;
 mod scenario;
 
 pub use clock::VirtualClock;
+pub use harness::{plain_send_lxmf, spawn_scenario, SimNodeHandle, SimRun, SpawnArgs};
 pub use interface::SimInterface;
 pub use link::LinkModel;
 pub use net::{NodeId, SimNet};
-pub use report::SimReport;
-pub use scenario::{Scenario, Topology, Workload};
+pub use report::{LatencyStats, RunReport, SimReport, WorkloadReport};
+pub use scenario::{LinkOverride, PairSelection, Scenario, ScenarioError, Topology, Workload};

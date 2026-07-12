@@ -45,11 +45,12 @@ async fn spawn_pair(seed: u64, link: LinkModel) -> Pair {
         seed,
         nodes: 2,
         topology: Topology::Direct,
-        links: link,
+        default_link: link,
+        link_overrides: Vec::new(),
         duration_ms: 30_000,
         workload: Workload::None,
     };
-    let (net, mut ifaces) = scenario.build();
+    let (net, mut ifaces) = scenario.build().expect("валидный Direct-сценарий");
     let iface_b = ifaces.pop().expect("scenario builds 2 ifaces (b)");
     let iface_a = ifaces.pop().expect("scenario builds 2 ifaces (a)");
 
@@ -195,11 +196,15 @@ async fn loopback_delivers_lxmf_with_ideal_link() {
         .await
         .unwrap();
 
-    let (content, verified) = tokio::time::timeout(Duration::from_secs(15), wait_lxmf(&mut pair.evb_rx))
-        .await
-        .expect("bob получил LxmfReceived");
+    let (content, verified) =
+        tokio::time::timeout(Duration::from_secs(15), wait_lxmf(&mut pair.evb_rx))
+            .await
+            .expect("bob получил LxmfReceived");
     assert_eq!(content, payload, "payload byte-equal через SimNet loopback");
-    assert!(verified, "signature verified (alice уже в path_table у bob)");
+    assert!(
+        verified,
+        "signature verified (alice уже в path_table у bob)"
+    );
 
     let report = pair.net.report();
     assert!(report.delivered >= 1, "SimReport.delivered >= 1");
