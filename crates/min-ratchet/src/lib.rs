@@ -58,6 +58,45 @@ pub enum RatchetError {
     UnexpectedBody { expected: &'static str },
     #[error("неподдерживаемый processed-content")]
     UnsupportedContent,
+    /// HUNT-C2: `authorize`-замыкание [`Session::apply_commit_gated`] отклонило
+    /// commit (автор не имеет прав на содержащееся Add/Remove-действие). Состояние
+    /// группы НЕ мутировано — staged-commit отброшен до merge.
+    #[error("commit не авторизован (актор не имеет прав на действие)")]
+    Unauthorized,
+}
+
+/// HUNT-C2: сводка того, ЧТО входящий commit сделает с составом группы, для
+/// app-layer authz ДО merge. Извлекается из `StagedCommit` после того, как
+/// openmls `process_message` уже проверил подпись/epoch/позицию коммиттера, но
+/// ПЕРЕД тем как изменение применено к дереву.
+///
+/// Идентичности — `Credential::serialized_content()` (в нашей конвенции
+/// `from_min_identity` = raw Ed25519-pubkey члена). Caller мапит их в LXMF
+/// dest_hash / роли своим носителем (`GroupEntry`).
+pub struct CommitAuthInfo {
+    /// Коммиттер (кто подписал commit) — `serialized_content()` его credential.
+    pub committer: Vec<u8>,
+    /// Credentials добавляемых членов (Add-proposals). Непусто ⇒ нужен `Invite`.
+    pub added: Vec<Vec<u8>>,
+    /// Credentials удаляемых членов (Remove-proposals), включая self-leave
+    /// (когда единственный removed == committer).
+    pub removed: Vec<Vec<u8>>,
+}
+
+impl CommitAuthInfo {
+    /// Commit добавляет хотя бы одного члена ⇒ требует `Invite`-права.
+    pub fn has_add(&self) -> bool {
+        !self.added.is_empty()
+    }
+
+    /// Удаляемые члены, КРОМЕ самого коммиттера (self-leave не требует `Kick`).
+    /// Каждый такой removed требует `can(actor, Kick, target_role)`.
+    pub fn removed_others(&self) -> impl Iterator<Item = &[u8]> {
+        self.removed
+            .iter()
+            .filter(move |c| c.as_slice() != self.committer.as_slice())
+            .map(Vec::as_slice)
+    }
 }
 
 fn lib_err<E: std::fmt::Display>(e: E) -> RatchetError {
@@ -482,6 +521,31 @@ impl Session {
     /// у себя НЕ нужно (и нельзя — own-commit не приходит через
     /// `process_message`).
     pub fn apply_commit(&mut self, commit_bytes: &[u8]) -> Result<(), RatchetError> {
+        // Ungated: применяет любой валидный commit (1:1-ratchet + тесты, где
+        // authz не нужна). Групповой receive-путь идёт через
+        // [`Session::apply_commit_gated`] (HUNT-C2 authz).
+        self.apply_commit_gated(commit_bytes, |_| true)
+    }
+
+    /// HUNT-C2: применяет commit, но лишь если `authorize(&CommitAuthInfo)` →
+    /// `true`. `process_message` уже проверил подпись/epoch/позицию коммиттера;
+    /// `authorize` добавляет app-layer проверку **авторитета** (роль автора
+    /// против Add/Remove-действия) — MLS сам ролей не несёт (RFC 9750),
+    /// поэтому без этого гейта ЛЮБОЙ член мог бы добавить/удалить кого угодно.
+    ///
+    /// `authorize` вызывается ПОСЛЕ построения `StagedCommit`, но ДО merge:
+    /// при отказе состояние группы остаётся нетронутым и возвращается
+    /// [`RatchetError::Unauthorized`]. Self-действия (rotate own key = update-
+    /// only commit; self-leave = removed == committer) caller обязан всегда
+    /// пропускать — они не несут `added`/`removed_others`.
+    pub fn apply_commit_gated<F>(
+        &mut self,
+        commit_bytes: &[u8],
+        authorize: F,
+    ) -> Result<(), RatchetError>
+    where
+        F: FnOnce(&CommitAuthInfo) -> bool,
+    {
         let msg_in = MlsMessageIn::tls_deserialize_exact(commit_bytes).map_err(codec_err)?;
         let protocol_message: ProtocolMessage = match msg_in.extract() {
             MlsMessageBodyIn::PublicMessage(pm) => pm.into(),
@@ -508,8 +572,41 @@ impl Session {
             RatchetError::Library("openmls panic in process_message (apply_commit)".into())
         })?
         .map_err(lib_err)?;
+        // Коммиттер — до `into_content` (оно поглощает `processed`).
+        let committer = processed.credential().serialized_content().to_vec();
         match processed.into_content() {
             ProcessedMessageContent::StagedCommitMessage(staged) => {
+                // Add-цели: credential каждого добавляемого key-package.
+                let added: Vec<Vec<u8>> = staged
+                    .add_proposals()
+                    .map(|p| {
+                        p.add_proposal()
+                            .key_package()
+                            .leaf_node()
+                            .credential()
+                            .serialized_content()
+                            .to_vec()
+                    })
+                    .collect();
+                // Remove-цели: credential leaf'а по индексу (ещё в дереве до merge).
+                let removed: Vec<Vec<u8>> = staged
+                    .remove_proposals()
+                    .filter_map(|p| {
+                        let idx = p.remove_proposal().removed();
+                        self.group
+                            .member(idx)
+                            .map(|c| c.serialized_content().to_vec())
+                    })
+                    .collect();
+                let info = CommitAuthInfo {
+                    committer,
+                    added,
+                    removed,
+                };
+                if !authorize(&info) {
+                    // Отказ ДО merge ⇒ группа не мутирована.
+                    return Err(RatchetError::Unauthorized);
+                }
                 self.group
                     .merge_staged_commit(&self.identity.provider, *staged)
                     .map_err(lib_err)?;

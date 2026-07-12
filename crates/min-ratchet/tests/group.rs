@@ -13,7 +13,7 @@
 //! secret-sharing) — осознанные **carries** A-S3, требуют отдельных
 //! архитектурных решений (см. RATCHET-1 entry в IMPROVEMENTS.md).
 
-use min_ratchet::{Identity, Session};
+use min_ratchet::{CommitAuthInfo, Identity, RatchetError, Session};
 
 #[test]
 fn three_party_round_trip() {
@@ -148,4 +148,87 @@ fn five_party_smoke() {
         });
         assert_eq!(pt, b"broadcast");
     }
+}
+
+// ── HUNT-C2: apply_commit_gated authz-примитив ──────────────────────────────
+
+#[test]
+fn apply_commit_gated_rejection_does_not_advance_epoch() {
+    // Отказ authorize срабатывает ДО merge_staged_commit ⇒ epoch/членство
+    // группы НЕ продвигаются (staged-commit отброшен). Отдельно: allow-путь
+    // применяет commit — доказан positive-control'ом в
+    // `three_party_round_trip` (apply_commit = gated(|_|true)).
+    let alice_id = Identity::new(b"alice").unwrap();
+    let bob_id = Identity::new(b"bob").unwrap();
+    let charlie_id = Identity::new(b"charlie").unwrap();
+    let bob_kp = bob_id.keypackage().unwrap();
+    let charlie_kp = charlie_id.keypackage().unwrap();
+
+    let mut alice = Session::create_group(alice_id).unwrap();
+    let add_bob = alice.add_member(&bob_kp).unwrap();
+    let mut bob = Session::join_from_welcome(bob_id, &add_bob.welcome).unwrap();
+    let epoch_before = bob.current_epoch();
+
+    let add_charlie = alice.add_member(&charlie_kp).unwrap();
+
+    // gate → false ⇒ Unauthorized, epoch не двигается.
+    let err = bob
+        .apply_commit_gated(&add_charlie.commit, |_| false)
+        .unwrap_err();
+    assert!(
+        matches!(err, RatchetError::Unauthorized),
+        "отказ должен вернуть Unauthorized, получено {err:?}"
+    );
+    assert_eq!(
+        bob.current_epoch(),
+        epoch_before,
+        "reject не должен продвигать epoch (merge не вызван)"
+    );
+}
+
+#[test]
+fn commit_auth_info_reports_add_target() {
+    // Add-commit несёт непустой committer + один added, removed пуст.
+    let alice_id = Identity::new(b"alice").unwrap();
+    let bob_id = Identity::new(b"bob").unwrap();
+    let charlie_id = Identity::new(b"charlie").unwrap();
+    let bob_kp = bob_id.keypackage().unwrap();
+    let charlie_kp = charlie_id.keypackage().unwrap();
+
+    let mut alice = Session::create_group(alice_id).unwrap();
+    let add_bob = alice.add_member(&bob_kp).unwrap();
+    let mut bob = Session::join_from_welcome(bob_id, &add_bob.welcome).unwrap();
+    let add_charlie = alice.add_member(&charlie_kp).unwrap();
+
+    let mut committer = Vec::new();
+    let mut added_len = usize::MAX;
+    let mut removed_len = usize::MAX;
+    bob.apply_commit_gated(&add_charlie.commit, |info| {
+        committer = info.committer.clone();
+        added_len = info.added.len();
+        removed_len = info.removed.len();
+        true
+    })
+    .unwrap();
+    assert!(!committer.is_empty(), "committer credential присутствует");
+    assert_eq!(added_len, 1, "ровно один added (charlie)");
+    assert_eq!(removed_len, 0, "add-commit ничего не удаляет");
+}
+
+#[test]
+fn commit_auth_info_removed_others_excludes_committer() {
+    // Self-leave (removed == committer) исключается из removed_others ⇒
+    // caller не требует Kick-права на self-действие.
+    let info = CommitAuthInfo {
+        committer: vec![1, 2, 3],
+        added: vec![],
+        removed: vec![vec![1, 2, 3], vec![9, 9]],
+    };
+    let others: Vec<&[u8]> = info.removed_others().collect();
+    assert_eq!(
+        others,
+        vec![&[9u8, 9u8][..]],
+        "committer-self исключён, чужой remove остаётся"
+    );
+    assert!(!info.has_add());
 }

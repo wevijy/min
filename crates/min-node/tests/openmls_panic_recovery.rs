@@ -85,7 +85,7 @@ fn registry_apply_commit_recovers_from_openmls_panic() {
     // не panic. Оборачиваем выполнение в catch_unwind, чтобы test'овый
     // harness падал именно на этом utверждении.
     let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        reg.apply_commit_for_group(&[0u8; 4], &mut store)
+        reg.apply_commit_for_group(&[0u8; 4], &[0u8; 16], &[0u8; 16], &mut store)
     }));
     assert!(
         panic_result.is_ok(),

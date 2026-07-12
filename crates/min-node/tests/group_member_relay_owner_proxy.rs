@@ -166,8 +166,9 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         .unwrap()
         .unwrap();
     // Bob применяет commit → теперь current member на новой epoch'е.
+    // HUNT-C2: actor = owner (alice_id) ⇒ owner-pin авторизует Add.
     bob_reg
-        .apply_commit_for_group(&out_c.commit_bytes, &mut bob_store)
+        .apply_commit_for_group(&out_c.commit_bytes, &alice_id, &alice_id, &mut bob_store)
         .unwrap()
         .unwrap();
     assert!(bob_reg.am_member_of(&gid));

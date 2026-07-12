@@ -533,7 +533,14 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // drop (либо stale, либо commit для группы где нас нет).
     // SEC-5 strip уже отбросил unverified-commit на уровне `from_parsed`.
     if let Some(commit_bytes) = lxmf.mls_commit.as_deref() {
-        match group_registry.apply_commit_for_group(commit_bytes, store) {
+        // HUNT-C2: actor = LXMF-отправитель commit'а. `owner_dest_hash` пишется
+        // из `source_hash` welcome'а ⇒ owner-commit'ы напрямую пройдут owner-pin.
+        match group_registry.apply_commit_for_group(
+            commit_bytes,
+            &lxmf.source_hash,
+            &lxmf.source_hash,
+            store,
+        ) {
             Ok(Some(out)) => {
                 emit(
                     tx,

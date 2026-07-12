@@ -110,7 +110,12 @@ fn make_fixture() -> Fixture {
         .unwrap()
         .unwrap();
     bob_reg
-        .handle_welcome(&bob, &out_b.welcome_bytes, None, &mut bob_store)
+        .handle_welcome(
+            &bob,
+            &out_b.welcome_bytes,
+            Some(alice.public().hash()),
+            &mut bob_store,
+        )
         .unwrap();
 
     // Alice adds Carol → производит welcome_bytes_for_carol + commit для Bob.
@@ -126,8 +131,15 @@ fn make_fixture() -> Fixture {
         .unwrap()
         .unwrap();
     // Bob применяет commit → теперь Bob на epoch=2 (current member).
+    // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add.
+    let alice_owner = alice.public().hash();
     bob_reg
-        .apply_commit_for_group(&out_c.commit_bytes, &mut bob_store)
+        .apply_commit_for_group(
+            &out_c.commit_bytes,
+            &alice_owner,
+            &alice_owner,
+            &mut bob_store,
+        )
         .unwrap()
         .unwrap();
     assert!(bob_reg.am_member_of(&gid));

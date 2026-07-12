@@ -1724,9 +1724,27 @@ impl GroupRegistry {
     /// уровне `LxmfOutcome::from_parsed`. OpenMLS `process_message`
     /// внутренне проверяет sender-signature (Ed25519 credential)
     /// + epoch + position.
+    ///
+    /// **HUNT-C2 authz:** MLS сам ролей не несёт (RFC 9750) ⇒ `process_message`
+    /// подтверждает лишь ЧТО commit подписан валидным членом, но НЕ вправе ли
+    /// он менять состав. Без гейта любой член мог бы добавить/удалить кого
+    /// угодно. Здесь `actor_dest`/`actor_identity` (LXMF-отправитель commit'а,
+    /// mirror `apply_member_block`) резолвятся в роль (owner-pin → `role_table`
+    /// → дефолт `Member`), и через [`Session::apply_commit_gated`] каждое
+    /// Add-/Remove-действие проверяется `can`-матрицей ДО merge. Self-действия
+    /// (rotate own key = update-only; self-leave = removed == committer)
+    /// проходят всегда. Отказ ⇒ silent drop (группа не мутирована).
+    ///
+    /// Роль цели Remove резолвится credential→dest_hash через
+    /// `dest_hash_map`; на sparse-map (welcomed-member) неизвестная цель =
+    /// `Member` — actor-гейт всё равно держит (Member не имеет `Kick`), но
+    /// иерархия admin↔owner на Remove = residual (carry
+    /// `[F8-admin-remove-opportunistic-map]`).
     pub fn apply_commit_for_group(
         &mut self,
         commit_bytes: &[u8],
+        actor_dest: &[u8; 16],
+        actor_identity: &[u8; 16],
         store: &mut min_store::Store,
     ) -> Result<Option<HandleCommitOut>, GroupRegistryError> {
         let group_id = match min_ratchet::peek_group_id(commit_bytes) {
@@ -1737,7 +1755,65 @@ impl GroupRegistry {
             return Ok(None); // не наша группа / stale
         };
 
-        entry.session.apply_commit(commit_bytes)?;
+        // actor: owner-pin (mixed LXMF dest / identity_hash) → role_table →
+        // Member (дефолт ⇒ форж/непривилегированный не авторизован).
+        let actor_role = if entry.owner_dest_hash == Some(*actor_dest)
+            || entry.owner_dest_hash == Some(*actor_identity)
+        {
+            Role::Owner
+        } else {
+            entry
+                .role_table
+                .get(actor_dest)
+                .map(|(r, _)| *r)
+                .unwrap_or(Role::Member)
+        };
+        let ctx = GroupCtx {
+            openness: entry.openness,
+            kind: GroupKind::Group,
+        };
+        let owner = entry.owner_dest_hash;
+        // Клонируем носители ролей в локали: closure не должен держать &entry,
+        // пока entry.session мутабельно занят apply_commit_gated. Commit'ы
+        // редки ⇒ цена клона ок.
+        let dest_hash_map = entry.dest_hash_map.clone();
+        let role_table = entry.role_table.clone();
+
+        let gate = |info: &min_ratchet::CommitAuthInfo| -> bool {
+            // Add ⇒ актору нужен Invite (учитывает Openness через ctx).
+            if info.has_add() && !can(actor_role, Action::Invite, None, ctx) {
+                return false;
+            }
+            // Remove чужого ⇒ Kick с иерархией против роли цели.
+            for removed_cred in info.removed_others() {
+                let target_dest = dest_hash_map
+                    .iter()
+                    .find(|(_, cred)| cred.as_slice() == removed_cred)
+                    .map(|(dh, _)| *dh);
+                let target_role = match target_dest {
+                    Some(dh) if owner == Some(dh) => Role::Owner,
+                    Some(dh) => role_table.get(&dh).map(|(r, _)| *r).unwrap_or(Role::Member),
+                    None => Role::Member,
+                };
+                if !can(actor_role, Action::Kick, Some(target_role), ctx) {
+                    return false;
+                }
+            }
+            true
+        };
+
+        match entry.session.apply_commit_gated(commit_bytes, gate) {
+            Ok(()) => {}
+            Err(RatchetError::Unauthorized) => {
+                tracing::warn!(
+                    group = %hex::encode(&group_id),
+                    actor = %hex::encode(actor_dest),
+                    "HUNT-C2: входящий commit отклонён — актор не вправе Add/Remove; drop",
+                );
+                return Ok(None);
+            }
+            Err(e) => return Err(GroupRegistryError::Ratchet(e)),
+        }
         let new_epoch = entry.session.current_epoch();
 
         let session_blob = entry.session.snapshot()?;

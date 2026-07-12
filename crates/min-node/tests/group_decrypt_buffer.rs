@@ -38,7 +38,12 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
         .expect("kp_resp")
         .expect("Some");
     bob_reg
-        .handle_welcome(&bob, &out_bob.welcome_bytes, None, &mut bob_store)
+        .handle_welcome(
+            &bob,
+            &out_bob.welcome_bytes,
+            Some(alice.public().hash()),
+            &mut bob_store,
+        )
         .expect("bob welcome");
     // Alice + Bob теперь оба на epoch=1.
     assert_eq!(alice_reg.session_mut(&gid).unwrap().current_epoch(), 1);
@@ -83,8 +88,15 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     assert_eq!(bob_reg.buffered_count(), 1);
 
     // 7. Через какое-то время Alice'ов Commit доходит → Bob applies → epoch=2.
+    // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add.
+    let alice_owner = alice.public().hash();
     bob_reg
-        .apply_commit_for_group(&out_carol.commit_bytes, &mut bob_store)
+        .apply_commit_for_group(
+            &out_carol.commit_bytes,
+            &alice_owner,
+            &alice_owner,
+            &mut bob_store,
+        )
         .expect("apply_commit")
         .expect("Some");
     assert_eq!(bob_reg.session_mut(&gid).unwrap().current_epoch(), 2);
@@ -130,7 +142,12 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         .unwrap()
         .unwrap();
     bob_reg
-        .handle_welcome(&bob, &out_b.welcome_bytes, None, &mut bob_store)
+        .handle_welcome(
+            &bob,
+            &out_b.welcome_bytes,
+            Some(alice.public().hash()),
+            &mut bob_store,
+        )
         .unwrap();
     let carol_src: [u8; 16] = carol.public().hash();
     alice_reg
@@ -141,8 +158,15 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         .handle_kp_response(carol_src, &carol_kp, &mut alice_store)
         .unwrap()
         .unwrap();
+    // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add.
+    let alice_owner = alice.public().hash();
     bob_reg
-        .apply_commit_for_group(&out_c.commit_bytes, &mut bob_store)
+        .apply_commit_for_group(
+            &out_c.commit_bytes,
+            &alice_owner,
+            &alice_owner,
+            &mut bob_store,
+        )
         .unwrap()
         .unwrap();
     carol_reg
