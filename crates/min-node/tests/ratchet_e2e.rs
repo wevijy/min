@@ -477,3 +477,182 @@ async fn secure_session_2node_miss_then_resume() {
     let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
     bcoll.abort();
 }
+
+/// PQ-BODY-1 P1b load-bearing gate: **флип дефолта** — обычный
+/// `NodeCommand::SendLxmf` (НЕ `SendLxmfSecure`, `channel_id_hex==None`, БЕЗ
+/// предварительного `EstablishSecureSession`) для 1-1 dest'а роутится через
+/// secure-MLS: node_loop авто-establish'ит Link и доставляет тело поверх
+/// ratchet'а. Проверяем: (a) отправка САМА триггерит
+/// `SecureSessionEstablished` (auto-establish — раньше это делал только явный
+/// `EstablishSecureSession`); (b) bob получает тело byte-equal (флаш очереди
+/// на Established через `secure_flush_tick`). Если бы флип не работал —
+/// сообщение ушло бы opportunistic'ом БЕЗ `SecureSessionEstablished`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn secure_default_flip_1to1_auto_establish_and_deliver() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let alice_id_hash = alice.public().hash();
+    let bob_dest_hash = bob_lxmf.hash;
+
+    // --- node-B (responder) ---
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let addr = server.local_addr.to_string();
+    let store_b = Store::open(tmp_db("flip-b"), None).unwrap();
+    let cancel_b = CancellationToken::new();
+    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let ctx_b = NodeContext {
+        identity_name: "bob".to_string(),
+        me: bob,
+        my_lxmf_dest: bob_lxmf.clone(),
+        my_propagation_dest: None,
+        store: store_b,
+        seconds: 0,
+        config: fast_announce_config(),
+        events_tx: Some(min_node::EventSink::test(evb_tx)),
+        shutdown: Some(cancel_b.clone()),
+        commands: None,
+    };
+    let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
+
+    let (b_tx, mut b_rx) = mpsc::channel::<BMsg>(32);
+    let bcoll = tokio::spawn(async move {
+        while let Some(ev) = evb_rx.recv().await {
+            match ev {
+                NodeEvent::AnnounceReceived { identity_hash, .. }
+                    if identity_hash == alice_id_hash =>
+                {
+                    let _ = b_tx.send(BMsg::AliceAnnounced).await;
+                }
+                NodeEvent::SecureSessionEstablished { dest_hash, role } => {
+                    let _ = b_tx
+                        .send(BMsg::SecureEstablished {
+                            dest: dest_hash,
+                            role,
+                        })
+                        .await;
+                }
+                NodeEvent::LxmfReceived {
+                    content, verified, ..
+                } => {
+                    let _ = b_tx.send(BMsg::Lxmf { content, verified }).await;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // --- node-A (initiator) ---
+    let client = connect_persistent(&addr, None).await.expect("connect");
+    let store_a = Store::open(tmp_db("flip-a"), None).unwrap();
+    let cancel_a = CancellationToken::new();
+    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
+    let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
+    let ctx_a = NodeContext {
+        identity_name: "alice".to_string(),
+        me: alice,
+        my_lxmf_dest: alice_lxmf,
+        my_propagation_dest: None,
+        store: store_a,
+        seconds: 0,
+        config: fast_announce_config(),
+        events_tx: Some(min_node::EventSink::test(eva_tx)),
+        shutdown: Some(cancel_a.clone()),
+        commands: Some(cmd_rx),
+    };
+    let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
+
+    // 1. Path HIT (alice знает bob) — precond для HIT auto-establish.
+    let saw_bob = async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                }) if destination_hash == bob_dest_hash => break,
+                Some(_) => continue,
+                None => panic!("node-A events закрылся"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), saw_bob)
+        .await
+        .expect("path HIT bob");
+
+    // 2. Bob узнаёт alice (identity-binding precond для secure handshake).
+    let saw_alice = async {
+        loop {
+            match b_rx.recv().await {
+                Some(BMsg::AliceAnnounced) => break,
+                Some(_) => continue,
+                None => panic!("node-B коллектор закрыт"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), saw_alice)
+        .await
+        .expect("alice announce принят bob'ом");
+
+    // 3. ФЛИП: обычный SendLxmf (channel None) БЕЗ EstablishSecureSession.
+    let body = b"default send goes secure now";
+    cmd_tx
+        .send(NodeCommand::SendLxmf {
+            send_id: "flip-1".to_string(),
+            recipient_hash: bob_dest_hash,
+            title: Vec::new(),
+            content: body.to_vec(),
+            ttl_secs: None,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+            channel_id_hex: None,
+            rel_from_hex: None,
+        })
+        .await
+        .unwrap();
+
+    // 4. Отправка САМА подняла secure session (флип: раньше нужен был явный
+    //    EstablishSecureSession). node-A видит Established как Initiator.
+    let alice_established = async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::SecureSessionEstablished { dest_hash, role })
+                    if dest_hash == bob_dest_hash =>
+                {
+                    assert_eq!(role, LinkRole::Initiator, "alice = Initiator");
+                    break;
+                }
+                Some(NodeEvent::SecureSessionFailed { reason, .. }) => {
+                    panic!("alice SecureSessionFailed: {reason}");
+                }
+                Some(_) => continue,
+                None => panic!("alice events closed"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), alice_established)
+        .await
+        .expect("auto-establish от SendLxmf (флип)");
+
+    // 5. Тело доходит byte-equal через ratchet (флаш очереди на Established).
+    let got = async {
+        loop {
+            match b_rx.recv().await {
+                Some(BMsg::Lxmf { content, verified }) => break (content, verified),
+                Some(_) => continue,
+                None => panic!("bob coll closed"),
+            }
+        }
+    };
+    let (content, verified) = tokio::time::timeout(Duration::from_secs(20), got)
+        .await
+        .expect("bob LxmfReceived (secure default path)");
+    assert_eq!(content, body, "P1b: тело 1-1 byte-equal через secure-MLS");
+    assert!(verified, "P1b: secure LXMF подпись verified");
+
+    cancel_a.cancel();
+    cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), join_a).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
+    bcoll.abort();
+}

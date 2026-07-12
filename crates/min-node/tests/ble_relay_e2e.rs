@@ -1,7 +1,12 @@
-//! Шаг 6 S6a — **load-bearing proof user-требования**: пакет с
-//! BLE-only ноды транзитит dual-transport relay-ноду (BLE+Wi-Fi) и
-//! приходит на Wi-Fi-only ноду. «Пользователь включает bluetooth И
-//! wifi и передаёт сигнал любым из транспортов».
+//! Шаг 6 S6a relay-механизм + **PQ-BODY-1 P1b fail-closed граница**: релей
+//! (BLE+Wi-Fi dual-transport) по-прежнему форвардит announce/path кросс-iface
+//! (взаимное path-обучение A↔C через B — проверяется), НО после флипа дефолта
+//! тело 1-1 больше НЕ транзитит релей opportunistic'ом: оно роутится через
+//! secure-MLS, а secure-Link НЕ релеится (`node.rs` LinkRequest/LinkProof
+//! point-to-point) ⇒ 1-1-через-релей = **carry** (secure-Link-over-relay —
+//! отдельный слайс). Здесь гейтим fail-closed-ГАРАНТИЮ: релей НЕ утекает тело
+//! 1-1 в opportunistic (C не получает LXMF). Прямая 1-1 (цель прототипа) —
+//! `ratchet_e2e::secure_default_flip_*`.
 //!
 //! Топология (3 ПОЛНЫХ `node_loop`):
 //!   A = MultiTransport[Iface::Ble]            (BLE-only, пир = B)
@@ -9,13 +14,6 @@
 //!                                             (dual-transport RELAY)
 //!   C = MultiTransport[Iface::Client → B]     (Wi-Fi/TCP-only)
 //!
-//! Поток A→C: C/A announce → B релеит кросс-iface (BLE↔TCP) →
-//! взаимное path-обучение → A шлёт LXMF → A→B по BLE →
-//! B `prepare_relayed_data` → `broadcast_except` out TCP → C
-//! `LxmfReceived` byte-exact+verified. G9 (S2.5) гасит relay-петлю.
-//!
-//! Это валидирует то, что `multi_g9` проверял лишь механизм
-//! (`broadcast_except` dedup): сам relay-путь через `node_loop`.
 //! Эмулятор/железо НЕ нужны (S6b = физ-радио honest-boundary).
 
 use std::time::Duration;
@@ -48,7 +46,7 @@ fn fast_announce(relay: bool) -> Config {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-async fn lxmf_relays_ble_to_wifi_via_dual_transport_node() {
+async fn relay_forwards_announce_but_1to1_body_is_fail_closed() {
     let a_id = PrivateIdentity::generate();
     let b_id = PrivateIdentity::generate();
     let c_id = PrivateIdentity::generate();
@@ -155,7 +153,10 @@ async fn lxmf_relays_ble_to_wifi_via_dual_transport_node() {
         .await
         .expect("C должен узнать A через TCP-relay от B (BLE→Wi-Fi)");
 
-    // 3. A шлёт LXMF к C. Путь: A→B (BLE), B relay→ C (TCP).
+    // 3. A шлёт обычный 1-1 SendLxmf к C. После P1b это перехватывается
+    //    secure-роутингом: A пытается поднять secure-Link к C. LinkRequest/
+    //    LinkProof НЕ релеятся (point-to-point) ⇒ Link через релей B не
+    //    встаёт ⇒ тело fail-closed'ится (carry), НЕ утекает opportunistic'ом.
     let payload = b"relayed across bluetooth and wifi".to_vec();
     cmd_tx
         .send(NodeCommand::SendLxmf {
@@ -173,24 +174,25 @@ async fn lxmf_relays_ble_to_wifi_via_dual_transport_node() {
         .await
         .unwrap();
 
-    // 4. C обязан получить LXMF байт-в-байт + verified — пакет
-    //    реально прошёл BLE→relay→Wi-Fi.
-    let (content, verified) = tokio::time::timeout(Duration::from_secs(40), async {
+    // 4. FAIL-CLOSED ГАРАНТИЯ: C НЕ должен получить тело 1-1 через релей —
+    //    ни secure (Link не релеится), ни opportunistic (флип запретил
+    //    fallback). Любой `LxmfReceived` в окне = утечка в opportunistic =
+    //    провал fail-closed. Дренируем announce (A анонсит каждую 1s).
+    //    Окно 8s ≫ opportunistic-доставки (<1s если бы утекло).
+    let leaked = tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             match evc_rx.recv().await {
-                Some(NodeEvent::LxmfReceived {
-                    content, verified, ..
-                }) => break (content, verified),
+                Some(NodeEvent::LxmfReceived { .. }) => break true,
                 Some(_) => continue,
-                None => panic!("C коллектор закрыт до LXMF"),
+                None => break false,
             }
         }
     })
-    .await
-    .expect("C не получил LXMF через dual-transport relay за 40s");
-
-    assert_eq!(content, payload, "LXMF байт-в-байт через BLE→relay→Wi-Fi");
-    assert!(verified, "подпись A verified у C (A узнан через relay)");
+    .await;
+    assert!(
+        leaked.is_err(),
+        "P1b fail-closed нарушён: C получил тело 1-1 через релей (opportunistic-утечка)"
+    );
 
     cancel_a.cancel();
     cancel_b.cancel();

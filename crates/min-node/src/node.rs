@@ -59,6 +59,27 @@ struct PathWaiter {
     files: Vec<(String, Vec<u8>)>,
 }
 
+/// PQ-BODY-1 P1b: 1-1 LXMF-сообщение, ждущее Established secure-MLS сессии
+/// (флип дефолта: тело 1-1 идёт через secure, НЕ opportunistic). Держим
+/// plaintext-параметры in-memory — MLS-ct нельзя персистить для replay
+/// (ratchet advance per encrypt). `outbox_id` = строка с ПУСТЫМ payload,
+/// promoted в `in_flight` (durability + UI-история); на рестарт startup-
+/// replay видит empty payload → `mark_dead` (fail-closed: НИКОГДА не
+/// уходит opportunistic). Флашится в [`SECURE_FLUSH_TICK_MS`]-тике когда
+/// `is_established`; establish-timeout ([`SECURE_SEND_ESTABLISH_TTL`]) →
+/// `Failed` + outbox `mark_dead`.
+struct PendingSecureSend {
+    send_id: String,
+    outbox_id: i64,
+    title: Vec<u8>,
+    content: Vec<u8>,
+    ttl_secs: Option<u32>,
+    reply_quote: Option<String>,
+    image: Option<(String, Vec<u8>)>,
+    files: Vec<(String, Vec<u8>)>,
+    enqueued_at: tokio::time::Instant,
+}
+
 /// Pending path-разрешение для одного destination. Phase 3d: несколько
 /// конкурентных `send_lxmf` на ОДИН неизвестный dest разделяют одну
 /// path-резолюцию — единый in-flight PathRequest и общий retry-clock.
@@ -128,6 +149,19 @@ const RATCHET_LINK_TTL: Duration = Duration::from_secs(10);
 /// `EstablishSecureSession` (MISS). Path не резолвится за окно →
 /// `SecureSessionFailed`. Зеркало pathfinder PATH_REQUEST-семантики.
 const RATCHET_ESTABLISH_PATH_TTL: Duration = Duration::from_secs(15);
+
+/// PQ-BODY-1 P1b: период flush-тика очереди `pending_secure_send`. Короткий
+/// (250ms) ⇒ flush практически мгновенный после Established, но не грузит CPU
+/// холостыми wakeup'ами. Тик ищет dest'ы, ставшие `is_established`, дренит их
+/// очередь через secure-send; параллельно эвиктит записи старше
+/// [`SECURE_SEND_ESTABLISH_TTL`] в `Failed` (establish не случился).
+const SECURE_FLUSH_TICK_MS: u64 = 250;
+
+/// PQ-BODY-1 P1b: сколько ждём Established, прежде чем считать secure-send
+/// провалившимся. Покрывает оба пути авто-establish (HIT direct-Link +
+/// MISS path-resolve→Link); > суммы [`RATCHET_ESTABLISH_PATH_TTL`] (path) и
+/// [`RATCHET_LINK_TTL`] (LP), чтобы не отсечь легитимный медленный handshake.
+const SECURE_SEND_ESTABLISH_TTL: Duration = Duration::from_secs(30);
 
 /// Период wakeup-тика для проверки `pending_path` deadline'ов. Точные
 /// deadlines хранятся в `PathPhase` — тик лишь периодически просыпается
@@ -1826,6 +1860,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // A-S4c2-miss-resume: dest'ы с отложенным EstablishSecureSession, ждущие
     // path-resolution (MISS). Resume на AnnounceReceived; TTL-эвикт в тике.
     let mut pending_secure_establish: HashMap<[u8; 16], tokio::time::Instant> = HashMap::new();
+    // PQ-BODY-1 P1b: очередь 1-1 LXMF-сообщений, ждущих Established secure-MLS
+    // сессии (флип дефолта: тело 1-1 = secure, fail-closed без opportunistic-
+    // fallback). Ключ = dest_hash. Флашится в `secure_flush_tick` когда сессия
+    // Established; establish-timeout → Failed. Каналы/группы сюда НЕ попадают
+    // (перехват только при channel_id_hex==None).
+    let mut pending_secure_send: HashMap<[u8; 16], Vec<PendingSecureSend>> = HashMap::new();
     // GROUP-FS F4 + [F-group-restart-restore]: MLS-группы registry создан и
     // восстановлен (sealed mls_groups → active GroupEntry) в boot-spawn_blocking
     // выше — без этой проводки группы не переживают рестарт узла. Skip-
@@ -1841,6 +1881,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     group_pending_tick.tick().await; // skip immediate
     let mut path_retry_tick = tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
+    // PQ-BODY-1 P1b: flush-тик очереди отложенных secure 1-1 сообщений.
+    let mut secure_flush_tick = tokio::time::interval(Duration::from_millis(SECURE_FLUSH_TICK_MS));
+    secure_flush_tick.tick().await; // skip immediate fire
 
     // Stage-4 Phase 3c: startup replay — поднимаем outbox после рестарта.
     // resurrect_in_flight + list_pending + emit Queued + process_outbox_row
@@ -2002,6 +2045,57 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     // SendLxmfSecure), владение Store возвращается из хелпера.
                     if let NodeCommand::DekUnlock { dek } = command {
                         store = handle_dek_unlock(dek, Arc::clone(&me), store, &events_tx).await;
+                        continue;
+                    }
+                    // PQ-BODY-1 P1b: флип дефолта — тело 1-1 (channel_id_hex==None)
+                    // роутится через secure-MLS (fail-closed, БЕЗ opportunistic-
+                    // fallback). Channel-посты (channel_id_hex==Some) проваливаются
+                    // в handle_command → прежний opportunistic путь (отдельный
+                    // namespace, целы). Перехват здесь — mirror SendLxmfSecure:
+                    // secure-send нужен owned Store/RatchetRegistry для spawn_blocking
+                    // encrypt (недостижимо через &mut god-сигнатуры handle_command).
+                    if let NodeCommand::SendLxmf {
+                        channel_id_hex: None,
+                        ..
+                    } = &command
+                    {
+                        let NodeCommand::SendLxmf {
+                            send_id,
+                            recipient_hash,
+                            title,
+                            content,
+                            ttl_secs,
+                            reply_quote,
+                            image,
+                            files,
+                            ..
+                        } = command
+                        else {
+                            unreachable!("подтверждено паттерном выше")
+                        };
+                        let (st, reg) = handle_send_lxmf_secure_routed(
+                            send_id,
+                            recipient_hash,
+                            title,
+                            content,
+                            ttl_secs,
+                            reply_quote,
+                            image,
+                            files,
+                            &me,
+                            store,
+                            ratchet_registry,
+                            &link_registry,
+                            &transport,
+                            &events_tx,
+                            &mut pending_secure_send,
+                            &mut pending_ratchet_links,
+                            &mut pending_secure_establish,
+                            &path_table,
+                        )
+                        .await;
+                        store = st;
+                        ratchet_registry = reg;
                         continue;
                     }
                     handle_command(
@@ -2383,6 +2477,84 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         }
                     }
                     Err(e) => warn!(error = %e, "outbox_list_pending failed on tick"),
+                }
+            }
+
+            _ = secure_flush_tick.tick() => {
+                // PQ-BODY-1 P1b: flush очереди отложенных secure 1-1 сообщений.
+                // (1) dest'ы, ставшие Established → дреним очередь через
+                // handle_send_secure (size-gate + MLS encrypt + Link-broadcast,
+                // owned Store/registry move-return — тот же путь, что opt-in
+                // SendLxmfSecure). (2) записи старше SECURE_SEND_ESTABLISH_TTL и
+                // всё ещё не Established → Failed + outbox mark_dead (establish не
+                // случился за окно; fail-closed, НЕТ opportunistic-fallback для
+                // тела 1-1). TTL(30s) > path(15s)+LP(10s), поэтому покрывает и
+                // restore→vanilla fallback-ретрай (даём handshake'у дозреть).
+                if !pending_secure_send.is_empty() {
+                    let ready: Vec<[u8; 16]> = pending_secure_send
+                        .keys()
+                        .filter(|d| ratchet_registry.is_established(d))
+                        .copied()
+                        .collect();
+                    for dest in ready {
+                        let Some(queue) = pending_secure_send.remove(&dest) else {
+                            continue;
+                        };
+                        for item in queue {
+                            let (st, reg) = handle_send_secure(
+                                item.send_id,
+                                dest,
+                                item.title,
+                                item.content,
+                                item.ttl_secs,
+                                item.reply_quote,
+                                item.image,
+                                item.files,
+                                &me,
+                                store,
+                                ratchet_registry,
+                                &link_registry,
+                                &transport,
+                                &events_tx,
+                            )
+                            .await;
+                            store = st;
+                            ratchet_registry = reg;
+                        }
+                    }
+                    let now = tokio::time::Instant::now();
+                    let expired: Vec<[u8; 16]> = pending_secure_send
+                        .iter()
+                        .filter(|(d, q)| {
+                            !ratchet_registry.is_established(d)
+                                && q.iter().any(|i| {
+                                    now.duration_since(i.enqueued_at)
+                                        > SECURE_SEND_ESTABLISH_TTL
+                                })
+                        })
+                        .map(|(d, _)| *d)
+                        .collect();
+                    for dest in expired {
+                        let Some(queue) = pending_secure_send.remove(&dest) else {
+                            continue;
+                        };
+                        for item in queue {
+                            if let Err(e) =
+                                store.outbox_mark_dead(item.outbox_id, "secure establish timeout")
+                            {
+                                warn!(error = %e, outbox_id = item.outbox_id,
+                                    "P1b: mark_dead on establish-timeout failed");
+                            }
+                            emit(&events_tx, NodeEvent::SendReceipt {
+                                send_id: item.send_id,
+                                status: SendStatus::Failed {
+                                    reason: "secure session establish timeout \
+                                             (fail-closed, no opportunistic fallback)"
+                                        .into(),
+                                },
+                            });
+                        }
+                    }
                 }
             }
 
@@ -3858,6 +4030,206 @@ async fn handle_dek_unlock(
         emit(events_tx, ev);
     }
     store
+}
+
+/// PQ-BODY-1 P1b: роутинг тела 1-1 (`SendLxmf`, `channel_id_hex==None`) через
+/// secure-MLS — флип дефолта (было: opportunistic X25519-only). Перехват в
+/// `node_loop` до `handle_command` (owned Store/RatchetRegistry для
+/// spawn_blocking encrypt). Логика:
+/// 1. Персист в outbox с ПУСТЫМ payload + promote `in_flight` — fail-closed-
+///    якорь: startup-replay такую строку `mark_dead`'ит, НЕ шлёт opportunistic
+///    (тело 1-1 НИКОГДА не деградирует до classical). Производные (title/ttl/
+///    reply/attach) — в колонках, для UI-истории.
+/// 2. Established уже сейчас → secure-send немедленно (`handle_send_secure`).
+/// 3. Иначе → enqueue в `pending_secure_send` + авто-establish на ПЕРВОМ item'е
+///    для dest'а (HIT `initiate_ratchet_link` / MISS PathRequest +
+///    `pending_secure_establish`); флаш — в `secure_flush_tick` по Established.
+///
+/// НЕТ opportunistic-fallback для тела 1-1 (fail-closed, red-line PQ-BODY-1).
+/// Каналы/группы сюда не попадают (перехват только `channel_id_hex==None`).
+#[allow(clippy::too_many_arguments)]
+async fn handle_send_lxmf_secure_routed<T: Transport>(
+    send_id: String,
+    recipient_hash: [u8; 16],
+    title: Vec<u8>,
+    content: Vec<u8>,
+    ttl_secs: Option<u32>,
+    reply_quote: Option<String>,
+    image: Option<(String, Vec<u8>)>,
+    files: Vec<(String, Vec<u8>)>,
+    me: &PrivateIdentity,
+    mut store: min_store::Store,
+    mut registry: RatchetRegistry,
+    link_registry: &LinkRegistry,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    pending_secure_send: &mut HashMap<[u8; 16], Vec<PendingSecureSend>>,
+    pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
+    pending_secure_establish: &mut HashMap<[u8; 16], tokio::time::Instant>,
+    path_table: &PathTable,
+) -> (min_store::Store, RatchetRegistry) {
+    let now_ms = min_store::now_ms();
+    // 0. Early fail-closed size-gate для вложений: крупное 1-1 вложение по
+    //    secure = Resource-over-secure-Link = carry (не реализовано) → честный
+    //    Failed СРАЗУ, НЕ поднимая напрасно Link/ratchet и не оставляя outbox-
+    //    строку. Текст всегда < MDU ⇒ гейтим только при наличии вложения (не
+    //    строим wire дважды на общем текстовом пути). handle_send_secure держит
+    //    тот же гейт backstop'ом на flush-пути.
+    if image.is_some() || !files.is_empty() {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        let probe = min_lxmf::build_with_attachments(
+            me,
+            recipient_hash,
+            ts,
+            &content,
+            ttl_secs,
+            reply_quote.as_deref(),
+            image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+            &files,
+        );
+        if probe.len() > crate::sender::OPPORTUNISTIC_LXMF_MAX {
+            warn!(
+                len = probe.len(),
+                "P1b: 1-1 attachment exceeds secure single-packet — Failed (Resource-over-secure-Link carry)"
+            );
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Failed {
+                        reason: "attachment too large for secure single-packet \
+                                 (Resource-over-secure-Link не реализован)"
+                            .into(),
+                    },
+                },
+            );
+            return (store, registry);
+        }
+    }
+    // 1. Персист (empty payload) + promote in_flight.
+    let f0 = files.first();
+    let outbox_id = match store.outbox_insert_full(min_store::outbox::OutboxInsertFull {
+        send_id: &send_id,
+        dest_hash: recipient_hash,
+        payload: &[],
+        title: if title.is_empty() {
+            None
+        } else {
+            Some(&title[..])
+        },
+        content: &content,
+        now_ms,
+        expires_at_ms: ttl_deadline(now_ms, ttl_secs),
+        reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
+        lxmf_timestamp_f64: None,
+        image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
+        image_type: image.as_ref().map(|(t, _)| t.as_str()),
+        file_name: f0.map(|(n, _)| n.as_bytes()),
+        file_bytes: f0.map(|(_, b)| b.as_slice()),
+    }) {
+        Ok(id) => id,
+        Err(e) => {
+            warn!(error = %e, send_id = %send_id, "P1b: secure outbox_insert failed");
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Failed {
+                        reason: format!("store: {e}"),
+                    },
+                },
+            );
+            return (store, registry);
+        }
+    };
+    // in_flight ⇒ steady-state outbox_tick (list_pending) её не трогает; только
+    // startup-resurrect вернёт в pending → replay → mark_dead (empty payload).
+    if let Err(e) = store.outbox_promote_to_in_flight(outbox_id) {
+        warn!(error = %e, outbox_id, "P1b: promote_to_in_flight failed");
+    }
+
+    // 2. Established уже сейчас → secure-send немедленно (тот же путь, что P1a
+    //    opt-in SendLxmfSecure). Outbox-строка (empty payload, in_flight)
+    //    остаётся маркером; secure delivery-proof/receipts = отдельный слайс.
+    if registry.is_established(&recipient_hash) {
+        return handle_send_secure(
+            send_id,
+            recipient_hash,
+            title,
+            content,
+            ttl_secs,
+            reply_quote,
+            image,
+            files,
+            me,
+            store,
+            registry,
+            link_registry,
+            transport,
+            events_tx,
+        )
+        .await;
+    }
+
+    // 3. Не Established → enqueue + (первый item для dest) авто-establish.
+    let queue = pending_secure_send.entry(recipient_hash).or_default();
+    let first = queue.is_empty();
+    queue.push(PendingSecureSend {
+        send_id: send_id.clone(),
+        outbox_id,
+        title,
+        content,
+        ttl_secs,
+        reply_quote,
+        image,
+        files,
+        enqueued_at: tokio::time::Instant::now(),
+    });
+    emit(
+        events_tx,
+        NodeEvent::SendReceipt {
+            send_id,
+            status: SendStatus::Queued,
+        },
+    );
+
+    // Авто-establish только если handshake ещё не в полёте (idempotent guard:
+    // повторные send'ы до Established НЕ плодят дублирующие LinkRequest'ы).
+    let establish_in_flight = pending_secure_establish.contains_key(&recipient_hash)
+        || pending_ratchet_links
+            .values()
+            .any(|p| p.peer_dest_hash == recipient_hash);
+    if first && !establish_in_flight {
+        match path_table.get(&recipient_hash) {
+            Some(entry) => {
+                let recipient_pub = entry.public_identity.clone();
+                initiate_ratchet_link(
+                    recipient_hash,
+                    recipient_pub,
+                    me,
+                    &mut registry,
+                    transport,
+                    pending_ratchet_links,
+                    events_tx,
+                    &mut store,
+                    true,
+                )
+                .await;
+            }
+            None => {
+                broadcast_path_request(recipient_hash, transport).await;
+                pending_secure_establish.insert(recipient_hash, tokio::time::Instant::now());
+                info!(
+                    dest = %hex::encode(recipient_hash),
+                    "P1b: secure 1-1 send, path MISS — PathRequest broadcast, ждём resolve"
+                );
+            }
+        }
+    }
+    (store, registry)
 }
 
 /// A-S4c2 secure-send (`NodeCommand::SendLxmfSecure`), вынесен из

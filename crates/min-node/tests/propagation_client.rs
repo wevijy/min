@@ -1,10 +1,13 @@
-//! Шаг 4.5 Phase 3 Slice 2 — client-side NoPath → propagation fallback.
+//! Шаг 4.5 Phase 3 Slice 2 + **PQ-BODY-1 P1b fail-closed граница**.
 //!
-//! Клиент с `config.propagation.node_dest_hex` и известным path к ноде: при
-//! исчерпании pathfinder'а для недостижимого получателя НЕ эмитит
-//! `Failed{NoPath}`, а пушит оригинальный LXMF (пересобран+подписан клиентом,
-//! адресован получателю) `0xC0`-batch'ем, identity-зашифрованным к ключу
-//! ноды, обычным DataPacket на её `lxmf.propagation`-dest. `[ARCH-2]`.
+//! ДО P1b: client-side NoPath для 1-1 → propagation fallback (X25519-envelope
+//! к propagation-ноде для store-forward). ПОСЛЕ флипа дефолта тело 1-1 больше
+//! НЕ уходит opportunistic/propagation'ом (X25519 = harvest-now, red-line
+//! PQ-BODY-1): 1-1 роутится через secure-MLS, а offline-получатель (нет path)
+//! ⇒ secure-Link не встаёт ⇒ **fail-closed** (сообщение висит в очереди на
+//! establish, НЕ пишется propagation-envelope). Propagation-store-forward для
+//! secure 1-1 = carry (нужен PQ-SINGLE-envelope, P3). Здесь гейтим, что даже
+//! при СКОНФИГУРИРОВАННОЙ propagation-ноде тело 1-1 НЕ утекает X25519-envelope'ом.
 
 use std::time::Duration;
 
@@ -12,7 +15,6 @@ use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::handlers::build_self_announce;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent, SendStatus};
-use min_packet::DataPacket;
 use min_store::Store;
 use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
@@ -37,7 +39,7 @@ impl Transport for MemTransport {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nopath_exhaustion_triggers_propagation_fallback() {
+async fn nopath_1to1_fail_closed_no_propagation_leak() {
     let dir = std::env::temp_dir().join(format!(
         "min-prop-client-{}-{}",
         std::process::id(),
@@ -51,7 +53,6 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
     let node = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let client_lxmf = Destination::single_input(&client_pub, "lxmf", &["delivery"]).unwrap();
-    let client_dest_hash = client_lxmf.hash;
     let node_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
@@ -130,10 +131,11 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
         .await
         .unwrap();
 
-    // Должны увидеть Sending (fallback), НЕ Failed{NoPath}.
-    let mut saw_sending = false;
-    let mut saw_failed = false;
-    for _ in 0..10 {
+    // P1b fail-closed: НЕ должно быть propagation-Sending. Ожидаем Queued
+    // (сообщение принято secure-роутингом в очередь на establish); НЕ Sending,
+    // НЕ Delivered — иначе тело 1-1 утекло бы opportunistic/propagation'ом.
+    let mut saw_queued = false;
+    for _ in 0..6 {
         let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(1), ev_rx.recv()).await else {
             continue;
         };
@@ -146,30 +148,27 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
                 continue;
             }
             match status {
-                SendStatus::Sending => {
-                    saw_sending = true;
-                    break;
-                }
-                SendStatus::Failed { reason } if reason.contains("NoPath") => {
-                    saw_failed = true;
-                    break;
-                }
+                SendStatus::Queued => saw_queued = true,
+                SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
+                    "P1b fail-closed нарушён: тело 1-1 ушло ({status:?}) при offline-получателе \
+                     (opportunistic/propagation-утечка)"
+                ),
                 _ => {}
             }
         }
     }
-    assert!(saw_sending, "ожидался Sending (propagation fallback)");
     assert!(
-        !saw_failed,
-        "Failed{{NoPath}} не должен эмититься при fallback"
+        saw_queued,
+        "secure-роутинг должен принять 1-1 в очередь (Queued)"
     );
 
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
 
-    // C-S2 SEC-3: outbox payload — DataPacket{dest=node_prop} с envelope
-    // в encrypted_token. Нода физически НЕ может decrypt (privacy).
-    // Bob (recipient_priv) — может.
+    // FAIL-CLOSED ГАРАНТИЯ: несмотря на СКОНФИГУРИРОВАННУЮ propagation-ноду,
+    // outbox-строка НЕ содержит X25519 propagation-envelope — payload ПУСТ
+    // (P1b persist: тело secure держится in-memory до establish, на wire
+    // ничего не ушло). Раньше здесь был DataPacket{dest=node_prop}.
     let s2 = Store::open(&db, None).unwrap();
     let rows = s2.outbox_list(100).unwrap();
     let row = rows
@@ -177,39 +176,24 @@ async fn nopath_exhaustion_triggers_propagation_fallback() {
         .find(|r| r.send_id.as_deref() == Some(send_id.as_str()))
         .expect("outbox-строка для send_id");
     assert!(
-        !row.payload.is_empty(),
-        "payload перезаписан node-DataPacket'ом"
+        row.payload.is_empty(),
+        "P1b fail-closed нарушён: outbox содержит propagation/opportunistic payload \
+         для тела 1-1 (ожидался пустой — secure держится in-memory до establish)"
     );
     assert_eq!(
         row.dest_hash, bob_lxmf.hash,
         "dest_hash = оригинальный получатель"
     );
 
-    let dp = DataPacket::from_bytes(&row.payload).expect("DataPacket parse");
-    assert_eq!(dp.destination_hash, node_prop.hash);
-    // SEC-3 acceptance: нода НЕ может open envelope.
-    assert!(
-        min_crypto::propagation::open_envelope(&node, &dp.encrypted_token, None).is_err(),
-        "нода без recipient_priv физически не может decrypt envelope"
-    );
-    // Bob — может. И inner LXMF подписан клиентом.
-    let (got_dest, lxmf_raw) =
-        min_crypto::propagation::open_envelope(&bob, &dp.encrypted_token, None)
-            .expect("bob может decrypt envelope");
-    assert_eq!(got_dest, bob_lxmf.hash);
-    let inner = min_lxmf::parse(&lxmf_raw).unwrap();
-    assert_eq!(inner.destination_hash, bob_lxmf.hash, "LXMF адресован bob");
-    // source_hash = delivery-dest клиента (python-LXMF compat), не identity-hash.
-    assert_eq!(inner.source_hash, client_dest_hash, "подписан клиентом");
-    min_lxmf::verify(&inner, &client_pub, &lxmf_raw).unwrap();
-    assert_eq!(inner.content, b"offline hi");
-
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nopath_without_configured_node_still_fails() {
-    // Нет node_dest_hex → обычный Failed{NoPath} (регрессия-страховка).
+async fn nopath_1to1_no_node_fail_closed_no_leak() {
+    // P1b: нет node_dest_hex, нет path → тело 1-1 fail-closed'ится (Queued в
+    // очередь на secure-establish, НЕ propagation, НЕ opportunistic). Раньше
+    // здесь был Failed{NoPath}; теперь fail-closed = Queued + пустой outbox
+    // (регрессия-страховка: тело 1-1 НЕ утекает на wire без секьюрной сессии).
     let dir = std::env::temp_dir().join(format!(
         "min-prop-client-nofb-{}-{}",
         std::process::id(),
@@ -266,25 +250,49 @@ async fn nopath_without_configured_node_still_fails() {
         .await
         .unwrap();
 
-    let mut saw_failed = false;
-    for _ in 0..10 {
+    // P1b fail-closed: тело 1-1 принято в очередь (Queued), НЕ утекло на wire
+    // (никакого Sending/Delivered — нет secure-сессии, нет opportunistic-
+    // fallback). Eventual Failed (establish-timeout) — отдельный TTL-механизм.
+    let mut saw_queued = false;
+    for _ in 0..6 {
         let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(1), ev_rx.recv()).await else {
             continue;
         };
         if let NodeEvent::SendReceipt {
             send_id: ref s,
-            status: SendStatus::Failed { reason },
+            ref status,
         } = ev
         {
-            if s == &send_id && reason.contains("NoPath") {
-                saw_failed = true;
-                break;
+            if s != &send_id {
+                continue;
+            }
+            match status {
+                SendStatus::Queued => saw_queued = true,
+                SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
+                    "P1b fail-closed нарушён: тело 1-1 ушло ({status:?}) без secure-сессии"
+                ),
+                _ => {}
             }
         }
     }
-    assert!(saw_failed, "без node_dest_hex → Failed{{NoPath}}");
+    assert!(saw_queued, "secure-роутинг должен принять 1-1 в очередь (Queued)");
 
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
+
+    // Outbox-строка пуста (тело secure держится in-memory до establish; на wire
+    // ничего не ушло) — fail-closed для тела 1-1 без секьюрной сессии.
+    let s2 = Store::open(&db, None).unwrap();
+    let row = s2
+        .outbox_list(100)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.send_id.as_deref() == Some(send_id.as_str()))
+        .expect("outbox-строка для send_id");
+    assert!(
+        row.payload.is_empty(),
+        "P1b fail-closed нарушён: outbox содержит payload для тела 1-1 без secure-сессии"
+    );
+
     std::fs::remove_dir_all(&dir).ok();
 }

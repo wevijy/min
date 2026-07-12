@@ -1,14 +1,11 @@
-//! RES-R4b-integ load-bearing gate: **крупное вложение через
-//! Resource-over-Link, два ПОЛНЫХ `node_loop` поверх РЕАЛЬНЫХ
-//! loopback-TCP сокетов.**
-//!
-//! Параллель `resource_e2e.rs` (доказывает протокол Resource) →
-//! `attachment_e2e.rs` (доказывает **production node_loop-driving**:
-//! `NodeCommand::SendLxmf` с большим image → direct-Link initiator →
-//! `LinkProof` → Resource ADV/REQ/parts/HMU/PRF → node-B
-//! `NodeEvent::LxmfReceived` с image **байт-в-байт**, node-A
-//! `SendStatus::Delivered`). НЕ имитировано — настоящий TCP+HDLC+
-//! DataPacket+Link-handshake+Resource через живой `select!`.
+//! PQ-BODY-1 P1b fail-closed gate (было: RES-R4b-integ): после флипа дефолта
+//! крупное 1-1 вложение больше НЕ уходит opportunistic Resource-over-Link —
+//! тело 1-1 роутится через secure-MLS, а крупное вложение по secure =
+//! Resource-over-secure-Link = carry (не реализован). Два ПОЛНЫХ `node_loop`
+//! поверх РЕАЛЬНЫХ loopback-TCP сокетов: `NodeCommand::SendLxmf` с большим
+//! image (channel None) → secure-роутинг → early size-gate → node-A честный
+//! `SendStatus::Failed`, node-B НИЧЕГО (НЕ тихий opportunistic-fallback).
+//! Сам протокол Resource-over-Link по-прежнему доказан в `resource_e2e.rs`.
 //!
 //! node-B = `serve()` (responder), node-A = `connect_persistent()`
 //! (initiator). node-B анонсит delivery-dest → node-A path HIT;
@@ -25,8 +22,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// ~200 KB детерминированное псевдослучайное «изображение» —
-/// заведомо > `OPPORTUNISTIC_LXMF_MAX` (440) и < `MAX_EFFICIENT_SIZE`
-/// (1 MiB-1) ⇒ путь = Resource-over-Link, а не opportunistic.
+/// заведомо > `OPPORTUNISTIC_LXMF_MAX` (440) ⇒ не влезает в secure single-
+/// packet ⇒ P1b early size-gate → fail-closed carry (Resource-over-secure-Link).
 fn make_image(seed: u32, len: usize) -> Vec<u8> {
     let mut v = vec![0u8; len];
     let mut s = seed;
@@ -56,15 +53,20 @@ fn fast_announce_config() -> Config {
 /// Что node-B-коллектор поднимает наверх из своего `events_tx`.
 enum BMsg {
     AliceAnnounced,
-    Lxmf {
-        image: Option<(String, Vec<u8>)>,
-        verified: bool,
-        content: Vec<u8>,
-    },
+    /// P1b: получателя интересует лишь ФАКТ доставки тела 1-1 (её быть НЕ
+    /// должно — fail-closed carry), поэтому payload не носим.
+    Lxmf,
 }
 
+/// PQ-BODY-1 P1b fail-closed gate: после флипа дефолта **крупное 1-1
+/// вложение больше НЕ уходит opportunistic Resource-over-Link** — тело 1-1
+/// роутится через secure-MLS, а крупное вложение по secure =
+/// Resource-over-secure-Link = carry (не реализован). Ожидаем честный
+/// `Failed` у отправителя и НИЧЕГО у получателя (НЕ тихий opportunistic-
+/// fallback — red-line PQ-BODY-1). Сам протокол Resource-over-Link по-прежнему
+/// доказан в `resource_e2e.rs`; здесь — граница флипа.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn large_attachment_resource_over_link_2node_loopback() {
+async fn large_1to1_attachment_fail_closed_carry() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
@@ -101,19 +103,8 @@ async fn large_attachment_resource_over_link_2node_loopback() {
                 {
                     let _ = b_tx.send(BMsg::AliceAnnounced).await;
                 }
-                NodeEvent::LxmfReceived {
-                    image,
-                    verified,
-                    content,
-                    ..
-                } => {
-                    let _ = b_tx
-                        .send(BMsg::Lxmf {
-                            image,
-                            verified,
-                            content,
-                        })
-                        .await;
+                NodeEvent::LxmfReceived { .. } => {
+                    let _ = b_tx.send(BMsg::Lxmf).await;
                 }
                 _ => {}
             }
@@ -161,7 +152,7 @@ async fn large_attachment_resource_over_link_2node_loopback() {
     let saw_alice = async {
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
-            Some(BMsg::Lxmf { .. }) => panic!("LXMF до отправки команды?!"),
+            Some(BMsg::Lxmf) => panic!("LXMF до отправки команды?!"),
             None => panic!("node-B коллектор закрылся до alice-announce"),
         }
     };
@@ -169,7 +160,8 @@ async fn large_attachment_resource_over_link_2node_loopback() {
         .await
         .expect("node-B должен получить announce node-A (verify)");
 
-    // 3. node-A шлёт ~200 KB изображение → R4b-integ Resource-over-Link.
+    // 3. node-A шлёт ~200 KB изображение обычным 1-1 SendLxmf (channel None).
+    //    После флипа P1b это перехватывается secure-роутингом.
     let img = make_image(0xA77AC4ED, 200_000);
     let send_id = "attach-1".to_string();
     cmd_tx
@@ -188,55 +180,52 @@ async fn large_attachment_resource_over_link_2node_loopback() {
         .await
         .unwrap();
 
-    // 4. node-B обязан собрать image байт-в-байт + verified.
-    // Дренируем лишние повторные alice-announce (anons каждую 1s).
-    let (image, verified, content) = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            match b_rx.recv().await {
-                Some(BMsg::Lxmf {
-                    image,
-                    verified,
-                    content,
-                }) => break (image, verified, content),
-                Some(BMsg::AliceAnnounced) => continue,
-                None => panic!("node-B коллектор закрыт"),
-            }
-        }
-    })
-    .await
-    .expect("node-B не доставил LXMF за 30s (Resource-over-Link)");
-    let (ity, ibytes) = image.expect("image-вложение присутствует");
-    assert_eq!(ity, "png", "image type");
-    assert_eq!(
-        ibytes, img,
-        "200 KB image байт-в-байт через Resource-over-Link (production node_loop)"
-    );
-    assert_eq!(content, b"big photo", "content цел");
-    assert!(
-        verified,
-        "подпись отправителя verified (source в path_table)"
-    );
-
-    // 5. node-A обязан увидеть Delivered (Resource-proof round-trip).
-    let delivered = async {
+    // 4. node-A обязан увидеть честный `Failed` (carry: крупное вложение по
+    //    secure = Resource-over-secure-Link, не реализован) — БЕЗ тихого
+    //    opportunistic-fallback. Early size-gate ⇒ Fail быстрый (до establish).
+    let failed_reason = async {
         loop {
             match eva_rx.recv().await {
                 Some(NodeEvent::SendReceipt {
                     send_id: ref s,
-                    status: SendStatus::Delivered { .. },
-                }) if s == &send_id => break,
+                    status: SendStatus::Failed { ref reason },
+                }) if s == &send_id => break reason.clone(),
                 Some(NodeEvent::SendReceipt {
                     send_id: ref s,
-                    status: SendStatus::Failed { ref reason },
-                }) if s == &send_id => panic!("node-A получил Failed: {reason}"),
+                    status: SendStatus::Delivered { .. },
+                }) if s == &send_id => {
+                    panic!("P1b fail-closed нарушён: крупное 1-1 вложение Delivered (opportunistic-fallback?)")
+                }
                 Some(_) => continue,
-                None => panic!("node-A events закрылся до Delivered"),
+                None => panic!("node-A events закрылся до Failed"),
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(15), delivered)
+    let reason = tokio::time::timeout(Duration::from_secs(15), failed_reason)
         .await
-        .expect("node-A должен увидеть Delivered (Resource PRF round-trip)");
+        .expect("node-A должен увидеть fail-closed Failed для крупного 1-1 вложения");
+    assert!(
+        reason.contains("too large") || reason.contains("Resource-over-secure-Link"),
+        "ожидался carry-Failed (Resource-over-secure-Link), got: {reason}"
+    );
+
+    // 5. node-B НЕ должен получить вложение (fail-closed: ничего не ушло на
+    //    wire — early-gate вернул до persist/establish). Короткое окно + drain
+    //    периодических alice-announce; любой Lxmf = утечка в opportunistic.
+    let leaked = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_rx.recv().await {
+                Some(BMsg::Lxmf) => break true,
+                Some(BMsg::AliceAnnounced) => continue,
+                None => break false,
+            }
+        }
+    })
+    .await;
+    assert!(
+        leaked.is_err(),
+        "P1b fail-closed нарушён: node-B получил тело 1-1 (opportunistic-fallback?)"
+    );
 
     cancel_a.cancel();
     cancel_b.cancel();
