@@ -552,13 +552,28 @@ pub enum NodeCommand {
     /// session (MLS app-message). Если нет Established session к
     /// `recipient_hash` ⇒ `SendStatus::Failed{reason="no secure session"}`
     /// (НЕ молчаливый fallback на clear SendLxmf — explicit user-choice;
-    /// auto-route = carry `[A-S4c2-auto-route]`). Подмножество SendLxmf:
-    /// без attachments/ttl/reply в A-S4c2; UX будет в A-S4d (или carry).
+    /// auto-route = carry `[A-S4c2-auto-route]`).
+    /// **PQ-BODY-1 P1a:** полный паритет 1-1 тела с `SendLxmf` (title/ttl/
+    /// reply/image/files) — secure-путь строит тот же LXMF-wire и шлёт
+    /// `encrypt_app` поверх Link. Крупное вложение (не влезает в single
+    /// Link-packet) → честный `Failed` (Resource-over-secure-Link = carry),
+    /// НЕ тихий opportunistic-fallback (fail-closed). `channel_id_hex`/
+    /// `rel_from_hex` НЕ поддерживаются здесь — каналы = отдельный namespace,
+    /// остаются opportunistic (`SendLxmf`).
     SendLxmfSecure {
         send_id: String,
         recipient_hash: [u8; 16],
         title: Vec<u8>,
         content: Vec<u8>,
+        /// MSGR-EPHEMERAL: TTL секунд (own-copy expiry), mirror `SendLxmf`.
+        ttl_secs: Option<u32>,
+        /// MSGR-REPLY: цитата-сниппет → LXMF `fields[0xFD]["min:reply"]`.
+        reply_quote: Option<String>,
+        /// MSGR-ATTACH: изображение `(type, bytes)`. Малое → single
+        /// Link-packet; крупное → `Failed` (carry).
+        image: Option<(String, Vec<u8>)>,
+        /// MSGR-FILE: файлы `[(filename, bytes), …]`.
+        files: Vec<(String, Vec<u8>)>,
     },
     /// MSGR-READ: отправить empty-content LXMF read-receipt пиру.
     /// `read_to_f64` = MAX(lxmf_timestamp_f64) входящих от `peer_hash`

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::events::LinkRole;
+use min_node::events::{LinkRole, SendStatus};
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
 use min_transport::{connect_persistent, serve};
@@ -224,6 +224,10 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
             recipient_hash: bob_dest_hash,
             title: Vec::new(),
             content: secure_content.to_vec(),
+            ttl_secs: None,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
         })
         .await
         .unwrap();
@@ -253,6 +257,79 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         verified,
         "secure LXMF подпись verified (source в path_table)"
     );
+
+    // 7. PQ-BODY-1 P1a parity: ttl+reply secure-сообщение доходит byte-equal —
+    // тот же `build_with_attachments`, что opportunistic ⇒ симметричный wire
+    // (receive-side парсит ttl/reply без изменений).
+    let parity_content = b"secure ttl+reply body";
+    cmd_tx
+        .send(NodeCommand::SendLxmfSecure {
+            send_id: "secure-parity".to_string(),
+            recipient_hash: bob_dest_hash,
+            title: Vec::new(),
+            content: parity_content.to_vec(),
+            ttl_secs: Some(60),
+            reply_quote: Some("quoted".to_string()),
+            image: None,
+            files: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let parity_got = async {
+        loop {
+            match b_rx.recv().await {
+                Some(BMsg::Lxmf { content, .. }) => break content,
+                Some(_) => continue,
+                None => panic!("bob coll closed (parity)"),
+            }
+        }
+    };
+    let pc = tokio::time::timeout(Duration::from_secs(15), parity_got)
+        .await
+        .expect("bob LxmfReceived (parity ttl+reply)");
+    assert_eq!(pc, parity_content, "P1a: ttl+reply secure body byte-equal");
+
+    // 8. PQ-BODY-1 P1a size-gate (fail-closed): вложение > single-packet →
+    // честный `Failed` (Resource-over-secure-Link carry), НЕ тихий
+    // opportunistic-fallback. encrypt_app НЕ зовётся ⇒ ratchet не advance'ится
+    // (шаг 7 уже прошёл; если бы гейт был ПОСЛЕ encrypt — здесь был бы desync).
+    let big_image = vec![0xABu8; 1024]; // wire >> OPPORTUNISTIC_LXMF_MAX (440)
+    cmd_tx
+        .send(NodeCommand::SendLxmfSecure {
+            send_id: "secure-big".to_string(),
+            recipient_hash: bob_dest_hash,
+            title: Vec::new(),
+            content: Vec::new(),
+            ttl_secs: None,
+            reply_quote: None,
+            image: Some(("png".to_string(), big_image)),
+            files: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let big_failed = async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::SendReceipt { send_id, status }) if send_id == "secure-big" => {
+                    break status
+                }
+                Some(_) => continue,
+                None => panic!("alice events closed (size-gate)"),
+            }
+        }
+    };
+    let status = tokio::time::timeout(Duration::from_secs(15), big_failed)
+        .await
+        .expect("alice SendReceipt для secure-big");
+    match status {
+        SendStatus::Failed { reason } => {
+            assert!(
+                reason.contains("too large"),
+                "P1a size-gate: ожидался carry-Failed, got reason: {reason}"
+            );
+        }
+        other => panic!("P1a size-gate: ожидался Failed, got {other:?}"),
+    }
 
     cancel_a.cancel();
     cancel_b.cancel();

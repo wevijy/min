@@ -3795,12 +3795,20 @@ impl NodeApi {
     /// A-S4d: отправить LXMF поверх Established secure session.
     /// Strict-explicit: нет session ⇒ caller получит SendStatus::Failed
     /// через `NodeEvent::SendReceipt` (НЕ молчаливый fallback).
+    /// PQ-BODY-1 P1a: полный паритет 1-1 тела с `send_lxmf`
+    /// (ttl/reply/image/files). Крупное вложение → `Failed`
+    /// (Resource-over-secure-Link carry), НЕ opportunistic-fallback.
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_lxmf_secure(
         &self,
         send_id_hint: Option<String>,
         recipient_hash_hex: String,
         title: String,
         content: String,
+        ttl_secs: Option<u32>,
+        reply_quote: Option<String>,
+        image: Option<Attachment>,
+        files: Vec<Attachment>,
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
         let send_id = send_id_hint.unwrap_or_else(generate_send_id);
@@ -3809,6 +3817,10 @@ impl NodeApi {
             recipient_hash,
             title: title.into_bytes(),
             content: content.into_bytes(),
+            ttl_secs,
+            reply_quote,
+            image: image.map(|a| (a.name, a.bytes)),
+            files: files.into_iter().map(|a| (a.name, a.bytes)).collect(),
         })
         .await?;
         Ok(send_id)

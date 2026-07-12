@@ -1966,14 +1966,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     if let NodeCommand::SendLxmfSecure {
                         send_id,
                         recipient_hash,
-                        title: _title,
+                        title,
                         content,
+                        ttl_secs,
+                        reply_quote,
+                        image,
+                        files,
                     } = command
                     {
                         let (st, reg) = handle_send_secure(
                             send_id,
                             recipient_hash,
+                            title,
                             content,
+                            ttl_secs,
+                            reply_quote,
+                            image,
+                            files,
                             &me,
                             store,
                             ratchet_registry,
@@ -3858,15 +3867,29 @@ async fn handle_dek_unlock(
 /// dispatch, mirror `SetBackgroundDelivery`); владение возвращается caller'у.
 /// await инлайн ⇒ save-before-send порядок (A-S1-persist S3) сохранён.
 ///
-/// A-S4c2 scope: title не пробрасывается в LXMF wire (carry — UX заходит
-/// позже A-S4d). content + dest_hash достаточны для proof-of-flow gate.
-/// ttl/reply/attachments = carry. Strict-explicit: требует Established,
-/// NoSession → Failed, НЕ молчаливый fallback (carry [A-S4c2-auto-route]).
+/// PQ-BODY-1 P1a: полный wire-паритет 1-1 тела с opportunistic `SendLxmf`
+/// (ttl/reply/малое вложение через `build_with_attachments`). `title` НЕ
+/// едет на wire — так же, как opportunistic (`build_lxmf_datapacket`
+/// игнорит `_title`; title = локальное поле outbox). Size-gate: raw
+/// `lxmf_wire` > [`crate::sender::OPPORTUNISTIC_LXMF_MAX`] ⇒ честный
+/// `Failed` (крупное вложение = Resource-over-secure-Link carry), НЕ тихий
+/// opportunistic-fallback (fail-closed). Strict-explicit: требует
+/// Established, NoSession → Failed (carry [A-S4c2-auto-route] → P1b flip).
+///
+/// P1a scope-fence: БЕЗ outbox-persist/receipts — персист secure-тела
+/// связан с retransmit-дизайном (MLS-ct нельзя хранить для replay: ratchet
+/// advance per encrypt) ⇒ заходит в P1b вместе с флипом дефолта. Здесь
+/// (opt-in путь) поведение персиста = прежнее A-S4c2 (нет), 0 регрессии.
 #[allow(clippy::too_many_arguments)]
 async fn handle_send_secure<T: Transport>(
     send_id: String,
     recipient_hash: [u8; 16],
+    _title: Vec<u8>,
     content: Vec<u8>,
+    ttl_secs: Option<u32>,
+    reply_quote: Option<String>,
+    image: Option<(String, Vec<u8>)>,
+    files: Vec<(String, Vec<u8>)>,
     me: &PrivateIdentity,
     mut store: min_store::Store,
     mut registry: RatchetRegistry,
@@ -3888,12 +3911,47 @@ async fn handle_send_secure<T: Transport>(
         );
         return (store, registry);
     }
-    // Build signed LXMF wire (как Resource-over-Link тело).
+    // Build signed LXMF wire — тот же builder, что opportunistic
+    // (`build_with_attachments`), ⇒ байт-идентичный симметричный wire
+    // (receive-side `ingest_link_lxmf` уже парсит ttl/reply/attach).
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
-    let lxmf_wire = min_lxmf::build_with_ttl(me, recipient_hash, timestamp, &content, None);
+    let lxmf_wire = min_lxmf::build_with_attachments(
+        me,
+        recipient_hash,
+        timestamp,
+        &content,
+        ttl_secs,
+        reply_quote.as_deref(),
+        image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+        &files,
+    );
+    // Size-gate (fail-closed): секретное single-packet-over-Link держим в
+    // том же размерном классе, что opportunistic single-packet. Крупное
+    // вложение → честный Failed (Resource-over-secure-Link = carry), НЕ
+    // тихий opportunistic-fallback и НЕ обрезка. encrypt_app НЕ зовём до
+    // проверки — иначе ratchet advance'нулся бы на неотправленное.
+    if lxmf_wire.len() > crate::sender::OPPORTUNISTIC_LXMF_MAX {
+        warn!(
+            len = lxmf_wire.len(),
+            has_attach = image.is_some() || !files.is_empty(),
+            "PQ-BODY-1 P1a: secure body exceeds single-packet — Failed (Resource-over-secure-Link carry)"
+        );
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: "attachment too large for secure single-packet \
+                             (Resource-over-secure-Link не реализован)"
+                        .into(),
+                },
+            },
+        );
+        return (store, registry);
+    }
     let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
         let r = registry.encrypt_app(&recipient_hash, &lxmf_wire, &mut store);
         (r, store, registry)
