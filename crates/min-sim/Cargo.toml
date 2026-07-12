@@ -1,0 +1,26 @@
+[package]
+name = "min-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[lib]
+name = "min_sim"
+path = "src/lib.rs"
+
+[dependencies]
+min-transport = { path = "../min-transport" }
+tokio = { workspace = true }
+rand = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+min-node = { path = "../min-node" }
+min-identity = { path = "../min-identity" }
+min-store = { path = "../min-store" }
+tokio = { workspace = true, features = ["test-util"] }
+tokio-util = { workspace = true }
+anyhow = { workspace = true }

@@ -14,6 +14,7 @@ members = [
     "crates/min-node",
     "crates/min-cli",
     "crates/min-ffi",
+    "crates/min-sim",
 ]
 
 [workspace.package]

@@ -1712,6 +1712,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "min-sim"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "min-identity",
+ "min-node",
+ "min-store",
+ "min-transport",
+ "rand 0.8.6",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "min-store"
 version = "0.0.1"
 dependencies = [
