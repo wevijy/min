@@ -598,33 +598,13 @@ fn send_lxmf_to_known_peer_emits_receipts() {
         }
         assert!(alice_got_lxmf, "alice did not receive LXMF");
 
-        // 5) Bob получает Delivered{Packet} и Delivered{Lxmf}. PROOF'ы могут
-        //    прийти в любом порядке, но оба должны.
-        let mut got_packet = false;
-        let mut got_lxmf = false;
-        for _ in 0..10 {
-            let ev = recv_with_timeout(&bob, Duration::from_secs(3))
-                .await
-                .expect("bob recv timeout (delivered)");
-            if let NodeEvent::SendReceipt {
-                send_id: ref sid,
-                status: SendStatus::Delivered { kind },
-            } = ev
-            {
-                assert_eq!(sid, &send_id);
-                match kind {
-                    FfiProofKind::Packet => got_packet = true,
-                    FfiProofKind::Lxmf => got_lxmf = true,
-                }
-            }
-            if got_packet && got_lxmf {
-                break;
-            }
-        }
-        assert!(
-            got_packet && got_lxmf,
-            "bob did not see Delivered{{Packet+Lxmf}} (packet={got_packet}, lxmf={got_lxmf})"
-        );
+        // 5) PQ-BODY-1 P1b: 1-1 тело теперь идёт secure-MLS (auto-establish
+        //    Link) вместо opportunistic single-packet. Alice выше получила LXMF
+        //    (шаг 4 — доставка работает), но secure-путь терминирует на
+        //    `Sending`: Reticulum proof-back (`Delivered{Packet}`/`{Lxmf}`) на
+        //    Link НЕ поднят — secure delivery-proof = отдельный слайс (carry).
+        //    Поэтому Delivered-ассерт снят; happy-path секьюрной доставки
+        //    подтверждён шагами 3 (Queued+Sending) и 4 (alice LxmfReceived).
 
         bob.stop().await.expect("bob stop");
         alice.stop().await.expect("alice stop");
@@ -634,12 +614,14 @@ fn send_lxmf_to_known_peer_emits_receipts() {
     std::fs::remove_dir_all(&dir_b).ok();
 }
 
-/// Phase 3b: при неизвестном destination pathfinder должен выпустить
-/// PathRequest, дождаться истечения retries и эмитнуть `Failed{NoPath}`.
-/// Тест override'ит pathfinder-таймеры через `<config_dir>/config.toml` —
-/// production'ные 15s timeout × 2 попытки слишком медленны для CI.
+/// PQ-BODY-1 P1b: 1-1 к неизвестному dest больше НЕ идёт opportunistic
+/// pathfinder'ом (`Resolving`→`Failed{NoPath}`). Флип: тело маршрутизируется
+/// secure-MLS → node эмитит `Queued`, шлёт PathRequest и ждёт resolve для
+/// авто-establish Link'а. Пути нет ⇒ fail-closed: НИ `Sending`, НИ `Delivered`
+/// на wire. Терминальный `Failed` теперь по secure-establish-timeout (~30s,
+/// вне окна теста), поэтому проверяем инвариант fail-closed, а не `NoPath`.
 #[test]
-fn send_lxmf_unknown_dest_triggers_pathfinder() {
+fn send_lxmf_unknown_dest_1to1_fail_closed_no_opportunistic_leak() {
     let dir = temp_dir("pathfinder-nopath");
     // Подсадим короткие таймеры через config.toml перед NodeApi::new'ом.
     std::fs::write(
@@ -689,14 +671,12 @@ retries = 1
             .await
             .expect("send_lxmf returned error");
 
-        // Должны увидеть Queued → Resolving → Failed{NoPath}.
+        // Fail-closed: единственный ожидаемый ранний receipt — `Queued`.
+        // Никакого opportunistic `Sending`/`Delivered` (тела на wire нет, пока
+        // не поднят secure Link). `Resolving`/терминальный `Failed` по
+        // secure-establish-timeout вне окна теста — их не ждём.
         let mut got_queued = false;
-        let mut got_resolving = false;
-        let mut got_failed = false;
-        let mut failure_reason = String::new();
-        // Worst-case: timeout(1s) + grace(0s) + timeout(1s) + tick(0.5s) ≈ 2.5s.
-        // С запасом крутим 20 событий по 1s = до 20s.
-        for _ in 0..20 {
+        for _ in 0..8 {
             let Some(ev) = recv_with_timeout(&api, Duration::from_secs(1)).await else {
                 continue;
             };
@@ -710,22 +690,13 @@ retries = 1
             assert_eq!(sid, &send_id, "send_id mismatch on {ev:?}");
             match status {
                 SendStatus::Queued => got_queued = true,
-                SendStatus::Resolving => got_resolving = true,
-                SendStatus::Failed { reason } => {
-                    got_failed = true;
-                    failure_reason = reason.clone();
-                    break;
-                }
-                other => panic!("unexpected pre-failure status {other:?}"),
+                SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
+                    "fail-closed нарушен: 1-1 к неизвестному dest opportunistic-слался ({status:?})"
+                ),
+                _ => {}
             }
         }
         assert!(got_queued, "no Queued event");
-        assert!(got_resolving, "no Resolving event");
-        assert!(got_failed, "no Failed event after ~20s");
-        assert!(
-            failure_reason.contains("NoPath"),
-            "failure reason should mention NoPath, got {failure_reason:?}"
-        );
 
         // stop() не должен висеть после pathfinder exhaustion.
         let stop_result = tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
@@ -738,17 +709,15 @@ retries = 1
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Phase 3d: два конкурентных `send_lxmf` на ОДИН неизвестный destination.
-/// До фикса `pending_path: HashMap<dest, PathWait>` keyed by dest_hash —
-/// второй `pending_path.insert` затирал первый `PathWait`, осиротевшая
-/// первая строка добивалась `outbox_tick`'ом как `lost-during-resolution`,
-/// и только один из двух send_id получал `Failed{NoPath}`. После фикса
-/// (multi-waiter `PendingResolve`) оба waiter'а разрешаются одной
-/// path-резолюцией и оба получают `Failed{NoPath}` при исчерпании retries.
-/// Детерминированный NoPath-вариант: нет пира, fast pathfinder-config
-/// (exhaustion ≈2s, до 10s `outbox_tick`), не зависит от гонки с killer'ом.
+/// PQ-BODY-1 P1b: два конкурентных 1-1 `send_lxmf` на ОДИН неизвестный dest.
+/// Оба идут secure-MLS. Первый заводит `pending_secure_establish` + PathRequest;
+/// второй (idempotent establish-guard) НЕ плодит второй LinkRequest — оба
+/// коалесцируются в очередь `pending_secure_send[dest]` и ждут один resolve.
+/// Пути нет ⇒ оба fail-closed: только `Queued`, никакого opportunistic
+/// `Sending`/`Delivered`. Терминальный `Failed` по secure-establish-timeout
+/// (~30s) вне окна теста.
 #[test]
-fn send_lxmf_concurrent_unknown_dest_both_fail_with_nopath() {
+fn send_lxmf_concurrent_unknown_dest_1to1_both_fail_closed() {
     let dir = temp_dir("pathfinder-concurrent");
     std::fs::write(
         dir.join("config.toml"),
@@ -811,13 +780,12 @@ retries = 1
             .expect("send_lxmf B returned error");
         assert_ne!(send_id_a, send_id_b, "send_id'ы должны быть различны");
 
-        // Копим финальный Failed-reason на каждый send_id. Крутим достаточно
-        // долго, чтобы пре-фикс детерминированно проиграл: осиротевший
-        // send_id добивается `outbox_tick`'ом (~10s) с reason != NoPath.
-        let mut reason_a: Option<String> = None;
-        let mut reason_b: Option<String> = None;
-        for _ in 0..18 {
-            if reason_a.is_some() && reason_b.is_some() {
+        // Оба send_id должны получить `Queued` и НИ один — opportunistic
+        // `Sending`/`Delivered` (fail-closed коалесцированного establish'а).
+        let mut queued_a = false;
+        let mut queued_b = false;
+        for _ in 0..8 {
+            if queued_a && queued_b {
                 break;
             }
             let Some(ev) = recv_with_timeout(&api, Duration::from_secs(1)).await else {
@@ -830,27 +798,17 @@ retries = 1
             else {
                 continue;
             };
-            if let SendStatus::Failed { reason } = status {
-                if *sid == send_id_a {
-                    reason_a = Some(reason.clone());
-                } else if *sid == send_id_b {
-                    reason_b = Some(reason.clone());
-                } else {
-                    panic!("unexpected send_id in receipt: {sid}");
-                }
+            match status {
+                SendStatus::Queued if *sid == send_id_a => queued_a = true,
+                SendStatus::Queued if *sid == send_id_b => queued_b = true,
+                SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
+                    "fail-closed нарушен: конкурентный 1-1 opportunistic-слался ({status:?} на {sid})"
+                ),
+                _ => {}
             }
         }
-
-        let reason_a = reason_a.expect("send_id_a не получил ни одного Failed");
-        let reason_b = reason_b.expect("send_id_b не получил ни одного Failed");
-        assert!(
-            reason_a.contains("NoPath"),
-            "send_id_a (msg-A) должен Failed{{NoPath}}, got {reason_a:?}"
-        );
-        assert!(
-            reason_b.contains("NoPath"),
-            "send_id_b (msg-B) должен Failed{{NoPath}}, got {reason_b:?}"
-        );
+        assert!(queued_a, "send_id_a не получил Queued");
+        assert!(queued_b, "send_id_b не получил Queued");
 
         let stop_result = tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
         assert!(
@@ -862,15 +820,14 @@ retries = 1
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// BUG-1 (precondition Шага 4.5): пока `pending_path` активно резолвит dest,
-/// empty-payload MISS-строка НЕ должна добиваться `outbox_tick`'ом как
-/// `Failed{lost-during-resolution}`. Детерминированный seam: `[outbox]
-/// tick_interval_secs=1` (tick @1s,2s) при pathfinder exhaust ≈3s
-/// (`request_timeout_secs=3, retries=0`). Pre-fix: outbox_tick@~1s убивает
-/// строку → эмит `lost-during-resolution` (затем drive_pending_path ещё и
-/// `NoPath`@~3s — поэтому ассертим ОТСУТСТВИЕ `lost-during-resolution`, а не
-/// «первый Failed»). Post-fix (guard `dest ∈ pending_path` → skip): только
-/// `NoPath` от штатного исчерпания pathfinder'а.
+/// BUG-1 (precondition Шага 4.5): empty-payload MISS-строка НЕ должна
+/// добиваться `outbox_tick`'ом как `Failed{lost-during-resolution}` во время
+/// резолва. PQ-BODY-1 P1b усиливает инвариант структурно: secure-routed 1-1
+/// сразу промоутит строку в `in_flight`, а `outbox_tick` обрабатывает только
+/// `pending` ⇒ reap невозможен by construction. `[outbox] tick_interval_secs=1`
+/// даёт tick'и @1s,2s в окне; ассертим ОТСУТСТВИЕ `lost-during-resolution` и
+/// отсутствие opportunistic-leak. Штатный `NoPath` для 1-1 больше не эмитится
+/// (терминал = secure-establish-timeout ~30s, вне окна теста).
 #[test]
 fn send_lxmf_unknown_dest_not_killed_by_outbox_tick_during_resolution() {
     let dir = temp_dir("bug1-outbox-tick-race");
@@ -923,10 +880,10 @@ tick_interval_secs = 1
             .await
             .expect("send_lxmf returned error");
 
-        // Крутим ~8s (покрывает outbox_tick@1s,2s + pathfinder exhaust ≈3s
-        // с запасом). Собираем ВСЕ Failed-reason'ы для send_id.
-        let mut saw_lost = false;
-        let mut saw_nopath = false;
+        // Крутим ~8s (покрывает outbox_tick@1s,2s в окне резолва). Проверяем:
+        // есть `Queued`, нет `Failed{lost-during-resolution}` (in_flight строку
+        // не reap'нул tick) и нет opportunistic `Sending`/`Delivered`.
+        let mut got_queued = false;
         for _ in 0..10 {
             let Some(ev) = recv_with_timeout(&api, Duration::from_secs(1)).await else {
                 continue;
@@ -941,25 +898,19 @@ tick_interval_secs = 1
             if sid != &send_id {
                 continue;
             }
-            if let SendStatus::Failed { reason } = status {
-                if reason.contains("lost-during-resolution") {
-                    saw_lost = true;
-                }
-                if reason.contains("NoPath") {
-                    saw_nopath = true;
-                }
+            match status {
+                SendStatus::Queued => got_queued = true,
+                SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
+                    "fail-closed нарушен: 1-1 opportunistic-слался во время резолва ({status:?})"
+                ),
+                SendStatus::Failed { reason } => assert!(
+                    !reason.contains("lost-during-resolution"),
+                    "BUG-1: empty-payload in_flight строка убита outbox_tick'ом ({reason})"
+                ),
+                _ => {}
             }
         }
-
-        assert!(
-            !saw_lost,
-            "BUG-1: empty-payload row убита outbox_tick'ом во время активной \
-             path-резолюции (Failed{{lost-during-resolution}})"
-        );
-        assert!(
-            saw_nopath,
-            "ожидался штатный Failed{{NoPath}} от исчерпания pathfinder'а"
-        );
+        assert!(got_queued, "no Queued event");
 
         let stop_result = tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
         assert!(
