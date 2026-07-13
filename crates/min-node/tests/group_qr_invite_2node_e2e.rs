@@ -85,6 +85,7 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
+        clock: Default::default(),
         identity_name: "alice".to_string(),
         me: alice,
         my_lxmf_dest: alice_lxmf,
@@ -106,6 +107,7 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
     let ctx_b = NodeContext {
+        clock: Default::default(),
         identity_name: "bob".to_string(),
         me: bob,
         my_lxmf_dest: bob_lxmf,

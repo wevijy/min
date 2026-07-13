@@ -8,6 +8,7 @@
 //! `node_loop` владеет event-loop'ом и shared state'ом.
 
 pub mod announce_rate;
+pub mod clock;
 pub mod config;
 pub mod events;
 pub mod group_session;
@@ -29,6 +30,7 @@ pub mod sender;
 pub mod spool;
 pub mod stamp;
 
+pub use clock::Clock;
 pub use events::{
     AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome, NodeCommand, NodeEvent,
     ProofOutcome, SendStatus,

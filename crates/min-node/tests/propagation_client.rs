@@ -87,6 +87,7 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
     let (tr_tx, tr_rx) = mpsc::channel::<TransportEvent>(16);
     let ctx = NodeContext {
+        clock: Default::default(),
         identity_name: "client".to_string(),
         me: client,
         my_lxmf_dest: client_lxmf,
@@ -220,6 +221,7 @@ async fn nopath_1to1_no_node_fail_closed_no_leak() {
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
     let (_tr_tx, tr_rx) = mpsc::channel::<TransportEvent>(16);
     let ctx = NodeContext {
+        clock: Default::default(),
         identity_name: "client".to_string(),
         me: client,
         my_lxmf_dest: client_lxmf,
@@ -268,14 +270,17 @@ async fn nopath_1to1_no_node_fail_closed_no_leak() {
             }
             match status {
                 SendStatus::Queued => saw_queued = true,
-                SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
-                    "P1b fail-closed нарушён: тело 1-1 ушло ({status:?}) без secure-сессии"
-                ),
+                SendStatus::Sending | SendStatus::Delivered { .. } => {
+                    panic!("P1b fail-closed нарушён: тело 1-1 ушло ({status:?}) без secure-сессии")
+                }
                 _ => {}
             }
         }
     }
-    assert!(saw_queued, "secure-роутинг должен принять 1-1 в очередь (Queued)");
+    assert!(
+        saw_queued,
+        "secure-роутинг должен принять 1-1 в очередь (Queued)"
+    );
 
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;

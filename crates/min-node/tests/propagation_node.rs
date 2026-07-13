@@ -91,6 +91,7 @@ fn propagation_link_envelope_ingests_opaque() {
     let mut nonce_tracker = NonceTracker::new();
 
     handle_incoming_link_data(
+        min_node::Clock::real(),
         &envelope_link_datapacket(&envelope),
         &mut reg,
         Some(&store),
@@ -126,6 +127,7 @@ fn propagation_link_legacy_batch_dropped_under_cc1() {
     let mut nonce_tracker = NonceTracker::new();
 
     handle_incoming_link_data(
+        min_node::Clock::real(),
         &batch_datapacket(&msgs),
         &mut reg,
         Some(&store),
@@ -156,6 +158,7 @@ fn delivery_link_data_does_not_ingest() {
 
     let mut nonce_tracker = NonceTracker::new();
     handle_incoming_link_data(
+        min_node::Clock::real(),
         &batch_datapacket(&msgs),
         &mut reg,
         Some(&store),
@@ -212,6 +215,7 @@ fn datapacket_not_our_dest_is_ignored() {
     let pkt = prop_datapacket(&node, node_prop.hash, &batch_plain(&msgs));
     let mut tracker = NonceTracker::new();
     let out = handle_incoming_data(
+        min_node::Clock::real(),
         &pkt,
         &node,
         &node_lxmf.hash,
@@ -262,6 +266,7 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
     for raw in [&eph, &keep] {
         let pkt = prop_datapacket(&node, node_lxmf.hash, raw);
         let out = handle_incoming_data(
+            min_node::Clock::real(),
             &pkt,
             &node,
             &node_lxmf.hash,
@@ -317,6 +322,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
 
     let mut tracker = NonceTracker::new();
     let out1 = handle_incoming_data(
+        min_node::Clock::real(),
         &prop_datapacket(&node, node_lxmf.hash, &with_reply),
         &node,
         &node_lxmf.hash,
@@ -336,6 +342,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     assert_eq!(lxmf1.content, b"my answer");
 
     let out2 = handle_incoming_data(
+        min_node::Clock::real(),
         &prop_datapacket(&node, node_lxmf.hash, &plain),
         &node,
         &node_lxmf.hash,
@@ -411,6 +418,7 @@ async fn announce_flushes_propagation_queue() {
     let (ev_tx, _ev_rx) = mpsc::channel(64);
     let (tr_tx, tr_rx) = mpsc::channel(16);
     let ctx = NodeContext {
+        clock: Default::default(),
         identity_name: "node".to_string(),
         me: node_id,
         my_lxmf_dest: node_lxmf,
@@ -491,6 +499,7 @@ async fn propagation_node_announces_both_delivery_and_propagation_dests() {
     let (_tr_tx, tr_rx) = mpsc::channel(8);
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let ctx = NodeContext {
+        clock: Default::default(),
         identity_name: "node".to_string(),
         me: node,
         my_lxmf_dest: node_lxmf,

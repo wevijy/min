@@ -455,12 +455,18 @@ async fn run_client(
         let recv_slice = Duration::from_secs(1);
         match client.recv_packet(recv_slice).await {
             Ok(Some(IncomingPacket::Announce(announce))) => {
-                let _ = handle_incoming_announce(&announce, &mut path_table, None);
+                let _ = handle_incoming_announce(
+                    min_node::Clock::real(),
+                    &announce,
+                    &mut path_table,
+                    None,
+                );
             }
             Ok(Some(IncomingPacket::Data(data))) => {
                 // run_client не открывает Store — без inbox-write и без PROOF emit.
                 let mut tracker = min_node::nonce_cache::NonceTracker::new();
                 let _ = handle_incoming_data(
+                    min_node::Clock::real(),
                     &data,
                     &me,
                     &my_lxmf_dest.hash,
@@ -552,6 +558,7 @@ async fn run_server(
     node_loop(
         MultiTransport::new(vec![Iface::Server(server)]),
         NodeContext {
+            clock: Default::default(),
             identity_name,
             me,
             my_lxmf_dest,
@@ -638,6 +645,7 @@ async fn run_auto(
     node_loop(
         MultiTransport::new(vec![Iface::Auto(handle)]),
         NodeContext {
+            clock: Default::default(),
             identity_name,
             me,
             my_lxmf_dest,

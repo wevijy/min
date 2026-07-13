@@ -92,6 +92,7 @@ async fn five_node_group_fanout() {
     // ===== Bob (hub-relay, mode=On) =====
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(512);
     let ctx_b = NodeContext {
+        clock: Default::default(),
         identity_name: "bob".into(),
         me: bob,
         my_lxmf_dest: bob_lxmf,
@@ -111,6 +112,7 @@ async fn five_node_group_fanout() {
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
+        clock: Default::default(),
         identity_name: "alice".into(),
         me: alice,
         my_lxmf_dest: alice_lxmf,
@@ -130,6 +132,7 @@ async fn five_node_group_fanout() {
     let (evc_tx, mut evc_rx) = mpsc::channel::<NodeEvent>(512);
     let (_cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
     let ctx_c = NodeContext {
+        clock: Default::default(),
         identity_name: "carol".into(),
         me: carol,
         my_lxmf_dest: carol_lxmf,
@@ -149,6 +152,7 @@ async fn five_node_group_fanout() {
     let (evd_tx, mut evd_rx) = mpsc::channel::<NodeEvent>(512);
     let (_cmd_tx_d, cmd_rx_d) = mpsc::channel::<NodeCommand>(16);
     let ctx_d = NodeContext {
+        clock: Default::default(),
         identity_name: "dave".into(),
         me: dave,
         my_lxmf_dest: dave_lxmf,
@@ -168,6 +172,7 @@ async fn five_node_group_fanout() {
     let (eve_tx_, mut eve_rx) = mpsc::channel::<NodeEvent>(512);
     let (_cmd_tx_e, cmd_rx_e) = mpsc::channel::<NodeCommand>(16);
     let ctx_e = NodeContext {
+        clock: Default::default(),
         identity_name: "eve".into(),
         me: eve,
         my_lxmf_dest: eve_lxmf,

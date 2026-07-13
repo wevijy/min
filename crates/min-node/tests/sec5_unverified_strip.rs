@@ -45,6 +45,7 @@ fn unverified_lxmf_strips_content_and_attachments() {
     let pkt = prop_datapacket(&node, node_lxmf.hash, &raw);
     let mut tracker = min_node::nonce_cache::NonceTracker::new();
     let out = handle_incoming_data(
+        min_node::Clock::real(),
         &pkt,
         &node,
         &node_lxmf.hash,

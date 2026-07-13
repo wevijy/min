@@ -62,6 +62,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
+        clock: Default::default(),
         identity_name: "bob".to_string(),
         me: bob,
         my_lxmf_dest: bob_lxmf.clone(),
@@ -117,6 +118,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
+        clock: Default::default(),
         identity_name: "alice".to_string(),
         me: alice,
         my_lxmf_dest: alice_lxmf,
@@ -360,6 +362,7 @@ async fn secure_session_2node_miss_then_resume() {
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
+        clock: Default::default(),
         identity_name: "bob".to_string(),
         me: bob,
         my_lxmf_dest: bob_lxmf.clone(),
@@ -405,6 +408,7 @@ async fn secure_session_2node_miss_then_resume() {
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
+        clock: Default::default(),
         identity_name: "alice".to_string(),
         me: alice,
         my_lxmf_dest: alice_lxmf,
@@ -503,6 +507,7 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
+        clock: Default::default(),
         identity_name: "bob".to_string(),
         me: bob,
         my_lxmf_dest: bob_lxmf.clone(),
@@ -550,6 +555,7 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
+        clock: Default::default(),
         identity_name: "alice".to_string(),
         me: alice,
         my_lxmf_dest: alice_lxmf,

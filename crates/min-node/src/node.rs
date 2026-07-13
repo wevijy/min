@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
@@ -20,6 +20,7 @@ use tracing::{info, warn};
 use zeroize::Zeroizing;
 
 use crate::announce_rate::{AnnounceRateLimiter, IncomingPerSourceLimiter};
+use crate::clock::Clock;
 use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SECS};
 use crate::events::{NodeCommand, NodeEvent, SendStatus};
 use crate::handlers::{
@@ -216,6 +217,12 @@ pub struct NodeContext {
     /// CLI-режим оставляет `None` — арм-ветка в `select!` тогда parking'уется
     /// `std::future::pending`.
     pub commands: Option<mpsc::Receiver<NodeCommand>>,
+    /// SIM-1 S1b: источник времени узла. Прод/CLI/FFI = `Clock::real()`
+    /// (= `Default`); min-sim инжектирует `Clock::virtual_paused` — тогда
+    /// mono/wall-время узла детерминированно едет по paused tokio-clock.
+    /// Инвариант: код узла не зовёт `Instant::now()`/`SystemTime::now()`
+    /// напрямую (кроме энтропийных сидов, где время — не часы).
+    pub clock: Clock,
 }
 
 /// MSGR-READ + MSGR-REACT: один из трёх путей входящего LXMF (regular /
@@ -239,7 +246,9 @@ pub struct NodeContext {
 /// Side-effects: mls_groups CAS-save (`save-before-emit` mirror A-S1) +
 /// opportunistic HIT-only send kp_resp/welcome через `transport`.
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub async fn handle_incoming_group_meta<T: Transport>(
+    clock: Clock,
     tx: &Option<EventSink>,
     store: &mut min_store::Store,
     me: &PrivateIdentity,
@@ -253,10 +262,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     if !is_meta {
         return false;
     }
-    let now_f64 = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let now_f64 = clock.unix_secs_f64();
 
     // source_hash теперь = delivery-dest отправителя (не identity-hash) и
     // PathTable键ован dest-hash → прямой lookup; ключ == сам source_hash.
@@ -379,7 +385,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // (1× Welcome к новому члену + N× Commit к existing).
                 // Tick 60s повторяет неack'нутые; ack rule — successful
                 // decrypt от target_epoch.
-                let now_ms = min_store::now_ms();
+                let now_ms = clock.unix_ms_i64();
                 group_registry.record_outstanding(
                     out.group_id.clone(),
                     out.new_member_credential.clone(),
@@ -467,7 +473,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         // прийти 3-5 раз (direct от owner'а + relay-копии от member'ов).
         // Без дедупа join_from_welcome будет вторично провален с epoch-
         // mismatch + лишняя нагрузка. С дедупом — drop в первой же check.
-        let now_ms = min_store::now_ms();
+        let now_ms = clock.unix_ms_i64();
         if group_registry.is_welcome_duplicate(welcome_bytes, now_ms) {
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
@@ -608,7 +614,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                                     b.sender_hint,
                                     false,
                                     &plaintext,
-                                    min_store::now_ms(),
+                                    clock.unix_ms_i64(),
                                 ) {
                                     tracing::warn!(error = %e,
                                         "F5 group_inbox_insert (redeliver) failed");
@@ -1028,7 +1034,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         };
         let scanner_dest = *scanner_dest;
         let recipient_pub = recipient_pub.clone();
-        let now_ms = min_store::now_ms();
+        let now_ms = clock.unix_ms_i64();
         let Some(group_id) = group_registry.consume_invite_token(token_bytes, now_ms) else {
             tracing::debug!(
                 source = %hex::encode(scanner_dest),
@@ -1129,7 +1135,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // от sender'а (Commit ещё не пришёл). Буферизуем ct;
                 // после следующего apply_commit'а flush повторит decrypt.
                 // Закрывает carry [F5-decrypt-retry-queue].
-                let now_ms = min_store::now_ms();
+                let now_ms = clock.unix_ms_i64();
                 group_registry.buffer_app_msg(
                     app.group_id.clone(),
                     app.ciphertext.clone(),
@@ -1151,6 +1157,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
 }
 
 fn emit_lxmf_or_apply_receipt(
+    clock: Clock,
     tx: &Option<EventSink>,
     store: &min_store::Store,
     me: &PrivateIdentity,
@@ -1159,7 +1166,7 @@ fn emit_lxmf_or_apply_receipt(
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if is_meta {
         if let Some(read_to_f64) = lxmf.read_to {
-            let now = min_store::now_ms();
+            let now = clock.unix_ms_i64();
             match store.outbox_mark_read_to(lxmf.source_hash, read_to_f64, now) {
                 Ok(count) => emit(
                     tx,
@@ -1174,14 +1181,14 @@ fn emit_lxmf_or_apply_receipt(
             return;
         }
         if let Some(r) = lxmf.reaction {
-            apply_incoming_reaction(tx, store, lxmf.source_hash, r);
+            apply_incoming_reaction(clock, tx, store, lxmf.source_hash, r);
             return;
         }
         // MSGR-EDITDEL B3: peer-author редактирует своё ранее присланное.
         // Apply к inbox (наш слепок их сообщения). SEC-5 fired: edit_ref
         // обнулён на !verified в from_parsed → сюда дойдёт только verified.
         if let Some(e) = lxmf.edit_ref {
-            let now = min_store::now_ms();
+            let now = clock.unix_ms_i64();
             let bytes = e.new_content.as_bytes().to_vec();
             match store.inbox_set_edit(lxmf.source_hash, e.target_ts, &bytes, now) {
                 Ok(count) => emit(
@@ -1199,7 +1206,7 @@ fn emit_lxmf_or_apply_receipt(
             return;
         }
         if let Some(target_ts) = lxmf.delete_target_ts {
-            let now = min_store::now_ms();
+            let now = clock.unix_ms_i64();
             match store.inbox_set_deleted(lxmf.source_hash, target_ts, now) {
                 Ok(count) => emit(
                     tx,
@@ -1287,7 +1294,7 @@ fn emit_lxmf_or_apply_receipt(
                             // по нескольким путям. ts_unix → SystemTime::now
                             // (приближение `received_at_ms`); ts_f64 = wire-
                             // timestamp (для UI sort и dedup).
-                            let now_ms = min_store::now_ms();
+                            let now_ms = clock.unix_ms_i64();
                             if let Err(e) = store.roster_post_insert(
                                 &roster_id,
                                 &lxmf.source_hash,
@@ -1378,12 +1385,13 @@ fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
 /// независимо от count (UI прикладывает оптимистично; count=0 = legacy
 /// row без lxmf_ts).
 fn apply_incoming_reaction(
+    clock: Clock,
     tx: &Option<EventSink>,
     store: &min_store::Store,
     peer_hash: [u8; 16],
     reaction: min_lxmf::ReactionRef,
 ) {
-    let now = min_store::now_ms();
+    let now = clock.unix_ms_i64();
     let ts = reaction.target_ts;
     let emoji = reaction.emoji;
     let try_apply = |table: &str, n: u64| {
@@ -1595,6 +1603,11 @@ pub struct Metrics {
     pub dropped: AtomicU64,
     /// Входящие, отложенные в sealed-spool из-за заблокированного DEK.
     pub spooled: AtomicU64,
+    /// SIM-1 S1b: Resource-пакеты, переотправленные watchdog-tick'ом
+    /// (`RESOURCE-RETRY` re-REQ / re-send по part-timeout). Невидимы ни в
+    /// событиях, ни на trace-уровне sim'а как «повтор» — единственная точка
+    /// счёта здесь. Потребитель — `min-sim` RunReport (retransmit-метрика).
+    pub resource_retransmits: AtomicU64,
 }
 
 impl Metrics {
@@ -1606,6 +1619,7 @@ impl Metrics {
             tx: self.tx.load(Ordering::Relaxed),
             dropped: self.dropped.load(Ordering::Relaxed),
             spooled: self.spooled.load(Ordering::Relaxed),
+            resource_retransmits: self.resource_retransmits.load(Ordering::Relaxed),
         }
     }
 }
@@ -1617,6 +1631,7 @@ pub struct MetricsSnapshot {
     pub tx: u64,
     pub dropped: u64,
     pub spooled: u64,
+    pub resource_retransmits: u64,
 }
 
 #[derive(Clone)]
@@ -1658,6 +1673,16 @@ impl EventSink {
     pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = metrics;
         self
+    }
+
+    /// SIM-1 S1b: учёт Resource-переотправок (re-REQ/re-send из watchdog-
+    /// tick'а). Отдельный метод, а не event-вариант: повторы не событие UI.
+    pub fn note_resource_retransmits(&self, n: u64) {
+        if n > 0 {
+            self.metrics
+                .resource_retransmits
+                .fetch_add(n, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1731,6 +1756,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         events_tx,
         shutdown,
         mut commands,
+        clock,
     } = ctx;
 
     // OPT-2-followup: ratchet-операции (MLS crypto + CAS-save) уходят в
@@ -1754,9 +1780,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let (store, mut path_table, nonce_load, mut group_registry, group_restore) =
         tokio::task::spawn_blocking(move || {
             let mut path_table = PathTable::new();
-            warm_up_path_table(&store, &mut path_table);
+            warm_up_path_table(clock, &store, &mut path_table);
             let nonce_load = store
-                .nonce_journal_load_recent(min_store::now_ms(), crate::nonce_cache::DEFAULT_TTL_MS);
+                .nonce_journal_load_recent(clock.unix_ms_i64(), crate::nonce_cache::DEFAULT_TTL_MS);
             let mut group_registry = crate::group_session::GroupRegistry::new();
             let group_restore = group_registry.restore_from_store(&me_boot, &store);
             (store, path_table, nonce_load, group_registry, group_restore)
@@ -1846,6 +1872,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut resource_links: HashMap<[u8; 16], ResourceLinkContext> = HashMap::new();
     // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
+    ratchet_registry.set_clock(clock);
     let mut pending_ratchet_links: HashMap<[u8; 16], PendingRatchetLink> = HashMap::new();
     // S6-A4c: pre-Link PQ-handshake состояние (фрагментация + DoS-guard +
     // initiated-pending). Cookie-secret = свежий 32B на жизнь loop'а (ротация
@@ -1881,7 +1908,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     group_pending_tick.tick().await; // skip immediate
     let mut path_retry_tick = tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
-    // PQ-BODY-1 P1b: flush-тик очереди отложенных secure 1-1 сообщений.
+                                  // PQ-BODY-1 P1b: flush-тик очереди отложенных secure 1-1 сообщений.
     let mut secure_flush_tick = tokio::time::interval(Duration::from_millis(SECURE_FLUSH_TICK_MS));
     secure_flush_tick.tick().await; // skip immediate fire
 
@@ -1889,7 +1916,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // resurrect_in_flight + list_pending + emit Queued + process_outbox_row
     // на каждой строке. Запускается synchronously до главного `select!` —
     // первый `outbox_tick` подхватит хвост, если > 256 строк.
-    replay_outbox_at_startup(&mut store, &transport, &events_tx).await;
+    replay_outbox_at_startup(clock, &mut store, &transport, &events_tx).await;
 
     // MSGR-EPHEMERAL (E1b-node): on-open sweep — сообщения, истёкшие пока
     // узел был выключен, удаляются сразу при старте (не висят до первого
@@ -1898,7 +1925,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // порядок purge-ПОСЛЕ-replay сохранён (истёкший pending-outbox
     // обрабатывается replay'ем до удаления, как в исходнике).
     let (store_back, purge_res) = tokio::task::spawn_blocking(move || {
-        let r = store.purge_expired(min_store::now_ms());
+        let r = store.purge_expired(clock.unix_ms_i64());
         (store, r)
     })
     .await
@@ -1933,981 +1960,1233 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         };
 
         tokio::select! {
-            _ = announce_tick.tick() => {
-                let raw = build_self_announce(&me, &announce_app_data, &my_lxmf_dest).to_bytes();
-                let bytes = raw.len() as u64;
-                let now = std::time::Instant::now();
-                if !announce_limiter.can_send(now, bytes) {
-                    tracing::warn!(
-                        bytes_in_window = announce_limiter.bytes_in_window(now),
-                        "announce rate-cap hit, skipping self-announce"
-                    );
-                } else {
-                    let n = transport.broadcast(raw).await;
-                    if n > 0 {
-                        announce_limiter.record_sent(now, bytes);
-                        tracing::debug!(receivers = n, "self-announce broadcast");
-                    } else {
-                        tracing::trace!("self-announce: no peers connected");
-                    }
-                }
-                // 2b-3d: propagation-нода также анонсит свой `lxmf.propagation`
-                // dest — иначе клиенты не узнают её destination-hash для
-                // `node_dest_hex`. Тот же rate-cap (announce_limiter общий).
-                if let Some(prop_dest) = &my_propagation_dest {
-                    let praw =
-                        build_self_announce(&me, &announce_app_data, prop_dest).to_bytes();
-                    let pbytes = praw.len() as u64;
-                    let pnow = std::time::Instant::now();
-                    if !announce_limiter.can_send(pnow, pbytes) {
-                        tracing::warn!(
-                            "announce rate-cap hit, skipping propagation self-announce"
-                        );
-                    } else {
-                        let pn = transport.broadcast(praw).await;
-                        if pn > 0 {
-                            announce_limiter.record_sent(pnow, pbytes);
-                            tracing::debug!(
-                                receivers = pn,
-                                "propagation self-announce broadcast"
-                            );
-                        }
-                    }
-                }
-            }
+                                            _ = announce_tick.tick() => {
+                                                let raw = build_self_announce(&me, &announce_app_data, &my_lxmf_dest).to_bytes();
+                                                let bytes = raw.len() as u64;
+                                                let now = clock.now();
+                                                if !announce_limiter.can_send(now, bytes) {
+                                                    tracing::warn!(
+                                                        bytes_in_window = announce_limiter.bytes_in_window(now),
+                                                        "announce rate-cap hit, skipping self-announce"
+                                                    );
+                                                } else {
+                                                    let n = transport.broadcast(raw).await;
+                                                    if n > 0 {
+                                                        announce_limiter.record_sent(now, bytes);
+                                                        tracing::debug!(receivers = n, "self-announce broadcast");
+                                                    } else {
+                                                        tracing::trace!("self-announce: no peers connected");
+                                                    }
+                                                }
+                                                // 2b-3d: propagation-нода также анонсит свой `lxmf.propagation`
+                                                // dest — иначе клиенты не узнают её destination-hash для
+                                                // `node_dest_hex`. Тот же rate-cap (announce_limiter общий).
+                                                if let Some(prop_dest) = &my_propagation_dest {
+                                                    let praw =
+                                                        build_self_announce(&me, &announce_app_data, prop_dest).to_bytes();
+                                                    let pbytes = praw.len() as u64;
+                                                    let pnow = clock.now();
+                                                    if !announce_limiter.can_send(pnow, pbytes) {
+                                                        tracing::warn!(
+                                                            "announce rate-cap hit, skipping propagation self-announce"
+                                                        );
+                                                    } else {
+                                                        let pn = transport.broadcast(praw).await;
+                                                        if pn > 0 {
+                                                            announce_limiter.record_sent(pnow, pbytes);
+                                                            tracing::debug!(
+                                                                receivers = pn,
+                                                                "propagation self-announce broadcast"
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
 
-            cmd = cmd_fut => {
-                if let Some(command) = cmd {
-                    // FT-net4 bug-2/7 (M3): тоггл живёт как loop-local
-                    // (мутируется только здесь, читается на receive-path) —
-                    // перехватываем до dispatch, не протягивая &mut через
-                    // god-сигнатуру handle_command.
-                    if let NodeCommand::SetBackgroundDelivery { enabled } = command {
-                        background_delivery = enabled;
-                        info!(enabled, "FT-net4: background_delivery toggle применён");
-                        continue;
-                    }
-                    // MSGR-PROFILE: обновить self-статус → пересобрать
-                    // announce_app_data (mirror SetBackgroundDelivery: loop-local,
-                    // перехват до god-сигнатуры handle_command). Следующий
-                    // announce-тик несёт новый статус.
-                    if let NodeCommand::SetProfileStatus { status } = command {
-                        profile_status = status;
-                        announce_app_data =
-                            crate::profile::encode(&identity_name, &profile_status);
-                        info!(
-                            status_len = profile_status.len(),
-                            "MSGR-PROFILE: self-статус обновлён"
-                        );
-                        continue;
-                    }
-                    // OPT-2-followup: MLS encrypt + CAS-save уходят в
-                    // spawn_blocking, которому нужны owned Store/RatchetRegistry
-                    // — недостижимо через &mut в god-сигнатуре handle_command.
-                    // Перехват до dispatch (mirror SetBackgroundDelivery),
-                    // владение возвращается из хелпера.
-                    if let NodeCommand::SendLxmfSecure {
-                        send_id,
-                        recipient_hash,
-                        title,
-                        content,
-                        ttl_secs,
-                        reply_quote,
-                        image,
-                        files,
-                    } = command
-                    {
-                        let (st, reg) = handle_send_secure(
-                            send_id,
-                            recipient_hash,
-                            title,
-                            content,
-                            ttl_secs,
-                            reply_quote,
-                            image,
-                            files,
-                            &me,
-                            store,
-                            ratchet_registry,
-                            &link_registry,
-                            &transport,
-                            &events_tx,
-                        )
-                        .await;
-                        store = st;
-                        ratchet_registry = reg;
-                        continue;
-                    }
-                    // C1: DekUnlock — drain spool'а после unlock тяжёлый
-                    // (blocking-IO на каждую строку) ⇒ уносится в spawn_blocking
-                    // с owned-Store-move (недостижимо через &mut в god-сигнатуре
-                    // handle_command). Перехват до dispatch (mirror
-                    // SendLxmfSecure), владение Store возвращается из хелпера.
-                    if let NodeCommand::DekUnlock { dek } = command {
-                        store = handle_dek_unlock(dek, Arc::clone(&me), store, &events_tx).await;
-                        continue;
-                    }
-                    // PQ-BODY-1 P1b: флип дефолта — тело 1-1 (channel_id_hex==None)
-                    // роутится через secure-MLS (fail-closed, БЕЗ opportunistic-
-                    // fallback). Channel-посты (channel_id_hex==Some) проваливаются
-                    // в handle_command → прежний opportunistic путь (отдельный
-                    // namespace, целы). Перехват здесь — mirror SendLxmfSecure:
-                    // secure-send нужен owned Store/RatchetRegistry для spawn_blocking
-                    // encrypt (недостижимо через &mut god-сигнатуры handle_command).
-                    if let NodeCommand::SendLxmf {
-                        channel_id_hex: None,
-                        ..
-                    } = &command
-                    {
-                        let NodeCommand::SendLxmf {
-                            send_id,
-                            recipient_hash,
-                            title,
-                            content,
-                            ttl_secs,
-                            reply_quote,
-                            image,
-                            files,
-                            ..
-                        } = command
-                        else {
-                            unreachable!("подтверждено паттерном выше")
-                        };
-                        let (st, reg) = handle_send_lxmf_secure_routed(
-                            send_id,
-                            recipient_hash,
-                            title,
-                            content,
-                            ttl_secs,
-                            reply_quote,
-                            image,
-                            files,
-                            &me,
-                            store,
-                            ratchet_registry,
-                            &link_registry,
-                            &transport,
-                            &events_tx,
-                            &mut pending_secure_send,
-                            &mut pending_ratchet_links,
-                            &mut pending_secure_establish,
-                            &path_table,
-                        )
-                        .await;
-                        store = st;
-                        ratchet_registry = reg;
-                        continue;
-                    }
-                    handle_command(
-                        command,
-                        &me,
-                        &announce_app_data,
-                        &my_lxmf_dest,
-                        &mut announce_limiter,
-                        &mut path_table,
-                        &mut store,
-                        &transport,
-                        &events_tx,
-                        &mut pending_path,
-                        &mut pending_links,
-                        &mut pending_ratchet_links,
-                        &mut pending_secure_establish,
-                        &mut ratchet_registry,
-                        &mut group_registry,
-                        &pathfinder_cfg,
-                        &mut pq_link_state,
-                    ).await;
-                }
-            }
+                                            cmd = cmd_fut => {
+                                                if let Some(command) = cmd {
+                                                    // FT-net4 bug-2/7 (M3): тоггл живёт как loop-local
+                                                    // (мутируется только здесь, читается на receive-path) —
+                                                    // перехватываем до dispatch, не протягивая &mut через
+                                                    // god-сигнатуру handle_command.
+                                                    if let NodeCommand::SetBackgroundDelivery { enabled } = command {
+                                                        background_delivery = enabled;
+                                                        info!(enabled, "FT-net4: background_delivery toggle применён");
+                                                        continue;
+                                                    }
+                                                    // MSGR-PROFILE: обновить self-статус → пересобрать
+                                                    // announce_app_data (mirror SetBackgroundDelivery: loop-local,
+                                                    // перехват до god-сигнатуры handle_command). Следующий
+                                                    // announce-тик несёт новый статус.
+                                                    if let NodeCommand::SetProfileStatus { status } = command {
+                                                        profile_status = status;
+                                                        announce_app_data =
+                                                            crate::profile::encode(&identity_name, &profile_status);
+                                                        info!(
+                                                            status_len = profile_status.len(),
+                                                            "MSGR-PROFILE: self-статус обновлён"
+                                                        );
+                                                        continue;
+                                                    }
+                                                    // OPT-2-followup: MLS encrypt + CAS-save уходят в
+                                                    // spawn_blocking, которому нужны owned Store/RatchetRegistry
+                                                    // — недостижимо через &mut в god-сигнатуре handle_command.
+                                                    // Перехват до dispatch (mirror SetBackgroundDelivery),
+                                                    // владение возвращается из хелпера.
+                                                    if let NodeCommand::SendLxmfSecure {
+                                                        send_id,
+                                                        recipient_hash,
+                                                        title,
+                                                        content,
+                                                        ttl_secs,
+                                                        reply_quote,
+                                                        image,
+                                                        files,
+                                                    } = command
+                                                    {
+                                                        let (st, reg) = handle_send_secure(
+                                clock,
+                                                            send_id,
+                                                            recipient_hash,
+                                                            title,
+                                                            content,
+                                                            ttl_secs,
+                                                            reply_quote,
+                                                            image,
+                                                            files,
+                                                            &me,
+                                                            store,
+                                                            ratchet_registry,
+                                                            &link_registry,
+                                                            &transport,
+                                                            &events_tx,
+                                                        )
+                                                        .await;
+                                                        store = st;
+                                                        ratchet_registry = reg;
+                                                        continue;
+                                                    }
+                                                    // C1: DekUnlock — drain spool'а после unlock тяжёлый
+                                                    // (blocking-IO на каждую строку) ⇒ уносится в spawn_blocking
+                                                    // с owned-Store-move (недостижимо через &mut в god-сигнатуре
+                                                    // handle_command). Перехват до dispatch (mirror
+                                                    // SendLxmfSecure), владение Store возвращается из хелпера.
+                                                    if let NodeCommand::DekUnlock { dek } = command {
+                                                        store = handle_dek_unlock(dek, Arc::clone(&me), store, &events_tx).await;
+                                                        continue;
+                                                    }
+                                                    // PQ-BODY-1 P1b: флип дефолта — тело 1-1 (channel_id_hex==None)
+                                                    // роутится через secure-MLS (fail-closed, БЕЗ opportunistic-
+                                                    // fallback). Channel-посты (channel_id_hex==Some) проваливаются
+                                                    // в handle_command → прежний opportunistic путь (отдельный
+                                                    // namespace, целы). Перехват здесь — mirror SendLxmfSecure:
+                                                    // secure-send нужен owned Store/RatchetRegistry для spawn_blocking
+                                                    // encrypt (недостижимо через &mut god-сигнатуры handle_command).
+                                                    if let NodeCommand::SendLxmf {
+                                                        channel_id_hex: None,
+                                                        ..
+                                                    } = &command
+                                                    {
+                                                        let NodeCommand::SendLxmf {
+                                                            send_id,
+                                                            recipient_hash,
+                                                            title,
+                                                            content,
+                                                            ttl_secs,
+                                                            reply_quote,
+                                                            image,
+                                                            files,
+                                                            ..
+                                                        } = command
+                                                        else {
+                                                            unreachable!("подтверждено паттерном выше")
+                                                        };
+                                                        let (st, reg) = handle_send_lxmf_secure_routed(
+                                clock,
+                                                            send_id,
+                                                            recipient_hash,
+                                                            title,
+                                                            content,
+                                                            ttl_secs,
+                                                            reply_quote,
+                                                            image,
+                                                            files,
+                                                            &me,
+                                                            store,
+                                                            ratchet_registry,
+                                                            &link_registry,
+                                                            &transport,
+                                                            &events_tx,
+                                                            &mut pending_secure_send,
+                                                            &mut pending_ratchet_links,
+                                                            &mut pending_secure_establish,
+                                                            &path_table,
+                                                        )
+                                                        .await;
+                                                        store = st;
+                                                        ratchet_registry = reg;
+                                                        continue;
+                                                    }
+                                                    handle_command(
+                                clock,
+                                                        command,
+                                                        &me,
+                                                        &announce_app_data,
+                                                        &my_lxmf_dest,
+                                                        &mut announce_limiter,
+                                                        &mut path_table,
+                                                        &mut store,
+                                                        &transport,
+                                                        &events_tx,
+                                                        &mut pending_path,
+                                                        &mut pending_links,
+                                                        &mut pending_ratchet_links,
+                                                        &mut pending_secure_establish,
+                                                        &mut ratchet_registry,
+                                                        &mut group_registry,
+                                                        &pathfinder_cfg,
+                                                        &mut pq_link_state,
+                                                    ).await;
+                                                }
+                                            }
 
-            _ = group_pending_tick.tick() => {
-                // GROUP-FS F4: prune expired pending-invites (TTL=1h).
-                // На каждый expired эмитим GroupMemberInviteFailed —
-                // UI рисует «не удалось пригласить X».
-                let now_ms = min_store::now_ms();
-                let expired = group_registry.gc_expired_pending(now_ms);
-                for (member_source_hash, group_id) in expired {
-                    emit(
-                        &events_tx,
-                        NodeEvent::GroupMemberInviteFailed {
-                            group_id,
-                            member_source_hash,
-                            reason: "pending-invite TTL expired".into(),
-                        },
-                    );
-                }
+                                            _ = group_pending_tick.tick() => {
+                                                // GROUP-FS F4: prune expired pending-invites (TTL=1h).
+                                                // На каждый expired эмитим GroupMemberInviteFailed —
+                                                // UI рисует «не удалось пригласить X».
+                                                let now_ms = clock.unix_ms_i64();
+                                                let expired = group_registry.gc_expired_pending(now_ms);
+                                                for (member_source_hash, group_id) in expired {
+                                                    emit(
+                                                        &events_tx,
+                                                        NodeEvent::GroupMemberInviteFailed {
+                                                            group_id,
+                                                            member_source_hash,
+                                                            reason: "pending-invite TTL expired".into(),
+                                                        },
+                                                    );
+                                                }
 
-                // GROUP-FS F6 S3: retry outstanding fan-out'ов + expire +
-                // GC буфера. Retry: для каждого outstanding с last_sent_ms
-                // ≥60s назад — lookup target_cred → path_table → fan-out
-                // повтор (mirror F6 S2 send-path). Expire: outstanding
-                // старше 1h → GroupMemberInviteFailed{reason=ack-timeout}.
-                let (retries, expired_fanouts) =
-                    group_registry.tick_outstanding(now_ms);
-                for retry in retries {
-                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
-                        path_table.destinations().find_map(|(d, entry)| {
-                            (entry.public_identity.sign_pub_bytes().as_slice()
-                                == retry.target_cred.as_slice())
-                                .then(|| (*d, entry.public_identity.clone()))
-                        });
-                    let Some((dest_hash, member_pub)) = resolved else {
-                        tracing::debug!(
-                            cred = %hex::encode(&retry.target_cred),
-                            group = %hex::encode(&retry.group_id),
-                            "F6 S3 retry: no path для target — skip (next tick попробует ещё)",
-                        );
-                        continue;
-                    };
-                    let signed_lxmf = match &retry.kind {
-                        crate::group_session::FanoutKind::Welcome(w) => {
-                            min_lxmf::build_mls_welcome(
-                                &me, dest_hash, min_store::now_ms() as f64 / 1000.0, w,
-                            )
-                        }
-                        crate::group_session::FanoutKind::Commit(c) => {
-                            min_lxmf::build_mls_commit(
-                                &me, dest_hash, min_store::now_ms() as f64 / 1000.0, c,
-                            )
-                        }
-                    };
-                    send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf).await;
-                    tracing::debug!(
-                        peer = %hex::encode(dest_hash),
-                        group = %hex::encode(&retry.group_id),
-                        kind = match retry.kind {
-                            crate::group_session::FanoutKind::Welcome(_) => "welcome",
-                            crate::group_session::FanoutKind::Commit(_) => "commit",
-                        },
-                        "F6 S3 retry: fan-out повтор",
-                    );
-                }
-                for expired in expired_fanouts {
-                    // target_cred хранит sign_pub новых членов — для UI
-                    // mapping'а на dest_hash используем path_table. Если
-                    // path пропал → шлём всё-нули dest (UI отрисует как
-                    // «неизвестно», что честно: мы не знаем кого именно).
-                    let member_source_hash: [u8; 16] = path_table
-                        .destinations()
-                        .find_map(|(d, entry)| {
-                            (entry.public_identity.sign_pub_bytes().as_slice()
-                                == expired.target_cred.as_slice())
-                                .then_some(*d)
-                        })
-                        .unwrap_or([0u8; 16]);
-                    emit(
-                        &events_tx,
-                        NodeEvent::GroupMemberInviteFailed {
-                            group_id: expired.group_id,
-                            member_source_hash,
-                            reason: "commit-ack-timeout".into(),
-                        },
-                    );
-                }
-                let dropped = group_registry.gc_expired_buffered(now_ms);
-                if dropped > 0 {
-                    tracing::debug!(
-                        dropped,
-                        "GROUP-FS F6 S3: gc_expired_buffered дропнул stale ct'ы",
-                    );
-                }
-            }
+                                                // GROUP-FS F6 S3: retry outstanding fan-out'ов + expire +
+                                                // GC буфера. Retry: для каждого outstanding с last_sent_ms
+                                                // ≥60s назад — lookup target_cred → path_table → fan-out
+                                                // повтор (mirror F6 S2 send-path). Expire: outstanding
+                                                // старше 1h → GroupMemberInviteFailed{reason=ack-timeout}.
+                                                let (retries, expired_fanouts) =
+                                                    group_registry.tick_outstanding(now_ms);
+                                                for retry in retries {
+                                                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                                                        path_table.destinations().find_map(|(d, entry)| {
+                                                            (entry.public_identity.sign_pub_bytes().as_slice()
+                                                                == retry.target_cred.as_slice())
+                                                                .then(|| (*d, entry.public_identity.clone()))
+                                                        });
+                                                    let Some((dest_hash, member_pub)) = resolved else {
+                                                        tracing::debug!(
+                                                            cred = %hex::encode(&retry.target_cred),
+                                                            group = %hex::encode(&retry.group_id),
+                                                            "F6 S3 retry: no path для target — skip (next tick попробует ещё)",
+                                                        );
+                                                        continue;
+                                                    };
+                                                    let signed_lxmf = match &retry.kind {
+                                                        crate::group_session::FanoutKind::Welcome(w) => {
+                                                            min_lxmf::build_mls_welcome(
+                                                                &me, dest_hash, clock.unix_ms_i64() as f64 / 1000.0, w,
+                                                            )
+                                                        }
+                                                        crate::group_session::FanoutKind::Commit(c) => {
+                                                            min_lxmf::build_mls_commit(
+                                                                &me, dest_hash, clock.unix_ms_i64() as f64 / 1000.0, c,
+                                                            )
+                                                        }
+                                                    };
+                                                    send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf).await;
+                                                    tracing::debug!(
+                                                        peer = %hex::encode(dest_hash),
+                                                        group = %hex::encode(&retry.group_id),
+                                                        kind = match retry.kind {
+                                                            crate::group_session::FanoutKind::Welcome(_) => "welcome",
+                                                            crate::group_session::FanoutKind::Commit(_) => "commit",
+                                                        },
+                                                        "F6 S3 retry: fan-out повтор",
+                                                    );
+                                                }
+                                                for expired in expired_fanouts {
+                                                    // target_cred хранит sign_pub новых членов — для UI
+                                                    // mapping'а на dest_hash используем path_table. Если
+                                                    // path пропал → шлём всё-нули dest (UI отрисует как
+                                                    // «неизвестно», что честно: мы не знаем кого именно).
+                                                    let member_source_hash: [u8; 16] = path_table
+                                                        .destinations()
+                                                        .find_map(|(d, entry)| {
+                                                            (entry.public_identity.sign_pub_bytes().as_slice()
+                                                                == expired.target_cred.as_slice())
+                                                                .then_some(*d)
+                                                        })
+                                                        .unwrap_or([0u8; 16]);
+                                                    emit(
+                                                        &events_tx,
+                                                        NodeEvent::GroupMemberInviteFailed {
+                                                            group_id: expired.group_id,
+                                                            member_source_hash,
+                                                            reason: "commit-ack-timeout".into(),
+                                                        },
+                                                    );
+                                                }
+                                                let dropped = group_registry.gc_expired_buffered(now_ms);
+                                                if dropped > 0 {
+                                                    tracing::debug!(
+                                                        dropped,
+                                                        "GROUP-FS F6 S3: gc_expired_buffered дропнул stale ct'ы",
+                                                    );
+                                                }
+                                            }
 
-            _ = path_retry_tick.tick() => {
-                drive_pending_path(
-                    &mut pending_path,
-                    &pathfinder_cfg,
-                    &mut store,
-                    &transport,
-                    &events_tx,
-                    &me,
-                    &path_table,
-                    &config.propagation,
-                ).await;
-
-                // R4b-integ: pending_links TTL — LP не пришёл за
-                // RESOURCE_LINK_TTL → honest Failed (НЕ висим вечно;
-                // урок G1/G2 live_links).
-                let now = tokio::time::Instant::now();
-                let expired: Vec<[u8; 16]> = pending_links
-                    .iter()
-                    .filter(|(_, pl)| {
-                        now.duration_since(pl.created_at) > RESOURCE_LINK_TTL
-                    })
-                    .map(|(k, _)| *k)
-                    .collect();
-                for link_id in expired {
-                    if let Some(pl) = pending_links.remove(&link_id) {
-                        if let Err(e) = store.outbox_mark_dead(
-                            pl.outbox_id, "Resource-Link handshake timeout",
-                        ) {
-                            warn!(error = %e, outbox_id = pl.outbox_id,
-                                "outbox_mark_dead (resource-link timeout) failed");
-                        }
-                        info!(
-                            send_id = %pl.send_id,
-                            link_id = %hex::encode(link_id),
-                            "R4b-integ: LinkProof timeout → Failed"
-                        );
-                        emit(&events_tx, NodeEvent::SendReceipt {
-                            send_id: pl.send_id,
-                            status: SendStatus::Failed {
-                                reason: "Resource-Link handshake timeout \
-                                         (no LinkProof)"
-                                    .to_string(),
-                            },
-                        });
-                    }
-                }
-                // A-S4c2: pending_ratchet_links TTL — LP не пришёл
-                // → SecureSessionFailed.
-                let expired_rl: Vec<[u8; 16]> = pending_ratchet_links
-                    .iter()
-                    .filter(|(_, prl)| {
-                        now.duration_since(prl.created_at) > RATCHET_LINK_TTL
-                    })
-                    .map(|(k, _)| *k)
-                    .collect();
-                for link_id in expired_rl {
-                    if let Some(prl) = pending_ratchet_links.remove(&link_id) {
-                        if prl.restore.is_some() {
-                            // A-S1 S3c: restore-LR не получил LP — у responder'а нет
-                            // matching persisted state (wiped / vanilla peer) и он
-                            // silent-drop'нул. Fallback на свежий vanilla BUNDLE
-                            // (allow_restore=false ⇒ нет повторного restore → нет
-                            // петли; vanilla-timeout даст честный Failed).
-                            match PublicIdentity::from_bytes(
-                                &prl.pending.responder_long_term_pub,
-                            ) {
-                                Ok(recipient_pub) => {
-                                    info!(
-                                        dest = %hex::encode(prl.peer_dest_hash),
-                                        "A-S1 S3c: restore-LR timeout → vanilla BUNDLE fallback"
-                                    );
-                                    initiate_ratchet_link(
-                                        prl.peer_dest_hash,
-                                        recipient_pub,
-                                        &me,
-                                        &mut ratchet_registry,
-                                        &transport,
-                                        &mut pending_ratchet_links,
-                                        &events_tx,
-                                        &mut store,
-                                        false,
-                                    )
-                                    .await;
-                                }
-                                Err(e) => {
-                                    warn!(error = %e,
-                                        "restore fallback: bad responder pub — Failed");
-                                    emit(&events_tx, NodeEvent::SecureSessionFailed {
-                                        dest_hash: prl.peer_dest_hash,
-                                        reason: "ratchet Link handshake timeout (no LinkProof)"
-                                            .into(),
-                                    });
-                                }
-                            }
-                        } else {
-                            emit(&events_tx, NodeEvent::SecureSessionFailed {
-                                dest_hash: prl.peer_dest_hash,
-                                reason: "ratchet Link handshake timeout (no LinkProof)".into(),
-                            });
-                        }
-                    }
-                }
-                // A-S4c2-miss-resume: path не резолвился за TTL → честный Failed
-                // (вместо вечного ожидания resolve, который не придёт).
-                let expired_se: Vec<[u8; 16]> = pending_secure_establish
-                    .iter()
-                    .filter(|(_, started)| {
-                        now.duration_since(**started) > RATCHET_ESTABLISH_PATH_TTL
-                    })
-                    .map(|(k, _)| *k)
-                    .collect();
-                for dest_hash in expired_se {
-                    pending_secure_establish.remove(&dest_hash);
-                    emit(&events_tx, NodeEvent::SecureSessionFailed {
-                        dest_hash,
-                        reason: "no path к peer (PathRequest timeout)".into(),
-                    });
-                }
-                // A-S4c2: gc_expired эвиктит Pending* старше RATCHET_PENDING_TTL.
-                let now_std = std::time::Instant::now();
-                let expired_sessions = ratchet_registry.gc_expired(now_std);
-                for dest_hash in expired_sessions {
-                    emit(&events_tx, NodeEvent::SecureSessionFailed {
-                        dest_hash,
-                        reason: "ratchet handshake timeout (>30s без завершения)".into(),
-                    });
-                }
-            }
-
-            _ = watchdog_tick.tick() => {
-                let actions = link_registry.tick(std::time::Instant::now());
-                for action in actions {
-                    match action {
-                        link_state::TickAction::SendKeepalive { link_id } => {
-                            // RNS-2: initiator-side keepalive probe (0xFF).
-                            // Peer-responder ответит echo 0xFE → наш
-                            // last_inbound освежится; мёртвый peer промолчит
-                            // → STALE → teardown. Mirror Link.py:846-851.
-                            let Some(key) = link_registry.derived_key(&link_id)
-                            else { continue };
-                            match link_state::build_keepalive_packet(link_id, &key) {
-                                Ok(pkt) => {
-                                    let _ = transport.broadcast(pkt.to_bytes()).await;
-                                    link_registry.note_keepalive_sent(
-                                        &link_id, std::time::Instant::now(),
-                                    );
-                                    tracing::debug!(
-                                        link_id = %hex::encode(link_id),
-                                        "keepalive probe sent");
-                                }
-                                Err(e) => {
-                                    warn!(error = %e,
-                                        "build_keepalive_packet failed");
-                                }
-                            }
-                        }
-                        link_state::TickAction::SendTeardown { link_id, derived_key, dir } => {
-                            match link_state::build_linkclose_packet(link_id, &derived_key, dir) {
-                                Ok(pkt) => {
-                                    info!(link_id = %hex::encode(link_id),
-                                        "Link STALE → teardown");
-                                    let _ = transport.broadcast(pkt.to_bytes()).await;
-                                }
-                                Err(e) => {
-                                    warn!(error = %e, "build_linkclose_packet failed");
-                                }
-                            }
-                            // R4b-integ lifetime-sync: Link мёртв →
-                            // незавершённые исходящие Resource'ы не
-                            // доедут. Чистим контекст + honest Failed
-                            // (UI не виснет; advisor-обязательно).
-                            if let Some(mut rctx) = resource_links.remove(&link_id) {
-                                for (sid, oid) in rctx.drain_outgoing() {
-                                    if let Err(e) = store.outbox_mark_dead(
-                                        oid, "Resource-Link torn down (STALE)",
-                                    ) {
-                                        warn!(error = %e, outbox_id = oid,
-                                            "outbox_mark_dead (teardown) failed");
-                                    }
-                                    emit(&events_tx, NodeEvent::SendReceipt {
-                                        send_id: sid,
-                                        status: SendStatus::Failed {
-                                            reason: "Resource-Link torn down \
-                                                     before delivery"
-                                                .to_string(),
-                                        },
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-                // RESOURCE-RETRY (roadmap §2.2): tick всех Resource-Link
-                // сессий — пере-REQ потерянных part'ов + fail зависших
-                // transfer'ов (faithful-bounded watchdog port). Зеркало
-                // link_registry.tick выше; на том же 1-с watchdog'е.
-                let res_now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(0.0);
-                for (link_id, rctx) in resource_links.iter_mut() {
-                    // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
-                    // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
-                    // part-rtx-таймаут вместо консервативного ASSUMED_RTT.
-                    rctx.set_rtt(link_registry.rtt(link_id));
-                    let rt = rctx.tick(res_now);
-                    for (ctx, payload) in rt.sends {
-                        let pkt = DataPacket::new_for_link(*link_id, payload, ctx);
-                        transport.broadcast(pkt.to_bytes()).await;
-                    }
-                    for (sid, oid) in rt.failed {
-                        if let Err(e) = store.outbox_mark_dead(
-                            oid, "Resource retry timeout (peer silent)",
-                        ) {
-                            warn!(error = %e, outbox_id = oid,
-                                "outbox_mark_dead (resource retry timeout) failed");
-                        }
-                        emit(&events_tx, NodeEvent::SendReceipt {
-                            send_id: sid,
-                            status: SendStatus::Failed {
-                                reason: "Resource transfer timed out (no proof)"
-                                    .to_string(),
-                            },
-                        });
-                    }
-                }
-            }
-
-            _ = path_gc_tick.tick() => {
-                let evicted = path_table.gc(std::time::Instant::now(), path_ttl);
-                if evicted > 0 {
-                    info!(evicted, remaining = path_table.len(),
-                        "path-table GC: evicted stale entries");
-                }
-            }
-
-            _ = outbox_tick.tick() => {
-                // Forward-looking: в steady-state startup-replay уже забрал
-                // все pending+due строки, и `handle_command` оставляет новые
-                // в `in_flight` сразу после broadcast. outbox_tick'у есть
-                // что делать только когда какой-то будущий путь (transport
-                // failure retry, manual resurrect через UI) положит row
-                // обратно в `pending` с просроченным `next_attempt_at_ms`.
-                let now_ms = min_store::now_ms();
-                match store.outbox_list_pending(now_ms, 64) {
-                    Ok(entries) => {
-                        for entry in entries {
-                            if pending_path.contains_key(&entry.dest_hash) {
-                                // BUG-1: строка в активной path-резолюции —
-                                // её жизненным циклом владеет drive_pending_path
-                                // (resume на Announce / NoPath на исчерпании).
-                                // Убийство empty-payload здесь = ложный
-                                // Failed{lost-during-resolution}. Skip — startup
-                                // replay (pending_path пуст) не затронут.
-                                continue;
-                            }
-                            let send_id = entry.send_id.clone()
-                                .unwrap_or_else(generate_replay_send_id);
-                            process_outbox_row(
-                                entry, send_id, &mut store, &transport, &events_tx,
-                            ).await;
-                        }
-                    }
-                    Err(e) => warn!(error = %e, "outbox_list_pending failed on tick"),
-                }
-            }
-
-            _ = secure_flush_tick.tick() => {
-                // PQ-BODY-1 P1b: flush очереди отложенных secure 1-1 сообщений.
-                // (1) dest'ы, ставшие Established → дреним очередь через
-                // handle_send_secure (size-gate + MLS encrypt + Link-broadcast,
-                // owned Store/registry move-return — тот же путь, что opt-in
-                // SendLxmfSecure). (2) записи старше SECURE_SEND_ESTABLISH_TTL и
-                // всё ещё не Established → Failed + outbox mark_dead (establish не
-                // случился за окно; fail-closed, НЕТ opportunistic-fallback для
-                // тела 1-1). TTL(30s) > path(15s)+LP(10s), поэтому покрывает и
-                // restore→vanilla fallback-ретрай (даём handshake'у дозреть).
-                if !pending_secure_send.is_empty() {
-                    let ready: Vec<[u8; 16]> = pending_secure_send
-                        .keys()
-                        .filter(|d| ratchet_registry.is_established(d))
-                        .copied()
-                        .collect();
-                    for dest in ready {
-                        let Some(queue) = pending_secure_send.remove(&dest) else {
-                            continue;
-                        };
-                        for item in queue {
-                            let (st, reg) = handle_send_secure(
-                                item.send_id,
-                                dest,
-                                item.title,
-                                item.content,
-                                item.ttl_secs,
-                                item.reply_quote,
-                                item.image,
-                                item.files,
-                                &me,
-                                store,
-                                ratchet_registry,
-                                &link_registry,
-                                &transport,
-                                &events_tx,
-                            )
-                            .await;
-                            store = st;
-                            ratchet_registry = reg;
-                        }
-                    }
-                    let now = tokio::time::Instant::now();
-                    let expired: Vec<[u8; 16]> = pending_secure_send
-                        .iter()
-                        .filter(|(d, q)| {
-                            !ratchet_registry.is_established(d)
-                                && q.iter().any(|i| {
-                                    now.duration_since(i.enqueued_at)
-                                        > SECURE_SEND_ESTABLISH_TTL
-                                })
-                        })
-                        .map(|(d, _)| *d)
-                        .collect();
-                    for dest in expired {
-                        let Some(queue) = pending_secure_send.remove(&dest) else {
-                            continue;
-                        };
-                        for item in queue {
-                            if let Err(e) =
-                                store.outbox_mark_dead(item.outbox_id, "secure establish timeout")
-                            {
-                                warn!(error = %e, outbox_id = item.outbox_id,
-                                    "P1b: mark_dead on establish-timeout failed");
-                            }
-                            emit(&events_tx, NodeEvent::SendReceipt {
-                                send_id: item.send_id,
-                                status: SendStatus::Failed {
-                                    reason: "secure session establish timeout \
-                                             (fail-closed, no opportunistic fallback)"
-                                        .into(),
-                                },
-                            });
-                        }
-                    }
-                }
-            }
-
-            _ = ephemeral_tick.tick() => {
-                match store.purge_expired(min_store::now_ms()) {
-                    Ok(n) if n > 0 => {
-                        tracing::debug!(purged = n, "MSGR-EPHEMERAL sweep")
-                    }
-                    Ok(_) => {}
-                    Err(e) => warn!(error = %e, "ephemeral purge failed"),
-                }
-            }
-
-            _ = nonce_persist_tick.tick() => {
-                // C-S3c: async-batched persist + periodic gc для NonceTracker.
-                let now = min_store::now_ms();
-                let pending = nonce_tracker.drain_pending();
-                if !pending.is_empty() {
-                    if let Err(e) = store.nonce_journal_append_batch(&pending) {
-                        warn!(error = %e, "nonce_journal append_batch failed");
-                    }
-                }
-                nonce_tracker.evict_expired(now);
-                if let Err(e) = store
-                    .nonce_journal_purge_expired(now, crate::nonce_cache::DEFAULT_TTL_MS)
-                {
-                    warn!(error = %e, "nonce_journal purge_expired failed");
-                }
-            }
-
-            _ = proof_gc_tick.tick() => {
-                let now = min_store::now_ms();
-                match store.proof_gc(now) {
-                    Ok(n) if n > 0 => tracing::debug!(removed = n, "proof_index GC"),
-                    Ok(_) => {}
-                    Err(e) => warn!(error = %e, "proof_gc failed"),
-                }
-                if config.propagation.enabled {
-                    // LXMF MESSAGE_EXPIRY = 30 дней.
-                    const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-                    match store.propagation_gc(now, PROP_TTL_MS) {
-                        Ok(n) if n > 0 => {
-                            tracing::debug!(removed = n, "propagation_queue GC")
-                        }
-                        Ok(_) => {}
-                        Err(e) => warn!(error = %e, "propagation_gc failed"),
-                    }
-                }
-                // PROD-STORE-RETENTION: growth-cap на таблицы сообщений (gc-fns
-                // были реализованы ранее, но не вызывались — tick-wiring).
-                for (table, res) in [
-                    ("inbox", store.inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
-                    ("outbox", store.outbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
-                    ("group_inbox", store.group_inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
-                ] {
-                    match res {
-                        Ok(n) if n > 0 => {
-                            tracing::debug!(table, removed = n, "retention GC")
-                        }
-                        Ok(_) => {}
-                        Err(e) => warn!(error = %e, table, "retention GC failed"),
-                    }
-                }
-            }
-
-            ev = transport.recv() => {
-                let Some(event) = ev else { return Ok(()) };
-                match event {
-                    TransportEvent::PeerConnected(addr) => {
-                        info!(?addr, "peer connected");
-                        emit(&events_tx, NodeEvent::PeerConnected { addr });
-                    }
-                    TransportEvent::PeerDisconnected(addr) => {
-                        info!(?addr, "peer disconnected");
-                        emit(&events_tx, NodeEvent::PeerDisconnected { addr });
-                    }
-                    TransportEvent::Packet { from, packet } => {
-                        // SEC-10: pre-verify rate-limit на announce per
-                        // transport-source. Гасим CPU-вектор (Ed25519-verify) и
-                        // IO-вектор (relay-broadcast) ещё до dispatch'а. Не
-                        // ограничивает Data/PathRequest/Link* — у них свои
-                        // защиты (proof_index, tag_cache, LinkRegistry).
-                        if matches!(&*packet, IncomingPacket::Announce(_))
-                            && !announce_per_source_rl
-                                .allow(from, std::time::Instant::now())
-                        {
-                            tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
-                            continue;
-                        }
-                        if config.transport.mode != TransportMode::Off {
-                            let now = std::time::Instant::now();
-                            match &*packet {
-                                IncomingPacket::Announce(a) => {
-                                    if let Some(r) = prepare_relayed_announce(a, our_transport_id) {
-                                        let n = transport
-                                            .broadcast_except(from, r.to_bytes())
-                                            .await;
-                                        tracing::debug!(?from, hops = r.hops, recipients = n,
-                                            "relayed Announce");
-                                    }
-                                }
-                                IncomingPacket::Data(d) => {
-                                    if let Some(r) = prepare_relayed_data(d, our_transport_id) {
-                                        let n = transport
-                                            .broadcast_except(from, r.to_bytes())
-                                            .await;
-                                        tracing::debug!(?from, hops = r.hops, recipients = n,
-                                            "relayed Data");
-                                    }
-                                }
-                                IncomingPacket::PathRequest(pr) => {
-                                    if tag_cache.try_record(pr.target_hash, pr.tag, now) {
-                                        if let Some(r) =
-                                            prepare_relayed_path_request(pr, our_transport_id)
-                                        {
-                                            let n = transport
-                                                .broadcast_except(from, r.to_bytes())
-                                                .await;
-                                            tracing::debug!(
-                                                ?from, target = %hex::encode(pr.target_hash),
-                                                hops = r.hops, recipients = n,
-                                                "relayed PathRequest"
-                                            );
-                                        }
-                                    } else {
-                                        tracing::trace!(
-                                            ?from, target = %hex::encode(pr.target_hash),
-                                            tag = %hex::encode(pr.tag),
-                                            "PathRequest duplicate in tag-cache window, drop"
-                                        );
-                                    }
-                                }
-                                IncomingPacket::LinkRequest(_)
-                                | IncomingPacket::LinkProof(_)
-                                | IncomingPacket::Proof(_)
-                                // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
-                                // (point-to-point pre-auth handshake).
-                                | IncomingPacket::PreauthFragment(_) => {}
-                            }
-                        }
-
-                        match *packet {
-                            IncomingPacket::Announce(announce) => {
-                                tracing::debug!(?from, "announce from peer");
-                                if let Some(outcome) = handle_incoming_announce(
-                                    &announce, &mut path_table, Some(&store),
-                                ) {
-                                    // Pathfinder resume: если pending_path ждёт
-                                    // этот destination — поднимаем pub_id из verify()
-                                    // и отправляем отложенный LXMF.
-                                    if let Some(resolve) =
-                                        pending_path.remove(&outcome.destination_hash)
-                                    {
-                                        if let Some(entry) =
-                                            path_table.get(&outcome.destination_hash)
-                                        {
-                                            let recipient_pub = entry.public_identity.clone();
-                                            let attempt = resolve.attempt;
-                                            for waiter in resolve.waiters {
-                                                resume_pending_send(
-                                                    waiter,
-                                                    attempt,
-                                                    outcome.destination_hash,
-                                                    &recipient_pub,
-                                                    &me,
+                                            _ = path_retry_tick.tick() => {
+                                                drive_pending_path(
+                        clock,
+                                                    &mut pending_path,
+                                                    &pathfinder_cfg,
                                                     &mut store,
                                                     &transport,
                                                     &events_tx,
-                                                    &mut pending_links,
+                                                    &me,
+                                                    &path_table,
+                                                    &config.propagation,
                                                 ).await;
-                                            }
-                                        }
-                                    }
-                                    // A-S4c2-miss-resume: отложенный
-                                    // EstablishSecureSession ждал path к этому
-                                    // dest — теперь резолвлен, поднимаем Link.
-                                    if pending_secure_establish
-                                        .remove(&outcome.destination_hash)
-                                        .is_some()
-                                    {
-                                        if let Some(entry) =
-                                            path_table.get(&outcome.destination_hash)
-                                        {
-                                            let recipient_pub =
-                                                entry.public_identity.clone();
-                                            initiate_ratchet_link(
-                                                outcome.destination_hash,
-                                                recipient_pub,
-                                                &me,
-                                                &mut ratchet_registry,
-                                                &transport,
-                                                &mut pending_ratchet_links,
-                                                &events_tx,
-                                                &mut store,
-                                                true,
-                                            )
-                                            .await;
-                                        }
-                                    }
-                                    // Propagation delivery (Шаг 4.5 Phase 2b-3):
-                                    // узел-нода при Announce получателя с очередью
-                                    // доставляет отложенное. ack = optimistic
-                                    // delete (PROP-ACK-MVP).
-                                    if config.propagation.enabled {
-                                        if let Some(entry) =
-                                            path_table.get(&outcome.destination_hash)
-                                        {
-                                            let recipient_pub =
-                                                entry.public_identity.clone();
-                                            deliver_propagation_queue(
-                                                outcome.destination_hash,
-                                                &recipient_pub,
-                                                &mut store,
-                                                &transport,
-                                            )
-                                            .await;
-                                        }
-                                    }
-                                    emit(&events_tx, NodeEvent::AnnounceReceived {
-                                        destination_hash: outcome.destination_hash,
-                                        identity_hash: outcome.identity_hash,
-                                        app_data: outcome.app_data,
-                                    });
-                                }
-                            }
-                            IncomingPacket::Data(data) => {
-                                tracing::debug!(?from, "data from peer");
-                                if data.destination_type == PacketDestinationType::Link {
-                                    let link_id = data.destination_hash;
-                                    // A-S4c2: RATCHET-контекст peek ДО Resource
-                                    // (новый dedicated 0x10 — не пересекается).
-                                    if is_ratchet_context(data.context) {
-                                        if let Some(dk) =
-                                            link_registry.derived_key(&link_id)
-                                        {
-                                            // OPT-2-followup: on_link_message выполняет sync MLS
-                                            // decrypt + sync rusqlite save (persist_after_op →
-                                            // mls_state_save_cas) — уносим в spawn_blocking
-                                            // (block_in_place пинил worker и паниковал бы на
-                                            // current_thread runtime). Store/registry move-and-
-                                            // return через blocking-task; await инлайн сохраняет
-                                            // save-before-send порядок (A-S1-persist S3).
-                                            // peer_lookup не может ссылаться на path_table из
-                                            // 'static-замыкания — снапшот pubkey-половин
-                                            // (таблица мала: SEC-10 cap, mobile-mesh).
-                                            let peer_pubs: HashMap<[u8; 16], [u8; 32]> =
-                                                path_table
-                                                    .destinations()
-                                                    .map(|(dh, e)| {
-                                                        let mut out = [0u8; 32];
-                                                        out.copy_from_slice(
-                                                            &e.public_identity.to_bytes()[32..],
-                                                        );
-                                                        (*dh, out)
+
+                                                // R4b-integ: pending_links TTL — LP не пришёл за
+                                                // RESOURCE_LINK_TTL → honest Failed (НЕ висим вечно;
+                                                // урок G1/G2 live_links).
+                                                let now = tokio::time::Instant::now();
+                                                let expired: Vec<[u8; 16]> = pending_links
+                                                    .iter()
+                                                    .filter(|(_, pl)| {
+                                                        now.duration_since(pl.created_at) > RESOURCE_LINK_TTL
                                                     })
+                                                    .map(|(k, _)| *k)
                                                     .collect();
-                                            // S4: роль Link-сессии → dir AAD
-                                            // (anti-reflection). peer_dir для open
-                                            // входящего, my_dir для seal ответов.
-                                            let Some(link_role) = link_registry
-                                                .get(&link_id)
-                                                .map(|s| s.role)
-                                            else {
-                                                tracing::warn!(
-                                                    link = %hex::encode(link_id),
-                                                    "link session gone after dk fetch (TOCTOU); dropping packet"
-                                                );
-                                                continue;
-                                            };
-                                            let peer_dir = link_role.rx_dir();
-                                            let my_dir = link_role.tx_dir();
-                                            let me_bg = Arc::clone(&me);
-                                            let token = data.encrypted_token;
-                                            let mut st = store;
-                                            let mut reg = ratchet_registry;
-                                            let (res, st_back, reg_back) =
-                                                tokio::task::spawn_blocking(move || {
-                                                    let r = reg.on_link_message(
-                                                        link_id,
-                                                        dk,
-                                                        peer_dir,
-                                                        &token,
-                                                        &me_bg,
-                                                        |dh| peer_pubs.get(dh).copied(),
-                                                        &mut st,
-                                                    );
-                                                    (r, st, reg)
-                                                })
-                                                .await
-                                                .expect("ratchet RX blocking task panicked");
-                                            store = st_back;
-                                            ratchet_registry = reg_back;
-                                            match res {
-                                                Ok(actions) => {
-                                                    link_registry.note_inbound(
-                                                        &link_id, std::time::Instant::now(),
-                                                    );
-                                                    for a in actions {
-                                                        match a {
-                                                            RatchetAction::SendOnLink {
-                                                                link_id: lid,
-                                                                wrapper_flags,
-                                                                plain,
-                                                            } => {
-                                                                let wrapped = wrap_for_ratchet(
-                                                                    &plain, &lid, my_dir,
-                                                                    wrapper_flags, &dk,
-                                                                );
-                                                                let pkt =
-                                                                    DataPacket::new_for_link(
-                                                                        lid, wrapped,
-                                                                        min_packet::CONTEXT_RATCHET,
+                                                for link_id in expired {
+                                                    if let Some(pl) = pending_links.remove(&link_id) {
+                                                        if let Err(e) = store.outbox_mark_dead(
+                                                            pl.outbox_id, "Resource-Link handshake timeout",
+                                                        ) {
+                                                            warn!(error = %e, outbox_id = pl.outbox_id,
+                                                                "outbox_mark_dead (resource-link timeout) failed");
+                                                        }
+                                                        info!(
+                                                            send_id = %pl.send_id,
+                                                            link_id = %hex::encode(link_id),
+                                                            "R4b-integ: LinkProof timeout → Failed"
+                                                        );
+                                                        emit(&events_tx, NodeEvent::SendReceipt {
+                                                            send_id: pl.send_id,
+                                                            status: SendStatus::Failed {
+                                                                reason: "Resource-Link handshake timeout \
+                                                                         (no LinkProof)"
+                                                                    .to_string(),
+                                                            },
+                                                        });
+                                                    }
+                                                }
+                                                // A-S4c2: pending_ratchet_links TTL — LP не пришёл
+                                                // → SecureSessionFailed.
+                                                let expired_rl: Vec<[u8; 16]> = pending_ratchet_links
+                                                    .iter()
+                                                    .filter(|(_, prl)| {
+                                                        now.duration_since(prl.created_at) > RATCHET_LINK_TTL
+                                                    })
+                                                    .map(|(k, _)| *k)
+                                                    .collect();
+                                                for link_id in expired_rl {
+                                                    if let Some(prl) = pending_ratchet_links.remove(&link_id) {
+                                                        if prl.restore.is_some() {
+                                                            // A-S1 S3c: restore-LR не получил LP — у responder'а нет
+                                                            // matching persisted state (wiped / vanilla peer) и он
+                                                            // silent-drop'нул. Fallback на свежий vanilla BUNDLE
+                                                            // (allow_restore=false ⇒ нет повторного restore → нет
+                                                            // петли; vanilla-timeout даст честный Failed).
+                                                            match PublicIdentity::from_bytes(
+                                                                &prl.pending.responder_long_term_pub,
+                                                            ) {
+                                                                Ok(recipient_pub) => {
+                                                                    info!(
+                                                                        dest = %hex::encode(prl.peer_dest_hash),
+                                                                        "A-S1 S3c: restore-LR timeout → vanilla BUNDLE fallback"
                                                                     );
-                                                                transport.broadcast(
-                                                                    pkt.to_bytes(),
-                                                                ).await;
-                                                            }
-                                                            RatchetAction::Established {
-                                                                dest_hash, role,
-                                                            } => {
-                                                                emit(&events_tx,
-                                                                    NodeEvent::SecureSessionEstablished {
-                                                                        dest_hash, role,
-                                                                    });
-                                                            }
-                                                            RatchetAction::Failed {
-                                                                dest_hash, reason,
-                                                            } => {
-                                                                emit(&events_tx,
-                                                                    NodeEvent::SecureSessionFailed {
-                                                                        dest_hash, reason,
-                                                                    });
-                                                            }
-                                                            RatchetAction::DecryptedApp {
-                                                                dest_hash: _, plaintext,
-                                                            } => {
-                                                                if let Some(lxmf) =
-                                                                    crate::handlers::ingest_link_lxmf(
-                                                                        &plaintext, &path_table,
-                                                                        Some(&store),
+                                                                    initiate_ratchet_link(
+                                                                        prl.peer_dest_hash,
+                                                                        recipient_pub,
                                                                         &me,
-                                                                        background_delivery,
-                                                                        // Secure-session app-path
-                                                                        // (не Resource) — rhash None.
-                                                                        None,
+                                                                        &mut ratchet_registry,
+                                                                        &transport,
+                                                                        &mut pending_ratchet_links,
+                                                                        &events_tx,
+                                                                        &mut store,
+                                                                        false,
                                                                     )
-                                                                {
-                                                                    let relay_pkts =
-                                                                        prepare_relay_packets(
-                                                                            &lxmf, &store, &me,
+                                                                    .await;
+                                                                }
+                                                                Err(e) => {
+                                                                    warn!(error = %e,
+                                                                        "restore fallback: bad responder pub — Failed");
+                                                                    emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                                                        dest_hash: prl.peer_dest_hash,
+                                                                        reason: "ratchet Link handshake timeout (no LinkProof)"
+                                                                            .into(),
+                                                                    });
+                                                                }
+                                                            }
+                                                        } else {
+                                                            emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                                                dest_hash: prl.peer_dest_hash,
+                                                                reason: "ratchet Link handshake timeout (no LinkProof)".into(),
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                                // A-S4c2-miss-resume: path не резолвился за TTL → честный Failed
+                                                // (вместо вечного ожидания resolve, который не придёт).
+                                                let expired_se: Vec<[u8; 16]> = pending_secure_establish
+                                                    .iter()
+                                                    .filter(|(_, started)| {
+                                                        now.duration_since(**started) > RATCHET_ESTABLISH_PATH_TTL
+                                                    })
+                                                    .map(|(k, _)| *k)
+                                                    .collect();
+                                                for dest_hash in expired_se {
+                                                    pending_secure_establish.remove(&dest_hash);
+                                                    emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                                        dest_hash,
+                                                        reason: "no path к peer (PathRequest timeout)".into(),
+                                                    });
+                                                }
+                                                // A-S4c2: gc_expired эвиктит Pending* старше RATCHET_PENDING_TTL.
+                                                let now_std = clock.now();
+                                                let expired_sessions = ratchet_registry.gc_expired(now_std);
+                                                for dest_hash in expired_sessions {
+                                                    emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                                        dest_hash,
+                                                        reason: "ratchet handshake timeout (>30s без завершения)".into(),
+                                                    });
+                                                }
+                                            }
+
+                                            _ = watchdog_tick.tick() => {
+                                                let actions = link_registry.tick(clock.now());
+                                                for action in actions {
+                                                    match action {
+                                                        link_state::TickAction::SendKeepalive { link_id } => {
+                                                            // RNS-2: initiator-side keepalive probe (0xFF).
+                                                            // Peer-responder ответит echo 0xFE → наш
+                                                            // last_inbound освежится; мёртвый peer промолчит
+                                                            // → STALE → teardown. Mirror Link.py:846-851.
+                                                            let Some(key) = link_registry.derived_key(&link_id)
+                                                            else { continue };
+                                                            match link_state::build_keepalive_packet(link_id, &key) {
+                                                                Ok(pkt) => {
+                                                                    let _ = transport.broadcast(pkt.to_bytes()).await;
+                                                                    link_registry.note_keepalive_sent(
+                                                                        &link_id, clock.now(),
+                                                                    );
+                                                                    tracing::debug!(
+                                                                        link_id = %hex::encode(link_id),
+                                                                        "keepalive probe sent");
+                                                                }
+                                                                Err(e) => {
+                                                                    warn!(error = %e,
+                                                                        "build_keepalive_packet failed");
+                                                                }
+                                                            }
+                                                        }
+                                                        link_state::TickAction::SendTeardown { link_id, derived_key, dir } => {
+                                                            match link_state::build_linkclose_packet(link_id, &derived_key, dir) {
+                                                                Ok(pkt) => {
+                                                                    info!(link_id = %hex::encode(link_id),
+                                                                        "Link STALE → teardown");
+                                                                    let _ = transport.broadcast(pkt.to_bytes()).await;
+                                                                }
+                                                                Err(e) => {
+                                                                    warn!(error = %e, "build_linkclose_packet failed");
+                                                                }
+                                                            }
+                                                            // R4b-integ lifetime-sync: Link мёртв →
+                                                            // незавершённые исходящие Resource'ы не
+                                                            // доедут. Чистим контекст + honest Failed
+                                                            // (UI не виснет; advisor-обязательно).
+                                                            if let Some(mut rctx) = resource_links.remove(&link_id) {
+                                                                for (sid, oid) in rctx.drain_outgoing() {
+                                                                    if let Err(e) = store.outbox_mark_dead(
+                                                                        oid, "Resource-Link torn down (STALE)",
+                                                                    ) {
+                                                                        warn!(error = %e, outbox_id = oid,
+                                                                            "outbox_mark_dead (teardown) failed");
+                                                                    }
+                                                                    emit(&events_tx, NodeEvent::SendReceipt {
+                                                                        send_id: sid,
+                                                                        status: SendStatus::Failed {
+                                                                            reason: "Resource-Link torn down \
+                                                                                     before delivery"
+                                                                                .to_string(),
+                                                                        },
+                                                                    });
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                // RESOURCE-RETRY (roadmap §2.2): tick всех Resource-Link
+                                                // сессий — пере-REQ потерянных part'ов + fail зависших
+                                                // transfer'ов (faithful-bounded watchdog port). Зеркало
+                                                // link_registry.tick выше; на том же 1-с watchdog'е.
+                                                let res_now = clock.unix_secs_f64();
+                                                for (link_id, rctx) in resource_links.iter_mut() {
+                                                    // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
+                                                    // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
+                                                    // part-rtx-таймаут вместо консервативного ASSUMED_RTT.
+                                                    rctx.set_rtt(link_registry.rtt(link_id));
+                                                    let rt = rctx.tick(res_now);
+                                                    // S1b: всё, что tick шлёт — timeout-повтор (re-REQ /
+                                                    // re-send), считаем в retransmit-метрику.
+                                                    if let Some(sink) = &events_tx {
+                                                        sink.note_resource_retransmits(rt.sends.len() as u64);
+                                                    }
+                                                    for (ctx, payload) in rt.sends {
+                                                        let pkt = DataPacket::new_for_link(*link_id, payload, ctx);
+                                                        transport.broadcast(pkt.to_bytes()).await;
+                                                    }
+                                                    for (sid, oid) in rt.failed {
+                                                        if let Err(e) = store.outbox_mark_dead(
+                                                            oid, "Resource retry timeout (peer silent)",
+                                                        ) {
+                                                            warn!(error = %e, outbox_id = oid,
+                                                                "outbox_mark_dead (resource retry timeout) failed");
+                                                        }
+                                                        emit(&events_tx, NodeEvent::SendReceipt {
+                                                            send_id: sid,
+                                                            status: SendStatus::Failed {
+                                                                reason: "Resource transfer timed out (no proof)"
+                                                                    .to_string(),
+                                                            },
+                                                        });
+                                                    }
+                                                }
+                                            }
+
+                                            _ = path_gc_tick.tick() => {
+                                                let evicted = path_table.gc(clock.now(), path_ttl);
+                                                if evicted > 0 {
+                                                    info!(evicted, remaining = path_table.len(),
+                                                        "path-table GC: evicted stale entries");
+                                                }
+                                            }
+
+                                            _ = outbox_tick.tick() => {
+                                                // Forward-looking: в steady-state startup-replay уже забрал
+                                                // все pending+due строки, и `handle_command` оставляет новые
+                                                // в `in_flight` сразу после broadcast. outbox_tick'у есть
+                                                // что делать только когда какой-то будущий путь (transport
+                                                // failure retry, manual resurrect через UI) положит row
+                                                // обратно в `pending` с просроченным `next_attempt_at_ms`.
+                                                let now_ms = clock.unix_ms_i64();
+                                                match store.outbox_list_pending(now_ms, 64) {
+                                                    Ok(entries) => {
+                                                        for entry in entries {
+                                                            if pending_path.contains_key(&entry.dest_hash) {
+                                                                // BUG-1: строка в активной path-резолюции —
+                                                                // её жизненным циклом владеет drive_pending_path
+                                                                // (resume на Announce / NoPath на исчерпании).
+                                                                // Убийство empty-payload здесь = ложный
+                                                                // Failed{lost-during-resolution}. Skip — startup
+                                                                // replay (pending_path пуст) не затронут.
+                                                                continue;
+                                                            }
+                                                            let send_id = entry.send_id.clone()
+                                                                .unwrap_or_else(generate_replay_send_id);
+                                                            process_outbox_row(
+                clock,
+                                                                entry, send_id, &mut store, &transport, &events_tx,
+                                                            ).await;
+                                                        }
+                                                    }
+                                                    Err(e) => warn!(error = %e, "outbox_list_pending failed on tick"),
+                                                }
+                                            }
+
+                                            _ = secure_flush_tick.tick() => {
+                                                // PQ-BODY-1 P1b: flush очереди отложенных secure 1-1 сообщений.
+                                                // (1) dest'ы, ставшие Established → дреним очередь через
+                                                // handle_send_secure (size-gate + MLS encrypt + Link-broadcast,
+                                                // owned Store/registry move-return — тот же путь, что opt-in
+                                                // SendLxmfSecure). (2) записи старше SECURE_SEND_ESTABLISH_TTL и
+                                                // всё ещё не Established → Failed + outbox mark_dead (establish не
+                                                // случился за окно; fail-closed, НЕТ opportunistic-fallback для
+                                                // тела 1-1). TTL(30s) > path(15s)+LP(10s), поэтому покрывает и
+                                                // restore→vanilla fallback-ретрай (даём handshake'у дозреть).
+                                                if !pending_secure_send.is_empty() {
+                                                    let ready: Vec<[u8; 16]> = pending_secure_send
+                                                        .keys()
+                                                        .filter(|d| ratchet_registry.is_established(d))
+                                                        .copied()
+                                                        .collect();
+                                                    for dest in ready {
+                                                        let Some(queue) = pending_secure_send.remove(&dest) else {
+                                                            continue;
+                                                        };
+                                                        for item in queue {
+                                                            let (st, reg) = handle_send_secure(
+                                clock,
+                                                                item.send_id,
+                                                                dest,
+                                                                item.title,
+                                                                item.content,
+                                                                item.ttl_secs,
+                                                                item.reply_quote,
+                                                                item.image,
+                                                                item.files,
+                                                                &me,
+                                                                store,
+                                                                ratchet_registry,
+                                                                &link_registry,
+                                                                &transport,
+                                                                &events_tx,
+                                                            )
+                                                            .await;
+                                                            store = st;
+                                                            ratchet_registry = reg;
+                                                        }
+                                                    }
+                                                    let now = tokio::time::Instant::now();
+                                                    let expired: Vec<[u8; 16]> = pending_secure_send
+                                                        .iter()
+                                                        .filter(|(d, q)| {
+                                                            !ratchet_registry.is_established(d)
+                                                                && q.iter().any(|i| {
+                                                                    now.duration_since(i.enqueued_at)
+                                                                        > SECURE_SEND_ESTABLISH_TTL
+                                                                })
+                                                        })
+                                                        .map(|(d, _)| *d)
+                                                        .collect();
+                                                    for dest in expired {
+                                                        let Some(queue) = pending_secure_send.remove(&dest) else {
+                                                            continue;
+                                                        };
+                                                        for item in queue {
+                                                            if let Err(e) =
+                                                                store.outbox_mark_dead(item.outbox_id, "secure establish timeout")
+                                                            {
+                                                                warn!(error = %e, outbox_id = item.outbox_id,
+                                                                    "P1b: mark_dead on establish-timeout failed");
+                                                            }
+                                                            emit(&events_tx, NodeEvent::SendReceipt {
+                                                                send_id: item.send_id,
+                                                                status: SendStatus::Failed {
+                                                                    reason: "secure session establish timeout \
+                                                                             (fail-closed, no opportunistic fallback)"
+                                                                        .into(),
+                                                                },
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            _ = ephemeral_tick.tick() => {
+                                                match store.purge_expired(clock.unix_ms_i64()) {
+                                                    Ok(n) if n > 0 => {
+                                                        tracing::debug!(purged = n, "MSGR-EPHEMERAL sweep")
+                                                    }
+                                                    Ok(_) => {}
+                                                    Err(e) => warn!(error = %e, "ephemeral purge failed"),
+                                                }
+                                            }
+
+                                            _ = nonce_persist_tick.tick() => {
+                                                // C-S3c: async-batched persist + periodic gc для NonceTracker.
+                                                let now = clock.unix_ms_i64();
+                                                let pending = nonce_tracker.drain_pending();
+                                                if !pending.is_empty() {
+                                                    if let Err(e) = store.nonce_journal_append_batch(&pending) {
+                                                        warn!(error = %e, "nonce_journal append_batch failed");
+                                                    }
+                                                }
+                                                nonce_tracker.evict_expired(now);
+                                                if let Err(e) = store
+                                                    .nonce_journal_purge_expired(now, crate::nonce_cache::DEFAULT_TTL_MS)
+                                                {
+                                                    warn!(error = %e, "nonce_journal purge_expired failed");
+                                                }
+                                            }
+
+                                            _ = proof_gc_tick.tick() => {
+                                                let now = clock.unix_ms_i64();
+                                                match store.proof_gc(now) {
+                                                    Ok(n) if n > 0 => tracing::debug!(removed = n, "proof_index GC"),
+                                                    Ok(_) => {}
+                                                    Err(e) => warn!(error = %e, "proof_gc failed"),
+                                                }
+                                                if config.propagation.enabled {
+                                                    // LXMF MESSAGE_EXPIRY = 30 дней.
+                                                    const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+                                                    match store.propagation_gc(now, PROP_TTL_MS) {
+                                                        Ok(n) if n > 0 => {
+                                                            tracing::debug!(removed = n, "propagation_queue GC")
+                                                        }
+                                                        Ok(_) => {}
+                                                        Err(e) => warn!(error = %e, "propagation_gc failed"),
+                                                    }
+                                                }
+                                                // PROD-STORE-RETENTION: growth-cap на таблицы сообщений (gc-fns
+                                                // были реализованы ранее, но не вызывались — tick-wiring).
+                                                for (table, res) in [
+                                                    ("inbox", store.inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                                                    ("outbox", store.outbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                                                    ("group_inbox", store.group_inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                                                ] {
+                                                    match res {
+                                                        Ok(n) if n > 0 => {
+                                                            tracing::debug!(table, removed = n, "retention GC")
+                                                        }
+                                                        Ok(_) => {}
+                                                        Err(e) => warn!(error = %e, table, "retention GC failed"),
+                                                    }
+                                                }
+                                            }
+
+                                            ev = transport.recv() => {
+                                                let Some(event) = ev else { return Ok(()) };
+                                                match event {
+                                                    TransportEvent::PeerConnected(addr) => {
+                                                        info!(?addr, "peer connected");
+                                                        emit(&events_tx, NodeEvent::PeerConnected { addr });
+                                                    }
+                                                    TransportEvent::PeerDisconnected(addr) => {
+                                                        info!(?addr, "peer disconnected");
+                                                        emit(&events_tx, NodeEvent::PeerDisconnected { addr });
+                                                    }
+                                                    TransportEvent::Packet { from, packet } => {
+                                                        // SEC-10: pre-verify rate-limit на announce per
+                                                        // transport-source. Гасим CPU-вектор (Ed25519-verify) и
+                                                        // IO-вектор (relay-broadcast) ещё до dispatch'а. Не
+                                                        // ограничивает Data/PathRequest/Link* — у них свои
+                                                        // защиты (proof_index, tag_cache, LinkRegistry).
+                                                        if matches!(&*packet, IncomingPacket::Announce(_))
+                                                            && !announce_per_source_rl
+                                                                .allow(from, clock.now())
+                                                        {
+                                                            tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
+                                                            continue;
+                                                        }
+                                                        if config.transport.mode != TransportMode::Off {
+                                                            let now = clock.now();
+                                                            match &*packet {
+                                                                IncomingPacket::Announce(a) => {
+                                                                    if let Some(r) = prepare_relayed_announce(a, our_transport_id) {
+                                                                        let n = transport
+                                                                            .broadcast_except(from, r.to_bytes())
+                                                                            .await;
+                                                                        tracing::debug!(?from, hops = r.hops, recipients = n,
+                                                                            "relayed Announce");
+                                                                    }
+                                                                }
+                                                                IncomingPacket::Data(d) => {
+                                                                    if let Some(r) = prepare_relayed_data(d, our_transport_id) {
+                                                                        let n = transport
+                                                                            .broadcast_except(from, r.to_bytes())
+                                                                            .await;
+                                                                        tracing::debug!(?from, hops = r.hops, recipients = n,
+                                                                            "relayed Data");
+                                                                    }
+                                                                }
+                                                                IncomingPacket::PathRequest(pr) => {
+                                                                    if tag_cache.try_record(pr.target_hash, pr.tag, now) {
+                                                                        if let Some(r) =
+                                                                            prepare_relayed_path_request(pr, our_transport_id)
+                                                                        {
+                                                                            let n = transport
+                                                                                .broadcast_except(from, r.to_bytes())
+                                                                                .await;
+                                                                            tracing::debug!(
+                                                                                ?from, target = %hex::encode(pr.target_hash),
+                                                                                hops = r.hops, recipients = n,
+                                                                                "relayed PathRequest"
+                                                                            );
+                                                                        }
+                                                                    } else {
+                                                                        tracing::trace!(
+                                                                            ?from, target = %hex::encode(pr.target_hash),
+                                                                            tag = %hex::encode(pr.tag),
+                                                                            "PathRequest duplicate in tag-cache window, drop"
                                                                         );
-                                                                    let consumed =
-                                                                        handle_incoming_group_meta(
+                                                                    }
+                                                                }
+                                                                IncomingPacket::LinkRequest(_)
+                                                                | IncomingPacket::LinkProof(_)
+                                                                | IncomingPacket::Proof(_)
+                                                                // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
+                                                                // (point-to-point pre-auth handshake).
+                                                                | IncomingPacket::PreauthFragment(_) => {}
+                                                            }
+                                                        }
+
+                                                        match *packet {
+                                                            IncomingPacket::Announce(announce) => {
+                                                                tracing::debug!(?from, "announce from peer");
+                                                                if let Some(outcome) = handle_incoming_announce(
+        clock,
+                                                                    &announce, &mut path_table, Some(&store),
+                                                                ) {
+                                                                    // Pathfinder resume: если pending_path ждёт
+                                                                    // этот destination — поднимаем pub_id из verify()
+                                                                    // и отправляем отложенный LXMF.
+                                                                    if let Some(resolve) =
+                                                                        pending_path.remove(&outcome.destination_hash)
+                                                                    {
+                                                                        if let Some(entry) =
+                                                                            path_table.get(&outcome.destination_hash)
+                                                                        {
+                                                                            let recipient_pub = entry.public_identity.clone();
+                                                                            let attempt = resolve.attempt;
+                                                                            for waiter in resolve.waiters {
+                                                                                resume_pending_send(
+                                clock,
+                                                                                    waiter,
+                                                                                    attempt,
+                                                                                    outcome.destination_hash,
+                                                                                    &recipient_pub,
+                                                                                    &me,
+                                                                                    &mut store,
+                                                                                    &transport,
+                                                                                    &events_tx,
+                                                                                    &mut pending_links,
+                                                                                ).await;
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    // A-S4c2-miss-resume: отложенный
+                                                                    // EstablishSecureSession ждал path к этому
+                                                                    // dest — теперь резолвлен, поднимаем Link.
+                                                                    if pending_secure_establish
+                                                                        .remove(&outcome.destination_hash)
+                                                                        .is_some()
+                                                                    {
+                                                                        if let Some(entry) =
+                                                                            path_table.get(&outcome.destination_hash)
+                                                                        {
+                                                                            let recipient_pub =
+                                                                                entry.public_identity.clone();
+                                                                            initiate_ratchet_link(
+                                                                                outcome.destination_hash,
+                                                                                recipient_pub,
+                                                                                &me,
+                                                                                &mut ratchet_registry,
+                                                                                &transport,
+                                                                                &mut pending_ratchet_links,
+                                                                                &events_tx,
+                                                                                &mut store,
+                                                                                true,
+                                                                            )
+                                                                            .await;
+                                                                        }
+                                                                    }
+                                                                    // Propagation delivery (Шаг 4.5 Phase 2b-3):
+                                                                    // узел-нода при Announce получателя с очередью
+                                                                    // доставляет отложенное. ack = optimistic
+                                                                    // delete (PROP-ACK-MVP).
+                                                                    if config.propagation.enabled {
+                                                                        if let Some(entry) =
+                                                                            path_table.get(&outcome.destination_hash)
+                                                                        {
+                                                                            let recipient_pub =
+                                                                                entry.public_identity.clone();
+                                                                            deliver_propagation_queue(
+                                                                                outcome.destination_hash,
+                                                                                &recipient_pub,
+                                                                                &mut store,
+                                                                                &transport,
+                                                                            )
+                                                                            .await;
+                                                                        }
+                                                                    }
+                                                                    emit(&events_tx, NodeEvent::AnnounceReceived {
+                                                                        destination_hash: outcome.destination_hash,
+                                                                        identity_hash: outcome.identity_hash,
+                                                                        app_data: outcome.app_data,
+                                                                    });
+                                                                }
+                                                            }
+                                                            IncomingPacket::Data(data) => {
+                                                                tracing::debug!(?from, "data from peer");
+                                                                if data.destination_type == PacketDestinationType::Link {
+                                                                    let link_id = data.destination_hash;
+                                                                    // A-S4c2: RATCHET-контекст peek ДО Resource
+                                                                    // (новый dedicated 0x10 — не пересекается).
+                                                                    if is_ratchet_context(data.context) {
+                                                                        if let Some(dk) =
+                                                                            link_registry.derived_key(&link_id)
+                                                                        {
+                                                                            // OPT-2-followup: on_link_message выполняет sync MLS
+                                                                            // decrypt + sync rusqlite save (persist_after_op →
+                                                                            // mls_state_save_cas) — уносим в spawn_blocking
+                                                                            // (block_in_place пинил worker и паниковал бы на
+                                                                            // current_thread runtime). Store/registry move-and-
+                                                                            // return через blocking-task; await инлайн сохраняет
+                                                                            // save-before-send порядок (A-S1-persist S3).
+                                                                            // peer_lookup не может ссылаться на path_table из
+                                                                            // 'static-замыкания — снапшот pubkey-половин
+                                                                            // (таблица мала: SEC-10 cap, mobile-mesh).
+                                                                            let peer_pubs: HashMap<[u8; 16], [u8; 32]> =
+                                                                                path_table
+                                                                                    .destinations()
+                                                                                    .map(|(dh, e)| {
+                                                                                        let mut out = [0u8; 32];
+                                                                                        out.copy_from_slice(
+                                                                                            &e.public_identity.to_bytes()[32..],
+                                                                                        );
+                                                                                        (*dh, out)
+                                                                                    })
+                                                                                    .collect();
+                                                                            // S4: роль Link-сессии → dir AAD
+                                                                            // (anti-reflection). peer_dir для open
+                                                                            // входящего, my_dir для seal ответов.
+                                                                            let Some(link_role) = link_registry
+                                                                                .get(&link_id)
+                                                                                .map(|s| s.role)
+                                                                            else {
+                                                                                tracing::warn!(
+                                                                                    link = %hex::encode(link_id),
+                                                                                    "link session gone after dk fetch (TOCTOU); dropping packet"
+                                                                                );
+                                                                                continue;
+                                                                            };
+                                                                            let peer_dir = link_role.rx_dir();
+                                                                            let my_dir = link_role.tx_dir();
+                                                                            let me_bg = Arc::clone(&me);
+                                                                            let token = data.encrypted_token;
+                                                                            let mut st = store;
+                                                                            let mut reg = ratchet_registry;
+                                                                            let (res, st_back, reg_back) =
+                                                                                tokio::task::spawn_blocking(move || {
+                                                                                    let r = reg.on_link_message(
+                                                                                        link_id,
+                                                                                        dk,
+                                                                                        peer_dir,
+                                                                                        &token,
+                                                                                        &me_bg,
+                                                                                        |dh| peer_pubs.get(dh).copied(),
+                                                                                        &mut st,
+                                                                                    );
+                                                                                    (r, st, reg)
+                                                                                })
+                                                                                .await
+                                                                                .expect("ratchet RX blocking task panicked");
+                                                                            store = st_back;
+                                                                            ratchet_registry = reg_back;
+                                                                            match res {
+                                                                                Ok(actions) => {
+                                                                                    link_registry.note_inbound(
+                                                                                        &link_id, clock.now(),
+                                                                                    );
+                                                                                    for a in actions {
+                                                                                        match a {
+                                                                                            RatchetAction::SendOnLink {
+                                                                                                link_id: lid,
+                                                                                                wrapper_flags,
+                                                                                                plain,
+                                                                                            } => {
+                                                                                                let wrapped = wrap_for_ratchet(
+                                                                                                    &plain, &lid, my_dir,
+                                                                                                    wrapper_flags, &dk,
+                                                                                                );
+                                                                                                let pkt =
+                                                                                                    DataPacket::new_for_link(
+                                                                                                        lid, wrapped,
+                                                                                                        min_packet::CONTEXT_RATCHET,
+                                                                                                    );
+                                                                                                transport.broadcast(
+                                                                                                    pkt.to_bytes(),
+                                                                                                ).await;
+                                                                                            }
+                                                                                            RatchetAction::Established {
+                                                                                                dest_hash, role,
+                                                                                            } => {
+                                                                                                emit(&events_tx,
+                                                                                                    NodeEvent::SecureSessionEstablished {
+                                                                                                        dest_hash, role,
+                                                                                                    });
+                                                                                            }
+                                                                                            RatchetAction::Failed {
+                                                                                                dest_hash, reason,
+                                                                                            } => {
+                                                                                                emit(&events_tx,
+                                                                                                    NodeEvent::SecureSessionFailed {
+                                                                                                        dest_hash, reason,
+                                                                                                    });
+                                                                                            }
+                                                                                            RatchetAction::DecryptedApp {
+                                                                                                dest_hash: _, plaintext,
+                                                                                            } => {
+                                                                                                if let Some(lxmf) =
+                                                                                                    crate::handlers::ingest_link_lxmf(
+        clock,
+                                                                                                        &plaintext, &path_table,
+                                                                                                        Some(&store),
+                                                                                                        &me,
+                                                                                                        background_delivery,
+                                                                                                        // Secure-session app-path
+                                                                                                        // (не Resource) — rhash None.
+                                                                                                        None,
+                                                                                                    )
+                                                                                                {
+                                                                                                    let relay_pkts =
+                                                                                                        prepare_relay_packets(
+                                clock,
+                                                                                                            &lxmf, &store, &me,
+                                                                                                        );
+                                                                                                    let consumed =
+                                                                                                        handle_incoming_group_meta(
+                                clock,
+                                                                                                            &events_tx,
+                                                                                                            &mut store,
+                                                                                                            &me,
+                                                                                                            &transport,
+                                                                                                            &path_table,
+                                                                                                            &mut group_registry,
+                                                                                                            &lxmf,
+                                                                                                        )
+                                                                                                        .await;
+                                                                                                    if !consumed {
+                                                                                                        // FT-net4 bug-2/7: спулилось
+                                                                                                        // (locked-DEK, фон) ⇒ нотиф
+                                                                                                        // вместо LxmfReceived (drain
+                                                                                                        // эмитит на unlock).
+                                                                                                        if let Some(src) =
+                                                                                                            lxmf.spooled_sender
+                                                                                                        {
+                                                                                                            emit(&events_tx,
+                                                                                                                NodeEvent::BackgroundMessageSpooled {
+                                                                                                                    source_hash: src,
+                                                                                                                });
+                                                                                                        } else {
+                                                                                                            emit_lxmf_or_apply_receipt(
+                clock,
+                                                                                                                &events_tx, &store, &me,
+                                                                                                                lxmf,
+                                                                                                            );
+                                                                                                        }
+                                                                                                    }
+                                                                                                    broadcast_relay_packets(
+                                                                                                        relay_pkts, &transport,
+                                                                                                    )
+                                                                                                    .await;
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                                Err(e) => {
+                                                                                    warn!(error = %e,
+                                                                                        link_id = %hex::encode(link_id),
+                                                                                        "ratchet on_link_message failed");
+                                                                                }
+                                                                            }
+                                                                        } else {
+                                                                            tracing::debug!(
+                                                                                link_id = %hex::encode(link_id),
+                                                                                "ratchet-data на Link без derived_key, игнор"
+                                                                            );
+                                                                        }
+                                                                    } else if is_resource_context(data.context)
+                                                                        && resource_links.contains_key(&link_id)
+                                                                    {
+                                                                        let rctx =
+                                                                            resource_links.get_mut(&link_id).unwrap();
+                                                                        // RNS-C2-S3b: освежить link-RTT до route'а —
+                                                                        // входящий ADV создаёт receiver с адаптивным
+                                                                        // part-rtx-таймаутом (если LRRTT уже пришёл).
+                                                                        rctx.set_rtt(link_registry.rtt(&link_id));
+                                                                        let r = rctx.on_link_packet(
+                                                                            data.context, &data.encrypted_token,
+                                                                        );
+                                                                        link_registry.note_inbound(
+                                                                            &link_id, clock.now(),
+                                                                        );
+                                                                        for (ctx, payload) in r.sends {
+                                                                            let pkt = DataPacket::new_for_link(
+                                                                                link_id, payload, ctx,
+                                                                            );
+                                                                            transport.broadcast(pkt.to_bytes()).await;
+                                                                        }
+                                                                        if let Some(raw) = r.completed_lxmf {
+                                                                            // MSGR-ATTACH-progress receiver-bar:
+                                                                            // Resource-path → выдать rhash_hex
+                                                                            // в LxmfOutcome (UI матчит против
+                                                                            // ResourceReceiveProgress).
+                                                                            let rhash_hex = r.completed_rhash_hex.clone();
+                                                                            if let Some(lxmf) =
+                                                                                crate::handlers::ingest_link_lxmf(
+        clock,
+                                                                                    &raw, &path_table, Some(&store),
+                                                                                    &me, background_delivery,
+                                                                                    rhash_hex,
+                                                                                )
+                                                                            {
+                                                                                let relay_pkts =
+                                                                                    prepare_relay_packets(clock, &lxmf, &store, &me);
+                                                                                let consumed = handle_incoming_group_meta(
+                                clock,
+                                                                                    &events_tx,
+                                                                                    &mut store,
+                                                                                    &me,
+                                                                                    &transport,
+                                                                                    &path_table,
+                                                                                    &mut group_registry,
+                                                                                    &lxmf,
+                                                                                )
+                                                                                .await;
+                                                                                if !consumed {
+                                                                                    // FT-net4 bug-2/7: Resource-over-
+                                                                                    // Link вложение спулилось (locked-
+                                                                                    // DEK, фон) ⇒ нотиф вместо
+                                                                                    // LxmfReceived (drain на unlock).
+                                                                                    if let Some(src) = lxmf.spooled_sender {
+                                                                                        emit(&events_tx,
+                                                                                            NodeEvent::BackgroundMessageSpooled {
+                                                                                                source_hash: src,
+                                                                                            });
+                                                                                    } else {
+                                                                                        emit_lxmf_or_apply_receipt(
+                clock,
+                                                                                            &events_tx, &store, &me, lxmf,
+                                                                                        );
+                                                                                    }
+                                                                                }
+                                                                                broadcast_relay_packets(
+                                                                                    relay_pkts, &transport,
+                                                                                )
+                                                                                .await;
+                                                                            }
+                                                                        }
+                                                                        if let Some((sid, oid)) = r.delivered {
+                                                                            if let Err(e) = store
+                                                                                .outbox_mark_delivered(
+                                                                                    oid,
+                                                                                    min_store::outbox::ProofKind::Lxmf,
+                                                                                )
+                                                                            {
+                                                                                warn!(error = %e, outbox_id = oid,
+                                                                                    "outbox_mark_delivered (resource) failed");
+                                                                            }
+                                                                            resource_links.remove(&link_id);
+                                                                            emit(&events_tx, NodeEvent::SendReceipt {
+                                                                                send_id: sid,
+                                                                                status: SendStatus::Delivered {
+                                                                                    kind: min_packet::ProofKind::Lxmf,
+                                                                                },
+                                                                            });
+                                                                        }
+                                                                        // MSGR-ATTACH-progress: эмит после каждого REQ-батча.
+                                                                        if let Some((sid, p)) = r.progress {
+                                                                            emit(&events_tx,
+                                                                                NodeEvent::ResourceSendProgress {
+                                                                                    send_id: sid, progress: p,
+                                                                                });
+                                                                        }
+                                                                        // MSGR-ATTACH-progress-rx: эмит после каждого
+                                                                        // продвигающего part'а. UI ключует placeholder
+                                                                        // по rhash_hex.
+                                                                        if let Some((rh, p)) = r.incoming_progress {
+                                                                            emit(&events_tx,
+                                                                                NodeEvent::ResourceReceiveProgress {
+                                                                                    rhash_hex: rh, progress: p,
+                                                                                });
+                                                                        }
+                                                                    } else {
+                                                                        let ld_outcome = handle_incoming_link_data(
+        clock,
+                                                                            &data, &mut link_registry,
+                                                                            Some(&store), &mut nonce_tracker,
+                                                                            clock.unix_ms_i64(),
+                                                                            config.propagation.enforce_stamps,
+                                                                        );
+                                                                        if let Some((link_id, pubkey64)) =
+                                                                            ld_outcome.identified
+                                                                        {
+                                                                            emit(&events_tx,
+                                                                                NodeEvent::LinkIdentified {
+                                                                                    link_id, pubkey64,
+                                                                                });
+                                                                        }
+                                                                        // RNS-2: echo-reply 0xFE на probe —
+                                                                        // иначе initiator-сторона peer'а
+                                                                        // считает живой link мёртвым (STALE
+                                                                        // через 720s). Mirror Link.py:1149-53.
+                                                                        if let Some(link_id) =
+                                                                            ld_outcome.keepalive_reply
+                                                                        {
+                                                                            if let Some(key) = link_registry
+                                                                                .derived_key(&link_id)
+                                                                            {
+                                                                                match link_state::
+                                                                                    build_keepalive_reply_packet(
+                                                                                        link_id, &key,
+                                                                                    )
+                                                                                {
+                                                                                    Ok(pkt) => {
+                                                                                        if let Err(e) = transport
+                                                                                            .send_to(from,
+                                                                                                pkt.to_bytes())
+                                                                                            .await
+                                                                                        {
+                                                                                            tracing::debug!(
+                                                                                                error = %e, ?from,
+                                                                                                "keepalive reply \
+                                                                                                 send_to failed");
+                                                                                        }
+                                                                                    }
+                                                                                    Err(e) => {
+                                                                                        warn!(error = %e,
+                                                                                            "build_keepalive_\
+                                                                                             reply_packet failed");
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    let outcome = handle_incoming_data(
+        clock,
+                                                                        &data, &me, &my_lxmf_dest.hash,
+                                                                        my_propagation_dest.as_ref().map(|d| &d.hash),
+                                                                        &path_table, Some(&store),
+                                                                        &mut nonce_tracker,
+                                                                        config.propagation.enforce_stamps,
+                                                                        background_delivery,
+                                                                    );
+                                                                    for p in outcome.proofs {
+                                                                        if let Err(e) = transport.send_to(from, p).await {
+                                                                            tracing::debug!(error = %e, ?from,
+                                                                                "PROOF send_to failed");
+                                                                        }
+                                                                    }
+                                                                    // FT-net4 bug-2/7 (M4): входящее ушло в sealed
+                                                                    // spool (locked-DEK, фон) ⇒ контент-less нотиф-
+                                                                    // event. Взаимоисключимо с outcome.lxmf (при
+                                                                    // spool live-outcome подавлен). Реальная вставка
+                                                                    // + LxmfReceived — на drain (unlock).
+                                                                    if let Some(src) = outcome.spooled_sender {
+                                                                        emit(&events_tx,
+                                                                            NodeEvent::BackgroundMessageSpooled {
+                                                                                source_hash: src,
+                                                                            });
+                                                                    }
+                                                                    if let Some(lxmf) = outcome.lxmf {
+                                                                        let relay_pkts =
+                                                                            prepare_relay_packets(clock, &lxmf, &store, &me);
+                                                                        let consumed = handle_incoming_group_meta(
+                                clock,
                                                                             &events_tx,
                                                                             &mut store,
                                                                             &me,
@@ -2917,887 +3196,658 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             &lxmf,
                                                                         )
                                                                         .await;
-                                                                    if !consumed {
-                                                                        // FT-net4 bug-2/7: спулилось
-                                                                        // (locked-DEK, фон) ⇒ нотиф
-                                                                        // вместо LxmfReceived (drain
-                                                                        // эмитит на unlock).
-                                                                        if let Some(src) =
-                                                                            lxmf.spooled_sender
-                                                                        {
-                                                                            emit(&events_tx,
-                                                                                NodeEvent::BackgroundMessageSpooled {
-                                                                                    source_hash: src,
-                                                                                });
-                                                                        } else {
+                                                                        if !consumed {
                                                                             emit_lxmf_or_apply_receipt(
-                                                                                &events_tx, &store, &me,
-                                                                                lxmf,
+                clock,
+                                                                                &events_tx, &store, &me, lxmf,
                                                                             );
                                                                         }
+                                                                        broadcast_relay_packets(relay_pkts, &transport).await;
                                                                     }
-                                                                    broadcast_relay_packets(
-                                                                        relay_pkts, &transport,
-                                                                    )
-                                                                    .await;
+                                                                }
+                                                            }
+                                                            IncomingPacket::LinkRequest(lr) => {
+                                                                info!(?from,
+                                                                    link_id = %hex::encode(min_packet::compute_link_id(&lr)),
+                                                                    has_restore_marker = lr.restore_marker.is_some(),
+                                                                    "LR received");
+                                                                // A-S1 S3b: pre-dispatch для restore-LR. Match-
+                                                                // fast-path (resume без BUNDLE) = carry [A-S1-
+                                                                // resume-fast-path]; v1 = silent-drop на любой
+                                                                // outcome, drift-detect через UI-event. Vanilla
+                                                                // LR (marker=None) → существующий flow.
+                                                                if let Some(marker) = lr.restore_marker {
+                                                                    use crate::link_restore::{
+                                                                        resolve_restore_marker, RestoreOutcome,
+                                                                    };
+                                                                    // Свести decision к Send-значению ДО любого
+                                                                    // await: RestoreOutcome::Match держит
+                                                                    // Box<Session> (min_ratchet::Session !Send) —
+                                                                    // удержание через .await сделало бы node_loop
+                                                                    // future !Send. peer_dest (16B) = Send.
+                                                                    let resume_peer: Option<[u8; 16]> =
+                                                                        match resolve_restore_marker(&marker, &store) {
+                                                                            RestoreOutcome::DriftDetected {
+                                                                                peer_credential_pk,
+                                                                                peer_epoch,
+                                                                                own_epoch,
+                                                                            } => {
+                                                                                tracing::info!(
+                                                                                    ?from, peer_epoch, own_epoch,
+                                                                                    "restore-LR drift detected, silent \
+                                                                                     on wire + emit SessionDesyncDetected"
+                                                                                );
+                                                                                emit(&events_tx,
+                                                                                    NodeEvent::SessionDesyncDetected {
+                                                                                        peer_credential_pk,
+                                                                                        own_epoch,
+                                                                                        peer_epoch,
+                                                                                    });
+                                                                                None
+                                                                            }
+                                                                            RestoreOutcome::Match {
+                                                                                peer_credential_pk,
+                                                                                ..
+                                                                            } => {
+                                                                                if peer_credential_pk.len() == 16 {
+                                                                                    let mut peer_dest = [0u8; 16];
+                                                                                    peer_dest.copy_from_slice(
+                                                                                        &peer_credential_pk,
+                                                                                    );
+                                                                                    Some(peer_dest)
+                                                                                } else {
+                                                                                    tracing::debug!(?from,
+                                                                                        "restore-LR match non-16B key \
+                                                                                         — drop");
+                                                                                    None
+                                                                                }
+                                                                            }
+                                                                            RestoreOutcome::NoMatch => {
+                                                                                tracing::debug!(?from,
+                                                                                    "restore-LR no-match — silent drop \
+                                                                                     (initiator falls back to vanilla)");
+                                                                                None
+                                                                            }
+                                                                        };
+                                                                    // RestoreOutcome (Box<Session>) уже dropped —
+                                                                    // теперь безопасно await'ить.
+                                                                    if let Some(peer_dest) = resume_peer {
+                                                                        // A-S1 S3c: full resume. Reuse vanilla
+                                                                        // responder-крипто (LP build+send+register),
+                                                                        // затем resume session bound к Link'у — без
+                                                                        // BUNDLE.
+                                                                        if let Some(outcome) =
+                                                                            handle_incoming_link_request(
+        clock,
+                                                                                &lr, &me, &my_lxmf_dest,
+                                                                                my_propagation_dest.as_ref(),
+                                                                                &transport, from, &mut link_registry,
+                                                                            ).await
+                                                                        {
+                                                                            if let Some(dk) = link_registry
+                                                                                .derived_key(&outcome.link_id)
+                                                                            {
+                                                                                // R4b-integ symmetry: пир может
+                                                                                // слать Resource поверх Link'а.
+                                                                                resource_links
+                                                                                    .entry(outcome.link_id)
+                                                                                    .or_insert_with(|| {
+                                                                                        ResourceLinkContext::new(
+                                                                                            dk, outcome.link_id, outcome.role,
+                                                                                        )
+                                                                                    });
+                                                                                emit(&events_tx,
+                                                                                    NodeEvent::LinkEstablished {
+                                                                                        link_id: outcome.link_id,
+                                                                                        role: outcome.role,
+                                                                                    });
+                                                                                match store
+                                                                                    .mls_state_load(&peer_dest)
+                                                                                {
+                                                                                    Ok(Some(row)) => {
+                                                                                        match ratchet_registry
+                                                                                            .restore_established(
+                                                                                                peer_dest,
+                                                                                                &row.blob,
+                                                                                                outcome.link_id,
+                                                                                                dk,
+                                                                                                crate::events::
+                                                                                                    LinkRole::Responder,
+                                                                                                row.version,
+                                                                                            )
+                                                                                        {
+                                                                                            Ok(()) => {
+                                                                                                emit(&events_tx,
+                                                                                                    NodeEvent::
+                                                                                                    SecureSessionEstablished {
+                                                                                                        dest_hash:
+                                                                                                            peer_dest,
+                                                                                                        role:
+                                                                                                            crate::events::
+                                                                                                            LinkRole::Responder,
+                                                                                                    });
+                                                                                                info!(
+                                                                                                    peer = %hex::encode(
+                                                                                                        peer_dest),
+                                                                                                    link_id = %hex::encode(
+                                                                                                        outcome.link_id),
+                                                                                                    "A-S1 S3c: restore-LR \
+                                                                                                     match → resumed \
+                                                                                                     (responder, no BUNDLE)"
+                                                                                                );
+                                                                                            }
+                                                                                            Err(e) => warn!(error = %e,
+                                                                                                "restore_established \
+                                                                                                 (responder) failed"),
+                                                                                        }
+                                                                                    }
+                                                                                    _ => warn!(
+                                                                                        peer = %hex::encode(peer_dest),
+                                                                                        "restore-LR matched but mls_state \
+                                                                                         row vanished — drop"
+                                                                                    ),
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    continue;
+                                                                }
+                                                                if let Some(outcome) = handle_incoming_link_request(
+        clock,
+                                                                    &lr, &me, &my_lxmf_dest,
+                                                                    my_propagation_dest.as_ref(),
+                                                                    &transport, from,
+                                                                    &mut link_registry,
+                                                                ).await {
+                                                                    // R4b-integ: responder готов принять
+                                                                    // Resource ADV поверх этого Link (тот
+                                                                    // же router, что у initiator'а).
+                                                                    if let Some(dk) =
+                                                                        link_registry.derived_key(&outcome.link_id)
+                                                                    {
+                                                                        resource_links
+                                                                            .entry(outcome.link_id)
+                                                                            .or_insert_with(|| {
+                                                                                ResourceLinkContext::new(
+                                                                                    dk, outcome.link_id, outcome.role,
+                                                                                )
+                                                                            });
+                                                                    }
+                                                                    emit(&events_tx, NodeEvent::LinkEstablished {
+                                                                        link_id: outcome.link_id,
+                                                                        role: outcome.role,
+                                                                    });
+                                                                }
+                                                            }
+                                                            IncomingPacket::PathRequest(pr) => {
+                                                                // FT-1: PathRequest на НАШ destination → отвечаем
+                                                                // self-announce'ом. RNS-семантика: запросивший
+                                                                // (напр. отправитель QR-инициированного контакта,
+                                                                // у которого нет нашего pub-identity) так узнаёт
+                                                                // наш ключ → может зашифровать/верифицировать.
+                                                                // Без этого ответа MISS-парк отправителя не
+                                                                // резолвится между периодическими announce-тиками.
+                                                                // Reuse `build_self_announce` ⇒ байт-идентично
+                                                                // тиковому announce (wire не меняется). Флуд-защита
+                                                                // = общий `announce_limiter` rate-cap (tag_cache
+                                                                // тут НЕ использовать — relay-блок выше уже мог
+                                                                // consume'нуть тот же (target,tag) при mode≠Off).
+                                                                let now_pr = clock.now();
+                                                                let for_delivery = pr.target_hash == my_lxmf_dest.hash;
+                                                                let for_propagation = my_propagation_dest
+                                                                    .as_ref()
+                                                                    .is_some_and(|d| pr.target_hash == d.hash);
+                                                                if for_delivery || for_propagation {
+                                                                    let dest = if for_delivery {
+                                                                        &my_lxmf_dest
+                                                                    } else {
+                                                                        my_propagation_dest
+                                                                            .as_ref()
+                                                                            .expect("for_propagation ⇒ Some")
+                                                                    };
+                                                                    let raw =
+                                                                        build_self_announce(&me, &announce_app_data, dest)
+                                                                            .to_bytes();
+                                                                    let bytes = raw.len() as u64;
+                                                                    if announce_limiter.can_send(now_pr, bytes) {
+                                                                        let n = transport.broadcast(raw).await;
+                                                                        announce_limiter.record_sent(now_pr, bytes);
+                                                                        tracing::info!(
+                                                                            ?from,
+                                                                            target = %hex::encode(pr.target_hash),
+                                                                            receivers = n,
+                                                                            "PathRequest for own dest → self-announce reply",
+                                                                        );
+                                                                    } else {
+                                                                        tracing::debug!(
+                                                                            target = %hex::encode(pr.target_hash),
+                                                                            "PathRequest answer skipped (announce rate-cap)",
+                                                                        );
+                                                                    }
+                                                                } else {
+                                                                    tracing::debug!(
+                                                                        ?from,
+                                                                        target = %hex::encode(pr.target_hash),
+                                                                        tag = %hex::encode(pr.tag),
+                                                                        "PathRequest received (not own — relay-only)",
+                                                                    );
+                                                                }
+                                                            }
+                                                            IncomingPacket::LinkProof(lp) => {
+                                                                // A-S4c2: ratchet-Link LP — отдельная map от
+                                                                // pending_links (post-LP-action разный).
+                                                                if let Some(prl) = pending_ratchet_links.remove(&lp.link_id) {
+                                                                    match crate::link_initiator::complete_initiated_link(
+                                                                        &prl.pending, &lp,
+                                                                    ) {
+                                                                        Some(dk) => {
+                                                                            let link_id = prl.pending.expected_link_id;
+                                                                            let now = clock.now();
+                                                                            link_registry.insert(
+                                                                                link_state::LinkSession {
+                                                                                    link_id,
+                                                                                    derived_key: Zeroizing::new(dk),
+                                                                                    role: link_state::LinkRole::Initiator,
+                                                                                    target_kind:
+                                                                                        link_state::LinkTargetKind::Delivery,
+                                                                                    state: link_state::LinkState::Active,
+                                                                                    activated_at: now,
+                                                                                    last_inbound: now,
+                                                                                    last_keepalive_sent: None,
+                                                                                    verified_identity: None,
+                                                                                    rtt: None,
+                                                                                },
+                                                                            );
+                                                                            emit(&events_tx, NodeEvent::LinkEstablished {
+                                                                                link_id,
+                                                                                role: crate::events::LinkRole::Initiator,
+                                                                            });
+                                                                            if let Some(rp) = &prl.restore {
+                                                                                // A-S1 S3c: resume persisted
+                                                                                // session bound to this fresh
+                                                                                // Link — skip BUNDLE. Обе стороны
+                                                                                // достигают Established сразу.
+                                                                                match ratchet_registry
+                                                                                    .restore_established(
+                                                                                        prl.peer_dest_hash,
+                                                                                        &rp.blob,
+                                                                                        link_id,
+                                                                                        dk,
+                                                                                        crate::events::LinkRole::Initiator,
+                                                                                        rp.version,
+                                                                                    )
+                                                                                {
+                                                                                    Ok(()) => {
+                                                                                        emit(&events_tx,
+                                                                                            NodeEvent::SecureSessionEstablished {
+                                                                                                dest_hash:
+                                                                                                    prl.peer_dest_hash,
+                                                                                                role: crate::events::
+                                                                                                    LinkRole::Initiator,
+                                                                                            });
+                                                                                        info!(
+                                                                                            dest = %hex::encode(
+                                                                                                prl.peer_dest_hash),
+                                                                                            link_id = %hex::encode(link_id),
+                                                                                            "A-S1 S3c: Link up → session \
+                                                                                             resumed (initiator, no BUNDLE)"
+                                                                                        );
+                                                                                    }
+                                                                                    Err(e) => {
+                                                                                        warn!(error = %e,
+                                                                                            "ratchet restore_established \
+                                                                                             (initiator) failed");
+                                                                                        emit(&events_tx,
+                                                                                            NodeEvent::SecureSessionFailed {
+                                                                                                dest_hash:
+                                                                                                    prl.peer_dest_hash,
+                                                                                                reason: format!(
+                                                                                                    "restore_established: {e}"
+                                                                                                ),
+                                                                                            });
+                                                                                    }
+                                                                                }
+                                                                            } else {
+                                                                            match ratchet_registry
+                                                                                .on_link_established_as_initiator(
+                                                                                    prl.peer_dest_hash, link_id,
+                                                                                )
+                                                                            {
+                                                                                Ok(actions) => {
+                                                                                    for a in actions {
+                                                                                        if let RatchetAction::SendOnLink {
+                                                                                            link_id: lid,
+                                                                                            wrapper_flags,
+                                                                                            plain,
+                                                                                        } = a
+                                                                                        {
+                                                                                            // S4: этот путь —
+                                                                                            // on_link_established_as_initiator
+                                                                                            // ⇒ наша роль = Initiator.
+                                                                                            let wrapped = wrap_for_ratchet(
+                                                                                                &plain, &lid,
+                                                                                                min_crypto::LINK_DIR_INITIATOR,
+                                                                                                wrapper_flags, &dk,
+                                                                                            );
+                                                                                            let pkt = DataPacket::new_for_link(
+                                                                                                lid, wrapped,
+                                                                                                min_packet::CONTEXT_RATCHET,
+                                                                                            );
+                                                                                            transport.broadcast(
+                                                                                                pkt.to_bytes(),
+                                                                                            ).await;
+                                                                                        }
+                                                                                    }
+                                                                                    info!(
+                                                                                        dest = %hex::encode(prl.peer_dest_hash),
+                                                                                        link_id = %hex::encode(link_id),
+                                                                                        "A-S4c2: Link up → BUNDLE_REQUEST sent"
+                                                                                    );
+                                                                                }
+                                                                                Err(e) => {
+                                                                                    warn!(error = %e,
+                                                                                        "ratchet on_link_established failed");
+                                                                                    emit(&events_tx,
+                                                                                        NodeEvent::SecureSessionFailed {
+                                                                                            dest_hash: prl.peer_dest_hash,
+                                                                                            reason: format!(
+                                                                                                "on_link_established: {e}"
+                                                                                            ),
+                                                                                        });
+                                                                                }
+                                                                            }
+                                                                            }
+                                                                        }
+                                                                        None => {
+                                                                            warn!(?from,
+                                                                                link_id = %hex::encode(lp.link_id),
+                                                                                "LP verify failed — ratchet Link rejected");
+                                                                            emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                                                                dest_hash: prl.peer_dest_hash,
+                                                                                reason: "Link handshake rejected (LP verify)"
+                                                                                    .into(),
+                                                                            });
+                                                                        }
+                                                                    }
+                                                                } else if let Some(pl) = pending_links.remove(&lp.link_id) {
+                                                                    match crate::link_initiator::complete_initiated_link(
+                                                                        &pl.pending, &lp,
+                                                                    ) {
+                                                                        Some(dk) => {
+                                                                            let link_id = pl.pending.expected_link_id;
+                                                                            let now = clock.now();
+                                                                            // Initiator LinkSession — watchdog/
+                                                                            // keepalive + handle_incoming_link_data
+                                                                            // decrypt (keepalive/linkclose).
+                                                                            link_registry.insert(
+                                                                                link_state::LinkSession {
+                                                                                    link_id,
+                                                                                    // SEC-4: session key zeroize-on-drop.
+                                                                                    derived_key: Zeroizing::new(dk),
+                                                                                    role: link_state::LinkRole::Initiator,
+                                                                                    target_kind:
+                                                                                        link_state::LinkTargetKind::Delivery,
+                                                                                    state: link_state::LinkState::Active,
+                                                                                    activated_at: now,
+                                                                                    last_inbound: now,
+                                                                                    last_keepalive_sent: None,
+                                                                                    verified_identity: None,
+                                                                                    rtt: None,
+                                                                                },
+                                                                            );
+                                                                            emit(&events_tx,
+                                                                                NodeEvent::LinkEstablished {
+                                                                                    link_id,
+                                                                                    role: crate::events::LinkRole::Initiator,
+                                                                                });
+                                                                            // S4: этот узел — initiator данного Link.
+                                                                            let mut rctx = ResourceLinkContext::new(
+                                                                                dk, link_id, crate::events::LinkRole::Initiator,
+                                                                            );
+                                                                            // Collision-retry ≤2 с новым
+                                                                            // resource_random (advisor R4a-инв.).
+                                                                            let mut adv: Option<(u8, Vec<u8>)> = None;
+                                                                            for attempt in 0..3 {
+                                                                                match rctx.start_send_tracked(
+                                                                                    &pl.lxmf_wire,
+                                                                                    &random4(),
+                                                                                    &random4(),
+                                                                                    pl.send_id.clone(),
+                                                                                    pl.outbox_id,
+                                                                                ) {
+                                                                                    Ok(a) => {
+                                                                                        adv = Some(a);
+                                                                                        break;
+                                                                                    }
+                                                                                    Err(e) if attempt < 2 => warn!(
+                                                                                        error = %e, attempt,
+                                                                                        "resource start_send collision, retry"
+                                                                                    ),
+                                                                                    Err(e) => warn!(
+                                                                                        error = %e,
+                                                                                        "resource start_send failed"
+                                                                                    ),
+                                                                                }
+                                                                            }
+                                                                            match adv {
+                                                                                Some((ctx, payload)) => {
+                                                                                    resource_links
+                                                                                        .insert(link_id, rctx);
+                                                                                    let pkt =
+                                                                                        DataPacket::new_for_link(
+                                                                                            link_id, payload, ctx,
+                                                                                        );
+                                                                                    transport
+                                                                                        .broadcast(pkt.to_bytes())
+                                                                                        .await;
+                                                                                    info!(
+                                                                                        send_id = %pl.send_id,
+                                                                                        link_id = %hex::encode(link_id),
+                                                                                        "R4b-integ: Link up → Resource ADV sent"
+                                                                                    );
+                                                                                }
+                                                                                None => {
+                                                                                    let _ = store.outbox_mark_dead(
+                                                                                        pl.outbox_id,
+                                                                                        "resource start_send failed",
+                                                                                    );
+                                                                                    emit(&events_tx,
+                                                                                        NodeEvent::SendReceipt {
+                                                                                            send_id: pl.send_id,
+                                                                                            status:
+                                                                                                SendStatus::Failed {
+                                                                                                    reason:
+                                                                                                        "resource init failed"
+                                                                                                            .to_string(),
+                                                                                                },
+                                                                                        });
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        None => {
+                                                                            warn!(?from,
+                                                                                link_id = %hex::encode(lp.link_id),
+                                                                                "LP verify failed — Resource-Link rejected");
+                                                                            let _ = store.outbox_mark_dead(
+                                                                                pl.outbox_id, "LP rejected",
+                                                                            );
+                                                                            emit(&events_tx,
+                                                                                NodeEvent::SendReceipt {
+                                                                                    send_id: pl.send_id,
+                                                                                    status: SendStatus::Failed {
+                                                                                        reason:
+                                                                                            "Link handshake rejected"
+                                                                                                .to_string(),
+                                                                                    },
+                                                                                });
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    tracing::debug!(?from,
+                                                                        "LP без pending_links match, игнор");
+                                                                }
+                                                            }
+                                                            IncomingPacket::Proof(proof) => {
+                                                                if let Some(outcome) =
+                                                                    handle_incoming_proof(&proof, &store, &path_table)
+                                                                {
+                                                                    if let Some(send_id) = outcome.send_id {
+                                                                        emit(&events_tx, NodeEvent::SendReceipt {
+                                                                            send_id,
+                                                                            status: SendStatus::Delivered { kind: outcome.kind },
+                                                                        });
+                                                                    }
+                                                                }
+                                                            }
+                                                            IncomingPacket::PreauthFragment(frag) => {
+                                                                // S6-A4c: pre-Link PQ-handshake. Реассемблим
+                                                                // через guard (DoS-cap+TTL); на Complete →
+                                                                // respond (responder) / finish (initiator) →
+                                                                // регистрируем 64B hybrid-base как Link-сессию.
+                                                                let now = clock.now();
+                                                                let my_delivery = my_lxmf_dest.hash;
+                                                                let my_prop =
+                                                                    my_propagation_dest.as_ref().map(|d| d.hash);
+                                                                let dispatch = pq_link_state.on_fragment(
+                                                                    &frag, from, now, &me,
+                                                                    |lr| {
+                                                                        lr.destination_hash == my_delivery
+                                                                            || my_prop == Some(lr.destination_hash)
+                                                                    },
+                                                                );
+                                                                match dispatch {
+                                                                    crate::pq_link::PqDispatch::RespondAndEstablish {
+                                                                        link_id, base, framed_lp_fragments, matched_dest,
+                                                                    } => {
+                                                                        // A4c-followup: тег сессии по тому, какой
+                                                                        // наш destination matched в LR. Propagation-
+                                                                        // Link демуксится иначе (handlers.rs:835 —
+                                                                        // 0xC0-batch ingest vs delivery-decrypt),
+                                                                        // потому хардкод Delivery ронял бы prop-трафик.
+                                                                        let target_kind = if my_prop == Some(matched_dest) {
+                                                                            link_state::LinkTargetKind::Propagation
+                                                                        } else {
+                                                                            link_state::LinkTargetKind::Delivery
+                                                                        };
+                                                                        link_registry.insert(link_state::LinkSession {
+                                                                            link_id,
+                                                                            derived_key: base,
+                                                                            role: link_state::LinkRole::Responder,
+                                                                            target_kind,
+                                                                            state: link_state::LinkState::Active,
+                                                                            activated_at: now,
+                                                                            last_inbound: now,
+                                                                            last_keepalive_sent: None,
+                                                                            verified_identity: None,
+                                                                            rtt: None,
+                                                                        });
+                                                                        // R4b-integ symmetry: пир может слать
+                                                                        // Resource поверх этого PQ-Link'а.
+                                                                        if let Some(dk) =
+                                                                            link_registry.derived_key(&link_id)
+                                                                        {
+                                                                            resource_links
+                                                                                .entry(link_id)
+                                                                                .or_insert_with(|| {
+                                                                                    ResourceLinkContext::new(
+                                                                                        dk, link_id,
+                                                                                        crate::events::LinkRole::Responder,
+                                                                                    )
+                                                                                });
+                                                                        }
+                                                                        for f in framed_lp_fragments {
+                                                                            if let Err(e) =
+                                                                                transport.send_to(from, f).await
+                                                                            {
+                                                                                tracing::debug!(error = %e, ?from,
+                                                                                    "PQ-LP fragment send_to failed");
+                                                                            }
+                                                                        }
+                                                                        info!(
+                                                                            link_id = %hex::encode(link_id),
+                                                                            peer = ?from,
+                                                                            "S6-A4c: PQ-Link established (responder)"
+                                                                        );
+                                                                        emit(&events_tx, NodeEvent::LinkEstablished {
+                                                                            link_id,
+                                                                            role: crate::events::LinkRole::Responder,
+                                                                        });
+                                                                    }
+                                                                    crate::pq_link::PqDispatch::FinishAndEstablish {
+                                                                        link_id, dest_hash, base, rtt,
+                                                                    } => {
+                                                                        link_registry.insert(link_state::LinkSession {
+                                                                            link_id,
+                                                                            derived_key: base,
+                                                                            role: link_state::LinkRole::Initiator,
+                                                                            target_kind:
+                                                                                link_state::LinkTargetKind::Delivery,
+                                                                            state: link_state::LinkState::Active,
+                                                                            activated_at: now,
+                                                                            last_inbound: now,
+                                                                            last_keepalive_sent: None,
+                                                                            verified_identity: None,
+                                                                            rtt,
+                                                                        });
+                                                                        // RNS-C2-S3b (LRRTT, Link.py:440): initiator
+                                                                        // знает handshake-RTT ⇒ шлёт его responder'у
+                                                                        // (питает его Resource-ретрансмиссию). rtt
+                                                                        // уже в нашей сессии (поле выше).
+                                                                        if let (Some(rtt), Some(dk)) =
+                                                                            (rtt, link_registry.derived_key(&link_id))
+                                                                        {
+                                                                            let pkt = link_state::build_lrrtt_packet(
+                                                                                link_id, &dk, rtt,
+                                                                            );
+                                                                            let _ = transport
+                                                                                .broadcast(pkt.to_bytes())
+                                                                                .await;
+                                                                            tracing::debug!(
+                                                                                link_id = %hex::encode(link_id),
+                                                                                rtt_s = rtt,
+                                                                                "LRRTT sent (initiator → responder)"
+                                                                            );
+                                                                        }
+                                                                        if let Some(dk) =
+                                                                            link_registry.derived_key(&link_id)
+                                                                        {
+                                                                            resource_links
+                                                                                .entry(link_id)
+                                                                                .or_insert_with(|| {
+                                                                                    ResourceLinkContext::new(
+                                                                                        dk, link_id,
+                                                                                        crate::events::LinkRole::Initiator,
+                                                                                    )
+                                                                                });
+                                                                        }
+                                                                        info!(
+                                                                            link_id = %hex::encode(link_id),
+                                                                            dest = %hex::encode(dest_hash),
+                                                                            "S6-A4c: PQ-Link established (initiator)"
+                                                                        );
+                                                                        emit(&events_tx, NodeEvent::LinkEstablished {
+                                                                            link_id,
+                                                                            role: crate::events::LinkRole::Initiator,
+                                                                        });
+                                                                    }
+                                                                    crate::pq_link::PqDispatch::Pending => {}
                                                                 }
                                                             }
                                                         }
                                                     }
                                                 }
-                                                Err(e) => {
-                                                    warn!(error = %e,
-                                                        link_id = %hex::encode(link_id),
-                                                        "ratchet on_link_message failed");
-                                                }
                                             }
-                                        } else {
-                                            tracing::debug!(
-                                                link_id = %hex::encode(link_id),
-                                                "ratchet-data на Link без derived_key, игнор"
-                                            );
-                                        }
-                                    } else if is_resource_context(data.context)
-                                        && resource_links.contains_key(&link_id)
-                                    {
-                                        let rctx =
-                                            resource_links.get_mut(&link_id).unwrap();
-                                        // RNS-C2-S3b: освежить link-RTT до route'а —
-                                        // входящий ADV создаёт receiver с адаптивным
-                                        // part-rtx-таймаутом (если LRRTT уже пришёл).
-                                        rctx.set_rtt(link_registry.rtt(&link_id));
-                                        let r = rctx.on_link_packet(
-                                            data.context, &data.encrypted_token,
-                                        );
-                                        link_registry.note_inbound(
-                                            &link_id, std::time::Instant::now(),
-                                        );
-                                        for (ctx, payload) in r.sends {
-                                            let pkt = DataPacket::new_for_link(
-                                                link_id, payload, ctx,
-                                            );
-                                            transport.broadcast(pkt.to_bytes()).await;
-                                        }
-                                        if let Some(raw) = r.completed_lxmf {
-                                            // MSGR-ATTACH-progress receiver-bar:
-                                            // Resource-path → выдать rhash_hex
-                                            // в LxmfOutcome (UI матчит против
-                                            // ResourceReceiveProgress).
-                                            let rhash_hex = r.completed_rhash_hex.clone();
-                                            if let Some(lxmf) =
-                                                crate::handlers::ingest_link_lxmf(
-                                                    &raw, &path_table, Some(&store),
-                                                    &me, background_delivery,
-                                                    rhash_hex,
-                                                )
-                                            {
-                                                let relay_pkts =
-                                                    prepare_relay_packets(&lxmf, &store, &me);
-                                                let consumed = handle_incoming_group_meta(
-                                                    &events_tx,
-                                                    &mut store,
-                                                    &me,
-                                                    &transport,
-                                                    &path_table,
-                                                    &mut group_registry,
-                                                    &lxmf,
-                                                )
-                                                .await;
-                                                if !consumed {
-                                                    // FT-net4 bug-2/7: Resource-over-
-                                                    // Link вложение спулилось (locked-
-                                                    // DEK, фон) ⇒ нотиф вместо
-                                                    // LxmfReceived (drain на unlock).
-                                                    if let Some(src) = lxmf.spooled_sender {
-                                                        emit(&events_tx,
-                                                            NodeEvent::BackgroundMessageSpooled {
-                                                                source_hash: src,
-                                                            });
-                                                    } else {
-                                                        emit_lxmf_or_apply_receipt(
-                                                            &events_tx, &store, &me, lxmf,
-                                                        );
-                                                    }
-                                                }
-                                                broadcast_relay_packets(
-                                                    relay_pkts, &transport,
-                                                )
-                                                .await;
-                                            }
-                                        }
-                                        if let Some((sid, oid)) = r.delivered {
-                                            if let Err(e) = store
-                                                .outbox_mark_delivered(
-                                                    oid,
-                                                    min_store::outbox::ProofKind::Lxmf,
-                                                )
-                                            {
-                                                warn!(error = %e, outbox_id = oid,
-                                                    "outbox_mark_delivered (resource) failed");
-                                            }
-                                            resource_links.remove(&link_id);
-                                            emit(&events_tx, NodeEvent::SendReceipt {
-                                                send_id: sid,
-                                                status: SendStatus::Delivered {
-                                                    kind: min_packet::ProofKind::Lxmf,
-                                                },
-                                            });
-                                        }
-                                        // MSGR-ATTACH-progress: эмит после каждого REQ-батча.
-                                        if let Some((sid, p)) = r.progress {
-                                            emit(&events_tx,
-                                                NodeEvent::ResourceSendProgress {
-                                                    send_id: sid, progress: p,
-                                                });
-                                        }
-                                        // MSGR-ATTACH-progress-rx: эмит после каждого
-                                        // продвигающего part'а. UI ключует placeholder
-                                        // по rhash_hex.
-                                        if let Some((rh, p)) = r.incoming_progress {
-                                            emit(&events_tx,
-                                                NodeEvent::ResourceReceiveProgress {
-                                                    rhash_hex: rh, progress: p,
-                                                });
-                                        }
-                                    } else {
-                                        let ld_outcome = handle_incoming_link_data(
-                                            &data, &mut link_registry,
-                                            Some(&store), &mut nonce_tracker,
-                                            min_store::now_ms(),
-                                            config.propagation.enforce_stamps,
-                                        );
-                                        if let Some((link_id, pubkey64)) =
-                                            ld_outcome.identified
-                                        {
-                                            emit(&events_tx,
-                                                NodeEvent::LinkIdentified {
-                                                    link_id, pubkey64,
-                                                });
-                                        }
-                                        // RNS-2: echo-reply 0xFE на probe —
-                                        // иначе initiator-сторона peer'а
-                                        // считает живой link мёртвым (STALE
-                                        // через 720s). Mirror Link.py:1149-53.
-                                        if let Some(link_id) =
-                                            ld_outcome.keepalive_reply
-                                        {
-                                            if let Some(key) = link_registry
-                                                .derived_key(&link_id)
-                                            {
-                                                match link_state::
-                                                    build_keepalive_reply_packet(
-                                                        link_id, &key,
-                                                    )
-                                                {
-                                                    Ok(pkt) => {
-                                                        if let Err(e) = transport
-                                                            .send_to(from,
-                                                                pkt.to_bytes())
-                                                            .await
-                                                        {
-                                                            tracing::debug!(
-                                                                error = %e, ?from,
-                                                                "keepalive reply \
-                                                                 send_to failed");
-                                                        }
-                                                    }
-                                                    Err(e) => {
-                                                        warn!(error = %e,
-                                                            "build_keepalive_\
-                                                             reply_packet failed");
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    let outcome = handle_incoming_data(
-                                        &data, &me, &my_lxmf_dest.hash,
-                                        my_propagation_dest.as_ref().map(|d| &d.hash),
-                                        &path_table, Some(&store),
-                                        &mut nonce_tracker,
-                                        config.propagation.enforce_stamps,
-                                        background_delivery,
-                                    );
-                                    for p in outcome.proofs {
-                                        if let Err(e) = transport.send_to(from, p).await {
-                                            tracing::debug!(error = %e, ?from,
-                                                "PROOF send_to failed");
-                                        }
-                                    }
-                                    // FT-net4 bug-2/7 (M4): входящее ушло в sealed
-                                    // spool (locked-DEK, фон) ⇒ контент-less нотиф-
-                                    // event. Взаимоисключимо с outcome.lxmf (при
-                                    // spool live-outcome подавлен). Реальная вставка
-                                    // + LxmfReceived — на drain (unlock).
-                                    if let Some(src) = outcome.spooled_sender {
-                                        emit(&events_tx,
-                                            NodeEvent::BackgroundMessageSpooled {
-                                                source_hash: src,
-                                            });
-                                    }
-                                    if let Some(lxmf) = outcome.lxmf {
-                                        let relay_pkts =
-                                            prepare_relay_packets(&lxmf, &store, &me);
-                                        let consumed = handle_incoming_group_meta(
-                                            &events_tx,
-                                            &mut store,
-                                            &me,
-                                            &transport,
-                                            &path_table,
-                                            &mut group_registry,
-                                            &lxmf,
-                                        )
-                                        .await;
-                                        if !consumed {
-                                            emit_lxmf_or_apply_receipt(
-                                                &events_tx, &store, &me, lxmf,
-                                            );
-                                        }
-                                        broadcast_relay_packets(relay_pkts, &transport).await;
-                                    }
-                                }
-                            }
-                            IncomingPacket::LinkRequest(lr) => {
-                                info!(?from,
-                                    link_id = %hex::encode(min_packet::compute_link_id(&lr)),
-                                    has_restore_marker = lr.restore_marker.is_some(),
-                                    "LR received");
-                                // A-S1 S3b: pre-dispatch для restore-LR. Match-
-                                // fast-path (resume без BUNDLE) = carry [A-S1-
-                                // resume-fast-path]; v1 = silent-drop на любой
-                                // outcome, drift-detect через UI-event. Vanilla
-                                // LR (marker=None) → существующий flow.
-                                if let Some(marker) = lr.restore_marker {
-                                    use crate::link_restore::{
-                                        resolve_restore_marker, RestoreOutcome,
-                                    };
-                                    // Свести decision к Send-значению ДО любого
-                                    // await: RestoreOutcome::Match держит
-                                    // Box<Session> (min_ratchet::Session !Send) —
-                                    // удержание через .await сделало бы node_loop
-                                    // future !Send. peer_dest (16B) = Send.
-                                    let resume_peer: Option<[u8; 16]> =
-                                        match resolve_restore_marker(&marker, &store) {
-                                            RestoreOutcome::DriftDetected {
-                                                peer_credential_pk,
-                                                peer_epoch,
-                                                own_epoch,
-                                            } => {
-                                                tracing::info!(
-                                                    ?from, peer_epoch, own_epoch,
-                                                    "restore-LR drift detected, silent \
-                                                     on wire + emit SessionDesyncDetected"
-                                                );
-                                                emit(&events_tx,
-                                                    NodeEvent::SessionDesyncDetected {
-                                                        peer_credential_pk,
-                                                        own_epoch,
-                                                        peer_epoch,
-                                                    });
-                                                None
-                                            }
-                                            RestoreOutcome::Match {
-                                                peer_credential_pk,
-                                                ..
-                                            } => {
-                                                if peer_credential_pk.len() == 16 {
-                                                    let mut peer_dest = [0u8; 16];
-                                                    peer_dest.copy_from_slice(
-                                                        &peer_credential_pk,
-                                                    );
-                                                    Some(peer_dest)
-                                                } else {
-                                                    tracing::debug!(?from,
-                                                        "restore-LR match non-16B key \
-                                                         — drop");
-                                                    None
-                                                }
-                                            }
-                                            RestoreOutcome::NoMatch => {
-                                                tracing::debug!(?from,
-                                                    "restore-LR no-match — silent drop \
-                                                     (initiator falls back to vanilla)");
-                                                None
-                                            }
-                                        };
-                                    // RestoreOutcome (Box<Session>) уже dropped —
-                                    // теперь безопасно await'ить.
-                                    if let Some(peer_dest) = resume_peer {
-                                        // A-S1 S3c: full resume. Reuse vanilla
-                                        // responder-крипто (LP build+send+register),
-                                        // затем resume session bound к Link'у — без
-                                        // BUNDLE.
-                                        if let Some(outcome) =
-                                            handle_incoming_link_request(
-                                                &lr, &me, &my_lxmf_dest,
-                                                my_propagation_dest.as_ref(),
-                                                &transport, from, &mut link_registry,
-                                            ).await
-                                        {
-                                            if let Some(dk) = link_registry
-                                                .derived_key(&outcome.link_id)
-                                            {
-                                                // R4b-integ symmetry: пир может
-                                                // слать Resource поверх Link'а.
-                                                resource_links
-                                                    .entry(outcome.link_id)
-                                                    .or_insert_with(|| {
-                                                        ResourceLinkContext::new(
-                                                            dk, outcome.link_id, outcome.role,
-                                                        )
-                                                    });
-                                                emit(&events_tx,
-                                                    NodeEvent::LinkEstablished {
-                                                        link_id: outcome.link_id,
-                                                        role: outcome.role,
-                                                    });
-                                                match store
-                                                    .mls_state_load(&peer_dest)
-                                                {
-                                                    Ok(Some(row)) => {
-                                                        match ratchet_registry
-                                                            .restore_established(
-                                                                peer_dest,
-                                                                &row.blob,
-                                                                outcome.link_id,
-                                                                dk,
-                                                                crate::events::
-                                                                    LinkRole::Responder,
-                                                                row.version,
-                                                            )
-                                                        {
-                                                            Ok(()) => {
-                                                                emit(&events_tx,
-                                                                    NodeEvent::
-                                                                    SecureSessionEstablished {
-                                                                        dest_hash:
-                                                                            peer_dest,
-                                                                        role:
-                                                                            crate::events::
-                                                                            LinkRole::Responder,
-                                                                    });
-                                                                info!(
-                                                                    peer = %hex::encode(
-                                                                        peer_dest),
-                                                                    link_id = %hex::encode(
-                                                                        outcome.link_id),
-                                                                    "A-S1 S3c: restore-LR \
-                                                                     match → resumed \
-                                                                     (responder, no BUNDLE)"
-                                                                );
-                                                            }
-                                                            Err(e) => warn!(error = %e,
-                                                                "restore_established \
-                                                                 (responder) failed"),
-                                                        }
-                                                    }
-                                                    _ => warn!(
-                                                        peer = %hex::encode(peer_dest),
-                                                        "restore-LR matched but mls_state \
-                                                         row vanished — drop"
-                                                    ),
-                                                }
-                                            }
-                                        }
-                                    }
-                                    continue;
-                                }
-                                if let Some(outcome) = handle_incoming_link_request(
-                                    &lr, &me, &my_lxmf_dest,
-                                    my_propagation_dest.as_ref(),
-                                    &transport, from,
-                                    &mut link_registry,
-                                ).await {
-                                    // R4b-integ: responder готов принять
-                                    // Resource ADV поверх этого Link (тот
-                                    // же router, что у initiator'а).
-                                    if let Some(dk) =
-                                        link_registry.derived_key(&outcome.link_id)
-                                    {
-                                        resource_links
-                                            .entry(outcome.link_id)
-                                            .or_insert_with(|| {
-                                                ResourceLinkContext::new(
-                                                    dk, outcome.link_id, outcome.role,
-                                                )
-                                            });
-                                    }
-                                    emit(&events_tx, NodeEvent::LinkEstablished {
-                                        link_id: outcome.link_id,
-                                        role: outcome.role,
-                                    });
-                                }
-                            }
-                            IncomingPacket::PathRequest(pr) => {
-                                // FT-1: PathRequest на НАШ destination → отвечаем
-                                // self-announce'ом. RNS-семантика: запросивший
-                                // (напр. отправитель QR-инициированного контакта,
-                                // у которого нет нашего pub-identity) так узнаёт
-                                // наш ключ → может зашифровать/верифицировать.
-                                // Без этого ответа MISS-парк отправителя не
-                                // резолвится между периодическими announce-тиками.
-                                // Reuse `build_self_announce` ⇒ байт-идентично
-                                // тиковому announce (wire не меняется). Флуд-защита
-                                // = общий `announce_limiter` rate-cap (tag_cache
-                                // тут НЕ использовать — relay-блок выше уже мог
-                                // consume'нуть тот же (target,tag) при mode≠Off).
-                                let now_pr = std::time::Instant::now();
-                                let for_delivery = pr.target_hash == my_lxmf_dest.hash;
-                                let for_propagation = my_propagation_dest
-                                    .as_ref()
-                                    .is_some_and(|d| pr.target_hash == d.hash);
-                                if for_delivery || for_propagation {
-                                    let dest = if for_delivery {
-                                        &my_lxmf_dest
-                                    } else {
-                                        my_propagation_dest
-                                            .as_ref()
-                                            .expect("for_propagation ⇒ Some")
-                                    };
-                                    let raw =
-                                        build_self_announce(&me, &announce_app_data, dest)
-                                            .to_bytes();
-                                    let bytes = raw.len() as u64;
-                                    if announce_limiter.can_send(now_pr, bytes) {
-                                        let n = transport.broadcast(raw).await;
-                                        announce_limiter.record_sent(now_pr, bytes);
-                                        tracing::info!(
-                                            ?from,
-                                            target = %hex::encode(pr.target_hash),
-                                            receivers = n,
-                                            "PathRequest for own dest → self-announce reply",
-                                        );
-                                    } else {
-                                        tracing::debug!(
-                                            target = %hex::encode(pr.target_hash),
-                                            "PathRequest answer skipped (announce rate-cap)",
-                                        );
-                                    }
-                                } else {
-                                    tracing::debug!(
-                                        ?from,
-                                        target = %hex::encode(pr.target_hash),
-                                        tag = %hex::encode(pr.tag),
-                                        "PathRequest received (not own — relay-only)",
-                                    );
-                                }
-                            }
-                            IncomingPacket::LinkProof(lp) => {
-                                // A-S4c2: ratchet-Link LP — отдельная map от
-                                // pending_links (post-LP-action разный).
-                                if let Some(prl) = pending_ratchet_links.remove(&lp.link_id) {
-                                    match crate::link_initiator::complete_initiated_link(
-                                        &prl.pending, &lp,
-                                    ) {
-                                        Some(dk) => {
-                                            let link_id = prl.pending.expected_link_id;
-                                            let now = std::time::Instant::now();
-                                            link_registry.insert(
-                                                link_state::LinkSession {
-                                                    link_id,
-                                                    derived_key: Zeroizing::new(dk),
-                                                    role: link_state::LinkRole::Initiator,
-                                                    target_kind:
-                                                        link_state::LinkTargetKind::Delivery,
-                                                    state: link_state::LinkState::Active,
-                                                    activated_at: now,
-                                                    last_inbound: now,
-                                                    last_keepalive_sent: None,
-                                                    verified_identity: None,
-                                                    rtt: None,
-                                                },
-                                            );
-                                            emit(&events_tx, NodeEvent::LinkEstablished {
-                                                link_id,
-                                                role: crate::events::LinkRole::Initiator,
-                                            });
-                                            if let Some(rp) = &prl.restore {
-                                                // A-S1 S3c: resume persisted
-                                                // session bound to this fresh
-                                                // Link — skip BUNDLE. Обе стороны
-                                                // достигают Established сразу.
-                                                match ratchet_registry
-                                                    .restore_established(
-                                                        prl.peer_dest_hash,
-                                                        &rp.blob,
-                                                        link_id,
-                                                        dk,
-                                                        crate::events::LinkRole::Initiator,
-                                                        rp.version,
-                                                    )
-                                                {
-                                                    Ok(()) => {
-                                                        emit(&events_tx,
-                                                            NodeEvent::SecureSessionEstablished {
-                                                                dest_hash:
-                                                                    prl.peer_dest_hash,
-                                                                role: crate::events::
-                                                                    LinkRole::Initiator,
-                                                            });
-                                                        info!(
-                                                            dest = %hex::encode(
-                                                                prl.peer_dest_hash),
-                                                            link_id = %hex::encode(link_id),
-                                                            "A-S1 S3c: Link up → session \
-                                                             resumed (initiator, no BUNDLE)"
-                                                        );
-                                                    }
-                                                    Err(e) => {
-                                                        warn!(error = %e,
-                                                            "ratchet restore_established \
-                                                             (initiator) failed");
-                                                        emit(&events_tx,
-                                                            NodeEvent::SecureSessionFailed {
-                                                                dest_hash:
-                                                                    prl.peer_dest_hash,
-                                                                reason: format!(
-                                                                    "restore_established: {e}"
-                                                                ),
-                                                            });
-                                                    }
-                                                }
-                                            } else {
-                                            match ratchet_registry
-                                                .on_link_established_as_initiator(
-                                                    prl.peer_dest_hash, link_id,
-                                                )
-                                            {
-                                                Ok(actions) => {
-                                                    for a in actions {
-                                                        if let RatchetAction::SendOnLink {
-                                                            link_id: lid,
-                                                            wrapper_flags,
-                                                            plain,
-                                                        } = a
-                                                        {
-                                                            // S4: этот путь —
-                                                            // on_link_established_as_initiator
-                                                            // ⇒ наша роль = Initiator.
-                                                            let wrapped = wrap_for_ratchet(
-                                                                &plain, &lid,
-                                                                min_crypto::LINK_DIR_INITIATOR,
-                                                                wrapper_flags, &dk,
-                                                            );
-                                                            let pkt = DataPacket::new_for_link(
-                                                                lid, wrapped,
-                                                                min_packet::CONTEXT_RATCHET,
-                                                            );
-                                                            transport.broadcast(
-                                                                pkt.to_bytes(),
-                                                            ).await;
-                                                        }
-                                                    }
-                                                    info!(
-                                                        dest = %hex::encode(prl.peer_dest_hash),
-                                                        link_id = %hex::encode(link_id),
-                                                        "A-S4c2: Link up → BUNDLE_REQUEST sent"
-                                                    );
-                                                }
-                                                Err(e) => {
-                                                    warn!(error = %e,
-                                                        "ratchet on_link_established failed");
-                                                    emit(&events_tx,
-                                                        NodeEvent::SecureSessionFailed {
-                                                            dest_hash: prl.peer_dest_hash,
-                                                            reason: format!(
-                                                                "on_link_established: {e}"
-                                                            ),
-                                                        });
-                                                }
-                                            }
-                                            }
-                                        }
-                                        None => {
-                                            warn!(?from,
-                                                link_id = %hex::encode(lp.link_id),
-                                                "LP verify failed — ratchet Link rejected");
-                                            emit(&events_tx, NodeEvent::SecureSessionFailed {
-                                                dest_hash: prl.peer_dest_hash,
-                                                reason: "Link handshake rejected (LP verify)"
-                                                    .into(),
-                                            });
-                                        }
-                                    }
-                                } else if let Some(pl) = pending_links.remove(&lp.link_id) {
-                                    match crate::link_initiator::complete_initiated_link(
-                                        &pl.pending, &lp,
-                                    ) {
-                                        Some(dk) => {
-                                            let link_id = pl.pending.expected_link_id;
-                                            let now = std::time::Instant::now();
-                                            // Initiator LinkSession — watchdog/
-                                            // keepalive + handle_incoming_link_data
-                                            // decrypt (keepalive/linkclose).
-                                            link_registry.insert(
-                                                link_state::LinkSession {
-                                                    link_id,
-                                                    // SEC-4: session key zeroize-on-drop.
-                                                    derived_key: Zeroizing::new(dk),
-                                                    role: link_state::LinkRole::Initiator,
-                                                    target_kind:
-                                                        link_state::LinkTargetKind::Delivery,
-                                                    state: link_state::LinkState::Active,
-                                                    activated_at: now,
-                                                    last_inbound: now,
-                                                    last_keepalive_sent: None,
-                                                    verified_identity: None,
-                                                    rtt: None,
-                                                },
-                                            );
-                                            emit(&events_tx,
-                                                NodeEvent::LinkEstablished {
-                                                    link_id,
-                                                    role: crate::events::LinkRole::Initiator,
-                                                });
-                                            // S4: этот узел — initiator данного Link.
-                                            let mut rctx = ResourceLinkContext::new(
-                                                dk, link_id, crate::events::LinkRole::Initiator,
-                                            );
-                                            // Collision-retry ≤2 с новым
-                                            // resource_random (advisor R4a-инв.).
-                                            let mut adv: Option<(u8, Vec<u8>)> = None;
-                                            for attempt in 0..3 {
-                                                match rctx.start_send_tracked(
-                                                    &pl.lxmf_wire,
-                                                    &random4(),
-                                                    &random4(),
-                                                    pl.send_id.clone(),
-                                                    pl.outbox_id,
-                                                ) {
-                                                    Ok(a) => {
-                                                        adv = Some(a);
-                                                        break;
-                                                    }
-                                                    Err(e) if attempt < 2 => warn!(
-                                                        error = %e, attempt,
-                                                        "resource start_send collision, retry"
-                                                    ),
-                                                    Err(e) => warn!(
-                                                        error = %e,
-                                                        "resource start_send failed"
-                                                    ),
-                                                }
-                                            }
-                                            match adv {
-                                                Some((ctx, payload)) => {
-                                                    resource_links
-                                                        .insert(link_id, rctx);
-                                                    let pkt =
-                                                        DataPacket::new_for_link(
-                                                            link_id, payload, ctx,
-                                                        );
-                                                    transport
-                                                        .broadcast(pkt.to_bytes())
-                                                        .await;
-                                                    info!(
-                                                        send_id = %pl.send_id,
-                                                        link_id = %hex::encode(link_id),
-                                                        "R4b-integ: Link up → Resource ADV sent"
-                                                    );
-                                                }
-                                                None => {
-                                                    let _ = store.outbox_mark_dead(
-                                                        pl.outbox_id,
-                                                        "resource start_send failed",
-                                                    );
-                                                    emit(&events_tx,
-                                                        NodeEvent::SendReceipt {
-                                                            send_id: pl.send_id,
-                                                            status:
-                                                                SendStatus::Failed {
-                                                                    reason:
-                                                                        "resource init failed"
-                                                                            .to_string(),
-                                                                },
-                                                        });
-                                                }
-                                            }
-                                        }
-                                        None => {
-                                            warn!(?from,
-                                                link_id = %hex::encode(lp.link_id),
-                                                "LP verify failed — Resource-Link rejected");
-                                            let _ = store.outbox_mark_dead(
-                                                pl.outbox_id, "LP rejected",
-                                            );
-                                            emit(&events_tx,
-                                                NodeEvent::SendReceipt {
-                                                    send_id: pl.send_id,
-                                                    status: SendStatus::Failed {
-                                                        reason:
-                                                            "Link handshake rejected"
-                                                                .to_string(),
-                                                    },
-                                                });
-                                        }
-                                    }
-                                } else {
-                                    tracing::debug!(?from,
-                                        "LP без pending_links match, игнор");
-                                }
-                            }
-                            IncomingPacket::Proof(proof) => {
-                                if let Some(outcome) =
-                                    handle_incoming_proof(&proof, &store, &path_table)
-                                {
-                                    if let Some(send_id) = outcome.send_id {
-                                        emit(&events_tx, NodeEvent::SendReceipt {
-                                            send_id,
-                                            status: SendStatus::Delivered { kind: outcome.kind },
-                                        });
-                                    }
-                                }
-                            }
-                            IncomingPacket::PreauthFragment(frag) => {
-                                // S6-A4c: pre-Link PQ-handshake. Реассемблим
-                                // через guard (DoS-cap+TTL); на Complete →
-                                // respond (responder) / finish (initiator) →
-                                // регистрируем 64B hybrid-base как Link-сессию.
-                                let now = std::time::Instant::now();
-                                let my_delivery = my_lxmf_dest.hash;
-                                let my_prop =
-                                    my_propagation_dest.as_ref().map(|d| d.hash);
-                                let dispatch = pq_link_state.on_fragment(
-                                    &frag, from, now, &me,
-                                    |lr| {
-                                        lr.destination_hash == my_delivery
-                                            || my_prop == Some(lr.destination_hash)
-                                    },
-                                );
-                                match dispatch {
-                                    crate::pq_link::PqDispatch::RespondAndEstablish {
-                                        link_id, base, framed_lp_fragments, matched_dest,
-                                    } => {
-                                        // A4c-followup: тег сессии по тому, какой
-                                        // наш destination matched в LR. Propagation-
-                                        // Link демуксится иначе (handlers.rs:835 —
-                                        // 0xC0-batch ingest vs delivery-decrypt),
-                                        // потому хардкод Delivery ронял бы prop-трафик.
-                                        let target_kind = if my_prop == Some(matched_dest) {
-                                            link_state::LinkTargetKind::Propagation
-                                        } else {
-                                            link_state::LinkTargetKind::Delivery
-                                        };
-                                        link_registry.insert(link_state::LinkSession {
-                                            link_id,
-                                            derived_key: base,
-                                            role: link_state::LinkRole::Responder,
-                                            target_kind,
-                                            state: link_state::LinkState::Active,
-                                            activated_at: now,
-                                            last_inbound: now,
-                                            last_keepalive_sent: None,
-                                            verified_identity: None,
-                                            rtt: None,
-                                        });
-                                        // R4b-integ symmetry: пир может слать
-                                        // Resource поверх этого PQ-Link'а.
-                                        if let Some(dk) =
-                                            link_registry.derived_key(&link_id)
-                                        {
-                                            resource_links
-                                                .entry(link_id)
-                                                .or_insert_with(|| {
-                                                    ResourceLinkContext::new(
-                                                        dk, link_id,
-                                                        crate::events::LinkRole::Responder,
-                                                    )
-                                                });
-                                        }
-                                        for f in framed_lp_fragments {
-                                            if let Err(e) =
-                                                transport.send_to(from, f).await
-                                            {
-                                                tracing::debug!(error = %e, ?from,
-                                                    "PQ-LP fragment send_to failed");
-                                            }
-                                        }
-                                        info!(
-                                            link_id = %hex::encode(link_id),
-                                            peer = ?from,
-                                            "S6-A4c: PQ-Link established (responder)"
-                                        );
-                                        emit(&events_tx, NodeEvent::LinkEstablished {
-                                            link_id,
-                                            role: crate::events::LinkRole::Responder,
-                                        });
-                                    }
-                                    crate::pq_link::PqDispatch::FinishAndEstablish {
-                                        link_id, dest_hash, base, rtt,
-                                    } => {
-                                        link_registry.insert(link_state::LinkSession {
-                                            link_id,
-                                            derived_key: base,
-                                            role: link_state::LinkRole::Initiator,
-                                            target_kind:
-                                                link_state::LinkTargetKind::Delivery,
-                                            state: link_state::LinkState::Active,
-                                            activated_at: now,
-                                            last_inbound: now,
-                                            last_keepalive_sent: None,
-                                            verified_identity: None,
-                                            rtt,
-                                        });
-                                        // RNS-C2-S3b (LRRTT, Link.py:440): initiator
-                                        // знает handshake-RTT ⇒ шлёт его responder'у
-                                        // (питает его Resource-ретрансмиссию). rtt
-                                        // уже в нашей сессии (поле выше).
-                                        if let (Some(rtt), Some(dk)) =
-                                            (rtt, link_registry.derived_key(&link_id))
-                                        {
-                                            let pkt = link_state::build_lrrtt_packet(
-                                                link_id, &dk, rtt,
-                                            );
-                                            let _ = transport
-                                                .broadcast(pkt.to_bytes())
-                                                .await;
-                                            tracing::debug!(
-                                                link_id = %hex::encode(link_id),
-                                                rtt_s = rtt,
-                                                "LRRTT sent (initiator → responder)"
-                                            );
-                                        }
-                                        if let Some(dk) =
-                                            link_registry.derived_key(&link_id)
-                                        {
-                                            resource_links
-                                                .entry(link_id)
-                                                .or_insert_with(|| {
-                                                    ResourceLinkContext::new(
-                                                        dk, link_id,
-                                                        crate::events::LinkRole::Initiator,
-                                                    )
-                                                });
-                                        }
-                                        info!(
-                                            link_id = %hex::encode(link_id),
-                                            dest = %hex::encode(dest_hash),
-                                            "S6-A4c: PQ-Link established (initiator)"
-                                        );
-                                        emit(&events_tx, NodeEvent::LinkEstablished {
-                                            link_id,
-                                            role: crate::events::LinkRole::Initiator,
-                                        });
-                                    }
-                                    crate::pq_link::PqDispatch::Pending => {}
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
-            _ = deadline_fut => {
-                info!("node-loop window elapsed");
-                return Ok(());
-            }
+                                            _ = deadline_fut => {
+                                                info!("node-loop window elapsed");
+                                                return Ok(());
+                                            }
 
-            _ = cancel_fut => {
-                info!("node-loop shutdown requested");
-                return Ok(());
-            }
-        }
+                                            _ = cancel_fut => {
+                                                info!("node-loop shutdown requested");
+                                                return Ok(());
+                                            }
+                                        }
     }
 }
 
@@ -4049,6 +4099,7 @@ async fn handle_dek_unlock(
 /// Каналы/группы сюда не попадают (перехват только `channel_id_hex==None`).
 #[allow(clippy::too_many_arguments)]
 async fn handle_send_lxmf_secure_routed<T: Transport>(
+    clock: Clock,
     send_id: String,
     recipient_hash: [u8; 16],
     title: Vec<u8>,
@@ -4068,7 +4119,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     pending_secure_establish: &mut HashMap<[u8; 16], tokio::time::Instant>,
     path_table: &PathTable,
 ) -> (min_store::Store, RatchetRegistry) {
-    let now_ms = min_store::now_ms();
+    let now_ms = clock.unix_ms_i64();
     // 0. Early fail-closed size-gate для вложений: крупное 1-1 вложение по
     //    secure = Resource-over-secure-Link = carry (не реализовано) → честный
     //    Failed СРАЗУ, НЕ поднимая напрасно Link/ratchet и не оставляя outbox-
@@ -4076,10 +4127,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     //    строим wire дважды на общем текстовом пути). handle_send_secure держит
     //    тот же гейт backstop'ом на flush-пути.
     if image.is_some() || !files.is_empty() {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
+        let ts = clock.unix_secs_f64();
         let probe = min_lxmf::build_with_attachments(
             me,
             recipient_hash,
@@ -4156,6 +4204,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     //    остаётся маркером; secure delivery-proof/receipts = отдельный слайс.
     if registry.is_established(&recipient_hash) {
         return handle_send_secure(
+            clock,
             send_id,
             recipient_hash,
             title,
@@ -4254,6 +4303,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
 /// (opt-in путь) поведение персиста = прежнее A-S4c2 (нет), 0 регрессии.
 #[allow(clippy::too_many_arguments)]
 async fn handle_send_secure<T: Transport>(
+    clock: Clock,
     send_id: String,
     recipient_hash: [u8; 16],
     _title: Vec<u8>,
@@ -4286,10 +4336,7 @@ async fn handle_send_secure<T: Transport>(
     // Build signed LXMF wire — тот же builder, что opportunistic
     // (`build_with_attachments`), ⇒ байт-идентичный симметричный wire
     // (receive-side `ingest_link_lxmf` уже парсит ttl/reply/attach).
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let timestamp = clock.unix_secs_f64();
     let lxmf_wire = min_lxmf::build_with_attachments(
         me,
         recipient_hash,
@@ -4415,6 +4462,7 @@ async fn handle_send_secure<T: Transport>(
 /// retry'ев (Failed{NoPath}).
 #[allow(clippy::too_many_arguments)]
 async fn handle_command<T: Transport>(
+    clock: Clock,
     cmd: NodeCommand,
     me: &PrivateIdentity,
     announce_app_data: &[u8],
@@ -4446,7 +4494,7 @@ async fn handle_command<T: Transport>(
             channel_id_hex,
             rel_from_hex,
         } => {
-            let now_ms = min_store::now_ms();
+            let now_ms = clock.unix_ms_i64();
             let has_attach = image.is_some() || !files.is_empty();
             // MSGR-CHANNEL C-S1: channel-post — отдельный builder (без attach
             // поддержки в первом slice). Вариант attach+channel = carry.
@@ -4457,10 +4505,7 @@ async fn handle_command<T: Transport>(
             // --- HIT: путь известен — отправляем сразу. ---
             if let Some(path_entry) = path_table.get(&recipient_hash) {
                 let recipient_pub = path_entry.public_identity.clone();
-                let timestamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(0.0);
+                let timestamp = clock.unix_secs_f64();
 
                 // MSGR-ATTACH/FILE R4b: вложение → build_with_attachments.
                 // Малое (≤ OPPORTUNISTIC_LXMF_MAX) едет через proven
@@ -4848,6 +4893,7 @@ async fn handle_command<T: Transport>(
             new_content,
         } => {
             handle_send_edit_or_delete(
+                clock,
                 send_id,
                 recipient_hash,
                 target_ts_f64,
@@ -4866,6 +4912,7 @@ async fn handle_command<T: Transport>(
             target_ts_f64,
         } => {
             handle_send_edit_or_delete(
+                clock,
                 send_id,
                 recipient_hash,
                 target_ts_f64,
@@ -5017,7 +5064,7 @@ async fn handle_command<T: Transport>(
                 responder_pub64,
                 responder_mldsa_pub,
                 hs_id,
-                std::time::Instant::now(),
+                clock.now(),
             );
             for f in init.framed_fragments {
                 transport.broadcast(f).await;
@@ -5037,7 +5084,7 @@ async fn handle_command<T: Transport>(
             // нас выучил, если он ещё нет. Light-weight: НЕ поднимает Link.
             // Self-announce через общий `announce_limiter` (инвариант "rate-cap
             // общий", node.rs тик/propagation) — не плодим uncapped announce.
-            let now_rc = std::time::Instant::now();
+            let now_rc = clock.now();
             let raw = build_self_announce(me, announce_app_data, my_lxmf_dest).to_bytes();
             let bytes = raw.len() as u64;
             let n_ann = if announce_limiter.can_send(now_rc, bytes) {
@@ -5086,10 +5133,7 @@ async fn handle_command<T: Transport>(
                 }
             };
             let recipient_pub = path_entry.public_identity.clone();
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             let signed_lxmf = min_lxmf::build_read_receipt(me, peer_hash, now_f64, read_to_f64);
             send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
             tracing::debug!(
@@ -5113,7 +5157,7 @@ async fn handle_command<T: Transport>(
             // Lookup-порядок для local-echo: inbox первым (более частый
             // сценарий — реагируем на peer'ово сообщение), outbox fallback
             // (self-react на собственное). Симметричен apply_incoming_reaction.
-            let now = min_store::now_ms();
+            let now = clock.unix_ms_i64();
             let mut applied = 0u64;
             match store.inbox_set_reaction(
                 peer_hash,
@@ -5165,10 +5209,7 @@ async fn handle_command<T: Transport>(
                 }
             };
             let recipient_pub = path_entry.public_identity.clone();
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             let signed_lxmf =
                 min_lxmf::build_reaction(me, peer_hash, now_f64, target_ts_f64, &emoji);
             send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
@@ -5193,10 +5234,7 @@ async fn handle_command<T: Transport>(
                 }
             };
             let recipient_pub = path_entry.public_identity.clone();
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             let signed_lxmf = min_lxmf::build_typing(me, peer_hash, now_f64);
             send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
             tracing::debug!(
@@ -5221,10 +5259,7 @@ async fn handle_command<T: Transport>(
                 }
             };
             let recipient_pub = path_entry.public_identity.clone();
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             let signed_lxmf = min_lxmf::build_screen_policy(me, peer_hash, now_f64, no_screenshot);
             send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
             tracing::debug!(
@@ -5247,10 +5282,7 @@ async fn handle_command<T: Transport>(
                 }
             };
             let recipient_pub = path_entry.public_identity.clone();
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             let signed_lxmf = min_lxmf::build_screenshot_taken(me, peer_hash, now_f64);
             send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
             tracing::debug!(
@@ -5274,10 +5306,7 @@ async fn handle_command<T: Transport>(
                 return;
             };
             let recipient_pub = path_entry.public_identity.clone();
-            let timestamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let timestamp = clock.unix_secs_f64();
             match crate::sender::build_lxmf_roster_leave_datapacket(
                 me,
                 &recipient_pub,
@@ -5314,10 +5343,7 @@ async fn handle_command<T: Transport>(
                 return;
             };
             let recipient_pub = path_entry.public_identity.clone();
-            let timestamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let timestamp = clock.unix_secs_f64();
             match crate::sender::build_lxmf_roster_remove_datapacket(
                 me,
                 &recipient_pub,
@@ -5347,7 +5373,7 @@ async fn handle_command<T: Transport>(
             // group_registry.create_group; tick-prune эмитит
             // GroupMemberInviteFailed на TTL expire.
             let _ = name; // F4-scope: name пока не персистится на wire-уровне
-            let now_ms = min_store::now_ms();
+            let now_ms = clock.unix_ms_i64();
             let group_id = match group_registry.create_group(me, &initial_members, store, now_ms) {
                 Ok(gid) => gid,
                 Err(e) => {
@@ -5368,10 +5394,7 @@ async fn handle_command<T: Transport>(
                 },
             );
             // Opportunistic kp_req к каждому initial member.
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             for peer_hash in &initial_members {
                 let Some(path_entry) = path_table.get(peer_hash) else {
                     tracing::debug!(
@@ -5440,10 +5463,7 @@ async fn handle_command<T: Transport>(
                 );
                 return;
             }
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             // Resolve member-credential (32B Ed25519 sign-pub из MLS) →
             // (lxmf_dest_hash, full_public_identity). credential НЕ
             // содержит X25519 enc-half, поэтому восстановить
@@ -5531,7 +5551,7 @@ async fn handle_command<T: Transport>(
                 );
                 return;
             }
-            let now_ms = min_store::now_ms();
+            let now_ms = clock.unix_ms_i64();
             if let Err(e) =
                 group_registry.register_pending_invite(&group_id, member_dest_hash, now_ms)
             {
@@ -5546,10 +5566,7 @@ async fn handle_command<T: Transport>(
                 );
                 return;
             }
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             let Some(path_entry) = path_table.get(&member_dest_hash) else {
                 tracing::debug!(
                     peer = %hex::encode(member_dest_hash),
@@ -5587,11 +5604,8 @@ async fn handle_command<T: Transport>(
                 }
             };
 
-            let now_ms = min_store::now_ms();
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_ms = clock.unix_ms_i64();
+            let now_f64 = clock.unix_secs_f64();
 
             // Commit fan-out HIT-only к оставшимся членам. Path-miss =
             // silent drop (S3 retry лечит — outstanding queue ниже).
@@ -5683,10 +5697,7 @@ async fn handle_command<T: Transport>(
                     return;
                 }
             };
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             for cred in &outcome.fanout_targets {
                 let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
                     path_table.destinations().find_map(|(d, entry)| {
@@ -5717,6 +5728,7 @@ async fn handle_command<T: Transport>(
         } => {
             // GROUP-ROLES S6c (`[F10-admin-block-sync]`): signed admin-block.
             dispatch_member_block(
+                clock,
                 group_id,
                 member_dest_hash,
                 /* blocked = */ true,
@@ -5735,6 +5747,7 @@ async fn handle_command<T: Transport>(
         } => {
             // GROUP-ROLES S6c: signed admin-unblock (зеркало).
             dispatch_member_block(
+                clock,
                 group_id,
                 member_dest_hash,
                 /* blocked = */ false,
@@ -5751,7 +5764,7 @@ async fn handle_command<T: Transport>(
             // GROUP-FS F10 S4: owner генерит 32-байт token + сохраняет в
             // pending-table (TTL=1h, mirror pending_invites). Эмитим
             // InviteTokenGenerated; UI собирает min://invite URL для QR.
-            let now_ms = min_store::now_ms();
+            let now_ms = clock.unix_ms_i64();
             match group_registry.generate_invite_token(&group_id, now_ms) {
                 Ok(token) => emit(
                     events_tx,
@@ -5774,10 +5787,7 @@ async fn handle_command<T: Transport>(
             // с `min:qr_invite=<token>`. Inviter валидирует token →
             // triggers AddGroupMember(self). Welcome придёт обычным
             // kp_req/kp_resp/Welcome flow; UI получит GroupCreated.
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             let Some(path_entry) = path_table.get(&inviter_dest_hash) else {
                 tracing::debug!(
                     inviter = %hex::encode(inviter_dest_hash),
@@ -5793,7 +5803,7 @@ async fn handle_command<T: Transport>(
             // должен вывести owner_dest == этот inviter, иначе fail-closed drop
             // (член-relayer не подменит owner'а в нашей view). Сегодня
             // inviter == owner (add_member owner-only).
-            group_registry.expect_welcome_owner(inviter_dest_hash, min_store::now_ms());
+            group_registry.expect_welcome_owner(inviter_dest_hash, clock.unix_ms_i64());
             tracing::debug!(
                 inviter = %hex::encode(inviter_dest_hash),
                 "GROUP-FS F10 S4: qr_invite acceptance sent (S6b owner-pin armed)",
@@ -5814,10 +5824,7 @@ async fn handle_command<T: Transport>(
             // S6a: единый ts для self-apply и fan-out ⇒ все узлы сходятся к
             // идентичному `(role, ts)` (LWW). Подписывается внутри
             // build_role_change как LXMF-timestamp.
-            let now_f64 = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let now_f64 = clock.unix_secs_f64();
             match group_registry.apply_role_change(
                 &group_id,
                 &actor_dest,
@@ -5933,6 +5940,7 @@ async fn handle_command<T: Transport>(
 /// silent warn; no-op (уже в этом state / stale-ts) — ack без fan-out.
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_member_block<T: Transport>(
+    clock: Clock,
     group_id: Vec<u8>,
     member_dest_hash: [u8; 16],
     blocked: bool,
@@ -5947,10 +5955,7 @@ async fn dispatch_member_block<T: Transport>(
     let actor_identity = me.public().hash();
     // S6c: единый ts для self-apply и fan-out ⇒ узлы сходятся к идентичному
     // `(blocked, ts)` (LWW). Подписывается внутри build_member_block.
-    let now_f64 = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let now_f64 = clock.unix_secs_f64();
     let applied = match group_registry.apply_member_block(
         &group_id,
         &actor_dest,
@@ -6080,6 +6085,7 @@ async fn broadcast_path_request<T: Transport>(dest_hash: [u8; 16], transport: &T
 /// Grace истёк → следующая попытка PR, AwaitingResponse.
 #[allow(clippy::too_many_arguments)]
 async fn drive_pending_path<T: Transport>(
+    clock: Clock,
     pending_path: &mut HashMap<[u8; 16], PendingResolve>,
     pathfinder_cfg: &PathfinderConfig,
     store: &mut min_store::Store,
@@ -6170,6 +6176,7 @@ async fn drive_pending_path<T: Transport>(
                     recipient_pub.as_ref(),
                 ) {
                     let pushed = try_propagation_fallback(
+                        clock,
                         &waiter,
                         dest,
                         node_hash,
@@ -6222,6 +6229,7 @@ async fn drive_pending_path<T: Transport>(
 /// Возвращает `true` если попытка сделана.
 #[allow(clippy::too_many_arguments)]
 async fn try_propagation_fallback<T: Transport>(
+    clock: Clock,
     waiter: &PathWaiter,
     recipient: [u8; 16],
     node_dest: [u8; 16],
@@ -6231,10 +6239,7 @@ async fn try_propagation_fallback<T: Transport>(
     transport: &T,
     events_tx: &Option<EventSink>,
 ) -> bool {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let ts = clock.unix_secs_f64();
     let lxmf_raw = min_lxmf::build_with_fields(
         me,
         recipient,
@@ -6266,7 +6271,7 @@ async fn try_propagation_fallback<T: Transport>(
     }
     let _ = store.outbox_promote_to_in_flight(waiter.outbox_id);
 
-    let now_ms = min_store::now_ms();
+    let now_ms = clock.unix_ms_i64();
     send_lxmf_now(
         waiter.send_id.clone(),
         waiter.outbox_id,
@@ -6293,6 +6298,7 @@ async fn try_propagation_fallback<T: Transport>(
 ///   на чистый `build_with_attachments` для Resource-транспорта).
 #[allow(clippy::too_many_arguments)]
 async fn resume_pending_send<T: Transport>(
+    clock: Clock,
     waiter: PathWaiter,
     attempt: u32,
     dest_hash: [u8; 16],
@@ -6303,10 +6309,7 @@ async fn resume_pending_send<T: Transport>(
     events_tx: &Option<EventSink>,
     pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
 ) {
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let timestamp = clock.unix_secs_f64();
 
     let has_attach = waiter.image.is_some() || !waiter.files.is_empty();
 
@@ -6450,7 +6453,7 @@ async fn resume_pending_send<T: Transport>(
         }
     };
 
-    let now_ms = min_store::now_ms();
+    let now_ms = clock.unix_ms_i64();
     if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &wire) {
         warn!(error = %e, outbox_id = waiter.outbox_id, "outbox_update_payload failed");
     }
@@ -6584,6 +6587,7 @@ async fn send_lxmf_now<T: Transport>(
 /// `!Send`, поэтому всё, что требует ссылку на него, делается до .await.
 #[allow(clippy::type_complexity)]
 fn prepare_relay_packets(
+    clock: Clock,
     lxmf: &crate::events::LxmfOutcome,
     store: &min_store::Store,
     me: &PrivateIdentity,
@@ -6657,10 +6661,7 @@ fn prepare_relay_packets(
             return Vec::new();
         }
     }
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let timestamp = clock.unix_secs_f64();
 
     let mut out = Vec::new();
     for member in members {
@@ -6718,6 +6719,7 @@ async fn broadcast_relay_packets<T: Transport>(packets: Vec<Vec<u8>>, transport:
 /// зеркало того, что recipient получит через B3 dispatcher.
 #[allow(clippy::too_many_arguments)]
 async fn handle_send_edit_or_delete<T: Transport>(
+    clock: Clock,
     send_id: String,
     recipient_hash: [u8; 16],
     target_ts_f64: f64,
@@ -6728,7 +6730,7 @@ async fn handle_send_edit_or_delete<T: Transport>(
     transport: &T,
     events_tx: &Option<EventSink>,
 ) {
-    let now_ms = min_store::now_ms();
+    let now_ms = clock.unix_ms_i64();
     // Self-apply к нашему outbox первым (UX: пользователь видит «(ред.)»
     // мгновенно, даже если path-miss — это его собственное намерение).
     if let Some(text) = new_content.as_deref() {
@@ -6759,10 +6761,7 @@ async fn handle_send_edit_or_delete<T: Transport>(
         return;
     };
     let recipient_pub = path_entry.public_identity.clone();
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let timestamp = clock.unix_secs_f64();
 
     let built = if let Some(text) = new_content.as_deref() {
         crate::sender::build_lxmf_edit_datapacket(
@@ -6844,6 +6843,7 @@ pub(crate) fn generate_replay_send_id() -> String {
 /// рестарта — title+content не сохранены) → mark_dead + Failed; иначе
 /// promote → proof_record_outgoing → broadcast → emit Sending.
 async fn process_outbox_row<T: Transport>(
+    clock: Clock,
     entry: min_store::outbox::OutboxEntry,
     send_id: String,
     store: &mut min_store::Store,
@@ -6909,7 +6909,7 @@ async fn process_outbox_row<T: Transport>(
         }
     }
 
-    let now_ms = min_store::now_ms();
+    let now_ms = clock.unix_ms_i64();
     send_lxmf_now(
         send_id,
         entry.id,
@@ -6929,11 +6929,12 @@ async fn process_outbox_row<T: Transport>(
 /// 256 pending+due строк и processing каждой. Эмитит `Queued` per row,
 /// чтобы Kotlin-сторона увидела рестарт-замысел через `recv_event`.
 async fn replay_outbox_at_startup<T: Transport>(
+    clock: Clock,
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
 ) {
-    let now_ms = min_store::now_ms();
+    let now_ms = clock.unix_ms_i64();
     let resurrected = match store.outbox_resurrect_in_flight(now_ms) {
         Ok(n) => n,
         Err(e) => {
@@ -6980,7 +6981,7 @@ async fn replay_outbox_at_startup<T: Transport>(
                 status: SendStatus::Queued,
             },
         );
-        process_outbox_row(entry, send_id, store, transport, events_tx).await;
+        process_outbox_row(clock, entry, send_id, store, transport, events_tx).await;
     }
 }
 
@@ -7003,6 +7004,7 @@ async fn send_opportunistic<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::ttl_deadline;
+    use crate::clock::Clock;
 
     #[test]
     fn ttl_deadline_none_never_expires() {
@@ -7285,7 +7287,7 @@ mod tests {
         lxmf.relayed_from = Some(author_hex.clone());
 
         // No panic + re-fanout на остальных members (КРОМЕ owner и author).
-        let pkts = super::prepare_relay_packets(&lxmf, &store, &owner);
+        let pkts = super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner);
         assert_eq!(
             pkts.len(),
             2,
@@ -7335,7 +7337,7 @@ mod tests {
         let mut lxmf = fake_outcome_channel([7u8; 16], &rid_hex, b"x");
         lxmf.relayed_from = Some(hex::encode(outsider.public().sign_pub_bytes()));
         assert!(
-            super::prepare_relay_packets(&lxmf, &store, &owner).is_empty(),
+            super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner).is_empty(),
             "rel_from ∉ members ⇒ no relay (forge-protection)",
         );
     }
@@ -7370,7 +7372,7 @@ mod tests {
 
         // Sanity: до блока пост ретранслируется на `other`.
         assert_eq!(
-            super::prepare_relay_packets(&lxmf, &store, &owner).len(),
+            super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner).len(),
             1,
             "до блока — re-fanout на other",
         );
@@ -7378,14 +7380,14 @@ mod tests {
         // Owner блокирует автора → re-fanout пуст (block-check ДО fan-out).
         store.roster_block_author(&rid, &author_ed, 100).unwrap();
         assert!(
-            super::prepare_relay_packets(&lxmf, &store, &owner).is_empty(),
+            super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner).is_empty(),
             "заблокированный автор не ретранслируется (S3 owner-модерация)",
         );
 
         // Unblock → ретрансляция восстановлена.
         store.roster_unblock_author(&rid, &author_ed).unwrap();
         assert_eq!(
-            super::prepare_relay_packets(&lxmf, &store, &owner).len(),
+            super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner).len(),
             1,
             "после unblock — re-fanout снова на other",
         );
@@ -7502,7 +7504,13 @@ mod tests {
                 .unwrap()
                 .hash;
         let outcome = fake_outcome_channel(owner_dest, &rid_hex, b"hello");
-        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            outcome,
+        );
         let ev = rx.try_recv().expect("должно прийти событие");
         match ev {
             NodeEvent::ChannelPostReceived {
@@ -7534,7 +7542,13 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // attacker.hash != owner.hash, но channel_id корректен — forge.
         let outcome = fake_outcome_channel(attacker.public().hash(), &rid_hex, b"evil");
-        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            outcome,
+        );
         assert!(
             rx.try_recv().is_err(),
             "forged sender ⇒ silent drop, НЕ ChannelPostReceived и НЕ LxmfReceived"
@@ -7548,7 +7562,13 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // Roster в store нет.
         let outcome = fake_outcome_channel([7u8; 16], "00".repeat(16).as_str(), b"x");
-        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            outcome,
+        );
         assert!(rx.try_recv().is_err(), "неизвестный roster ⇒ silent drop");
     }
 
@@ -7558,7 +7578,13 @@ mod tests {
         let store = min_store::Store::open_in_memory().unwrap();
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_channel([7u8; 16], "not-hex-32-char-zzzzzzzzzzzzzzz", b"x");
-        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            outcome,
+        );
         assert!(rx.try_recv().is_err());
     }
 
@@ -7592,7 +7618,13 @@ mod tests {
                 .unwrap()
                 .hash;
         let outcome = fake_outcome_roster_leave(member_dest, &rid_hex, true);
-        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &owner, outcome);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &owner,
+            outcome,
+        );
         match rx.try_recv().expect("должно прийти событие") {
             NodeEvent::RosterMemberLeft {
                 roster_id_hex,
@@ -7657,7 +7689,13 @@ mod tests {
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_leave(attacker.public().hash(), &rid_hex, true);
-        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &owner, outcome);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &owner,
+            outcome,
+        );
         assert!(rx.try_recv().is_err());
     }
 
@@ -7680,7 +7718,13 @@ mod tests {
         let me_id_hex = hex::encode(&me_id[..64]);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_remove(owner.public().hash(), &rid_hex, &me_id_hex);
-        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            outcome,
+        );
         match rx.try_recv().expect("должно прийти событие") {
             NodeEvent::RosterRemovedSelf { roster_id_hex } => {
                 assert_eq!(roster_id_hex, rid_hex);
@@ -7715,7 +7759,13 @@ mod tests {
         let bob_id_hex = hex::encode(&bob_id[..64]);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_remove(owner.public().hash(), &rid_hex, &bob_id_hex);
-        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            outcome,
+        );
         match rx.try_recv().expect("должно прийти событие") {
             NodeEvent::RosterMemberRemoved {
                 roster_id_hex,
@@ -7752,7 +7802,13 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // attacker.hash != owner.hash → silent drop.
         let outcome = fake_outcome_roster_remove(attacker.public().hash(), &rid_hex, &me_id_hex);
-        emit_lxmf_or_apply_receipt(&Some(EventSink::test(tx.clone())), &store, &me, outcome);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            outcome,
+        );
         assert!(rx.try_recv().is_err());
         // Roster и me целы.
         assert!(store.roster_get(&rid).unwrap().is_some());

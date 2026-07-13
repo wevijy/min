@@ -67,6 +67,7 @@ async fn relay_forwards_announce_but_1to1_body_is_fail_closed() {
 
     // --- B (relay) ---
     let ctx_b = NodeContext {
+        clock: Default::default(),
         identity_name: "bob-relay".to_string(),
         me: b_id,
         my_lxmf_dest: b_lxmf,
@@ -85,6 +86,7 @@ async fn relay_forwards_announce_but_1to1_body_is_fail_closed() {
     let client = connect_persistent(&addr, None).await.expect("C connect");
     let (evc_tx, mut evc_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_c = NodeContext {
+        clock: Default::default(),
         identity_name: "carol".to_string(),
         me: c_id,
         my_lxmf_dest: c_lxmf.clone(),
@@ -103,6 +105,7 @@ async fn relay_forwards_announce_but_1to1_body_is_fail_closed() {
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
+        clock: Default::default(),
         identity_name: "alice".to_string(),
         me: a_id,
         my_lxmf_dest: a_lxmf,

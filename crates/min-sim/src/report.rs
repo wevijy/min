@@ -80,6 +80,10 @@ pub struct RunReport {
     pub transport_latency: Option<LatencyStats>,
     /// `None` — сценарий шёл с [`crate::Workload::None`].
     pub e2e: Option<WorkloadReport>,
+    /// S1b: per-node телеметрия узлов (индекс = `NodeId`): rx/tx/dropped/
+    /// spooled/resource_retransmits. Дополняет wire-метрики `transport`
+    /// внутренними счётчиками узла, невидимыми на trace-уровне.
+    pub node_metrics: Vec<min_node::MetricsSnapshot>,
 }
 
 #[cfg(test)]

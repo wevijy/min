@@ -34,6 +34,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::clock::Clock;
 use min_crypto::wrapper::flags::*;
 use min_identity::PrivateIdentity;
 use min_packet::CONTEXT_RATCHET;
@@ -172,6 +173,11 @@ pub struct RatchetRegistry {
     /// Owner's LXMF dest_hash — нужен для concurrent-init tiebreak
     /// (lower-dest_hash-wins) и embed в BUNDLE_REQUEST.
     my_dest_hash: [u8; 16],
+    /// SIM-1 S1b: источник `started_at` для pending-TTL (`gc_expired`).
+    /// Дефолт = Real; node_loop инжектирует ctx.clock через [`Self::set_clock`]
+    /// (сигнатуры `start_initiator`/`on_link_message` не раздуваем — 17+
+    /// call-сайтов).
+    clock: Clock,
 }
 
 impl RatchetRegistry {
@@ -180,7 +186,13 @@ impl RatchetRegistry {
             entries: HashMap::new(),
             link_to_dest: HashMap::new(),
             my_dest_hash,
+            clock: Clock::real(),
         }
+    }
+
+    /// SIM-1 S1b: инъекция источника времени (node_loop, после конструкции).
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
     }
 
     /// `true` ⇒ есть Established-сессия c этим peer'ом.
@@ -232,7 +244,7 @@ impl RatchetRegistry {
             Entry::PendingInitiator {
                 handshake: hs,
                 link_id: None,
-                started_at: Instant::now(),
+                started_at: self.clock.now(),
             },
         );
         Ok(())
@@ -393,7 +405,7 @@ impl RatchetRegistry {
                         handshake: responder,
                         link_id,
                         link_key,
-                        started_at: Instant::now(),
+                        started_at: self.clock.now(),
                     },
                 );
                 self.link_to_dest.insert(link_id, peer_dest);

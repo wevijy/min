@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
+use min_node::{node_loop, Clock, NodeCommand, NodeContext, NodeEvent};
 use min_sim::{LinkModel, LossModel, MtuPolicy, Scenario, SimNet, Topology, Workload};
 use min_store::Store;
 use tokio::sync::mpsc;
@@ -72,6 +72,7 @@ async fn spawn_pair(seed: u64, link: LinkModel) -> Pair {
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
 
     let ctx_a = NodeContext {
+        clock: Clock::virtual_paused(min_sim::SIM_WALL_EPOCH_MS),
         identity_name: "alice".to_string(),
         me: alice,
         my_lxmf_dest: alice_lxmf,
@@ -84,6 +85,7 @@ async fn spawn_pair(seed: u64, link: LinkModel) -> Pair {
         commands: Some(cmd_rx),
     };
     let ctx_b = NodeContext {
+        clock: Clock::virtual_paused(min_sim::SIM_WALL_EPOCH_MS),
         identity_name: "bob".to_string(),
         me: bob,
         my_lxmf_dest: bob_lxmf,

@@ -407,19 +407,34 @@ async fn schedule_offline_online_cycles_announce_flow() {
     run.shutdown().await;
 }
 
-/// Детерминизм: два прогона одного сценария с одним seed дают идентичные
-/// счётчики. До S1b нестабильно (std-часы в node.rs) — прогонять изолированно:
-/// `cargo test -p min-sim --test topology_sim -- --ignored --test-threads=1`.
+/// Детерминизм, две гарантии S1b (Clock-инъекция в node.rs):
+///
+/// 1. **Под loss:** `sent` идентичен между прогонами — workload-RNG и
+///    SimNet-RNG детерминированы, расписание отправок едет по виртуальным
+///    часам.
+/// 2. **Без loss:** исход полностью детерминирован — `delivered == sent`
+///    в обоих прогонах. До S1b это флейкало даже без потерь: secure-establish
+///    TTL / watchdog'и меряли РЕАЛЬНОЕ время под paused-runtime.
+///
+/// **SIM-FIND-2 (2026-07-13):** `delivered` ПОД LOSS двумя прогонами НЕ
+/// совпадает (наблюдалось 16 vs 9 при p=0.1) и это НЕ часы: остаточная
+/// недетерминированность = OsRng узла (link_id/эфемерные ключи/ML-KEM —
+/// crypto-RNG менять нельзя, red-line) + порядок итерации HashMap ⇒ порядок
+/// пакетов между прогонами различен ⇒ seeded loss-поток бьёт по разным
+/// пакетам. Полный byte-детерминизм под loss = отдельный carry (SIM-DET-RNG,
+/// CONTINUITY SIM-1), НЕ гарантия S1b.
 #[tokio::test(start_paused = true)]
-#[ignore = "S1b pending: детерминизм требует Clock-инъекции в node.rs (см. CONTINUITY SIM-1)"]
 async fn same_seed_same_counts() {
-    async fn one_run() -> (u64, u64) {
+    async fn one_run(loss_p: f64) -> (u64, u64) {
+        // S1b-телеметрия: sum(node_metrics.rx) обязан сходиться с e2e
+        // delivered (rx инкрементится на LxmfReceived — все workload-LXMF
+        // маркированы, дублей на wired-линке нет).
         let scenario = Scenario {
             seed: 42,
             nodes: 4,
             topology: Topology::FullMesh,
             default_link: LinkModel {
-                loss: LossModel::Uniform { p: 0.1 },
+                loss: LossModel::Uniform { p: loss_p },
                 ..wired_link()
             },
             link_overrides: Vec::new(),
@@ -441,10 +456,26 @@ async fn same_seed_same_counts() {
         run.run().await.expect("workload run");
         let report = run.shutdown().await;
         let e2e = report.e2e.expect("e2e");
+        let rx_sum: u64 = report.node_metrics.iter().map(|m| m.rx).sum();
+        assert_eq!(
+            rx_sum, e2e.delivered,
+            "телеметрия узлов расходится с e2e-отчётом"
+        );
         (e2e.sent, e2e.delivered)
     }
 
-    let first = one_run().await;
-    let second = one_run().await;
-    assert_eq!(first, second, "один seed ⇒ идентичные sent/delivered");
+    // (1) lossy: план отправок детерминирован.
+    let first = one_run(0.1).await;
+    let second = one_run(0.1).await;
+    assert_eq!(first.0, second.0, "один seed ⇒ идентичный sent под loss");
+
+    // (2) loss-free: полный детерминизм исхода (все таймеры виртуальны).
+    let clean_a = one_run(0.0).await;
+    let clean_b = one_run(0.0).await;
+    assert_eq!(
+        clean_a,
+        (clean_a.0, clean_a.0),
+        "loss-free ⇒ delivered == sent (нет establish-timeout по real-clock)"
+    );
+    assert_eq!(clean_a, clean_b, "loss-free ⇒ прогоны идентичны целиком");
 }

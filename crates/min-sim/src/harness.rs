@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::{node_loop, EventSink, NodeCommand, NodeContext, NodeEvent};
+use min_node::{node_loop, Clock, EventSink, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -41,6 +41,11 @@ const DRAIN_GRACE_MS: u64 = 10_000;
 /// Соль workload-RNG: поток случайности выбора пар независим от
 /// SimNet-RNG (loss/dup/reorder) при общем `Scenario::seed`.
 const WORKLOAD_SEED_SALT: u64 = 0x5349_4d31_574b_4c44; // "SIM1WKLD"
+/// SIM-1 S1b: wall-эпоха виртуальных часов узлов (фикс. точка отсчёта для
+/// LXMF-ts / store-TTL — одинакова во всех прогонах ⇒ детерминизм). Значение
+/// произвольное «правдоподобное настоящее», чтобы age/TTL-логика узла не
+/// сочла сообщения древними.
+pub const SIM_WALL_EPOCH_MS: u64 = 1_750_000_000_000;
 
 /// Аргументы [`spawn_scenario`] (RORO).
 pub struct SpawnArgs<'a> {
@@ -58,6 +63,9 @@ pub struct SimNodeHandle {
     pub cmd_tx: mpsc::Sender<NodeCommand>,
     pub cancel: CancellationToken,
     pub join: JoinHandle<anyhow::Result<()>>,
+    /// S1b: телеметрия узла (rx/tx/dropped/spooled/resource_retransmits) —
+    /// общий `Arc` с `EventSink` node_loop'а; снапшот уходит в `RunReport`.
+    pub metrics: std::sync::Arc<min_node::Metrics>,
 }
 
 /// Запущенный прогон: N узлов над одним [`SimNet`] + агрегированный поток
@@ -77,6 +85,10 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     let scenario = args.scenario.clone();
     let (net, ifaces) = scenario.build()?;
     let (agg_tx, agg_rx) = mpsc::unbounded_channel();
+    // S1b: один виртуальный Clock на все узлы прогона — mono едет по paused
+    // tokio-clock, wall = SIM_WALL_EPOCH_MS + виртуальный elapsed. Создаётся
+    // до спавна (внутри runtime сценария) ⇒ нулевая точка едина.
+    let clock = Clock::virtual_paused(SIM_WALL_EPOCH_MS);
 
     let mut nodes = Vec::with_capacity(ifaces.len());
     for (i, iface) in ifaces.into_iter().enumerate() {
@@ -91,8 +103,10 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         let cancel = CancellationToken::new();
         let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(EVENT_CHANNEL_CAP);
         let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(CMD_CHANNEL_CAP);
+        let metrics = std::sync::Arc::new(min_node::Metrics::default());
 
         let ctx = NodeContext {
+            clock,
             identity_name: format!("sim-{i}"),
             me,
             my_lxmf_dest: lxmf_dest,
@@ -100,7 +114,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
             store,
             seconds: 0,
             config: (args.config_fn)(id),
-            events_tx: Some(EventSink::test(ev_tx)),
+            events_tx: Some(EventSink::test(ev_tx).with_metrics(metrics.clone())),
             shutdown: Some(cancel.clone()),
             commands: Some(cmd_rx),
         };
@@ -125,6 +139,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
             cmd_tx,
             cancel,
             join,
+            metrics,
         });
     }
 
@@ -506,14 +521,18 @@ impl SimRun {
         for handle in &self.nodes {
             handle.cancel.cancel();
         }
+        let mut node_metrics = Vec::with_capacity(self.nodes.len());
         for handle in self.nodes.drain(..) {
             let _ = tokio::time::timeout(Duration::from_secs(5), handle.join).await;
+            // S1b: снапшот ПОСЛЕ join — все инкременты node_loop учтены.
+            node_metrics.push(handle.metrics.snapshot());
         }
         let transport = self.net.report();
         RunReport {
             transport_latency: transport.latency_stats(),
             transport,
             e2e: self.e2e,
+            node_metrics,
         }
     }
 }

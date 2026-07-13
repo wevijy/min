@@ -2720,6 +2720,7 @@ impl NodeApi {
             None
         };
         let ctx = NodeContext {
+            clock: Default::default(),
             identity_name: identity,
             me,
             my_lxmf_dest,
@@ -2787,6 +2788,7 @@ impl NodeApi {
             None
         };
         let ctx = NodeContext {
+            clock: Default::default(),
             identity_name: identity,
             me,
             my_lxmf_dest,
@@ -2876,6 +2878,7 @@ impl NodeApi {
             None
         };
         let ctx = NodeContext {
+            clock: Default::default(),
             identity_name: identity,
             me,
             my_lxmf_dest,
@@ -2942,6 +2945,7 @@ impl NodeApi {
             None
         };
         let ctx = NodeContext {
+            clock: Default::default(),
             identity_name: identity,
             me,
             my_lxmf_dest,
@@ -3046,6 +3050,7 @@ impl NodeApi {
             None
         };
         let ctx = NodeContext {
+            clock: Default::default(),
             identity_name: identity,
             me,
             my_lxmf_dest,
@@ -3187,6 +3192,7 @@ impl NodeApi {
             None
         };
         let ctx = NodeContext {
+            clock: Default::default(),
             identity_name: identity,
             me,
             my_lxmf_dest,

@@ -74,6 +74,7 @@ async fn path_request_for_own_dest_triggers_self_announce_reply() {
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
+        clock: Default::default(),
         identity_name: "bob".to_string(),
         me: bob,
         my_lxmf_dest: bob_lxmf,
@@ -103,6 +104,7 @@ async fn path_request_for_own_dest_triggers_self_announce_reply() {
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
+        clock: Default::default(),
         identity_name: "alice".to_string(),
         me: alice,
         my_lxmf_dest: alice_lxmf,

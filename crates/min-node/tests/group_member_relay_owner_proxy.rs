@@ -184,6 +184,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     let outcome =
         make_welcome_relay_outcome(&alice, bob_dest, carol_dest, &out_c.welcome_bytes, &gid);
     let handled = handle_incoming_group_meta(
+        min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx.clone())),
         &mut bob_store,
         &bob,
@@ -244,6 +245,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
 
     let carol_outcome = LxmfOutcome::from_parsed(lxmf, true);
     let handled = handle_incoming_group_meta(
+        min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx_c.clone())),
         &mut carol_store,
         &carol,
@@ -328,6 +330,7 @@ async fn carol_falls_back_to_source_hash_when_override_absent() {
     let carol_path = PathTable::new();
 
     let handled = handle_incoming_group_meta(
+        min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx_c.clone())),
         &mut carol_store,
         &carol,
@@ -408,6 +411,7 @@ async fn carol_drops_welcome_with_tampered_owner_anchor() {
     let (events_tx_c, _rx) = mpsc::channel(16);
     let carol_path = PathTable::new();
     let handled = handle_incoming_group_meta(
+        min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx_c.clone())),
         &mut carol_store,
         &carol,

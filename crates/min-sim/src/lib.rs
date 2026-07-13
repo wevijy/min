@@ -48,7 +48,9 @@ pub mod trace;
 
 pub use clock::VirtualClock;
 pub use geo::{derive_link, topology_from_positions, DeriveLink, Position, RadioProfile};
-pub use harness::{plain_send_lxmf, spawn_scenario, SimNodeHandle, SimRun, SpawnArgs};
+pub use harness::{
+    plain_send_lxmf, spawn_scenario, SimNodeHandle, SimRun, SpawnArgs, SIM_WALL_EPOCH_MS,
+};
 pub use interface::SimInterface;
 pub use link::{LinkModel, LossModel, MtuPolicy};
 pub use net::{NodeId, SimNet};

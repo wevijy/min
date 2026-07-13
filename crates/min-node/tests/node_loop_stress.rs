@@ -86,6 +86,7 @@ fn spawn_node() -> Harness {
     };
 
     let ctx = NodeContext {
+        clock: Default::default(),
         identity_name: "stress".to_string(),
         me,
         my_lxmf_dest,
