@@ -1,0 +1,607 @@
+<!doctype html>
+<!--
+  min-sim viewer — SIM-1 S5. Standalone, zero-deps, без build-step.
+
+  Вход: артефакты run_scenario (контракт min_sim::trace, schema_version=1):
+    summary.json  — топология + агрегаты;
+    trace.ndjson  — поток событий (node_up/link_up/link_down/pkt/
+                    lxmf_sent/lxmf_delivered/announce_rx).
+
+  Загрузка данных:
+    1) http-сервер из корня репо:  python -m http.server
+       → http://localhost:8000/viz/?dir=../target/sim-out/line_convergence
+    2) file:// — кнопка «файлы…» или drag&drop обоих файлов на страницу.
+
+  Контракт менять только с инкрементом SCHEMA_VERSION (см. trace.rs).
+-->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>min-sim viewer</title>
+<style>
+  /* Палитра — референс dataviz (validated); свап light/dark в одном месте. */
+  :root {
+    --surface: #fcfcfb; --page: #f9f9f7;
+    --ink: #0b0b0b; --ink-2: #52514e; --muted: #898781;
+    --grid: #e1e0d9; --baseline: #c3c2b7; --border: rgba(11,11,11,.10);
+    --s-blue: #2a78d6; --s-aqua: #1baf7a; --s-yellow: #eda100;
+    --s-green: #008300; --s-violet: #4a3aa7; --s-magenta: #e87ba4;
+    --st-good: #0ca30c; --st-warn: #fab219; --st-serious: #ec835a; --st-crit: #d03b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #1a1a19; --page: #0d0d0d;
+      --ink: #ffffff; --ink-2: #c3c2b7; --muted: #898781;
+      --grid: #2c2c2a; --baseline: #383835; --border: rgba(255,255,255,.10);
+      --s-blue: #3987e5; --s-aqua: #199e70; --s-yellow: #c98500;
+      --s-green: #008300; --s-violet: #9085e9; --s-magenta: #d55181;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body {
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--page); color: var(--ink);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+    padding: 10px 16px 8px;
+  }
+  header h1 { font-size: 15px; font-weight: 650; }
+  header .meta { color: var(--ink-2); }
+  header .spacer { flex: 1; }
+  button, select, input[type=file] { font: inherit; color: inherit; }
+  button, select {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 6px; padding: 3px 10px; cursor: pointer;
+  }
+  button:hover { border-color: var(--baseline); }
+  #tiles {
+    display: flex; gap: 8px; flex-wrap: wrap; padding: 0 16px 8px;
+  }
+  .tile {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 12px; min-width: 96px;
+  }
+  .tile .v { font-size: 19px; font-weight: 650; }
+  .tile .k { color: var(--muted); font-size: 11px; }
+  #main { flex: 1; display: flex; min-height: 0; padding: 0 16px; gap: 10px; }
+  #graphwrap {
+    flex: 1; position: relative; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 10px; min-width: 0;
+  }
+  #graph { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #side {
+    width: 320px; display: flex; flex-direction: column; gap: 10px; min-height: 0;
+  }
+  .panel {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 10px; overflow: auto;
+  }
+  .panel h2 { font-size: 11px; color: var(--muted); font-weight: 600;
+              text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; }
+  #inflight { flex: 0 0 auto; max-height: 30%; }
+  #log { flex: 1; min-height: 0; }
+  #log .row, #inflight .row {
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+    color: var(--ink-2); display: flex; gap: 8px;
+  }
+  #log .row .t { color: var(--muted); min-width: 62px; text-align: right; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+         margin-right: 2px; vertical-align: baseline; }
+  footer { padding: 8px 16px 12px; }
+  #controls { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  #tlabel { font-variant-numeric: tabular-nums; color: var(--ink-2); min-width: 150px; }
+  #scrub { flex: 1; accent-color: var(--s-blue); }
+  #hist { width: 100%; height: 44px; display: block; border-radius: 6px;
+          background: var(--surface); border: 1px solid var(--border); cursor: pointer; }
+  #legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; color: var(--ink-2); }
+  #tooltip {
+    position: fixed; pointer-events: none; z-index: 10; display: none;
+    background: var(--surface); border: 1px solid var(--baseline); border-radius: 6px;
+    padding: 5px 9px; font-size: 12px; color: var(--ink);
+    box-shadow: 0 2px 10px rgba(0,0,0,.18); max-width: 340px;
+  }
+  #dropzone {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--muted); text-align: center; padding: 20px;
+  }
+  body.dragging #graphwrap { outline: 2px dashed var(--s-blue); }
+</style>
+</head>
+<body>
+<header>
+  <h1>min-sim viewer</h1>
+  <span class="meta" id="meta">нет данных</span>
+  <span class="spacer"></span>
+  <span class="meta" id="tracenote"></span>
+  <button id="loadbtn" title="summary.json + trace.ndjson">файлы…</button>
+  <input type="file" id="filepick" multiple accept=".json,.ndjson" hidden>
+</header>
+<div id="tiles"></div>
+<div id="main">
+  <div id="graphwrap">
+    <canvas id="graph"></canvas>
+    <div id="dropzone">Перетащите сюда <b>&nbsp;summary.json + trace.ndjson&nbsp;</b>
+      или откройте с <code>&nbsp;?dir=../target/sim-out/&lt;run&gt;</code></div>
+  </div>
+  <div id="side">
+    <div class="panel" id="inflight"><h2>В полёте (LXMF)</h2><div id="inflight-rows"></div></div>
+    <div class="panel" id="log"><h2>События ≤ t</h2><div id="log-rows"></div></div>
+  </div>
+</div>
+<footer>
+  <div id="controls">
+    <button id="play">▶</button>
+    <select id="speed">
+      <option value="1">1×</option><option value="5">5×</option>
+      <option value="10" selected>10×</option><option value="50">50×</option>
+      <option value="200">200×</option>
+    </select>
+    <span id="tlabel">0.000 / 0.000 s</span>
+    <input type="range" id="scrub" min="0" max="1000" value="0">
+  </div>
+  <canvas id="hist"></canvas>
+  <div id="legend"></div>
+</footer>
+<div id="tooltip"></div>
+
+<script>
+"use strict";
+/* ---------- категории событий: цвет по сущности, порядок фиксирован ---------- */
+const CATS = [
+  { key: "pkt_ok",    label: "пакет доставлен", cssVar: "--s-blue"    },
+  { key: "announce",  label: "announce принят", cssVar: "--s-violet"  },
+  { key: "sent",      label: "LXMF отправлен",  cssVar: "--s-yellow"  },
+  { key: "delivered", label: "LXMF доставлен",  cssVar: "--st-good"   },
+  { key: "pkt_loss",  label: "потеря",          cssVar: "--st-crit"   },
+  { key: "pkt_mtu",   label: "MTU-drop",        cssVar: "--st-serious"},
+  { key: "pkt_dup",   label: "дубликат",        cssVar: "--s-aqua"    },
+  { key: "link",      label: "link up/down",    cssVar: "--s-magenta" },
+];
+function catOf(ev) {
+  switch (ev.ev) {
+    case "pkt": return { ok: "pkt_ok", loss: "pkt_loss", mtu_drop: "pkt_mtu",
+                         dup: "pkt_dup", parse_drop: "pkt_loss" }[ev.outcome];
+    case "announce_rx":   return "announce";
+    case "lxmf_sent":     return "sent";
+    case "lxmf_delivered":return "delivered";
+    case "link_up": case "link_down": return "link";
+    default: return null; // node_up — служебное
+  }
+}
+
+/* ---------- состояние ---------- */
+const S = {
+  summary: null, events: [],        // отсортированы по t
+  nodes: [], edges: [],             // layout + модель
+  tCur: 0, playing: false, lastFrame: 0,
+  colors: {},                       // resolved CSS vars (тема)
+  hoverEdge: null, hoverNode: null,
+};
+const $ = id => document.getElementById(id);
+const gCan = $("graph"), hCan = $("hist");
+const gCtx = gCan.getContext("2d");
+const hCtx = hCan.getContext("2d", { willReadFrequently: true }); // needle через getImageData
+
+function resolveColors() {
+  const cs = getComputedStyle(document.documentElement);
+  const get = v => cs.getPropertyValue(v).trim();
+  S.colors = { surface: get("--surface"), ink: get("--ink"), ink2: get("--ink-2"),
+    muted: get("--muted"), grid: get("--grid"), baseline: get("--baseline") };
+  for (const c of CATS) S.colors[c.key] = get(c.cssVar);
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  resolveColors(); renderLegend(); drawHist(); requestDraw();
+});
+
+/* ---------- загрузка данных ---------- */
+async function loadFromDir(dir) {
+  const clean = dir.replace(/\/+$/, "");
+  const [sr, tr] = await Promise.all([
+    fetch(clean + "/summary.json"),
+    fetch(clean + "/trace.ndjson").catch(() => null),
+  ]);
+  if (!sr.ok) throw new Error("summary.json: HTTP " + sr.status);
+  const summary = await sr.json();
+  const trace = tr && tr.ok ? await tr.text() : "";
+  init(summary, trace);
+}
+function loadFiles(files) {
+  let summary = null, trace = "";
+  let pending = files.length;
+  if (!pending) return;
+  for (const f of files) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (f.name.endsWith(".ndjson")) trace = reader.result;
+      else summary = JSON.parse(reader.result);
+      if (--pending === 0 && summary) init(summary, trace);
+    };
+    reader.readAsText(f);
+  }
+}
+$("loadbtn").onclick = () => $("filepick").click();
+$("filepick").onchange = e => loadFiles([...e.target.files]);
+addEventListener("dragover", e => { e.preventDefault(); document.body.classList.add("dragging"); });
+addEventListener("dragleave", () => document.body.classList.remove("dragging"));
+addEventListener("drop", e => {
+  e.preventDefault(); document.body.classList.remove("dragging");
+  loadFiles([...e.dataTransfer.files]);
+});
+
+function parseTrace(text) {
+  const out = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try { out.push(JSON.parse(line)); } catch { /* битая строка — пропуск */ }
+  }
+  out.sort((x, y) => x.t - y.t);
+  return out;
+}
+
+/* ---------- layout: pos из summary либо детерминированный force ---------- */
+function layout() {
+  const n = S.summary.node_meta.length;
+  const hasPos = S.summary.node_meta.every(m => m.pos);
+  if (hasPos) {
+    S.nodes = S.summary.node_meta.map(m => ({ ...m, x: m.pos[0], y: m.pos[1] }));
+  } else {
+    // круг → пружины: детерминизм без RNG (инициализация по углу).
+    const nodes = S.summary.node_meta.map((m, i) => {
+      const a = (2 * Math.PI * i) / n;
+      return { ...m, x: Math.cos(a), y: Math.sin(a) };
+    });
+    const adj = S.summary.edges.map(e => [e.a, e.b]);
+    for (let it = 0; it < 400; it++) {
+      const fx = new Float64Array(n), fy = new Float64Array(n);
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+        const dx = nodes[i].x - nodes[j].x, dy = nodes[i].y - nodes[j].y;
+        const d2 = dx * dx + dy * dy + 1e-6, f = 0.08 / d2; // отталкивание
+        fx[i] += dx * f; fy[i] += dy * f; fx[j] -= dx * f; fy[j] -= dy * f;
+      }
+      for (const [a, b] of adj) {
+        const dx = nodes[b].x - nodes[a].x, dy = nodes[b].y - nodes[a].y;
+        const d = Math.hypot(dx, dy) + 1e-9, f = 0.02 * (d - 0.9); // пружина к 0.9
+        fx[a] += dx / d * f; fy[a] += dy / d * f;
+        fx[b] -= dx / d * f; fy[b] -= dy / d * f;
+      }
+      const damp = 1 - it / 400;
+      for (let i = 0; i < n; i++) { nodes[i].x += fx[i] * damp; nodes[i].y += fy[i] * damp; }
+    }
+    S.nodes = nodes;
+  }
+  const xs = S.nodes.map(p => p.x), ys = S.nodes.map(p => p.y);
+  S.bbox = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+
+  // рёбра summary (подняты с t=0) + schedule-переключения из трейса
+  const key = (a, b) => a < b ? `${a}-${b}` : `${b}-${a}`;
+  const map = new Map();
+  for (const e of S.summary.edges) map.set(key(e.a, e.b), { ...e, toggles: [] });
+  for (const ev of S.events) {
+    if (ev.ev === "link_up" || ev.ev === "link_down") {
+      const k = key(ev.a, ev.b);
+      if (!map.has(k)) map.set(k, { a: ev.a, b: ev.b, link: null, toggles: [] });
+      map.get(k).toggles.push({ t: ev.t, up: ev.ev === "link_up" });
+    }
+  }
+  S.edges = [...map.values()];
+}
+function edgeUpAt(e, t) {
+  let up = e.link !== null;
+  for (const g of e.toggles) { if (g.t > t) break; up = g.up; }
+  return up;
+}
+
+/* ---------- init ---------- */
+function init(summary, traceText) {
+  if (summary.schema_version !== 1)
+    console.warn("viewer писался под schema_version=1, получено", summary.schema_version);
+  S.summary = summary;
+  S.events = parseTrace(traceText || "");
+  S.tCur = 0; S.playing = false; syncPlayBtn();
+  layout(); resolveColors();
+
+  $("meta").textContent =
+    `${summary.name} · seed ${summary.seed} · ${summary.nodes} узлов · ${(summary.duration_ms / 1000).toFixed(0)} s`;
+  const hasPkt = S.events.some(e => e.ev === "pkt");
+  $("tracenote").textContent = S.events.length
+    ? (hasPkt ? "" : "трейс уровня events (без пакетов)") : "трейса нет — только summary";
+  $("dropzone").style.display = "none";
+  $("scrub").max = summary.duration_ms;
+  setT(0);
+
+  renderTiles(); renderLegend(); drawHist(); requestDraw();
+}
+
+function fmtBytes(b) {
+  return b >= 1 << 20 ? (b / (1 << 20)).toFixed(1) + " MiB"
+       : b >= 1024 ? (b / 1024).toFixed(1) + " KiB" : b + " B";
+}
+function renderTiles() {
+  const s = S.summary, t = s.transport, e = s.e2e;
+  const tile = (v, k) => `<div class="tile"><div class="v">${v}</div><div class="k">${k}</div></div>`;
+  let html =
+    tile(t.delivered, "пакетов доставлено") + tile(t.lost, "пакетов потеряно") +
+    tile(fmtBytes(t.bytes_on_wire), "байт на wire");
+  if (t.latency) html += tile(t.latency.p50_ms + " / " + t.latency.p95_ms + " ms", "link p50 / p95");
+  if (e) {
+    html += tile(e.sent, "LXMF отправлено") + tile(e.delivered, "LXMF доставлено") +
+            tile((e.delivery_ratio * 100).toFixed(1) + "%", "delivery ratio");
+    if (e.latency) html += tile(e.latency.p50_ms + " / " + e.latency.p95_ms + " ms", "e2e p50 / p95");
+  }
+  $("tiles").innerHTML = html;
+}
+function renderLegend() {
+  const present = new Set(S.events.map(catOf));
+  $("legend").innerHTML = CATS.filter(c => present.has(c.key)).map(c =>
+    `<span><span class="dot" style="background:${S.colors[c.key]}"></span>${c.label}</span>`
+  ).join("");
+}
+
+/* ---------- гистограмма таймлайна (перерисовка на данные/тему/resize) ---------- */
+function drawHist() {
+  if (!S.summary) return;
+  const dpr = devicePixelRatio || 1;
+  const w = hCan.clientWidth, h = hCan.clientHeight;
+  hCan.width = w * dpr; hCan.height = h * dpr;
+  hCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  hCtx.clearRect(0, 0, w, h);
+  const B = 140, buckets = Array.from({ length: B }, () => ({}));
+  const dur = S.summary.duration_ms || 1;
+  let maxN = 1;
+  for (const ev of S.events) {
+    const c = catOf(ev); if (!c) continue;
+    const b = buckets[Math.min(B - 1, Math.floor(ev.t / dur * B))];
+    b[c] = (b[c] || 0) + 1;
+  }
+  for (const b of buckets) {
+    const n = Object.values(b).reduce((x, y) => x + y, 0);
+    if (n > maxN) maxN = n;
+  }
+  const bw = w / B;
+  buckets.forEach((b, i) => {
+    let y = h - 1;
+    for (const c of CATS) {
+      if (!b[c.key]) continue;
+      const hh = Math.max(1, Math.sqrt(b[c.key] / maxN) * (h - 6)); // sqrt: читаемый хвост
+      hCtx.fillStyle = S.colors[c.key];
+      hCtx.fillRect(i * bw + 1, y - hh, Math.max(1, bw - 2), hh); // 1px спейсер
+      y -= hh + 1;
+    }
+  });
+  S.histSnapshot = hCtx.getImageData(0, 0, hCan.width, hCan.height);
+}
+function drawHistNeedle() {
+  if (!S.summary || !S.histSnapshot) return;
+  hCtx.putImageData(S.histSnapshot, 0, 0);
+  const dpr = devicePixelRatio || 1;
+  hCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const x = S.tCur / (S.summary.duration_ms || 1) * hCan.clientWidth;
+  hCtx.strokeStyle = S.colors.ink; hCtx.lineWidth = 1.25;
+  hCtx.beginPath(); hCtx.moveTo(x, 0); hCtx.lineTo(x, hCan.clientHeight); hCtx.stroke();
+}
+hCan.addEventListener("pointerdown", e => {
+  if (!S.summary) return;
+  const scrub = ev => {
+    const r = hCan.getBoundingClientRect();
+    S.playing = false; syncPlayBtn();
+    setT((ev.clientX - r.left) / r.width * S.summary.duration_ms);
+  };
+  scrub(e);
+  const move = ev => scrub(ev);
+  addEventListener("pointermove", move);
+  addEventListener("pointerup", () => removeEventListener("pointermove", move), { once: true });
+});
+
+/* ---------- граф ---------- */
+const NODE_R = 13;
+function projector() {
+  const w = gCan.clientWidth, h = gCan.clientHeight, pad = 46;
+  const { x0, x1, y0, y1 } = S.bbox;
+  const sx = (w - 2 * pad) / Math.max(1e-9, x1 - x0);
+  const sy = (h - 2 * pad) / Math.max(1e-9, y1 - y0);
+  const s = Math.min(sx, sy);
+  const cx = (w - s * (x1 - x0)) / 2, cy = (h - s * (y1 - y0)) / 2;
+  return p => [cx + (p.x - x0) * s, cy + (p.y - y0) * s];
+}
+/* Визуальная длительность анимаций в виртуальных мс: короткие delay иначе
+   невидимы. Только визуализация — на метрики не влияет. */
+const PKT_VIS_MS = 350, PULSE_MS = 600;
+
+function draw() {
+  const dpr = devicePixelRatio || 1;
+  const w = gCan.clientWidth, h = gCan.clientHeight;
+  gCan.width = w * dpr; gCan.height = h * dpr;
+  gCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  gCtx.clearRect(0, 0, w, h);
+  if (!S.summary || !S.nodes.length) return;
+  const P = projector();
+  const t = S.tCur;
+
+  /* рёбра */
+  for (const e of S.edges) {
+    const [x1, y1] = P(S.nodes[e.a]), [x2, y2] = P(S.nodes[e.b]);
+    const up = edgeUpAt(e, t);
+    gCtx.beginPath(); gCtx.moveTo(x1, y1); gCtx.lineTo(x2, y2);
+    gCtx.lineWidth = e === S.hoverEdge ? 3 : 1.5;
+    gCtx.setLineDash(up ? [] : [4, 4]);
+    gCtx.strokeStyle = up ? S.colors.baseline : S.colors.pkt_loss;
+    gCtx.stroke(); gCtx.setLineDash([]);
+  }
+
+  /* активные анимации: пакеты в полёте + пульсы узлов */
+  const pulses = new Map(); // nodeId -> {color, phase}
+  for (const ev of S.events) {
+    if (ev.t > t) break;
+    if (ev.ev === "pkt") {
+      const dur = Math.max(ev.delay_ms, PKT_VIS_MS);
+      if (t < ev.t + dur) {
+        const frac = (t - ev.t) / dur;
+        // недоставленные гибнут на части пути
+        const dieAt = { loss: 0.55, mtu_drop: 0.25, parse_drop: 0.9 }[ev.outcome];
+        if (dieAt !== undefined && frac > dieAt) continue;
+        const [x1, y1] = P(S.nodes[ev.from]), [x2, y2] = P(S.nodes[ev.to]);
+        const x = x1 + (x2 - x1) * frac, y = y1 + (y2 - y1) * frac;
+        gCtx.beginPath(); gCtx.arc(x, y, 4, 0, 7);
+        gCtx.fillStyle = S.colors[catOf(ev)] || S.colors.muted;
+        gCtx.fill();
+        gCtx.lineWidth = 2; gCtx.strokeStyle = S.colors.surface; gCtx.stroke(); // surface-ring
+      }
+    } else {
+      const c = catOf(ev);
+      if (!c || c === "link") continue;
+      if (t < ev.t + PULSE_MS) {
+        pulses.set(ev.node, { color: S.colors[c], phase: (t - ev.t) / PULSE_MS });
+      }
+    }
+  }
+  /* узлы */
+  gCtx.font = "600 11px system-ui, sans-serif";
+  gCtx.textAlign = "center"; gCtx.textBaseline = "middle";
+  for (const n of S.nodes) {
+    const [x, y] = P(n);
+    const pulse = pulses.get(n.id);
+    if (pulse) { // расходящееся кольцо
+      gCtx.beginPath(); gCtx.arc(x, y, NODE_R + 3 + pulse.phase * 14, 0, 7);
+      gCtx.globalAlpha = 1 - pulse.phase;
+      gCtx.lineWidth = 2.5; gCtx.strokeStyle = pulse.color; gCtx.stroke();
+      gCtx.globalAlpha = 1;
+    }
+    gCtx.beginPath(); gCtx.arc(x, y, NODE_R, 0, 7);
+    gCtx.fillStyle = S.colors.surface; gCtx.fill();
+    gCtx.lineWidth = n === S.hoverNode ? 2.5 : 1.5;
+    gCtx.strokeStyle = n === S.hoverNode ? S.colors.pkt_ok : S.colors.baseline;
+    gCtx.stroke();
+    gCtx.fillStyle = S.colors.ink;
+    gCtx.fillText(String(n.id), x, y + 0.5);
+  }
+  drawHistNeedle();
+  renderSide();
+}
+
+let drawQueued = false;
+function requestDraw() {
+  if (drawQueued) return;
+  drawQueued = true;
+  requestAnimationFrame(() => { drawQueued = false; draw(); });
+}
+new ResizeObserver(() => { drawHist(); requestDraw(); }).observe(gCan);
+
+/* ---------- hover / tooltip ---------- */
+const tooltip = $("tooltip");
+gCan.addEventListener("pointermove", e => {
+  if (!S.summary) return;
+  const r = gCan.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const P = projector();
+  S.hoverNode = S.nodes.find(n => { const [x, y] = P(n); return Math.hypot(mx - x, my - y) <= NODE_R + 4; }) || null;
+  S.hoverEdge = null;
+  if (!S.hoverNode) {
+    for (const ed of S.edges) {
+      const [x1, y1] = P(S.nodes[ed.a]), [x2, y2] = P(S.nodes[ed.b]);
+      const L2 = (x2 - x1) ** 2 + (y2 - y1) ** 2 || 1e-9;
+      const u = Math.max(0, Math.min(1, ((mx - x1) * (x2 - x1) + (my - y1) * (y2 - y1)) / L2));
+      if (Math.hypot(mx - (x1 + u * (x2 - x1)), my - (y1 + u * (y2 - y1))) < 6) { S.hoverEdge = ed; break; }
+    }
+  }
+  if (S.hoverNode) {
+    tooltip.innerHTML = `узел <b>${S.hoverNode.id}</b><br>dest ${S.hoverNode.dest_hash.slice(0, 16)}…`
+      + (S.hoverNode.pos ? `<br>pos [${S.hoverNode.pos[0]}, ${S.hoverNode.pos[1]}] м` : "");
+  } else if (S.hoverEdge) {
+    const l = S.hoverEdge.link;
+    tooltip.innerHTML = `ребро <b>${S.hoverEdge.a}–${S.hoverEdge.b}</b>` + (l ? `<br>` +
+      `latency ${l.latency_ms} ms · bw ${(l.bandwidth_bps / 1e6).toFixed(1)} Mbps<br>` +
+      `loss ${JSON.stringify(l.loss)}<br>mtu ${l.mtu} (${l.mtu_policy})` : "<br>(schedule-ребро)");
+  }
+  const show = S.hoverNode || S.hoverEdge;
+  tooltip.style.display = show ? "block" : "none";
+  if (show) {
+    tooltip.style.left = Math.min(e.clientX + 14, innerWidth - 360) + "px";
+    tooltip.style.top = (e.clientY + 14) + "px";
+  }
+  requestDraw();
+});
+gCan.addEventListener("pointerleave", () => {
+  S.hoverNode = S.hoverEdge = null; tooltip.style.display = "none"; requestDraw();
+});
+
+/* ---------- side-панели ---------- */
+function evLine(ev) {
+  const c = catOf(ev), col = c ? S.colors[c] : S.colors.muted;
+  let txt;
+  switch (ev.ev) {
+    case "pkt": txt = `pkt ${ev.from}→${ev.to} ${ev.bytes}B ${ev.outcome}`; break;
+    case "lxmf_sent": txt = `lxmf ${ev.node}→${ev.to} sent (${ev.bytes}B)`; break;
+    case "lxmf_delivered": txt = `lxmf →${ev.node} delivered ${ev.latency_ms}ms`; break;
+    case "announce_rx": txt = `node ${ev.node} announce ${ev.dest.slice(0, 8)}…`; break;
+    case "link_up": txt = `link ${ev.a}–${ev.b} up`; break;
+    case "link_down": txt = `link ${ev.a}–${ev.b} DOWN`; break;
+    case "node_up": txt = `node ${ev.node} up`; break;
+    default: txt = ev.ev;
+  }
+  return `<div class="row"><span class="t">${(ev.t / 1000).toFixed(3)}</span>` +
+         `<span><span class="dot" style="background:${col}"></span>${txt}</span></div>`;
+}
+function renderSide() {
+  // верхняя граница событий ≤ t (бинарный поиск)
+  let lo = 0, hi = S.events.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; (S.events[m].t <= S.tCur) ? lo = m + 1 : hi = m; }
+  $("log-rows").innerHTML = S.events.slice(Math.max(0, lo - 40), lo).map(evLine).reverse().join("");
+
+  // в полёте: sent без delivered ≤ t
+  const delivered = new Set(), sent = [];
+  for (let i = 0; i < lo; i++) {
+    const ev = S.events[i];
+    if (ev.ev === "lxmf_delivered") delivered.add(ev.send_id);
+    else if (ev.ev === "lxmf_sent") sent.push(ev);
+  }
+  const inflight = sent.filter(ev => !delivered.has(ev.send_id));
+  $("inflight-rows").innerHTML = inflight.slice(-12).map(ev =>
+    `<div class="row"><span>${ev.node}→${ev.to}</span>` +
+    `<span>${ev.send_id.slice(0, 10)}…</span>` +
+    `<span>${((S.tCur - ev.t) / 1000).toFixed(1)}s</span></div>`
+  ).join("") || `<div class="row">—</div>`;
+}
+
+/* ---------- playback ---------- */
+function setT(t) {
+  S.tCur = Math.max(0, Math.min(S.summary ? S.summary.duration_ms : 0, t));
+  $("scrub").value = S.tCur;
+  $("tlabel").textContent =
+    `${(S.tCur / 1000).toFixed(3)} / ${((S.summary?.duration_ms || 0) / 1000).toFixed(3)} s`;
+  requestDraw();
+}
+$("scrub").addEventListener("input", e => { S.playing = false; syncPlayBtn(); setT(+e.target.value); });
+function syncPlayBtn() { $("play").textContent = S.playing ? "⏸" : "▶"; }
+$("play").onclick = () => {
+  if (!S.summary) return;
+  if (!S.playing && S.tCur >= S.summary.duration_ms) S.tCur = 0;
+  S.playing = !S.playing; S.lastFrame = performance.now(); syncPlayBtn();
+  if (S.playing) requestAnimationFrame(tick);
+};
+function tick(now) {
+  if (!S.playing) return;
+  const dt = (now - S.lastFrame) * +$("speed").value; // real-ms × speed = virtual-ms
+  S.lastFrame = now;
+  setT(S.tCur + dt);
+  if (S.tCur >= S.summary.duration_ms) { S.playing = false; syncPlayBtn(); return; }
+  requestAnimationFrame(tick);
+}
+addEventListener("keydown", e => {
+  if (!S.summary || e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.code === "Space") { e.preventDefault(); $("play").click(); }
+  if (e.code === "ArrowRight") setT(S.tCur + (e.shiftKey ? 1000 : 100));
+  if (e.code === "ArrowLeft") setT(S.tCur - (e.shiftKey ? 1000 : 100));
+});
+
+/* ---------- автозагрузка по ?dir= ---------- */
+resolveColors();
+const dirParam = new URLSearchParams(location.search).get("dir");
+if (dirParam) loadFromDir(dirParam).catch(err => {
+  $("meta").textContent = "ошибка загрузки: " + err.message;
+});
+</script>
+</body>
+</html>

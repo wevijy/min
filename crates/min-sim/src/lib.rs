@@ -1,4 +1,4 @@
-//! `min-sim` — SIM-1 S1: каркас детерминированного протокол-симулятора для Min.
+//! `min-sim` — SIM-1: детерминированный протокол-симулятор для Min.
 //!
 //! [`SimInterface`] реализует `min_transport::Transport` поверх [`SimNet`] —
 //! подставляется в `min_node::node_loop::<T: Transport>` один-в-один вместо
@@ -14,25 +14,32 @@
 //! `tokio::time::Instant`; доставка пакетов в [`SimNet`] использует
 //! `tokio::time::sleep` напрямую под тем же paused-clock.
 //!
-//! **Известное ограничение S1** (не устранённое этим срезом): часть
-//! `min-node`'s внутренних дедлайнов (`link_registry`, rate-limiter windows,
-//! Resource/ratchet-Link TTL) читает `std::time::Instant::now()` — **реальные**
-//! часы, не виртуализируемые `start_paused`. Для сценариев, которые не
-//! устанавливают Link/ratchet-сессию (plain announce + opportunistic LXMF,
-//! как в `tests/loopback_sim.rs`) это не влияет на корректность. Полная
-//! инъекция виртуальных часов в `min-node` — отдельный слайс (S1b, вне
-//! периметра SIM-1 S1).
+//! S1b: mono/wall-часы самого `min-node` инжектируются через
+//! `min_node::Clock` (Virtual = paused tokio-time) — время в симуляции
+//! виртуально целиком.
 //!
-//! ## S2 scope (текущий)
+//! ## Потолок детерминизма (SIM-DET-RNG — зафиксировано, не чинится)
 //!
-//! Топологии line/ring/star/mesh/произвольный граф + per-edge
-//! [`LinkOverride`], harness ([`harness::spawn_scenario`]) — N реальных
-//! `node_loop` поверх одного [`SimNet`], workload-генератор
-//! ([`Workload::Uniform`]) с e2e-метриками и перцентилями
-//! ([`LatencyStats`]), duration-enforcement, [`SimNet::disconnect`].
-//! Carry: ретрансмит/announce-телеметрия из min-node
-//! (`NodeEvent::TelemetrySnapshot` — node.rs-слайс, после мержа PQ-BODY-1)
-//! и радио-модель/пресеты/schedule (S3).
+//! Остаточная недетерминированность прогонов — **не часы**:
+//! - крипто-слой узла тянет `OsRng` (nonce/эфемерные ключи; red-line —
+//!   не сидируется) ⇒ байты и длины пакетов меняются между прогонами;
+//! - порядок итерации `HashMap` в `min-node` меняет порядок отправки
+//!   ⇒ seeded loss-поток [`SimNet`] бьёт по разным пакетам.
+//!
+//! Гарантии, закреплённые determinism-тестами: под loss детерминирован
+//! `sent`; loss-free прогоны идентичны полностью. Метрики стабильны,
+//! бит-экзактность трейсов не обещается. Полный byte-детерминизм
+//! потребовал бы сидируемого RNG в крипто-пути — за периметром симулятора.
+//!
+//! ## Scope (S1–S5 закрыты)
+//!
+//! Топологии line/ring/star/mesh/граф + per-edge [`LinkOverride`]; harness
+//! ([`harness::spawn_scenario`]) — N реальных `node_loop` поверх одного
+//! [`SimNet`]; workload ([`Workload::Uniform`]) с e2e-метриками
+//! ([`LatencyStats`]); радио-модель (пресеты, [`geo`], BLE-фрагментация,
+//! schedule); TOML-runner (`examples/run_scenario.rs`) с контрактом
+//! [`trace`] (`summary.json` + `trace.ndjson`, schema v1); web-вьюер и
+//! sweep-аналитика — `viz/` в корне репо (standalone, вне workspace).
 
 mod clock;
 pub mod geo;
