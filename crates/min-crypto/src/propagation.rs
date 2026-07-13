@@ -33,6 +33,11 @@ use crate::suite::CryptoSuite;
 pub const PROPAGATION_ENVELOPE_PREFIX: u8 = 0xC0;
 /// Текущая версия propagation-envelope wire-формата (v2 = AEAD cutover, S3).
 pub const PROPAGATION_ENVELOPE_VER: u8 = 2;
+/// PQ-BODY-1 ver=3: офлайн PQ-конверт (X25519∧ML-KEM гибрид, тело в
+/// `min_ratchet::offline_envelope`). Node роутит его по тому же `dest_hash`
+/// (`0xC0|ver|dest_hash|eph_pub|...`); внутренний layout (mlkem_ct) — recipient-
+/// side, узлу непрозрачен. `open_envelope` (X25519-only) его НЕ открывает.
+pub const PROPAGATION_ENVELOPE_VER_PQ: u8 = 3;
 /// Domain-separation info для HKDF derived-key (v2 = отделён от прежнего CBC).
 const KDF_INFO: &[u8] = b"min-prop-envelope-aead-v2";
 /// suite этого конверта (max-security cutover).
@@ -125,7 +130,10 @@ pub fn parse_envelope_outer(
         return Err(PropagationEnvelopeError::WrongPrefix { got: bytes[0] });
     }
     let version = bytes[1];
-    if version != PROPAGATION_ENVELOPE_VER {
+    // PQ-BODY-1: node роутит и ver=2 (X25519), и ver=3 (PQ-гибрид) по общему
+    // header'у (prefix|ver|dest_hash|eph_pub одинаково). Внутренний layout ver=3
+    // (mlkem_ct) — recipient-side; `token_bytes` для узла opaque в обоих ver.
+    if version != PROPAGATION_ENVELOPE_VER && version != PROPAGATION_ENVELOPE_VER_PQ {
         return Err(PropagationEnvelopeError::WrongVersion {
             got: version,
             expected: PROPAGATION_ENVELOPE_VER,
@@ -154,6 +162,14 @@ pub fn open_envelope(
     nonce_id_out: Option<&mut [u8; 32]>,
 ) -> Result<([u8; DEST_HASH_LEN], Vec<u8>), PropagationEnvelopeError> {
     let outer = parse_envelope_outer(bytes)?;
+    // X25519-only opener строго ver=2: ver=3 (PQ-гибрид) открывает
+    // `min_ratchet::offline_envelope::open_offline_envelope` (P3-D), не этот путь.
+    if outer.version != PROPAGATION_ENVELOPE_VER {
+        return Err(PropagationEnvelopeError::WrongVersion {
+            got: outer.version,
+            expected: PROPAGATION_ENVELOPE_VER,
+        });
+    }
     let mut shared = Zeroizing::new(me.diffie_hellman(&outer.eph_pub));
     let key = derive_key32(shared.as_slice(), &outer.dest_hash);
     shared.zeroize();
@@ -287,6 +303,37 @@ mod tests {
     fn too_short_rejected() {
         let err = parse_envelope_outer(&[0xC0, 1]).unwrap_err();
         assert!(matches!(err, PropagationEnvelopeError::TooShort { .. }));
+    }
+
+    /// PQ-BODY-1: ver=3 (PQ-конверт) роутится `parse_envelope_outer` — узел
+    /// извлекает dest_hash/eph_pub одинаково с ver=2; token opaque.
+    #[test]
+    fn parse_accepts_pq_version() {
+        let mut bytes = vec![0u8; PROPAGATION_ENVELOPE_HEADER_LEN + 48];
+        bytes[0] = PROPAGATION_ENVELOPE_PREFIX;
+        bytes[1] = PROPAGATION_ENVELOPE_VER_PQ;
+        bytes[2..2 + DEST_HASH_LEN].copy_from_slice(&dest_hash(0x37));
+        let outer = parse_envelope_outer(&bytes).expect("ver=3 роутится");
+        assert_eq!(outer.version, PROPAGATION_ENVELOPE_VER_PQ);
+        assert_eq!(outer.dest_hash, dest_hash(0x37));
+    }
+
+    /// PQ-BODY-1: X25519-only `open_envelope` НЕ открывает ver=3 (это делает
+    /// `min_ratchet::offline_envelope`) — fail-closed по версии до крипто-работы.
+    #[test]
+    fn open_envelope_rejects_pq_version() {
+        let mut bytes = vec![0u8; PROPAGATION_ENVELOPE_HEADER_LEN + 48];
+        bytes[0] = PROPAGATION_ENVELOPE_PREFIX;
+        bytes[1] = PROPAGATION_ENVELOPE_VER_PQ;
+        let me = PrivateIdentity::generate();
+        let err = open_envelope(&me, &bytes, None).unwrap_err();
+        assert!(matches!(
+            err,
+            PropagationEnvelopeError::WrongVersion {
+                got: 3,
+                expected: 2
+            }
+        ));
     }
 
     #[test]

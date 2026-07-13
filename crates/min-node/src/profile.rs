@@ -1,19 +1,31 @@
-//! MSGR-PROFILE wire-codec: сериализация self-профиля (display-name + status)
-//! в announce `app_data`.
+//! MSGR-PROFILE wire-codec: сериализация self-профиля (display-name + status
+//! + PQ-BODY-1 B.3 офлайн ML-KEM пре-ключ) в announce `app_data`.
 //!
-//! Формат v1 (`[0x01][u16 name_len BE][name][u16 status_len BE][status]`,
-//! всё UTF-8) версионирован тегом в первом байте. `0x01` — управляющий
-//! символ, не встречающийся первым байтом UTF-8 display-name, поэтому
-//! [`decode`] безопасно отличает структурный формат от legacy plain-name
-//! announce (только имя, без тега). Ошибка/несоответствие длин при разборе
-//! v1 → тот же legacy-fallback (весь буфер = имя, статус пуст) — приём не
-//! паникует на битом/чужом app_data.
+//! Формат v2 (`[0x02][u16 name_len BE][name][u16 status_len BE][status]
+//! [u16 prekey_len BE][prekey]`) версионирован тегом в первом байте. `0x02` —
+//! управляющий символ, не встречающийся первым байтом UTF-8 display-name, поэтому
+//! [`decode`] безопасно отличает структурный формат от legacy plain-name announce
+//! (только имя, без тега) и от прежнего v1 (`0x01`, без пре-ключа). Ошибка/
+//! несоответствие длин при разборе → legacy-fallback (весь буфер = имя, статус
+//! пуст, пре-ключ None) — приём не паникует на битом/чужом app_data.
 //!
-//! `encode`/`decode` симметричны и покрыты round-trip + golden-vector
-//! тестами (единственный источник байтовой формы — этот модуль).
+//! **B.3 пре-ключ:** `prekey` = статический ML-KEM-1024 encapsulation-key (1568B,
+//! [`min_ratchet::pqxdh::MLKEM1024_EK_LEN`]) — публичный офлайн пре-ключ, по
+//! которому отправитель запечатывает офлайн PQ-конверт (P3-C). `prekey_len=0` ⇒
+//! пир не объявил пре-ключ (`None`). Неверная длина ⇒ пре-ключ игнорируется
+//! (fail-safe), профиль остаётся валиден.
+//!
+//! `encode`/`decode` симметричны и покрыты round-trip + golden-vector тестами
+//! (единственный источник байтовой формы — этот модуль).
 
-/// Тег версии профиля в первом байте app_data (см. модульный docstring).
+use min_ratchet::pqxdh::MLKEM1024_EK_LEN;
+
+/// Тег версии профиля v1 (display-name + status, без пре-ключа). Принимается на
+/// приём для обратной совместимости; на отправку больше не эмитится.
 const PROFILE_V1: u8 = 0x01;
+
+/// Тег версии профиля v2 (v1 + офлайн ML-KEM пре-ключ). Эмитится на отправку.
+const PROFILE_V2: u8 = 0x02;
 
 /// Верхняя граница display-name в байтах (DoS-cap на приём + обрезка на
 /// отправку по char-boundary).
@@ -30,6 +42,10 @@ pub struct Profile {
     /// MSGR-PROFILE: статус/подпись пира. Пуст, если пир его не задал или
     /// прислал legacy plain-name announce.
     pub status: String,
+    /// PQ-BODY-1 B.3: статический ML-KEM-1024 офлайн пре-ключ пира (1568B), если
+    /// он объявил его в announce (v2). `None` — legacy/v1 announce либо неверная
+    /// длина. Потребитель (P3-C offline-seal) шифрует по нему офлайн-конверт.
+    pub mlkem_prekey: Option<Vec<u8>>,
 }
 
 /// Обрезать `s` до не более `max` байт по char-boundary (без «рваного»
@@ -46,39 +62,56 @@ fn truncate_bytes(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// Кодировать `(name, status)` в app_data формата v1. `name`/`status`
-/// обрезаются до [`MAX_NAME_BYTES`]/[`MAX_STATUS_BYTES`] по char-boundary.
-/// Формат единый (тег ставится всегда, даже при пустом статусе), поэтому
-/// все announce-сайты байт-идентичны при одинаковом входе.
-pub fn encode(name: &str, status: &str) -> Vec<u8> {
+/// Записать поле `[u16 len BE][bytes]` в `out`.
+fn write_field(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// Кодировать `(name, status, mlkem_prekey)` в app_data формата v2.
+/// `name`/`status` обрезаются до [`MAX_NAME_BYTES`]/[`MAX_STATUS_BYTES`] по
+/// char-boundary. `mlkem_prekey` (`None` ⇒ `prekey_len=0`) — статический
+/// ML-KEM пре-ключ (ожидается ровно [`MLKEM1024_EK_LEN`] байт). Формат единый
+/// (тег ставится всегда), поэтому все announce-сайты байт-идентичны при
+/// одинаковом входе.
+pub fn encode(name: &str, status: &str, mlkem_prekey: Option<&[u8]>) -> Vec<u8> {
     let name = truncate_bytes(name, MAX_NAME_BYTES).as_bytes();
     let status = truncate_bytes(status, MAX_STATUS_BYTES).as_bytes();
-    let mut out = Vec::with_capacity(1 + 2 + name.len() + 2 + status.len());
-    out.push(PROFILE_V1);
-    out.extend_from_slice(&(name.len() as u16).to_be_bytes());
-    out.extend_from_slice(name);
-    out.extend_from_slice(&(status.len() as u16).to_be_bytes());
-    out.extend_from_slice(status);
+    let prekey = mlkem_prekey.unwrap_or(&[]);
+    let mut out = Vec::with_capacity(1 + 2 + name.len() + 2 + status.len() + 2 + prekey.len());
+    out.push(PROFILE_V2);
+    write_field(&mut out, name);
+    write_field(&mut out, status);
+    write_field(&mut out, prekey);
     out
 }
 
 /// Декодировать app_data в [`Profile`]. Порядок: пустой буфер → пустой
-/// профиль; тег `0x01` + валидные длины → v1; иначе (или при
+/// профиль; тег `0x02` → v2; тег `0x01` → v1 (пре-ключ `None`); иначе (или при
 /// несоответствии длин) → legacy-fallback (весь буфер = имя UTF-8 lossy,
-/// статус пуст). Никогда не паникует.
+/// статус пуст, пре-ключ `None`). Никогда не паникует.
 pub fn decode(app_data: &[u8]) -> Profile {
     if app_data.is_empty() {
         return Profile::default();
     }
-    if app_data[0] == PROFILE_V1 {
-        if let Some(p) = decode_v1(&app_data[1..]) {
-            return p;
+    match app_data[0] {
+        PROFILE_V2 => {
+            if let Some(p) = decode_v2(&app_data[1..]) {
+                return p;
+            }
         }
-        // Тег совпал, но тело битое — legacy-fallback ниже.
+        PROFILE_V1 => {
+            if let Some(p) = decode_v1(&app_data[1..]) {
+                return p;
+            }
+        }
+        _ => {}
     }
+    // Тег не распознан / тело битое — legacy-fallback.
     Profile {
         name: String::from_utf8_lossy(app_data).into_owned(),
         status: String::new(),
+        mlkem_prekey: None,
     }
 }
 
@@ -95,6 +128,30 @@ fn decode_v1(body: &[u8]) -> Option<Profile> {
     Some(Profile {
         name: String::from_utf8_lossy(name).into_owned(),
         status: String::from_utf8_lossy(status).into_owned(),
+        mlkem_prekey: None,
+    })
+}
+
+/// Разобрать тело v2 (v1-поля + `[u16 prekey_len][prekey]`). Неверная длина
+/// пре-ключа ⇒ `mlkem_prekey = None` (fail-safe), профиль остаётся валиден.
+fn decode_v2(body: &[u8]) -> Option<Profile> {
+    let mut cursor = 0usize;
+    let name = read_field(body, &mut cursor)?;
+    let status = read_field(body, &mut cursor)?;
+    let prekey = read_field(body, &mut cursor)?;
+    if cursor != body.len() {
+        return None;
+    }
+    let mlkem_prekey = match prekey.len() {
+        0 => None,
+        MLKEM1024_EK_LEN => Some(prekey.to_vec()),
+        // Неверная длина: игнорируем пре-ключ, но профиль (name/status) валиден.
+        _ => None,
+    };
+    Some(Profile {
+        name: String::from_utf8_lossy(name).into_owned(),
+        status: String::from_utf8_lossy(status).into_owned(),
+        mlkem_prekey,
     })
 }
 
@@ -119,34 +176,74 @@ fn read_field<'a>(buf: &'a [u8], cursor: &mut usize) -> Option<&'a [u8]> {
 mod tests {
     use super::*;
 
+    /// Валидный пре-ключ-заполнитель (детерминированные 1568B).
+    fn fake_prekey() -> Vec<u8> {
+        (0..MLKEM1024_EK_LEN).map(|i| (i % 251) as u8).collect()
+    }
+
     #[test]
-    fn round_trip_name_and_status() {
-        let enc = encode("Алиса", "на связи 🛰");
+    fn round_trip_name_status_prekey() {
+        let pk = fake_prekey();
+        let enc = encode("Алиса", "на связи 🛰", Some(&pk));
         let dec = decode(&enc);
         assert_eq!(dec.name, "Алиса");
         assert_eq!(dec.status, "на связи 🛰");
+        assert_eq!(dec.mlkem_prekey.as_deref(), Some(pk.as_slice()));
     }
 
     #[test]
-    fn round_trip_empty_status() {
-        let enc = encode("bob", "");
+    fn round_trip_no_prekey() {
+        let enc = encode("bob", "", None);
         let dec = decode(&enc);
         assert_eq!(dec.name, "bob");
         assert_eq!(dec.status, "");
+        assert_eq!(dec.mlkem_prekey, None);
     }
 
     #[test]
-    fn golden_vector_v1() {
-        // "ab" (name) + "" (status): тег 0x01, len=2 "ab", len=0.
+    fn golden_vector_v2_no_prekey() {
+        // "ab" (name) + "" (status) + no prekey: тег 0x02, len=2 "ab", len=0, len=0.
         assert_eq!(
-            encode("ab", ""),
-            vec![0x01, 0x00, 0x02, b'a', b'b', 0x00, 0x00]
+            encode("ab", "", None),
+            vec![0x02, 0x00, 0x02, b'a', b'b', 0x00, 0x00, 0x00, 0x00]
         );
-        // "a" + "hi": тег, 1 "a", 2 "hi".
+        // "a" + "hi" + no prekey.
         assert_eq!(
-            encode("a", "hi"),
-            vec![0x01, 0x00, 0x01, b'a', 0x00, 0x02, b'h', b'i']
+            encode("a", "hi", None),
+            vec![0x02, 0x00, 0x01, b'a', 0x00, 0x02, b'h', b'i', 0x00, 0x00]
         );
+    }
+
+    #[test]
+    fn golden_vector_v2_prekey_framing() {
+        // Пре-ключ из 3 байт (тест только framing длины, не крипто).
+        let enc = encode("x", "", Some(&[0xAA, 0xBB, 0xCC]));
+        assert_eq!(
+            enc,
+            vec![0x02, 0x00, 0x01, b'x', 0x00, 0x00, 0x00, 0x03, 0xAA, 0xBB, 0xCC]
+        );
+    }
+
+    #[test]
+    fn prekey_wrong_length_ignored_profile_valid() {
+        // v2 с пре-ключом неверной длины (3B ≠ 1568) ⇒ mlkem_prekey None,
+        // name/status целы.
+        let enc = encode("carol", "hi", Some(&[1, 2, 3]));
+        let dec = decode(&enc);
+        assert_eq!(dec.name, "carol");
+        assert_eq!(dec.status, "hi");
+        assert_eq!(dec.mlkem_prekey, None);
+    }
+
+    #[test]
+    fn decode_v1_still_supported() {
+        // Прежний v1-байт-формат (тег 0x01, без prekey-поля) читается,
+        // пре-ключ None. Собираем v1 вручную (encode больше его не эмитит).
+        let v1 = vec![0x01, 0x00, 0x03, b'i', b'v', b'a', 0x00, 0x00];
+        let dec = decode(&v1);
+        assert_eq!(dec.name, "iva");
+        assert_eq!(dec.status, "");
+        assert_eq!(dec.mlkem_prekey, None);
     }
 
     #[test]
@@ -156,6 +253,7 @@ mod tests {
         let dec = decode(legacy);
         assert_eq!(dec.name, "carol");
         assert_eq!(dec.status, "");
+        assert_eq!(dec.mlkem_prekey, None);
     }
 
     #[test]
@@ -167,20 +265,28 @@ mod tests {
     fn truncation_respects_char_boundary() {
         // Многобайтовые символы: обрезка не рвёт UTF-8.
         let long_name = "я".repeat(100); // 200 байт > MAX_NAME_BYTES(128)
-        let enc = encode(&long_name, "");
+        let enc = encode(&long_name, "", None);
         let dec = decode(&enc);
         assert!(dec.name.len() <= MAX_NAME_BYTES);
-        // Все символы целы (нет replacement char от рваного UTF-8).
         assert!(!dec.name.contains('\u{FFFD}'));
         assert!(long_name.starts_with(&dec.name));
     }
 
     #[test]
-    fn corrupt_v1_body_falls_back_to_legacy() {
-        // Тег 0x01, но объявленная длина имени вылезает за буфер.
-        let corrupt = vec![0x01, 0xFF, 0xFF, b'x'];
+    fn corrupt_v2_body_falls_back_to_legacy() {
+        // Тег 0x02, но объявленная длина имени вылезает за буфер.
+        let corrupt = vec![0x02, 0xFF, 0xFF, b'x'];
         let dec = decode(&corrupt);
-        // Fallback: весь буфер как lossy-name, без паники.
         assert_eq!(dec.status, "");
+        assert_eq!(dec.mlkem_prekey, None);
+    }
+
+    #[test]
+    fn real_prekey_length_roundtrip() {
+        // Полноразмерный (1568B) пре-ключ проходит round-trip как Some.
+        let pk = fake_prekey();
+        assert_eq!(pk.len(), MLKEM1024_EK_LEN);
+        let dec = decode(&encode("d", "s", Some(&pk)));
+        assert_eq!(dec.mlkem_prekey.as_deref(), Some(pk.as_slice()));
     }
 }

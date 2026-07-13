@@ -1765,6 +1765,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // ключей; `&me` в существующих call-сайтах коэрсится в &PrivateIdentity.
     let me = Arc::new(me);
 
+    // PQ-BODY-1 B.3: статический ML-KEM-1024 офлайн пре-ключ этого узла —
+    // детерминирован из identity-seed, вычисляется ОДИН раз (keygen не бесплатен)
+    // и объявляется во ВСЕХ self-announce'ах (`profile::encode`). По нему
+    // отправитель запечатывает офлайн PQ-конверт, когда мы офлайн (P3-C). dk
+    // (приватный) здесь не нужен — воссоздаётся на приёме из своего seed (P3-D).
+    let (_offline_dk, my_mlkem_prekey) =
+        min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
+
     let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
     let path_ttl = Duration::from_secs(config.path.ttl_secs);
     let our_transport_id = me.public().hash();
@@ -1809,7 +1817,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // (тик/propagation/PathRequest-reply/ResolveContact) ⇒ они байт-идентичны.
     // Источник статуса — Android ProfileStore (push после старта + при edit).
     let mut profile_status = String::new();
-    let mut announce_app_data = crate::profile::encode(&identity_name, &profile_status);
+    let mut announce_app_data =
+        crate::profile::encode(&identity_name, &profile_status, Some(&my_mlkem_prekey));
 
     // C-S3 SEC-8 anti-replay: in-memory NonceTracker (10k/1h) + persist
     // в `nonce_journal`. На boot восстанавливаем кэш за TTL (загружен в
@@ -2020,8 +2029,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // announce-тик несёт новый статус.
                                                     if let NodeCommand::SetProfileStatus { status } = command {
                                                         profile_status = status;
-                                                        announce_app_data =
-                                                            crate::profile::encode(&identity_name, &profile_status);
+                                                        announce_app_data = crate::profile::encode(
+                                                            &identity_name,
+                                                            &profile_status,
+                                                            Some(&my_mlkem_prekey),
+                                                        );
                                                         info!(
                                                             status_len = profile_status.len(),
                                                             "MSGR-PROFILE: self-статус обновлён"
