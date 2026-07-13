@@ -80,6 +80,7 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms() - 8 * 24 * 60 * 60 * 1000,
+            mlkem_prekey: None,
         })
         .unwrap();
     let cancel = CancellationToken::new();

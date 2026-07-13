@@ -305,6 +305,7 @@ impl Store {
             (16, include_str!("migrations/0016_inbound_spool.sql")),
             (17, include_str!("migrations/0017_attachments.sql")),
             (18, include_str!("migrations/0018_roster_blocks.sql")),
+            (19, include_str!("migrations/0019_known_dest_prekey.sql")),
         ];
         for &(version, sql) in MIGRATIONS {
             if current < version {
@@ -551,7 +552,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 18);
+        assert_eq!(v, 19);
     }
 
     #[test]
@@ -613,7 +614,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 18);
+        assert_eq!(v, 19);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -645,7 +646,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 18);
+        assert_eq!(v, 19);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
@@ -684,7 +685,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 18);
+        assert_eq!(v, 19);
         // Колонки content/title существуют и NULL для legacy строки.
         let content: Option<Vec<u8>> = s
             .conn
@@ -737,7 +738,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 18);
+        assert_eq!(v, 19);
         // Старые данные v3 выжили.
         let payload: Vec<u8> = s
             .conn
@@ -798,7 +799,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 18);
+        assert_eq!(v, 19);
         // Старые v4-строки выжили.
         let payload: Vec<u8> = s
             .conn
@@ -873,7 +874,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 18);
+        assert_eq!(v, 19);
         // Старая v13-строка mls_state выжила.
         let mls_blob: Vec<u8> = s
             .conn
@@ -901,6 +902,70 @@ mod tests {
             )
             .unwrap();
         assert_eq!(idx_count, 1);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn migrate_upgrades_v18_to_v19() {
+        // PQ-BODY-1 P3-C: БД, оставленная v18-бинарником со строкой в
+        // known_destinations (до колонки пре-ключа). После миграции до v19
+        // строка выживает, новая колонка mlkem_prekey = NULL (пир анонсировался
+        // до апгрейда ⇒ офлайн PQ-путь недоступен, честный None).
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
+            for (n, sql) in [
+                (1, include_str!("migrations/0001_init.sql")),
+                (2, include_str!("migrations/0002_send_id.sql")),
+                (3, include_str!("migrations/0003_outbox_plaintext.sql")),
+                (4, include_str!("migrations/0004_propagation_queue.sql")),
+                (5, include_str!("migrations/0005_ephemeral_ttl.sql")),
+                (6, include_str!("migrations/0006_nonce_journal.sql")),
+                (7, include_str!("migrations/0007_reply_quote.sql")),
+                (8, include_str!("migrations/0008_read_receipts.sql")),
+                (9, include_str!("migrations/0009_reactions.sql")),
+                (10, include_str!("migrations/0010_rosters.sql")),
+                (11, include_str!("migrations/0011_roster_posts.sql")),
+                (12, include_str!("migrations/0012_edit_delete.sql")),
+                (13, include_str!("migrations/0013_mls_state.sql")),
+                (14, include_str!("migrations/0014_mls_groups.sql")),
+                (15, include_str!("migrations/0015_group_inbox.sql")),
+                (16, include_str!("migrations/0016_inbound_spool.sql")),
+                (17, include_str!("migrations/0017_attachments.sql")),
+                (18, include_str!("migrations/0018_roster_blocks.sql")),
+            ] {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    rusqlite::params![n],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO known_destinations \
+                 (dest_hash, identity_pub, next_hop, hops, last_seen_ms) \
+                 VALUES (?1, ?2, NULL, 0, 18000)",
+                rusqlite::params![&[0x22u8; 16][..], &[0x33u8; 64][..]],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&tmp, None).expect("re-open after v18");
+        let v: i64 = s
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 19);
+        // Старая строка выжила, новая колонка = NULL (точечный lookup + load_all).
+        assert!(s.known_dest_prekey([0x22u8; 16]).unwrap().is_none());
+        let loaded = s.known_dest_load_all().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].dest_hash, [0x22u8; 16]);
+        assert_eq!(loaded[0].identity_pub, vec![0x33u8; 64]);
+        assert!(loaded[0].mlkem_prekey.is_none());
         let _ = std::fs::remove_file(&tmp);
     }
 

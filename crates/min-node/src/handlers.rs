@@ -120,12 +120,18 @@ pub fn handle_incoming_announce(
                 // восстановит BOUND identity. pub_id из verify() всегда bound,
                 // потому hybrid_bytes() = Some; иначе пропускаем persist.
                 if let Some(identity_pub) = pub_id.hybrid_bytes() {
+                    // PQ-BODY-1 P3-C: извлекаем офлайн ML-KEM пре-ключ из
+                    // v2-профиля. Длина уже провалидирована в `profile::decode`
+                    // (Some только при ровно `MLKEM1024_EK_LEN`) ⇒ persist'им
+                    // как есть; None — legacy/v1 announce (нет офлайн PQ-пути).
+                    let mlkem_prekey = crate::profile::decode(&announce.app_data).mlkem_prekey;
                     let entry = min_store::known_dest::KnownDest {
                         dest_hash: announce.destination_hash,
                         identity_pub,
                         next_hop: announce.transport_id,
                         hops: announce.hops,
                         last_seen_ms: clock.unix_ms_i64(),
+                        mlkem_prekey,
                     };
                     if let Err(e) = s.known_dest_upsert(&entry) {
                         warn!(error = %e, "known_dest_upsert failed");
