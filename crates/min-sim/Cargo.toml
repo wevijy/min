@@ -22,6 +22,13 @@ rand = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
+hex = { workspace = true }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1"
+toml = "0.9.6"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+
+[[example]]
+name = "run_scenario"

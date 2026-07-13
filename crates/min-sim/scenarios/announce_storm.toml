@@ -1,0 +1,17 @@
+# Announce-шторм: полный mesh из 20 узлов, без полезной нагрузки.
+# Вопрос: как растёт bytes_on_wire / CPU (verify-опы) с N при PQ-announce.
+# Sweep: --set nodes=50 (внимание: CPU прогона растёт ~N·deg).
+schema_version = 1
+name = "announce_storm"
+seed = 42
+nodes = 20
+duration_ms = 60000
+
+[topology]
+kind = "full_mesh"
+
+[link]
+preset = "wifi_adhoc"
+
+[node_config]
+self_announce_interval_secs = 5

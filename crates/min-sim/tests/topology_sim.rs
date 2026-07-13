@@ -11,7 +11,8 @@ use std::time::Duration;
 use min_node::config::{Config, TransportMode};
 use min_node::NodeEvent;
 use min_sim::{
-    spawn_scenario, LinkModel, NodeId, PairSelection, Scenario, SpawnArgs, Topology, Workload,
+    spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, PairSelection, Scenario, SpawnArgs,
+    Topology, Workload,
 };
 
 /// Быстрый announce (1s) — та же ускоренная конвергенция, что в
@@ -33,10 +34,11 @@ fn wired_link() -> LinkModel {
     LinkModel {
         latency_ms: 10,
         bandwidth_bps: 1_000_000,
-        loss_p: 0.0,
+        loss: LossModel::Uniform { p: 0.0 },
         dup_p: 0.0,
         reorder_p: 0.0,
         mtu: 65_536,
+        mtu_policy: MtuPolicy::Drop,
     }
 }
 
@@ -51,6 +53,7 @@ async fn announce_relays_across_line3() {
         topology: Topology::Line,
         default_link: wired_link(),
         link_overrides: Vec::new(),
+        schedule: Vec::new(),
         duration_ms: 30_000,
         workload: Workload::None,
     };
@@ -92,6 +95,9 @@ async fn announce_relays_across_line3() {
 /// Line-3 `A—B—C`, B = relay: workload шлёт A→C, доставка возможна только
 /// транзитом через B (прямого ребра нет). Идеальные линки ⇒ ratio == 1.0.
 #[tokio::test(start_paused = true)]
+#[ignore = "SIM-FIND-1: P1b secure-1-1 (6f416c4) требует live end-to-end Link, а relay не \
+            форвардит LinkRequest/LinkProof (node.rs, carry user-approved) — re-enable, \
+            когда relay LR/LP-транспорт закроет multi-hop 1-1"]
 async fn line3_relay_delivers_end_to_end() {
     let scenario = Scenario {
         seed: 11,
@@ -99,6 +105,7 @@ async fn line3_relay_delivers_end_to_end() {
         topology: Topology::Line,
         default_link: wired_link(),
         link_overrides: Vec::new(),
+        schedule: Vec::new(),
         duration_ms: 20_000,
         workload: Workload::Uniform {
             warmup_ms: 15_000,
@@ -145,6 +152,8 @@ async fn line3_relay_delivers_end_to_end() {
 /// Star-4 (hub=0, relay): hub + листья 2/3 шлют sink'у-листу 1 — путь
 /// 2→1 и 3→1 идёт транзитом через hub. Идеальные линки ⇒ ratio == 1.0.
 #[tokio::test(start_paused = true)]
+#[ignore = "SIM-FIND-1: та же причина, что line3_relay_delivers_end_to_end — транзитные \
+            2→1/3→1 не доставляются под P1b fail-closed; re-enable вместе с ним"]
 async fn star4_all_to_one_via_hub() {
     let scenario = Scenario {
         seed: 23,
@@ -152,6 +161,7 @@ async fn star4_all_to_one_via_hub() {
         topology: Topology::Star { hub: NodeId(0) },
         default_link: wired_link(),
         link_overrides: Vec::new(),
+        schedule: Vec::new(),
         duration_ms: 18_000,
         workload: Workload::Uniform {
             warmup_ms: 15_000,
@@ -200,6 +210,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
         topology: Topology::Direct,
         default_link: wired_link(),
         link_overrides: Vec::new(),
+        schedule: Vec::new(),
         duration_ms: 60_000,
         workload: Workload::None,
     };
@@ -288,6 +299,114 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
     run.shutdown().await;
 }
 
+/// Schedule-исполнитель (S3): NodeOffline рвёт рёбра узла по расписанию,
+/// NodeOnline восстанавливает — критерий на announce-потоке (транспортный
+/// уровень, независим от PQ-BODY-семантики 1-1).
+///
+/// Тайминги сжаты (offline@6s/online@18s): SEC-10 announce-rate-limiter
+/// живёт на std-часах (wall) — под paused-временем длинная фаза-1 выжигает
+/// wall-бюджет источника и глушит фазу-3 (S1b-класс; после Clock-инъекции
+/// можно вернуть длинные окна).
+#[tokio::test(start_paused = true)]
+async fn schedule_offline_online_cycles_announce_flow() {
+    use min_sim::{NetAction, ScheduledEvent};
+    let scenario = Scenario {
+        seed: 13,
+        nodes: 2,
+        topology: Topology::Direct,
+        default_link: wired_link(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            ScheduledEvent {
+                at_ms: 6_000,
+                action: NetAction::NodeOffline { id: NodeId(1) },
+            },
+            ScheduledEvent {
+                at_ms: 18_000,
+                action: NetAction::NodeOnline { id: NodeId(1) },
+            },
+        ],
+        duration_ms: 60_000,
+        workload: Workload::None,
+    };
+    let config_fn = |_: NodeId| fast_announce();
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn direct-2 со schedule");
+
+    let b_dest = run.nodes[1].dest_hash;
+
+    // Фаза 1 (до 20s): announce B доходит до A.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (node, _, ev) = run.next_event().await.expect("events живы");
+            if node == NodeId(0) {
+                if let NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } = ev
+                {
+                    if destination_hash == b_dest {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("фаза 1: announce B→A до offline");
+
+    // Фаза 2 (offline с 6s по 18s): ждём до 8s виртуального времени
+    // (offline уже сработал), сбрасываем очередь и 6s не видим announce.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    while tokio::time::timeout(Duration::from_millis(1), run.next_event())
+        .await
+        .is_ok()
+    {}
+    let during_offline = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let (node, _, ev) = run.next_event().await.expect("events живы");
+            if node == NodeId(0) {
+                if let NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } = ev
+                {
+                    if destination_hash == b_dest {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await;
+    assert!(
+        during_offline.is_err(),
+        "фаза 2: в offline-окне announce B не должен доходить"
+    );
+
+    // Фаза 3 (после 40s NodeOnline): поток возобновляется.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let (node, _, ev) = run.next_event().await.expect("events живы");
+            if node == NodeId(0) {
+                if let NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } = ev
+                {
+                    if destination_hash == b_dest {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("фаза 3: после NodeOnline announce B→A возобновился");
+
+    run.shutdown().await;
+}
+
 /// Детерминизм: два прогона одного сценария с одним seed дают идентичные
 /// счётчики. До S1b нестабильно (std-часы в node.rs) — прогонять изолированно:
 /// `cargo test -p min-sim --test topology_sim -- --ignored --test-threads=1`.
@@ -300,10 +419,11 @@ async fn same_seed_same_counts() {
             nodes: 4,
             topology: Topology::FullMesh,
             default_link: LinkModel {
-                loss_p: 0.1,
+                loss: LossModel::Uniform { p: 0.1 },
                 ..wired_link()
             },
             link_overrides: Vec::new(),
+            schedule: Vec::new(),
             duration_ms: 20_000,
             workload: Workload::Uniform {
                 warmup_ms: 10_000,

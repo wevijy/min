@@ -9,7 +9,7 @@
 //! Требования к рантайму — те же, что у всего крейта: current-thread +
 //! `start_paused = true` (см. crate-level docs).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
@@ -22,9 +22,11 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::link::LinkModel;
 use crate::net::{NodeId, SimNet};
 use crate::report::{LatencyStats, RunReport, WorkloadReport};
-use crate::scenario::{PairSelection, Scenario, Workload};
+use crate::scenario::{NetAction, PairSelection, Scenario, ScheduledEvent, Workload};
+use crate::trace::{TraceEvent, TraceRecord, TraceSink};
 
 /// Ёмкость bounded event-канала каждого узла. Дефолтные 256 (как в ручных
 /// тестах) на N узлов с нагрузкой приводят к try_send-drop'ам внутри
@@ -66,6 +68,7 @@ pub struct SimRun {
     scenario: Scenario,
     agg_rx: mpsc::UnboundedReceiver<(NodeId, u64, NodeEvent)>,
     e2e: Option<WorkloadReport>,
+    trace: Option<TraceSink>,
 }
 
 /// Построить сеть по сценарию и заспавнить `node_loop` каждого узла.
@@ -125,13 +128,58 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         });
     }
 
+    spawn_schedule_executor(&net, &scenario)?;
+
     Ok(SimRun {
         net,
         nodes,
         scenario,
         agg_rx,
         e2e: None,
+        trace: None,
     })
+}
+
+/// Исполнитель [`ScheduledEvent`]-расписания: отдельная задача, спит до
+/// `at_ms` (виртуально) и дёргает `SimNet::connect/disconnect`. NodeOffline
+/// рвёт все топологические рёбра узла; NodeOnline восстанавливает их, кроме
+/// рёбер к узлам, которые сами в офлайне.
+fn spawn_schedule_executor(net: &SimNet, scenario: &Scenario) -> anyhow::Result<()> {
+    if scenario.schedule.is_empty() {
+        return Ok(());
+    }
+    let topo_edges: Vec<(NodeId, NodeId, LinkModel)> = scenario.resolved_edges()?;
+    let mut schedule: Vec<ScheduledEvent> = scenario.schedule.clone();
+    schedule.sort_by_key(|ev| ev.at_ms);
+    let net = net.clone();
+    tokio::spawn(async move {
+        let start = tokio::time::Instant::now();
+        let mut offline: HashSet<NodeId> = HashSet::new();
+        for ev in schedule {
+            tokio::time::sleep_until(start + Duration::from_millis(ev.at_ms)).await;
+            match ev.action {
+                NetAction::LinkUp { a, b, link } => net.connect(a, b, link),
+                NetAction::LinkDown { a, b } => net.disconnect(a, b),
+                NetAction::NodeOffline { id } => {
+                    offline.insert(id);
+                    for (a, b, _) in &topo_edges {
+                        if *a == id || *b == id {
+                            net.disconnect(*a, *b);
+                        }
+                    }
+                }
+                NetAction::NodeOnline { id } => {
+                    offline.remove(&id);
+                    for (a, b, link) in &topo_edges {
+                        if (*a == id || *b == id) && !offline.contains(a) && !offline.contains(b) {
+                            net.connect(*a, *b, *link);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 /// `NodeCommand::SendLxmf` с минимальным набором полей (без вложений/
@@ -183,19 +231,43 @@ impl SimRun {
         self.agg_rx.recv().await
     }
 
+    /// Подключить NDJSON-трейс (S4): sink получает и транспортные события
+    /// (`SimNet`: link_up/link_down/pkt), и app-уровень (lxmf_sent/
+    /// lxmf_delivered/announce_rx из workload-контура). Эмитит `node_up`
+    /// для всех узлов на момент подключения.
+    pub fn set_trace(&mut self, sink: TraceSink) {
+        let t = self.net.now_ms();
+        for handle in &self.nodes {
+            let _ = sink.send(TraceRecord {
+                t,
+                event: TraceEvent::NodeUp { node: handle.id.0 },
+            });
+        }
+        self.net.set_trace(sink.clone());
+        self.trace = Some(sink);
+    }
+
     /// Исполнить workload сценария и enforce'нуть `duration_ms`
     /// (в виртуальном времени — под `start_paused` возвращается сразу).
     pub async fn run(&mut self) -> anyhow::Result<()> {
         match self.scenario.workload.clone() {
             Workload::None => {
+                let trace = self.trace.clone();
+                let mut pending: HashMap<String, PendingSend> = HashMap::new();
+                let mut delivered = 0u64;
+                let mut latencies_ms: Vec<u64> = Vec::new();
                 let sleep = tokio::time::sleep(Duration::from_millis(self.scenario.duration_ms));
                 tokio::pin!(sleep);
                 loop {
                     tokio::select! {
                         _ = &mut sleep => break,
                         ev = self.agg_rx.recv() => {
-                            if ev.is_none() {
-                                break;
+                            match ev {
+                                Some(stamped) => Self::handle_event(
+                                    &mut pending, &mut delivered, &mut latencies_ms,
+                                    &trace, stamped,
+                                ),
+                                None => break,
                             }
                         }
                     }
@@ -222,6 +294,7 @@ impl SimRun {
         payload_bytes: usize,
         pairs: PairSelection,
     ) -> anyhow::Result<()> {
+        let trace = self.trace.clone();
         let mut rng = StdRng::seed_from_u64(self.scenario.seed ^ WORKLOAD_SEED_SALT);
         let mut pending: HashMap<String, PendingSend> = HashMap::new();
         let mut sent: u64 = 0;
@@ -229,9 +302,32 @@ impl SimRun {
         let mut latencies_ms: Vec<u64> = Vec::new();
         let mut round_robin: usize = 0;
 
-        tokio::time::sleep(Duration::from_millis(warmup_ms)).await;
-        // Warmup-события (announce и пр.) для e2e-метрик не нужны.
-        while self.agg_rx.try_recv().is_ok() {}
+        // Warmup: события метрик не двигают (pending пуст), но проходят
+        // через handle_event ради trace-эмиссии (announce_rx конвергенции).
+        let warmup = tokio::time::sleep(Duration::from_millis(warmup_ms));
+        tokio::pin!(warmup);
+        loop {
+            tokio::select! {
+                _ = &mut warmup => break,
+                ev = self.agg_rx.recv() => {
+                    match ev {
+                        Some(stamped) => Self::handle_event(
+                            &mut pending, &mut delivered, &mut latencies_ms, &trace, stamped,
+                        ),
+                        None => break,
+                    }
+                }
+            }
+        }
+        while let Ok(stamped) = self.agg_rx.try_recv() {
+            Self::handle_event(
+                &mut pending,
+                &mut delivered,
+                &mut latencies_ms,
+                &trace,
+                stamped,
+            );
+        }
 
         // Окно отправок = duration_ms ПОСЛЕ warmup'а: warmup — конвергенция,
         // не часть бюджета нагрузки.
@@ -252,10 +348,22 @@ impl SimRun {
                 .send(cmd)
                 .await
                 .map_err(|_| anyhow::anyhow!("cmd-канал узла {sender:?} закрыт"))?;
+            let sent_at_ms = self.net.now_ms();
+            if let Some(sink) = &trace {
+                let _ = sink.send(TraceRecord {
+                    t: sent_at_ms,
+                    event: TraceEvent::LxmfSent {
+                        node: sender.0,
+                        send_id: send_id.clone(),
+                        to: recipient.0,
+                        bytes: payload_bytes as u64,
+                    },
+                });
+            }
             pending.insert(
                 send_id,
                 PendingSend {
-                    sent_at_ms: self.net.now_ms(),
+                    sent_at_ms,
                     recipient,
                 },
             );
@@ -268,8 +376,8 @@ impl SimRun {
                     _ = &mut period => break,
                     ev = self.agg_rx.recv() => {
                         match ev {
-                            Some(stamped) => Self::note_delivery(
-                                &mut pending, &mut delivered, &mut latencies_ms, stamped,
+                            Some(stamped) => Self::handle_event(
+                                &mut pending, &mut delivered, &mut latencies_ms, &trace, stamped,
                             ),
                             None => break,
                         }
@@ -286,8 +394,8 @@ impl SimRun {
                 _ = &mut grace => break,
                 ev = self.agg_rx.recv() => {
                     match ev {
-                        Some(stamped) => Self::note_delivery(
-                            &mut pending, &mut delivered, &mut latencies_ms, stamped,
+                        Some(stamped) => Self::handle_event(
+                            &mut pending, &mut delivered, &mut latencies_ms, &trace, stamped,
                         ),
                         None => break,
                     }
@@ -339,31 +447,58 @@ impl SimRun {
         }
     }
 
-    /// Матчинг входящего события против отправленных маркеров: доставка
-    /// засчитывается только адресату (`recipient`), латентность — по
-    /// коллектор-стемпу виртуального времени.
-    fn note_delivery(
+    /// Обработка входящего события: матчинг LXMF-доставки против
+    /// отправленных маркеров (засчитывается только адресату, латентность —
+    /// по коллектор-стемпу виртуального времени) + trace-эмиссия
+    /// announce_rx/lxmf_delivered.
+    fn handle_event(
         pending: &mut HashMap<String, PendingSend>,
         delivered: &mut u64,
         latencies_ms: &mut Vec<u64>,
+        trace: &Option<TraceSink>,
         (node, at_ms, event): (NodeId, u64, NodeEvent),
     ) {
-        let NodeEvent::LxmfReceived { content, .. } = event else {
-            return;
-        };
-        let Some(marker) = parse_marker(&content) else {
-            return;
-        };
-        let Some(entry) = pending.get(marker) else {
-            return;
-        };
-        if entry.recipient != node {
-            return;
+        match event {
+            NodeEvent::LxmfReceived { content, .. } => {
+                let Some(marker) = parse_marker(&content) else {
+                    return;
+                };
+                let Some(entry) = pending.get(marker) else {
+                    return;
+                };
+                if entry.recipient != node {
+                    return;
+                }
+                let latency_ms = at_ms.saturating_sub(entry.sent_at_ms);
+                if let Some(sink) = trace {
+                    let _ = sink.send(TraceRecord {
+                        t: at_ms,
+                        event: TraceEvent::LxmfDelivered {
+                            node: node.0,
+                            send_id: marker.to_string(),
+                            latency_ms,
+                        },
+                    });
+                }
+                pending.remove(marker);
+                *delivered += 1;
+                latencies_ms.push(latency_ms);
+            }
+            NodeEvent::AnnounceReceived {
+                destination_hash, ..
+            } => {
+                if let Some(sink) = trace {
+                    let _ = sink.send(TraceRecord {
+                        t: at_ms,
+                        event: TraceEvent::AnnounceRx {
+                            node: node.0,
+                            dest: hex::encode(destination_hash),
+                        },
+                    });
+                }
+            }
+            _ => {}
         }
-        let sent_at = entry.sent_at_ms;
-        pending.remove(marker);
-        *delivered += 1;
-        latencies_ms.push(at_ms.saturating_sub(sent_at));
     }
 
     /// Остановить все узлы и собрать итоговый отчёт.

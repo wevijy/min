@@ -1,0 +1,29 @@
+# Сходимость по хопам: цепочка из 8 узлов, все средние — relay.
+# Вопрос: time-to-first-delivery 0→7 (path-request/announce-конвергенция).
+# ВНИМАНИЕ SIM-FIND-1: под PQ-BODY-1 P1b (secure-default 1-1) доставка через
+# relay-хоп невозможна, пока LR/LP не релеятся — на таком дереве ratio=0.
+# Sweep: --set nodes=5 / --set link.loss_p=0.1
+schema_version = 1
+name = "line_convergence"
+seed = 7
+nodes = 8
+duration_ms = 60000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+latency_ms = 10
+
+[workload]
+kind = "uniform"
+warmup_ms = 30000
+period_ms = 5000
+payload_bytes = 64
+pairs = "fixed"
+fixed = [[0, 7]]
+
+[node_config]
+relay = [1, 2, 3, 4, 5, 6]
+self_announce_interval_secs = 1

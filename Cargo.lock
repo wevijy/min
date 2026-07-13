@@ -1716,14 +1716,18 @@ name = "min-sim"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "hex",
  "min-identity",
  "min-node",
  "min-store",
  "min-transport",
  "rand 0.8.6",
+ "serde",
+ "serde_json",
  "thiserror 1.0.69",
  "tokio",
  "tokio-util",
+ "toml",
  "tracing",
 ]
 

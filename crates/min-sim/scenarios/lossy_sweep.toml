@@ -1,0 +1,24 @@
+# Доставка под потерями: 2 узла напрямую, WAN-канал.
+# Sweep потерь: --set link.loss_p=0.0 … 0.3 (несколько прогонов).
+schema_version = 1
+name = "lossy_sweep"
+seed = 3
+nodes = 2
+duration_ms = 60000
+
+[topology]
+kind = "direct"
+
+[link]
+preset = "tcp_wan"
+loss_p = 0.1
+
+[workload]
+kind = "uniform"
+warmup_ms = 10000
+period_ms = 1000
+payload_bytes = 128
+pairs = "random"
+
+[node_config]
+self_announce_interval_secs = 1

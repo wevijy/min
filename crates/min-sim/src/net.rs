@@ -12,8 +12,9 @@ use tokio::sync::mpsc;
 
 use crate::clock::VirtualClock;
 use crate::interface::SimInterface;
-use crate::link::LinkModel;
+use crate::link::{LinkModel, MtuPolicy};
 use crate::report::SimReport;
+use crate::trace::{PktOutcome, TraceEvent, TraceRecord, TraceSink};
 
 /// Первый синтетический TCP-порт, используемый для кодирования [`NodeId`] в
 /// [`TransportAddr::Tcp`] (см. `synth_addr`/`id_of_addr`).
@@ -65,6 +66,19 @@ struct SimNetInner {
     rng: StdRng,
     clock: VirtualClock,
     report: SimReport,
+    /// S4: опциональный sink NDJSON-трейса (link_up/link_down/pkt).
+    trace: Option<TraceSink>,
+}
+
+impl SimNetInner {
+    fn emit_trace(&self, event: TraceEvent) {
+        if let Some(sink) = &self.trace {
+            let _ = sink.send(TraceRecord {
+                t: self.clock.now_ms(),
+                event,
+            });
+        }
+    }
 }
 
 /// Детерминированная сеть симулятора: граф узлов + модель каждого ребра.
@@ -94,8 +108,14 @@ impl SimNet {
                 rng: StdRng::seed_from_u64(seed),
                 clock: VirtualClock::start(),
                 report: SimReport::default(),
+                trace: None,
             })),
         }
+    }
+
+    /// Подключить sink NDJSON-трейса (S4). События до вызова не буферятся.
+    pub fn set_trace(&self, sink: TraceSink) {
+        self.inner.lock().expect("SimNet mutex poisoned").trace = Some(sink);
     }
 
     /// Зарегистрировать новый узел, вернуть его [`NodeId`] и подключённый
@@ -120,6 +140,7 @@ impl SimNet {
         inner.peers.entry(a).or_default().push(b);
         inner.peers.entry(b).or_default().push(a);
         inner.links.insert(edge_key(a, b), link);
+        inner.emit_trace(TraceEvent::LinkUp { a: a.0, b: b.0 });
         if let Some(tx) = inner.inboxes.get(&a) {
             let _ = tx.send(TransportEvent::PeerConnected(synth_addr_transport(b)));
         }
@@ -138,6 +159,7 @@ impl SimNet {
         if inner.links.remove(&edge_key(a, b)).is_none() {
             return;
         }
+        inner.emit_trace(TraceEvent::LinkDown { a: a.0, b: b.0 });
         if let Some(peers) = inner.peers.get_mut(&a) {
             peers.retain(|p| *p != b);
         }
@@ -243,15 +265,31 @@ impl SimNet {
                 .get(&edge_key(from, target))
                 .copied()
                 .unwrap_or_else(LinkModel::ideal);
-            if bytes.len() > link.mtu {
-                // S1: пакеты больше MTU считаются потерянными на транспортном
-                // уровне (фрагментация выше — min-resource/Resource-over-Link).
+            if bytes.len() > link.mtu && link.mtu_policy == MtuPolicy::Drop {
+                // Датаграммный канал: пакет больше MTU теряется. При
+                // `MtuPolicy::Fragment` пакет проходит — цену платит
+                // `LossModel::PerFragment` + serialization по полному объёму.
                 inner.report.lost += 1;
+                inner.emit_trace(TraceEvent::Pkt {
+                    from: from.0,
+                    to: target.0,
+                    bytes: bytes.len() as u64,
+                    outcome: PktOutcome::MtuDrop,
+                    delay_ms: 0,
+                });
                 return;
             }
-            let drop_pkt = inner.rng.gen_bool(link.loss_p.clamp(0.0, 1.0));
+            let loss_p = link.loss.packet_loss_p(bytes.len());
+            let drop_pkt = inner.rng.gen_bool(loss_p.clamp(0.0, 1.0));
             if drop_pkt {
                 inner.report.lost += 1;
+                inner.emit_trace(TraceEvent::Pkt {
+                    from: from.0,
+                    to: target.0,
+                    bytes: bytes.len() as u64,
+                    outcome: PktOutcome::Loss,
+                    delay_ms: 0,
+                });
                 (true, 0, 0)
             } else {
                 let base_delay = link.base_delay_ms(bytes.len());
@@ -271,14 +309,15 @@ impl SimNet {
         if drop_pkt {
             return;
         }
-        for _ in 0..copies {
+        for copy_idx in 0..copies {
             let net = self.clone();
             let payload = bytes.clone();
+            let is_dup = copy_idx > 0;
             tokio::spawn(async move {
                 if delay_ms > 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 }
-                net.deliver(from, target, payload, delay_ms);
+                net.deliver(from, target, payload, delay_ms, is_dup);
             });
         }
     }
@@ -288,11 +327,18 @@ impl SimNet {
     /// `Transport::broadcast` контракт и так принимает уже-un-framed байты,
     /// см. `min-transport/src/tcp_client.rs:send_raw` vs `try_parse_packet`)
     /// и положить в inbox адресата.
-    fn deliver(&self, from: NodeId, target: NodeId, bytes: Vec<u8>, latency_ms: u64) {
+    fn deliver(&self, from: NodeId, target: NodeId, bytes: Vec<u8>, latency_ms: u64, is_dup: bool) {
         let Some(packet) = min_transport::tcp_client::try_parse_packet(&bytes) else {
             tracing::warn!("min-sim: неразобранный пакет на доставке, drop");
             let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
             inner.report.lost += 1;
+            inner.emit_trace(TraceEvent::Pkt {
+                from: from.0,
+                to: target.0,
+                bytes: bytes.len() as u64,
+                outcome: PktOutcome::ParseDrop,
+                delay_ms: latency_ms,
+            });
             return;
         };
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
@@ -305,6 +351,17 @@ impl SimNet {
                 inner.report.delivered += 1;
                 inner.report.bytes_on_wire += bytes.len() as u64;
                 inner.report.latency_ms.push(latency_ms);
+                inner.emit_trace(TraceEvent::Pkt {
+                    from: from.0,
+                    to: target.0,
+                    bytes: bytes.len() as u64,
+                    outcome: if is_dup {
+                        PktOutcome::Dup
+                    } else {
+                        PktOutcome::Ok
+                    },
+                    delay_ms: latency_ms,
+                });
             }
         }
     }

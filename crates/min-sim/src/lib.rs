@@ -35,17 +35,32 @@
 //! и радио-модель/пресеты/schedule (S3).
 
 mod clock;
+pub mod geo;
 pub mod harness;
 mod interface;
 mod link;
 mod net;
+mod presets;
 mod report;
 mod scenario;
+pub mod scenario_file;
+pub mod trace;
 
 pub use clock::VirtualClock;
+pub use geo::{derive_link, topology_from_positions, DeriveLink, Position, RadioProfile};
 pub use harness::{plain_send_lxmf, spawn_scenario, SimNodeHandle, SimRun, SpawnArgs};
 pub use interface::SimInterface;
-pub use link::LinkModel;
+pub use link::{LinkModel, LossModel, MtuPolicy};
 pub use net::{NodeId, SimNet};
+pub use presets::{BLE_FRAG_HEADER, BLE_MTU, LORA_MTU};
 pub use report::{LatencyStats, RunReport, SimReport, WorkloadReport};
-pub use scenario::{LinkOverride, PairSelection, Scenario, ScenarioError, Topology, Workload};
+pub use scenario::{
+    LinkOverride, NetAction, PairSelection, Scenario, ScenarioError, ScheduledEvent, Topology,
+    Workload,
+};
+pub use scenario_file::{
+    load_scenario_str, load_scenario_value, set_toml_path, LoadedScenario, ScenarioFileError,
+};
+pub use trace::{
+    PktOutcome, SummaryJson, TraceEvent, TraceRecord, TraceSink, TransportSummary, SCHEMA_VERSION,
+};

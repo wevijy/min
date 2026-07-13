@@ -1,0 +1,19 @@
+# Цена PQ-раздува на BLE: 2 узла, BLE-профиль (MTU 185, потери на фрагмент —
+# потеря одного фрагмента убивает пакет: PQ-announce ~5428B ≈ 31 фрагмент ⇒
+# p_pkt ≈ 0.47 при p_frag=0.02). Смотреть: bytes_on_wire, transport.lost,
+# частоту announce_rx в trace.ndjson.
+# Sweep: --set link.p_frag=0.005 … 0.05
+schema_version = 1
+name = "ble_pq_overhead"
+seed = 9
+nodes = 2
+duration_ms = 120000
+
+[topology]
+kind = "direct"
+
+[link]
+preset = "ble"
+
+[node_config]
+self_announce_interval_secs = 5

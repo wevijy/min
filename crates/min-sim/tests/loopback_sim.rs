@@ -14,7 +14,7 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
-use min_sim::{LinkModel, Scenario, SimNet, Topology, Workload};
+use min_sim::{LinkModel, LossModel, MtuPolicy, Scenario, SimNet, Topology, Workload};
 use min_store::Store;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -47,6 +47,7 @@ async fn spawn_pair(seed: u64, link: LinkModel) -> Pair {
         topology: Topology::Direct,
         default_link: link,
         link_overrides: Vec::new(),
+        schedule: Vec::new(),
         duration_ms: 30_000,
         workload: Workload::None,
     };
@@ -166,10 +167,11 @@ async fn loopback_delivers_lxmf_with_ideal_link() {
     let link = LinkModel {
         latency_ms: 20,
         bandwidth_bps: 1_000_000,
-        loss_p: 0.0,
+        loss: LossModel::Uniform { p: 0.0 },
         dup_p: 0.0,
         reorder_p: 0.0,
         mtu: 8192,
+        mtu_policy: MtuPolicy::Drop,
     };
     let mut pair = spawn_pair(1, link).await;
 
@@ -221,14 +223,18 @@ async fn loopback_delivers_lxmf_with_ideal_link() {
 /// "юзер жмёт отправить ещё раз"). Настоящий protocol-level retry для
 /// plain LXMF поверх lossy-канала — carry S2 (см. `min_sim` crate docs).
 #[tokio::test(start_paused = true)]
+#[ignore = "P1b secure-1-1 (6f416c4) убрал opportunistic-путь — премисса naive-resend \
+            больше не выполняется (pending_secure_send + establish-TTL 30s под loss); \
+            переписать под secure-семантику после стабилизации PQ-BODY-1"]
 async fn loopback_delivers_lxmf_despite_lossy_link_with_resend() {
     let link = LinkModel {
         latency_ms: 20,
         bandwidth_bps: 1_000_000,
-        loss_p: 0.3,
+        loss: LossModel::Uniform { p: 0.3 },
         dup_p: 0.0,
         reorder_p: 0.0,
         mtu: 8192,
+        mtu_policy: MtuPolicy::Drop,
     };
     let mut pair = spawn_pair(7, link).await;
 

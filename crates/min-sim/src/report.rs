@@ -27,7 +27,7 @@ impl SimReport {
 }
 
 /// Перцентили задержек (nearest-rank по отсортированной выборке).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct LatencyStats {
     pub count: u64,
     pub p50_ms: u64,
@@ -64,7 +64,7 @@ impl LatencyStats {
 /// Итог e2e-workload'а ([`crate::Workload`]): sent/delivered считаются по
 /// `send_id`-маркерам в payload'ах, задержки — в виртуальных мс от команды
 /// отправки до `NodeEvent::LxmfReceived` у адресата.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct WorkloadReport {
     pub sent: u64,
     pub delivered: u64,

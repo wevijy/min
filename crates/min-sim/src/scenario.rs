@@ -151,6 +151,32 @@ pub enum Workload {
     },
 }
 
+/// Событие расписания сети (S3): исполняется харнесом в виртуальное время
+/// `at_ms` от старта прогона. Ключ к сценариям offline/store-and-forward.
+#[derive(Debug, Clone)]
+pub struct ScheduledEvent {
+    pub at_ms: u64,
+    pub action: NetAction,
+}
+
+/// Действие над сетью в момент [`ScheduledEvent::at_ms`].
+#[derive(Debug, Clone)]
+pub enum NetAction {
+    /// Поднять ребро с данным линком (может отсутствовать в топологии).
+    LinkUp {
+        a: NodeId,
+        b: NodeId,
+        link: LinkModel,
+    },
+    /// Разорвать ребро.
+    LinkDown { a: NodeId, b: NodeId },
+    /// Узел уходит в офлайн: рвутся ВСЕ его рёбра из топологии.
+    NodeOffline { id: NodeId },
+    /// Узел возвращается: топологические рёбра восстанавливаются (кроме
+    /// рёбер к узлам, которые сами в офлайне).
+    NodeOnline { id: NodeId },
+}
+
 /// Ошибки валидации [`Scenario`].
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioError {
@@ -176,6 +202,8 @@ pub enum ScenarioError {
     DuplicateOverride { a: NodeId, b: NodeId },
     #[error("workload невалиден: {reason}")]
     InvalidWorkload { reason: String },
+    #[error("schedule ссылается на узел {node:?} вне диапазона 0..{nodes}")]
+    ScheduleOutOfRange { node: NodeId, nodes: u32 },
 }
 
 /// Дескриптор одного прогона симулятора.
@@ -196,11 +224,32 @@ pub struct Scenario {
     /// сценариев поверх `Scenario::build` — только ориентир для timeout'ов.
     pub duration_ms: u64,
     pub workload: Workload,
+    /// Расписание событий сети (offline/online, разрывы) — исполняется
+    /// харнесом в виртуальном времени.
+    pub schedule: Vec<ScheduledEvent>,
+}
+
+impl Default for Scenario {
+    /// Direct-2 с идеальным линком, 30s, без нагрузки — база для
+    /// `Scenario { ..., ..Default::default() }` в тестах/сценариях.
+    fn default() -> Self {
+        Self {
+            seed: 0,
+            nodes: 2,
+            topology: Topology::Direct,
+            default_link: LinkModel::ideal(),
+            link_overrides: Vec::new(),
+            duration_ms: 30_000,
+            workload: Workload::None,
+            schedule: Vec::new(),
+        }
+    }
 }
 
 impl Scenario {
-    /// Рёбра топологии с применёнными `link_overrides`.
-    fn resolved_edges(&self) -> Result<Vec<(NodeId, NodeId, LinkModel)>, ScenarioError> {
+    /// Рёбра топологии с применёнными `link_overrides` (для харнеса и
+    /// summary-метаданных runner'а).
+    pub fn resolved_edges(&self) -> Result<Vec<(NodeId, NodeId, LinkModel)>, ScenarioError> {
         let edges = self.topology.edges(self.nodes)?;
         let mut models: HashMap<(NodeId, NodeId), LinkModel> = edges
             .iter()
@@ -223,9 +272,31 @@ impl Scenario {
             .collect())
     }
 
-    /// Полная валидация без построения сети (топология + overrides + workload).
+    /// Полная валидация без построения сети (топология + overrides +
+    /// schedule + workload).
     pub fn validate(&self) -> Result<(), ScenarioError> {
         self.resolved_edges()?;
+        for ev in &self.schedule {
+            let check = |n: NodeId| -> Result<(), ScenarioError> {
+                if n.0 >= self.nodes {
+                    return Err(ScenarioError::ScheduleOutOfRange {
+                        node: n,
+                        nodes: self.nodes,
+                    });
+                }
+                Ok(())
+            };
+            match &ev.action {
+                NetAction::LinkUp { a, b, .. } | NetAction::LinkDown { a, b } => {
+                    check(*a)?;
+                    check(*b)?;
+                    if a == b {
+                        return Err(ScenarioError::SelfLoop { node: *a });
+                    }
+                }
+                NetAction::NodeOffline { id } | NetAction::NodeOnline { id } => check(*id)?,
+            }
+        }
         match &self.workload {
             Workload::None => Ok(()),
             Workload::Uniform {
@@ -370,6 +441,7 @@ mod tests {
             link_overrides: Vec::new(),
             duration_ms: 1_000,
             workload: Workload::None,
+            schedule: Vec::new(),
         }
     }
 

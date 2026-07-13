@@ -1,0 +1,590 @@
+//! S4: TOML-описание сценария → [`Scenario`]. Схема версионируется
+//! (`schema_version = 1`), незнакомые поля — ошибка (`deny_unknown_fields`).
+//!
+//! Пример:
+//! ```toml
+//! schema_version = 1
+//! name = "line_convergence"
+//! seed = 42
+//! nodes = 3
+//! duration_ms = 30000
+//!
+//! [topology]
+//! kind = "line"            # direct|line|ring|full_mesh|star|graph|positions
+//!
+//! [link]
+//! preset = "wifi_adhoc"    # база; поля ниже — точечный override
+//! loss_p = 0.05
+//!
+//! [workload]
+//! kind = "uniform"         # none|uniform
+//! warmup_ms = 15000
+//! period_ms = 2000
+//! payload_bytes = 64
+//! pairs = "random"         # random|fixed|all_to_one
+//!
+//! [node_config]
+//! relay = [1]              # NodeId с TransportMode::On
+//! self_announce_interval_secs = 1
+//! ```
+
+use serde::Deserialize;
+
+use crate::geo::{topology_from_positions, Position, RadioProfile};
+use crate::link::{LinkModel, LossModel, MtuPolicy};
+use crate::net::NodeId;
+use crate::scenario::{
+    LinkOverride, NetAction, PairSelection, Scenario, ScenarioError, ScheduledEvent, Topology,
+    Workload,
+};
+use crate::trace::SCHEMA_VERSION;
+
+/// Ошибки загрузки TOML-сценария.
+#[derive(Debug, thiserror::Error)]
+pub enum ScenarioFileError {
+    #[error("TOML parse: {0}")]
+    Toml(#[from] toml::de::Error),
+    #[error("schema_version {found} не поддерживается (ожидается {SCHEMA_VERSION})")]
+    UnsupportedVersion { found: u32 },
+    #[error("неизвестный preset канала: {0}")]
+    UnknownPreset(String),
+    #[error("неизвестный kind: {0}")]
+    UnknownKind(String),
+    #[error("невалидный сценарий-файл: {0}")]
+    Invalid(String),
+    #[error(transparent)]
+    Scenario(#[from] ScenarioError),
+}
+
+/// Результат загрузки: сценарий + node-конфиг-подсказки для runner'а.
+#[derive(Debug, Clone)]
+pub struct LoadedScenario {
+    pub name: String,
+    pub scenario: Scenario,
+    /// Узлы с `TransportMode::On` (relay).
+    pub relays: Vec<u32>,
+    /// Интервал self-announce для всех узлов (сек), если задан.
+    pub announce_interval_secs: Option<u64>,
+    /// Позиции узлов (для `summary.json`), если сценарий геометрический.
+    pub positions: Option<Vec<Position>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioFileRepr {
+    schema_version: u32,
+    name: String,
+    seed: u64,
+    nodes: u32,
+    duration_ms: u64,
+    topology: TopologyRepr,
+    #[serde(default)]
+    link: LinkRepr,
+    #[serde(default)]
+    link_override: Vec<LinkOverrideRepr>,
+    #[serde(default)]
+    workload: Option<WorkloadRepr>,
+    #[serde(default)]
+    schedule: Vec<ScheduleRepr>,
+    #[serde(default)]
+    radio: Option<RadioRepr>,
+    #[serde(default)]
+    node_config: NodeConfigRepr,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TopologyRepr {
+    kind: String,
+    hub: Option<u32>,
+    edges: Option<Vec<[u32; 2]>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkRepr {
+    preset: Option<String>,
+    latency_ms: Option<u64>,
+    bandwidth_bps: Option<u64>,
+    loss_p: Option<f64>,
+    frag_payload: Option<usize>,
+    p_frag: Option<f64>,
+    dup_p: Option<f64>,
+    reorder_p: Option<f64>,
+    mtu: Option<usize>,
+    mtu_policy: Option<String>,
+}
+
+impl LinkRepr {
+    fn resolve(&self) -> Result<LinkModel, ScenarioFileError> {
+        let mut link = match &self.preset {
+            Some(name) => LinkModel::preset_by_name(name)
+                .ok_or_else(|| ScenarioFileError::UnknownPreset(name.clone()))?,
+            None => LinkModel::ideal(),
+        };
+        if let Some(v) = self.latency_ms {
+            link.latency_ms = v;
+        }
+        if let Some(v) = self.bandwidth_bps {
+            link.bandwidth_bps = v;
+        }
+        match (self.loss_p, self.p_frag) {
+            (Some(_), Some(_)) => {
+                return Err(ScenarioFileError::Invalid(
+                    "loss_p и p_frag взаимоисключающие".into(),
+                ))
+            }
+            (Some(p), None) => link.loss = LossModel::Uniform { p },
+            (None, Some(p_frag)) => {
+                let frag_payload = self.frag_payload.ok_or_else(|| {
+                    ScenarioFileError::Invalid("p_frag требует frag_payload".into())
+                })?;
+                link.loss = LossModel::PerFragment {
+                    frag_payload,
+                    p_frag,
+                };
+            }
+            (None, None) => {
+                if let Some(frag_payload) = self.frag_payload {
+                    if let LossModel::PerFragment { p_frag, .. } = link.loss {
+                        link.loss = LossModel::PerFragment {
+                            frag_payload,
+                            p_frag,
+                        };
+                    } else {
+                        return Err(ScenarioFileError::Invalid(
+                            "frag_payload без p_frag поверх плоской базы".into(),
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(v) = self.dup_p {
+            link.dup_p = v;
+        }
+        if let Some(v) = self.reorder_p {
+            link.reorder_p = v;
+        }
+        if let Some(v) = self.mtu {
+            link.mtu = v;
+        }
+        if let Some(policy) = &self.mtu_policy {
+            link.mtu_policy = match policy.as_str() {
+                "drop" => MtuPolicy::Drop,
+                "fragment" => MtuPolicy::Fragment,
+                other => {
+                    return Err(ScenarioFileError::UnknownKind(format!(
+                        "mtu_policy: {other}"
+                    )))
+                }
+            };
+        }
+        Ok(link)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkOverrideRepr {
+    a: u32,
+    b: u32,
+    link: LinkRepr,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkloadRepr {
+    kind: String,
+    #[serde(default)]
+    warmup_ms: u64,
+    period_ms: Option<u64>,
+    payload_bytes: Option<usize>,
+    pairs: Option<String>,
+    fixed: Option<Vec<[u32; 2]>>,
+    sink: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleRepr {
+    at_ms: u64,
+    action: String,
+    a: Option<u32>,
+    b: Option<u32>,
+    node: Option<u32>,
+    link: Option<LinkRepr>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RadioRepr {
+    #[serde(default)]
+    link: LinkRepr,
+    max_range_m: f64,
+    #[serde(default = "default_loss_floor")]
+    loss_floor: f64,
+    #[serde(default = "default_loss_ceil")]
+    loss_ceil: f64,
+    #[serde(default = "default_loss_exp")]
+    loss_exp: f64,
+    positions: Vec<[f64; 2]>,
+}
+
+fn default_loss_floor() -> f64 {
+    0.01
+}
+fn default_loss_ceil() -> f64 {
+    0.5
+}
+fn default_loss_exp() -> f64 {
+    2.0
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeConfigRepr {
+    #[serde(default)]
+    relay: Vec<u32>,
+    self_announce_interval_secs: Option<u64>,
+}
+
+fn edge(a: u32, b: u32) -> (NodeId, NodeId) {
+    (NodeId(a), NodeId(b))
+}
+
+/// Загрузить сценарий из TOML-строки.
+pub fn load_scenario_str(toml_str: &str) -> Result<LoadedScenario, ScenarioFileError> {
+    let repr: ScenarioFileRepr = toml::from_str(toml_str)?;
+    load_from_repr(repr)
+}
+
+/// Загрузить из уже распарсенного `toml::Value` (runner применяет `--set`
+/// поверх Value до десериализации).
+pub fn load_scenario_value(value: toml::Value) -> Result<LoadedScenario, ScenarioFileError> {
+    let repr: ScenarioFileRepr = value.try_into().map_err(ScenarioFileError::Toml)?;
+    load_from_repr(repr)
+}
+
+/// Применить `--set key.path=value` к TOML-дереву (для sweep'ов). Значение
+/// парсится как TOML-скаляр (int → float → bool → string).
+pub fn set_toml_path(
+    root: &mut toml::Value,
+    dotted: &str,
+    raw: &str,
+) -> Result<(), ScenarioFileError> {
+    let scalar: toml::Value = if let Ok(v) = raw.parse::<i64>() {
+        toml::Value::Integer(v)
+    } else if let Ok(v) = raw.parse::<f64>() {
+        toml::Value::Float(v)
+    } else if let Ok(v) = raw.parse::<bool>() {
+        toml::Value::Boolean(v)
+    } else {
+        toml::Value::String(raw.to_string())
+    };
+    let mut cursor = root;
+    let parts: Vec<&str> = dotted.split('.').collect();
+    let (last, path) = parts
+        .split_last()
+        .ok_or_else(|| ScenarioFileError::Invalid("--set: пустой путь".into()))?;
+    for part in path {
+        cursor = cursor
+            .as_table_mut()
+            .and_then(|t| t.get_mut(*part))
+            .ok_or_else(|| ScenarioFileError::Invalid(format!("--set: нет пути {dotted}")))?;
+    }
+    cursor
+        .as_table_mut()
+        .ok_or_else(|| ScenarioFileError::Invalid(format!("--set: {dotted} не таблица")))?
+        .insert((*last).to_string(), scalar);
+    Ok(())
+}
+
+fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFileError> {
+    if repr.schema_version != SCHEMA_VERSION {
+        return Err(ScenarioFileError::UnsupportedVersion {
+            found: repr.schema_version,
+        });
+    }
+
+    let mut default_link = repr.link.resolve()?;
+    let mut link_overrides: Vec<LinkOverride> = repr
+        .link_override
+        .iter()
+        .map(|ov| {
+            Ok(LinkOverride {
+                a: NodeId(ov.a),
+                b: NodeId(ov.b),
+                link: ov.link.resolve()?,
+            })
+        })
+        .collect::<Result<_, ScenarioFileError>>()?;
+
+    let mut positions_out: Option<Vec<Position>> = None;
+    let topology = match repr.topology.kind.as_str() {
+        "direct" => Topology::Direct,
+        "line" => Topology::Line,
+        "ring" => Topology::Ring,
+        "full_mesh" => Topology::FullMesh,
+        "star" => Topology::Star {
+            hub: NodeId(repr.topology.hub.ok_or_else(|| {
+                ScenarioFileError::Invalid("topology.kind=star требует hub".into())
+            })?),
+        },
+        "graph" => Topology::Graph {
+            edges: repr
+                .topology
+                .edges
+                .as_ref()
+                .ok_or_else(|| {
+                    ScenarioFileError::Invalid("topology.kind=graph требует edges".into())
+                })?
+                .iter()
+                .map(|[a, b]| edge(*a, *b))
+                .collect(),
+        },
+        "positions" => {
+            let radio = repr.radio.as_ref().ok_or_else(|| {
+                ScenarioFileError::Invalid("topology.kind=positions требует [radio]".into())
+            })?;
+            if radio.positions.len() != repr.nodes as usize {
+                return Err(ScenarioFileError::Invalid(format!(
+                    "radio.positions: {} позиций для nodes={}",
+                    radio.positions.len(),
+                    repr.nodes
+                )));
+            }
+            let positions: Vec<Position> = radio
+                .positions
+                .iter()
+                .map(|[x, y]| Position { x_m: *x, y_m: *y })
+                .collect();
+            let profile = RadioProfile {
+                base: radio.link.resolve()?,
+                max_range_m: radio.max_range_m,
+                loss_floor: radio.loss_floor,
+                loss_ceil: radio.loss_ceil,
+                loss_exp: radio.loss_exp,
+            };
+            let derived = topology_from_positions(&positions, &profile);
+            if !link_overrides.is_empty() {
+                return Err(ScenarioFileError::Invalid(
+                    "positions-топология несовместима с [[link_override]]".into(),
+                ));
+            }
+            let edges: Vec<(NodeId, NodeId)> = derived.iter().map(|(a, b, _)| (*a, *b)).collect();
+            link_overrides = derived
+                .into_iter()
+                .map(|(a, b, link)| LinkOverride { a, b, link })
+                .collect();
+            default_link = profile.base;
+            positions_out = Some(positions);
+            Topology::Graph { edges }
+        }
+        other => return Err(ScenarioFileError::UnknownKind(format!("topology: {other}"))),
+    };
+
+    let workload = match &repr.workload {
+        None => Workload::None,
+        Some(w) => match w.kind.as_str() {
+            "none" => Workload::None,
+            "uniform" => {
+                let pairs = match w.pairs.as_deref().unwrap_or("random") {
+                    "random" => PairSelection::RandomPairs,
+                    "fixed" => PairSelection::Fixed(
+                        w.fixed
+                            .as_ref()
+                            .ok_or_else(|| {
+                                ScenarioFileError::Invalid("pairs=fixed требует fixed".into())
+                            })?
+                            .iter()
+                            .map(|[a, b]| edge(*a, *b))
+                            .collect(),
+                    ),
+                    "all_to_one" => PairSelection::AllToOne {
+                        sink: NodeId(w.sink.ok_or_else(|| {
+                            ScenarioFileError::Invalid("pairs=all_to_one требует sink".into())
+                        })?),
+                    },
+                    other => return Err(ScenarioFileError::UnknownKind(format!("pairs: {other}"))),
+                };
+                Workload::Uniform {
+                    warmup_ms: w.warmup_ms,
+                    period_ms: w.period_ms.ok_or_else(|| {
+                        ScenarioFileError::Invalid("workload.uniform требует period_ms".into())
+                    })?,
+                    payload_bytes: w.payload_bytes.ok_or_else(|| {
+                        ScenarioFileError::Invalid("workload.uniform требует payload_bytes".into())
+                    })?,
+                    pairs,
+                }
+            }
+            other => return Err(ScenarioFileError::UnknownKind(format!("workload: {other}"))),
+        },
+    };
+
+    let schedule = repr
+        .schedule
+        .iter()
+        .map(|s| {
+            let need = |v: Option<u32>, field: &str| {
+                v.ok_or_else(|| {
+                    ScenarioFileError::Invalid(format!("schedule.{}: требует {field}", s.action))
+                })
+            };
+            let action = match s.action.as_str() {
+                "link_up" => NetAction::LinkUp {
+                    a: NodeId(need(s.a, "a")?),
+                    b: NodeId(need(s.b, "b")?),
+                    link: match &s.link {
+                        Some(l) => l.resolve()?,
+                        None => default_link,
+                    },
+                },
+                "link_down" => NetAction::LinkDown {
+                    a: NodeId(need(s.a, "a")?),
+                    b: NodeId(need(s.b, "b")?),
+                },
+                "node_offline" => NetAction::NodeOffline {
+                    id: NodeId(need(s.node, "node")?),
+                },
+                "node_online" => NetAction::NodeOnline {
+                    id: NodeId(need(s.node, "node")?),
+                },
+                other => return Err(ScenarioFileError::UnknownKind(format!("schedule: {other}"))),
+            };
+            Ok(ScheduledEvent {
+                at_ms: s.at_ms,
+                action,
+            })
+        })
+        .collect::<Result<Vec<_>, ScenarioFileError>>()?;
+
+    let scenario = Scenario {
+        seed: repr.seed,
+        nodes: repr.nodes,
+        topology,
+        default_link,
+        link_overrides,
+        duration_ms: repr.duration_ms,
+        workload,
+        schedule,
+    };
+    scenario.validate()?;
+
+    Ok(LoadedScenario {
+        name: repr.name,
+        scenario,
+        relays: repr.node_config.relay.clone(),
+        announce_interval_secs: repr.node_config.self_announce_interval_secs,
+        positions: positions_out,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINE3: &str = r#"
+schema_version = 1
+name = "line3"
+seed = 11
+nodes = 3
+duration_ms = 20000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+latency_ms = 10
+
+[workload]
+kind = "uniform"
+warmup_ms = 15000
+period_ms = 2000
+payload_bytes = 64
+pairs = "fixed"
+fixed = [[0, 2]]
+
+[node_config]
+relay = [1]
+self_announce_interval_secs = 1
+"#;
+
+    #[test]
+    fn line3_roundtrip() {
+        let loaded = load_scenario_str(LINE3).unwrap();
+        assert_eq!(loaded.name, "line3");
+        assert_eq!(loaded.relays, vec![1]);
+        assert_eq!(loaded.announce_interval_secs, Some(1));
+        assert!(matches!(loaded.scenario.topology, Topology::Line));
+        assert_eq!(loaded.scenario.default_link.latency_ms, 10);
+        assert!(matches!(
+            loaded.scenario.workload,
+            Workload::Uniform {
+                period_ms: 2000,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn unknown_field_is_rejected() {
+        let bad = LINE3.replace("[node_config]", "[node_config]\ntypo_field = 1");
+        assert!(matches!(
+            load_scenario_str(&bad),
+            Err(ScenarioFileError::Toml(_))
+        ));
+    }
+
+    #[test]
+    fn wrong_schema_version_rejected() {
+        let bad = LINE3.replace("schema_version = 1", "schema_version = 99");
+        assert!(matches!(
+            load_scenario_str(&bad),
+            Err(ScenarioFileError::UnsupportedVersion { found: 99 })
+        ));
+    }
+
+    #[test]
+    fn positions_kind_builds_graph_and_overrides() {
+        let toml_str = r#"
+schema_version = 1
+name = "geo"
+seed = 1
+nodes = 3
+duration_ms = 10000
+
+[topology]
+kind = "positions"
+
+[radio]
+max_range_m = 100.0
+positions = [[0.0, 0.0], [60.0, 0.0], [120.0, 0.0]]
+
+[radio.link]
+preset = "wifi_adhoc"
+"#;
+        let loaded = load_scenario_str(toml_str).unwrap();
+        // AC (120м) вне радиуса 100 — только цепочка 0-1, 1-2.
+        let Topology::Graph { edges } = &loaded.scenario.topology else {
+            panic!("positions → Graph");
+        };
+        assert_eq!(edges.len(), 2);
+        assert_eq!(loaded.scenario.link_overrides.len(), 2);
+        assert_eq!(loaded.positions.as_ref().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn set_toml_path_overrides_scalar() {
+        let mut value: toml::Value = toml::from_str(LINE3).unwrap();
+        set_toml_path(&mut value, "seed", "77").unwrap();
+        set_toml_path(&mut value, "link.loss_p", "0.25").unwrap();
+        let loaded = load_scenario_value(value).unwrap();
+        assert_eq!(loaded.scenario.seed, 77);
+        assert!(matches!(
+            loaded.scenario.default_link.loss,
+            LossModel::Uniform { p } if (p - 0.25).abs() < 1e-9
+        ));
+    }
+}
