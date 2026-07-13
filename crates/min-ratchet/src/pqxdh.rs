@@ -237,7 +237,7 @@ pub fn responder_complete(
     let init_x_pub = X25519Pub::from(bundle.x25519_pub);
     let x_ss = x_priv.diffie_hellman(&init_x_pub);
 
-    let secret = hkdf_combine(x_ss.as_bytes(), mlkem_ss.as_slice(), context);
+    let secret = hkdf_combine(x_ss.as_bytes(), mlkem_ss.as_slice(), context, PQXDH_INFO);
 
     let mut ct_arr = [0u8; MLKEM1024_CT_LEN];
     ct_arr.copy_from_slice(mlkem_ct.as_slice());
@@ -266,7 +266,12 @@ pub fn initiator_finish(
     let resp_x_pub = X25519Pub::from(response.x25519_pub);
     let x_ss = eph.x25519_priv.diffie_hellman(&resp_x_pub);
 
-    Ok(hkdf_combine(x_ss.as_bytes(), mlkem_ss.as_slice(), context))
+    Ok(hkdf_combine(
+        x_ss.as_bytes(),
+        mlkem_ss.as_slice(),
+        context,
+        PQXDH_INFO,
+    ))
 }
 
 /// Длина transcript-привязанного context'а PQ-Link-handshake:
@@ -289,10 +294,120 @@ pub fn link_handshake_context(link_id: &[u8; 16], suite_tag: u8, lr_wire: &[u8])
     ctx
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// PQ-BODY-1 P3-A: one-shot offline-seal (sealed-sender без round-trip).
+//
+// Инвертированный PQXDH: получатель публикует СТАТИЧЕСКИЙ ML-KEM ek (+ статич.
+// X25519 pub) как пре-ключ; отправитель инкапсулирует к нему без ответного
+// сообщения (получатель офлайн). Даёт 32-байтный hybrid-ключ для AEAD-обёртки
+// офлайн-конверта (обёртку строит P3-B в min-crypto/min-node — этот слой чисто
+// KEM+HKDF, без AEAD, чтобы не тянуть новое ребро крейтов).
+//
+// Threat-model (см. plan §Threat-model):
+//  #2 отдельный ключ: пре-ключ СТАТИЧЕСКИЙ и отдельный от ЭФЕМЕРНОГО ML-KEM
+//     Link-handshake ⇒ приватные ключи протоколов не пересекаются.
+//  #3 domain-sep: OFFLINE_SEAL_INFO ≠ PQXDH_INFO ⇒ тот же ct под Link-контекстом
+//     даёт другой ключ (defense-in-depth поверх #2).
+//  Целостность ct: tamper ⇒ ML-KEM FO implicit-reject ⇒ другой mlkem_ss ⇒
+//     другой ключ ⇒ AEAD-open (P3-B) не сойдётся.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// HKDF `info` domain-separator для offline-seal (`min-offline-seal-v1`).
+/// ОБЯЗАН отличаться от [`PQXDH_INFO`] (изоляция от Link-handshake).
+pub const OFFLINE_SEAL_INFO: &[u8] = b"min-offline-seal-v1";
+
+/// Статический ML-KEM-1024 encapsulation-ключ получателя (публичный пре-ключ).
+pub type OfflineEncapKey = MlkemEk;
+/// Статический ML-KEM-1024 decapsulation-ключ получателя (приватный, at-rest).
+pub type OfflineDecapKey = MlkemDk;
+
+/// Результат отправительской стороны offline-seal: производный AEAD-ключ +
+/// wire-материал, который получатель кладёт в конверт для восстановления ключа.
+pub struct OfflineSealSender {
+    /// 32-байтный hybrid-ключ (X25519∧ML-KEM) для AEAD офлайн-конверта.
+    pub key: Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>,
+    /// Эфемерный X25519 pub отправителя (в конверт).
+    pub eph_x25519_pub: [u8; 32],
+    /// ML-KEM ciphertext к статич. ek получателя (в конверт, 1568B).
+    pub mlkem_ct: [u8; MLKEM1024_CT_LEN],
+}
+
+/// Domain-context для offline-seal: `dest_hash` получателя (привязка к адресату,
+/// зеркалит salt=dest_hash классического конверта). Совмещается с trailing-tag
+/// [`OFFLINE_SEAL_INFO`] внутри HKDF.
+pub fn offline_seal_context(dest_hash: &[u8; 16]) -> Vec<u8> {
+    dest_hash.to_vec()
+}
+
+/// Отправитель: запечатать к статическим пре-ключам получателя (без round-trip).
+/// `recipient_mlkem_ek` — 1568B публичный ek из пре-ключа; `recipient_x25519_pub`
+/// — 32B статич. X25519 pub. `context` = [`offline_seal_context`].
+pub fn offline_seal_derive(
+    recipient_x25519_pub: &[u8; 32],
+    recipient_mlkem_ek: &[u8; MLKEM1024_EK_LEN],
+    context: &[u8],
+) -> Result<OfflineSealSender, RatchetError> {
+    let ek_arr = <Key<MlkemEk>>::try_from(&recipient_mlkem_ek[..])
+        .map_err(|_| RatchetError::Library("offline-seal: ek длина не 1568".into()))?;
+    let ek = <MlkemEk as TryKeyInit>::new(&ek_arr)
+        .map_err(|e| RatchetError::Library(format!("offline-seal: ek decode: {e:?}")))?;
+    let mut rng = OsRandom;
+    let (mlkem_ct, mlkem_ss) = ek.encapsulate_with_rng(&mut rng);
+
+    let mut x_seed = [0u8; 32];
+    rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
+    // SEC-zeroize: local seed-копия зануляется после consume.
+    let eph_priv = X25519Secret::from(x_seed);
+    x_seed.zeroize();
+    let eph_pub = X25519Pub::from(&eph_priv).to_bytes();
+    let peer = X25519Pub::from(*recipient_x25519_pub);
+    let x_ss = eph_priv.diffie_hellman(&peer);
+
+    let key = hkdf_combine(
+        x_ss.as_bytes(),
+        mlkem_ss.as_slice(),
+        context,
+        OFFLINE_SEAL_INFO,
+    );
+    let mut ct_arr = [0u8; MLKEM1024_CT_LEN];
+    ct_arr.copy_from_slice(mlkem_ct.as_slice());
+    Ok(OfflineSealSender {
+        key,
+        eph_x25519_pub: eph_pub,
+        mlkem_ct: ct_arr,
+    })
+}
+
+/// Получатель: восстановить тот же 32-байтный ключ из wire-материала конверта,
+/// используя СТАТИЧЕСКИЕ приватные ключи (`mlkem_dk` + `x25519_priv`). `context`
+/// обязан совпадать с отправительским. Tamper `mlkem_ct` ⇒ FO implicit-reject ⇒
+/// другой ключ (не паника).
+pub fn offline_seal_recover(
+    recipient_mlkem_dk: &OfflineDecapKey,
+    recipient_x25519_priv: &X25519Secret,
+    eph_x25519_pub: &[u8; 32],
+    mlkem_ct: &[u8; MLKEM1024_CT_LEN],
+    context: &[u8],
+) -> Result<Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>, RatchetError> {
+    let ct: MlkemCt =
+        <Array<u8, <MlKem1024 as Kem>::CiphertextSize>>::try_from(&mlkem_ct[..])
+            .map_err(|_| RatchetError::Library("offline-seal: ct длина не 1568".into()))?;
+    let mlkem_ss = recipient_mlkem_dk.decapsulate(&ct);
+    let eph = X25519Pub::from(*eph_x25519_pub);
+    let x_ss = recipient_x25519_priv.diffie_hellman(&eph);
+    Ok(hkdf_combine(
+        x_ss.as_bytes(),
+        mlkem_ss.as_slice(),
+        context,
+        OFFLINE_SEAL_INFO,
+    ))
+}
+
 fn hkdf_combine(
     x_ss: &[u8],
     mlkem_ss: &[u8],
     context: &[u8],
+    info_tag: &[u8],
 ) -> Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]> {
     // WIRE-CRYPTO-2 S6-A3/R3: `context` (публичные transcript/binding-данные)
     // идёт в HKDF **info**, НЕ в ikm. ikm = ТОЛЬКО секреты `x_ss ‖ mlkem_ss`
@@ -307,10 +422,13 @@ fn hkdf_combine(
     // SEC-zeroize: ikm аккумулирует X25519/ML-KEM секреты; занулить после
     // HKDF-Extract (PRK уже внутри `h`). Output не меняется.
     ikm.zeroize();
-    // info = context ‖ PQXDH_INFO (domain-sep константа в конце).
-    let mut info = Vec::with_capacity(context.len() + PQXDH_INFO.len());
+    // info = context ‖ info_tag (domain-sep константа в конце). `info_tag`
+    // разводит протоколы: Link-handshake → PQXDH_INFO, offline-seal →
+    // OFFLINE_SEAL_INFO ⇒ один и тот же KEM-ct под разными протоколами даёт
+    // разные ключи (threat-model #3 defense-in-depth поверх раздельных ключей).
+    let mut info = Vec::with_capacity(context.len() + info_tag.len());
     info.extend_from_slice(context);
-    info.extend_from_slice(PQXDH_INFO);
+    info.extend_from_slice(info_tag);
     let mut out = Zeroizing::new([0u8; PQXDH_HYBRID_SECRET_LEN]);
     h.expand(&info, out.as_mut())
         .expect("HKDF-SHA256 expand 32 bytes не должен падать");
@@ -456,5 +574,98 @@ mod tests {
         response.mlkem_ct[0] ^= 0xFF;
         let init_secret = initiator_finish(eph, &response, context).expect("decap не падает");
         assert_ne!(resp_secret, init_secret);
+    }
+
+    // ─── PQ-BODY-1 P3-A: offline-seal (sealed-sender) ───
+
+    /// Статический получатель: (dk, ek-bytes, x25519-priv, x25519-pub).
+    fn static_recipient() -> (OfflineDecapKey, [u8; MLKEM1024_EK_LEN], X25519Secret, [u8; 32]) {
+        let mut rng = OsRandom;
+        let (dk, ek) = MlKem1024::generate_keypair_from_rng(&mut rng);
+        let mut ek_arr = [0u8; MLKEM1024_EK_LEN];
+        ek_arr.copy_from_slice(ek.to_bytes().as_slice());
+        let mut seed = [0u8; 32];
+        rng.try_fill_bytes(&mut seed).expect("rng");
+        let x_priv = X25519Secret::from(seed);
+        let x_pub = X25519Pub::from(&x_priv).to_bytes();
+        (dk, ek_arr, x_priv, x_pub)
+    }
+
+    #[test]
+    fn offline_seal_roundtrip_matches() {
+        let (dk, ek, x_priv, x_pub) = static_recipient();
+        let ctx = offline_seal_context(&[0xAB; 16]);
+        let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
+        let recovered = offline_seal_recover(
+            &dk,
+            &x_priv,
+            &sender.eph_x25519_pub,
+            &sender.mlkem_ct,
+            &ctx,
+        )
+        .expect("recover");
+        assert_eq!(*sender.key, *recovered, "sealed-sender ключ должен совпасть");
+    }
+
+    #[test]
+    fn offline_seal_cross_context_reject() {
+        // Тот же ct/eph, но другой context (другой dest_hash) ⇒ другой ключ.
+        let (dk, ek, x_priv, x_pub) = static_recipient();
+        let sender = offline_seal_derive(&x_pub, &ek, &offline_seal_context(&[0x11; 16]))
+            .expect("derive");
+        let recovered = offline_seal_recover(
+            &dk,
+            &x_priv,
+            &sender.eph_x25519_pub,
+            &sender.mlkem_ct,
+            &offline_seal_context(&[0x22; 16]),
+        )
+        .expect("recover не падает");
+        assert_ne!(*sender.key, *recovered);
+    }
+
+    #[test]
+    fn offline_seal_tampered_ct_changes_key() {
+        // FO implicit-reject: порча ct не паникует, но даёт другой mlkem_ss ⇒
+        // другой ключ ⇒ AEAD-open (P3-B) завалится.
+        let (dk, ek, x_priv, x_pub) = static_recipient();
+        let ctx = offline_seal_context(&[0x33; 16]);
+        let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
+        let mut ct = sender.mlkem_ct;
+        ct[0] ^= 0xFF;
+        let recovered =
+            offline_seal_recover(&dk, &x_priv, &sender.eph_x25519_pub, &ct, &ctx)
+                .expect("decap не паникует");
+        assert_ne!(*sender.key, *recovered);
+    }
+
+    #[test]
+    fn offline_seal_wrong_recipient_key_differs() {
+        // Чужой получатель (другой dk/x_priv) не восстановит ключ отправителя.
+        let (_dk, ek, _x_priv, x_pub) = static_recipient();
+        let (other_dk, _ek2, other_x_priv, _x_pub2) = static_recipient();
+        let ctx = offline_seal_context(&[0x44; 16]);
+        let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
+        let recovered = offline_seal_recover(
+            &other_dk,
+            &other_x_priv,
+            &sender.eph_x25519_pub,
+            &sender.mlkem_ct,
+            &ctx,
+        )
+        .expect("decap не паникует");
+        assert_ne!(*sender.key, *recovered);
+    }
+
+    #[test]
+    fn offline_seal_info_domain_separated_from_pqxdh() {
+        // Threat-model #3: тот же (x_ss, mlkem_ss, context), но offline-tag ≠
+        // Link-tag ⇒ разные ключи. Прямой вызов приватного hkdf_combine.
+        let x = [7u8; 32];
+        let m = [9u8; 32];
+        let ctx = b"same-context";
+        let offline = hkdf_combine(&x, &m, ctx, OFFLINE_SEAL_INFO);
+        let link = hkdf_combine(&x, &m, ctx, PQXDH_INFO);
+        assert_ne!(*offline, *link, "offline-seal и Link домены не должны совпасть");
     }
 }
