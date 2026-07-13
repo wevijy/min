@@ -1,0 +1,279 @@
+//! PQ-BODY-1 P3-B.4: офлайн пост-квантовый конверт (ver=3) для store-and-forward
+//! доставки приватного 1-1 тела, когда получатель офлайн (нет живого secure-Link).
+//!
+//! Строится поверх P3-A one-shot offline-seal (гибрид X25519∧ML-KEM-1024,
+//! [`crate::pqxdh::offline_seal_derive`]) + wire-AEAD (XChaCha20-Poly1305,
+//! `min_crypto::aead`). В отличие от ver=2 propagation-конверта
+//! (`min_crypto::propagation`, чистый X25519) — **anti-harvest-now-decrypt-later**:
+//! атакующему нужно сломать И X25519, И ML-KEM-1024, чтобы восстановить ключ.
+//!
+//! Wire-формат:
+//! ```text
+//! 0xC0 || ver=3 || dest_hash(16) || eph_x25519_pub(32) || mlkem_ct(1568) || aead_wire
+//! ```
+//! где `aead_wire = aead::seal(XChaChaPqHybrid, key32, aad = eph_pub ‖ mlkem_ct, body)`
+//! (`suite_tag(1) ‖ nonce(24) ‖ ct ‖ poly1305_tag(16)`), а
+//! `key32 = HKDF(X25519(eph, static_x) ‖ ML-KEM.decap, info = dest_hash ‖ "min-offline-seal-v1")`.
+//!
+//! **Prefix `0xC0` единый** с ver=2 (single-source `min_crypto::propagation`):
+//! propagation-нода роутит по `dest_hash@bytes[2..18]` (одинаково в ver 2/3),
+//! конверт остаётся для неё непрозрачным (нет ни X25519-priv, ни ML-KEM-dk).
+//! `mlkem_ct` и `eph_pub` вплетены в AEAD-AAD ⇒ подмена любого ломает тег.
+
+use min_crypto::aead::{self, AeadError, AEAD_MIN_WIRE_LEN};
+use min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX;
+use min_crypto::suite::CryptoSuite;
+use min_identity::PrivateIdentity;
+
+use crate::pqxdh::{
+    offline_seal_context, offline_seal_derive, offline_seal_recover_from_dh, OfflineDecapKey,
+    MLKEM1024_CT_LEN, MLKEM1024_EK_LEN,
+};
+use crate::RatchetError;
+
+/// Версия офлайн PQ-конверта. Отделена от ver=2 (X25519-only propagation).
+pub const OFFLINE_ENVELOPE_VER: u8 = 3;
+
+const DEST_HASH_LEN: usize = 16;
+const EPH_PUB_LEN: usize = 32;
+/// Длина фикс-заголовка: prefix(1) + ver(1) + dest_hash(16) + eph_pub(32).
+pub const OFFLINE_ENVELOPE_HEADER_LEN: usize = 1 + 1 + DEST_HASH_LEN + EPH_PUB_LEN;
+/// Минимальная длина валидного конверта: заголовок + ML-KEM ct + минимум AEAD-wire.
+pub const OFFLINE_ENVELOPE_MIN_LEN: usize =
+    OFFLINE_ENVELOPE_HEADER_LEN + MLKEM1024_CT_LEN + AEAD_MIN_WIRE_LEN;
+
+/// suite офлайн-конверта (max-security cutover, тот же что весь wire после S3).
+const SUITE: CryptoSuite = CryptoSuite::XChaChaPqHybrid;
+
+/// AAD офлайн-AEAD: `eph_x25519_pub(32) ‖ mlkem_ct(1568)`. Вплетает оба KEM-
+/// материала в Poly1305-тег ⇒ их подмена делает open неуспешным (tamper-evidence
+/// поверх FO implicit-reject самого ML-KEM).
+fn build_aad(eph_pub: &[u8; EPH_PUB_LEN], mlkem_ct: &[u8; MLKEM1024_CT_LEN]) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(EPH_PUB_LEN + MLKEM1024_CT_LEN);
+    aad.extend_from_slice(eph_pub);
+    aad.extend_from_slice(mlkem_ct);
+    aad
+}
+
+/// Запечатать `body` для офлайн-получателя по его СТАТИЧЕСКИМ пре-ключам
+/// (`recipient_x25519_pub` + `recipient_mlkem_ek`, из его announce). `body` —
+/// уже сериализованное и подписанное отправителем LXMF-тело (sender-auth =
+/// подпись внутри body, не задача этого слоя). Round-trip не требуется —
+/// получатель офлайн.
+pub fn seal_offline_envelope(
+    recipient_dest_hash: &[u8; DEST_HASH_LEN],
+    recipient_x25519_pub: &[u8; EPH_PUB_LEN],
+    recipient_mlkem_ek: &[u8; MLKEM1024_EK_LEN],
+    body: &[u8],
+) -> Result<Vec<u8>, RatchetError> {
+    // context = dest_hash (привязка к адресату; domain-tag "min-offline-seal-v1"
+    // добавляется внутри offline_seal_derive).
+    let ctx = offline_seal_context(recipient_dest_hash);
+    let sender = offline_seal_derive(recipient_x25519_pub, recipient_mlkem_ek, &ctx)?;
+
+    let aad = build_aad(&sender.eph_x25519_pub, &sender.mlkem_ct);
+    let aead_wire = aead::seal(SUITE, &sender.key, &aad, body);
+
+    let mut out =
+        Vec::with_capacity(OFFLINE_ENVELOPE_HEADER_LEN + MLKEM1024_CT_LEN + aead_wire.len());
+    out.push(PROPAGATION_ENVELOPE_PREFIX);
+    out.push(OFFLINE_ENVELOPE_VER);
+    out.extend_from_slice(recipient_dest_hash);
+    out.extend_from_slice(&sender.eph_x25519_pub);
+    out.extend_from_slice(&sender.mlkem_ct);
+    out.extend_from_slice(&aead_wire);
+    Ok(out)
+}
+
+/// Разобранный outer-слой конверта (borrow исходных байт). Node-side роутит по
+/// `dest_hash`; `mlkem_ct`/`aead_wire` — recipient-side.
+pub struct OfflineEnvelopeOuter<'a> {
+    pub dest_hash: [u8; DEST_HASH_LEN],
+    pub eph_x25519_pub: [u8; EPH_PUB_LEN],
+    pub mlkem_ct: [u8; MLKEM1024_CT_LEN],
+    pub aead_wire: &'a [u8],
+}
+
+/// Разобрать конверт БЕЗ криптографии (валидация prefix/ver/длины + нарезка
+/// полей). Fail-closed: неизвестный prefix/version или короткий буфер ⇒ Err.
+pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, RatchetError> {
+    if bytes.len() < OFFLINE_ENVELOPE_MIN_LEN {
+        return Err(RatchetError::OfflineEnvelope(format!(
+            "слишком короткий: {} < {}",
+            bytes.len(),
+            OFFLINE_ENVELOPE_MIN_LEN
+        )));
+    }
+    if bytes[0] != PROPAGATION_ENVELOPE_PREFIX {
+        return Err(RatchetError::OfflineEnvelope(format!(
+            "неизвестный prefix 0x{:02X}",
+            bytes[0]
+        )));
+    }
+    if bytes[1] != OFFLINE_ENVELOPE_VER {
+        return Err(RatchetError::OfflineEnvelope(format!(
+            "неподдерживаемая version {} (ожидаем {})",
+            bytes[1], OFFLINE_ENVELOPE_VER
+        )));
+    }
+    let mut dest_hash = [0u8; DEST_HASH_LEN];
+    dest_hash.copy_from_slice(&bytes[2..2 + DEST_HASH_LEN]);
+    let eph_off = 2 + DEST_HASH_LEN;
+    let mut eph_x25519_pub = [0u8; EPH_PUB_LEN];
+    eph_x25519_pub.copy_from_slice(&bytes[eph_off..eph_off + EPH_PUB_LEN]);
+    let ct_off = eph_off + EPH_PUB_LEN;
+    let mut mlkem_ct = [0u8; MLKEM1024_CT_LEN];
+    mlkem_ct.copy_from_slice(&bytes[ct_off..ct_off + MLKEM1024_CT_LEN]);
+    let aead_wire = &bytes[ct_off + MLKEM1024_CT_LEN..];
+    Ok(OfflineEnvelopeOuter {
+        dest_hash,
+        eph_x25519_pub,
+        mlkem_ct,
+        aead_wire,
+    })
+}
+
+/// Recipient-side: восстановить ключ и расшифровать. X25519-half берётся из
+/// долговременного enc-ключа `me` (`PrivateIdentity::diffie_hellman`, тот же
+/// ключ, что published в announce `public_key` и используется ver=2 propagation);
+/// ML-KEM-half — из статического `recipient_mlkem_dk`
+/// ([`crate::pqxdh::derive_static_mlkem_from_seed`] над `me.mlkem_derivation_seed()`).
+/// Возвращает `(dest_hash, body)`. AEAD-tag не сошёлся (tamper / чужой ключ /
+/// неверный пре-ключ) ⇒ `Err(OfflineEnvelope)`.
+pub fn open_offline_envelope(
+    me: &PrivateIdentity,
+    recipient_mlkem_dk: &OfflineDecapKey,
+    bytes: &[u8],
+) -> Result<([u8; DEST_HASH_LEN], Vec<u8>), RatchetError> {
+    let outer = parse_offline_envelope(bytes)?;
+    let ctx = offline_seal_context(&outer.dest_hash);
+    let x_ss = me.diffie_hellman(&outer.eph_x25519_pub);
+    let key = offline_seal_recover_from_dh(recipient_mlkem_dk, &x_ss, &outer.mlkem_ct, &ctx)?;
+    let aad = build_aad(&outer.eph_x25519_pub, &outer.mlkem_ct);
+    let body = aead::open(&key, &aad, outer.aead_wire)
+        .map_err(|e: AeadError| RatchetError::OfflineEnvelope(format!("aead open: {e}")))?;
+    Ok((outer.dest_hash, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pqxdh::derive_static_mlkem_from_seed;
+
+    /// Реальный получатель: одна `PrivateIdentity` даёт и долговременный X25519
+    /// (enc-ключ), и детерминированный статический ML-KEM пре-ключ.
+    fn recipient() -> (
+        PrivateIdentity,
+        OfflineDecapKey,
+        [u8; MLKEM1024_EK_LEN],
+        [u8; 32],
+        [u8; 16],
+    ) {
+        let id = PrivateIdentity::from_seeds([0x11u8; 32], [0x22u8; 32]);
+        let seed = id.mlkem_derivation_seed();
+        let (dk, ek) = derive_static_mlkem_from_seed(&seed);
+        let x_pub = id.public().encryption_pub_bytes();
+        (id, dk, ek, x_pub, [0xAB; 16])
+    }
+
+    #[test]
+    fn seal_open_roundtrip() {
+        let (id, dk, ek, x_pub, dh) = recipient();
+        for body in [b"".as_ref(), b"hi".as_ref(), &[0x5Au8; 3000]] {
+            let env = seal_offline_envelope(&dh, &x_pub, &ek, body).expect("seal");
+            let (got_dh, plain) = open_offline_envelope(&id, &dk, &env).expect("open");
+            assert_eq!(got_dh, dh);
+            assert_eq!(plain, body);
+        }
+    }
+
+    #[test]
+    fn wire_layout_offsets() {
+        let (_id, _dk, ek, x_pub, dh) = recipient();
+        let env = seal_offline_envelope(&dh, &x_pub, &ek, b"x").expect("seal");
+        assert_eq!(env[0], PROPAGATION_ENVELOPE_PREFIX);
+        assert_eq!(env[1], OFFLINE_ENVELOPE_VER);
+        assert_eq!(&env[2..18], &dh);
+        // eph_pub@18..50, mlkem_ct@50..1618, затем aead_wire.
+        assert_eq!(env[50..50 + MLKEM1024_CT_LEN].len(), MLKEM1024_CT_LEN);
+        assert_eq!(
+            env.len(),
+            OFFLINE_ENVELOPE_HEADER_LEN + MLKEM1024_CT_LEN + (1 + 24 + 1 + 16)
+        );
+    }
+
+    #[test]
+    fn wrong_recipient_cannot_open() {
+        let (_id, _dk, ek, x_pub, dh) = recipient();
+        let env = seal_offline_envelope(&dh, &x_pub, &ek, b"secret").expect("seal");
+        // Чужой получатель (другой identity ⇒ другой X25519 И другой ML-KEM dk).
+        let other = PrivateIdentity::from_seeds([0x99u8; 32], [0x88u8; 32]);
+        let (other_dk, _ek2) = derive_static_mlkem_from_seed(&other.mlkem_derivation_seed());
+        let err = open_offline_envelope(&other, &other_dk, &env).unwrap_err();
+        assert!(matches!(err, RatchetError::OfflineEnvelope(_)));
+    }
+
+    #[test]
+    fn tampered_mlkem_ct_breaks_open() {
+        let (id, dk, ek, x_pub, dh) = recipient();
+        let mut env = seal_offline_envelope(&dh, &x_pub, &ek, b"binding").expect("seal");
+        // Порча первого байта ML-KEM ct (offset 50).
+        env[50] ^= 0xFF;
+        let err = open_offline_envelope(&id, &dk, &env).unwrap_err();
+        assert!(matches!(err, RatchetError::OfflineEnvelope(_)));
+    }
+
+    #[test]
+    fn tampered_eph_pub_breaks_open() {
+        let (id, dk, ek, x_pub, dh) = recipient();
+        let mut env = seal_offline_envelope(&dh, &x_pub, &ek, b"eph").expect("seal");
+        env[18] ^= 0x01; // первый байт eph_pub
+        let err = open_offline_envelope(&id, &dk, &env).unwrap_err();
+        assert!(matches!(err, RatchetError::OfflineEnvelope(_)));
+    }
+
+    #[test]
+    fn tampered_aead_ct_breaks_open() {
+        let (id, dk, ek, x_pub, dh) = recipient();
+        let mut env = seal_offline_envelope(&dh, &x_pub, &ek, b"aead").expect("seal");
+        let n = env.len();
+        env[n - 1] ^= 0x01; // последний байт poly1305-тега
+        let err = open_offline_envelope(&id, &dk, &env).unwrap_err();
+        assert!(matches!(err, RatchetError::OfflineEnvelope(_)));
+    }
+
+    #[test]
+    fn tampered_dest_hash_breaks_open() {
+        // dest_hash входит в HKDF-context ⇒ подмена даёт другой ключ ⇒ AEAD fail.
+        let (id, dk, ek, x_pub, dh) = recipient();
+        let mut env = seal_offline_envelope(&dh, &x_pub, &ek, b"ctx-bind").expect("seal");
+        env[2] ^= 0x01;
+        let err = open_offline_envelope(&id, &dk, &env).unwrap_err();
+        assert!(matches!(err, RatchetError::OfflineEnvelope(_)));
+    }
+
+    #[test]
+    fn wrong_prefix_and_version_rejected() {
+        let (_id, _dk, ek, x_pub, dh) = recipient();
+        let mut env = seal_offline_envelope(&dh, &x_pub, &ek, b"v").expect("seal");
+        let mut bad_prefix = env.clone();
+        bad_prefix[0] = 0xAA;
+        assert!(matches!(
+            parse_offline_envelope(&bad_prefix),
+            Err(RatchetError::OfflineEnvelope(_))
+        ));
+        env[1] = 2; // ver=2 (X25519-only) не принимаем этим парсером
+        assert!(matches!(
+            parse_offline_envelope(&env),
+            Err(RatchetError::OfflineEnvelope(_))
+        ));
+    }
+
+    #[test]
+    fn too_short_rejected() {
+        assert!(matches!(
+            parse_offline_envelope(&[PROPAGATION_ENVELOPE_PREFIX, OFFLINE_ENVELOPE_VER, 0, 0]),
+            Err(RatchetError::OfflineEnvelope(_))
+        ));
+    }
+}

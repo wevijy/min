@@ -33,6 +33,10 @@ pub const ML_DSA_65_PUB_LEN: usize = 1952;
 pub const ML_DSA_65_SIG_LEN: usize = 3309;
 /// HKDF-info для деривации ML-DSA seed из Ed25519 sign-seed (domain-separation).
 const MLDSA_SEED_INFO: &[u8] = b"min/mldsa65/v1";
+/// PQ-BODY-1 P3-B.2: HKDF-info для деривации статического офлайн ML-KEM base-seed
+/// из того же Ed25519 sign-seed. Отделён доменом от [`MLDSA_SEED_INFO`] ⇒
+/// офлайн-пре-ключ независим от ML-DSA-ключа при общем recovery-seed.
+const MLKEM_SEED_INFO: &[u8] = b"min/mlkem1024/v1";
 
 #[derive(Debug, Error)]
 pub enum IdentityError {
@@ -235,6 +239,22 @@ impl PrivateIdentity {
         let mut out = [0u8; ML_DSA_65_SIG_LEN];
         out.copy_from_slice(&enc[..]);
         out
+    }
+
+    /// PQ-BODY-1 P3-B.2: 32-байтный base-seed для деривации статического офлайн
+    /// ML-KEM-1024 пре-ключа (`min-ratchet::pqxdh::derive_static_mlkem_from_seed`).
+    /// Деривуется из того же Ed25519 sign-seed через HKDF с domain-sep
+    /// [`MLKEM_SEED_INFO`] ⇒ пре-ключ воссоздаётся из recovery-мнемоники без
+    /// нового key-material (зеркалит ML-DSA-путь). `min-identity` НЕ тянет
+    /// `ml-kem` (иначе цикл `min-ratchet`↔`min-identity`) — keygen делает
+    /// вызывающий из min-ratchet. Zeroizing — зануляется по drop.
+    pub fn mlkem_derivation_seed(&self) -> Zeroizing<[u8; 32]> {
+        let sign_seed = self.sign_key_bytes();
+        let mut seed = Zeroizing::new([0u8; 32]);
+        Hkdf::<Sha256>::new(None, &sign_seed[..])
+            .expand(MLKEM_SEED_INFO, &mut seed[..])
+            .expect("HKDF expand 32B всегда успешен");
+        seed
     }
 }
 
@@ -768,5 +788,33 @@ mod tests {
         );
         sig[10] ^= 0xFF;
         assert!(!mldsa_verify(&pk, msg, &sig), "tamper sig");
+    }
+
+    /// P3-B.2: ML-KEM base-seed детерминирован из identity (тот же identity ⇒
+    /// тот же seed), различается между identity, и доменно отделён от ML-DSA
+    /// seed того же identity.
+    #[test]
+    fn mlkem_derivation_seed_deterministic_and_domain_separated() {
+        let id = PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
+        let id_same = PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
+        let other = PrivateIdentity::from_seeds([1u8; 32], [2u8; 32]);
+        let seed = id.mlkem_derivation_seed();
+        assert_eq!(seed.len(), 32);
+        assert_eq!(
+            *seed,
+            *id_same.mlkem_derivation_seed(),
+            "тот же identity ⇒ тот же ML-KEM seed"
+        );
+        assert_ne!(
+            *seed,
+            *other.mlkem_derivation_seed(),
+            "разные identity ⇒ разные seed"
+        );
+        // Доменная развязка: ML-KEM seed ≠ HKDF(sign_seed, MLDSA_SEED_INFO).
+        let mut mldsa_seed = Zeroizing::new([0u8; 32]);
+        Hkdf::<Sha256>::new(None, &id.sign_key_bytes()[..])
+            .expand(MLDSA_SEED_INFO, &mut mldsa_seed[..])
+            .unwrap();
+        assert_ne!(*seed, *mldsa_seed, "ML-KEM домен ≠ ML-DSA домен");
     }
 }

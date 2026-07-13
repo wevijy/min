@@ -25,6 +25,7 @@
 //! - НЕТ `min-node`-интеграции, НЕТ `ml-kem` (PQXDH = A-S2).
 
 pub mod handshake;
+pub mod offline_envelope;
 pub mod pqxdh;
 
 mod state;
@@ -63,6 +64,11 @@ pub enum RatchetError {
     /// группы НЕ мутировано — staged-commit отброшен до merge.
     #[error("commit не авторизован (актор не имеет прав на действие)")]
     Unauthorized,
+    /// PQ-BODY-1 P3-B.4: офлайн PQ-конверт (ver=3) не разобран / не открылся
+    /// (битый формат, неизвестный prefix/version, либо AEAD-tag не сошёлся —
+    /// tamper / чужой ключ / неверный пре-ключ).
+    #[error("offline envelope: {0}")]
+    OfflineEnvelope(String),
 }
 
 /// HUNT-C2: сводка того, ЧТО входящий commit сделает с составом группы, для

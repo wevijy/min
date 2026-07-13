@@ -25,7 +25,9 @@ use hkdf::Hkdf;
 use ml_kem::array::Array;
 use ml_kem::kem::Key;
 use ml_kem::ml_kem_1024 as mlk;
-use ml_kem::{Ciphertext, Decapsulate, Encapsulate, Kem, KeyExport, MlKem1024, TryKeyInit};
+use ml_kem::{
+    Ciphertext, Decapsulate, Encapsulate, FromSeed, Kem, KeyExport, MlKem1024, Seed, TryKeyInit,
+};
 use rand_core::{TryCryptoRng, TryRng};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret as X25519Secret};
@@ -389,18 +391,64 @@ pub fn offline_seal_recover(
     mlkem_ct: &[u8; MLKEM1024_CT_LEN],
     context: &[u8],
 ) -> Result<Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>, RatchetError> {
-    let ct: MlkemCt =
-        <Array<u8, <MlKem1024 as Kem>::CiphertextSize>>::try_from(&mlkem_ct[..])
-            .map_err(|_| RatchetError::Library("offline-seal: ct длина не 1568".into()))?;
-    let mlkem_ss = recipient_mlkem_dk.decapsulate(&ct);
     let eph = X25519Pub::from(*eph_x25519_pub);
     let x_ss = recipient_x25519_priv.diffie_hellman(&eph);
+    offline_seal_recover_from_dh(recipient_mlkem_dk, x_ss.as_bytes(), mlkem_ct, context)
+}
+
+/// Как [`offline_seal_recover`], но X25519-half подаётся уже вычисленным
+/// shared-secret'ом `x_ss` (`X25519(recipient_static, eph_pub)`). Нужно, когда
+/// приватный X25519 живёт внутри `min_identity::PrivateIdentity` и доступен
+/// только через `diffie_hellman()` (долговременный enc-ключ получателя), а не
+/// как сырой `StaticSecret` — так офлайн-конверт переиспользует ту же X25519-
+/// identity, что и ver=2 propagation (`min_crypto::propagation::open_envelope`).
+pub fn offline_seal_recover_from_dh(
+    recipient_mlkem_dk: &OfflineDecapKey,
+    x_ss: &[u8; 32],
+    mlkem_ct: &[u8; MLKEM1024_CT_LEN],
+    context: &[u8],
+) -> Result<Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>, RatchetError> {
+    let ct: MlkemCt = <Array<u8, <MlKem1024 as Kem>::CiphertextSize>>::try_from(&mlkem_ct[..])
+        .map_err(|_| RatchetError::Library("offline-seal: ct длина не 1568".into()))?;
+    let mlkem_ss = recipient_mlkem_dk.decapsulate(&ct);
     Ok(hkdf_combine(
-        x_ss.as_bytes(),
+        x_ss,
         mlkem_ss.as_slice(),
         context,
         OFFLINE_SEAL_INFO,
     ))
+}
+
+/// HKDF `info` для детерминированной деривации d‖z ML-KEM keygen-seed из
+/// 32-байтного identity-seed. Отличается от [`OFFLINE_SEAL_INFO`] (это KDF
+/// материала ключа, а не keygen) и от identity-слоя `MLKEM_SEED_INFO`.
+pub const OFFLINE_MLKEM_KEYGEN_INFO: &[u8] = b"min/mlkem1024/keygen/v1";
+
+/// PQ-BODY-1 P3-B.1: детерминированно деривировать СТАТИЧЕСКИЙ ML-KEM-1024
+/// keypair из 32-байтного identity-seed. Тот же seed ⇒ тот же keypair, поэтому
+/// офлайн пре-ключ воссоздаётся после рестарта БЕЗ хранения нового key-material
+/// (zero blast-radius по identity-at-rest/recovery — зеркалит ML-DSA-деривацию
+/// в `min-identity`).
+///
+/// FIPS-203 keygen принимает 64-байтный seed `d ‖ z`. Расширяем `seed` через
+/// `HKDF-SHA256-Expand(prk=seed, info=OFFLINE_MLKEM_KEYGEN_INFO, L=64)` и
+/// отдаём ml-kem'у через публичный `FromSeed` (`from_seed` внутри делает
+/// `seed.split()` → `d=[..32]`, `z=[32..]`). Итог детерминирован, RNG не
+/// участвует.
+///
+/// Возвращает `(decap_key, ek_bytes)`: `decap_key` — приватный (at-rest, threat-
+/// model #2: отдельный от эфемерного Link-ML-KEM), `ek_bytes` (1568B) —
+/// публичный пре-ключ для распространения (announce app_data).
+pub fn derive_static_mlkem_from_seed(seed: &[u8; 32]) -> (OfflineDecapKey, [u8; MLKEM1024_EK_LEN]) {
+    let mut seed64 = Zeroizing::new([0u8; 64]);
+    Hkdf::<Sha256>::new(None, seed)
+        .expand(OFFLINE_MLKEM_KEYGEN_INFO, seed64.as_mut())
+        .expect("HKDF-SHA256 expand 64B не должен падать");
+    let seed_arr = Seed::try_from(&seed64[..]).expect("ровно 64 байта → ml_kem::Seed");
+    let (dk, ek) = MlKem1024::from_seed(&seed_arr);
+    let mut ek_arr = [0u8; MLKEM1024_EK_LEN];
+    ek_arr.copy_from_slice(ek.to_bytes().as_slice());
+    (dk, ek_arr)
 }
 
 fn hkdf_combine(
@@ -579,7 +627,12 @@ mod tests {
     // ─── PQ-BODY-1 P3-A: offline-seal (sealed-sender) ───
 
     /// Статический получатель: (dk, ek-bytes, x25519-priv, x25519-pub).
-    fn static_recipient() -> (OfflineDecapKey, [u8; MLKEM1024_EK_LEN], X25519Secret, [u8; 32]) {
+    fn static_recipient() -> (
+        OfflineDecapKey,
+        [u8; MLKEM1024_EK_LEN],
+        X25519Secret,
+        [u8; 32],
+    ) {
         let mut rng = OsRandom;
         let (dk, ek) = MlKem1024::generate_keypair_from_rng(&mut rng);
         let mut ek_arr = [0u8; MLKEM1024_EK_LEN];
@@ -596,23 +649,21 @@ mod tests {
         let (dk, ek, x_priv, x_pub) = static_recipient();
         let ctx = offline_seal_context(&[0xAB; 16]);
         let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
-        let recovered = offline_seal_recover(
-            &dk,
-            &x_priv,
-            &sender.eph_x25519_pub,
-            &sender.mlkem_ct,
-            &ctx,
-        )
-        .expect("recover");
-        assert_eq!(*sender.key, *recovered, "sealed-sender ключ должен совпасть");
+        let recovered =
+            offline_seal_recover(&dk, &x_priv, &sender.eph_x25519_pub, &sender.mlkem_ct, &ctx)
+                .expect("recover");
+        assert_eq!(
+            *sender.key, *recovered,
+            "sealed-sender ключ должен совпасть"
+        );
     }
 
     #[test]
     fn offline_seal_cross_context_reject() {
         // Тот же ct/eph, но другой context (другой dest_hash) ⇒ другой ключ.
         let (dk, ek, x_priv, x_pub) = static_recipient();
-        let sender = offline_seal_derive(&x_pub, &ek, &offline_seal_context(&[0x11; 16]))
-            .expect("derive");
+        let sender =
+            offline_seal_derive(&x_pub, &ek, &offline_seal_context(&[0x11; 16])).expect("derive");
         let recovered = offline_seal_recover(
             &dk,
             &x_priv,
@@ -633,9 +684,8 @@ mod tests {
         let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
         let mut ct = sender.mlkem_ct;
         ct[0] ^= 0xFF;
-        let recovered =
-            offline_seal_recover(&dk, &x_priv, &sender.eph_x25519_pub, &ct, &ctx)
-                .expect("decap не паникует");
+        let recovered = offline_seal_recover(&dk, &x_priv, &sender.eph_x25519_pub, &ct, &ctx)
+            .expect("decap не паникует");
         assert_ne!(*sender.key, *recovered);
     }
 
@@ -666,6 +716,41 @@ mod tests {
         let ctx = b"same-context";
         let offline = hkdf_combine(&x, &m, ctx, OFFLINE_SEAL_INFO);
         let link = hkdf_combine(&x, &m, ctx, PQXDH_INFO);
-        assert_ne!(*offline, *link, "offline-seal и Link домены не должны совпасть");
+        assert_ne!(
+            *offline, *link,
+            "offline-seal и Link домены не должны совпасть"
+        );
+    }
+
+    // ─── PQ-BODY-1 P3-B.1: детерминированная статическая ML-KEM-деривация ───
+
+    #[test]
+    fn static_mlkem_derivation_is_deterministic() {
+        let seed = [0x5Au8; 32];
+        let (_dk1, ek1) = derive_static_mlkem_from_seed(&seed);
+        let (_dk2, ek2) = derive_static_mlkem_from_seed(&seed);
+        assert_eq!(ek1.len(), MLKEM1024_EK_LEN);
+        assert_eq!(ek1, ek2, "тот же seed ⇒ тот же ek (детерминизм)");
+        // Другой seed ⇒ другой пре-ключ.
+        let (_dk3, ek3) = derive_static_mlkem_from_seed(&[0x5Bu8; 32]);
+        assert_ne!(ek1, ek3, "другой seed ⇒ другой ek");
+    }
+
+    #[test]
+    fn derived_static_keypair_is_valid_for_offline_seal() {
+        // Деривованный (dk, ek) — валидная пара: seal под ek ⇒ recover через dk
+        // даёт совпадающий ключ. Доказывает, что HKDF→from_seed keygen корректен.
+        let (dk, ek) = derive_static_mlkem_from_seed(&[0x77u8; 32]);
+        let x_priv = X25519Secret::from([0x11u8; 32]);
+        let x_pub = X25519Pub::from(&x_priv).to_bytes();
+        let ctx = offline_seal_context(&[0xC0; 16]);
+        let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
+        let recovered =
+            offline_seal_recover(&dk, &x_priv, &sender.eph_x25519_pub, &sender.mlkem_ct, &ctx)
+                .expect("recover");
+        assert_eq!(
+            *sender.key, *recovered,
+            "деривованный keypair замыкает seal"
+        );
     }
 }
