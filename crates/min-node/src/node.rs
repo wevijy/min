@@ -2266,6 +2266,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     &me,
                                                     &path_table,
                                                     &config.propagation,
+                                                    &mut pending_links,
                                                 ).await;
 
                                                 // R4b-integ: pending_links TTL — LP не пришёл за
@@ -3032,6 +3033,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             transport.broadcast(pkt.to_bytes()).await;
                                                                         }
                                                                         if let Some(raw) = r.completed_lxmf {
+                                                                            // P2-A: Resource поверх Propagation-link
+                                                                            // несёт opaque envelope (0xC0), НЕ LXMF —
+                                                                            // роутим в propagation-очередь (нода
+                                                                            // decrypt НЕ может), не parse'я как LXMF.
+                                                                            if raw.first()
+                                                                                == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
+                                                                                && link_registry
+                                                                                    .get(&link_id)
+                                                                                    .map(|s| s.target_kind)
+                                                                                    == Some(link_state::LinkTargetKind::Propagation)
+                                                                            {
+                                                                                let stored = crate::propagation::ingest_propagation_envelope(
+                                                                                    &store, &raw, clock.unix_ms_i64(),
+                                                                                );
+                                                                                tracing::info!(
+                                                                                    stored,
+                                                                                    "P2-A: propagation envelope via Resource ingested (opaque)"
+                                                                                );
+                                                                            } else {
                                                                             // MSGR-ATTACH-progress receiver-bar:
                                                                             // Resource-path → выдать rhash_hex
                                                                             // в LxmfOutcome (UI матчит против
@@ -3079,6 +3099,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     relay_pkts, &transport,
                                                                                 )
                                                                                 .await;
+                                                                            }
                                                                             }
                                                                         }
                                                                         if let Some((sid, oid)) = r.delivered {
@@ -6106,6 +6127,7 @@ async fn drive_pending_path<T: Transport>(
     me: &PrivateIdentity,
     path_table: &PathTable,
     propagation_cfg: &crate::config::PropagationConfig,
+    pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
 ) {
     if pending_path.is_empty() {
         return;
@@ -6183,8 +6205,8 @@ async fn drive_pending_path<T: Transport>(
                 });
 
             for waiter in resolve.waiters {
-                if let (Some((node_hash, _)), Some(rp)) = (
-                    node_pub.as_ref().map(|(h, _)| (*h, ())),
+                if let (Some((node_hash, node_identity)), Some(rp)) = (
+                    node_pub.as_ref().map(|(h, id)| (*h, id)),
                     recipient_pub.as_ref(),
                 ) {
                     let pushed = try_propagation_fallback(
@@ -6192,11 +6214,13 @@ async fn drive_pending_path<T: Transport>(
                         &waiter,
                         dest,
                         node_hash,
+                        node_identity,
                         rp,
                         me,
                         &mut *store,
                         transport,
                         events_tx,
+                        pending_links,
                     )
                     .await;
                     if pushed {
@@ -6245,11 +6269,13 @@ async fn try_propagation_fallback<T: Transport>(
     waiter: &PathWaiter,
     recipient: [u8; 16],
     node_dest: [u8; 16],
+    node_pub: &PublicIdentity,
     recipient_pub: &PublicIdentity,
     me: &PrivateIdentity,
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
+    pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
 ) -> bool {
     let ts = clock.unix_secs_f64();
     let lxmf_raw = min_lxmf::build_with_fields(
@@ -6264,38 +6290,46 @@ async fn try_propagation_fallback<T: Transport>(
     // C-S2 envelope: encrypted_token = `0xC0||ver||dest_hash||eph_pub||Token`
     // под per-recipient ephemeral X25519. Нода физически не может decrypt.
     let envelope = min_crypto::propagation::seal_envelope(recipient_pub, recipient, &lxmf_raw);
-    let packet = DataPacket::new(node_dest, envelope, min_packet::CONTEXT_NONE);
-    let wire = packet.to_bytes();
-    let packet_hash = match min_packet::compute_packet_hash(&wire) {
-        Some(h) => h,
-        None => {
-            warn!(
-                outbox_id = waiter.outbox_id,
-                "propagation fallback: compute_packet_hash failed"
-            );
-            return false;
-        }
-    };
 
-    if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &wire) {
+    // P2-A: заливаем конверт на propagation-ноду через Link+Resource, НЕ
+    // одним пакетом. PQ-конверт (ver=3, ML-KEM CT 1568B) не влезает в
+    // single-packet MDU; Resource нарезает сам. Инициируем direct-Link к
+    // node_dest — по LinkProof handler (`pending_links`, LP-ветка) шлёт
+    // Resource ADV с envelope как payload. TTL RESOURCE_LINK_TTL: нет LP →
+    // honest Failed (GC-tick node_loop), НЕ classic-opportunistic leak.
+    if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &envelope) {
         warn!(error = %e, outbox_id = waiter.outbox_id,
             "propagation fallback: outbox_update_payload failed");
     }
     let _ = store.outbox_promote_to_in_flight(waiter.outbox_id);
 
-    let now_ms = clock.unix_ms_i64();
-    send_lxmf_now(
-        waiter.send_id.clone(),
-        waiter.outbox_id,
-        node_dest,
-        wire,
-        packet_hash,
-        store,
-        transport,
+    let built_lr = crate::link_initiator::build_direct_link_request(node_dest, node_pub.to_bytes());
+    let expected_link_id = built_lr.pending.expected_link_id;
+    transport.broadcast(built_lr.lr.to_bytes()).await;
+    pending_links.insert(
+        expected_link_id,
+        PendingResourceLink {
+            pending: built_lr.pending,
+            lxmf_wire: envelope,
+            send_id: waiter.send_id.clone(),
+            outbox_id: waiter.outbox_id,
+            created_at: tokio::time::Instant::now(),
+        },
+    );
+    info!(
+        send_id = %waiter.send_id,
+        dest = %hex::encode(recipient),
+        node = %hex::encode(node_dest),
+        link_id = %hex::encode(expected_link_id),
+        "P2-A: propagation fallback → direct-Link initiated (Resource upload)"
+    );
+    emit(
         events_tx,
-        now_ms,
-    )
-    .await;
+        NodeEvent::SendReceipt {
+            send_id: waiter.send_id.clone(),
+            status: SendStatus::Sending,
+        },
+    );
     true
 }
 
