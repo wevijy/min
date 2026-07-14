@@ -1787,8 +1787,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // детерминирован из identity-seed, вычисляется ОДИН раз (keygen не бесплатен)
     // и объявляется во ВСЕХ self-announce'ах (`profile::encode`). По нему
     // отправитель запечатывает офлайн PQ-конверт, когда мы офлайн (P3-C). dk
-    // (приватный) здесь не нужен — воссоздаётся на приёме из своего seed (P3-D).
-    let (_offline_dk, my_mlkem_prekey) =
+    // (приватный) нужен на приёме (P3-D): открыть доставленный delivery-леном
+    // ver=3 конверт. Держим в scope loop'а (keygen не бесплатен — деривим раз).
+    let (offline_dk, my_mlkem_prekey) =
         min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
 
     let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
@@ -3159,15 +3160,46 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     "P2-A: propagation envelope via Resource ingested (opaque)"
                                                                                 );
                                                                             } else {
+                                                                            // P3-D: ver=3 PQ офлайн-конверт (0xC0),
+                                                                            // доставленный delivery-леном (P2-A.2), —
+                                                                            // адресован НАМ. Открываем статич. ML-KEM
+                                                                            // dk + долговременным X25519 → LXMF-wire.
+                                                                            // Иначе это обычный LXMF-Resource (as-is).
+                                                                            let lxmf_owned: Option<Vec<u8>> = if raw
+                                                                                .first()
+                                                                                == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
+                                                                                && raw.get(1)
+                                                                                    == Some(&min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER)
+                                                                            {
+                                                                                match min_ratchet::offline_envelope::open_offline_envelope(
+                                                                                    &me, &offline_dk, &raw,
+                                                                                ) {
+                                                                                    Ok((_dest, body)) => {
+                                                                                        tracing::info!(
+                                                                                            body_len = body.len(),
+                                                                                            "P3-D: PQ offline envelope (ver=3) opened → LXMF"
+                                                                                        );
+                                                                                        Some(body)
+                                                                                    }
+                                                                                    Err(e) => {
+                                                                                        warn!(error = %e,
+                                                                                            "P3-D: open_offline_envelope failed, drop");
+                                                                                        None
+                                                                                    }
+                                                                                }
+                                                                            } else {
+                                                                                Some(raw)
+                                                                            };
                                                                             // MSGR-ATTACH-progress receiver-bar:
                                                                             // Resource-path → выдать rhash_hex
                                                                             // в LxmfOutcome (UI матчит против
                                                                             // ResourceReceiveProgress).
+                                                                            if let Some(lxmf_bytes) = lxmf_owned {
                                                                             let rhash_hex = r.completed_rhash_hex.clone();
                                                                             if let Some(lxmf) =
                                                                                 crate::handlers::ingest_link_lxmf(
         clock,
-                                                                                    &raw, &path_table, Some(&store),
+                                                                                    &lxmf_bytes, &path_table, Some(&store),
                                                                                     &me, background_delivery,
                                                                                     rhash_hex,
                                                                                 )
@@ -3206,6 +3238,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     relay_pkts, &transport,
                                                                                 )
                                                                                 .await;
+                                                                            }
                                                                             }
                                                                             }
                                                                         }
