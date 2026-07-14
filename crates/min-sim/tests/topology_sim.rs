@@ -95,9 +95,6 @@ async fn announce_relays_across_line3() {
 /// Line-3 `A—B—C`, B = relay: workload шлёт A→C, доставка возможна только
 /// транзитом через B (прямого ребра нет). Идеальные линки ⇒ ratio == 1.0.
 #[tokio::test(start_paused = true)]
-#[ignore = "SIM-FIND-1: P1b secure-1-1 (6f416c4) требует live end-to-end Link, а relay не \
-            форвардит LinkRequest/LinkProof (node.rs, carry user-approved) — re-enable, \
-            когда relay LR/LP-транспорт закроет multi-hop 1-1"]
 async fn line3_relay_delivers_end_to_end() {
     let scenario = Scenario {
         seed: 11,
@@ -152,8 +149,6 @@ async fn line3_relay_delivers_end_to_end() {
 /// Star-4 (hub=0, relay): hub + листья 2/3 шлют sink'у-листу 1 — путь
 /// 2→1 и 3→1 идёт транзитом через hub. Идеальные линки ⇒ ratio == 1.0.
 #[tokio::test(start_paused = true)]
-#[ignore = "SIM-FIND-1: та же причина, что line3_relay_delivers_end_to_end — транзитные \
-            2→1/3→1 не доставляются под P1b fail-closed; re-enable вместе с ним"]
 async fn star4_all_to_one_via_hub() {
     let scenario = Scenario {
         seed: 23,

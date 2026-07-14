@@ -33,7 +33,8 @@ use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
 };
 use crate::relay::{
-    prepare_relayed_announce, prepare_relayed_data, prepare_relayed_path_request, TagCache,
+    prepare_relayed_announce, prepare_relayed_data, prepare_relayed_link_proof,
+    prepare_relayed_link_request, prepare_relayed_path_request, prepare_relayed_proof, TagCache,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
@@ -2842,12 +2843,44 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         );
                                                                     }
                                                                 }
-                                                                IncomingPacket::LinkRequest(_)
-                                                                | IncomingPacket::LinkProof(_)
-                                                                | IncomingPacket::Proof(_)
+                                                                // SIM-FIND-1: relay LR/LP/Proof флудом
+                                                                // (hops-guard, симметрично Data). Без этого
+                                                                // multi-hop secure 1-1 не устанавливается —
+                                                                // LinkRequest не доходит до off-mesh пира,
+                                                                // LinkProof не возвращается. compute_link_id
+                                                                // не зависит от hops ⇒ обе стороны сходятся;
+                                                                // не-целевые узлы молча дропают чужие LR/LP/
+                                                                // Proof (адресация по dest/link_id/pkt_hash).
+                                                                IncomingPacket::LinkRequest(lr) => {
+                                                                    if let Some(r) = prepare_relayed_link_request(lr) {
+                                                                        let n = transport
+                                                                            .broadcast_except(from, r.to_bytes())
+                                                                            .await;
+                                                                        tracing::debug!(?from, hops = r.hops, recipients = n,
+                                                                            "relayed LinkRequest");
+                                                                    }
+                                                                }
+                                                                IncomingPacket::LinkProof(lp) => {
+                                                                    if let Some(r) = prepare_relayed_link_proof(lp) {
+                                                                        let n = transport
+                                                                            .broadcast_except(from, r.to_bytes())
+                                                                            .await;
+                                                                        tracing::debug!(?from, hops = r.hops, recipients = n,
+                                                                            "relayed LinkProof");
+                                                                    }
+                                                                }
+                                                                IncomingPacket::Proof(proof) => {
+                                                                    if let Some(r) = prepare_relayed_proof(proof) {
+                                                                        let n = transport
+                                                                            .broadcast_except(from, r.to_bytes())
+                                                                            .await;
+                                                                        tracing::debug!(?from, hops = r.hops, recipients = n,
+                                                                            "relayed Proof");
+                                                                    }
+                                                                }
                                                                 // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
                                                                 // (point-to-point pre-auth handshake).
-                                                                | IncomingPacket::PreauthFragment(_) => {}
+                                                                IncomingPacket::PreauthFragment(_) => {}
                                                             }
                                                         }
 

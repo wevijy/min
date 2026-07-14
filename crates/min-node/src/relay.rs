@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use min_packet::{AnnouncePacket, DataPacket, PathRequest};
+use min_packet::{AnnouncePacket, DataPacket, LinkProof, LinkRequest, PathRequest, ProofPacket};
 
 /// Reference RNS `Transport.PATHFINDER_E = 1`-ish — мы используем 128 как safety.
 /// На практике mesh из 5-10 hop'ов — это уже много; 128 — overkill.
@@ -111,6 +111,49 @@ pub fn prepare_relayed_path_request(
     Some(relayed)
 }
 
+/// SIM-FIND-1: подготовить relayed-копию `LinkRequest`. Возвращает `None` если
+/// hops превышен.
+///
+/// LR — HEADER_1-пакет (без `transport_id`-слота), поэтому relay только
+/// инкрементит `hops` (loop-guard). `link_id` считается по masked-flags +
+/// destination + ключам инициатора (`compute_link_id`), НЕ по `hops` — обе
+/// стороны получают идентичный id независимо от числа хопов. Не-целевой узел
+/// молча дропает LR (`handle_incoming_link_request` → `None`), поэтому флуд
+/// безопасен (симметрично relay Data).
+pub fn prepare_relayed_link_request(src: &LinkRequest) -> Option<LinkRequest> {
+    if src.hops >= MAX_HOPS {
+        return None;
+    }
+    let mut relayed = src.clone();
+    relayed.hops = src.hops.saturating_add(1);
+    Some(relayed)
+}
+
+/// SIM-FIND-1: подготовить relayed-копию `LinkProof`. Возвращает `None` если
+/// hops превышен. HEADER_1 — relay только инкрементит `hops`. LP адресован
+/// `link_id`'ом; только инициатор с pending-link'ом его consume'ит, прочие
+/// молча игнорят.
+pub fn prepare_relayed_link_proof(src: &LinkProof) -> Option<LinkProof> {
+    if src.hops >= MAX_HOPS {
+        return None;
+    }
+    let mut relayed = src.clone();
+    relayed.hops = src.hops.saturating_add(1);
+    Some(relayed)
+}
+
+/// SIM-FIND-1: подготовить relayed-копию `ProofPacket`. Возвращает `None` если
+/// hops превышен. HEADER_1 — relay только инкрементит `hops`. Proof адресован
+/// `packet_hash`'ом; узел без соответствующего pending-receipt игнорит.
+pub fn prepare_relayed_proof(src: &ProofPacket) -> Option<ProofPacket> {
+    if src.hops >= MAX_HOPS {
+        return None;
+    }
+    let mut relayed = src.clone();
+    relayed.hops = src.hops.saturating_add(1);
+    Some(relayed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +237,90 @@ mod tests {
         let parsed = DataPacket::from_bytes(&bytes).expect("HEADER_2 parses");
         assert_eq!(parsed.transport_id, Some(our_id));
         assert_eq!(parsed.hops, 6);
+    }
+
+    fn fake_link_request(hops: u8) -> LinkRequest {
+        LinkRequest {
+            destination_hash: [0x11; 16],
+            hops,
+            initiator_x25519_pub: [0x22; 32],
+            initiator_ed25519_pub: [0x33; 32],
+            signalling: None,
+            restore_marker: None,
+            initiator_mlkem_ek: None,
+        }
+    }
+
+    fn fake_link_proof(hops: u8) -> LinkProof {
+        LinkProof {
+            link_id: [0x44; 16],
+            hops,
+            signature: [0x55; 64],
+            responder_x25519_pub: [0x66; 32],
+            signalling: None,
+            responder_mlkem_ct: None,
+            responder_mldsa_sig: None,
+        }
+    }
+
+    #[test]
+    fn prepare_relayed_link_request_increments_hops_only() {
+        let lr = fake_link_request(2);
+        let r = prepare_relayed_link_request(&lr).expect("under MAX_HOPS");
+        assert_eq!(r.hops, 3);
+        // Всё остальное неизменно — compute_link_id стабилен для обеих сторон.
+        assert_eq!(r.destination_hash, lr.destination_hash);
+        assert_eq!(r.initiator_x25519_pub, lr.initiator_x25519_pub);
+        assert_eq!(
+            min_packet::compute_link_id(&r),
+            min_packet::compute_link_id(&lr),
+            "link_id не должен зависеть от hops"
+        );
+    }
+
+    #[test]
+    fn prepare_relayed_link_request_drops_at_max_hops() {
+        assert!(prepare_relayed_link_request(&fake_link_request(MAX_HOPS)).is_none());
+    }
+
+    #[test]
+    fn relayed_link_request_wire_roundtrip() {
+        let r = prepare_relayed_link_request(&fake_link_request(0)).unwrap();
+        let parsed = LinkRequest::from_bytes(&r.to_bytes()).expect("LR parses");
+        assert_eq!(parsed.hops, 1);
+        assert_eq!(parsed.destination_hash, r.destination_hash);
+    }
+
+    #[test]
+    fn prepare_relayed_link_proof_increments_hops_only() {
+        let lp = fake_link_proof(4);
+        let r = prepare_relayed_link_proof(&lp).expect("under MAX_HOPS");
+        assert_eq!(r.hops, 5);
+        assert_eq!(r.link_id, lp.link_id);
+        assert_eq!(r.signature, lp.signature);
+    }
+
+    #[test]
+    fn prepare_relayed_link_proof_drops_at_max_hops() {
+        assert!(prepare_relayed_link_proof(&fake_link_proof(MAX_HOPS)).is_none());
+    }
+
+    #[test]
+    fn prepare_relayed_proof_increments_hops_only() {
+        let id = PrivateIdentity::generate();
+        let mut p = min_packet::ProofPacket::build([0xAB; 16], min_packet::ProofKind::Packet, &id);
+        p.hops = 7;
+        let r = prepare_relayed_proof(&p).expect("under MAX_HOPS");
+        assert_eq!(r.hops, 8);
+        assert_eq!(r.packet_hash, p.packet_hash);
+        assert_eq!(r.signature, p.signature);
+    }
+
+    #[test]
+    fn prepare_relayed_proof_drops_at_max_hops() {
+        let id = PrivateIdentity::generate();
+        let mut p = min_packet::ProofPacket::build([0xAB; 16], min_packet::ProofKind::Packet, &id);
+        p.hops = MAX_HOPS;
+        assert!(prepare_relayed_proof(&p).is_none());
     }
 }

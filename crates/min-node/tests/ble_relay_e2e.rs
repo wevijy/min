@@ -1,12 +1,12 @@
-//! Шаг 6 S6a relay-механизм + **PQ-BODY-1 P1b fail-closed граница**: релей
-//! (BLE+Wi-Fi dual-transport) по-прежнему форвардит announce/path кросс-iface
-//! (взаимное path-обучение A↔C через B — проверяется), НО после флипа дефолта
-//! тело 1-1 больше НЕ транзитит релей opportunistic'ом: оно роутится через
-//! secure-MLS, а secure-Link НЕ релеится (`node.rs` LinkRequest/LinkProof
-//! point-to-point) ⇒ 1-1-через-релей = **carry** (secure-Link-over-relay —
-//! отдельный слайс). Здесь гейтим fail-closed-ГАРАНТИЮ: релей НЕ утекает тело
-//! 1-1 в opportunistic (C не получает LXMF). Прямая 1-1 (цель прототипа) —
-//! `ratchet_e2e::secure_default_flip_*`.
+//! Шаг 6 S6a relay-механизм + **SIM-FIND-1 multi-hop secure 1-1**: релей
+//! (BLE+Wi-Fi dual-transport) форвардит announce/path кросс-iface (взаимное
+//! path-обучение A↔C через B), И **после SIM-FIND-1** форвардит также
+//! LinkRequest/LinkProof (флуд, hops-guard) ⇒ secure-Link A↔C встаёт транзитом
+//! через B, тело 1-1 доставляется **secure-MLS** (`verified=true`). Fail-closed
+//! сохранён в СИЛЬНОЙ форме: тело приходит ТОЛЬКО secure (opportunistic-fallback
+//! убран P1b) — никакой plaintext-утечки. Прямая 1-1 — `ratchet_e2e::
+//! secure_default_flip_*`; simulator-покрытие multi-hop — `topology_sim::
+//! line3_relay_delivers_end_to_end`.
 //!
 //! Топология (3 ПОЛНЫХ `node_loop`):
 //!   A = MultiTransport[Iface::Ble]            (BLE-only, пир = B)
@@ -46,7 +46,7 @@ fn fast_announce(relay: bool) -> Config {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-async fn relay_forwards_announce_but_1to1_body_is_fail_closed() {
+async fn relay_forwards_secure_1to1_body_across_dual_transport() {
     let a_id = PrivateIdentity::generate();
     let b_id = PrivateIdentity::generate();
     let c_id = PrivateIdentity::generate();
@@ -157,9 +157,10 @@ async fn relay_forwards_announce_but_1to1_body_is_fail_closed() {
         .expect("C должен узнать A через TCP-relay от B (BLE→Wi-Fi)");
 
     // 3. A шлёт обычный 1-1 SendLxmf к C. После P1b это перехватывается
-    //    secure-роутингом: A пытается поднять secure-Link к C. LinkRequest/
-    //    LinkProof НЕ релеятся (point-to-point) ⇒ Link через релей B не
-    //    встаёт ⇒ тело fail-closed'ится (carry), НЕ утекает opportunistic'ом.
+    //    secure-роутингом: A поднимает secure-Link к C. После SIM-FIND-1
+    //    LinkRequest/LinkProof релеятся флудом через B (BLE↔TCP) ⇒ Link
+    //    встаёт транзитом, MLS-handshake (BUNDLE поверх Data, тоже релеится)
+    //    завершается, тело доставляется secure.
     let payload = b"relayed across bluetooth and wifi".to_vec();
     cmd_tx
         .send(NodeCommand::SendLxmf {
@@ -177,24 +178,32 @@ async fn relay_forwards_announce_but_1to1_body_is_fail_closed() {
         .await
         .unwrap();
 
-    // 4. FAIL-CLOSED ГАРАНТИЯ: C НЕ должен получить тело 1-1 через релей —
-    //    ни secure (Link не релеится), ни opportunistic (флип запретил
-    //    fallback). Любой `LxmfReceived` в окне = утечка в opportunistic =
-    //    провал fail-closed. Дренируем announce (A анонсит каждую 1s).
-    //    Окно 8s ≫ opportunistic-доставки (<1s если бы утекло).
-    let leaked = tokio::time::timeout(Duration::from_secs(8), async {
+    // 4. SIM-FIND-1 ГАРАНТИЯ: C получает тело 1-1 транзитом через релей —
+    //    ТОЛЬКО secure (`verified=true`). Fail-closed сохранён: opportunistic-
+    //    fallback убран P1b, поэтому единственный путь тела = secure-Link, и
+    //    его установка теперь возможна благодаря relay LR/LP. Handshake через
+    //    dual-transport (BLE↔TCP) не мгновенен — окно 30s.
+    let received = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match evc_rx.recv().await {
-                Some(NodeEvent::LxmfReceived { .. }) => break true,
+                Some(NodeEvent::LxmfReceived {
+                    content, verified, ..
+                }) => break Some((content, verified)),
                 Some(_) => continue,
-                None => break false,
+                None => break None,
             }
         }
     })
-    .await;
+    .await
+    .expect("C должен получить тело 1-1 secure-Link'ом через релей B за 30s");
+    let (content, verified) = received.expect("C events закрылся до доставки тела");
+    assert_eq!(
+        content, payload,
+        "доставленное тело совпадает с отправленным"
+    );
     assert!(
-        leaked.is_err(),
-        "P1b fail-closed нарушён: C получил тело 1-1 через релей (opportunistic-утечка)"
+        verified,
+        "тело 1-1 через релей ДОЛЖНО быть secure-verified (fail-closed: не opportunistic)"
     );
 
     cancel_a.cancel();
