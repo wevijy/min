@@ -115,6 +115,24 @@ struct PendingResourceLink {
     created_at: tokio::time::Instant,
 }
 
+/// PQ-BODY-1 **P2-A.2**: propagation-нода инициировала direct-Link к получателю
+/// (его announce → он онлайн) для доставки хранимого офлайн-конверта через
+/// Resource. По `LinkProof` → `complete_initiated_link` → `start_send_delivery`.
+/// **Delete-on-proof:** запись из propagation-store удаляется ТОЛЬКО по
+/// Resource-proof получателя (не оптимистично при broadcast, как было раньше).
+/// Отдельная map от [`PendingResourceLink`]: та несёт sender-side `outbox_id`
+/// (семантика `outbox_mark_dead`/`Delivered`); здесь — `transient_id` store-
+/// записи, а на timeout/LP-fail конверт ОСТАЁТСЯ (ретрай на следующем announce).
+struct PendingDeliveryLink {
+    pending: crate::link_initiator::PendingLink,
+    /// Opaque офлайн-конверт (`0xC0…`) — тело Resource; нода прочитать НЕ может.
+    envelope: Vec<u8>,
+    /// Propagation-store `transient_id` — удаляем по proof получателя.
+    transient_id: Vec<u8>,
+    dest_hash: [u8; 16],
+    created_at: tokio::time::Instant,
+}
+
 /// R4b-integ: TTL ожидания `LinkProof` для инициированного Resource-
 /// Link. Урок G1/G2 live_links — без GC `pending_links` копился бы
 /// при недостижимом пире. Config-вынос = YAGNI (advisor).
@@ -1878,6 +1896,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // R4b-integ: исходящие Resource-Link'и в ожидании LinkProof + живые
     // per-Link Resource-контексты (initiator и responder, keyed by link_id).
     let mut pending_links: HashMap<[u8; 16], PendingResourceLink> = HashMap::new();
+    // P2-A.2: link_id → отложенная propagation-доставка (envelope+transient_id),
+    // ждём LP получателя. Отдельно от `pending_links` (delete-on-proof, не outbox).
+    let mut pending_delivery_links: HashMap<[u8; 16], PendingDeliveryLink> = HashMap::new();
     let mut resource_links: HashMap<[u8; 16], ResourceLinkContext> = HashMap::new();
     // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
@@ -2301,6 +2322,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     .to_string(),
                                                             },
                                                         });
+                                                    }
+                                                }
+                                                // P2-A.2: pending_delivery_links TTL — получатель не
+                                                // прислал LP за RESOURCE_LINK_TTL → дропаем Link. Конверт
+                                                // ОСТАЁТСЯ в propagation-store (ретрай на след. announce);
+                                                // нет outbox — нет Failed-эмита (мы relay, не sender).
+                                                let expired_dl: Vec<[u8; 16]> = pending_delivery_links
+                                                    .iter()
+                                                    .filter(|(_, dl)| {
+                                                        now.duration_since(dl.created_at) > RESOURCE_LINK_TTL
+                                                    })
+                                                    .map(|(k, _)| *k)
+                                                    .collect();
+                                                for link_id in expired_dl {
+                                                    if let Some(dl) = pending_delivery_links.remove(&link_id) {
+                                                        info!(
+                                                            tid = %hex::encode(&dl.transient_id),
+                                                            link_id = %hex::encode(link_id),
+                                                            "P2-A.2: delivery LinkProof timeout → drop Link (envelope retained)"
+                                                        );
                                                     }
                                                 }
                                                 // A-S4c2: pending_ratchet_links TTL — LP не пришёл
@@ -2884,6 +2925,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 &recipient_pub,
                                                                                 &mut store,
                                                                                 &transport,
+                                                                                &mut pending_delivery_links,
                                                                             )
                                                                             .await;
                                                                         }
@@ -3184,6 +3226,24 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     kind: min_packet::ProofKind::Lxmf,
                                                                                 },
                                                                             });
+                                                                        }
+                                                                        // P2-A.2 delete-on-proof: Resource-proof
+                                                                        // получателя на delivery-конверт → удаляем
+                                                                        // хранимую запись (не раньше). Отдельный
+                                                                        // канал от `delivered` (нет outbox-строки).
+                                                                        if let Some(tid) = r.delivered_delivery {
+                                                                            match store.propagation_delete(&tid) {
+                                                                                Ok(removed) => info!(
+                                                                                    tid = %hex::encode(&tid),
+                                                                                    removed,
+                                                                                    link_id = %hex::encode(link_id),
+                                                                                    "P2-A.2: delivery proven → propagation entry deleted"
+                                                                                ),
+                                                                                Err(e) => warn!(error = %e,
+                                                                                    tid = %hex::encode(&tid),
+                                                                                    "P2-A.2: propagation_delete after proof failed"),
+                                                                            }
+                                                                            resource_links.remove(&link_id);
                                                                         }
                                                                         // MSGR-ATTACH-progress: эмит после каждого REQ-батча.
                                                                         if let Some((sid, p)) = r.progress {
@@ -3779,6 +3839,94 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     },
                                                                                 });
                                                                         }
+                                                                    }
+                                                                } else if let Some(dl) =
+                                                                    pending_delivery_links.remove(&lp.link_id)
+                                                                {
+                                                                    // P2-A.2: LP получателя на delivery-Link →
+                                                                    // заливаем хранимый конверт Resource'ом.
+                                                                    // Delete-on-proof: НЕ удаляем store-запись
+                                                                    // здесь; удалим только по Resource-proof
+                                                                    // (`delivered_delivery`). LP-fail / start_send-
+                                                                    // fail → конверт остаётся (ретрай на announce).
+                                                                    match crate::link_initiator::complete_initiated_link(
+                                                                        &dl.pending, &lp,
+                                                                    ) {
+                                                                        Some(dk) => {
+                                                                            let link_id = dl.pending.expected_link_id;
+                                                                            let now = clock.now();
+                                                                            link_registry.insert(
+                                                                                link_state::LinkSession {
+                                                                                    link_id,
+                                                                                    derived_key: Zeroizing::new(dk),
+                                                                                    role: link_state::LinkRole::Initiator,
+                                                                                    target_kind:
+                                                                                        link_state::LinkTargetKind::Delivery,
+                                                                                    state: link_state::LinkState::Active,
+                                                                                    activated_at: now,
+                                                                                    last_inbound: now,
+                                                                                    last_keepalive_sent: None,
+                                                                                    verified_identity: None,
+                                                                                    rtt: None,
+                                                                                },
+                                                                            );
+                                                                            emit(&events_tx,
+                                                                                NodeEvent::LinkEstablished {
+                                                                                    link_id,
+                                                                                    role: crate::events::LinkRole::Initiator,
+                                                                                });
+                                                                            let mut rctx = ResourceLinkContext::new(
+                                                                                dk, link_id, crate::events::LinkRole::Initiator,
+                                                                            );
+                                                                            let mut adv: Option<(u8, Vec<u8>)> = None;
+                                                                            for attempt in 0..3 {
+                                                                                match rctx.start_send_delivery(
+                                                                                    &dl.envelope,
+                                                                                    &random4(),
+                                                                                    &random4(),
+                                                                                    dl.transient_id.clone(),
+                                                                                ) {
+                                                                                    Ok(a) => {
+                                                                                        adv = Some(a);
+                                                                                        break;
+                                                                                    }
+                                                                                    Err(e) if attempt < 2 => warn!(
+                                                                                        error = %e, attempt,
+                                                                                        "P2-A.2: delivery start_send collision, retry"
+                                                                                    ),
+                                                                                    Err(e) => warn!(
+                                                                                        error = %e,
+                                                                                        "P2-A.2: delivery start_send failed"
+                                                                                    ),
+                                                                                }
+                                                                            }
+                                                                            match adv {
+                                                                                Some((ctx, payload)) => {
+                                                                                    resource_links
+                                                                                        .insert(link_id, rctx);
+                                                                                    let pkt =
+                                                                                        DataPacket::new_for_link(
+                                                                                            link_id, payload, ctx,
+                                                                                        );
+                                                                                    transport
+                                                                                        .broadcast(pkt.to_bytes())
+                                                                                        .await;
+                                                                                    info!(
+                                                                                        dest = %hex::encode(dl.dest_hash),
+                                                                                        tid = %hex::encode(&dl.transient_id),
+                                                                                        link_id = %hex::encode(link_id),
+                                                                                        "P2-A.2: delivery Link up → Resource ADV sent (delete-on-proof)"
+                                                                                    );
+                                                                                }
+                                                                                None => warn!(
+                                                                                    tid = %hex::encode(&dl.transient_id),
+                                                                                    "P2-A.2: delivery resource init failed — envelope retained"
+                                                                                ),
+                                                                            }
+                                                                        }
+                                                                        None => warn!(?from,
+                                                                            link_id = %hex::encode(lp.link_id),
+                                                                            "P2-A.2: delivery Link LP verify failed — envelope retained"),
                                                                     }
                                                                 } else {
                                                                     tracing::debug!(?from,
@@ -6717,16 +6865,24 @@ async fn resume_pending_send<T: Transport>(
 /// Доставить очередённые propagation-сообщения получателю `dest_hash`
 /// (вызывается при его Announce, если узел — propagation-нода).
 ///
-/// **C-S2 SEC-3**: `entry.payload` = opaque envelope, зашифрованный sender'ом
-/// напрямую к recipient_pub. Нода НЕ может decrypt — просто оборачивает
-/// envelope в DataPacket{dest=recipient, encrypted_token=envelope, CONTEXT_NONE}
-/// и broadcast'ит. Recipient откроет envelope сам. `PROP-ACK-MVP` без
-/// PROOF-ack оставлен — дубль при рестарте до delete терпим.
+/// **PQ-BODY-1 P2-A.2 (Link+Resource):** раньше конверт уходил одним
+/// `DataPacket`-broadcast'ом + оптимистичный `propagation_delete` сразу. Это
+/// (1) не проходило для PQ ver=3 конверта (ML-KEM CT 1568B > single-packet MDU)
+/// и (2) теряло сообщение при потере одного пакета (delete до подтверждения).
+/// Теперь для каждого конверта инициируем **direct-Link** к получателю (он
+/// онлайн — прислал Announce) и регистрируем [`PendingDeliveryLink`]; по его
+/// `LinkProof` (LP-handler) заливаем конверт через **Resource**
+/// (`start_send_delivery`), а хранимую запись удаляем **только по Resource-proof
+/// получателя** (delete-on-proof). Нода конверт прочитать НЕ может (opaque
+/// `0xC0`). Дедуп: пропускаем `transient_id`, уже находящиеся в полёте
+/// (`pending_delivery_links` или `resource_links`-delivery), чтобы повторный
+/// Announce не плодил дубль-Link'и.
 async fn deliver_propagation_queue<T: Transport>(
     dest_hash: [u8; 16],
-    _recipient_pub: &min_identity::PublicIdentity,
+    recipient_pub: &min_identity::PublicIdentity,
     store: &mut min_store::Store,
     transport: &T,
+    pending_delivery_links: &mut HashMap<[u8; 16], PendingDeliveryLink>,
 ) {
     let queued = match store.propagation_list_for_dest(&dest_hash) {
         Ok(q) if !q.is_empty() => q,
@@ -6739,20 +6895,40 @@ async fn deliver_propagation_queue<T: Transport>(
     info!(
         dest = %hex::encode(dest_hash),
         n = queued.len(),
-        "propagation delivery: recipient online, flushing queue"
+        "propagation delivery: recipient online, initiating Link+Resource per envelope"
     );
     for entry in queued {
-        let packet = DataPacket::new(dest_hash, entry.payload.clone(), min_packet::CONTEXT_NONE);
-        let wire = packet.to_bytes();
-        let sent = transport.broadcast(wire).await;
-        tracing::debug!(
-            tid = %hex::encode(&entry.transient_id),
-            sent,
-            "propagation delivery broadcast (envelope pass-through)"
-        );
-        if let Err(e) = store.propagation_delete(&entry.transient_id) {
-            warn!(error = %e, "propagation_delete after delivery failed");
+        // Дедуп: конверт уже в полёте (Link ждёт LP) → не плодим второй Link
+        // на повторный Announce. resource_links-фаза не под этой картой, но
+        // TTL коротка и повторный Announce редок относительно передачи.
+        if pending_delivery_links
+            .values()
+            .any(|p| p.transient_id == entry.transient_id)
+        {
+            continue;
         }
+        // Direct-Link к delivery-dest получателя (тот же инициатор, что
+        // upload-плечо P2-A.1, но цель — получатель, а не propagation-нода).
+        let built_lr =
+            crate::link_initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
+        let expected_link_id = built_lr.pending.expected_link_id;
+        transport.broadcast(built_lr.lr.to_bytes()).await;
+        pending_delivery_links.insert(
+            expected_link_id,
+            PendingDeliveryLink {
+                pending: built_lr.pending,
+                envelope: entry.payload.clone(),
+                transient_id: entry.transient_id.clone(),
+                dest_hash,
+                created_at: tokio::time::Instant::now(),
+            },
+        );
+        info!(
+            dest = %hex::encode(dest_hash),
+            tid = %hex::encode(&entry.transient_id),
+            link_id = %hex::encode(expected_link_id),
+            "P2-A.2: propagation delivery → direct-Link initiated (Resource, delete-on-proof)"
+        );
     }
 }
 

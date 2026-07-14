@@ -352,6 +352,11 @@ pub struct ResourceRouteOutcome {
     /// Исходящий Resource подтверждён proof'ом: `(send_id, outbox_id)`
     /// для emit `SendStatus::Delivered` + `outbox_mark_delivered`.
     pub delivered: Option<(String, i64)>,
+    /// PQ-BODY-1 **P2-A.2**: исходящий propagation-delivery Resource подтверждён
+    /// proof'ом получателя — `transient_id` store-записи для **delete-on-proof**.
+    /// Отдельный канал от `delivered` (у delivery нет outbox-строки; удаляем
+    /// хранимый конверт, а не помечаем outbox доставленным).
+    pub delivered_delivery: Option<Vec<u8>>,
     /// MSGR-ATTACH-progress: `(send_id, progress [0.0..1.0])` если
     /// данный пакет продвинул отправку. None — прогресс не изменился.
     /// Маппинг rhash→send_id через `outgoing_ids` (single source).
@@ -372,6 +377,10 @@ pub struct ResourceLinkContext {
     state: ResourceLinkState,
     /// resource_hash → (send_id, outbox_id) для исходящих Resource.
     outgoing_ids: HashMap<Vec<u8>, (String, i64)>,
+    /// P2-A.2: resource_hash → propagation `transient_id` для исходящих
+    /// **delivery** Resource (нода → получатель). Отдельно от `outgoing_ids`
+    /// (у delivery нет outbox); delete-on-proof, teardown НЕ эмитит Failed.
+    outgoing_delivery: HashMap<Vec<u8>, Vec<u8>>,
     /// S4: link_id для AAD внешнего Link-слоя.
     link_id: [u8; 16],
     /// S4: наша роль в Link — `tx_dir`/`rx_dir` AAD (anti-reflection).
@@ -385,6 +394,7 @@ impl ResourceLinkContext {
         Self {
             state: ResourceLinkState::new(derived_key),
             outgoing_ids: HashMap::new(),
+            outgoing_delivery: HashMap::new(),
             link_id,
             role,
         }
@@ -443,6 +453,27 @@ impl ResourceLinkContext {
         Ok((ctx, self.outer_seal(&adv_plain)))
     }
 
+    /// P2-A.2: начать отправку офлайн-конверта как **delivery** Resource
+    /// (propagation-нода → получатель), привязав к propagation `transient_id`.
+    /// По proof получателя [`on_link_packet`] вернёт `delivered_delivery =
+    /// Some(transient_id)` → caller удаляет хранимую запись (**delete-on-proof**).
+    /// Отдельно от [`Self::start_send_tracked`]: у delivery нет outbox-строки,
+    /// поэтому teardown/timeout НЕ эмитит `Failed` (конверт остаётся до
+    /// следующего announce получателя).
+    pub fn start_send_delivery(
+        &mut self,
+        envelope: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+        transient_id: Vec<u8>,
+    ) -> Result<OutPacket, String> {
+        let (rhash, (ctx, adv_plain)) =
+            self.state
+                .start_send(envelope, prefix_random, resource_random)?;
+        self.outgoing_delivery.insert(rhash, transient_id);
+        Ok((ctx, self.outer_seal(&adv_plain)))
+    }
+
     /// Маршрутизация входящего RESOURCE DataPacket-over-Link. Link-
     /// Token-decrypt → proven `ResourceLinkState::route` → Link-Token-
     /// encrypt ответных пакетов. Битый decrypt / неизвестный пакет —
@@ -462,7 +493,10 @@ impl ResourceLinkContext {
             out.completed_lxmf = Some(data);
         }
         if let Some(rh) = r.delivered {
+            // Один proof → один rhash: это либо tracked-outbox send, либо
+            // delivery send (карты не пересекаются). Проверяем обе.
             out.delivered = self.outgoing_ids.remove(&rh);
+            out.delivered_delivery = self.outgoing_delivery.remove(&rh);
         }
         // MSGR-ATTACH-progress: маппим rhash → send_id (single source —
         // outgoing_ids, тот же словарь что для delivered). Если delivered

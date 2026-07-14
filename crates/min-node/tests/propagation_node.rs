@@ -360,31 +360,16 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     );
 }
 
-/// Одно-направленный мок-транспорт для node_loop-драйва: `recv` паркуется
-/// на канале (loop жив до cancel), send/broadcast — no-op.
-struct MemTransport {
-    rx: mpsc::Receiver<TransportEvent>,
-}
-impl Transport for MemTransport {
-    async fn broadcast(&self, _b: Vec<u8>) -> usize {
-        0
-    }
-    async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
-        0
-    }
-    async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
-        Ok(())
-    }
-    async fn recv(&mut self) -> Option<TransportEvent> {
-        self.rx.recv().await
-    }
-}
-
-/// Delivery-on-Announce (Phase 2b-3): propagation-нода при Announce
-/// получателя сбрасывает его очередь (build → broadcast → optimistic
-/// delete). Проверяем через temp-file store: после Announce очередь пуста.
+/// PQ-BODY-1 **P2-A.2** (было: optimistic-delete `announce_flushes_
+/// propagation_queue`): на Announce получателя propagation-нода больше НЕ
+/// шлёт конверт одним пакетом с немедленным delete. Теперь она инициирует
+/// **direct-Link** (LinkRequest broadcast) и хранит конверт до **Resource-
+/// proof** (delete-on-proof). Здесь — детерминированная половина: без LP от
+/// получателя (`CapturingTransport` не отвечает) конверт ОСТАЁТСЯ в очереди,
+/// а среди broadcast'ов есть LinkRequest. Полный proof→delete round-trip —
+/// `propagation_resource_delivery_e2e.rs` (2 node_loop поверх TCP).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn announce_flushes_propagation_queue() {
+async fn announce_initiates_delivery_link_and_retains_until_proof() {
     let dir = std::env::temp_dir().join(format!(
         "min-prop-deliv-{}-{}",
         std::process::id(),
@@ -398,13 +383,14 @@ async fn announce_flushes_propagation_queue() {
     let alice = PrivateIdentity::generate();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
-    // Pre-seed: оффлайн-сообщение alice→bob в очереди.
+    // Pre-seed: оффлайн-конверт alice→bob в очереди (opaque `0xC0`).
     let raw = min_lxmf::build(&alice, bob_lxmf.hash, 1.0, b"offline-msg");
+    let envelope = min_crypto::propagation::seal_envelope(&bob.public(), bob_lxmf.hash, &raw);
+    let tid = min_lxmf::transient_id(&raw);
     {
         let s = Store::open(&db, None).unwrap();
-        let tid = min_lxmf::transient_id(&raw);
         assert!(s
-            .propagation_store(&tid, &bob_lxmf.hash, &raw, 1000, None)
+            .propagation_store(&tid, &bob_lxmf.hash, &envelope, 1000, None)
             .unwrap());
     }
 
@@ -417,6 +403,7 @@ async fn announce_flushes_propagation_queue() {
     let cancel = CancellationToken::new();
     let (ev_tx, _ev_rx) = mpsc::channel(64);
     let (tr_tx, tr_rx) = mpsc::channel(16);
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let ctx = NodeContext {
         clock: Default::default(),
         identity_name: "node".to_string(),
@@ -430,7 +417,16 @@ async fn announce_flushes_propagation_queue() {
         shutdown: Some(cancel.clone()),
         commands: None,
     };
-    let join = tokio::spawn(async move { node_loop(MemTransport { rx: tr_rx }, ctx).await });
+    let join = tokio::spawn(async move {
+        node_loop(
+            CapturingTransport {
+                rx: tr_rx,
+                sent: sent_tx,
+            },
+            ctx,
+        )
+        .await
+    });
 
     // Bob анонсится (self-signed → handle_incoming_announce verify + path_table).
     let ann = build_self_announce(&bob, b"bob", &bob_lxmf);
@@ -446,12 +442,27 @@ async fn announce_flushes_propagation_queue() {
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
 
+    // Delete-on-proof: без LP получателя конверт НЕ удалён.
     let s2 = Store::open(&db, None).unwrap();
+    let q = s2.propagation_list_for_dest(&bob_lxmf.hash).unwrap();
+    assert_eq!(
+        q.len(),
+        1,
+        "конверт остаётся до Resource-proof (не optimistic-delete)"
+    );
+    assert_eq!(q[0].payload, envelope, "хранимый конверт не тронут");
+
+    // Среди broadcast'ов есть LinkRequest → доставка пошла Link+Resource,
+    // а не single-packet (announce'ы как LinkRequest не парсятся).
+    let mut saw_link_request = false;
+    while let Ok(raw) = sent_rx.try_recv() {
+        if min_packet::LinkRequest::from_bytes(&raw).is_ok() {
+            saw_link_request = true;
+        }
+    }
     assert!(
-        s2.propagation_list_for_dest(&bob_lxmf.hash)
-            .unwrap()
-            .is_empty(),
-        "очередь должна быть сброшена после Announce получателя"
+        saw_link_request,
+        "P2-A.2: на Announce нода инициирует direct-Link (LinkRequest broadcast)"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
