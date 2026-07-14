@@ -2586,7 +2586,72 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         let Some(queue) = pending_secure_send.remove(&dest) else {
                                                             continue;
                                                         };
+                                                        // P3-C.2: получатель офлайн (secure establish timeout).
+                                                        // Известен статич. ML-KEM пре-ключ + настроена propagation-
+                                                        // нода? → PQ офлайн-конверт на ноду (fail-closed PQ, НЕ
+                                                        // classic opportunistic). Пререквизиты — на уровне dest
+                                                        // (mirror `drive_pending_path` lookup): node_pub из
+                                                        // path_table, recipient_pub из path_table||known_dest
+                                                        // (hybrid), пре-ключ из `known_dest_prekey` (P3-C.1).
+                                                        let node_dest = config.propagation.node_dest();
+                                                        let node_pub = node_dest
+                                                            .filter(|h| *h != dest)
+                                                            .and_then(|h| {
+                                                                path_table.get(&h).map(|e| (h, e.public_identity.clone()))
+                                                            });
+                                                        let recipient_pub = path_table
+                                                            .get(&dest)
+                                                            .map(|e| e.public_identity.clone())
+                                                            .or_else(|| {
+                                                                store.known_dest_load_all().ok().and_then(|entries| {
+                                                                    entries
+                                                                        .into_iter()
+                                                                        .find(|kd| kd.dest_hash == dest)
+                                                                        .and_then(|kd| {
+                                                                            min_identity::PublicIdentity::from_hybrid_bytes(
+                                                                                &kd.identity_pub,
+                                                                            )
+                                                                            .ok()
+                                                                        })
+                                                                })
+                                                            });
+                                                        let recipient_ek: Option<
+                                                            [u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
+                                                        > = store
+                                                            .known_dest_prekey(dest)
+                                                            .ok()
+                                                            .flatten()
+                                                            .and_then(|v| {
+                                                                <[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN]>::try_from(
+                                                                    v.as_slice(),
+                                                                )
+                                                                .ok()
+                                                            });
                                                         for item in queue {
+                                                            if let (Some((node_hash, node_identity)), Some(rp), Some(ek)) = (
+                                                                node_pub.as_ref().map(|(h, id)| (*h, id)),
+                                                                recipient_pub.as_ref(),
+                                                                recipient_ek.as_ref(),
+                                                            ) {
+                                                                let pushed = try_pq_offline_propagation(
+                                                                    clock,
+                                                                    &item,
+                                                                    dest,
+                                                                    node_hash,
+                                                                    node_identity,
+                                                                    rp,
+                                                                    ek,
+                                                                    &me,
+                                                                    &mut store,
+                                                                    &transport,
+                                                                    &events_tx,
+                                                                    &mut pending_links,
+                                                                )
+                                                                .await;
+                                                                if pushed {
+                                                                    continue;
+                                                                }
+                                                            }
                                                             if let Err(e) =
                                                                 store.outbox_mark_dead(item.outbox_id, "secure establish timeout")
                                                             {
@@ -6333,6 +6398,107 @@ async fn try_propagation_fallback<T: Transport>(
     true
 }
 
+/// PQ-BODY-1 **P3-C.2**: secure-MLS establish тайм-аутнул (получатель офлайн),
+/// но известен его статический ML-KEM пре-ключ (announce v2 → persisted P3-C.1)
+/// и настроена propagation-нода. Вместо classic-opportunistic-leak (red-line)
+/// или голого `Failed` — запечатываем 1-1 тело в **пост-квантовый** офлайн-
+/// конверт (ver=3, hybrid X25519∧ML-KEM к статич. пре-ключу; нода прочитать НЕ
+/// может) и заливаем на ноду через Link+Resource (тот же upload-транспорт, что
+/// P2-A.1 `try_propagation_fallback`). Fail-closed сохранён: PQ-seal, НЕ classic.
+/// Возвращает `true` если конверт залит (outbox жив + `Sending`); `false` —
+/// собрать не удалось (caller → honest `Failed` + `mark_dead`).
+#[allow(clippy::too_many_arguments)]
+async fn try_pq_offline_propagation<T: Transport>(
+    clock: Clock,
+    item: &PendingSecureSend,
+    recipient: [u8; 16],
+    node_dest: [u8; 16],
+    node_pub: &PublicIdentity,
+    recipient_pub: &PublicIdentity,
+    recipient_mlkem_ek: &[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
+    me: &PrivateIdentity,
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
+) -> bool {
+    let ts = clock.unix_secs_f64();
+    // Полный 1-1 wire (ttl/reply/вложения) — байт-симметрично secure-single-
+    // packet (`handle_send_secure` строит тем же билдером). Подпись отправителя
+    // внутри тела (sender-auth = не задача offline-seal слоя).
+    let lxmf_wire = min_lxmf::build_with_attachments(
+        me,
+        recipient,
+        ts,
+        &item.content,
+        item.ttl_secs,
+        item.reply_quote.as_deref(),
+        item.image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+        &item.files,
+    );
+
+    // PQ офлайн-конверт ver=3: hybrid X25519∧ML-KEM к статич. пре-ключу
+    // получателя. Нода видит только dest_hash (routing), token opaque.
+    let recipient_x25519_pub = recipient_pub.encryption_pub_bytes();
+    let envelope = match min_ratchet::offline_envelope::seal_offline_envelope(
+        &recipient,
+        &recipient_x25519_pub,
+        recipient_mlkem_ek,
+        &lxmf_wire,
+    ) {
+        Ok(e) => e,
+        Err(e) => {
+            warn!(send_id = %item.send_id, error = %e,
+                "P3-C.2: seal_offline_envelope failed — honest Failed");
+            return false;
+        }
+    };
+    if envelope.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
+        warn!(send_id = %item.send_id, len = envelope.len(),
+            "P3-C.2: PQ envelope exceeds Resource MAX_EFFICIENT_SIZE — honest Failed");
+        return false;
+    }
+
+    // Upload-плечо (mirror P2-A.1): outbox-payload = live PQ-конверт, promote
+    // in_flight, direct-Link к node_dest; LP-handler (`pending_links`) шлёт
+    // Resource ADV. TTL RESOURCE_LINK_TTL: нет LP → honest Failed (GC-tick),
+    // НЕ classic-opportunistic leak.
+    if let Err(e) = store.outbox_update_payload(item.outbox_id, &envelope) {
+        warn!(error = %e, outbox_id = item.outbox_id,
+            "P3-C.2: outbox_update_payload failed");
+    }
+    let _ = store.outbox_promote_to_in_flight(item.outbox_id);
+
+    let built_lr = crate::link_initiator::build_direct_link_request(node_dest, node_pub.to_bytes());
+    let expected_link_id = built_lr.pending.expected_link_id;
+    transport.broadcast(built_lr.lr.to_bytes()).await;
+    pending_links.insert(
+        expected_link_id,
+        PendingResourceLink {
+            pending: built_lr.pending,
+            lxmf_wire: envelope,
+            send_id: item.send_id.clone(),
+            outbox_id: item.outbox_id,
+            created_at: tokio::time::Instant::now(),
+        },
+    );
+    info!(
+        send_id = %item.send_id,
+        dest = %hex::encode(recipient),
+        node = %hex::encode(node_dest),
+        link_id = %hex::encode(expected_link_id),
+        "P3-C.2: secure timeout → PQ offline envelope → propagation upload"
+    );
+    emit(
+        events_tx,
+        NodeEvent::SendReceipt {
+            send_id: item.send_id.clone(),
+            status: SendStatus::Sending,
+        },
+    );
+    true
+}
+
 /// Pathfinder resume: путь разрешён (получен Announce для нужного destination),
 /// собираем wire, обновляем payload в outbox, отправляем, эмитим Sending.
 ///
@@ -7859,6 +8025,124 @@ mod tests {
         // Roster и me целы.
         assert!(store.roster_get(&rid).unwrap().is_some());
         assert_eq!(store.roster_list_members(&rid).unwrap().len(), 2);
+    }
+
+    // PQ-BODY-1 P3-C.2: secure establish тайм-аут + известный статич. ML-KEM
+    // пре-ключ получателя → `try_pq_offline_propagation` запечатывает PQ ver=3
+    // офлайн-конверт и инициирует upload-Link к propagation-ноде. Проверяем:
+    // (1) конверт = ver=3 к получателю B (нода прочитать НЕ может, red-line);
+    // (2) B со своим статич. dk расшифровывает тело байт-в-байт;
+    // (3) выставлен pending_links + broadcast LinkRequest + outbox promoted
+    //     (row жив, НЕ mark_dead — fail-closed PQ, а не classic opportunistic).
+    #[tokio::test]
+    async fn pq_offline_propagation_seals_ver3_and_uploads() {
+        use super::{try_pq_offline_propagation, PendingResourceLink, PendingSecureSend};
+        use crate::clock::Clock;
+        use min_identity::{Destination, PrivateIdentity};
+        use min_ratchet::offline_envelope::{open_offline_envelope, OFFLINE_ENVELOPE_VER};
+        use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
+        use min_store::Store;
+        use min_transport::{Transport, TransportAddr, TransportEvent};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        struct CaptureTransport {
+            sent: Arc<Mutex<Vec<Vec<u8>>>>,
+        }
+        impl Transport for CaptureTransport {
+            async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+                self.sent.lock().unwrap().push(bytes);
+                1
+            }
+            async fn broadcast_except(&self, _e: TransportAddr, bytes: Vec<u8>) -> usize {
+                self.sent.lock().unwrap().push(bytes);
+                1
+            }
+            async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+                Ok(())
+            }
+            async fn recv(&mut self) -> Option<TransportEvent> {
+                None
+            }
+        }
+
+        let me = PrivateIdentity::generate(); // отправитель A
+        let bob = PrivateIdentity::generate(); // получатель B (офлайн)
+        let node = PrivateIdentity::generate(); // propagation-нода C
+
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let node_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"])
+            .unwrap()
+            .hash;
+
+        // B's статический ML-KEM пре-ключ — как его вычисляет node_loop на старте
+        // (детерминированно из mlkem_derivation_seed).
+        let (bob_dk, bob_ek) = derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+
+        let mut store = Store::open_in_memory().unwrap();
+        let outbox_id = store.outbox_insert(bob_dest, &[], 1_700_000).unwrap();
+
+        let item = PendingSecureSend {
+            send_id: "s-p3c2".to_string(),
+            outbox_id,
+            title: b"t".to_vec(),
+            content: b"offline PQ body".to_vec(),
+            ttl_secs: None,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+            enqueued_at: tokio::time::Instant::now(),
+        };
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = CaptureTransport {
+            sent: Arc::clone(&sent),
+        };
+        let mut pending_links: HashMap<[u8; 16], PendingResourceLink> = HashMap::new();
+
+        let pushed = try_pq_offline_propagation(
+            Clock::real(),
+            &item,
+            bob_dest,
+            node_prop,
+            &node.public(),
+            &bob.public(),
+            &bob_ek,
+            &me,
+            &mut store,
+            &transport,
+            &None,
+            &mut pending_links,
+        )
+        .await;
+        assert!(pushed, "helper вернул true (пре-ключ известен → PQ upload)");
+
+        // Ровно один pending Resource-Link под upload.
+        assert_eq!(pending_links.len(), 1, "один pending upload-Link");
+        let envelope = pending_links.values().next().unwrap().lxmf_wire.clone();
+
+        // Конверт = ver=3 PQ офлайн (0xC0 prefix), маршрут = B.
+        assert_eq!(envelope[0], 0xC0, "0xC0 propagation prefix");
+        assert_eq!(envelope[1], OFFLINE_ENVELOPE_VER, "ver=3 PQ офлайн-конверт");
+
+        // Нода C прочитать НЕ может (нет B's dk) — структурно; B может.
+        let (got_dest, body) =
+            open_offline_envelope(&bob, &bob_dk, &envelope).expect("B расшифровывает конверт");
+        assert_eq!(got_dest, bob_dest, "конверт адресован B");
+        let parsed = min_lxmf::parse(&body).expect("тело = валидный подписанный LXMF");
+        assert_eq!(parsed.content, b"offline PQ body", "контент байт-в-байт");
+
+        // Транспорт получил ровно один broadcast = LinkRequest к prop-ноде.
+        assert_eq!(sent.lock().unwrap().len(), 1, "один LinkRequest broadcast");
+
+        // Outbox-row промоутнут в in_flight (жив, НЕ mark_dead).
+        let pending = store.outbox_list_pending(2_000_000_000_000, 10).unwrap();
+        assert!(
+            pending.iter().all(|e| e.id != outbox_id),
+            "row ушёл из pending в in_flight (durability до LP)"
+        );
     }
 }
 
