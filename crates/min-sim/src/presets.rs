@@ -12,6 +12,9 @@ pub const BLE_MTU: usize = 185;
 pub const BLE_FRAG_HEADER: usize = 5;
 /// Типичный LoRa-фрейм (SX127x FIFO).
 pub const LORA_MTU: usize = 255;
+/// Wi-Fi adhoc / AutoInterface UDP-датаграмма: MTU канального слоя. Пакеты
+/// крупнее IP-фрагментируются (`MtuPolicy::Fragment`), фрагмент = MTU.
+pub const WIFI_ADHOC_MTU: usize = 1_400;
 
 impl LinkModel {
     /// Проводной/локальный TCP: ~1ms, 100 Mбит/с, без потерь.
@@ -41,15 +44,23 @@ impl LinkModel {
     }
 
     /// Wi-Fi adhoc/multicast (AutoInterface): ~3ms, 20 Mбит/с, ~1% потерь.
+    /// UDP-датаграмма: пакеты крупнее MTU IP-фрагментируются
+    /// (`MtuPolicy::Fragment`) — потеря любого IP-фрагмента = потеря пакета
+    /// (`LossModel::PerFragment`). Мелкий пакет (< MTU) = 1 фрагмент = плоские
+    /// ~1%; PQ-announce ~5.4KB = 4 фрагмента ⇒ p_pkt ≈ 0.04 (не blackout, но
+    /// раздув announce дорожает предсказуемо — вход для WIRE-CRYPTO-2).
     pub fn preset_wifi_adhoc() -> Self {
         Self {
             latency_ms: 3,
             bandwidth_bps: 20_000_000,
-            loss: LossModel::Uniform { p: 0.01 },
+            loss: LossModel::PerFragment {
+                frag_payload: WIFI_ADHOC_MTU,
+                p_frag: 0.01,
+            },
             dup_p: 0.001,
             reorder_p: 0.01,
-            mtu: 1_400,
-            mtu_policy: MtuPolicy::Drop,
+            mtu: WIFI_ADHOC_MTU,
+            mtu_policy: MtuPolicy::Fragment,
         }
     }
 
@@ -122,5 +133,24 @@ mod tests {
         let ble = LinkModel::preset_ble();
         let p = ble.loss.packet_loss_p(5_428);
         assert!(p > 0.4, "31 фрагмент × 2% ⇒ p_pkt ≈ 0.47, got {p}");
+    }
+
+    #[test]
+    fn wifi_adhoc_fragments_not_drops_oversized() {
+        // SIM-FIND-3: реальный Wi-Fi/AutoInterface IP-фрагментирует, а не
+        // роняет пакеты > MTU. Пресет должен фрагментировать, иначе
+        // PQ-announce (~5.4KB) = 100% mtu_drop = нереалистичный blackout.
+        let wifi = LinkModel::preset_wifi_adhoc();
+        assert_eq!(wifi.mtu_policy, MtuPolicy::Fragment);
+        // Мелкий пакет = 1 фрагмент = плоские ~1% (паритет со старой Uniform).
+        assert!((wifi.loss.packet_loss_p(200) - 0.01).abs() < 1e-9);
+        // PQ-announce ~5428B = 4 фрагмента: заметно дороже, но НЕ blackout.
+        let announce = wifi.loss.packet_loss_p(5_428);
+        let expected = 1.0 - 0.99f64.powi(4);
+        assert!((announce - expected).abs() < 1e-9, "got {announce}");
+        assert!(
+            announce > 0.01 && announce < 0.1,
+            "elevated, not total: {announce}"
+        );
     }
 }

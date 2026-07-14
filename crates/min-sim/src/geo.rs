@@ -135,9 +135,12 @@ mod tests {
             distance_m: 100.0,
         })
         .unwrap();
+        // Wi-Fi-база = PerFragment (SIM-FIND-3): дистанция масштабирует
+        // деривированное `p_frag`; при мелком (1-фрагментном) пакете
+        // p_frag ≡ packet_loss_p, поэтому кривая проверяется так же.
         let p_of = |l: &LinkModel| match l.loss {
             LossModel::Uniform { p } => p,
-            _ => unreachable!("wifi-профиль плоский"),
+            LossModel::PerFragment { p_frag, .. } => p_frag,
         };
         assert!((p_of(&near) - 0.01).abs() < 1e-9);
         // 0.01 + 0.49·0.25 = 0.1325
