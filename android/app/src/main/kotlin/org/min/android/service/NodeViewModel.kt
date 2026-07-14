@@ -2009,8 +2009,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * (caller увидит как обычный fail через reduce). UX-инвариант: вызывать
      * только когда state.secureSessions contains peerHashHex.
      */
-    fun sendSecure(peerHashHex: String, content: String) {
+    fun sendSecure(peerHashHex: String, content: String, reply: String? = null) {
         if (content.isBlank()) return
+        // PQ-BODY-1 P1a: паритет secure-пути с opportunistic `send` по
+        // reply/ttl (core строит тот же LXMF-wire). Вложения UI в secure-
+        // путь не маршрутизирует — они остаются на opportunistic `send`.
+        val quote = reply?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
         val now = System.currentTimeMillis()
         val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
         val list = msgMap.getOrPut(peerHashHex) { mutableListOf() }
@@ -2022,6 +2026,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 timeMs = now,
                 sendId = sendId,
                 status = MsgStatus.SENDING,
+                replyQuote = quote,
             ),
         )
         chatMap[peerHashHex] = ChatPreview(
@@ -2035,12 +2040,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(error = "Сервис подключается, повторите") }
             return
         }
+        // E1b-UI: per-chat TTL из sealed-prefs (mirror `send`); secure-путь
+        // строит идентичный own-copy expiry (SendLxmfSecure.ttl_secs).
+        val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
         viewModelScope.launch {
             // PROD-ANDROID-CONC: блокирующий UniFFI — на IO; onFailure (markFailed
             // мутирует msgMap) остаётся на Main (launch без диспетчера).
             runCatching {
                 withContext(Dispatchers.IO) {
-                    binder.nodeApi.sendLxmfSecure(sendId, peerHashHex, "", content)
+                    binder.nodeApi.sendLxmfSecure(
+                        sendId, peerHashHex, "", content, ttlSecs, quote, null, emptyList(),
+                    )
                 }
             }
                 .onFailure { e ->

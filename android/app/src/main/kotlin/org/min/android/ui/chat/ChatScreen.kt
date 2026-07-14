@@ -412,7 +412,7 @@ fun ChatScreen(
                 // неверифицированному контакту).
                 guardedSend {
                     if (ui.secureSessions.contains(peerHashHex)) {
-                        nodeVm.sendSecure(peerHashHex, draft.trim())
+                        nodeVm.sendSecure(peerHashHex, draft.trim(), pendingReply)
                     } else {
                         nodeVm.send(peerHashHex, draft.trim(), pendingReply)
                     }
