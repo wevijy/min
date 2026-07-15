@@ -7346,7 +7346,9 @@ pub(crate) fn generate_replay_send_id() -> String {
 }
 
 /// Обработать одну outbox-строку: pустой payload (path-miss row после
-/// рестарта — title+content не сохранены) → mark_dead + Failed; иначе
+/// рестарта — title+content не сохранены) → mark_dead + Failed; сырой
+/// LXMF wire (resource-строка, transfer прерван рестартом —
+/// R4b-integ-restart) → mark_dead + Failed; иначе
 /// promote → proof_record_outgoing → broadcast → emit Sending.
 async fn process_outbox_row<T: Transport>(
     clock: Clock,
@@ -7372,6 +7374,36 @@ async fn process_outbox_row<T: Transport>(
                 send_id,
                 status: SendStatus::Failed {
                     reason: "lost-during-resolution".to_string(),
+                },
+            },
+        );
+        return;
+    }
+    // R4b-integ-restart: resource-строка держит СЫРОЙ LXMF wire (payload
+    // начинается с dest_hash — by construction `assemble_signed_wire`;
+    // DataPacket wire несёт dest на [2..18]). Его нельзя replay'нуть
+    // broadcast'ом: на wire уйдёт мусорный «пакет» с фиктивным
+    // packet_hash, а строка зависнет in_flight навсегда. Fail-closed:
+    // mark_dead + честный Failed (зеркало empty-payload MISS-строк).
+    if entry.payload.get(..16) == Some(&entry.dest_hash[..]) {
+        warn!(
+            outbox_id = entry.id,
+            send_id = %send_id,
+            len = entry.payload.len(),
+            dest = %hex::encode(entry.dest_hash),
+            "outbox replay: raw-LXMF resource row (transfer interrupted by \
+             restart) — marking dead"
+        );
+        if let Err(e) = store.outbox_mark_dead(entry.id, "resource transfer interrupted by restart")
+        {
+            warn!(error = %e, outbox_id = entry.id, "mark_dead failed during replay");
+        }
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: "resource-transfer-interrupted".to_string(),
                 },
             },
         );
@@ -8502,5 +8534,141 @@ mod receipt_lane_tests {
             },
         );
         assert!(matches!(erx.try_recv(), Ok(NodeEvent::SendReceipt { .. })));
+    }
+}
+
+/// R4b-integ-restart: startup-replay НЕ должен broadcast'ить resource-строку
+/// (payload = сырой LXMF wire, НЕ DataPacket) как одиночный пакет — это
+/// мусор на wire + вечный `in_flight` («Sending» навсегда). Ожидание:
+/// mark_dead + честный `Failed` (fail-closed, зеркало empty-payload MISS-строк).
+#[cfg(test)]
+mod outbox_replay_resource_tests {
+    use super::{replay_outbox_at_startup, EventSink};
+    use crate::clock::Clock;
+    use crate::events::{NodeEvent, SendStatus};
+    use min_identity::{Destination, PrivateIdentity};
+    use min_transport::{Transport, TransportAddr, TransportEvent};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::mpsc;
+
+    struct CaptureTransport {
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+    impl Transport for CaptureTransport {
+        async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+            self.sent.lock().unwrap().push(bytes);
+            1
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, bytes: Vec<u8>) -> usize {
+            self.sent.lock().unwrap().push(bytes);
+            1
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    /// Собрать реальную resource-строку: payload = сырой подписанный LXMF
+    /// wire (начинается с dest_hash — дискриминатор by construction),
+    /// как её кладёт большой-attach путь (node.rs `outbox_insert_full`
+    /// c `payload: &lxmf_wire`).
+    fn raw_lxmf_row(me: &PrivateIdentity, dest_hash: [u8; 16]) -> Vec<u8> {
+        min_lxmf::build_with_attachments(
+            me,
+            dest_hash,
+            1_700_000_000.0,
+            b"attach body",
+            None,
+            None,
+            Some(("image/png", &[0xAB; 4096])),
+            &[],
+        )
+    }
+
+    #[tokio::test]
+    async fn replay_marks_resource_row_dead_without_broadcast() {
+        let me = PrivateIdentity::generate();
+        let peer = PrivateIdentity::generate();
+        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let lxmf_wire = raw_lxmf_row(&me, dest);
+        assert_eq!(&lxmf_wire[..16], &dest[..], "LXMF wire начинается с dest");
+        let outbox_id = store.outbox_insert(dest, &lxmf_wire, 1_000).unwrap();
+        assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = CaptureTransport {
+            sent: Arc::clone(&sent),
+        };
+        let (etx, mut erx) = mpsc::channel::<NodeEvent>(16);
+        let sink = Some(EventSink::test(etx));
+
+        replay_outbox_at_startup(Clock::real(), &mut store, &transport, &sink).await;
+
+        assert!(
+            sent.lock().unwrap().is_empty(),
+            "сырой LXMF wire НЕ должен уходить в broadcast как пакет"
+        );
+        let mut saw_failed = false;
+        while let Ok(ev) = erx.try_recv() {
+            if let NodeEvent::SendReceipt {
+                status: SendStatus::Failed { .. },
+                ..
+            } = ev
+            {
+                saw_failed = true;
+            }
+        }
+        assert!(saw_failed, "ожидался честный Failed receipt");
+        // Строка мертва — повторный replay её не подберёт.
+        assert!(
+            store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
+            "resource-строка должна быть mark_dead, не pending"
+        );
+    }
+
+    /// Regression-guard: обычная opportunistic-строка (payload = DataPacket
+    /// wire ≤ MDU) по-прежнему replay'ится broadcast'ом.
+    #[tokio::test]
+    async fn replay_still_broadcasts_datapacket_row() {
+        let me = PrivateIdentity::generate();
+        let peer = PrivateIdentity::generate();
+        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let (wire, _hash) = crate::sender::build_lxmf_datapacket(
+            &me,
+            &peer.public(),
+            dest,
+            b"",
+            b"hi",
+            1_700_000_000.0,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let outbox_id = store.outbox_insert(dest, &wire, 1_000).unwrap();
+        assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = CaptureTransport {
+            sent: Arc::clone(&sent),
+        };
+        let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
+        let sink = Some(EventSink::test(etx));
+
+        replay_outbox_at_startup(Clock::real(), &mut store, &transport, &sink).await;
+
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            1,
+            "DataPacket-строка должна replay'нуться одним broadcast'ом"
+        );
     }
 }
