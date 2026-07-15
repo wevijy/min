@@ -2489,6 +2489,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     });
                                                                 }
                                                             }
+                                                            // A-S4c2-link-reuse lifetime-sync: secure-сессия
+                                                            // на этом Link'е — Pending → Failed, Established
+                                                            // → detach (resume restore-LR'ом).
+                                                            note_ratchet_link_closed(
+                                                                &mut ratchet_registry, &link_id, &events_tx,
+                                                            );
                                                         }
                                                     }
                                                 }
@@ -3343,6 +3349,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     link_id, pubkey64,
                                                                                 });
                                                                         }
+                                                                        // A-S4c2-link-reuse lifetime-sync:
+                                                                        // peer закрыл Link (LINKCLOSE) —
+                                                                        // синхронизировать secure-сессию
+                                                                        // (mirror STALE-teardown arm).
+                                                                        // Висящие Resource-transfer'ы
+                                                                        // добьёт retry-timeout (peer silent).
+                                                                        if let Some(closed) =
+                                                                            ld_outcome.closed_link_id
+                                                                        {
+                                                                            note_ratchet_link_closed(
+                                                                                &mut ratchet_registry,
+                                                                                &closed, &events_tx,
+                                                                            );
+                                                                        }
                                                                         // RNS-2: echo-reply 0xFE на probe —
                                                                         // иначе initiator-сторона peer'а
                                                                         // считает живой link мёртвым (STALE
@@ -4166,6 +4186,38 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 /// Открыть SQLite-store по пути и обернуть ошибку с контекстом.
 pub fn open_store(path: &std::path::Path) -> Result<min_store::Store> {
     min_store::Store::open(path, None).with_context(|| format!("open min-store {}", path.display()))
+}
+
+/// A-S4c2-link-reuse (lifetime-sync): Link выселен из LinkRegistry (локальный
+/// STALE-teardown или peer LINKCLOSE) — синхронизировать RatchetRegistry.
+/// Pending-handshake → честный `SecureSessionFailed`; Established → тихий
+/// detach (persisted snapshot остаётся, следующий send пере-establish'ится
+/// restore-LR fast-path'ом — `SecureSessionFailed` тут был бы ложной ошибкой).
+fn note_ratchet_link_closed(
+    ratchet_registry: &mut RatchetRegistry,
+    link_id: &[u8; 16],
+    events_tx: &Option<EventSink>,
+) {
+    use crate::ratchet_session::LinkClosedOutcome;
+    match ratchet_registry.on_link_closed(link_id) {
+        Some(LinkClosedOutcome::PendingAborted { dest_hash }) => {
+            emit(
+                events_tx,
+                NodeEvent::SecureSessionFailed {
+                    dest_hash,
+                    reason: "Link torn down mid-handshake".into(),
+                },
+            );
+        }
+        Some(LinkClosedOutcome::EstablishedDetached { dest_hash }) => {
+            info!(
+                dest = %hex::encode(dest_hash),
+                link_id = %hex::encode(link_id),
+                "A-S4c2: Link умер — Established-сессия отвязана (resume через restore-LR)"
+            );
+        }
+        None => {}
+    }
 }
 
 /// A-S4c2: общий шов «поднять direct-Link под PQXDH→MLS handshake».

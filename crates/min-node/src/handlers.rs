@@ -676,6 +676,10 @@ pub struct LinkDataOutcome {
     /// отправить echo-reply (`build_keepalive_reply_packet`) обратно
     /// initiator'у. Mirror `Link.py:1149-1153`.
     pub keepalive_reply: Option<[u8; 16]>,
+    /// A-S4c2-link-reuse: peer закрыл Link (LINKCLOSE, proof сошёлся) —
+    /// сессия уже выселена из LinkRegistry; caller синхронизирует
+    /// зависимые state'ы (`RatchetRegistry::on_link_closed`).
+    pub closed_link_id: Option<[u8; 16]>,
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
@@ -774,6 +778,7 @@ pub fn handle_incoming_link_data(
                 return outcome;
             }
             registry.close(&link_id);
+            outcome.closed_link_id = Some(link_id);
             info!(link_id = %hex::encode(link_id), "Link torn down by peer (LINKCLOSE)");
         }
         min_packet::request::REQUEST_CONTEXT => {

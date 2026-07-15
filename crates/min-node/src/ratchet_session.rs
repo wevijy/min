@@ -680,6 +680,53 @@ impl RatchetRegistry {
         }
         expired
     }
+
+    /// A-S4c2-link-reuse (lifetime-sync): Link умер (локальный STALE-teardown
+    /// или входящий LINKCLOSE) — синхронизировать привязанную сессию.
+    ///
+    /// - `Pending*` на этом Link'е → entry снимается; caller эмитит
+    ///   `SecureSessionFailed` (mirror `gc_expired`-контракта): handshake по
+    ///   мёртвому Link'у не завершится, честный fail вместо TTL-ожидания.
+    /// - `Established` на этом Link'е → in-memory entry демонтируется.
+    ///   Persisted snapshot (A-S1 per-op CAS-save) остаётся в store ⇒
+    ///   следующий send увидит `!is_established` и пере-establish'ится через
+    ///   restore-LR fast-path (resume без BUNDLE, epoch сохранён). Без этого
+    ///   сессия навсегда привязана к мёртвому `link_id`: каждый secure-send
+    ///   падает «link session не активна», а `encrypt_app` продвигает ratchet
+    ///   на неотправленном сообщении.
+    /// - Entry привязан к ДРУГОМУ (более новому) Link'у → чистится только
+    ///   stale `link_to_dest`-mapping, entry не трогаем → `None`.
+    ///
+    /// Идемпотентно: повторный вызов для того же link_id → `None`.
+    pub fn on_link_closed(&mut self, link_id: &[u8; 16]) -> Option<LinkClosedOutcome> {
+        let dest = self.link_to_dest.remove(link_id)?;
+        let bound = match self.entries.get(&dest) {
+            Some(Entry::PendingInitiator {
+                link_id: Some(lid), ..
+            }) if lid == link_id => Some(false),
+            Some(Entry::PendingResponder { link_id: lid, .. }) if lid == link_id => Some(false),
+            Some(Entry::Established { link_id: lid, .. }) if lid == link_id => Some(true),
+            _ => None,
+        };
+        let was_established = bound?;
+        self.entries.remove(&dest);
+        Some(if was_established {
+            LinkClosedOutcome::EstablishedDetached { dest_hash: dest }
+        } else {
+            LinkClosedOutcome::PendingAborted { dest_hash: dest }
+        })
+    }
+}
+
+/// Исход [`RatchetRegistry::on_link_closed`] для node_loop.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LinkClosedOutcome {
+    /// Handshake ехал по умершему Link — caller эмитит `SecureSessionFailed`.
+    PendingAborted { dest_hash: [u8; 16] },
+    /// Established-сессия отвязана от умершего Link'а; state persisted ⇒
+    /// resumable (restore-LR на следующем establish). Caller логирует, БЕЗ
+    /// `SecureSessionFailed` (сессия не потеряна, UI-ошибка была бы ложной).
+    EstablishedDetached { dest_hash: [u8; 16] },
 }
 
 /// Identity-binding check после Established: peer_credential ==
@@ -1487,5 +1534,300 @@ mod tests {
         let expired = alice.gc_expired(Instant::now());
         assert_eq!(expired, vec![bob_dest]);
         assert!(!alice.is_established(&bob_dest));
+    }
+
+    /// A-S4c2-link-reuse: Link умер во время handshake → PendingAborted,
+    /// entry снят (повторный establish возможен сразу, без TTL-ожидания).
+    #[test]
+    fn on_link_closed_pending_aborts_and_allows_restart() {
+        let (alice_pid, alice_dest, _) = make("lxmf");
+        let (_, bob_dest, _) = make("lxmf");
+        let link_id = [0xA1u8; 16];
+        let mut alice = RatchetRegistry::new(alice_dest);
+        alice.start_initiator(bob_dest, &alice_pid).expect("start");
+        alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .expect("link established");
+
+        assert_eq!(
+            alice.on_link_closed(&link_id),
+            Some(LinkClosedOutcome::PendingAborted {
+                dest_hash: bob_dest
+            })
+        );
+        assert!(alice.dest_for_link(&link_id).is_none());
+        // Идемпотентность.
+        assert_eq!(alice.on_link_closed(&link_id), None);
+        // Entry снят → повторный start_initiator НЕ падает «уже в Pending».
+        alice
+            .start_initiator(bob_dest, &alice_pid)
+            .expect("restart after abort");
+    }
+
+    /// A-S4c2-link-reuse: Link умер под Established → EstablishedDetached,
+    /// in-memory entry снят, но persisted snapshot остаётся ⇒ restore на
+    /// НОВЫЙ Link продолжает exchange (mirror production restore-LR пути).
+    #[test]
+    fn on_link_closed_established_detaches_then_restores_on_new_link() {
+        let (alice_pid, alice_dest, alice_pub) = make("lxmf");
+        let (bob_pid, bob_dest, bob_pub) = make("lxmf");
+        let link_id = [0xABu8; 16];
+        let link_key = [0xCDu8; 64];
+
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_a = min_store::Store::open_in_memory().unwrap();
+        let mut store_b = min_store::Store::open_in_memory().unwrap();
+
+        let alice_lookup = move |dh: &[u8; 16]| {
+            if *dh == alice_dest {
+                Some(alice_pub)
+            } else {
+                None
+            }
+        };
+        let bob_lookup = move |dh: &[u8; 16]| if *dh == bob_dest { Some(bob_pub) } else { None };
+
+        // Полный handshake (pattern persist_after_each_state_mutation).
+        alice.start_initiator(bob_dest, &alice_pid).unwrap();
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .unwrap();
+        let RatchetAction::SendOnLink {
+            plain: bundle_req, ..
+        } = &acts[0]
+        else {
+            unreachable!()
+        };
+        let wire = wrap_for_ratchet(
+            bundle_req,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let bob_acts = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .unwrap();
+        let RatchetAction::SendOnLink {
+            plain: response_kp, ..
+        } = &bob_acts[0]
+        else {
+            unreachable!()
+        };
+        let wire = wrap_for_ratchet(
+            response_kp,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let alice_acts = alice
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire,
+                &alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
+            .unwrap();
+        let RatchetAction::SendOnLink {
+            plain: welcome_plain,
+            ..
+        } = &alice_acts[0]
+        else {
+            unreachable!()
+        };
+        let wire = wrap_for_ratchet(
+            welcome_plain,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        bob.on_link_message(
+            link_id,
+            link_key,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire,
+            &bob_pid,
+            alice_lookup,
+            &mut store_b,
+        )
+        .unwrap();
+        assert!(alice.is_established(&bob_dest));
+        assert!(bob.is_established(&alice_dest));
+
+        // Link умирает (STALE / LINKCLOSE) — обе стороны detach'ат.
+        assert_eq!(
+            alice.on_link_closed(&link_id),
+            Some(LinkClosedOutcome::EstablishedDetached {
+                dest_hash: bob_dest
+            })
+        );
+        assert_eq!(
+            bob.on_link_closed(&link_id),
+            Some(LinkClosedOutcome::EstablishedDetached {
+                dest_hash: alice_dest
+            })
+        );
+        assert!(!alice.is_established(&bob_dest));
+        assert!(!bob.is_established(&alice_dest));
+        assert!(alice.dest_for_link(&link_id).is_none());
+        assert_eq!(alice.on_link_closed(&link_id), None, "идемпотентно");
+
+        // Persisted snapshot пережил detach → restore на НОВЫЙ Link
+        // (production: restore-LR fast-path) и exchange продолжается.
+        let new_link_id = [0xEEu8; 16];
+        let new_link_key = [0x42u8; 64];
+        let row_a = store_a.mls_state_load(&bob_dest).unwrap().expect("snap-a");
+        alice
+            .restore_established(
+                bob_dest,
+                &row_a.blob,
+                new_link_id,
+                new_link_key,
+                LinkRole::Initiator,
+                row_a.version,
+            )
+            .expect("alice restore");
+        let row_b = store_b
+            .mls_state_load(&alice_dest)
+            .unwrap()
+            .expect("snap-b");
+        bob.restore_established(
+            alice_dest,
+            &row_b.blob,
+            new_link_id,
+            new_link_key,
+            LinkRole::Responder,
+            row_b.version,
+        )
+        .expect("bob restore");
+
+        let RatchetAction::SendOnLink { plain: app_ct, .. } = alice
+            .encrypt_app(&bob_dest, b"after-detach", &mut store_a)
+            .expect("encrypt after restore")
+        else {
+            panic!()
+        };
+        let wire = wrap_for_ratchet(
+            &app_ct,
+            &new_link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_APP_MESSAGE,
+            &new_link_key,
+        );
+        let bob_app = bob
+            .on_link_message(
+                new_link_id,
+                new_link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .expect("bob decrypt after restore");
+        let RatchetAction::DecryptedApp { plaintext, .. } = &bob_app[0] else {
+            panic!()
+        };
+        assert_eq!(plaintext, b"after-detach");
+    }
+
+    /// A-S4c2-link-reuse: смерть СТАРОГО Link'а не убивает entry, уже
+    /// перепривязанный к более новому Link'у (responder re-bundle rebind);
+    /// чистится только stale link_to_dest-mapping.
+    #[test]
+    fn on_link_closed_stale_link_does_not_kill_rebound_entry() {
+        let (alice_pid, alice_dest, _) = make("lxmf");
+        let (bob_pid, bob_dest, _) = make("lxmf");
+        let link1 = [0x01u8; 16];
+        let key1 = [0x11u8; 64];
+        let link2 = [0x02u8; 16];
+        let key2 = [0x22u8; 64];
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_b = min_store::Store::open_in_memory().unwrap();
+        let no_lookup = |_: &[u8; 16]| -> Option<[u8; 32]> { None };
+
+        // BUNDLE_REQUEST на link1 (alice-попытка №1, умрёт).
+        let mut alice1 = RatchetRegistry::new(alice_dest);
+        alice1.start_initiator(bob_dest, &alice_pid).unwrap();
+        let acts = alice1
+            .on_link_established_as_initiator(bob_dest, link1)
+            .unwrap();
+        let RatchetAction::SendOnLink { plain, .. } = &acts[0] else {
+            unreachable!()
+        };
+        let wire1 = wrap_for_ratchet(
+            plain,
+            &link1,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &key1,
+        );
+        bob.on_link_message(
+            link1,
+            key1,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire1,
+            &bob_pid,
+            no_lookup,
+            &mut store_b,
+        )
+        .unwrap();
+
+        // Re-bundle на link2 (alice после рестарта) — entry rebind к link2.
+        let mut alice2 = RatchetRegistry::new(alice_dest);
+        alice2.start_initiator(bob_dest, &alice_pid).unwrap();
+        let acts = alice2
+            .on_link_established_as_initiator(bob_dest, link2)
+            .unwrap();
+        let RatchetAction::SendOnLink { plain, .. } = &acts[0] else {
+            unreachable!()
+        };
+        let wire2 = wrap_for_ratchet(
+            plain,
+            &link2,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &key2,
+        );
+        bob.on_link_message(
+            link2,
+            key2,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire2,
+            &bob_pid,
+            no_lookup,
+            &mut store_b,
+        )
+        .unwrap();
+
+        // Старый link1 умирает: entry (rebound к link2) НЕ трогаем.
+        assert_eq!(bob.on_link_closed(&link1), None);
+        assert!(bob.dest_for_link(&link1).is_none(), "stale mapping почищен");
+        assert_eq!(
+            bob.dest_for_link(&link2),
+            Some(alice_dest),
+            "актуальный mapping жив"
+        );
+        // Живой link2 умирает → PendingResponder честно abort'ится.
+        assert_eq!(
+            bob.on_link_closed(&link2),
+            Some(LinkClosedOutcome::PendingAborted {
+                dest_hash: alice_dest
+            })
+        );
     }
 }
