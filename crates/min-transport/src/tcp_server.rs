@@ -22,8 +22,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use min_packet::{
-    hdlc_decode_frame, hdlc_encode, split_hdlc_frames, AnnouncePacket, DataPacket, LinkProof,
-    PathRequest,
+    hdlc_decode_frame, hdlc_encode, split_hdlc_frames_consumed, AnnouncePacket, DataPacket,
+    LinkProof, PathRequest,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -326,19 +326,16 @@ fn drain_frames(
     events_tx: &mpsc::Sender<ServerEvent>,
     ifac: Option<&IfacContext>,
 ) -> Result<(), ClientError> {
-    let frames: Vec<Vec<u8>> = split_hdlc_frames(rx_buf)
-        .into_iter()
-        .map(|f| f.to_vec())
-        .collect();
+    // `consumed` — до закрывающего FLAG последнего ПОЛНОГО кадра; дренаж
+    // «по последнему FLAG» терял частично принятый кадр (см. hdlc.rs).
+    let (frame_slices, consumed) = split_hdlc_frames_consumed(rx_buf);
+    let frames: Vec<Vec<u8>> = frame_slices.into_iter().map(|f| f.to_vec()).collect();
+    if consumed > 0 {
+        rx_buf.drain(..consumed);
+    }
     if frames.is_empty() {
         return Ok(());
     }
-
-    let last_flag = rx_buf
-        .iter()
-        .rposition(|&b| b == min_packet::hdlc::FLAG)
-        .expect("при наличии frames должен быть хотя бы один FLAG");
-    rx_buf.drain(..=last_flag);
 
     for frame in frames {
         let decoded = match hdlc_decode_frame(&frame) {

@@ -45,3 +45,5 @@ min-resource = { path = "../min-resource" }
 min-lxmf = { path = "../min-lxmf" }
 min-path = { path = "../min-path" }
 serde_json = "1"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

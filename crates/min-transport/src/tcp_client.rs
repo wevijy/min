@@ -1,10 +1,11 @@
 //! Persistent TCP-клиент с HDLC framing'ом для обмена Reticulum announce-пакетами.
 
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use min_packet::{
-    hdlc_decode_frame, hdlc_encode, split_hdlc_frames, AnnouncePacket, AnnounceParseError,
+    hdlc_decode_frame, hdlc_encode, split_hdlc_frames_consumed, AnnouncePacket, AnnounceParseError,
     DataPacket, HdlcError, LinkProof, LinkRequest, PacketDestinationType, PacketFlags, PacketType,
     PathRequest,
 };
@@ -41,6 +42,12 @@ pub enum ClientError {
 pub struct TcpAnnounceClient {
     stream: TcpStream,
     rx_buf: Vec<u8>,
+    /// Пакеты, распарсенные из одного read-батча, но ещё не отданные
+    /// caller'у. Раньше `try_extract_packet` возвращал первый пакет батча,
+    /// а остальные кадры выбрасывал (уже сдренированы из `rx_buf`) —
+    /// silent packet loss, когда, например, LinkProof приходит в одном
+    /// чтении с announce.
+    pending: VecDeque<IncomingPacket>,
     ifac: Option<IfacContext>,
 }
 
@@ -53,6 +60,7 @@ impl TcpAnnounceClient {
         Ok(Self {
             stream,
             rx_buf: Vec::with_capacity(READ_CHUNK),
+            pending: VecDeque::new(),
             ifac,
         })
     }
@@ -176,23 +184,20 @@ impl TcpAnnounceClient {
     }
 
     /// Попытаться выделить и распарсить один пакет (Announce или Data) из буфера.
+    /// Все полные кадры батча парсятся сразу и складываются в `pending` —
+    /// caller получает их по одному без потерь.
     fn try_extract_packet(&mut self) -> Result<Option<IncomingPacket>, ClientError> {
-        let frames: Vec<Vec<u8>> = split_hdlc_frames(&self.rx_buf)
-            .into_iter()
-            .map(|f| f.to_vec())
-            .collect();
-        if frames.is_empty() {
-            return Ok(None);
+        if let Some(p) = self.pending.pop_front() {
+            return Ok(Some(p));
         }
-
-        // Сдвинуть курсор за последний FLAG — всё до него уже выделено как frames.
-        let last_flag = self
-            .rx_buf
-            .iter()
-            .rposition(|&b| b == min_packet::hdlc::FLAG)
-            .expect("при наличии frames должен быть хотя бы один FLAG");
-        let consumed = last_flag + 1;
-        self.rx_buf.drain(..consumed);
+        // `consumed` — до закрывающего FLAG последнего ПОЛНОГО кадра.
+        // Дренаж «по последнему FLAG буфера» съедал открывающий FLAG
+        // частично принятого кадра → silent frame loss (см. hdlc.rs).
+        let (frame_slices, consumed) = split_hdlc_frames_consumed(&self.rx_buf);
+        let frames: Vec<Vec<u8>> = frame_slices.into_iter().map(|f| f.to_vec()).collect();
+        if consumed > 0 {
+            self.rx_buf.drain(..consumed);
+        }
 
         for frame in frames {
             let decoded = match hdlc_decode_frame(&frame) {
@@ -211,11 +216,12 @@ impl TcpAnnounceClient {
                 }
             };
             if let Some(p) = try_parse_packet(&raw) {
-                return Ok(Some(p));
+                self.pending.push_back(p);
+            } else {
+                trace!("неизвестный тип пакета, пропускаем");
             }
-            trace!("неизвестный тип пакета, пропускаем");
         }
-        Ok(None)
+        Ok(self.pending.pop_front())
     }
 }
 
@@ -504,18 +510,16 @@ async fn drain_client_frames(
     events_tx: &mpsc::Sender<ClientEvent>,
     ifac: Option<&IfacContext>,
 ) -> Result<(), ClientError> {
-    let frames: Vec<Vec<u8>> = split_hdlc_frames(rx_buf)
-        .into_iter()
-        .map(|f| f.to_vec())
-        .collect();
+    // `consumed` — до закрывающего FLAG последнего ПОЛНОГО кадра; дренаж
+    // «по последнему FLAG» терял частично принятый кадр (см. hdlc.rs).
+    let (frame_slices, consumed) = split_hdlc_frames_consumed(rx_buf);
+    let frames: Vec<Vec<u8>> = frame_slices.into_iter().map(|f| f.to_vec()).collect();
+    if consumed > 0 {
+        rx_buf.drain(..consumed);
+    }
     if frames.is_empty() {
         return Ok(());
     }
-    let last_flag = rx_buf
-        .iter()
-        .rposition(|&b| b == min_packet::hdlc::FLAG)
-        .expect("frames implies FLAG");
-    rx_buf.drain(..=last_flag);
 
     for frame in frames {
         let decoded = match hdlc_decode_frame(&frame) {

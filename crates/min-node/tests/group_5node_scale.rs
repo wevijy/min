@@ -27,6 +27,7 @@ use min_store::Store;
 use min_transport::{connect_persistent, serve, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 fn tmp_db(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -47,7 +48,12 @@ fn fast_announce(relay: bool) -> Config {
     c
 }
 
-async fn wait_for<F, T>(rx: &mut mpsc::Receiver<NodeEvent>, timeout: Duration, mut pick: F) -> T
+async fn wait_for<F, T>(
+    rx: &mut mpsc::Receiver<NodeEvent>,
+    timeout: Duration,
+    stage: &str,
+    mut pick: F,
+) -> T
 where
     F: FnMut(&NodeEvent) -> Option<T>,
 {
@@ -59,16 +65,20 @@ where
                         return t;
                     }
                 }
-                None => panic!("events channel closed"),
+                None => panic!("events channel closed at stage: {stage}"),
             }
         }
     })
     .await
-    .expect("event timeout")
+    .unwrap_or_else(|_| panic!("event timeout at stage: {stage}"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn five_node_group_fanout() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
@@ -105,7 +115,10 @@ async fn five_node_group_fanout() {
         commands: None,
     };
     let tb = MultiTransport::new(vec![Iface::Server(server)]);
-    let jb = tokio::spawn(async move { node_loop(tb, ctx_b).await });
+    let jb = tokio::spawn(
+        async move { node_loop(tb, ctx_b).await }
+            .instrument(tracing::info_span!("node", who = "bob")),
+    );
 
     // ===== Alice (client, commands) =====
     let alice_client = connect_persistent(&bob_addr, None).await.unwrap();
@@ -125,7 +138,10 @@ async fn five_node_group_fanout() {
         commands: Some(cmd_rx_a),
     };
     let ta = MultiTransport::new(vec![Iface::Client(alice_client)]);
-    let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
+    let ja = tokio::spawn(
+        async move { node_loop(ta, ctx_a).await }
+            .instrument(tracing::info_span!("node", who = "alice")),
+    );
 
     // ===== Carol =====
     let carol_client = connect_persistent(&bob_addr, None).await.unwrap();
@@ -145,7 +161,10 @@ async fn five_node_group_fanout() {
         commands: Some(cmd_rx_c),
     };
     let tc = MultiTransport::new(vec![Iface::Client(carol_client)]);
-    let jc = tokio::spawn(async move { node_loop(tc, ctx_c).await });
+    let jc = tokio::spawn(
+        async move { node_loop(tc, ctx_c).await }
+            .instrument(tracing::info_span!("node", who = "carol")),
+    );
 
     // ===== Dave =====
     let dave_client = connect_persistent(&bob_addr, None).await.unwrap();
@@ -165,7 +184,10 @@ async fn five_node_group_fanout() {
         commands: Some(cmd_rx_d),
     };
     let td = MultiTransport::new(vec![Iface::Client(dave_client)]);
-    let jd = tokio::spawn(async move { node_loop(td, ctx_d).await });
+    let jd = tokio::spawn(
+        async move { node_loop(td, ctx_d).await }
+            .instrument(tracing::info_span!("node", who = "dave")),
+    );
 
     // ===== Eve =====
     let eve_client = connect_persistent(&bob_addr, None).await.unwrap();
@@ -185,19 +207,27 @@ async fn five_node_group_fanout() {
         commands: Some(cmd_rx_e),
     };
     let te = MultiTransport::new(vec![Iface::Client(eve_client)]);
-    let je = tokio::spawn(async move { node_loop(te, ctx_e).await });
+    let je = tokio::spawn(
+        async move { node_loop(te, ctx_e).await }
+            .instrument(tracing::info_span!("node", who = "eve")),
+    );
 
     // 1. Mutual discovery — Alice знает {Bob, Carol, Dave, Eve}.
     //    Bob relay'ит announces всех клиентов → все знают всех. Mode=On
     //    у Bob критично; иначе path-table'ы не заполнятся.
     let want_destinations = [bob_dest, carol_dest, dave_dest, eve_dest];
     for d in want_destinations {
-        wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::AnnounceReceived {
-                destination_hash, ..
-            } if *destination_hash == d => Some(()),
-            _ => None,
-        })
+        wait_for(
+            &mut eva_rx,
+            Duration::from_secs(60),
+            &format!("discovery of {}", hex::encode(d)),
+            |ev| match ev {
+                NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } if *destination_hash == d => Some(()),
+                _ => None,
+            },
+        )
         .await;
     }
 
@@ -209,15 +239,25 @@ async fn five_node_group_fanout() {
         })
         .await
         .unwrap();
-    let gid = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
-        _ => None,
-    })
+    let gid = wait_for(
+        &mut eva_rx,
+        Duration::from_secs(60),
+        "GroupCreated on alice",
+        |ev| match ev {
+            NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+            _ => None,
+        },
+    )
     .await;
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { .. } => Some(()),
-        _ => None,
-    })
+    wait_for(
+        &mut evb_rx,
+        Duration::from_secs(60),
+        "GroupCreated on bob",
+        |ev| match ev {
+            NodeEvent::GroupCreated { .. } => Some(()),
+            _ => None,
+        },
+    )
     .await;
 
     // 3. F6 S2/S4: добавляем Carol → Dave → Eve. После каждого ждём
@@ -239,14 +279,19 @@ async fn five_node_group_fanout() {
             })
             .await
             .unwrap();
-        let got_epoch = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::GroupMemberAdded {
-                member_dest_hash,
-                new_epoch,
-                ..
-            } if *member_dest_hash == target => Some(*new_epoch),
-            _ => None,
-        })
+        let got_epoch = wait_for(
+            &mut eva_rx,
+            Duration::from_secs(60),
+            &format!("GroupMemberAdded({_name}) on alice"),
+            |ev| match ev {
+                NodeEvent::GroupMemberAdded {
+                    member_dest_hash,
+                    new_epoch,
+                    ..
+                } if *member_dest_hash == target => Some(*new_epoch),
+                _ => None,
+            },
+        )
         .await;
         assert_eq!(
             got_epoch, expected_epoch,
@@ -268,11 +313,21 @@ async fn five_node_group_fanout() {
         .unwrap();
 
     // Каждый из 4 receiver'ов получает GroupMessageReceived.
-    for rx in [&mut evb_rx, &mut evc_rx, &mut evd_rx, &mut eve_rx] {
-        let got = wait_for(rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::GroupMessageReceived { plaintext, .. } => Some(plaintext.clone()),
-            _ => None,
-        })
+    for (who, rx) in [
+        ("bob", &mut evb_rx),
+        ("carol", &mut evc_rx),
+        ("dave", &mut evd_rx),
+        ("eve", &mut eve_rx),
+    ] {
+        let got = wait_for(
+            rx,
+            Duration::from_secs(60),
+            &format!("GroupMessageReceived on {who}"),
+            |ev| match ev {
+                NodeEvent::GroupMessageReceived { plaintext, .. } => Some(plaintext.clone()),
+                _ => None,
+            },
+        )
         .await;
         assert_eq!(got, payload, "byte-equal plaintext в N=5 fan-out");
     }
