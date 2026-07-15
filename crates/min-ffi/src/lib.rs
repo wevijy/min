@@ -3839,6 +3839,18 @@ impl NodeApi {
     /// (DEK не переживает locked-screen seizure ⇒ at-rest Tier-2 цел).
     /// `NotRunning` НЕ-fatal — caller игнорирует (нет live node_loop → нет
     /// reactive пути, который надо гейтить).
+    ///
+    /// SEC-9 dispatch-race (accepted residual, 2026-07-15): `store.lock()`
+    /// срабатывает только когда `node_loop` дренит `DekLock`, поэтому DEK
+    /// остаётся в RAM на длину command-dispatch окна после возврата отсюда
+    /// (граница = loop drain-latency; дольше под длинным inbound `.await`).
+    /// Это НЕ at-rest утечка: записи в окне идут через `seal_col` (sealed
+    /// живым DEK, Tier-2), confidentiality на диске идентична post-lock spool.
+    /// Остаток = маргинальная RAM-резидентность DEK против live RAM-extraction
+    /// противника, который равно захватил бы устройство *разлоченным* (макс.
+    /// резидентность); process-kill покрыт `Zeroizing` Drop. Zero-window фикс
+    /// (shared `AtomicBool` в seal/open) диспропорционален — записи уже
+    /// зашифрованы.
     pub async fn lock_dek(&self) -> Result<(), FfiError> {
         // Сначала обнуляем FFI-side копию (sync), чтобы любой будущий
         // dek_copy() читал None. Mutex lock короткий.
