@@ -24,8 +24,13 @@
 //!   `[A-S1-persistence-shim]`.
 //! - `[A-S4c2-link-reuse]` — новый Link per-handshake (KISS, как R4b-integ).
 //! - `[A-S4c2-group-wire]` — только 1:1; N>2 distribution = отдельный slice.
-//! - `[A-S4c2-multiple-secure-per-peer]` — Established + новый
-//!   BUNDLE_REQUEST = игнор; rotate = carry.
+//! - `[A-S4c2-multiple-secure-per-peer]` — ЗАКРЫТ (rotate): Established +
+//!   новый BUNDLE_REQUEST = rekey-слот (peer потерял MLS-state — при живом
+//!   snapshot'е он шёл бы restore-LR fast-path'ом, не BUNDLE). Rotate
+//!   завершается ТОЛЬКО валидным WELCOME (identity-binding); до того старая
+//!   сессия работает — спуф-bundle не сносит рабочую сессию (anti-DoS).
+//!   Параллельные сессии на НЕСКОЛЬКО устройств одного identity = MULTIDEV
+//!   (post-v1, отдельный identity-handoff design).
 //! - `[A-S4c2-auto-route]` — SendLxmf не auto-route'ит через ratchet;
 //!   `SendLxmfSecure` = explicit команда (zero regression).
 //! - `[A-S4c2-miss-resume]` — MISS-path для secure-сессий = honest Failed
@@ -124,6 +129,17 @@ pub fn unwrap_ratchet(
         .map_err(|e| RatchetSessionError::Wrap(e.to_string()))
 }
 
+/// Rotate-in-progress: peer прислал BUNDLE_REQUEST при живой Established-
+/// сессии (потерял MLS-state: reinstall / restore identity из бэкапа).
+/// Живёт внутри [`Entry::Established`] до валидного WELCOME; старая сессия
+/// продолжает работать (anti-DoS: неподтверждённый bundle её не сносит).
+struct PendingRekey {
+    handshake: HandshakeResponder,
+    link_id: [u8; 16],
+    link_key: [u8; 64],
+    started_at: Instant,
+}
+
 /// State одной 1:1-сессии с конкретным peer'ом.
 enum Entry {
     /// Локально инициированный handshake; ждём LP пира (link не Established).
@@ -161,6 +177,9 @@ enum Entry {
         /// `expected=persisted_version`; на успех — увеличивает.
         /// 0 = ещё не персистилось (после restore — > 0).
         persisted_version: u64,
+        /// `[A-S4c2-multiple-secure-per-peer]`: rotate-in-progress
+        /// (см. [`PendingRekey`]). `None` = штатный режим.
+        rekey: Option<Box<PendingRekey>>,
     },
 }
 
@@ -383,13 +402,46 @@ impl RatchetRegistry {
                         self.link_to_dest.remove(&lid);
                     }
                 }
-                if matches!(
-                    self.entries.get(&peer_dest),
-                    Some(Entry::Established { .. })
-                ) {
-                    // Уже Established — carry [A-S4c2-multiple-secure-per-peer]:
-                    // не rotate (KISS), игнорить новый bundle.
-                    return Ok(vec![]);
+                // [A-S4c2-multiple-secure-per-peer] rotate: Established +
+                // новый BUNDLE_REQUEST ⇒ peer потерял MLS-state (при живом
+                // snapshot'е он шёл бы restore-LR fast-path'ом). Открываем
+                // rekey-слот; старая сессия работает до валидного WELCOME
+                // (anti-DoS: спуф-bundle не сносит рабочую сессию).
+                if let Some(Entry::Established {
+                    rekey,
+                    link_id: est_lid,
+                    ..
+                }) = self.entries.get_mut(&peer_dest)
+                {
+                    let identity = Identity::from_min_identity(me)?;
+                    let mut responder = HandshakeResponder::new(identity);
+                    let (got_peer_dest, response_plain) = responder.on_bundle_request(plain)?;
+                    if got_peer_dest != peer_dest {
+                        return Err(RatchetSessionError::Wrap(
+                            "BUNDLE_REQUEST peer_dest mismatch (внутренний инвариант)".into(),
+                        ));
+                    }
+                    // Last-writer-wins (mirror re-bundle rebind в Pending-
+                    // Responder-пути): незавершённый прежний rekey заменяем,
+                    // его link-mapping чистим (если не делит link с сессией).
+                    let est_lid = *est_lid;
+                    if let Some(old) = rekey.take() {
+                        if old.link_id != link_id && old.link_id != est_lid {
+                            self.link_to_dest.remove(&old.link_id);
+                        }
+                    }
+                    *rekey = Some(Box::new(PendingRekey {
+                        handshake: responder,
+                        link_id,
+                        link_key,
+                        started_at: self.clock.now(),
+                    }));
+                    self.link_to_dest.insert(link_id, peer_dest);
+                    return Ok(vec![RatchetAction::SendOnLink {
+                        link_id,
+                        wrapper_flags: F_MLS_HANDSHAKE,
+                        plain: response_plain,
+                    }]);
                 }
                 let identity = Identity::from_min_identity(me)?;
                 let mut responder = HandshakeResponder::new(identity);
@@ -426,6 +478,9 @@ impl RatchetRegistry {
                     RatchetSessionError::Registry("RESPONSE_AND_KP: no entry".into())
                 })?;
                 let Entry::PendingInitiator { mut handshake, .. } = entry else {
+                    // Stray-сообщение: вернуть entry на место, НЕ дропать
+                    // (для Established молчаливый drop = потеря сессии).
+                    self.entries.insert(peer_dest, entry);
                     return Err(RatchetSessionError::Registry(
                         "RESPONSE_AND_KP: ожидался PendingInitiator".into(),
                     ));
@@ -444,7 +499,11 @@ impl RatchetRegistry {
                                 link_key,
                                 peer_credential: peer_cred,
                                 role: LinkRole::Initiator,
-                                persisted_version: 0,
+                                // Существующая row (напр. битый snapshot →
+                                // vanilla-handshake) легитимно заменяется —
+                                // CAS-цепочка продолжается от её версии.
+                                persisted_version: stored_version(store, &peer_dest),
+                                rekey: None,
                             },
                         );
                         // A-S1-persist S3: save-before-emit. Сначала snapshot
@@ -479,6 +538,14 @@ impl RatchetRegistry {
                         hex::encode(link_id)
                     ))
                 })?;
+                // [A-S4c2-multiple-secure-per-peer]: WELCOME завершает rotate,
+                // если на этом link'е ждёт rekey-слот Established-entry.
+                if matches!(
+                    self.entries.get(&peer_dest),
+                    Some(Entry::Established { rekey: Some(rk), .. }) if rk.link_id == link_id
+                ) {
+                    return self.complete_rekey(peer_dest, plain, peer_pub_lookup, store);
+                }
                 let entry = self
                     .entries
                     .remove(&peer_dest)
@@ -490,6 +557,9 @@ impl RatchetRegistry {
                     ..
                 } = entry
                 else {
+                    // Stray-WELCOME (напр. rekey-слот уже gc-снят): вернуть
+                    // entry на место, НЕ дропать живую Established-сессию.
+                    self.entries.insert(peer_dest, entry);
                     return Err(RatchetSessionError::Registry(
                         "WELCOME: ожидался PendingResponder".into(),
                     ));
@@ -508,7 +578,11 @@ impl RatchetRegistry {
                                 link_key: lkey,
                                 peer_credential: peer_cred,
                                 role: LinkRole::Responder,
-                                persisted_version: 0,
+                                // Существующая row (наш рестарт + peer-re-
+                                // bundle до restore) легитимно заменяется —
+                                // CAS-цепочка продолжается от её версии.
+                                persisted_version: stored_version(store, &peer_dest),
+                                rekey: None,
                             },
                         );
                         self.persist_after_op(&peer_dest, store)?;
@@ -530,6 +604,77 @@ impl RatchetRegistry {
                 "неизвестный handshake subtype 0x{:02X}",
                 other
             ))),
+        }
+    }
+
+    /// [A-S4c2-multiple-secure-per-peer]: завершение rotate — WELCOME пришёл
+    /// на link rekey-слота. Identity-binding прошёл ⇒ Established заменяется
+    /// новой сессией (version-цепочка продолжается от store-row); не прошёл ⇒
+    /// rekey-слот снят, СТАРАЯ сессия нетронута, `Err` (MITM-сигнал уходит в
+    /// tracing caller'а; `Failed`-event был бы ложным для UI — сессия жива).
+    fn complete_rekey(
+        &mut self,
+        peer_dest: [u8; 16],
+        plain: &[u8],
+        peer_pub_lookup: &impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
+        store: &mut min_store::Store,
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+        let Some(Entry::Established {
+            rekey,
+            link_id: est_lid,
+            ..
+        }) = self.entries.get_mut(&peer_dest)
+        else {
+            return Err(RatchetSessionError::Registry(
+                "complete_rekey: ожидался Established c rekey-слотом".into(),
+            ));
+        };
+        let est_lid = *est_lid;
+        let Some(rk) = rekey.take() else {
+            return Err(RatchetSessionError::Registry(
+                "complete_rekey: rekey-слот пуст".into(),
+            ));
+        };
+        let PendingRekey {
+            mut handshake,
+            link_id: rk_lid,
+            link_key: rk_key,
+            ..
+        } = *rk;
+        // Ошибки ниже (on_welcome/into_session) ⇒ слот уже снят, старая
+        // сессия не тронута; peer ре-инициирует свежим BUNDLE_REQUEST.
+        handshake.on_welcome(plain)?;
+        let session = handshake.into_session().ok_or_else(|| {
+            RatchetSessionError::Ratchet("session not Established after on_welcome".into())
+        })?;
+        match check_identity_binding(&session, &peer_dest, peer_pub_lookup) {
+            Ok(peer_cred) => {
+                self.entries.insert(
+                    peer_dest,
+                    Entry::Established {
+                        session,
+                        link_id: rk_lid,
+                        link_key: rk_key,
+                        peer_credential: peer_cred,
+                        role: LinkRole::Responder,
+                        persisted_version: stored_version(store, &peer_dest),
+                        rekey: None,
+                    },
+                );
+                self.persist_after_op(&peer_dest, store)?;
+                Ok(vec![RatchetAction::Established {
+                    dest_hash: peer_dest,
+                    role: LinkRole::Responder,
+                }])
+            }
+            Err(reason) => {
+                if rk_lid != est_lid {
+                    self.link_to_dest.remove(&rk_lid);
+                }
+                Err(RatchetSessionError::Registry(format!(
+                    "rekey identity-binding: {reason} (существующая сессия сохранена)"
+                )))
+            }
         }
     }
 
@@ -640,6 +785,7 @@ impl RatchetRegistry {
                 peer_credential,
                 role,
                 persisted_version,
+                rekey: None,
             },
         );
         self.link_to_dest.insert(link_id, peer_dest);
@@ -650,6 +796,33 @@ impl RatchetRegistry {
     /// старше [`RATCHET_PENDING_TTL`]. Caller emit'ит `SecureSessionFailed`
     /// для каждого.
     pub fn gc_expired(&mut self, now: Instant) -> Vec<[u8; 16]> {
+        // Rekey-слоты (rotate при живой Established): expired → ТИХИЙ clear,
+        // БЕЗ Failed-эвента и БЕЗ попадания в возвращаемый Vec — сессия
+        // работает, ошибка для UI была бы ложной. Peer ре-инициирует сам.
+        let mut stale_rekey_links: Vec<([u8; 16], [u8; 16])> = Vec::new();
+        for (dest, entry) in self.entries.iter_mut() {
+            if let Entry::Established {
+                rekey,
+                link_id: est_lid,
+                ..
+            } = entry
+            {
+                let expired_slot = rekey
+                    .as_ref()
+                    .is_some_and(|r| now.duration_since(r.started_at) > RATCHET_PENDING_TTL);
+                if expired_slot {
+                    let old = rekey.take().expect("checked is_some_and");
+                    if old.link_id != *est_lid {
+                        stale_rekey_links.push((*dest, old.link_id));
+                    }
+                }
+            }
+        }
+        for (dest, lid) in stale_rekey_links {
+            if self.link_to_dest.get(&lid) == Some(&dest) {
+                self.link_to_dest.remove(&lid);
+            }
+        }
         let expired: Vec<[u8; 16]> = self
             .entries
             .iter()
@@ -700,6 +873,21 @@ impl RatchetRegistry {
     /// Идемпотентно: повторный вызов для того же link_id → `None`.
     pub fn on_link_closed(&mut self, link_id: &[u8; 16]) -> Option<LinkClosedOutcome> {
         let dest = self.link_to_dest.remove(link_id)?;
+        // Rekey-Link умер при живой Established на ДРУГОМ Link'е → тихий
+        // clear слота (сессия работает; peer ре-инициирует rotate сам).
+        if let Some(Entry::Established {
+            link_id: est_lid,
+            rekey,
+            ..
+        }) = self.entries.get_mut(&dest)
+        {
+            if est_lid != link_id {
+                if rekey.as_ref().is_some_and(|r| r.link_id == *link_id) {
+                    *rekey = None;
+                }
+                return None;
+            }
+        }
         let bound = match self.entries.get(&dest) {
             Some(Entry::PendingInitiator {
                 link_id: Some(lid), ..
@@ -709,7 +897,17 @@ impl RatchetRegistry {
             _ => None,
         };
         let was_established = bound?;
-        self.entries.remove(&dest);
+        let removed = self.entries.remove(&dest);
+        // Незавершённый rekey уходит вместе с entry (peer ре-инициирует,
+        // TTL на его стороне); mapping его link'а чистим.
+        if let Some(Entry::Established {
+            rekey: Some(rk), ..
+        }) = &removed
+        {
+            if rk.link_id != *link_id && self.link_to_dest.get(&rk.link_id) == Some(&dest) {
+                self.link_to_dest.remove(&rk.link_id);
+            }
+        }
         Some(if was_established {
             LinkClosedOutcome::EstablishedDetached { dest_hash: dest }
         } else {
@@ -727,6 +925,19 @@ pub enum LinkClosedOutcome {
     /// resumable (restore-LR на следующем establish). Caller логирует, БЕЗ
     /// `SecureSessionFailed` (сессия не потеряна, UI-ошибка была бы ложной).
     EstablishedDetached { dest_hash: [u8; 16] },
+}
+
+/// Версия существующей persisted-row для peer'а (0 = row нет). Established-
+/// insert стартует CAS-цепочку с неё: завершённый fresh handshake — легитимная
+/// точка замены state (rotate / reinstall peer'а / битый snapshot), а не
+/// rollback. `Locked`/IO-ошибка ⇒ 0 — последующий CAS-save честно упадёт сам.
+fn stored_version(store: &min_store::Store, peer_dest: &[u8; 16]) -> u64 {
+    store
+        .mls_state_load(peer_dest)
+        .ok()
+        .flatten()
+        .map(|row| row.version)
+        .unwrap_or(0)
 }
 
 /// Identity-binding check после Established: peer_credential ==
@@ -1828,6 +2039,477 @@ mod tests {
             Some(LinkClosedOutcome::PendingAborted {
                 dest_hash: alice_dest
             })
+        );
+    }
+
+    // ---- [A-S4c2-multiple-secure-per-peer] rotate: хелперы + тесты ----
+
+    /// Сторона rotate-тестов: registry + identity + store.
+    struct Side {
+        reg: RatchetRegistry,
+        pid: PrivateIdentity,
+        dest: [u8; 16],
+        pub32: [u8; 32],
+        store: min_store::Store,
+    }
+
+    fn side() -> Side {
+        let (pid, dest, pub32) = make("lxmf");
+        Side {
+            reg: RatchetRegistry::new(dest),
+            pid,
+            dest,
+            pub32,
+            store: min_store::Store::open_in_memory().expect("store"),
+        }
+    }
+
+    fn lookup_for(s: &Side) -> impl Fn(&[u8; 16]) -> Option<[u8; 32]> {
+        let (d, p) = (s.dest, s.pub32);
+        move |dh: &[u8; 16]| if *dh == d { Some(p) } else { None }
+    }
+
+    /// Полный handshake init→resp поверх (link_id, link_key). Wire-поток
+    /// идентичен для vanilla и rotate (resp уже Established) — различие
+    /// только во внутреннем пути (PendingResponder vs rekey-слот).
+    fn run_handshake(init: &mut Side, resp: &mut Side, link_id: [u8; 16], link_key: [u8; 64]) {
+        init.reg
+            .start_initiator(resp.dest, &init.pid)
+            .expect("start");
+        let acts = init
+            .reg
+            .on_link_established_as_initiator(resp.dest, link_id)
+            .expect("lp");
+        let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
+            panic!()
+        };
+        let wire = wrap_for_ratchet(
+            bundle,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let racts = resp
+            .reg
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                &resp.pid,
+                lookup_for(init),
+                &mut resp.store,
+            )
+            .expect("resp bundle");
+        let RatchetAction::SendOnLink {
+            plain: response, ..
+        } = &racts[0]
+        else {
+            panic!()
+        };
+        let wire = wrap_for_ratchet(
+            response,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let iacts = init
+            .reg
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire,
+                &init.pid,
+                lookup_for(resp),
+                &mut init.store,
+            )
+            .expect("init response");
+        let RatchetAction::SendOnLink { plain: welcome, .. } = &iacts[0] else {
+            panic!()
+        };
+        assert!(matches!(
+            iacts[1],
+            RatchetAction::Established {
+                role: LinkRole::Initiator,
+                ..
+            }
+        ));
+        let wire = wrap_for_ratchet(
+            welcome,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let racts = resp
+            .reg
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                &resp.pid,
+                lookup_for(init),
+                &mut resp.store,
+            )
+            .expect("resp welcome");
+        assert!(matches!(
+            racts[0],
+            RatchetAction::Established {
+                role: LinkRole::Responder,
+                ..
+            }
+        ));
+    }
+
+    /// App-сообщение sender→receiver: encrypt → wire → decrypt, byte-assert.
+    fn exchange(
+        sender: &mut Side,
+        receiver: &mut Side,
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+        sender_dir: u8,
+        msg: &[u8],
+    ) {
+        let RatchetAction::SendOnLink {
+            plain: ct,
+            link_id: lid,
+            ..
+        } = sender
+            .reg
+            .encrypt_app(&receiver.dest, msg, &mut sender.store)
+            .expect("encrypt")
+        else {
+            panic!()
+        };
+        assert_eq!(lid, link_id, "encrypt должен идти по ожидаемому link'у");
+        let wire = wrap_for_ratchet(&ct, &link_id, sender_dir, F_MLS_APP_MESSAGE, &link_key);
+        let acts = receiver
+            .reg
+            .on_link_message(
+                link_id,
+                link_key,
+                sender_dir,
+                &wire,
+                &receiver.pid,
+                lookup_for(sender),
+                &mut receiver.store,
+            )
+            .expect("decrypt");
+        let RatchetAction::DecryptedApp {
+            plaintext,
+            dest_hash,
+        } = &acts[0]
+        else {
+            panic!()
+        };
+        assert_eq!(*dest_hash, sender.dest);
+        assert_eq!(plaintext, msg);
+    }
+
+    /// Открывает rekey-слот на `a`: «переустановленный» B (fresh registry,
+    /// тот же identity) шлёт BUNDLE_REQUEST на (link2, key2), rotate НЕ
+    /// завершается.
+    fn open_rekey_slot(a: &mut Side, b: &Side, link2: [u8; 16], key2: [u8; 64]) {
+        let mut b2 = RatchetRegistry::new(b.dest);
+        b2.start_initiator(a.dest, &b.pid).unwrap();
+        let acts = b2.on_link_established_as_initiator(a.dest, link2).unwrap();
+        let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
+            panic!()
+        };
+        let wire = wrap_for_ratchet(
+            bundle,
+            &link2,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &key2,
+        );
+        let racts = a
+            .reg
+            .on_link_message(
+                link2,
+                key2,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                &a.pid,
+                lookup_for(b),
+                &mut a.store,
+            )
+            .expect("bundle → rekey slot");
+        assert!(
+            matches!(racts[0], RatchetAction::SendOnLink { .. }),
+            "ожидался RESPONSE_AND_KP"
+        );
+    }
+
+    /// Rotate happy-path: B теряет state (reinstall, тот же identity) и
+    /// ре-инициирует; A (Established) открывает rekey-слот, rotate
+    /// завершается — обе стороны на новой сессии, version-цепочка A
+    /// продолжена (не сброшена).
+    #[test]
+    fn rebundle_while_established_rotates_session() {
+        let mut a = side();
+        let mut b = side();
+        let (link1, key1) = ([0x01u8; 16], [0x11u8; 64]);
+        run_handshake(&mut a, &mut b, link1, key1);
+        exchange(
+            &mut a,
+            &mut b,
+            link1,
+            key1,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"old-session",
+        );
+        let ver_before = a.store.mls_state_load(&b.dest).unwrap().unwrap().version;
+
+        // B «переустановился»: same identity, свежие registry + store.
+        b.reg = RatchetRegistry::new(b.dest);
+        b.store = min_store::Store::open_in_memory().unwrap();
+
+        let (link2, key2) = ([0x02u8; 16], [0x22u8; 64]);
+        run_handshake(&mut b, &mut a, link2, key2);
+        assert!(a.reg.is_established(&b.dest));
+        assert!(b.reg.is_established(&a.dest));
+
+        // Новая сессия работает в обе стороны (B = Initiator на link2).
+        exchange(
+            &mut b,
+            &mut a,
+            link2,
+            key2,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"fresh-b-to-a",
+        );
+        exchange(
+            &mut a,
+            &mut b,
+            link2,
+            key2,
+            min_crypto::LINK_DIR_RESPONDER,
+            b"fresh-a-to-b",
+        );
+
+        let ver_after = a.store.mls_state_load(&b.dest).unwrap().unwrap().version;
+        assert!(
+            ver_after > ver_before,
+            "CAS-цепочка продолжена: {ver_after} > {ver_before}"
+        );
+    }
+
+    /// Anti-DoS: rekey-слот открыт (bundle принят), rotate НЕ завершён —
+    /// старая сессия продолжает работать в обе стороны.
+    #[test]
+    fn pending_rekey_does_not_disturb_established_session() {
+        let mut a = side();
+        let mut b = side();
+        let (link1, key1) = ([0x01u8; 16], [0x11u8; 64]);
+        run_handshake(&mut a, &mut b, link1, key1);
+        open_rekey_slot(&mut a, &b, [0x02u8; 16], [0x22u8; 64]);
+
+        assert!(a.reg.is_established(&b.dest), "сессия жива при rekey");
+        exchange(
+            &mut a,
+            &mut b,
+            link1,
+            key1,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"still-alive",
+        );
+        exchange(
+            &mut b,
+            &mut a,
+            link1,
+            key1,
+            min_crypto::LINK_DIR_RESPONDER,
+            b"reverse-ok",
+        );
+    }
+
+    /// MITM-reject на rotate: атакующий с ЧУЖИМ identity claim'ит b.dest и
+    /// доводит handshake до WELCOME → identity-binding режет, `Err`
+    /// (НЕ Failed-event), rekey-слот снят, старая сессия нетронута.
+    #[test]
+    fn rekey_identity_binding_mismatch_keeps_old_session() {
+        let mut a = side();
+        let mut b = side();
+        let (link1, key1) = ([0x01u8; 16], [0x11u8; 64]);
+        run_handshake(&mut a, &mut b, link1, key1);
+
+        let attacker_pid = PrivateIdentity::generate();
+        let mut attacker_hs =
+            HandshakeInitiator::new(Identity::from_min_identity(&attacker_pid).unwrap(), b.dest);
+        let bundle = attacker_hs.start().unwrap();
+        let (link2, key2) = ([0x02u8; 16], [0x22u8; 64]);
+        let wire = wrap_for_ratchet(
+            &bundle,
+            &link2,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &key2,
+        );
+        let racts = a
+            .reg
+            .on_link_message(
+                link2,
+                key2,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                &a.pid,
+                lookup_for(&b),
+                &mut a.store,
+            )
+            .expect("bundle открывает rekey-слот");
+        let RatchetAction::SendOnLink {
+            plain: response, ..
+        } = &racts[0]
+        else {
+            panic!()
+        };
+        let welcome = attacker_hs.on_response(response).unwrap();
+        let wire = wrap_for_ratchet(
+            &welcome,
+            &link2,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &key2,
+        );
+        let err = a
+            .reg
+            .on_link_message(
+                link2,
+                key2,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                &a.pid,
+                lookup_for(&b),
+                &mut a.store,
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("identity-binding"),
+            "ожидался MITM-reject, получили: {err}"
+        );
+        assert!(a.reg.dest_for_link(&link2).is_none(), "rekey-mapping снят");
+        assert!(a.reg.is_established(&b.dest), "старая сессия нетронута");
+        exchange(
+            &mut a,
+            &mut b,
+            link1,
+            key1,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"survived-mitm",
+        );
+    }
+
+    /// Протухший rekey-слот gc-чистится ТИХО: не попадает в возвращаемый
+    /// Vec (нет ложного Failed), сессия остаётся рабочей.
+    #[test]
+    fn gc_clears_expired_rekey_silently() {
+        let mut a = side();
+        let mut b = side();
+        let (link1, key1) = ([0x01u8; 16], [0x11u8; 64]);
+        run_handshake(&mut a, &mut b, link1, key1);
+        let (link2, key2) = ([0x02u8; 16], [0x22u8; 64]);
+        open_rekey_slot(&mut a, &b, link2, key2);
+
+        let Some(Entry::Established { rekey, .. }) = a.reg.entries.get_mut(&b.dest) else {
+            panic!("ожидался Established с rekey")
+        };
+        rekey.as_mut().expect("slot").started_at = Instant::now() - Duration::from_secs(120);
+
+        let expired = a.reg.gc_expired(Instant::now());
+        assert!(expired.is_empty(), "тихий clear, без Failed: {expired:?}");
+        assert!(matches!(
+            a.reg.entries.get(&b.dest),
+            Some(Entry::Established { rekey: None, .. })
+        ));
+        assert!(a.reg.dest_for_link(&link2).is_none(), "mapping почищен");
+        exchange(
+            &mut a,
+            &mut b,
+            link1,
+            key1,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"after-gc",
+        );
+    }
+
+    /// Смерть rekey-Link'а чистит ТОЛЬКО слот (тихо, `None`); смерть
+    /// Established-Link'а сносит entry вместе с незавершённым rekey и его
+    /// mapping'ом.
+    #[test]
+    fn on_link_closed_rekey_aware() {
+        // 1) rekey-link умирает → слот снят, сессия жива.
+        let mut a = side();
+        let mut b = side();
+        let (link1, key1) = ([0x01u8; 16], [0x11u8; 64]);
+        run_handshake(&mut a, &mut b, link1, key1);
+        let (link2, key2) = ([0x02u8; 16], [0x22u8; 64]);
+        open_rekey_slot(&mut a, &b, link2, key2);
+
+        assert_eq!(a.reg.on_link_closed(&link2), None);
+        assert!(a.reg.dest_for_link(&link2).is_none());
+        assert!(matches!(
+            a.reg.entries.get(&b.dest),
+            Some(Entry::Established { rekey: None, .. })
+        ));
+        exchange(
+            &mut a,
+            &mut b,
+            link1,
+            key1,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"rekey-link-died",
+        );
+
+        // 2) established-link умирает при pending rekey → detach, оба
+        // mapping'а почищены.
+        open_rekey_slot(&mut a, &b, link2, key2);
+        assert_eq!(
+            a.reg.on_link_closed(&link1),
+            Some(LinkClosedOutcome::EstablishedDetached { dest_hash: b.dest })
+        );
+        assert!(!a.reg.is_established(&b.dest));
+        assert!(a.reg.dest_for_link(&link1).is_none());
+        assert!(
+            a.reg.dest_for_link(&link2).is_none(),
+            "rekey-mapping почищен вместе с entry"
+        );
+    }
+
+    /// Vanilla responder-путь при УЖЕ существующей store-row (наш рестарт
+    /// до restore + peer-reinstall): persist продолжает version-цепочку
+    /// вместо RollbackDetected(expected=0 vs stored=N).
+    #[test]
+    fn responder_with_preexisting_row_continues_version_chain() {
+        let mut a = side();
+        let mut b = side();
+        let (link1, key1) = ([0x01u8; 16], [0x11u8; 64]);
+        run_handshake(&mut a, &mut b, link1, key1);
+        let ver_before = a.store.mls_state_load(&b.dest).unwrap().unwrap().version;
+
+        // A рестартует (registry пуст, store с row); B переустановлен.
+        a.reg = RatchetRegistry::new(a.dest);
+        b.reg = RatchetRegistry::new(b.dest);
+        b.store = min_store::Store::open_in_memory().unwrap();
+
+        let (link2, key2) = ([0x02u8; 16], [0x22u8; 64]);
+        // До фикса: A падал RollbackDetected на persist WELCOME-Established.
+        run_handshake(&mut b, &mut a, link2, key2);
+        assert!(a.reg.is_established(&b.dest));
+        assert!(b.reg.is_established(&a.dest));
+        let ver_after = a.store.mls_state_load(&b.dest).unwrap().unwrap().version;
+        assert!(ver_after > ver_before);
+        exchange(
+            &mut b,
+            &mut a,
+            link2,
+            key2,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"post-restart-rotate",
         );
     }
 }
