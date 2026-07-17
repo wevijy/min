@@ -22,8 +22,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use min_packet::{
-    hdlc_decode_frame, hdlc_encode, split_hdlc_frames_consumed, AnnouncePacket, DataPacket,
-    LinkProof, PathRequest,
+    drain_hdlc_frames, hdlc_decode_frame, hdlc_encode, AnnouncePacket, DataPacket, LinkProof,
+    PathRequest,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -326,13 +326,7 @@ fn drain_frames(
     events_tx: &mpsc::Sender<ServerEvent>,
     ifac: Option<&IfacContext>,
 ) -> Result<(), ClientError> {
-    // `consumed` — до закрывающего FLAG последнего ПОЛНОГО кадра; дренаж
-    // «по последнему FLAG» терял частично принятый кадр (см. hdlc.rs).
-    let (frame_slices, consumed) = split_hdlc_frames_consumed(rx_buf);
-    let frames: Vec<Vec<u8>> = frame_slices.into_iter().map(|f| f.to_vec()).collect();
-    if consumed > 0 {
-        rx_buf.drain(..consumed);
-    }
+    let frames = drain_hdlc_frames(rx_buf);
     if frames.is_empty() {
         return Ok(());
     }

@@ -55,15 +55,23 @@ pub fn hdlc_decode_frame(frame_inner: &[u8]) -> Result<Vec<u8>, HdlcError> {
     Ok(out)
 }
 
-/// Разделить байтовый поток на отдельные frame-payload'ы по FLAG-границам.
-/// Пустые «keep-alive» FLAG-последовательности пропускаются.
-/// Trailing-байты после последнего FLAG (незавершённый frame) **не** возвращаются —
-/// caller должен буферизовать остаток для следующего чтения.
-pub fn split_hdlc_frames(stream: &[u8]) -> Vec<&[u8]> {
-    split_hdlc_frames_consumed(stream).0
+/// Выделить все **полные** кадры из `rx_buf` и выбросить потреблённые байты.
+///
+/// Единственный правильный паттерн дренажа rx-буфера — единая точка для
+/// инварианта `consumed` (см. [`split_hdlc_frames_consumed`]): раньше три
+/// transport-call-сайта копипастили split+collect+drain, и рассинхронизация
+/// этого блока уже была причиной silent frame loss.
+pub fn drain_hdlc_frames(rx_buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
+    let (frame_slices, consumed) = split_hdlc_frames_consumed(rx_buf);
+    let frames: Vec<Vec<u8>> = frame_slices.into_iter().map(|f| f.to_vec()).collect();
+    if consumed > 0 {
+        rx_buf.drain(..consumed);
+    }
+    frames
 }
 
-/// Как [`split_hdlc_frames`], но дополнительно возвращает `consumed` —
+/// Разделить байтовый поток на frame-payload'ы по FLAG-границам,
+/// дополнительно вернув `consumed` —
 /// сколько байт от начала потока можно безопасно выбросить из буфера.
 ///
 /// `consumed` указывает СРАЗУ ЗА закрывающий FLAG последнего **полного**
@@ -216,6 +224,29 @@ mod tests {
         let (frames, consumed) = split_hdlc_frames_consumed(&stream);
         assert!(frames.is_empty());
         assert_eq!(consumed, stream.len() - 1);
+    }
+
+    /// drain_hdlc_frames: буферный сценарий регрессии frame-loss —
+    /// полный кадр + начало следующего в одном батче; после дренажа
+    /// доприём остатка возвращает второй кадр целым.
+    #[test]
+    fn drain_keeps_partial_frame_in_buffer() {
+        let mut rx_buf = hdlc_encode(b"p1");
+        let p2_full = hdlc_encode(b"payload-two");
+        rx_buf.extend_from_slice(&p2_full[..5]); // FLAG + 4 байта p2
+
+        let frames = drain_hdlc_frames(&mut rx_buf);
+        assert_eq!(frames, vec![b"p1".to_vec()]);
+        assert_eq!(
+            rx_buf,
+            p2_full[..5].to_vec(),
+            "частичный p2 остался в буфере"
+        );
+
+        rx_buf.extend_from_slice(&p2_full[5..]);
+        let frames2 = drain_hdlc_frames(&mut rx_buf);
+        assert_eq!(frames2, vec![b"payload-two".to_vec()]);
+        assert!(rx_buf.is_empty());
     }
 
     /// Back-to-back кадры: оба возвращаются, consumed = вся длина.

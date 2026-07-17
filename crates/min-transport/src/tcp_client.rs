@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use min_packet::{
-    hdlc_decode_frame, hdlc_encode, split_hdlc_frames_consumed, AnnouncePacket, AnnounceParseError,
+    drain_hdlc_frames, hdlc_decode_frame, hdlc_encode, AnnouncePacket, AnnounceParseError,
     DataPacket, HdlcError, LinkProof, LinkRequest, PacketDestinationType, PacketFlags, PacketType,
     PathRequest,
 };
@@ -190,14 +190,7 @@ impl TcpAnnounceClient {
         if let Some(p) = self.pending.pop_front() {
             return Ok(Some(p));
         }
-        // `consumed` — до закрывающего FLAG последнего ПОЛНОГО кадра.
-        // Дренаж «по последнему FLAG буфера» съедал открывающий FLAG
-        // частично принятого кадра → silent frame loss (см. hdlc.rs).
-        let (frame_slices, consumed) = split_hdlc_frames_consumed(&self.rx_buf);
-        let frames: Vec<Vec<u8>> = frame_slices.into_iter().map(|f| f.to_vec()).collect();
-        if consumed > 0 {
-            self.rx_buf.drain(..consumed);
-        }
+        let frames = drain_hdlc_frames(&mut self.rx_buf);
 
         for frame in frames {
             let decoded = match hdlc_decode_frame(&frame) {
@@ -510,13 +503,7 @@ async fn drain_client_frames(
     events_tx: &mpsc::Sender<ClientEvent>,
     ifac: Option<&IfacContext>,
 ) -> Result<(), ClientError> {
-    // `consumed` — до закрывающего FLAG последнего ПОЛНОГО кадра; дренаж
-    // «по последнему FLAG» терял частично принятый кадр (см. hdlc.rs).
-    let (frame_slices, consumed) = split_hdlc_frames_consumed(rx_buf);
-    let frames: Vec<Vec<u8>> = frame_slices.into_iter().map(|f| f.to_vec()).collect();
-    if consumed > 0 {
-        rx_buf.drain(..consumed);
-    }
+    let frames = drain_hdlc_frames(rx_buf);
     if frames.is_empty() {
         return Ok(());
     }

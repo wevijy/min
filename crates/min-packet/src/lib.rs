@@ -30,7 +30,7 @@ pub use data::{
     DataPacket, DataParseError, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE, CONTEXT_RATCHET,
 };
 pub use hdlc::{
-    hdlc_decode_frame, hdlc_encode, split_hdlc_frames, split_hdlc_frames_consumed, HdlcError,
+    drain_hdlc_frames, hdlc_decode_frame, hdlc_encode, split_hdlc_frames_consumed, HdlcError,
 };
 pub use header::{
     DestinationType as PacketDestinationType, HeaderType, PacketFlags, PacketType, TransportType,

@@ -7385,13 +7385,23 @@ async fn process_outbox_row<T: Transport>(
     // broadcast'ом: на wire уйдёт мусорный «пакет» с фиктивным
     // packet_hash, а строка зависнет in_flight навсегда. Fail-closed:
     // mark_dead + честный Failed (зеркало empty-payload MISS-строк).
-    if entry.payload.get(..16) == Some(&entry.dest_hash[..]) {
+    let is_raw_lxmf_row = entry.payload.get(..entry.dest_hash.len()) == Some(&entry.dest_hash[..]);
+    // R4b-replay-gate-envelope: propagation-конверт (`0xC0||ver||dest_hash||…`
+    // из `try_propagation_fallback` / `try_pq_offline_propagation`) тоже живёт
+    // in_flight во время Resource-upload'а и точно так же не replay'ится
+    // broadcast'ом. Дискриминатор by construction: header парсится И dest
+    // совпадает со строкой (никаких магических смещений — parse_envelope_outer).
+    let is_envelope_row = min_crypto::propagation::parse_envelope_outer(&entry.payload)
+        .map(|outer| outer.dest_hash == entry.dest_hash)
+        .unwrap_or(false);
+    if is_raw_lxmf_row || is_envelope_row {
         warn!(
             outbox_id = entry.id,
             send_id = %send_id,
             len = entry.payload.len(),
             dest = %hex::encode(entry.dest_hash),
-            "outbox replay: raw-LXMF resource row (transfer interrupted by \
+            kind = if is_raw_lxmf_row { "raw-LXMF" } else { "propagation-envelope" },
+            "outbox replay: resource row (transfer interrupted by \
              restart) — marking dead"
         );
         if let Err(e) = store.outbox_mark_dead(entry.id, "resource transfer interrupted by restart")
@@ -8629,6 +8639,59 @@ mod outbox_replay_resource_tests {
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
             "resource-строка должна быть mark_dead, не pending"
+        );
+    }
+
+    /// R4b-replay-gate-envelope: envelope-строка (`0xC0||ver||dest_hash||…`,
+    /// как её кладёт `try_propagation_fallback` / `try_pq_offline_propagation`
+    /// через `outbox_update_payload` + promote-to-in_flight) после рестарта
+    /// так же mark_dead + Failed, НЕ broadcast мусорным пакетом.
+    #[tokio::test]
+    async fn replay_marks_envelope_row_dead_without_broadcast() {
+        let me = PrivateIdentity::generate();
+        let peer = PrivateIdentity::generate();
+        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let lxmf_raw =
+            min_lxmf::build_with_fields(&me, dest, 1_700_000_000.0, b"offline body", None, None);
+        let envelope = min_crypto::propagation::seal_envelope(&peer.public(), dest, &lxmf_raw);
+        assert_eq!(
+            envelope[0],
+            min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX,
+            "envelope начинается с 0xC0-префикса"
+        );
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let outbox_id = store.outbox_insert(dest, &envelope, 1_000).unwrap();
+        assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = CaptureTransport {
+            sent: Arc::clone(&sent),
+        };
+        let (etx, mut erx) = mpsc::channel::<NodeEvent>(16);
+        let sink = Some(EventSink::test(etx));
+
+        replay_outbox_at_startup(Clock::real(), &mut store, &transport, &sink).await;
+
+        assert!(
+            sent.lock().unwrap().is_empty(),
+            "sealed envelope НЕ должен уходить в broadcast как пакет"
+        );
+        let mut saw_failed = false;
+        while let Ok(ev) = erx.try_recv() {
+            if let NodeEvent::SendReceipt {
+                status: SendStatus::Failed { .. },
+                ..
+            } = ev
+            {
+                saw_failed = true;
+            }
+        }
+        assert!(saw_failed, "ожидался честный Failed receipt");
+        assert!(
+            store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
+            "envelope-строка должна быть mark_dead, не pending"
         );
     }
 
