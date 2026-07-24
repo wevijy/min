@@ -2287,33 +2287,31 @@ fn parse_bool_slice(bytes: &[u8]) -> Option<bool> {
     rmp::decode::read_bool(&mut c).ok()
 }
 
-/// GROUP-FS F3: msgpack-bin слайс → KeyPackage bytes. Declared-span gate
-/// (раннее отсеивание adversarial blob'а — НЕ аллоцируем мегабайты по
-/// злонамеренной длине) + raw-len gate в [`MAX_KP_RESP_BYTES`]. Любой
-/// структурный сбой / переразмер ⇒ `None` (forward-compat).
-fn parse_kp_response_slice(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.len() as u64 > MAX_KP_RESP_BYTES + 16 {
+/// Общий DoS-резист парсер msgpack-bin/str слайса с cap'ом собранной длины.
+/// Declared-span gate (`bytes.len() > cap + 16` — раннее отсеивание
+/// adversarial blob'а до аллокации по злонамеренной длине) + raw-len gate
+/// в `cap`. `reject_empty=true` ⇒ пустой результат → `None` (group_id-путь).
+/// Любой структурный сбой / переразмер ⇒ `None` (forward-compat). Единый
+/// helper для 5 `parse_*_slice` с идентичным телом (различие — cap + empty).
+fn parse_capped_bin(bytes: &[u8], cap: u64, reject_empty: bool) -> Option<Vec<u8>> {
+    if bytes.len() as u64 > cap + 16 {
         return None; // declared span сам слишком велик
     }
     let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.len() as u64 > MAX_KP_RESP_BYTES {
+    if raw.len() as u64 > cap || (reject_empty && raw.is_empty()) {
         return None;
     }
     Some(raw)
 }
 
-/// GROUP-FS F4: msgpack-bin слайс → MLS Welcome bytes. Тот же DoS-резист
-/// pattern что [`parse_kp_response_slice`], но другой cap
-/// ([`MAX_WELCOME_BYTES`] = 8 KiB).
+/// GROUP-FS F3: msgpack-bin слайс → KeyPackage bytes. Cap [`MAX_KP_RESP_BYTES`].
+fn parse_kp_response_slice(bytes: &[u8]) -> Option<Vec<u8>> {
+    parse_capped_bin(bytes, MAX_KP_RESP_BYTES, false)
+}
+
+/// GROUP-FS F4: msgpack-bin слайс → MLS Welcome bytes. Cap [`MAX_WELCOME_BYTES`].
 fn parse_welcome_slice(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.len() as u64 > MAX_WELCOME_BYTES + 16 {
-        return None;
-    }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.len() as u64 > MAX_WELCOME_BYTES {
-        return None;
-    }
-    Some(raw)
+    parse_capped_bin(bytes, MAX_WELCOME_BYTES, false)
 }
 
 /// SEC-1 P1: msgpack-bin слайс → owner_dest_hash для override'а в
@@ -2333,45 +2331,22 @@ fn parse_welcome_owner_slice(bytes: &[u8]) -> Option<[u8; DESTINATION_LEN]> {
     Some(out)
 }
 
-/// GROUP-FS F6: msgpack-bin слайс → MLS Commit bytes. Тот же DoS-резист
-/// pattern что [`parse_welcome_slice`], но другой cap
-/// ([`MAX_COMMIT_BYTES`] = 8 KiB).
+/// GROUP-FS F6: msgpack-bin слайс → MLS Commit bytes. Cap [`MAX_COMMIT_BYTES`].
 fn parse_commit_slice(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.len() as u64 > MAX_COMMIT_BYTES + 16 {
-        return None;
-    }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.len() as u64 > MAX_COMMIT_BYTES {
-        return None;
-    }
-    Some(raw)
+    parse_capped_bin(bytes, MAX_COMMIT_BYTES, false)
 }
 
 /// GROUP-FS F8 S2: bin → group_id. Forward-compat: пустой / overlong ⇒
 /// `None` (не ломаем receive). Cap зеркалит [`MAX_GROUP_ID_BYTES`].
 fn parse_mls_left_slice(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.len() as u64 > MAX_GROUP_ID_BYTES + 16 {
-        return None;
-    }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.is_empty() || (raw.len() as u64) > MAX_GROUP_ID_BYTES {
-        return None;
-    }
-    Some(raw)
+    parse_capped_bin(bytes, MAX_GROUP_ID_BYTES, true)
 }
 
 /// GROUP-FS F9 S3: зеркало [`parse_mls_left_slice`] для `min:mls_kicked`.
 /// Тот же контракт (raw group_id bytes, cap [`MAX_GROUP_ID_BYTES`],
-/// forward-compat).
+/// forward-compat, непустой).
 fn parse_mls_kicked_slice(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.len() as u64 > MAX_GROUP_ID_BYTES + 16 {
-        return None;
-    }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.is_empty() || (raw.len() as u64) > MAX_GROUP_ID_BYTES {
-        return None;
-    }
-    Some(raw)
+    parse_capped_bin(bytes, MAX_GROUP_ID_BYTES, true)
 }
 
 /// GROUP-ROLES S2: `[bin group_id, bin target_dest_hash(16), uint new_role]`
