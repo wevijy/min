@@ -152,6 +152,12 @@ struct PendingRatchetLink {
     /// На RATCHET_LINK_TTL-expiry restore-pending fallback'ится на свежий
     /// vanilla-init (responder не дал match → silent-drop → нет LP).
     restore: Option<RatchetRestorePending>,
+    /// SIM-FIND-9: wire-байты отправленного LR — для немедленного ре-send'а
+    /// по announce вернувшегося peer'а (иначе ждали RATCHET_LINK_TTL ≈ 9.3s
+    /// лага). Дубль LR безопасен: responder идемпотентен (SIM-FIND-4).
+    lr_wire: Vec<u8>,
+    /// Когда LR уходил в эфир последний раз (init или announce-ре-send).
+    last_lr_sent: tokio::time::Instant,
 }
 
 /// A-S1 S3c: snapshot+version persisted-сессии, захваченные на send-side при
@@ -165,6 +171,12 @@ struct RatchetRestorePending {
 
 /// A-S4c2: TTL ожидания LP для ratchet-Link. Симметрично [`RESOURCE_LINK_TTL`].
 const RATCHET_LINK_TTL: Duration = Duration::from_secs(10);
+
+/// SIM-FIND-9: минимальный зазор между announce-триггерными ре-send'ами
+/// одного in-flight LR (одна волна announce прилетает копиями через
+/// нескольких соседей — не спамим). ИНВАРИАНТ: строго БОЛЬШЕ
+/// `relay::LR_RELAY_DEDUP_TTL` (500ms), иначе relay-dedup съест ре-send.
+const LR_ANNOUNCE_RESEND_MIN_GAP: Duration = Duration::from_millis(600);
 
 /// A-S4c2-miss-resume: TTL ожидания path-resolution для отложенного
 /// `EstablishSecureSession` (MISS). Path не резолвится за окно →
@@ -2978,6 +2990,71 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             .await;
                                                                         }
                                                                     }
+                                                                    // SIM-FIND-9: peer вернулся (его announce)
+                                                                    // при in-flight LR — ре-шлём сохранённый LR
+                                                                    // сразу, не дожидаясь RATCHET_LINK_TTL-
+                                                                    // fallback'а (≈9.3s лага). Дубль LR безопасен:
+                                                                    // responder идемпотентен (SIM-FIND-4);
+                                                                    // min-gap гасит мульти-соседние копии
+                                                                    // announce-волны.
+                                                                    {
+                                                                        let rl_now = tokio::time::Instant::now();
+                                                                        for prl in pending_ratchet_links.values_mut() {
+                                                                            if prl.peer_dest_hash == outcome.destination_hash
+                                                                                && rl_now.duration_since(prl.last_lr_sent)
+                                                                                    >= LR_ANNOUNCE_RESEND_MIN_GAP
+                                                                            {
+                                                                                transport.broadcast(prl.lr_wire.clone()).await;
+                                                                                prl.last_lr_sent = rl_now;
+                                                                                // Peer доказал liveness — даём
+                                                                                // ре-send'у полное LP-окно.
+                                                                                prl.created_at = rl_now;
+                                                                                info!(
+                                                                                    dest = %hex::encode(outcome.destination_hash),
+                                                                                    link_id = %hex::encode(prl.pending.expected_link_id),
+                                                                                    "SIM-FIND-9: announce от peer'а — ре-send in-flight LR"
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    // SIM-FIND-9: непустая secure-очередь без
+                                                                    // establishment вообще (in-flight LR истёк
+                                                                    // TTL-sweep'ом до возврата peer'а) — новый
+                                                                    // establish, очередь дренится flush-тиком.
+                                                                    {
+                                                                        let has_queue = pending_secure_send
+                                                                            .get(&outcome.destination_hash)
+                                                                            .is_some_and(|q| !q.is_empty());
+                                                                        let in_flight = pending_secure_establish
+                                                                            .contains_key(&outcome.destination_hash)
+                                                                            || pending_ratchet_links.values().any(|p| {
+                                                                                p.peer_dest_hash == outcome.destination_hash
+                                                                            });
+                                                                        if has_queue
+                                                                            && !in_flight
+                                                                            && !ratchet_registry
+                                                                                .is_established(&outcome.destination_hash)
+                                                                        {
+                                                                            if let Some(entry) =
+                                                                                path_table.get(&outcome.destination_hash)
+                                                                            {
+                                                                                let recipient_pub =
+                                                                                    entry.public_identity.clone();
+                                                                                initiate_ratchet_link(
+                                                                                    outcome.destination_hash,
+                                                                                    recipient_pub,
+                                                                                    &me,
+                                                                                    &mut ratchet_registry,
+                                                                                    &transport,
+                                                                                    &mut pending_ratchet_links,
+                                                                                    &events_tx,
+                                                                                    &mut store,
+                                                                                    true,
+                                                                                )
+                                                                                .await;
+                                                                            }
+                                                                        }
+                                                                    }
                                                                     // Propagation delivery (Шаг 4.5 Phase 2b-3):
                                                                     // узел-нода при Announce получателя с очередью
                                                                     // доставляет отложенное. ack = optimistic
@@ -4295,17 +4372,21 @@ async fn initiate_ratchet_link<T: Transport>(
                     fp,
                 );
                 let expected_link_id = built.pending.expected_link_id;
-                transport.broadcast(built.lr.to_bytes()).await;
+                let lr_wire = built.lr.to_bytes();
+                transport.broadcast(lr_wire.clone()).await;
+                let sent_at = tokio::time::Instant::now();
                 pending_ratchet_links.insert(
                     expected_link_id,
                     PendingRatchetLink {
                         pending: built.pending,
                         peer_dest_hash: dest_hash,
-                        created_at: tokio::time::Instant::now(),
+                        created_at: sent_at,
                         restore: Some(RatchetRestorePending {
                             blob: row.blob,
                             version: row.version,
                         }),
+                        lr_wire,
+                        last_lr_sent: sent_at,
                     },
                 );
                 info!(
@@ -4319,6 +4400,18 @@ async fn initiate_ratchet_link<T: Transport>(
         }
     }
     // Vanilla path: fresh BUNDLE handshake.
+    // SIM-FIND-9: если прежний LR умер по TTL (нет pending_ratchet_links-entry
+    // для этого dest), его pre-LP PendingInitiator в registry — сирота (LP
+    // некому обработать) и лишь блокирует start_initiator до 30s-gc. Снимаем.
+    let lr_in_flight = pending_ratchet_links
+        .values()
+        .any(|p| p.peer_dest_hash == dest_hash);
+    if !lr_in_flight && ratchet_registry.clear_orphaned_initiator(&dest_hash) {
+        tracing::debug!(
+            dest = %hex::encode(dest_hash),
+            "SIM-FIND-9: снят осиротевший PendingInitiator (LR умер по TTL)"
+        );
+    }
     if let Err(e) = ratchet_registry.start_initiator(dest_hash, me) {
         emit(
             events_tx,
@@ -4332,14 +4425,18 @@ async fn initiate_ratchet_link<T: Transport>(
     let built_lr =
         crate::link_initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
     let expected_link_id = built_lr.pending.expected_link_id;
-    transport.broadcast(built_lr.lr.to_bytes()).await;
+    let lr_wire = built_lr.lr.to_bytes();
+    transport.broadcast(lr_wire.clone()).await;
+    let sent_at = tokio::time::Instant::now();
     pending_ratchet_links.insert(
         expected_link_id,
         PendingRatchetLink {
             pending: built_lr.pending,
             peer_dest_hash: dest_hash,
-            created_at: tokio::time::Instant::now(),
+            created_at: sent_at,
             restore: None,
+            lr_wire,
+            last_lr_sent: sent_at,
         },
     );
     info!(

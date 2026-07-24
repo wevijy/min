@@ -251,6 +251,24 @@ impl RatchetRegistry {
         self.link_to_dest.get(link_id).copied()
     }
 
+    /// SIM-FIND-9: снять осиротевший pre-LP `PendingInitiator` (`link_id:
+    /// None`). Осиротевший = его LR умер по `RATCHET_LINK_TTL` (caller
+    /// проверил, что `pending_ratchet_links`-entry для peer'а снят ⇒ LP
+    /// физически некому обработать), а Pending блокировал `start_initiator`
+    /// («handshake уже в Pending») до 30s-gc — новые establish-попытки
+    /// проваливались впустую. Post-LP (`link_id: Some`, BUNDLE в полёте),
+    /// Responder и Established НЕ трогаем. Возвращает `true` если снят.
+    pub fn clear_orphaned_initiator(&mut self, peer_dest: &[u8; 16]) -> bool {
+        if matches!(
+            self.entries.get(peer_dest),
+            Some(Entry::PendingInitiator { link_id: None, .. })
+        ) {
+            self.entries.remove(peer_dest);
+            return true;
+        }
+        false
+    }
+
     /// Caller вызывает на `NodeCommand::EstablishSecureSession`.
     /// Возвращает `Err` если уже есть Pending* (idempotent) или если
     /// Identity::from_min_identity упал.
@@ -1947,6 +1965,35 @@ mod tests {
         alice
             .start_initiator(bob_dest, &alice_pid)
             .expect("restart after abort");
+    }
+
+    /// SIM-FIND-9: pre-LP PendingInitiator (link_id: None) — сирота после
+    /// смерти LR по TTL — снимается clear_orphaned_initiator, и повторный
+    /// start_initiator работает сразу (не ждёт 30s-gc). Post-LP (link_id:
+    /// Some) НЕ снимается (BUNDLE в полёте).
+    #[test]
+    fn clear_orphaned_initiator_pre_lp_only() {
+        let (alice_pid, alice_dest, _) = make("lxmf");
+        let (_, bob_dest, _) = make("lxmf");
+        let mut alice = RatchetRegistry::new(alice_dest);
+
+        // Pre-LP: снимается, re-init работает.
+        alice.start_initiator(bob_dest, &alice_pid).unwrap();
+        assert!(
+            alice.start_initiator(bob_dest, &alice_pid).is_err(),
+            "повторный init при Pending обязан падать"
+        );
+        assert!(alice.clear_orphaned_initiator(&bob_dest));
+        alice
+            .start_initiator(bob_dest, &alice_pid)
+            .expect("после clear сирота снят — init проходит");
+
+        // Post-LP (link_id проставлен, BUNDLE в полёте): НЕ снимается.
+        alice
+            .on_link_established_as_initiator(bob_dest, [0x77; 16])
+            .unwrap();
+        assert!(!alice.clear_orphaned_initiator(&bob_dest));
+        assert!(alice.dest_for_link(&[0x77; 16]).is_some());
     }
 
     /// A-S4c2-link-reuse: Link умер под Established → EstablishedDetached,
