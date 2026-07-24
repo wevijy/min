@@ -186,8 +186,12 @@ impl ResourceLinkState {
 
     fn on_part(&mut self, part: &[u8], out: &mut RouterOut) {
         // Демультиплексор: part не несёт resource-hash. Скармливаем
-        // приёмникам; владелец = тот, чей `progress` вырос (map_hash
-        // с ЕГО random_hash совпал). Чужим = no-op (нет совпадения).
+        // приёмникам; владелец = тот, чей `on_part` вернул НЕ `NoMatch`
+        // (map_hash с ЕГО random_hash совпал). Раньше владелец выводился из
+        // побочного роста `progress()` — латентно-хрупко (matched-part без
+        // роста progress ложно считался бы чужим). Теперь ownership читается
+        // из явного match-сигнала `PartOutcome`; `progress()` берётся только
+        // для UI-тика после установленного совпадения.
         // Реакция — ПО `outcome` (как R3-драйвер), НЕ на каждый part:
         //   ReadyToAssemble → assemble+proof; NeedRequest (окно
         //   выбрано, outstanding==0) → следующий REQ; InFlight → ждём
@@ -195,14 +199,12 @@ impl ResourceLinkState {
         //   запросы тех же part'ов).
         let mut owner: Option<(Vec<u8>, PartOutcome)> = None;
         for (rh, rx) in self.incoming.iter_mut() {
-            let before = rx.progress();
             let outcome = rx.on_part(part);
-            let after = rx.progress();
-            if after > before {
+            if outcome != PartOutcome::NoMatch {
                 // MSGR-ATTACH-progress-rx: тик прогресса (rhash, [0.0..1.0]).
                 // UI рисует placeholder per-rhash, удаляет на LxmfReceived
                 // (completed_lxmf через completion-arm).
-                out.incoming_progress = Some((rh.clone(), after as f32));
+                out.incoming_progress = Some((rh.clone(), rx.progress() as f32));
                 owner = Some((rh.clone(), outcome));
                 break;
             }
@@ -234,6 +236,9 @@ impl ResourceLinkState {
                 }
             }
             PartOutcome::InFlight => {}
+            // owner выставляется только при outcome != NoMatch (см. фильтр
+            // выше) ⇒ сюда не доходит; арм для exhaustiveness.
+            PartOutcome::NoMatch => {}
         }
     }
 

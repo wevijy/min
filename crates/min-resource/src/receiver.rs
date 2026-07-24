@@ -52,7 +52,12 @@ pub enum ReceiverError {
 /// Исход `on_part`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartOutcome {
-    /// Часть принята/проигнорирована, окно ещё не исчерпано — ждать.
+    /// Этот part НЕ принадлежит данному приёмнику (map_hash не совпал ни в
+    /// одном слоте окна) — чистый no-op, состояние не менялось. Демукс
+    /// (min-node) использует это как явный сигнал «не мой», вместо того чтобы
+    /// выводить владельца из побочного роста `progress()`.
+    NoMatch,
+    /// Часть принята (совпала), окно ещё не исчерпано — ждать.
     InFlight,
     /// Окно исчерпано (`outstanding_parts==0`) — драйвер обязан
     /// вызвать [`ResourceReceiver::take_request`] и отправить REQ.
@@ -285,7 +290,9 @@ impl ResourceReceiver {
     /// рост окна при `outstanding_parts==0`. (RTT/rate/EIFR — carry.)
     pub fn on_part(&mut self, part_data: &[u8]) -> PartOutcome {
         if self.failed {
-            return PartOutcome::InFlight;
+            // Failed-приёмник part'ы не принимает ⇒ для демукса это «не мой»
+            // (иначе outcome-based владелец ложно указал бы на него).
+            return PartOutcome::NoMatch;
         }
         let part_hash = map_hash(part_data, &self.random_hash);
 
@@ -319,7 +326,7 @@ impl ResourceReceiver {
         }
 
         if !matched {
-            return PartOutcome::InFlight;
+            return PartOutcome::NoMatch;
         }
 
         if self.received_count == self.total_parts {
@@ -735,9 +742,10 @@ mod tests {
         let window_min_before = rx.window_min;
         let progress_before = rx.progress_marker;
 
-        // Чужой part (не из этого ресурса) — совпадений в hashmap нет.
+        // Чужой part (не из этого ресурса) — совпадений в hashmap нет ⇒
+        // явный NoMatch (демукс использует его как «не мой»).
         let foreign = b"this chunk belongs to another resource entirely";
-        assert_eq!(rx.on_part(foreign), PartOutcome::InFlight);
+        assert_eq!(rx.on_part(foreign), PartOutcome::NoMatch);
 
         // Настоящий no-op: окно и прогресс не сдвинулись.
         assert_eq!(

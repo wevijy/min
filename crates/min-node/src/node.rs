@@ -7214,7 +7214,12 @@ fn prepare_relay_packets(
 /// ASYNC-фаза: broadcast подготовленных пакетов. Не держит ссылку на Store.
 async fn broadcast_relay_packets<T: Transport>(packets: Vec<Vec<u8>>, transport: &T) {
     for p in packets {
-        transport.broadcast(p).await;
+        // Observability: relay-форвард к 0 пиров = dead-end (transport-map
+        // отстал / все ifaces мертвы). Best-effort, debug-уровень (не спам).
+        let sent = transport.broadcast(p).await;
+        if sent == 0 {
+            tracing::debug!("relay forward reached 0 peers (dead-end)");
+        }
     }
 }
 
@@ -7546,7 +7551,18 @@ async fn send_opportunistic<T: Transport>(
 ) {
     let envelope = min_crypto::encrypt(recipient_pub, signed_lxmf);
     let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
-    transport.broadcast(pkt.to_bytes()).await;
+    // Observability (silent-drop класс, ср. HDLC frame-loss): broadcast
+    // возвращает число пиров, кому кадр удалось положить в очередь. `sent==0`
+    // = best-effort хинт ушёл в никуда (все ifaces мертвы / очереди полны).
+    // Не ошибка (реальные сообщения идут через reliable outbox), но раньше
+    // счётчик молча отбрасывался — теперь виден на debug-уровне.
+    let sent = transport.broadcast(pkt.to_bytes()).await;
+    if sent == 0 {
+        tracing::debug!(
+            dest_hash = %hex::encode(dest_hash),
+            "opportunistic hint reached 0 peers (best-effort, no reliable path used)"
+        );
+    }
 }
 
 #[cfg(test)]
