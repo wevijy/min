@@ -40,6 +40,16 @@ pub const MAX_FRAGMENTS: usize = 65535;
 /// держит единицы одновременных пиров, легит in-flight ≈ 1 на пира.
 pub const MAX_PARTIAL_BUFFERS: usize = 64;
 
+/// Потолок собранного размера ОДНОГО буфера. `total` (u16) допускает до 65535
+/// фрагментов; при крупном GATT-MTU (до 512) один буфер иначе раздулся бы до
+/// ~65535×507 ≈ 33 МБ, а с [`MAX_PARTIAL_BUFFERS`]=64 — до ~2 ГБ (memory-DoS
+/// от аутентифицированного пира START-only фрагментами). Выровнено с
+/// `auto_iface::RECV_BUF` (64 КиБ) = потолок принимаемого узлом пакета: любой
+/// легит Min-пакет (вкл. PQ-hybrid announce ~5.4 КБ) заведомо меньше. Зеркало
+/// `preauth_frag::MAX_REASSEMBLY_BYTES` (там 8 КиБ — только handshake-фрагменты;
+/// здесь data-plane несёт полные пакеты, поэтому выше).
+pub const MAX_REASSEMBLY_BYTES: usize = 64 * 1024;
+
 /// TTL незавершённого буфера от ПЕРВОГО фрагмента. По истечении `sweep`
 /// выселяет его, не дожидаясь `PeerDisconnected` (C3 — slow-drip не
 /// продлевает аренду памяти). ~30s покрывает медленный BLE-GATT
@@ -144,6 +154,14 @@ pub enum FragError {
     /// отвергнут (C3 resource-DoS guard).
     #[error("partial-buffer cap {0} reached")]
     CapacityExhausted(usize),
+    /// Сборка буфера превысила бы [`MAX_REASSEMBLY_BYTES`] — фрагмент
+    /// отвергнут, буфер сброшен (memory-DoS guard).
+    #[error("reassembly {have}+{add}B > cap {cap}B")]
+    ReassemblyTooLarge {
+        have: usize,
+        add: usize,
+        cap: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -152,6 +170,9 @@ struct Buffer {
     /// Момент первого фрагмента этого буфера — база TTL для `sweep` (C3).
     started: Instant,
     fragments: BTreeMap<u16, Vec<u8>>,
+    /// Сумма длин уже принятых payload'ов — для [`MAX_REASSEMBLY_BYTES`]
+    /// (растущий счётчик, чтобы не пересчитывать по `fragments` на каждый вход).
+    bytes: usize,
 }
 
 /// Сборщик пакетов из BLE-фрагментов.
@@ -230,6 +251,7 @@ impl BleReassembler {
             total,
             started: now,
             fragments: BTreeMap::new(),
+            bytes: 0,
         });
 
         // total-mismatch внутри буфера ⇒ сброс + пере-инициализация
@@ -239,6 +261,7 @@ impl BleReassembler {
                 total,
                 started: now,
                 fragments: BTreeMap::new(),
+                bytes: 0,
             };
         }
 
@@ -253,6 +276,18 @@ impl BleReassembler {
                 return Err(FragError::DuplicateConflict(seq));
             }
             None => {
+                // memory-DoS guard: новый фрагмент не должен раздуть буфер
+                // сверх MAX_REASSEMBLY_BYTES (total=65535 × крупный MTU).
+                if buf.bytes + data.len() > MAX_REASSEMBLY_BYTES {
+                    let have = buf.bytes;
+                    self.buffers.remove(&key);
+                    return Err(FragError::ReassemblyTooLarge {
+                        have,
+                        add: data.len(),
+                        cap: MAX_REASSEMBLY_BYTES,
+                    });
+                }
+                buf.bytes += data.len();
                 buf.fragments.insert(seq, data.to_vec());
             }
         }
@@ -425,6 +460,33 @@ mod tests {
             reasm.receive_fragment_at(&end, peer, t0),
             Ok(Some(vec![0x01, 0x02, 0x03]))
         );
+        assert_eq!(reasm.buffer_count_for_peer(peer), 0);
+    }
+
+    /// memory-DoS guard: буфер, чья сборка превышает MAX_REASSEMBLY_BYTES,
+    /// отвергается на переполняющем фрагменте и сбрасывается.
+    #[test]
+    fn reassembly_over_cap_rejected_and_buffer_dropped() {
+        let peer: SenderId = [0xDD; 16];
+        let t0 = Instant::now();
+        let mut reasm = BleReassembler::new();
+
+        // Два фрагмента по 40 КБ (total=2): второй перевалит 64 КБ.
+        let big = vec![0xAB; 40 * 1024];
+        let f0 = build_fragment(TYPE_START, 0, 2, &big);
+        let f1 = build_fragment(TYPE_END, 1, 2, &big);
+
+        assert_eq!(reasm.receive_fragment_at(&f0, peer, t0), Ok(None));
+        assert_eq!(reasm.buffer_count_for_peer(peer), 1);
+        assert_eq!(
+            reasm.receive_fragment_at(&f1, peer, t0),
+            Err(FragError::ReassemblyTooLarge {
+                have: 40 * 1024,
+                add: 40 * 1024,
+                cap: MAX_REASSEMBLY_BYTES,
+            })
+        );
+        // Буфер сброшен (не остался пиниться в памяти).
         assert_eq!(reasm.buffer_count_for_peer(peer), 0);
     }
 
