@@ -157,11 +157,7 @@ pub enum FragError {
     /// Сборка буфера превысила бы [`MAX_REASSEMBLY_BYTES`] — фрагмент
     /// отвергнут, буфер сброшен (memory-DoS guard).
     #[error("reassembly {have}+{add}B > cap {cap}B")]
-    ReassemblyTooLarge {
-        have: usize,
-        add: usize,
-        cap: usize,
-    },
+    ReassemblyTooLarge { have: usize, add: usize, cap: usize },
 }
 
 #[derive(Debug)]

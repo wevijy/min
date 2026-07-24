@@ -143,7 +143,15 @@ impl Transport for MultiTransport {
         match self.ifaces.len() {
             0 => 0,
             1 => self.ifaces[0].broadcast(bytes).await,
-            _ => join_sum(self.ifaces.iter().map(|i| i.broadcast(bytes.clone())).collect()).await,
+            _ => {
+                join_sum(
+                    self.ifaces
+                        .iter()
+                        .map(|i| i.broadcast(bytes.clone()))
+                        .collect(),
+                )
+                .await
+            }
         }
     }
 
@@ -167,13 +175,15 @@ impl Transport for MultiTransport {
         match self.ifaces.len() {
             0 => 0,
             1 => self.ifaces[0].broadcast_except(except, bytes).await,
-            _ => join_sum(
-                self.ifaces
-                    .iter()
-                    .map(|i| i.broadcast_except(except, bytes.clone()))
-                    .collect(),
-            )
-            .await,
+            _ => {
+                join_sum(
+                    self.ifaces
+                        .iter()
+                        .map(|i| i.broadcast_except(except, bytes.clone()))
+                        .collect(),
+                )
+                .await
+            }
         }
     }
 
@@ -257,9 +267,18 @@ mod join_tests {
     #[tokio::test]
     async fn join_sum_sums_all_and_survives_pending() {
         let futs = vec![
-            PendOnce { polled: false, val: 1 },
-            PendOnce { polled: true, val: 2 }, // ready immediately
-            PendOnce { polled: false, val: 3 },
+            PendOnce {
+                polled: false,
+                val: 1,
+            },
+            PendOnce {
+                polled: true,
+                val: 2,
+            }, // ready immediately
+            PendOnce {
+                polled: false,
+                val: 3,
+            },
         ];
         assert_eq!(join_sum(futs).await, 6);
     }
