@@ -123,6 +123,12 @@ pub struct LinkSession {
     /// `None` пока не измерен. Потребляется Resource-ретрансмиссией
     /// (`PART_TIMEOUT_FACTOR * rtt` вместо `ASSUMED_RTT`-константы).
     pub rtt: Option<f64>,
+    /// SIM-FIND-4: wire-байты LinkProof, отправленного нами как responder.
+    /// Дубликат LR с тем же link_id (flood в петлевой топологии) НЕ ре-ключит
+    /// сессию — вместо этого ре-шлём байт-идентичный LP (идемпотентность;
+    /// заодно лечит потерянный LP). `None` у initiator-сессий. LP = публичные
+    /// wire-данные, zeroize не требуется.
+    pub responder_lp_wire: Option<Vec<u8>>,
 }
 
 /// Действия, которые должен выполнить caller после `tick`.
@@ -433,6 +439,7 @@ mod tests {
             last_keepalive_sent: None,
             verified_identity: None,
             rtt: None,
+            responder_lp_wire: None,
         }
     }
 

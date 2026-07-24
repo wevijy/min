@@ -138,6 +138,13 @@ struct PendingRekey {
     link_id: [u8; 16],
     link_key: [u8; 64],
     started_at: Instant,
+    /// SIM-FIND-4 (ratchet-слой): hash BUNDLE_REQUEST-plain'а, породившего
+    /// этот rekey. Дубль того же bundle (flood-копия) НЕ пересоздаёт
+    /// handshake — ре-шлём сохранённый RESPONSE (иначе initiator'ов WELCOME
+    /// матчит первый RESPONSE, а наше состояние уже второе = дивергенция).
+    bundle_hash: [u8; 32],
+    /// RESPONSE_AND_KP-plain для идемпотентного ре-send'а на дубль bundle.
+    response_plain: Vec<u8>,
 }
 
 /// State одной 1:1-сессии с конкретным peer'ом.
@@ -155,6 +162,10 @@ enum Entry {
         link_id: [u8; 16],
         link_key: [u8; 64],
         started_at: Instant,
+        /// SIM-FIND-4 (ratchet-слой): см. [`PendingRekey::bundle_hash`].
+        bundle_hash: [u8; 32],
+        /// См. [`PendingRekey::response_plain`].
+        response_plain: Vec<u8>,
     },
     /// Установлено: encrypt/decrypt доступны.
     Established {
@@ -385,6 +396,37 @@ impl RatchetRegistry {
                 }
                 let mut peer_dest = [0u8; 16];
                 peer_dest.copy_from_slice(&plain[1..1 + INITIATOR_DEST_HASH_LEN]);
+                // SIM-FIND-4 (ratchet-слой): дубль того же BUNDLE_REQUEST
+                // (flood в петлевой топологии: прямая копия + relay) НЕ должен
+                // пересоздавать HandshakeResponder — второй RESPONSE с новыми
+                // ключами перманентно расходится с WELCOME'ом инициатора
+                // (он матчит первый RESPONSE). Идемпотентно ре-шлём
+                // сохранённый RESPONSE.
+                let bundle_hash = min_identity::full_hash(plain);
+                match self.entries.get(&peer_dest) {
+                    Some(Entry::PendingResponder {
+                        bundle_hash: bh,
+                        response_plain,
+                        link_id: pending_lid,
+                        ..
+                    }) if *bh == bundle_hash => {
+                        return Ok(vec![RatchetAction::SendOnLink {
+                            link_id: *pending_lid,
+                            wrapper_flags: F_MLS_HANDSHAKE,
+                            plain: response_plain.clone(),
+                        }]);
+                    }
+                    Some(Entry::Established {
+                        rekey: Some(rk), ..
+                    }) if rk.bundle_hash == bundle_hash => {
+                        return Ok(vec![RatchetAction::SendOnLink {
+                            link_id: rk.link_id,
+                            wrapper_flags: F_MLS_HANDSHAKE,
+                            plain: rk.response_plain.clone(),
+                        }]);
+                    }
+                    _ => {}
+                }
                 // Concurrent-init tiebreak: lower-dest_hash-wins.
                 if matches!(
                     self.entries.get(&peer_dest),
@@ -435,6 +477,8 @@ impl RatchetRegistry {
                         link_id,
                         link_key,
                         started_at: self.clock.now(),
+                        bundle_hash,
+                        response_plain: response_plain.clone(),
                     }));
                     self.link_to_dest.insert(link_id, peer_dest);
                     return Ok(vec![RatchetAction::SendOnLink {
@@ -458,6 +502,8 @@ impl RatchetRegistry {
                         link_id,
                         link_key,
                         started_at: self.clock.now(),
+                        bundle_hash,
+                        response_plain: response_plain.clone(),
                     },
                 );
                 self.link_to_dest.insert(link_id, peer_dest);
@@ -1158,6 +1204,134 @@ mod tests {
         };
         assert_eq!(*dest_hash, alice_dest);
         assert_eq!(plaintext, b"hello");
+    }
+
+    /// SIM-FIND-4 (ratchet-слой): дубликат BUNDLE_REQUEST (flood-копия:
+    /// прямая + relay) НЕ пересоздаёт HandshakeResponder. Ожидание: второй
+    /// вызов возвращает байт-идентичный RESPONSE, и handshake, завершённый
+    /// по ПЕРВОМУ RESPONSE, всё ещё сходится (Established у обеих сторон).
+    #[test]
+    fn duplicate_bundle_request_is_idempotent_and_handshake_completes() {
+        let (alice_pid, alice_dest, alice_pub) = make("lxmf");
+        let (bob_pid, bob_dest, bob_pub) = make("lxmf");
+        let link_id = [0xABu8; 16];
+        let link_key = [0xCDu8; 64];
+
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_a = min_store::Store::open_in_memory().expect("store-a");
+        let mut store_b = min_store::Store::open_in_memory().expect("store-b");
+
+        alice.start_initiator(bob_dest, &alice_pid).expect("start");
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .expect("on_link_established");
+        let RatchetAction::SendOnLink {
+            plain: bundle_req, ..
+        } = &acts[0]
+        else {
+            panic!("expected SendOnLink")
+        };
+        let wire_bundle = wrap_for_ratchet(
+            bundle_req,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+
+        let alice_lookup =
+            |dh: &[u8; 16]| -> Option<[u8; 32]> { (*dh == alice_dest).then_some(alice_pub) };
+        let bob_lookup =
+            |dh: &[u8; 16]| -> Option<[u8; 32]> { (*dh == bob_dest).then_some(bob_pub) };
+
+        // Bob получает BUNDLE_REQUEST дважды (flood-дубль).
+        let resp1 = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_bundle,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .expect("bob first bundle");
+        let resp2 = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_bundle,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .expect("bob dup bundle");
+        let RatchetAction::SendOnLink { plain: r1, .. } = &resp1[0] else {
+            panic!("expected RESPONSE #1")
+        };
+        let RatchetAction::SendOnLink { plain: r2, .. } = &resp2[0] else {
+            panic!("expected RESPONSE #2 (idempotent re-send)")
+        };
+        assert_eq!(
+            r1, r2,
+            "дубль BUNDLE_REQUEST обязан дать идентичный RESPONSE"
+        );
+
+        // Alice завершает по ПЕРВОМУ RESPONSE (реальный порядок прибытия).
+        let wire_response = wrap_for_ratchet(
+            r1,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let alice_acts = alice
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire_response,
+                &alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
+            .expect("alice on RESPONSE");
+        let RatchetAction::SendOnLink {
+            plain: welcome_plain,
+            ..
+        } = &alice_acts[0]
+        else {
+            panic!("expected WELCOME")
+        };
+        let wire_welcome = wrap_for_ratchet(
+            welcome_plain,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let bob_acts = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_welcome,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .expect("bob on WELCOME — до фикса здесь дивергенция состояний");
+        assert!(matches!(
+            bob_acts[0],
+            RatchetAction::Established {
+                role: LinkRole::Responder,
+                ..
+            }
+        ));
+        assert!(alice.is_established(&bob_dest));
+        assert!(bob.is_established(&alice_dest));
     }
 
     /// Identity-binding MITM-reject: peer_pub_lookup даёт ДРУГОЙ Ed25519

@@ -40,6 +40,7 @@ fn session(kind: LinkTargetKind) -> LinkSession {
         last_keepalive_sent: None,
         verified_identity: None,
         rtt: None,
+        responder_lp_wire: None,
     }
 }
 

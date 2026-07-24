@@ -997,6 +997,34 @@ pub async fn handle_incoming_link_request<T: Transport>(
     };
 
     let link_id = compute_link_id(lr);
+
+    // SIM-FIND-4: дубликат LR (flood в петлевой топологии даёт ≥2 копии) НЕ
+    // должен ре-ключить сессию — initiator уже закоммитился на ключ из первого
+    // LP, свежий ephemeral = перманентная дивергенция ключей. Идемпотентность:
+    // ре-шлём сохранённый байт-идентичный LP (заодно лечит потерянный LP).
+    if let Some(existing) = link_registry.get(&link_id) {
+        if let Some(lp_wire) = existing.responder_lp_wire.clone() {
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                peer = ?from,
+                "duplicate LR — re-sending stored LP (idempotent)"
+            );
+            if let Err(e) = transport.send_to(from, lp_wire).await {
+                warn!(error = %e, peer = ?from, "duplicate-LR LP re-send failed");
+            }
+        } else {
+            // Сессия с этим link_id есть, но мы initiator (LP не хранили) —
+            // коллизия невозможна by construction (link_id = hash полей LR
+            // инициатора); дубль просто дропаем.
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                peer = ?from,
+                "duplicate LR for non-responder session — drop"
+            );
+        }
+        return None;
+    }
+
     let my_ephemeral = PrivateIdentity::generate();
     let my_x25519_pub = my_ephemeral.public().encryption_pub_bytes();
     let my_long_term_pub = me.public().to_bytes();
@@ -1029,6 +1057,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
     };
 
     let now = clock.now();
+    let lp_wire = lp.to_bytes();
     link_registry.insert(link_state::LinkSession {
         link_id,
         derived_key,
@@ -1040,6 +1069,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
         last_keepalive_sent: None,
         verified_identity: None,
         rtt: None,
+        responder_lp_wire: Some(lp_wire.clone()),
     });
 
     // SEC-7: НЕ логируем материал session-ключа (даже preview).
@@ -1050,7 +1080,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
         "Link established (responder side) — sending LRPROOF to initiator"
     );
 
-    if let Err(e) = transport.send_to(from, lp.to_bytes()).await {
+    if let Err(e) = transport.send_to(from, lp_wire).await {
         warn!(error = %e, peer = ?from, "LP send failed");
     }
 
@@ -1757,6 +1787,7 @@ mod link_context_tests {
             last_keepalive_sent: None,
             verified_identity: None,
             rtt: None,
+            responder_lp_wire: None,
         }
     }
 

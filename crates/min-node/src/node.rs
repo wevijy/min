@@ -35,6 +35,7 @@ use crate::ratchet_session::{
 use crate::relay::{
     prepare_relayed_announce, prepare_relayed_data, prepare_relayed_link_proof,
     prepare_relayed_link_request, prepare_relayed_path_request, prepare_relayed_proof, TagCache,
+    LR_RELAY_DEDUP_TTL,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
@@ -1889,6 +1890,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut announce_per_source_rl = IncomingPerSourceLimiter::new();
 
     let mut tag_cache = TagCache::new();
+    // SIM-FIND-4: dedup relay'а LR по (dest_hash, link_id) — петлевая топология
+    // иначе амплифицирует каждый LR (hops-guard = 128 копий), а дубли ломали
+    // establishment (responder ре-ключил сессию). Короткое окно (< retransmit-
+    // base инициатора) — см. doc `LR_RELAY_DEDUP_TTL`.
+    let mut lr_relay_cache = TagCache::with_ttl(LR_RELAY_DEDUP_TTL);
     if config.transport.mode != TransportMode::Off {
         info!(mode = ?config.transport.mode, "transport relay enabled — forwarding packets");
     }
@@ -2858,12 +2864,29 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 // не-целевые узлы молча дропают чужие LR/LP/
                                                                 // Proof (адресация по dest/link_id/pkt_hash).
                                                                 IncomingPacket::LinkRequest(lr) => {
-                                                                    if let Some(r) = prepare_relayed_link_request(lr) {
-                                                                        let n = transport
-                                                                            .broadcast_except(from, r.to_bytes())
-                                                                            .await;
-                                                                        tracing::debug!(?from, hops = r.hops, recipients = n,
-                                                                            "relayed LinkRequest");
+                                                                    // SIM-FIND-4: одна (dest, link_id)-пара
+                                                                    // форвардится раз в окне — гасим петлевую
+                                                                    // амплификацию (паттерн PathRequest выше).
+                                                                    let lr_link_id =
+                                                                        min_packet::compute_link_id(lr);
+                                                                    if lr_relay_cache.try_record(
+                                                                        lr.destination_hash,
+                                                                        lr_link_id,
+                                                                        now,
+                                                                    ) {
+                                                                        if let Some(r) = prepare_relayed_link_request(lr) {
+                                                                            let n = transport
+                                                                                .broadcast_except(from, r.to_bytes())
+                                                                                .await;
+                                                                            tracing::debug!(?from, hops = r.hops, recipients = n,
+                                                                                "relayed LinkRequest");
+                                                                        }
+                                                                    } else {
+                                                                        tracing::trace!(
+                                                                            ?from,
+                                                                            link_id = %hex::encode(lr_link_id),
+                                                                            "duplicate LR in relay window, drop"
+                                                                        );
                                                                     }
                                                                 }
                                                                 IncomingPacket::LinkProof(lp) => {
@@ -3700,6 +3723,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     last_keepalive_sent: None,
                                                                                     verified_identity: None,
                                                                                     rtt: None,
+                                                                                    responder_lp_wire: None,
                                                                                 },
                                                                             );
                                                                             emit(&events_tx, NodeEvent::LinkEstablished {
@@ -3837,6 +3861,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     last_keepalive_sent: None,
                                                                                     verified_identity: None,
                                                                                     rtt: None,
+                                                                                    responder_lp_wire: None,
                                                                                 },
                                                                             );
                                                                             emit(&events_tx,
@@ -3954,6 +3979,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     last_keepalive_sent: None,
                                                                                     verified_identity: None,
                                                                                     rtt: None,
+                                                                                    responder_lp_wire: None,
                                                                                 },
                                                                             );
                                                                             emit(&events_tx,
@@ -4072,6 +4098,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             last_keepalive_sent: None,
                                                                             verified_identity: None,
                                                                             rtt: None,
+                                                                            // PQ-Link: dup-защита LR живёт в
+                                                                            // preauth_guard (Replayed), LP-wire
+                                                                            // не храним.
+                                                                            responder_lp_wire: None,
                                                                         });
                                                                         // R4b-integ symmetry: пир может слать
                                                                         // Resource поверх этого PQ-Link'а.
@@ -4120,6 +4150,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             last_keepalive_sent: None,
                                                                             verified_identity: None,
                                                                             rtt,
+                                                                            responder_lp_wire: None,
                                                                         });
                                                                         // RNS-C2-S3b (LRRTT, Link.py:440): initiator
                                                                         // знает handshake-RTT ⇒ шлёт его responder'у

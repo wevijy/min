@@ -24,15 +24,35 @@ pub const MAX_HOPS: u8 = 128;
 /// Time-to-live для записей tag-cache. Reference RNS `PR_TAG_WINDOW = 30s`.
 pub const TAG_CACHE_TTL: Duration = Duration::from_secs(30);
 
+/// SIM-FIND-4: окно dedup relay'а LinkRequest. Flood-дубли в петлевой
+/// топологии прилетают в пределах десятков ms — 500ms их давит. ИНВАРИАНТ:
+/// должен оставаться МЕНЬШЕ базы retransmit-backoff инициатора (1s+,
+/// SIM-FIND-6/9), иначе relay съест намеренный ретрансмит LR.
+pub const LR_RELAY_DEDUP_TTL: Duration = Duration::from_millis(500);
+
 /// Кеш `(target_hash, tag) → first_seen` для anti-loop path-request.
-#[derive(Default)]
 pub struct TagCache {
     seen: HashMap<([u8; 16], [u8; 16]), Instant>,
+    ttl: Duration,
+}
+
+impl Default for TagCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TagCache {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_ttl(TAG_CACHE_TTL)
+    }
+
+    /// Кеш с нестандартным окном (SIM-FIND-4: короткое окно LR-relay-dedup).
+    pub fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            seen: HashMap::new(),
+            ttl,
+        }
     }
 
     /// Записать `(target, tag)` как seen. Возвращает `true` если это новая запись
@@ -47,10 +67,11 @@ impl TagCache {
         true
     }
 
-    /// Удалить записи старше `TAG_CACHE_TTL`.
+    /// Удалить записи старше TTL кеша.
     pub fn gc(&mut self, now: Instant) {
+        let ttl = self.ttl;
         self.seen
-            .retain(|_, t| now.saturating_duration_since(*t) <= TAG_CACHE_TTL);
+            .retain(|_, t| now.saturating_duration_since(*t) <= ttl);
     }
 
     #[allow(dead_code)]
@@ -195,6 +216,21 @@ mod tests {
             t0 + TAG_CACHE_TTL + Duration::from_secs(1),
         );
         assert!(later);
+    }
+
+    #[test]
+    fn tag_cache_with_ttl_short_window_reallows_after_expiry() {
+        let mut c = TagCache::with_ttl(LR_RELAY_DEDUP_TTL);
+        let t0 = Instant::now();
+        assert!(c.try_record([1; 16], [2; 16], t0));
+        // Внутри короткого окна — дубль.
+        assert!(!c.try_record([1; 16], [2; 16], t0 + Duration::from_millis(100)));
+        // После истечения — снова разрешён (ретрансмит инициатора проходит).
+        assert!(c.try_record(
+            [1; 16],
+            [2; 16],
+            t0 + LR_RELAY_DEDUP_TTL + Duration::from_millis(1)
+        ));
     }
 
     #[test]
