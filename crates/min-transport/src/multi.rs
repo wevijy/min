@@ -103,13 +103,48 @@ impl MultiTransport {
     }
 }
 
+/// Dep-free конкурентный join: поллит все футуры одновременно до готовности
+/// и возвращает сумму их `usize`-выходов. В отличие от последовательного
+/// await-цикла, медленный/полумёртвый iface больше НЕ сериализует fan-out за
+/// собой — суммарная задержка = самый медленный один iface, а не сумма всех.
+/// Ноль новых deps (тот же `poll_fn`-паттерн, что и в `recv`). Завершённые
+/// футуры повторно не поллятся (`done[i]`-гейт).
+///
+/// Остаток (carry `[F12-stale-socket-cleanup]`): по-настоящему зависший iface
+/// (никогда не возвращающий) всё ещё держит общий return — полный фикс требует
+/// per-socket dead-marker skip на уровне `Iface`, чтобы не поллить мёртвый
+/// сокет вовсе. Здесь снят именно head-of-line-blocking живых-но-медленных.
+async fn join_sum<F: Future<Output = usize>>(futs: Vec<F>) -> usize {
+    let mut pinned: Vec<_> = futs.into_iter().map(Box::pin).collect();
+    let mut done: Vec<Option<usize>> = vec![None; pinned.len()];
+    poll_fn(|cx| {
+        let mut all_ready = true;
+        for (i, f) in pinned.iter_mut().enumerate() {
+            if done[i].is_none() {
+                match f.as_mut().poll(cx) {
+                    Poll::Ready(n) => done[i] = Some(n),
+                    Poll::Pending => all_ready = false,
+                }
+            }
+        }
+        if all_ready {
+            Poll::Ready(done.iter().map(|d| d.unwrap_or(0)).sum())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
 impl Transport for MultiTransport {
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
-        let mut sent = 0;
-        for iface in &self.ifaces {
-            sent += iface.broadcast(bytes.clone()).await;
+        // Конкурентный fan-out (не последовательный await) — один медленный
+        // iface не тормозит доставку остальным пирам (sum→max латентность).
+        match self.ifaces.len() {
+            0 => 0,
+            1 => self.ifaces[0].broadcast(bytes).await,
+            _ => join_sum(self.ifaces.iter().map(|i| i.broadcast(bytes.clone())).collect()).await,
         }
-        sent
     }
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
@@ -127,11 +162,19 @@ impl Transport for MultiTransport {
         // echo-peer исключается, на прочих — полный broadcast (это и
         // есть корректный relay fan-out; анти-loop seam уже в impl'ах
         // ServerHandle/AutoInterfaceHandle/TcpClientHandle/Ble).
-        let mut sent = 0;
-        for iface in &self.ifaces {
-            sent += iface.broadcast_except(except, bytes.clone()).await;
+        // Конкурентный fan-out (см. `broadcast`): медленный iface не
+        // сериализует relay остальным.
+        match self.ifaces.len() {
+            0 => 0,
+            1 => self.ifaces[0].broadcast_except(except, bytes).await,
+            _ => join_sum(
+                self.ifaces
+                    .iter()
+                    .map(|i| i.broadcast_except(except, bytes.clone()))
+                    .collect(),
+            )
+            .await,
         }
-        sent
     }
 
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
@@ -182,5 +225,48 @@ impl Transport for MultiTransport {
             Poll::Pending
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::join_sum;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// Футура, которая один раз возвращает Pending (будит себя), затем Ready(n).
+    /// Проверяет, что `join_sum` не зависает на pending-фьючере и суммирует все.
+    struct PendOnce {
+        polled: bool,
+        val: usize,
+    }
+    impl Future for PendOnce {
+        type Output = usize;
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<usize> {
+            if self.polled {
+                Poll::Ready(self.val)
+            } else {
+                self.polled = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn join_sum_sums_all_and_survives_pending() {
+        let futs = vec![
+            PendOnce { polled: false, val: 1 },
+            PendOnce { polled: true, val: 2 }, // ready immediately
+            PendOnce { polled: false, val: 3 },
+        ];
+        assert_eq!(join_sum(futs).await, 6);
+    }
+
+    #[tokio::test]
+    async fn join_sum_empty_is_zero() {
+        let futs: Vec<PendOnce> = vec![];
+        assert_eq!(join_sum(futs).await, 0);
     }
 }
