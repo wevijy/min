@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -73,6 +74,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dirs", nargs="+", type=Path, help="директории с summary.json")
     parser.add_argument("--out", type=Path, default=Path("sim-plots.png"), help="выходной PNG")
+    parser.add_argument(
+        "--x-regex",
+        help="regex с одной capture-группой: числовая ось X из имени директории "
+        "(например 'loss([0-9.]+)'); сид-реплики одного X агрегируются "
+        "(линия = медиана, лента = min..max)",
+    )
     args = parser.parse_args()
 
     rows = [row for d in args.run_dirs if (row := load_run(d)) is not None]
@@ -81,6 +88,43 @@ def main() -> int:
         return 1
     frame = pd.DataFrame(rows)
     print(frame.to_string(index=False))
+
+    if args.x_regex:
+        pattern = re.compile(args.x_regex)
+
+        def x_of(run: str) -> float | None:
+            m = pattern.search(run)
+            return float(m.group(1)) if m else None
+
+        frame["x"] = frame["run"].map(x_of)
+        missing = frame["x"].isna()
+        if missing.any():
+            for run in frame.loc[missing, "run"]:
+                print(f"warn: --x-regex не совпал с {run} — пропуск", file=sys.stderr)
+            frame = frame[~missing]
+        total = frame["pkt_delivered"] + frame["pkt_lost"]
+        frame["loss_share"] = (frame["pkt_lost"] / total.where(total > 0)).fillna(0.0)
+        grouped = frame.groupby("x")
+
+        fig, axes = plt.subplots(1, 3, figsize=(13, 3.8), dpi=140)
+        panels = (
+            (axes[0], "delivery_ratio", BLUE, "e2e delivery ratio"),
+            (axes[1], "p95_ms", AQUA, "e2e p95, ms"),
+            (axes[2], "loss_share", CRIT, "доля потерянных пакетов (wire)"),
+        )
+        for ax, col, color, title in panels:
+            med = grouped[col].median()
+            lo, hi = grouped[col].min(), grouped[col].max()
+            ax.plot(med.index, med.values, color=color, linewidth=2, marker="o", markersize=6)
+            ax.fill_between(med.index, lo.values, hi.values, color=color, alpha=0.18, linewidth=0)
+            ax.set_title(title, fontsize=10)
+            style_axis(ax)
+        axes[0].set_ylim(0, 1.05)
+        axes[2].set_ylim(bottom=0)
+        fig.tight_layout()
+        fig.savefig(args.out)
+        print(f"plot: {args.out}")
+        return 0
 
     fig, axes = plt.subplots(1, 3, figsize=(13, 3.8), dpi=140)
     labels = frame["run"]

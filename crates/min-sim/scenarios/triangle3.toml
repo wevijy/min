@@ -1,0 +1,27 @@
+# SIM-CAMPAIGN-1 Q5-диагностика: минимальная петля — full_mesh из 3 узлов,
+# workload 0→2 при relay-узле 1. Прямой линк 0-2 + путь через 1 = дубликаты
+# каждого flood-пакета. См. ring5_static.
+schema_version = 1
+name = "triangle3"
+seed = 1
+nodes = 3
+duration_ms = 120000
+
+[topology]
+kind = "full_mesh"
+
+[link]
+preset = "tcp_lan"
+latency_ms = 10
+
+[workload]
+kind = "uniform"
+warmup_ms = 30000
+period_ms = 2000
+payload_bytes = 128
+pairs = "fixed"
+fixed = [[0, 2]]
+
+[node_config]
+relay = [1]
+self_announce_interval_secs = 2

@@ -1,0 +1,38 @@
+# SIM-CAMPAIGN-1 Q5: ring-5, все узлы relay, workload 0→2. Узел 1 (короткий
+# путь 0-1-2) offline 90–150 s; альтернативный flood-путь 0-4-3-2 остаётся.
+# Вопрос: доставка ПРОДОЛЖАЕТСЯ через альтернативный путь или только
+# восстанавливается после online? Sweep: --set seed=1,2,3.
+schema_version = 1
+name = "churn_ring5"
+seed = 1
+nodes = 5
+duration_ms = 240000
+
+[topology]
+kind = "ring"
+
+[link]
+preset = "tcp_lan"
+latency_ms = 10
+
+[workload]
+kind = "uniform"
+warmup_ms = 30000
+period_ms = 2000
+payload_bytes = 128
+pairs = "fixed"
+fixed = [[0, 2]]
+
+[node_config]
+relay = [0, 1, 2, 3, 4]
+self_announce_interval_secs = 2
+
+[[schedule]]
+at_ms = 90000
+action = "node_offline"
+node = 1
+
+[[schedule]]
+at_ms = 150000
+action = "node_online"
+node = 1

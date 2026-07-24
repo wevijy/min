@@ -1,0 +1,27 @@
+# SIM-CAMPAIGN-1 Q1-B: secure 1-1 под потерями через 2 хопа (line-3).
+# Sweep: --set link.loss_p=0.0 … 0.1 × --set seed=7,8,9.
+schema_version = 1
+name = "line_lossy_L3"
+seed = 7
+nodes = 3
+duration_ms = 60000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+latency_ms = 10
+loss_p = 0.0
+
+[workload]
+kind = "uniform"
+warmup_ms = 30000
+period_ms = 2000
+payload_bytes = 128
+pairs = "fixed"
+fixed = [[0, 2]]
+
+[node_config]
+relay = [1]
+self_announce_interval_secs = 1

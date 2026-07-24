@@ -1,0 +1,36 @@
+# SIM-CAMPAIGN-1 Q5: cold-establishment recovery — узел 1 уходит offline ДО
+# первого контакта (1 s), возвращается на 60 s. Sends идут с 5 s в пустоту:
+# ждём SECURE_SEND_ESTABLISH_TTL=30s Failed'ы, затем восстановление после
+# online. Sweep: --set seed=1,2,3.
+schema_version = 1
+name = "churn_cold"
+seed = 1
+nodes = 2
+duration_ms = 180000
+
+[topology]
+kind = "direct"
+
+[link]
+preset = "tcp_wan"
+
+[workload]
+kind = "uniform"
+warmup_ms = 5000
+period_ms = 2000
+payload_bytes = 128
+pairs = "fixed"
+fixed = [[0, 1]]
+
+[node_config]
+self_announce_interval_secs = 2
+
+[[schedule]]
+at_ms = 1000
+action = "node_offline"
+node = 1
+
+[[schedule]]
+at_ms = 60000
+action = "node_online"
+node = 1

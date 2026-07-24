@@ -1,0 +1,25 @@
+# SIM-CAMPAIGN-1 Q3: cold-start convergence, line-12 (11 хопов). См. line_conv_L3.
+schema_version = 1
+name = "line_conv_L12"
+seed = 7
+nodes = 12
+duration_ms = 60000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+latency_ms = 10
+
+[workload]
+kind = "uniform"
+warmup_ms = 0
+period_ms = 5000
+payload_bytes = 64
+pairs = "fixed"
+fixed = [[0, 11]]
+
+[node_config]
+relay = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+self_announce_interval_secs = 10

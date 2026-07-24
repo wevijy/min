@@ -1,0 +1,17 @@
+# SIM-CAMPAIGN-1 Q4: announce-шторм на LoRa-классе линка — узкая полоса,
+# PQ-announce ~5.4KB. Вопрос: offered utilization радиоканала vs N при
+# редком announce (240 s). Sweep: --set nodes=5,10,20.
+schema_version = 1
+name = "announce_storm_lora"
+seed = 42
+nodes = 5
+duration_ms = 900000
+
+[topology]
+kind = "full_mesh"
+
+[link]
+preset = "lora"
+
+[node_config]
+self_announce_interval_secs = 240

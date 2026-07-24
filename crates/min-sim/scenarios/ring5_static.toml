@@ -1,0 +1,27 @@
+# SIM-CAMPAIGN-1 Q5-диагностика: ring-5 БЕЗ churn — изолирует эффект
+# петли (двух путей) на secure-establishment. Гипотеза: дубликаты
+# handshake-пакетов через оба плеча кольца ломают установление.
+schema_version = 1
+name = "ring5_static"
+seed = 1
+nodes = 5
+duration_ms = 120000
+
+[topology]
+kind = "ring"
+
+[link]
+preset = "tcp_lan"
+latency_ms = 10
+
+[workload]
+kind = "uniform"
+warmup_ms = 30000
+period_ms = 2000
+payload_bytes = 128
+pairs = "fixed"
+fixed = [[0, 2]]
+
+[node_config]
+relay = [0, 1, 2, 3, 4]
+self_announce_interval_secs = 2

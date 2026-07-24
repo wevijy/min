@@ -1,0 +1,27 @@
+# SIM-CAMPAIGN-1 Q2: жизнеспособность secure 1-1 на BLE-классе линка.
+# PQ-announce ~5428B ≈ 31 фрагмент по 180B ⇒ p_pkt ≈ 0.47 при p_frag=0.02.
+# Длинный warmup: establishment должен пережить потерю announce'ов.
+# Sweep: --set link.p_frag=0.005…0.05 --set link.frag_payload=180
+#        (frag_payload ОБЯЗАТЕЛЕН вместе с p_frag) × --set seed=9,10,11.
+schema_version = 1
+name = "ble_secure_1_1"
+seed = 9
+nodes = 2
+duration_ms = 180000
+
+[topology]
+kind = "direct"
+
+[link]
+preset = "ble"
+
+[workload]
+kind = "uniform"
+warmup_ms = 60000
+period_ms = 5000
+payload_bytes = 64
+pairs = "fixed"
+fixed = [[0, 1]]
+
+[node_config]
+self_announce_interval_secs = 5
