@@ -156,8 +156,12 @@ struct PendingRatchetLink {
     /// по announce вернувшегося peer'а (иначе ждали RATCHET_LINK_TTL ≈ 9.3s
     /// лага). Дубль LR безопасен: responder идемпотентен (SIM-FIND-4).
     lr_wire: Vec<u8>,
-    /// Когда LR уходил в эфир последний раз (init или announce-ре-send).
+    /// Когда LR уходил в эфир последний раз (init / announce-ре-send /
+    /// backoff-ретрансмит).
     last_lr_sent: tokio::time::Instant,
+    /// SIM-FIND-6: сколько backoff-ретрансмитов уже сделано (см.
+    /// [`lr_retransmit_due`]). Announce-ре-send (SIM-FIND-9) НЕ инкрементит.
+    attempts: u32,
 }
 
 /// A-S1 S3c: snapshot+version persisted-сессии, захваченные на send-side при
@@ -177,6 +181,27 @@ const RATCHET_LINK_TTL: Duration = Duration::from_secs(10);
 /// нескольких соседей — не спамим). ИНВАРИАНТ: строго БОЛЬШЕ
 /// `relay::LR_RELAY_DEDUP_TTL` (500ms), иначе relay-dedup съест ре-send.
 const LR_ANNOUNCE_RESEND_MIN_GAP: Duration = Duration::from_millis(600);
+
+/// SIM-FIND-6: база backoff'а LR-ретрансмита (1s/2s/4s, сумма 7s <
+/// [`RATCHET_LINK_TTL`]=10s — все попытки внутри LP-окна). Establishment-
+/// цепочка без ретрансмита теряла сессию на 10-30s от одного дропа LR/LP
+/// (LP лечится тем же ре-LR: responder идемпотентен, SIM-FIND-4). ИНВАРИАНТ:
+/// строго БОЛЬШЕ `relay::LR_RELAY_DEDUP_TTL` (500ms) — см. там же.
+const RATCHET_LR_RETRANSMIT_BASE: Duration = Duration::from_secs(1);
+/// SIM-FIND-6: максимум LR-ретрансмитов на один pending-Link.
+const RATCHET_LR_MAX_ATTEMPTS: u32 = 3;
+
+/// SIM-FIND-6: пора ли ретранслировать LR. Экспоненциальный backoff:
+/// попытка N (0-based) уходит через `BASE << N` после предыдущего send'а.
+fn lr_retransmit_due(
+    now: tokio::time::Instant,
+    last_sent: tokio::time::Instant,
+    attempts: u32,
+) -> bool {
+    attempts < RATCHET_LR_MAX_ATTEMPTS
+        && now.saturating_duration_since(last_sent)
+            >= RATCHET_LR_RETRANSMIT_BASE * (1u32 << attempts)
+}
 
 /// A-S4c2-miss-resume: TTL ожидания path-resolution для отложенного
 /// `EstablishSecureSession` (MISS). Path не резолвится за окно →
@@ -2364,6 +2389,51 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         );
                                                     }
                                                 }
+                                                // SIM-FIND-6: LR-ретрансмит с backoff 1s/2s/4s
+                                                // внутри RATCHET_LINK_TTL. Лечит дроп LR
+                                                // напрямую и дроп LP косвенно (ре-LR с тем же
+                                                // link_id → идемпотентный responder ре-шлёт LP).
+                                                for prl in pending_ratchet_links.values_mut() {
+                                                    if lr_retransmit_due(now, prl.last_lr_sent, prl.attempts) {
+                                                        transport.broadcast(prl.lr_wire.clone()).await;
+                                                        prl.attempts += 1;
+                                                        prl.last_lr_sent = now;
+                                                        tracing::debug!(
+                                                            dest = %hex::encode(prl.peer_dest_hash),
+                                                            attempt = prl.attempts,
+                                                            "SIM-FIND-6: LR retransmit"
+                                                        );
+                                                    }
+                                                }
+                                                // SIM-FIND-6: ретрансмит handshake-стадий поверх
+                                                // живого Link'а (BUNDLE/RESPONSE/WELCOME).
+                                                for act in ratchet_registry.tick_retransmits(clock.now()) {
+                                                    let RatchetAction::SendOnLink {
+                                                        link_id,
+                                                        wrapper_flags,
+                                                        plain,
+                                                    } = act
+                                                    else {
+                                                        continue;
+                                                    };
+                                                    let (Some(link_key), Some(dir)) = (
+                                                        link_registry.derived_key(&link_id),
+                                                        link_registry.get(&link_id).map(|s| s.role.tx_dir()),
+                                                    ) else {
+                                                        continue;
+                                                    };
+                                                    let wrapped = wrap_for_ratchet(
+                                                        &plain, &link_id, dir, wrapper_flags, &link_key,
+                                                    );
+                                                    let pkt = DataPacket::new_for_link(
+                                                        link_id, wrapped, min_packet::CONTEXT_RATCHET,
+                                                    );
+                                                    transport.broadcast(pkt.to_bytes()).await;
+                                                    tracing::debug!(
+                                                        link_id = %hex::encode(link_id),
+                                                        "SIM-FIND-6: handshake-stage retransmit"
+                                                    );
+                                                }
                                                 // A-S4c2: pending_ratchet_links TTL — LP не пришёл
                                                 // → SecureSessionFailed.
                                                 let expired_rl: Vec<[u8; 16]> = pending_ratchet_links
@@ -4387,6 +4457,7 @@ async fn initiate_ratchet_link<T: Transport>(
                         }),
                         lr_wire,
                         last_lr_sent: sent_at,
+                        attempts: 0,
                     },
                 );
                 info!(
@@ -4437,6 +4508,7 @@ async fn initiate_ratchet_link<T: Transport>(
             restore: None,
             lr_wire,
             last_lr_sent: sent_at,
+            attempts: 0,
         },
     );
     info!(
@@ -8700,6 +8772,33 @@ mod receipt_lane_tests {
 /// (payload = сырой LXMF wire, НЕ DataPacket) как одиночный пакет — это
 /// мусор на wire + вечный `in_flight` («Sending» навсегда). Ожидание:
 /// mark_dead + честный `Failed` (fail-closed, зеркало empty-payload MISS-строк).
+#[cfg(test)]
+mod lr_retransmit_tests {
+    use super::*;
+
+    /// SIM-FIND-6: расписание backoff'а 1s/2s/4s, не больше MAX попыток.
+    #[test]
+    fn lr_retransmit_due_schedule() {
+        let t0 = tokio::time::Instant::now();
+        // Попытка 0: due через BASE (1s).
+        assert!(!lr_retransmit_due(t0 + Duration::from_millis(999), t0, 0));
+        assert!(lr_retransmit_due(t0 + Duration::from_secs(1), t0, 0));
+        // Попытка 1: через 2×BASE; попытка 2: через 4×BASE.
+        assert!(!lr_retransmit_due(t0 + Duration::from_millis(1999), t0, 1));
+        assert!(lr_retransmit_due(t0 + Duration::from_secs(2), t0, 1));
+        assert!(lr_retransmit_due(t0 + Duration::from_secs(4), t0, 2));
+        // Исчерпано: попытка MAX не уходит никогда.
+        assert!(!lr_retransmit_due(
+            t0 + Duration::from_secs(3600),
+            t0,
+            RATCHET_LR_MAX_ATTEMPTS
+        ));
+        // Инвариант relay-dedup: base строго больше окна dedup'а.
+        assert!(RATCHET_LR_RETRANSMIT_BASE > crate::relay::LR_RELAY_DEDUP_TTL);
+        assert!(LR_ANNOUNCE_RESEND_MIN_GAP > crate::relay::LR_RELAY_DEDUP_TTL);
+    }
+}
+
 #[cfg(test)]
 mod outbox_replay_resource_tests {
     use super::{replay_outbox_at_startup, EventSink};

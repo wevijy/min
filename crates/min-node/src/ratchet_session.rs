@@ -56,6 +56,23 @@ use crate::events::LinkRole;
 /// эмитит `SecureSessionFailed{reason="handshake timeout"}`.
 pub const RATCHET_PENDING_TTL: Duration = Duration::from_secs(30);
 
+/// SIM-FIND-6: база backoff'а ретрансмита handshake-стадий поверх Link'а
+/// (BUNDLE_REQUEST / RESPONSE_AND_KP / WELCOME). Один дроп любой стадии
+/// раньше = стойло до 30s-gc (потерян RESPONSE) или перманентная дивергенция
+/// Established-initiator ↔ PendingResponder (потерян WELCOME). Расписание
+/// 1s/2s/4s, сумма 7s « [`RATCHET_PENDING_TTL`]. Дубли безопасны:
+/// BUNDLE идемпотентен (SIM-FIND-4), stray RESPONSE/WELCOME кладут entry
+/// на место (put-back).
+pub const HS_RETRANSMIT_BASE: Duration = Duration::from_secs(1);
+/// SIM-FIND-6: максимум ретрансмитов одной handshake-стадии.
+pub const HS_RETRANSMIT_MAX_ATTEMPTS: u32 = 3;
+
+/// SIM-FIND-6: пора ли ретранслировать стадию (экспоненциальный backoff).
+fn hs_retransmit_due(now: Instant, last_sent: Instant, attempts: u32) -> bool {
+    attempts < HS_RETRANSMIT_MAX_ATTEMPTS
+        && now.saturating_duration_since(last_sent) >= HS_RETRANSMIT_BASE * (1u32 << attempts)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RatchetSessionError {
     #[error("ratchet wrap/unwrap: {0}")]
@@ -147,6 +164,17 @@ struct PendingRekey {
     response_plain: Vec<u8>,
 }
 
+/// SIM-FIND-6: retransmit-state WELCOME'а у Established-initiator'а. WELCOME
+/// не ack'ается протоколом — храним plain до первого входящего app-сообщения
+/// peer'а (оно возможно ТОЛЬКО после принятого WELCOME = implicit ack) либо
+/// исчерпания попыток.
+struct WelcomeRetx {
+    plain: Vec<u8>,
+    link_id: [u8; 16],
+    last_sent: Instant,
+    attempts: u32,
+}
+
 /// State одной 1:1-сессии с конкретным peer'ом.
 enum Entry {
     /// Локально инициированный handshake; ждём LP пира (link не Established).
@@ -154,6 +182,13 @@ enum Entry {
         handshake: HandshakeInitiator,
         link_id: Option<[u8; 16]>,
         started_at: Instant,
+        /// SIM-FIND-6: BUNDLE_REQUEST-plain после отправки (`Some` = post-LP,
+        /// BUNDLE ушёл; ретрансмитим по backoff пока нет RESPONSE).
+        bundle_plain: Option<Vec<u8>>,
+        /// Когда последняя стадия уходила на wire (init/ретрансмит).
+        last_hs_sent: Instant,
+        /// Счётчик backoff-ретрансмитов текущей стадии.
+        hs_attempts: u32,
     },
     /// Локально responder: обработали BUNDLE_REQUEST, отправили
     /// RESPONSE_AND_KP, ждём WELCOME.
@@ -166,6 +201,10 @@ enum Entry {
         bundle_hash: [u8; 32],
         /// См. [`PendingRekey::response_plain`].
         response_plain: Vec<u8>,
+        /// SIM-FIND-6: когда RESPONSE уходил на wire последний раз.
+        last_hs_sent: Instant,
+        /// SIM-FIND-6: счётчик backoff-ретрансмитов RESPONSE.
+        hs_attempts: u32,
     },
     /// Установлено: encrypt/decrypt доступны.
     Established {
@@ -191,6 +230,10 @@ enum Entry {
         /// `[A-S4c2-multiple-secure-per-peer]`: rotate-in-progress
         /// (см. [`PendingRekey`]). `None` = штатный режим.
         rekey: Option<Box<PendingRekey>>,
+        /// SIM-FIND-6: см. [`WelcomeRetx`]. `Some` только у initiator'а сразу
+        /// после отправки WELCOME; сбрасывается первым входящим app-сообщением
+        /// peer'а либо исчерпанием попыток.
+        welcome_retx: Option<Box<WelcomeRetx>>,
     },
 }
 
@@ -293,6 +336,9 @@ impl RatchetRegistry {
                 handshake: hs,
                 link_id: None,
                 started_at: self.clock.now(),
+                bundle_plain: None,
+                last_hs_sent: self.clock.now(),
+                hs_attempts: 0,
             },
         );
         Ok(())
@@ -313,6 +359,9 @@ impl RatchetRegistry {
         let Entry::PendingInitiator {
             handshake,
             link_id: link_id_slot,
+            bundle_plain,
+            last_hs_sent,
+            hs_attempts,
             ..
         } = entry
         else {
@@ -322,6 +371,10 @@ impl RatchetRegistry {
         };
         let plain = handshake.start()?;
         *link_id_slot = Some(link_id);
+        // SIM-FIND-6: BUNDLE ушёл — включаем backoff-ретрансмит стадии.
+        *bundle_plain = Some(plain.clone());
+        *last_hs_sent = self.clock.now();
+        *hs_attempts = 0;
         self.link_to_dest.insert(link_id, peer_dest_hash);
         Ok(vec![RatchetAction::SendOnLink {
             link_id,
@@ -522,6 +575,8 @@ impl RatchetRegistry {
                         started_at: self.clock.now(),
                         bundle_hash,
                         response_plain: response_plain.clone(),
+                        last_hs_sent: self.clock.now(),
+                        hs_attempts: 0,
                     },
                 );
                 self.link_to_dest.insert(link_id, peer_dest);
@@ -538,6 +593,25 @@ impl RatchetRegistry {
                         hex::encode(link_id)
                     ))
                 })?;
+                // SIM-FIND-6: дубль RESPONSE при Established-initiator'е с
+                // неподтверждённым WELCOME = прямое свидетельство «peer не
+                // получил WELCOME» (responder ретрансмитит RESPONSE, пока
+                // ждёт) — немедленный ре-send WELCOME вместо stray-Err.
+                if let Some(Entry::Established {
+                    welcome_retx: Some(w),
+                    ..
+                }) = self.entries.get_mut(&peer_dest)
+                {
+                    if w.link_id == link_id && w.attempts < HS_RETRANSMIT_MAX_ATTEMPTS {
+                        w.attempts += 1;
+                        w.last_sent = self.clock.now();
+                        return Ok(vec![RatchetAction::SendOnLink {
+                            link_id,
+                            wrapper_flags: F_MLS_HANDSHAKE,
+                            plain: w.plain.clone(),
+                        }]);
+                    }
+                }
                 let entry = self.entries.remove(&peer_dest).ok_or_else(|| {
                     RatchetSessionError::Registry("RESPONSE_AND_KP: no entry".into())
                 })?;
@@ -568,6 +642,15 @@ impl RatchetRegistry {
                                 // CAS-цепочка продолжается от её версии.
                                 persisted_version: stored_version(store, &peer_dest),
                                 rekey: None,
+                                // SIM-FIND-6: WELCOME без ack — держим для
+                                // backoff-ретрансмита до первого app-сообщения
+                                // peer'а (implicit ack).
+                                welcome_retx: Some(Box::new(WelcomeRetx {
+                                    plain: welcome_plain.clone(),
+                                    link_id,
+                                    last_sent: self.clock.now(),
+                                    attempts: 0,
+                                })),
                             },
                         );
                         // A-S1-persist S3: save-before-emit. Сначала snapshot
@@ -647,6 +730,7 @@ impl RatchetRegistry {
                                 // CAS-цепочка продолжается от её версии.
                                 persisted_version: stored_version(store, &peer_dest),
                                 rekey: None,
+                                welcome_retx: None,
                             },
                         );
                         self.persist_after_op(&peer_dest, store)?;
@@ -723,6 +807,7 @@ impl RatchetRegistry {
                         role: LinkRole::Responder,
                         persisted_version: stored_version(store, &peer_dest),
                         rekey: None,
+                        welcome_retx: None,
                     },
                 );
                 self.persist_after_op(&peer_dest, store)?;
@@ -758,12 +843,20 @@ impl RatchetRegistry {
             .entries
             .get_mut(&peer_dest)
             .ok_or_else(|| RatchetSessionError::Registry("app msg: no entry".into()))?;
-        let Entry::Established { session, .. } = entry else {
+        let Entry::Established {
+            session,
+            welcome_retx,
+            ..
+        } = entry
+        else {
             return Err(RatchetSessionError::Registry(
                 "app msg на не-Established session".into(),
             ));
         };
         let pt = session.decrypt(plain)?;
+        // SIM-FIND-6: успешный decrypt = у peer'а есть сессия ⇒ WELCOME
+        // доставлен (implicit ack) — ретрансмит больше не нужен.
+        *welcome_retx = None;
         // A-S1-persist S3: ratchet продвинут — persist ДО возврата plaintext
         // caller'у (caller'ы пишут в inbox/UI; если crash после decrypt+UI
         // но до persist, restart перепрожуёт ratchet старой эпохой → fail).
@@ -850,6 +943,7 @@ impl RatchetRegistry {
                 role,
                 persisted_version,
                 rekey: None,
+                welcome_retx: None,
             },
         );
         self.link_to_dest.insert(link_id, peer_dest);
@@ -859,6 +953,75 @@ impl RatchetRegistry {
     /// GC: возвращает `Vec<dest_hash>` Pending-сессий, чей `started_at`
     /// старше [`RATCHET_PENDING_TTL`]. Caller emit'ит `SecureSessionFailed`
     /// для каждого.
+    /// SIM-FIND-6: backoff-ретрансмит незавершённых handshake-стадий
+    /// (BUNDLE post-LP / RESPONSE до WELCOME / WELCOME до первого app-msg).
+    /// Caller (node_loop, ~500ms-тик) оборачивает SendOnLink-actions в
+    /// link-wrap и шлёт. Дубли на приёме безопасны: BUNDLE идемпотентен
+    /// (SIM-FIND-4), stray RESPONSE/WELCOME → put-back.
+    pub fn tick_retransmits(&mut self, now: Instant) -> Vec<RatchetAction> {
+        let mut acts = Vec::new();
+        for entry in self.entries.values_mut() {
+            match entry {
+                Entry::PendingInitiator {
+                    link_id: Some(lid),
+                    bundle_plain: Some(bp),
+                    last_hs_sent,
+                    hs_attempts,
+                    ..
+                } if hs_retransmit_due(now, *last_hs_sent, *hs_attempts) => {
+                    acts.push(RatchetAction::SendOnLink {
+                        link_id: *lid,
+                        wrapper_flags: F_MLS_HANDSHAKE,
+                        plain: bp.clone(),
+                    });
+                    *hs_attempts += 1;
+                    *last_hs_sent = now;
+                }
+                Entry::PendingResponder {
+                    link_id,
+                    response_plain,
+                    last_hs_sent,
+                    hs_attempts,
+                    ..
+                } if hs_retransmit_due(now, *last_hs_sent, *hs_attempts) => {
+                    acts.push(RatchetAction::SendOnLink {
+                        link_id: *link_id,
+                        wrapper_flags: F_MLS_HANDSHAKE,
+                        plain: response_plain.clone(),
+                    });
+                    *hs_attempts += 1;
+                    *last_hs_sent = now;
+                }
+                Entry::Established {
+                    welcome_retx: retx @ Some(_),
+                    ..
+                } => {
+                    let w = retx.as_mut().expect("guard @ Some");
+                    if hs_retransmit_due(now, w.last_sent, w.attempts) {
+                        acts.push(RatchetAction::SendOnLink {
+                            link_id: w.link_id,
+                            wrapper_flags: F_MLS_HANDSHAKE,
+                            plain: w.plain.clone(),
+                        });
+                        w.attempts += 1;
+                        w.last_sent = now;
+                    }
+                    // Исчерпали попытки — прекращаем держать plain (peer
+                    // восстановится re-bundle/rotate-путём при следующем
+                    // своём send'е).
+                    if w.attempts >= HS_RETRANSMIT_MAX_ATTEMPTS
+                        && now.saturating_duration_since(w.last_sent)
+                            >= HS_RETRANSMIT_BASE * (1u32 << (HS_RETRANSMIT_MAX_ATTEMPTS - 1))
+                    {
+                        *retx = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        acts
+    }
+
     pub fn gc_expired(&mut self, now: Instant) -> Vec<[u8; 16]> {
         // Rekey-слоты (rotate при живой Established): expired → ТИХИЙ clear,
         // БЕЗ Failed-эвента и БЕЗ попадания в возвращаемый Vec — сессия
@@ -1350,6 +1513,220 @@ mod tests {
         ));
         assert!(alice.is_established(&bob_dest));
         assert!(bob.is_established(&alice_dest));
+    }
+
+    /// SIM-FIND-6: потерян RESPONSE — tick_retransmits responder'а ре-шлёт
+    /// его по backoff'у; alice завершает по ретрансмиту; потерян WELCOME —
+    /// tick_retransmits alice ре-шлёт; bob завершает. Оба хвоста сходятся.
+    #[test]
+    fn tick_retransmits_recovers_lost_response_and_welcome() {
+        let (alice_pid, alice_dest, alice_pub) = make("lxmf");
+        let (bob_pid, bob_dest, bob_pub) = make("lxmf");
+        let link_id = [0xABu8; 16];
+        let link_key = [0xCDu8; 64];
+
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_a = min_store::Store::open_in_memory().unwrap();
+        let mut store_b = min_store::Store::open_in_memory().unwrap();
+
+        let alice_lookup = move |dh: &[u8; 16]| (*dh == alice_dest).then_some(alice_pub);
+        let bob_lookup = move |dh: &[u8; 16]| (*dh == bob_dest).then_some(bob_pub);
+
+        alice.start_initiator(bob_dest, &alice_pid).unwrap();
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .unwrap();
+        let RatchetAction::SendOnLink {
+            plain: bundle_req, ..
+        } = &acts[0]
+        else {
+            unreachable!()
+        };
+        let wire_bundle = wrap_for_ratchet(
+            bundle_req,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        // Bob обработал BUNDLE; его RESPONSE «потерян» (не доставляем).
+        let _lost = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_bundle,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .unwrap();
+
+        // До backoff-дедлайна тик молчит; после — ре-шлёт RESPONSE.
+        let now = Instant::now();
+        assert!(bob.tick_retransmits(now).is_empty());
+        let retx = bob.tick_retransmits(now + HS_RETRANSMIT_BASE);
+        assert_eq!(retx.len(), 1, "RESPONSE обязан ретранслироваться");
+        let RatchetAction::SendOnLink {
+            plain: response_kp, ..
+        } = &retx[0]
+        else {
+            unreachable!()
+        };
+
+        // Alice завершает по ретрансмиту; её WELCOME «потерян».
+        let wire_response = wrap_for_ratchet(
+            response_kp,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let alice_acts = alice
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire_response,
+                &alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
+            .unwrap();
+        assert!(matches!(alice_acts[0], RatchetAction::SendOnLink { .. }));
+        assert!(alice.is_established(&bob_dest));
+
+        // WELCOME-ретрансмит от alice — bob завершает по нему.
+        let wretx = alice.tick_retransmits(now + HS_RETRANSMIT_BASE * 2);
+        assert_eq!(wretx.len(), 1, "WELCOME обязан ретранслироваться");
+        let RatchetAction::SendOnLink {
+            plain: welcome_plain,
+            ..
+        } = &wretx[0]
+        else {
+            unreachable!()
+        };
+        let wire_welcome = wrap_for_ratchet(
+            welcome_plain,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let bob_acts = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_welcome,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .unwrap();
+        assert!(matches!(bob_acts[0], RatchetAction::Established { .. }));
+        assert!(bob.is_established(&alice_dest));
+    }
+
+    /// SIM-FIND-6: дубль RESPONSE при Established-initiator'е с
+    /// неподтверждённым WELCOME → немедленный ре-send WELCOME (не stray-Err).
+    #[test]
+    fn dup_response_triggers_welcome_resend() {
+        let (alice_pid, alice_dest, alice_pub) = make("lxmf");
+        let (bob_pid, bob_dest, bob_pub) = make("lxmf");
+        let link_id = [0xABu8; 16];
+        let link_key = [0xCDu8; 64];
+
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_a = min_store::Store::open_in_memory().unwrap();
+        let mut store_b = min_store::Store::open_in_memory().unwrap();
+
+        let alice_lookup = move |dh: &[u8; 16]| (*dh == alice_dest).then_some(alice_pub);
+        let bob_lookup = move |dh: &[u8; 16]| (*dh == bob_dest).then_some(bob_pub);
+
+        alice.start_initiator(bob_dest, &alice_pid).unwrap();
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .unwrap();
+        let RatchetAction::SendOnLink {
+            plain: bundle_req, ..
+        } = &acts[0]
+        else {
+            unreachable!()
+        };
+        let wire_bundle = wrap_for_ratchet(
+            bundle_req,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let bob_acts = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire_bundle,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .unwrap();
+        let RatchetAction::SendOnLink {
+            plain: response_kp, ..
+        } = &bob_acts[0]
+        else {
+            unreachable!()
+        };
+        let wire_response = wrap_for_ratchet(
+            response_kp,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &link_key,
+        );
+        let first = alice
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire_response,
+                &alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
+            .unwrap();
+        let RatchetAction::SendOnLink {
+            plain: welcome1, ..
+        } = &first[0]
+        else {
+            unreachable!()
+        };
+        let welcome1 = welcome1.clone();
+
+        // Дубль RESPONSE (bob ретранслирует, WELCOME не дошёл) → alice
+        // ре-шлёт байт-идентичный WELCOME вместо Err.
+        let dup = alice
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire_response,
+                &alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
+            .expect("дубль RESPONSE не должен быть ошибкой");
+        let RatchetAction::SendOnLink {
+            plain: welcome2, ..
+        } = &dup[0]
+        else {
+            panic!("ожидался ре-send WELCOME")
+        };
+        assert_eq!(&welcome1, welcome2, "WELCOME ре-send байт-идентичен");
+        assert!(alice.is_established(&bob_dest), "сессия alice цела");
     }
 
     /// Identity-binding MITM-reject: peer_pub_lookup даёт ДРУГОЙ Ed25519
