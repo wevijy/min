@@ -167,25 +167,11 @@ impl Store {
 }
 
 fn seal_state(dek: Option<&[u8; 32]>, plain: &[u8]) -> Vec<u8> {
-    match dek {
-        Some(d) => min_crypto::at_rest::seal(plain, d, MLS_STATE_DOMAIN),
-        None => plain.to_vec(),
-    }
+    crate::seal_with_domain(dek, plain, MLS_STATE_DOMAIN)
 }
 
 fn unseal_state(dek: Option<&[u8; 32]>, stored: &[u8]) -> Result<Vec<u8>> {
-    match dek {
-        Some(d) => {
-            if min_crypto::at_rest::is_sealed(stored) {
-                min_crypto::at_rest::unseal(stored, d, MLS_STATE_DOMAIN)
-                    .map_err(|_| StoreError::Decrypt)
-            } else {
-                // Legacy passthrough (in-memory тесты, DEK был None при save).
-                Ok(stored.to_vec())
-            }
-        }
-        None => Ok(stored.to_vec()),
-    }
+    crate::unseal_with_domain(dek, stored, MLS_STATE_DOMAIN)
 }
 
 #[cfg(test)]

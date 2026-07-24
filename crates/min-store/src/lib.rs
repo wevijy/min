@@ -151,6 +151,37 @@ pub(crate) fn open_with(dek: Option<&[u8; 32]>, stored: &[u8]) -> Result<(Vec<u8
     }
 }
 
+/// Запечатать blob под `dek` с явным HKDF-доменом. Общий примитив для
+/// per-модульных sealed-blob'ов (`mls_state`/`mls_groups`), различающихся
+/// только доменом изоляции. `None` → passthrough (legacy). См. [`seal_with`]
+/// (фиксированный `STORE_BLOB_DOMAIN`) про free-fn мотивацию.
+pub(crate) fn seal_with_domain(dek: Option<&[u8; 32]>, plain: &[u8], domain: &[u8]) -> Vec<u8> {
+    match dek {
+        Some(d) => min_crypto::at_rest::seal(plain, d, domain),
+        None => plain.to_vec(),
+    }
+}
+
+/// Распечатать sealed-blob с явным HKDF-доменом. Битый sealed-blob →
+/// `StoreError::Decrypt` (loud). Non-sealed при заданном DEK → legacy
+/// passthrough (in-memory тесты, DEK=None при save). Парен к [`seal_with_domain`].
+pub(crate) fn unseal_with_domain(
+    dek: Option<&[u8; 32]>,
+    stored: &[u8],
+    domain: &[u8],
+) -> Result<Vec<u8>> {
+    match dek {
+        Some(d) => {
+            if min_crypto::at_rest::is_sealed(stored) {
+                min_crypto::at_rest::unseal(stored, d, domain).map_err(|_| StoreError::Decrypt)
+            } else {
+                Ok(stored.to_vec())
+            }
+        }
+        None => Ok(stored.to_vec()),
+    }
+}
+
 /// Connection wrapper. Каждый Store обслуживает один файл/in-memory БД.
 pub struct Store {
     pub(crate) conn: Connection,

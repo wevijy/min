@@ -17,6 +17,18 @@ use rusqlite::{params, OptionalExtension};
 
 use crate::{ReactionSide, Result, Store};
 
+/// Полный список колонок outbox в порядке, ожидаемом [`row_to_raw`]
+/// (индексы 0..=24). Один источник для всех пяти full-read SELECT'ов
+/// (`get`/`get_by_send_id`/`list`/`list_pending`/`claim_due`) — раньше
+/// строка копировалась дословно, добавление колонки требовало править 5 мест
+/// в синхроне с `row_to_raw`. Lite-путь (`row_to_raw_lite`) выбирает
+/// `length(image_bytes/file_bytes)` вместо blob'ов и остаётся отдельным.
+const OUTBOX_COLS: &str = "id, dest_hash, payload, status, attempts, created_at_ms, \
+    next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, \
+    read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, \
+    reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, \
+    file_name, file_bytes";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Pending,
@@ -253,10 +265,10 @@ impl Store {
     /// Lookup outbox-строки по `send_id`. Для legacy строк (send_id NULL)
     /// никогда не возвращает совпадение.
     pub fn outbox_get_by_send_id(&self, send_id: &str) -> Result<Option<OutboxEntry>> {
-        let raw = self.conn
+        let raw = self
+            .conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
-                 FROM outbox WHERE send_id = ?1",
+                &format!("SELECT {OUTBOX_COLS} FROM outbox WHERE send_id = ?1"),
                 params![send_id],
                 row_to_raw,
             )
@@ -462,13 +474,12 @@ impl Store {
     /// Используется для startup-replay и periodic re-send.
     pub fn outbox_list_pending(&self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
-                 FROM outbox \
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT {OUTBOX_COLS} FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC, id ASC \
-                 LIMIT ?2",
-            )?;
+                 LIMIT ?2"
+            ))?;
             let rows = stmt
                 .query_map(params![now_ms, limit as i64], row_to_raw)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -505,13 +516,12 @@ impl Store {
         let dek: Option<&[u8; 32]> = self.dek.as_deref();
         let tx = self.conn.transaction()?;
         let raws: Vec<RawOutbox> = {
-            let mut stmt = tx.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
-                 FROM outbox \
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {OUTBOX_COLS} FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
                  ORDER BY next_attempt_at_ms ASC \
-                 LIMIT ?2",
-            )?;
+                 LIMIT ?2"
+            ))?;
             let rows = stmt
                 .query_map(params![now_ms, limit as i64], row_to_raw)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -677,10 +687,10 @@ impl Store {
     }
 
     pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
-        let raw = self.conn
+        let raw = self
+            .conn
             .query_row(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
-                 FROM outbox WHERE id = ?1",
+                &format!("SELECT {OUTBOX_COLS} FROM outbox WHERE id = ?1"),
                 params![id],
                 row_to_raw,
             )
@@ -698,13 +708,12 @@ impl Store {
         // content sealed = НЕ NULL blob → `content IS NOT NULL` всё ещё
         // корректно исключает legacy <v3 (там content реально NULL).
         let raws: Vec<RawOutbox> = {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, file_name, file_bytes \
-                 FROM outbox \
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT {OUTBOX_COLS} FROM outbox \
                  WHERE content IS NOT NULL \
                  ORDER BY created_at_ms ASC, id ASC \
-                 LIMIT ?1",
-            )?;
+                 LIMIT ?1"
+            ))?;
             let rows = stmt
                 .query_map(params![limit as i64], row_to_raw)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
