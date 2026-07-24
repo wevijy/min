@@ -83,15 +83,29 @@ impl AnnounceRateLimiter {
 // SEC-10 carry: per-source incoming rate-limiter.
 // ───────────────────────────────────────────────────────────────────────────
 
-/// Дефолтный потолок incoming announces от одного transport-source за окно.
-/// 10/60s покрывает легитимный темп (RNS reference ANNOUNCE_RATE_TARGET ≈ 1/35s
-/// = ~1.7/60s; ×6 запас на peer-churn/reconnect-storm), но обрезает flood.
-pub const PER_SOURCE_ANNOUNCE_CAPACITY: u32 = 10;
-/// Окно подсчёта per-source — то же 60s, что и outgoing-limiter.
+/// SIM-FIND-5: потолок incoming announces от одного transport-СОСЕДА за окно.
+/// Сосед в multi-hop mesh легитимно ретранслирует announces МНОГИХ авторов:
+/// line-12 даёт через hub-соседа 11 авторов × 6/мин = 66/60s + PATH_RESPONSE-
+/// бурсты конвергенции; 128 ≈ 2× запас. CPU-бюджет цел: 128/мин ≈ 2.1
+/// verify/s (Ed25519+ML-DSA-65) на соседа — SEC-10 CPU-DoS-цель сохранена.
+/// (Было 10 — душило конвергенцию: дальние узлы не получали путей.)
+pub const PER_NEIGHBOR_ANNOUNCE_CAPACITY: u32 = 128;
+/// SIM-FIND-5: потолок по АВТОРУ announce (`destination_hash`) за окно —
+/// сеть-inbound суммарно, через сколько бы соседей копии ни пришли (глобальный
+/// ключ ограничивает relay-амплификацию: k соседей ≠ k×10/мин). Семантика
+/// прежних 10/60s SEC-10 (RNS ANNOUNCE_RATE_TARGET ≈ 1.7/60s, ×6 запас).
+/// Residual (принято): dest_hash pre-verify НЕ аутентифицирован — атакующий
+/// может выжечь inner-бюджет жертвы на ≤1 окно; стоимость для нас ограничена
+/// внешним per-neighbor cap'ом, путь жертвы обычно уже в PathTable.
+pub const PER_ORIGINATOR_ANNOUNCE_CAPACITY: u32 = 10;
+/// Окно подсчёта (обе оси) — то же 60s, что и outgoing-limiter.
 pub const PER_SOURCE_ANNOUNCE_WINDOW: Duration = Duration::from_secs(60);
 /// Cap на количество tracked sources (зеркало `MAX_KNOWN_DESTINATIONS=4096`
 /// в `min-path::PathTable`). При переполнении — LRU-evict по `window_start`.
 pub const PER_SOURCE_MAX_SOURCES: usize = 4096;
+/// Cap на количество tracked авторов (originator-ось; forged dest_hash flood
+/// не должен раздуть карту). LRU-evict по `window_start`, как per-source.
+pub const MAX_TRACKED_ORIGINATORS: usize = 4096;
 
 #[derive(Debug, Clone, Copy)]
 struct SourceBucket {
@@ -101,16 +115,76 @@ struct SourceBucket {
     window_start: Instant,
 }
 
-/// Per-source rate-limiter для INCOMING announces. Ключуется по
-/// transport-source (`TransportAddr` из `TransportEvent::Packet { from, .. }`):
-/// Tcp/Udp по SocketAddr/Ipv6+scope, BLE по identity-hash. Защита pre-verify:
-/// вызов до Ed25519-verify и до relay-broadcast, чтобы flood не амплифицировался
-/// через verify-CPU + broadcast-IO.
+/// SIM-FIND-5: гибридный rate-limiter для INCOMING announces. Две оси:
+/// - **per-neighbor** (`TransportAddr` из `TransportEvent::Packet { from }`):
+///   Tcp/Udp по SocketAddr/Ipv6+scope, BLE по identity-hash. Внешний CPU-DoS
+///   guard (высокий cap — сосед легитимно ретранслирует многих авторов).
+/// - **per-originator** (`destination_hash` announce'а, парсится pre-verify
+///   бесплатно): семантика прежних 10/60s SEC-10, глобально по сети-inbound.
+///
+/// Допуск = обе оси под cap; инкремент обеих ТОЛЬКО при допуске (отказ одной
+/// оси не выжигает бюджет другой). Защита pre-verify: вызов до Ed25519/ML-DSA-
+/// verify и до relay-broadcast, чтобы flood не амплифицировался через
+/// verify-CPU + broadcast-IO.
 pub struct IncomingPerSourceLimiter {
     buckets: HashMap<TransportAddr, SourceBucket>,
+    originators: HashMap<[u8; 16], SourceBucket>,
     capacity: u32,
+    originator_capacity: u32,
     window: Duration,
     max_sources: usize,
+    max_originators: usize,
+}
+
+/// Fixed-window peek: `true` если ключ под cap (окно при пересечении
+/// сбрасывается; новый ключ вставляется с count=0, LRU-evict при переполнении).
+/// Инкремент — отдельным [`bump`] ТОЛЬКО при допуске обеих осей.
+fn bucket_under_cap<K: Copy + Eq + std::hash::Hash>(
+    map: &mut HashMap<K, SourceBucket>,
+    key: K,
+    cap: u32,
+    window: Duration,
+    max_entries: usize,
+    now: Instant,
+) -> bool {
+    if let Some(bucket) = map.get_mut(&key) {
+        if now.saturating_duration_since(bucket.window_start) > window {
+            bucket.count = 0;
+            bucket.window_start = now;
+        }
+        return bucket.count < cap;
+    }
+    evict_oldest_if_full(map, max_entries);
+    map.insert(
+        key,
+        SourceBucket {
+            count: 0,
+            window_start: now,
+        },
+    );
+    cap > 0
+}
+
+fn bump<K: Copy + Eq + std::hash::Hash>(map: &mut HashMap<K, SourceBucket>, key: K) {
+    if let Some(bucket) = map.get_mut(&key) {
+        bucket.count += 1;
+    }
+}
+
+fn evict_oldest_if_full<K: Copy + Eq + std::hash::Hash>(
+    map: &mut HashMap<K, SourceBucket>,
+    max_entries: usize,
+) {
+    if map.len() < max_entries {
+        return;
+    }
+    if let Some(oldest_key) = map
+        .iter()
+        .min_by_key(|(_, b)| b.window_start)
+        .map(|(k, _)| *k)
+    {
+        map.remove(&oldest_key);
+    }
 }
 
 impl Default for IncomingPerSourceLimiter {
@@ -123,66 +197,71 @@ impl IncomingPerSourceLimiter {
     pub fn new() -> Self {
         Self {
             buckets: HashMap::new(),
-            capacity: PER_SOURCE_ANNOUNCE_CAPACITY,
+            originators: HashMap::new(),
+            capacity: PER_NEIGHBOR_ANNOUNCE_CAPACITY,
+            originator_capacity: PER_ORIGINATOR_ANNOUNCE_CAPACITY,
             window: PER_SOURCE_ANNOUNCE_WINDOW,
             max_sources: PER_SOURCE_MAX_SOURCES,
+            max_originators: MAX_TRACKED_ORIGINATORS,
         }
     }
 
     /// Тестовая инъекция cap'ов — production-call всегда `new()`.
-    pub fn with_caps(capacity: u32, window: Duration, max_sources: usize) -> Self {
+    pub fn with_caps(
+        capacity: u32,
+        originator_capacity: u32,
+        window: Duration,
+        max_sources: usize,
+        max_originators: usize,
+    ) -> Self {
         Self {
             buckets: HashMap::new(),
+            originators: HashMap::new(),
             capacity,
+            originator_capacity,
             window,
             max_sources,
+            max_originators,
         }
     }
 
-    /// `true` — пакет принять; `false` — отказать. Семантика fixed-window:
-    /// при пересечении окна — счёт сбрасывается в 1 и пропуск.
-    pub fn allow(&mut self, from: TransportAddr, now: Instant) -> bool {
-        if let Some(bucket) = self.buckets.get_mut(&from) {
-            if now.saturating_duration_since(bucket.window_start) > self.window {
-                bucket.count = 1;
-                bucket.window_start = now;
-                return true;
-            }
-            if bucket.count >= self.capacity {
-                return false;
-            }
-            bucket.count += 1;
-            return true;
-        }
-        // Новый source — учесть cap на размер карты перед insert.
-        self.evict_oldest_if_full();
-        self.buckets.insert(
+    /// `true` — пакет принять; `false` — отказать. `originator` =
+    /// `destination_hash` announce'а (стабильный per-author ключ, доступен
+    /// pre-verify). Fixed-window по обеим осям.
+    pub fn allow(&mut self, from: TransportAddr, originator: [u8; 16], now: Instant) -> bool {
+        let neighbor_ok = bucket_under_cap(
+            &mut self.buckets,
             from,
-            SourceBucket {
-                count: 1,
-                window_start: now,
-            },
+            self.capacity,
+            self.window,
+            self.max_sources,
+            now,
         );
-        true
-    }
-
-    fn evict_oldest_if_full(&mut self) {
-        if self.buckets.len() < self.max_sources {
-            return;
-        }
-        if let Some((oldest_key, _)) = self
-            .buckets
-            .iter()
-            .min_by_key(|(_, b)| b.window_start)
-            .map(|(k, b)| (*k, *b))
-        {
-            self.buckets.remove(&oldest_key);
+        let originator_ok = bucket_under_cap(
+            &mut self.originators,
+            originator,
+            self.originator_capacity,
+            self.window,
+            self.max_originators,
+            now,
+        );
+        if neighbor_ok && originator_ok {
+            bump(&mut self.buckets, from);
+            bump(&mut self.originators, originator);
+            true
+        } else {
+            false
         }
     }
 
     #[cfg(test)]
     pub fn tracked_sources(&self) -> usize {
         self.buckets.len()
+    }
+
+    #[cfg(test)]
+    pub fn tracked_originators(&self) -> usize {
+        self.originators.len()
     }
 }
 
@@ -262,55 +341,184 @@ mod tests {
         )))
     }
 
+    /// Автор (destination_hash) с уникальным номером — чтобы тесты
+    /// per-neighbor-оси не упирались в originator-cap.
+    fn dst(n: u8) -> [u8; 16] {
+        [n; 16]
+    }
+
+    /// with_caps c просторной originator-осью (тестируем neighbor-ось).
+    fn neighbor_limiter(
+        cap: u32,
+        window: Duration,
+        max_sources: usize,
+    ) -> IncomingPerSourceLimiter {
+        IncomingPerSourceLimiter::with_caps(cap, u32::MAX, window, max_sources, 4096)
+    }
+
     #[test]
     fn sec10_per_source_blocks_after_capacity() {
-        let mut l = IncomingPerSourceLimiter::with_caps(3, Duration::from_secs(60), 16);
+        let mut l = neighbor_limiter(3, Duration::from_secs(60), 16);
         let t0 = Instant::now();
-        assert!(l.allow(ip(1), t0));
-        assert!(l.allow(ip(1), t0));
-        assert!(l.allow(ip(1), t0));
+        assert!(l.allow(ip(1), dst(1), t0));
+        assert!(l.allow(ip(1), dst(2), t0));
+        assert!(l.allow(ip(1), dst(3), t0));
         // 4-й от того же source за то же окно — отказ.
-        assert!(!l.allow(ip(1), t0));
+        assert!(!l.allow(ip(1), dst(4), t0));
     }
 
     #[test]
     fn sec10_per_source_isolates_sources() {
         // Один source не должен забирать бюджет другого.
-        let mut l = IncomingPerSourceLimiter::with_caps(2, Duration::from_secs(60), 16);
+        let mut l = neighbor_limiter(2, Duration::from_secs(60), 16);
         let t0 = Instant::now();
-        assert!(l.allow(ip(1), t0));
-        assert!(l.allow(ip(1), t0));
-        assert!(!l.allow(ip(1), t0));
+        assert!(l.allow(ip(1), dst(1), t0));
+        assert!(l.allow(ip(1), dst(2), t0));
+        assert!(!l.allow(ip(1), dst(3), t0));
         // ip(2) свеж, со своим бюджетом:
-        assert!(l.allow(ip(2), t0));
-        assert!(l.allow(ip(2), t0));
-        assert!(!l.allow(ip(2), t0));
+        assert!(l.allow(ip(2), dst(4), t0));
+        assert!(l.allow(ip(2), dst(5), t0));
+        assert!(!l.allow(ip(2), dst(6), t0));
     }
 
     #[test]
     fn sec10_per_source_window_resets() {
         let window = Duration::from_secs(60);
-        let mut l = IncomingPerSourceLimiter::with_caps(2, window, 16);
+        let mut l = neighbor_limiter(2, window, 16);
         let t0 = Instant::now();
-        assert!(l.allow(ip(1), t0));
-        assert!(l.allow(ip(1), t0));
-        assert!(!l.allow(ip(1), t0));
+        assert!(l.allow(ip(1), dst(1), t0));
+        assert!(l.allow(ip(1), dst(2), t0));
+        assert!(!l.allow(ip(1), dst(3), t0));
         // После окна — счёт сбрасывается.
-        assert!(l.allow(ip(1), t0 + window + Duration::from_secs(1)));
+        assert!(l.allow(ip(1), dst(4), t0 + window + Duration::from_secs(1)));
     }
 
     #[test]
     fn sec10_per_source_lru_evicts_oldest_when_full() {
-        let mut l = IncomingPerSourceLimiter::with_caps(10, Duration::from_secs(60), 2);
+        let mut l = neighbor_limiter(10, Duration::from_secs(60), 2);
         let t0 = Instant::now();
         // 2 source'а заняли cap.
-        assert!(l.allow(ip(1), t0));
-        assert!(l.allow(ip(2), t0 + Duration::from_secs(1)));
+        assert!(l.allow(ip(1), dst(1), t0));
+        assert!(l.allow(ip(2), dst(2), t0 + Duration::from_secs(1)));
         assert_eq!(l.tracked_sources(), 2);
         // Третий source триггерит LRU-evict ip(1) (наименьший window_start).
-        assert!(l.allow(ip(3), t0 + Duration::from_secs(2)));
+        assert!(l.allow(ip(3), dst(3), t0 + Duration::from_secs(2)));
         assert_eq!(l.tracked_sources(), 2);
         // ip(1) выселен ⇒ если вернётся, считается с чистого листа.
-        assert!(l.allow(ip(1), t0 + Duration::from_secs(3)));
+        assert!(l.allow(ip(1), dst(4), t0 + Duration::from_secs(3)));
+    }
+
+    // ─── SIM-FIND-5: гибридная originator-ось ───────────────────────────────
+
+    #[test]
+    fn hybrid_many_originators_one_neighbor_all_pass() {
+        // line-12 shape: 12 авторов × 6 announces через ОДНОГО соседа за окно.
+        // При прежнем per-neighbor cap=10 проходило только 10 из 72.
+        let mut l = IncomingPerSourceLimiter::new();
+        let t0 = Instant::now();
+        let mut admitted = 0;
+        for round in 0..6u8 {
+            for author in 0..12u8 {
+                if l.allow(
+                    ip(1),
+                    dst(author),
+                    t0 + Duration::from_secs(round as u64 * 10),
+                ) {
+                    admitted += 1;
+                }
+            }
+        }
+        assert_eq!(admitted, 72, "все легитимные multi-hop announces проходят");
+    }
+
+    #[test]
+    fn hybrid_single_originator_capped() {
+        // Один автор упирается в PER_ORIGINATOR_ANNOUNCE_CAPACITY,
+        // даже когда neighbor-ось далека от cap'а.
+        let mut l = IncomingPerSourceLimiter::new();
+        let t0 = Instant::now();
+        for _ in 0..PER_ORIGINATOR_ANNOUNCE_CAPACITY {
+            assert!(l.allow(ip(1), dst(7), t0));
+        }
+        assert!(
+            !l.allow(ip(1), dst(7), t0),
+            "11-й от того же автора — отказ"
+        );
+        // Другой автор через того же соседа — проходит.
+        assert!(l.allow(ip(1), dst(8), t0));
+    }
+
+    #[test]
+    fn hybrid_originator_cap_is_global_across_neighbors() {
+        // Копии одного автора через k соседей НЕ дают k×cap (анти-relay-
+        // амплификация): ключ глобальный.
+        let mut l = IncomingPerSourceLimiter::with_caps(100, 4, Duration::from_secs(60), 16, 16);
+        let t0 = Instant::now();
+        assert!(l.allow(ip(1), dst(7), t0));
+        assert!(l.allow(ip(2), dst(7), t0));
+        assert!(l.allow(ip(3), dst(7), t0));
+        assert!(l.allow(ip(1), dst(7), t0));
+        assert!(
+            !l.allow(ip(2), dst(7), t0),
+            "5-я копия автора суммарно по всем соседям — отказ"
+        );
+    }
+
+    #[test]
+    fn hybrid_forged_dest_flood_capped_by_neighbor_cap() {
+        // Flood с выдуманными dest_hash не обходит внешний per-neighbor cap.
+        let mut l = IncomingPerSourceLimiter::new();
+        let t0 = Instant::now();
+        let mut admitted = 0u32;
+        for i in 0..=PER_NEIGHBOR_ANNOUNCE_CAPACITY {
+            if l.allow(
+                ip(1),
+                dst((i % 250) as u8),
+                t0 + Duration::from_millis(i as u64),
+            ) {
+                admitted += 1;
+            }
+        }
+        assert_eq!(
+            admitted, PER_NEIGHBOR_ANNOUNCE_CAPACITY,
+            "129-й (сверх cap) отклонён"
+        );
+    }
+
+    #[test]
+    fn hybrid_denial_does_not_burn_other_axis_budget() {
+        // Отказ по originator-оси НЕ инкрементит neighbor-бюджет.
+        let mut l = IncomingPerSourceLimiter::with_caps(2, 1, Duration::from_secs(60), 16, 16);
+        let t0 = Instant::now();
+        assert!(l.allow(ip(1), dst(7), t0));
+        // dst(7) исчерпан → отказ; neighbor-бюджет должен остаться 1/2.
+        assert!(!l.allow(ip(1), dst(7), t0));
+        assert!(!l.allow(ip(1), dst(7), t0));
+        // Второй допуск по соседу всё ещё доступен (другой автор).
+        assert!(l.allow(ip(1), dst(8), t0));
+    }
+
+    #[test]
+    fn hybrid_originator_window_resets() {
+        let window = Duration::from_secs(60);
+        let mut l = IncomingPerSourceLimiter::with_caps(100, 2, window, 16, 16);
+        let t0 = Instant::now();
+        assert!(l.allow(ip(1), dst(7), t0));
+        assert!(l.allow(ip(1), dst(7), t0));
+        assert!(!l.allow(ip(1), dst(7), t0));
+        assert!(l.allow(ip(1), dst(7), t0 + window + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn hybrid_originator_map_lru_bounded() {
+        let mut l =
+            IncomingPerSourceLimiter::with_caps(u32::MAX, 10, Duration::from_secs(60), 16, 2);
+        let t0 = Instant::now();
+        assert!(l.allow(ip(1), dst(1), t0));
+        assert!(l.allow(ip(1), dst(2), t0 + Duration::from_secs(1)));
+        assert_eq!(l.tracked_originators(), 2);
+        // Третий автор → LRU-evict dst(1).
+        assert!(l.allow(ip(1), dst(3), t0 + Duration::from_secs(2)));
+        assert_eq!(l.tracked_originators(), 2);
     }
 }

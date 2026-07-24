@@ -2805,12 +2805,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         // IO-вектор (relay-broadcast) ещё до dispatch'а. Не
                                                         // ограничивает Data/PathRequest/Link* — у них свои
                                                         // защиты (proof_index, tag_cache, LinkRegistry).
-                                                        if matches!(&*packet, IncomingPacket::Announce(_))
-                                                            && !announce_per_source_rl
-                                                                .allow(from, clock.now())
-                                                        {
-                                                            tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
-                                                            continue;
+                                                        if let IncomingPacket::Announce(a) = &*packet {
+                                                            // SIM-FIND-5: гибрид per-neighbor + per-originator
+                                                            // (destination_hash парсится pre-verify бесплатно).
+                                                            if !announce_per_source_rl.allow(
+                                                                from,
+                                                                a.destination_hash,
+                                                                clock.now(),
+                                                            ) {
+                                                                tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
+                                                                continue;
+                                                            }
                                                         }
                                                         if config.transport.mode != TransportMode::Off {
                                                             let now = clock.now();
