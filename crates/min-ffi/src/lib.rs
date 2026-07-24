@@ -34,7 +34,9 @@ use min_node::{node_loop, EventSink, Metrics, NodeContext};
 use min_packet::ProofKind as CoreProofKind;
 use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
 use min_store::roster_invite;
-use min_transport::{start_ble_transport, BleInbound, Iface, MultiTransport, TransportAddr};
+use min_transport::{
+    start_ble_transport, BleInbound, BleRadioPort, Iface, MultiTransport, TransportAddr,
+};
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, Mutex};
@@ -2710,45 +2712,18 @@ impl NodeApi {
             .map_err(|e| FfiError::Transport(e.to_string()))?;
         let local_addr = server.local_addr.to_string();
 
-        let cancel = CancellationToken::new();
-        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
-        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
-        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let my_propagation_dest = if config.propagation.enabled {
-            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
-        } else {
-            None
-        };
-        let ctx = NodeContext {
-            clock: Default::default(),
-            identity_name: identity,
+        let transport = MultiTransport::new(vec![Iface::Server(server)]);
+        self.finalize_start(
+            &mut guard,
+            identity,
             me,
             my_lxmf_dest,
-            my_propagation_dest,
             store,
-            seconds: 0,
             config,
-            events_tx: Some(
-                EventSink::new(events_tx.clone(), receipts_tx.clone())
-                    .with_metrics(self.metrics.clone()),
-            ),
-            shutdown: Some(cancel.clone()),
-            commands: Some(commands_rx),
-        };
-
-        let runtime_handle = self.runtime_handle()?;
-        let transport = MultiTransport::new(vec![Iface::Server(server)]);
-        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
-
-        *self.events_rx.lock().await = Some(events_rx);
-        *self.receipts_rx.lock().await = Some(receipts_rx);
-        *guard = Some(RunState {
-            cancel,
-            join,
-            events_tx,
-            receipts_tx,
-            commands_tx,
-        });
+            transport,
+            None,
+        )
+        .await?;
         Ok(local_addr)
     }
 
@@ -2778,45 +2753,18 @@ impl NodeApi {
                 .map_err(|e| FfiError::Transport(e.to_string()))?;
         let resolved_peer = client.peer_addr().to_string();
 
-        let cancel = CancellationToken::new();
-        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
-        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
-        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let my_propagation_dest = if config.propagation.enabled {
-            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
-        } else {
-            None
-        };
-        let ctx = NodeContext {
-            clock: Default::default(),
-            identity_name: identity,
+        let transport = MultiTransport::new(vec![Iface::Client(client)]);
+        self.finalize_start(
+            &mut guard,
+            identity,
             me,
             my_lxmf_dest,
-            my_propagation_dest,
             store,
-            seconds: 0,
             config,
-            events_tx: Some(
-                EventSink::new(events_tx.clone(), receipts_tx.clone())
-                    .with_metrics(self.metrics.clone()),
-            ),
-            shutdown: Some(cancel.clone()),
-            commands: Some(commands_rx),
-        };
-
-        let runtime_handle = self.runtime_handle()?;
-        let transport = MultiTransport::new(vec![Iface::Client(client)]);
-        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
-
-        *self.events_rx.lock().await = Some(events_rx);
-        *self.receipts_rx.lock().await = Some(receipts_rx);
-        *guard = Some(RunState {
-            cancel,
-            join,
-            events_tx,
-            receipts_tx,
-            commands_tx,
-        });
+            transport,
+            None,
+        )
+        .await?;
         Ok(resolved_peer)
     }
 
@@ -2868,45 +2816,18 @@ impl NodeApi {
         let handle = start_auto_interface(cfg)
             .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
 
-        let cancel = CancellationToken::new();
-        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
-        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
-        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let my_propagation_dest = if config.propagation.enabled {
-            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
-        } else {
-            None
-        };
-        let ctx = NodeContext {
-            clock: Default::default(),
-            identity_name: identity,
+        let transport = MultiTransport::new(vec![Iface::Auto(handle)]);
+        self.finalize_start(
+            &mut guard,
+            identity,
             me,
             my_lxmf_dest,
-            my_propagation_dest,
             store,
-            seconds: 0,
             config,
-            events_tx: Some(
-                EventSink::new(events_tx.clone(), receipts_tx.clone())
-                    .with_metrics(self.metrics.clone()),
-            ),
-            shutdown: Some(cancel.clone()),
-            commands: Some(commands_rx),
-        };
-
-        let runtime_handle = self.runtime_handle()?;
-        let transport = MultiTransport::new(vec![Iface::Auto(handle)]);
-        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
-
-        *self.events_rx.lock().await = Some(events_rx);
-        *self.receipts_rx.lock().await = Some(receipts_rx);
-        *guard = Some(RunState {
-            cancel,
-            join,
-            events_tx,
-            receipts_tx,
-            commands_tx,
-        });
+            transport,
+            None,
+        )
+        .await?;
         Ok(format!("udp://[{own_addr}%{ifindex}]"))
     }
 
@@ -2935,47 +2856,18 @@ impl NodeApi {
 
         let (handle, port) = start_ble_transport();
 
-        let cancel = CancellationToken::new();
-        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
-        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
-        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let my_propagation_dest = if config.propagation.enabled {
-            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
-        } else {
-            None
-        };
-        let ctx = NodeContext {
-            clock: Default::default(),
-            identity_name: identity,
+        let transport = MultiTransport::new(vec![Iface::Ble(handle)]);
+        self.finalize_start(
+            &mut guard,
+            identity,
             me,
             my_lxmf_dest,
-            my_propagation_dest,
             store,
-            seconds: 0,
             config,
-            events_tx: Some(
-                EventSink::new(events_tx.clone(), receipts_tx.clone())
-                    .with_metrics(self.metrics.clone()),
-            ),
-            shutdown: Some(cancel.clone()),
-            commands: Some(commands_rx),
-        };
-
-        let runtime_handle = self.runtime_handle()?;
-        let transport = MultiTransport::new(vec![Iface::Ble(handle)]);
-        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
-
-        *self.events_rx.lock().await = Some(events_rx);
-        *self.receipts_rx.lock().await = Some(receipts_rx);
-        *self.ble_inbound.lock().await = Some(port.inbound_tx);
-        *self.ble_outbound.lock().await = Some(port.outbound_rx);
-        *guard = Some(RunState {
-            cancel,
-            join,
-            events_tx,
-            receipts_tx,
-            commands_tx,
-        });
+            transport,
+            Some(port),
+        )
+        .await?;
         Ok(format!("ble://{own_id_hex}"))
     }
 
@@ -3040,48 +2932,19 @@ impl NodeApi {
         // BLE half (инфраллибельно).
         let (ble_handle, port) = start_ble_transport();
 
-        let cancel = CancellationToken::new();
-        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
-        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
-        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let my_propagation_dest = if config.propagation.enabled {
-            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
-        } else {
-            None
-        };
-        let ctx = NodeContext {
-            clock: Default::default(),
-            identity_name: identity,
-            me,
-            my_lxmf_dest,
-            my_propagation_dest,
-            store,
-            seconds: 0,
-            config,
-            events_tx: Some(
-                EventSink::new(events_tx.clone(), receipts_tx.clone())
-                    .with_metrics(self.metrics.clone()),
-            ),
-            shutdown: Some(cancel.clone()),
-            commands: Some(commands_rx),
-        };
-
-        let runtime_handle = self.runtime_handle()?;
         // Оба iface в одном node_loop — G9 (S2.5) гасит relay-петлю.
         let transport = MultiTransport::new(vec![Iface::Ble(ble_handle), Iface::Auto(auto_handle)]);
-        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
-
-        *self.events_rx.lock().await = Some(events_rx);
-        *self.receipts_rx.lock().await = Some(receipts_rx);
-        *self.ble_inbound.lock().await = Some(port.inbound_tx);
-        *self.ble_outbound.lock().await = Some(port.outbound_rx);
-        *guard = Some(RunState {
-            cancel,
-            join,
-            events_tx,
-            receipts_tx,
-            commands_tx,
-        });
+        self.finalize_start(
+            &mut guard,
+            identity,
+            me,
+            my_lxmf_dest,
+            store,
+            config,
+            transport,
+            Some(port),
+        )
+        .await?;
         Ok(format!("ble://{own_id_hex}"))
     }
 
@@ -3182,49 +3045,18 @@ impl NodeApi {
             ));
         }
 
-        let cancel = CancellationToken::new();
-        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
-        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
-        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
-        let my_propagation_dest = if config.propagation.enabled {
-            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
-        } else {
-            None
-        };
-        let ctx = NodeContext {
-            clock: Default::default(),
-            identity_name: identity,
+        let transport = MultiTransport::new(ifaces);
+        self.finalize_start(
+            &mut guard,
+            identity,
             me,
             my_lxmf_dest,
-            my_propagation_dest,
             store,
-            seconds: 0,
             config,
-            events_tx: Some(
-                EventSink::new(events_tx.clone(), receipts_tx.clone())
-                    .with_metrics(self.metrics.clone()),
-            ),
-            shutdown: Some(cancel.clone()),
-            commands: Some(commands_rx),
-        };
-
-        let runtime_handle = self.runtime_handle()?;
-        let transport = MultiTransport::new(ifaces);
-        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
-
-        *self.events_rx.lock().await = Some(events_rx);
-        *self.receipts_rx.lock().await = Some(receipts_rx);
-        if let Some(port) = ble_port {
-            *self.ble_inbound.lock().await = Some(port.inbound_tx);
-            *self.ble_outbound.lock().await = Some(port.outbound_rx);
-        }
-        *guard = Some(RunState {
-            cancel,
-            join,
-            events_tx,
-            receipts_tx,
-            commands_tx,
-        });
+            transport,
+            ble_port,
+        )
+        .await?;
         Ok(format!("ble://{own_id_hex}"))
     }
 
@@ -3993,6 +3825,73 @@ impl NodeApi {
 }
 
 impl NodeApi {
+    /// Общий «хвост» всех `start_*`-методов: строит cancel-token + 3 канала +
+    /// `NodeContext`, спавнит `node_loop` с готовым `transport` (единственная
+    /// различающаяся часть строит caller), публикует rx-концы и — для BLE-
+    /// транспортов — `BleRadioPort`, затем фиксирует `RunState` в **уже
+    /// удерживаемом** `guard`. TOCTOU-инвариант: caller держит guard с момента
+    /// `AlreadyRunning`-проверки и передаёт `&mut *guard` сюда — новый узел не
+    /// может стартовать между check и spawn. Раньше эти ~35 строк были
+    /// скопированы в 6 `start_*` дословно (различие — лишь построение
+    /// транспорта). В приватном (НЕ `#[uniffi::export]`) блоке: аргументы
+    /// (`RunState`/`NodeContext`-поля/`MultiTransport`) — не uniffi-liftable.
+    #[allow(clippy::too_many_arguments)]
+    async fn finalize_start(
+        &self,
+        guard: &mut Option<RunState>,
+        identity: String,
+        me: PrivateIdentity,
+        my_lxmf_dest: Destination,
+        store: min_store::Store,
+        config: min_node::config::Config,
+        transport: MultiTransport,
+        ble_port: Option<BleRadioPort>,
+    ) -> Result<(), FfiError> {
+        let cancel = CancellationToken::new();
+        let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+        let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
+        let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
+        let my_propagation_dest = if config.propagation.enabled {
+            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
+        } else {
+            None
+        };
+        let ctx = NodeContext {
+            clock: Default::default(),
+            identity_name: identity,
+            me,
+            my_lxmf_dest,
+            my_propagation_dest,
+            store,
+            seconds: 0,
+            config,
+            events_tx: Some(
+                EventSink::new(events_tx.clone(), receipts_tx.clone())
+                    .with_metrics(self.metrics.clone()),
+            ),
+            shutdown: Some(cancel.clone()),
+            commands: Some(commands_rx),
+        };
+
+        let runtime_handle = self.runtime_handle()?;
+        let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
+
+        *self.events_rx.lock().await = Some(events_rx);
+        *self.receipts_rx.lock().await = Some(receipts_rx);
+        if let Some(port) = ble_port {
+            *self.ble_inbound.lock().await = Some(port.inbound_tx);
+            *self.ble_outbound.lock().await = Some(port.outbound_rx);
+        }
+        *guard = Some(RunState {
+            cancel,
+            join,
+            events_tx,
+            receipts_tx,
+            commands_tx,
+        });
+        Ok(())
+    }
+
     /// REFACTOR-1: единый helper для всех `NodeApi` send-методов — взять lock
     /// на `state`, проверить `Running`, non-blocking `try_send` команды в
     /// `commands_tx`. Семантика ошибок идентична inline-варианту: `Full →
