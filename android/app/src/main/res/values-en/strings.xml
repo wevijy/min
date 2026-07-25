@@ -145,6 +145,11 @@
     <string name="s_scrsec_sub">Block screenshots, screen recording and the recents preview for myself</string>
     <string name="s_bg_delivery">Background delivery</string>
     <string name="s_bg_delivery_sub">Don\'t lose messages that arrive while the app is in the background — they are buffered encrypted and delivered when you return</string>
+    <!-- MSGR-DELIVERY: outgoing half of background work + read receipts. -->
+    <string name="s_bg_resend">Background sending</string>
+    <string name="s_bg_resend_sub">Keep sending undelivered messages while the app is in the background — they go out as soon as the recipient is online</string>
+    <string name="s_read_receipts">Read receipts</string>
+    <string name="s_read_receipts_sub">Let others see that you read their messages. If off, you will not see receipts on yours either</string>
 
     <!-- net settings -->
     <string name="net_title">Network</string>
@@ -156,20 +161,14 @@
     <string name="net_nearby_label">Nearby</string>
     <string name="net_transport_off_hint">Turn on Wi-Fi or Bluetooth to find nearby devices</string>
 
-    <string name="net_prop_label">Relays</string>
     <string name="net_nodes_label">Connection nodes</string>
     <string name="net_node_add">Add node</string>
     <string name="net_node_connected">Connected</string>
     <string name="net_node_local_saved">Local · saved</string>
     <string name="net_node_saved">Saved</string>
-    <string name="net_relay_body">Hold messages while the recipient is offline and deliver them later. Tried in order — drag to change priority.</string>
-    <string name="net_relay_add">Add relay</string>
-    <string name="net_relay_active">Active · priority %1$d</string>
-    <string name="net_relay_standby">Standby · priority %1$d</string>
     <string name="net_add_confirm">Add</string>
     <string name="net_add_cancel">Cancel</string>
     <string name="net_prop_body">Holds messages while the recipient is offline and delivers them later. Paste the node hex address (32 chars) or leave empty.</string>
-    <string name="net_prop_hint">32 hex chars of the propagation node address</string>
     <string name="net_prop_save">Save</string>
     <string name="net_prop_invalid">Need 32 hex chars (0–9, a–f)</string>
     <string name="net_prop_saved">Saved</string>
@@ -231,6 +230,12 @@
     <string name="chat_reply">Reply</string>
     <string name="chat_reply_cancel">Cancel reply</string>
     <string name="chat_reply_quoted">Quoted message</string>
+    <!-- MSGR-DELIVERY: outgoing message states (icon description + label). -->
+    <string name="msg_status_pending">Pending</string>
+    <string name="msg_status_delivered">Delivered</string>
+    <string name="msg_status_read">Read</string>
+    <string name="msg_status_failed">Not delivered</string>
+    <string name="msg_retry_hint">Tap to send again</string>
     <string name="chat_block_contact">Block</string>
     <string name="chat_rename_contact">Rename</string>
     <string name="chat_rename_dialog_title">Rename contact</string>

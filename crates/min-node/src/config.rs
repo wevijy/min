@@ -39,6 +39,22 @@ pub const DEFAULT_PATHFINDER_REQUEST_TIMEOUT_SECS: u64 = 15;
 /// outbox-строк (transport-failure retry / manual resurrect). Production = 10s;
 /// тесты понижают для детерминированной проверки BUG-1 (empty-payload race).
 pub const DEFAULT_OUTBOX_TICK_INTERVAL_SECS: u64 = 10;
+
+/// MSGR-DELIVERY: default `[outbox] unacked_deadline_secs` — 30s. Сколько ждём
+/// delivery-ACK, прежде чем считать отправку потерянной и вернуть строку в
+/// очередь на повтор. Совпадает по порядку с `RATCHET_PENDING_TTL` (30s) —
+/// дольше любого разумного RTT в mesh (замер SIM-CAMPAIGN-1: TTFD 270-570ms,
+/// сходимость ≤8 хопов 20-70ms), но достаточно коротко, чтобы повтор случился
+/// в том же окне присутствия peer'а.
+pub const DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS: u64 = 30;
+
+/// MSGR-DELIVERY: default `[outbox] queue_ttl_secs` — 7 суток (решение
+/// 2026-07-25). Сколько сообщение живёт в исходящей очереди, переживая
+/// offline-окна peer'а, прежде чем стать честным «не доставлено». Покрывает
+/// ночь без связи, поездку, разряженный телефон и локальный шатдаун.
+/// Конфигурируемо не «на будущее», а чтобы симуляция могла проверить
+/// истечение TTL за 300s прогона.
+pub const DEFAULT_OUTBOX_QUEUE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 /// Default `[pathfinder] retry_grace_secs` — 5s. Зеркалит `pathfinder::PATHFINDER_G`.
 pub const DEFAULT_PATHFINDER_RETRY_GRACE_SECS: u64 = 5;
 /// Default `[pathfinder] retry_jitter_ms` — 500ms. Зеркалит `pathfinder::PATHFINDER_RW_MS`.
@@ -194,12 +210,21 @@ pub struct OutboxConfig {
     /// Период тика обработки pending outbox-строк, секунды. Production 10s;
     /// минимум 1s (0 → tokio `interval` panic, clamp'ится в `node_loop`).
     pub tick_interval_secs: u64,
+    /// MSGR-DELIVERY: сколько ждать delivery-ACK до повтора, секунды.
+    /// См. [`DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS`].
+    pub unacked_deadline_secs: u64,
+    /// MSGR-DELIVERY: TTL исходящей очереди, секунды. По истечении строка
+    /// становится `dead` → UI показывает «не доставлено».
+    /// См. [`DEFAULT_OUTBOX_QUEUE_TTL_SECS`].
+    pub queue_ttl_secs: u64,
 }
 
 impl Default for OutboxConfig {
     fn default() -> Self {
         Self {
             tick_interval_secs: DEFAULT_OUTBOX_TICK_INTERVAL_SECS,
+            unacked_deadline_secs: DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS,
+            queue_ttl_secs: DEFAULT_OUTBOX_QUEUE_TTL_SECS,
         }
     }
 }

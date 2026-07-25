@@ -89,6 +89,16 @@ fn parse_args() -> anyhow::Result<Args> {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Диагностика узловых слоёв: `RUST_LOG=min_node=debug cargo run ...`.
+    // Без переменной — тишина (прежнее поведение), поэтому на замеры не влияет.
+    // Нужно, когда summary показывает «доставлено меньше отправленного», а по
+    // каким слоям теряется — из агрегатов не видно.
+    if std::env::var_os("RUST_LOG").is_some() {
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .init();
+    }
     let args = parse_args()?;
 
     let toml_text = fs::read_to_string(&args.scenario_path)?;

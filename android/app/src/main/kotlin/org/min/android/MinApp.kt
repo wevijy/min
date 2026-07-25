@@ -231,6 +231,39 @@ class MinApp : Application() {
         }
     }
 
+    /**
+     * MSGR-DELIVERY (SIM-FIND-8): тоггл «Досылка в фоне» — зеркало
+     * [backgroundDelivery] для ИСХОДЯЩИХ. Default ON: узел пересылает уже
+     * зашифрованные байты, device-DEK для этого не нужен, поэтому досылка при
+     * свёрнутом приложении ничего не ослабляет — а без неё сообщение ждало бы
+     * возвращения в приложение, хотя адресат появлялся в сети.
+     * OFF ⇒ повторы (и признание «не доставлено») откладываются до открытия.
+     */
+    var backgroundResend: Boolean
+        get() = prefs.getBoolean(KEY_BACKGROUND_RESEND, true)
+        set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_RESEND, value).apply()
+
+    /** MSGR-DELIVERY: протолкнуть [backgroundResend] в живой узел. */
+    fun setBackgroundResendAsync(enabled: Boolean) {
+        val api = _nodeApi ?: return
+        sec9Scope.launch {
+            runCatching { api.setBackgroundResend(enabled) }
+                .onFailure { Timber.w(it, "setBackgroundResend failed") }
+        }
+    }
+
+    /**
+     * MSGR-DELIVERY: тоггл «Отметки о прочтении». Default ON — паритет с
+     * Telegram/WhatsApp (решение 2026-07-25; прежний design-brief
+     * предполагал OFF, решение его заменяет). OFF ⇒ мы не отправляем
+     * read-receipt'ы, то есть собеседник не видит ✓✓ на своих сообщениях.
+     * Гейт стоит на отправке в [org.min.android.service.NodeViewModel];
+     * входящие отметки принимаются всегда (их отправитель — уже решил сам).
+     */
+    var sendReadReceipts: Boolean
+        get() = prefs.getBoolean(KEY_SEND_READ_RECEIPTS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SEND_READ_RECEIPTS, value).apply()
+
     // MSGR-PROFILE: sealed (SEC-1c) ProfileStore для self-статуса активной
     // identity — тот же namespace "profile.*", что IdentityScreen/NodeViewModel
     // (Keystore AES-256-GCM). Читается на re-push статуса после старта узла.
@@ -325,24 +358,6 @@ class MinApp : Application() {
         set(value) = prefs.edit()
             .putString(KEY_NODE_ADDRS, value.joinToString("\n")).apply()
 
-    /**
-     * NET-REDESIGN: список ретрансляторов (propagation) по приоритету —
-     * index 0 = «Активен · приоритет 1». Backend сейчас одно-релейный
-     * (config.toml `[propagation] node_dest_hex` читается на старте), поэтому
-     * активным применяется ТОЛЬКО первый: сеттер делегирует в
-     * [propagationNodeHex] (тот пишет config.toml). Многорелейный failover
-     * по списку — backend-gap (нет в min-node). Миграция из legacy single.
-     */
-    var relayNodes: List<String>
-        get() = prefs.getString(KEY_RELAY_NODES, null)
-            ?.split('\n')?.filter { it.isNotBlank() }
-            ?: listOfNotNull(propagationNodeHex?.takeIf { it.isNotBlank() })
-        set(value) {
-            prefs.edit().putString(KEY_RELAY_NODES, value.joinToString("\n")).apply()
-            // Активный релей = приоритет 1 → config.toml backing (или off, если пусто).
-            propagationNodeHex = value.firstOrNull()
-        }
-
     companion object {
         const val PREFS = "min_prefs"
         const val KEY_ONBOARDED = "onboarded"
@@ -352,11 +367,16 @@ class MinApp : Application() {
         const val KEY_ASK_NOSS = "ask_no_screenshot" // SCRSEC-2 A (default ON)
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
+        const val KEY_BACKGROUND_RESEND = "background_resend" // MSGR-DELIVERY (default ON)
+        const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default OFF)
         const val KEY_BLE_ON = "ble_on" // FT-net4 bug-3 (default OFF)
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
         const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
-        const val KEY_RELAY_NODES = "relay_nodes" // NET-REDESIGN (newline list, priority order)
+        // MSGR-DELIVERY: ключ "relay_nodes" удалён вместе с UI-секцией
+        // «Ретрансляторы» (2026-07-25). Осиротевшее значение в prefs безвредно;
+        // `propagationNodeHex` и config.toml-backing целы — ими по-прежнему
+        // настраиваются ПК-узлы.
 
         fun from(context: Context): MinApp = context.applicationContext as MinApp
     }

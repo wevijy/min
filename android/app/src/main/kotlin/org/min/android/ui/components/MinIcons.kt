@@ -207,6 +207,20 @@ object MinIcons {
         moveTo(11f, 16f); lineTo(22f, 5f)
     }
 
+    /** MSGR-DELIVERY: одиночная галочка — «доставлено» (устройство адресата
+     *  подтвердило приём). Двойная [`Check2`] осталась за «прочитано». */
+    val Check1: ImageVector = stroke("check1") {
+        moveTo(4f, 12f); lineTo(9f, 17f); lineTo(20f, 6f)
+    }
+
+    /** MSGR-DELIVERY: «не доставлено» — треугольник с восклицательным знаком.
+     *  Рисуется error-цветом рядом с кнопкой повтора. */
+    val Warning: ImageVector = stroke("warning") {
+        moveTo(12f, 3f); lineTo(22f, 20f); lineTo(2f, 20f); close()
+        moveTo(12f, 9f); lineTo(12f, 14f)
+        moveTo(12f, 17f); lineTo(12f, 17.2f)
+    }
+
     val Clock: ImageVector = stroke("clock") {
         // циферблат r≈9 (два полу-arc, как Eye-зрачок)
         moveTo(3f, 12f)

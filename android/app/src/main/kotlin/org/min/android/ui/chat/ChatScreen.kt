@@ -406,16 +406,17 @@ fun ChatScreen(
             onPickFile = { pickFile.launch("*/*") },
             onVoice = { showVoiceDialog = true },
             onSend = {
-                // A-S4d: если есть Established secure session — шлём через
-                // sendSecure (MLS app-message); иначе opportunistic путь.
+                // MSGR-DELIVERY: единый путь отправки. Развилка «есть сессия →
+                // sendSecure, иначе send» осталась от A-S4d и после флипа
+                // дефолта (PQ-BODY-1 P1b) стала вредной: `sendSecure` не
+                // заводит строку в очереди, поэтому сообщения, отправленные по
+                // живой сессии, не имели ни статуса доставки, ни повтора, ни
+                // записи в истории. `send` шифрует ровно так же (core сам
+                // роутит 1-1 в secure, fail-closed) и вдобавок умеет вложения.
                 // SEC-15: обёрнуто в guardedSend (диалог перед 1-й отправкой
                 // неверифицированному контакту).
                 guardedSend {
-                    if (ui.secureSessions.contains(peerHashHex)) {
-                        nodeVm.sendSecure(peerHashHex, draft.trim(), pendingReply)
-                    } else {
-                        nodeVm.send(peerHashHex, draft.trim(), pendingReply)
-                    }
+                    nodeVm.send(peerHashHex, draft.trim(), pendingReply)
                     draft = ""
                     pendingReply = null
                 }

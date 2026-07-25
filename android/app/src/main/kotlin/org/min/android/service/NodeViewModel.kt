@@ -1934,6 +1934,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun markChatRead(peerHashHex: String) {
         val binder = AppContainer.binder.value ?: return
         val identity = getApplication<MinApp>().activeIdentity ?: return
+        // MSGR-DELIVERY: тумблер «Отметки о прочтении» (default ON). Гейт стоит
+        // здесь, а не в core: не отправить — надёжнее, чем отправить и просить
+        // получателя не показывать. Входящие отметки принимаем всегда.
+        if (!getApplication<MinApp>().sendReadReceipts) return
         // PROD-ANDROID-CONC: метаданный fire-and-forget UniFFI-вызов → IO.
         viewModelScope.launchFfi("markChatRead") {
             binder.nodeApi.markChatRead(identity, peerHashHex)
@@ -2067,20 +2071,36 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    /** Повторная отправка FAILED-сообщения: удаляем старый пузырь, шлём заново. */
+    /**
+     * MSGR-DELIVERY: повтор недоставленного сообщения.
+     *
+     * Воскрешает существующую строку очереди в core (тот же `send_id`), а не
+     * шлёт копию. Раньше здесь звался `send()` — то есть повтор secure-
+     * сообщения молча уходил opportunistic-путём, понижая транспорт; а пузырь
+     * удалялся и пересоздавался, теряя место в истории. Вложения тоже больше
+     * не теряются: их байты лежат в строке, пересобирать их из UI не нужно.
+     */
     fun retry(peerHashHex: String, msg: ChatMsg) {
         val list = msgMap[peerHashHex] ?: return
-        // C7: протянуть вложение при ретрае. Раньше слали только text/reply —
-        // байты картинки/файла терялись, а attach-only сообщение исчезало
-        // молча (send() ранний-return по blank+null → пузырь уже удалён).
-        val image = msg.imageType?.let { t -> msg.imageBytes?.let { b -> t to b } }
-        val file = msg.fileName?.let { n -> msg.fileBytes?.let { b -> n to b } }
-        // Если это вложение-only сообщение из истории без байтов (есть только
-        // размер) — переслать нечем: не удаляем пузырь, чтобы не потерять молча.
-        if (msg.text.isBlank() && image == null && file == null) return
-        list.removeAll { it.id == msg.id }
+        val sendId = msg.sendId ?: return
+        val i = list.indexOfFirst { it.sendId == sendId }
+        if (i >= 0) list[i] = list[i].copy(status = MsgStatus.SENDING)
         publish()
-        send(peerHashHex, msg.text, msg.replyQuote, image = image, file = file)
+        val binder = AppContainer.binder.value
+        if (binder == null) {
+            markFailed(peerHashHex, sendId)
+            _state.update { it.copy(error = "Сервис подключается, повторите") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { binder.nodeApi.outboxResend(sendId) }
+            }
+                .onFailure { e ->
+                    markFailed(peerHashHex, sendId)
+                    _state.update { it.copy(error = e.message) }
+                }
+        }
     }
 
     fun markRead(peerHashHex: String) {

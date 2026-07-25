@@ -51,6 +51,22 @@ const MIN_REPLY_KEY: &str = "min:reply";
 /// отправителя). Получив, отправитель помечает все outbox-сообщения
 /// этому пиру с `lxmf_timestamp <= read_to` как прочитанные.
 const MIN_READ_TO_KEY: &str = "min:read_to";
+/// MSGR-DELIVERY (SIM-FIND-8): подтверждение доставки — 16-байтовый
+/// `truncated_hash` подписанного LXMF-wire того сообщения, которое получатель
+/// успешно расшифровал И записал к себе. Отправитель по этому хэшу находит
+/// строку очереди и переводит её в «доставлено».
+///
+/// Почему хэш, а не timestamp-cursor (как `min:read_to`): cursor подтверждает
+/// «всё до момента T», что верно для чтения, но неверно для доставки —
+/// сообщения в mesh приходят вне порядка, и одно доставленное не означает
+/// доставку предыдущих. Точная привязка к сообщению обязательна, иначе повтор
+/// потерянного будет отменён подтверждением следующего.
+///
+/// Едет тем же путём, что и тело (внутри MLS на secure-сессии) ⇒ наблюдателю
+/// не виден. ACK на ACK не отправляется — иначе петля.
+const MIN_ACK_KEY: &str = "min:ack";
+/// Длина значения `min:ack` — 16 байт (`min_identity::TRUNCATED_HASH_LEN`).
+pub const DELIVERY_ACK_LEN: usize = 16;
 /// MSGR-REACT: target_ts реакции — f64 (LXMF wire-timestamp того
 /// сообщения, на которое реагируем). Парный с [`MIN_REACT_EMOJI_KEY`]:
 /// `ReactionRef` собирается только если оба ключа присутствуют (decode-
@@ -371,6 +387,13 @@ pub struct LxmfMessage {
     /// для обычных сообщений (forward-compat — не Min-клиент / нет
     /// поля).
     pub read_to: Option<f64>,
+    /// MSGR-DELIVERY: `Some(msg_hash)` ⇒ это подтверждение доставки
+    /// (`fields[0xFD]["min:ack"]`), пустые content/title. Получатель такого
+    /// сообщения = исходный отправитель: он помечает свою outbox-строку с этим
+    /// `msg_hash` как доставленную. Обычные сообщения — `None`.
+    /// SEC-5 strip: unverified ⇒ `None` (чужой подписью нельзя подтвердить
+    /// доставку и тем самым остановить повтор).
+    pub delivery_ack: Option<[u8; DELIVERY_ACK_LEN]>,
     /// MSGR-REACT: реакция-ссылка из `fields[0xFD]`
     /// (пара `min:react_t`+`min:react_e`, Min-extension). `Some` ⇒
     /// отправитель реагирует на своё сообщение `target_ts` emoji-
@@ -774,6 +797,30 @@ pub fn build_read_receipt(
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         read_to: Some(read_to_f64),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// MSGR-DELIVERY (SIM-FIND-8): «пустой» LXMF delivery-ACK — title=[],
+/// content=[], `fields[0xFD]={"min:ack": <16 байт хэша>}`.
+///
+/// `msg_hash` = `min_identity::truncated_hash` подписанного LXMF-wire того
+/// сообщения, которое мы успешно расшифровали и записали. Отправитель по нему
+/// находит строку очереди и переводит её в «доставлено», прекращая повторы.
+///
+/// Отправляется ТОЛЬКО после фактической записи сообщения — «доставлено»
+/// означает «лежит у получателя», а не «долетели байты» (для второго уже есть
+/// транспортный PROOF 0x03 на opportunistic-пути).
+pub fn build_delivery_ack(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    msg_hash: &[u8; DELIVERY_ACK_LEN],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        delivery_ack: Some(msg_hash),
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)
@@ -1348,6 +1395,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         image: p.fields.image,
         files: p.fields.files,
         read_to: p.fields.read_to,
+        delivery_ack: p.fields.delivery_ack,
         reaction: p.fields.reaction,
         channel_id: p.fields.channel_id,
         edit_ref: p.fields.edit_ref,
@@ -1511,6 +1559,8 @@ struct EncodePayloadArgs<'a> {
     /// GROUP-ROLES S5 / S8c: welcome-owner anchor `(owner_pubkey 2016B hybrid,
     /// owner_sig 64)`. Выписывается только вместе с welcome ИЛИ welcome_relay.
     welcome_owner_sig: Option<(&'a [u8], &'a [u8; 64])>,
+    /// MSGR-DELIVERY: подтверждение доставки — хэш подтверждаемого сообщения.
+    delivery_ack: Option<&'a [u8; DELIVERY_ACK_LEN]>,
 }
 
 fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
@@ -1546,6 +1596,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         role_change,
         member_block,
         welcome_owner_sig,
+        delivery_ack,
     } = args;
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -1683,7 +1734,8 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         + u32::from(ss_taken)
         + u32::from(role_chg.is_some())
         + u32::from(mb_chg.is_some())
-        + u32::from(owner_anchor.is_some());
+        + u32::from(owner_anchor.is_some())
+        + u32::from(delivery_ack.is_some());
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
@@ -1910,6 +1962,13 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
             rmp::encode::write_bin(&mut buf, pubkey).expect("write owner_sig pubkey");
             rmp::encode::write_bin(&mut buf, sig).expect("write owner_sig sig");
         }
+        // MSGR-DELIVERY (26-й min:-key): delivery_ack — bin 16 байт хэша
+        // подтверждаемого сообщения. В конце meta-map ⇒ все прежние комбинации
+        // без ack остаются байт-идентичны (regression-safe).
+        if let Some(h) = delivery_ack {
+            rmp::encode::write_str(&mut buf, MIN_ACK_KEY).expect("write min:ack key");
+            rmp::encode::write_bin(&mut buf, h).expect("write min:ack value");
+        }
     }
     buf
 }
@@ -1921,6 +1980,8 @@ struct MinFields {
     reply_quote: Option<String>,
     image: Option<(String, Vec<u8>)>,
     files: Vec<(String, Vec<u8>)>,
+    /// MSGR-DELIVERY: хэш подтверждаемого сообщения (`min:ack`).
+    delivery_ack: Option<[u8; DELIVERY_ACK_LEN]>,
     read_to: Option<f64>,
     reaction: Option<ReactionRef>,
     channel_id: Option<String>,
@@ -2015,6 +2076,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.ttl_secs = m.ttl_secs;
             out.reply_quote = m.reply_quote;
             out.read_to = m.read_to;
+            out.delivery_ack = m.delivery_ack;
             out.reaction = m.reaction;
             out.channel_id = m.channel_id;
             out.edit_ref = m.edit_ref;
@@ -2128,6 +2190,8 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.reply_quote = parse_capped_reply(val);
         } else if key == MIN_READ_TO_KEY.as_bytes() {
             out.read_to = parse_f64_slice(val);
+        } else if key == MIN_ACK_KEY.as_bytes() {
+            out.delivery_ack = parse_delivery_ack_slice(val);
         } else if key == MIN_REACT_TS_KEY.as_bytes() {
             // f64 + finite-guard (NaN/Inf ⇒ None — несравнимы с cursor)
             react_ts = parse_f64_slice(val).filter(|f| f.is_finite());
@@ -2307,6 +2371,23 @@ fn parse_capped_bin(bytes: &[u8], cap: u64, reject_empty: bool) -> Option<Vec<u8
 /// GROUP-FS F3: msgpack-bin слайс → KeyPackage bytes. Cap [`MAX_KP_RESP_BYTES`].
 fn parse_kp_response_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     parse_capped_bin(bytes, MAX_KP_RESP_BYTES, false)
+}
+
+/// MSGR-DELIVERY: msgpack-bin слайс → хэш подтверждаемого сообщения.
+/// Длина ровно [`DELIVERY_ACK_LEN`]; иное ⇒ `None` (forward-compat/fuzz).
+/// Зеркало [`parse_welcome_owner_slice`].
+fn parse_delivery_ack_slice(bytes: &[u8]) -> Option<[u8; DELIVERY_ACK_LEN]> {
+    // 16B value + ≤8B msgpack-bin header — declared-span sanity.
+    if bytes.len() as u64 > DELIVERY_ACK_LEN as u64 + 8 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
+    if raw.len() != DELIVERY_ACK_LEN {
+        return None;
+    }
+    let mut out = [0u8; DELIVERY_ACK_LEN];
+    out.copy_from_slice(&raw);
+    Some(out)
 }
 
 /// GROUP-FS F4: msgpack-bin слайс → MLS Welcome bytes. Cap [`MAX_WELCOME_BYTES`].
@@ -4011,6 +4092,52 @@ mod tests {
         // welcome_relay сосуществует с anchor.
         assert!(ma.welcome_relay.is_some());
         verify(&ma, &alice.public(), &anchored).expect("verify");
+    }
+
+    /// MSGR-DELIVERY: ACK round-trip — хэш доезжает целым и подпись сходится.
+    #[test]
+    fn delivery_ack_roundtrip_and_signed() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [0x7Au8; 16];
+        let msg_hash = [0x5Cu8; DELIVERY_ACK_LEN];
+        let w = build_delivery_ack(&alice, bob_dest, 3.5, &msg_hash);
+        let m = parse(&w).expect("parse delivery ack");
+        assert_eq!(m.delivery_ack, Some(msg_hash));
+        assert!(m.content.is_empty() && m.title.is_empty(), "ACK — meta-msg");
+        verify(&m, &alice.public(), &w).expect("verify");
+    }
+
+    /// Обычное сообщение не несёт `min:ack` — иначе получатель принял бы
+    /// тело за подтверждение и молча выбросил его вместо показа в чате.
+    #[test]
+    fn ordinary_message_has_no_delivery_ack() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [1u8; 16];
+        let w = build(&alice, bob_dest, 1.0, b"hello");
+        let m = parse(&w).expect("parse");
+        assert!(m.delivery_ack.is_none());
+        assert!(!w.windows(7).any(|s| s == b"min:ack"));
+    }
+
+    /// Forward-compat/fuzz: значение не 16 байт ⇒ поле молча игнорируется,
+    /// parse не падает (общий контракт `min:`-полей).
+    #[test]
+    fn delivery_ack_wrong_length_ignored() {
+        for bad in [0usize, 8, 15, 17, 32] {
+            let mut buf = Vec::new();
+            rmp::encode::write_bin(&mut buf, &vec![0xEEu8; bad]).unwrap();
+            assert!(
+                parse_delivery_ack_slice(&buf).is_none(),
+                "длина {bad} должна отвергаться",
+            );
+        }
+        // Ровно 16 — принимается (контроль, что тест не всегда-None).
+        let mut ok = Vec::new();
+        rmp::encode::write_bin(&mut ok, &[0xEEu8; DELIVERY_ACK_LEN]).unwrap();
+        assert_eq!(
+            parse_delivery_ack_slice(&ok),
+            Some([0xEEu8; DELIVERY_ACK_LEN])
+        );
     }
 
     #[test]

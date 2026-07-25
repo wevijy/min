@@ -27,7 +27,7 @@ const OUTBOX_COLS: &str = "id, dest_hash, payload, status, attempts, created_at_
     next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, \
     read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, \
     reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, \
-    file_name, file_bytes";
+    file_name, file_bytes, expires_at_ms";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -65,6 +65,22 @@ impl Status {
 pub enum ProofKind {
     Packet,
     Lxmf,
+}
+
+/// MSGR-DELIVERY: строка, улетевшая без подтверждения дольше ACK-дедлайна.
+/// Только plain-колонки — выборка работает при запертом device-DEK (фоновая
+/// досылка). См. [`Store::outbox_due_unacked`].
+#[derive(Debug, Clone)]
+pub struct UnackedRow {
+    pub id: i64,
+    pub dest_hash: [u8; 16],
+    pub attempts: u32,
+    pub created_at_ms: i64,
+    pub send_id: Option<String>,
+    /// Есть ли сохранённый MLS-кадр. `false` ⇒ повтор требует re-encrypt из
+    /// `content`, то есть разблокированного DEK (после rotate сессии либо для
+    /// строк, поставленных в очередь до установления сессии).
+    pub has_retry_frame: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +142,11 @@ pub struct OutboxEntry {
     pub image_size: Option<u32>,
     /// PROD-ANDROID-ATTACH-RAM: размер файла в байтах. См. `image_size`.
     pub file_size: Option<u32>,
+    /// MSGR-EPHEMERAL: момент истечения СВОЕЙ копии. MSGR-DELIVERY читает его,
+    /// чтобы повтор восстановил исходный `ttl_secs` и собрал байт-идентичный
+    /// wire (иначе у сообщения сменился бы хэш, а у адресата пропал бы срок
+    /// жизни). `None` в lite-выборке и в claim_due — там он не нужен.
+    pub expires_at_ms: Option<i64>,
 }
 
 /// PROD-STORE-TX: аргументы [`Store::outbox_insert_full`] (RORO; одним вызовом
@@ -455,15 +476,22 @@ impl Store {
         Ok(())
     }
 
-    /// Resurrect: сбросить все `in_flight` строки обратно в `pending`,
+    /// Resurrect: сбросить `in_flight` строки обратно в `pending`,
     /// выставив `next_attempt_at_ms = now_ms` (готовы к replay'у сразу).
     /// Вызывается на старте `node_loop` — restart нашего процесса
-    /// прерывает doставки, но PROOF мог никогда не прийти.
+    /// прерывает доставки, но PROOF мог никогда не прийти.
     /// Возвращает число resurrected строк.
+    ///
+    /// MSGR-DELIVERY: строки с `msg_hash` (secure-очередь 1-1) НЕ трогаем —
+    /// они остаются `in_flight` и принадлежат delivery-тику. Раньше их сюда
+    /// затягивало, replay видел пустой `payload` и честно, но фатально
+    /// помечал `dead` с причиной «lost-during-resolution»: единственный
+    /// путь такого сообщения в «не доставлено» был перезапуск приложения.
+    /// Их дедлайн уже в прошлом ⇒ delivery-тик подхватит и повторит сразу.
     pub fn outbox_resurrect_in_flight(&self, now_ms: i64) -> Result<usize> {
         let affected = self.conn.execute(
             "UPDATE outbox SET status = 'pending', next_attempt_at_ms = ?1 \
-             WHERE status = 'in_flight'",
+             WHERE status = 'in_flight' AND msg_hash IS NULL",
             params![now_ms],
         )?;
         Ok(affected)
@@ -499,6 +527,225 @@ impl Store {
             params![id],
         )?;
         Ok(n > 0)
+    }
+
+    /// MSGR-DELIVERY: promote `pending → in_flight` с явным дедлайном ACK'а.
+    /// `next_attempt_at_ms` на in_flight-строке = момент, после которого
+    /// отсутствие подтверждения считается потерей и строка возвращается в
+    /// `pending` ([`Store::outbox_due_unacked`]). Переиспользует существующий
+    /// индекс `idx_outbox_due(status, next_attempt_at_ms)` — отдельная колонка
+    /// «когда улетело» не нужна.
+    pub fn outbox_promote_to_in_flight_until(&self, id: i64, ack_deadline_ms: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET status = 'in_flight', attempts = attempts + 1, \
+             next_attempt_at_ms = ?2 \
+             WHERE id = ?1 AND status = 'pending'",
+            params![id, ack_deadline_ms],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// MSGR-DELIVERY: сохранить байты для повторной отправки secure-сообщения.
+    ///
+    /// `frame` = MLS `PrivateMessage` (выход `Session::encrypt`), `flags` =
+    /// wrapper-флаги, `msg_hash` = `truncated_hash(lxmf_wire)` — ключ, по
+    /// которому входящий delivery-ACK находит эту строку.
+    ///
+    /// **Намеренно НЕ sealed** (в отличие от `payload`/`content`): это уже
+    /// шифротекст для peer'а, а «Досылка в фоне» обязана работать при
+    /// запертом DEK. Поэтому метод не зовёт `seal_col` и не проверяет
+    /// `self.locked` — он пишет только plain-колонки. См. `0020_delivery_retry.sql`.
+    pub fn outbox_set_retry_frame(
+        &self,
+        id: i64,
+        frame: &[u8],
+        flags: u8,
+        msg_hash: &[u8; 16],
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET retry_frame = ?1, retry_flags = ?2, msg_hash = ?3 WHERE id = ?4",
+            params![frame, i64::from(flags), &msg_hash[..], id],
+        )?;
+        Ok(())
+    }
+
+    /// MSGR-DELIVERY: пометить строку как принадлежащую secure-очереди.
+    ///
+    /// `msg_hash` известен сразу после сборки подписанного LXMF-wire — ДО
+    /// шифрования, и записывать его надо именно тогда. Иначе сообщение,
+    /// отправленное при мёртвом Link'е (адресат ушёл), до шифрования не
+    /// доходит, остаётся с `msg_hash IS NULL` и потому невидимо для
+    /// [`Store::outbox_has_unacked`] — announce вернувшегося адресата не
+    /// поднимает сессию, и вся очередь к нему стоит до истечения TTL.
+    pub fn outbox_set_msg_hash(&self, id: i64, msg_hash: &[u8; 16]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET msg_hash = ?1 WHERE id = ?2",
+            params![&msg_hash[..], id],
+        )?;
+        Ok(())
+    }
+
+    /// MSGR-DELIVERY: байты для повтора. `None` = строки нет либо кадр не
+    /// сохранён/сброшен (после rekey — тогда нужен re-encrypt из `content`,
+    /// а он требует разблокированного DEK). Работает при locked-Store.
+    pub fn outbox_retry_frame(&self, id: i64) -> Result<Option<(Vec<u8>, u8)>> {
+        let row: Option<(Option<Vec<u8>>, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT retry_frame, retry_flags FROM outbox WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((Some(frame), Some(flags))) => Some((frame, flags as u8)),
+            _ => None,
+        })
+    }
+
+    /// MSGR-DELIVERY: найти строку по `msg_hash` из входящего delivery-ACK.
+    /// Возвращает `(id, send_id)` — `send_id` нужен, чтобы адресовать
+    /// `SendReceipt` конкретному пузырю в UI. Статус-переход делает caller
+    /// через [`Store::outbox_mark_delivered`] (он же гасит дубли ACK своим
+    /// `WHERE status IN (...)`). Обе колонки plain ⇒ работает при locked-Store.
+    pub fn outbox_by_msg_hash(&self, msg_hash: &[u8; 16]) -> Result<Option<(i64, Option<String>)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, send_id FROM outbox WHERE msg_hash = ?1 ORDER BY id DESC LIMIT 1",
+                params![&msg_hash[..]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// MSGR-DELIVERY: сбросить сохранённые кадры всем неотправленным строкам
+    /// к `dest_hash`. Зовётся при rotate secure-сессии (A-S4c2): старый
+    /// шифротекст сделан прежним ratchet'ом и новой сессией не откроется —
+    /// строка должна быть перешифрована из `content`. Возвращает число строк.
+    pub fn outbox_clear_retry_frames(&self, dest_hash: [u8; 16]) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET retry_frame = NULL, retry_flags = NULL \
+             WHERE dest_hash = ?1 AND status IN ('pending', 'in_flight')",
+            params![&dest_hash[..]],
+        )?;
+        Ok(n)
+    }
+
+    /// MSGR-DELIVERY: отложить следующую попытку, оставив строку `in_flight`.
+    ///
+    /// Именно так очередь и «тикает»: строка НЕ возвращается в `pending`, потому
+    /// что `pending` принадлежит opportunistic-replay'ю, который отправил бы её
+    /// пустой `payload` (fail-closed P1b) или деградировал бы 1-1 тело до
+    /// classical. Растущий `attempts` даёт backoff, а `next_attempt_at_ms` —
+    /// момент следующего захода. Только plain-колонки ⇒ работает при
+    /// locked-Store.
+    pub fn outbox_reschedule_unacked(&self, id: i64, next_attempt_at_ms: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET attempts = attempts + 1, next_attempt_at_ms = ?2 \
+             WHERE id = ?1 AND status = 'in_flight'",
+            params![id, next_attempt_at_ms],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// MSGR-DELIVERY: ручной повтор — воскресить строку очереди по `send_id`.
+    ///
+    /// Строка возвращается в `in_flight` с дедлайном «сейчас», поэтому
+    /// ближайший delivery-тик отправит её тем же путём, что и оригинал
+    /// (сохранённый кадр либо пересборка). `send_id` при этом СОХРАНЯЕТСЯ —
+    /// UI обновляет существующий пузырь, а не заводит второй; порядок и
+    /// дедупликация тоже целы.
+    ///
+    /// `created_at_ms` сдвигается на «сейчас»: пользователь явно попросил
+    /// отправить снова, и отсчитывать 7-дневный TTL от исходного момента
+    /// значило бы для просроченного сообщения мгновенно вернуть «не
+    /// доставлено». Возвращает `id` воскрешённой строки.
+    pub fn outbox_revive_for_resend(&self, send_id: &str, now_ms: i64) -> Result<Option<i64>> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET status = 'in_flight', next_attempt_at_ms = ?2, \
+             created_at_ms = ?2, last_error = NULL \
+             WHERE send_id = ?1 AND msg_hash IS NOT NULL \
+             AND status NOT IN ('delivered_packet', 'delivered_lxmf')",
+            params![send_id, now_ms],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM outbox WHERE send_id = ?1",
+                params![send_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(id)
+    }
+
+    /// MSGR-DELIVERY: есть ли к пиру неподтверждённые сообщения. Нужен
+    /// announce-обработчику: увидев вернувшегося пира, узел поднимает secure-
+    /// сессию заново, иначе повтор упрётся в мёртвый Link и очередь простоит
+    /// до следующего backoff'а впустую. Plain-колонки ⇒ работает при
+    /// locked-Store.
+    pub fn outbox_has_unacked(&self, dest_hash: [u8; 16]) -> Result<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE dest_hash = ?1 AND status = 'in_flight' \
+             AND msg_hash IS NOT NULL)",
+            params![&dest_hash[..]],
+            |r| r.get(0),
+        )?;
+        Ok(n != 0)
+    }
+
+    /// MSGR-DELIVERY: пир снова в сети — сделать все его неподтверждённые
+    /// строки готовыми к отправке прямо сейчас. `attempts` НЕ трогаем: это
+    /// не новая попытка, а перенос уже запланированной на «сейчас», и накрутка
+    /// счётчика раздула бы backoff за каждый announce пира.
+    /// Только plain-колонки ⇒ работает при locked-Store.
+    pub fn outbox_redrive_unacked(&self, dest_hash: [u8; 16], now_ms: i64) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET next_attempt_at_ms = ?2 \
+             WHERE dest_hash = ?1 AND status = 'in_flight' AND next_attempt_at_ms > ?2",
+            params![&dest_hash[..], now_ms],
+        )?;
+        Ok(n)
+    }
+
+    /// MSGR-DELIVERY: `in_flight`-строки, чей ACK-дедлайн истёк. Lite-выборка
+    /// (только plain-колонки) ⇒ работает при locked-Store, в отличие от
+    /// [`Store::outbox_claim_due`]. Caller решает: повтор с backoff'ом или
+    /// `dead` по истечении TTL очереди.
+    pub fn outbox_due_unacked(&self, now_ms: i64, limit: usize) -> Result<Vec<UnackedRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, dest_hash, attempts, created_at_ms, send_id, retry_frame IS NOT NULL \
+             FROM outbox \
+             WHERE status = 'in_flight' AND next_attempt_at_ms <= ?1 \
+             ORDER BY next_attempt_at_ms ASC, id ASC \
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![now_ms, limit as i64], |row| {
+                let dest_blob: Vec<u8> = row.get(1)?;
+                let dest_hash: [u8; 16] = dest_blob.try_into().map_err(|v: Vec<u8>| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        1,
+                        rusqlite::types::Type::Blob,
+                        format!("dest_hash: expected 16 bytes, got {}", v.len()).into(),
+                    )
+                })?;
+                Ok(UnackedRow {
+                    id: row.get(0)?,
+                    dest_hash,
+                    attempts: row.get::<_, i64>(2)? as u32,
+                    created_at_ms: row.get(3)?,
+                    send_id: row.get(4)?,
+                    has_retry_frame: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// Атомарно забрать N сообщений готовых к отправке и пометить in_flight (inc attempts).
@@ -603,6 +850,7 @@ impl Store {
                 file_bytes: None,
                 image_size: None,
                 file_size: None,
+                expires_at_ms: None,
             });
         }
         tx.commit()?;
@@ -866,6 +1114,7 @@ impl Store {
                 file_bytes,
                 image_size,
                 file_size,
+                expires_at_ms: raw.expires_at_ms,
             },
             pl || cl || tl || ql,
         ))
@@ -946,6 +1195,11 @@ struct RawOutbox {
     /// ставит `None`, размер деривится из blob в `decrypt_outbox`.
     image_size: Option<i64>,
     file_size: Option<i64>,
+    /// MSGR-EPHEMERAL / MSGR-DELIVERY: момент истечения своей копии. Читается
+    /// (индекс 25 — добавлен в КОНЕЦ `OUTBOX_COLS`, прежние не сдвинулись),
+    /// чтобы повтор отправки мог восстановить исходный `ttl_secs` и собрать
+    /// байт-идентичный wire.
+    expires_at_ms: Option<i64>,
 }
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -993,6 +1247,7 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         file_bytes: row.get(24)?,
         image_size: None,
         file_size: None,
+        expires_at_ms: row.get(25)?,
     })
 }
 
@@ -1047,6 +1302,9 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         file_bytes: None,
         image_size: row.get(23)?,
         file_size: row.get(24)?,
+        // Lite-путь обслуживает список истории — срок истечения ему не нужен
+        // (его читает только повтор отправки, а тот идёт полным `outbox_get`).
+        expires_at_ms: None,
     })
 }
 
@@ -1065,6 +1323,189 @@ mod tests {
         assert_eq!(e.status, Status::Pending);
         assert_eq!(e.attempts, 0);
         assert_eq!(e.next_attempt_at_ms, 1000);
+    }
+
+    /// MSGR-DELIVERY: ядро фоновой досылки — retry-кадр кладётся и читается
+    /// при ЗАПЕРТОМ device-DEK. Именно это отличает его от `payload`, который
+    /// sealed и при locked-Store недоступен (`Err(Locked)`).
+    #[test]
+    fn retry_frame_roundtrips_while_store_locked() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.unlock([7u8; 32]);
+        let id = store
+            .outbox_insert([1; 16], b"plain payload", 1000)
+            .unwrap();
+        store
+            .outbox_set_retry_frame(id, b"mls-ciphertext", 0b0000_0010, &[0xAB; 16])
+            .unwrap();
+
+        store.lock();
+        assert!(store.is_locked());
+        // Sealed-путь при locked действительно закрыт — контроль, что тест
+        // проверяет реальное свойство, а не совпадение.
+        assert!(matches!(
+            store.outbox_get(id),
+            Err(crate::StoreError::Locked)
+        ));
+        // …а retry-путь работает.
+        let (frame, flags) = store.outbox_retry_frame(id).unwrap().unwrap();
+        assert_eq!(frame, b"mls-ciphertext");
+        assert_eq!(flags, 0b0000_0010);
+        let (found, _) = store.outbox_by_msg_hash(&[0xAB; 16]).unwrap().unwrap();
+        assert_eq!(found, id);
+    }
+
+    #[test]
+    fn unacked_rows_surface_only_after_ack_deadline() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        store.outbox_promote_to_in_flight_until(id, 31_000).unwrap();
+
+        assert!(
+            store.outbox_due_unacked(30_999, 10).unwrap().is_empty(),
+            "до дедлайна строка не считается потерянной"
+        );
+        let due = store.outbox_due_unacked(31_000, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, id);
+        assert_eq!(due[0].attempts, 1);
+        assert_eq!(due[0].created_at_ms, 1000);
+        assert!(!due[0].has_retry_frame, "кадр не сохраняли");
+
+        // Подтверждение доставки убирает строку из выборки.
+        store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
+        assert!(store.outbox_due_unacked(99_999, 10).unwrap().is_empty());
+    }
+
+    /// Дубль delivery-ACK не должен ни менять статус второй раз, ни
+    /// откатывать его: `outbox_mark_delivered` гасит повтор своим
+    /// `WHERE status IN (...)`. Класс багов SIM-FIND-4 (идемпотентность дублей).
+    #[test]
+    fn duplicate_delivery_ack_is_idempotent() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        store.outbox_promote_to_in_flight_until(id, 31_000).unwrap();
+
+        store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
+        let after_first = store.outbox_get(id).unwrap().unwrap();
+        store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
+        let after_second = store.outbox_get(id).unwrap().unwrap();
+
+        assert_eq!(after_first.status, Status::DeliveredLxmf);
+        assert_eq!(after_second.status, Status::DeliveredLxmf);
+        assert_eq!(after_second.attempts, after_first.attempts);
+    }
+
+    /// Rotate secure-сессии (A-S4c2): старый шифротекст новой сессией не
+    /// откроется ⇒ кадры к этому peer'у сбрасываются, а к другим — нет.
+    #[test]
+    fn clear_retry_frames_is_scoped_to_dest() {
+        let store = Store::open_in_memory().unwrap();
+        let mine = store.outbox_insert([1; 16], b"a", 1000).unwrap();
+        let other = store.outbox_insert([2; 16], b"b", 1000).unwrap();
+        store
+            .outbox_set_retry_frame(mine, b"frame-a", 2, &[0xA1; 16])
+            .unwrap();
+        store
+            .outbox_set_retry_frame(other, b"frame-b", 2, &[0xB2; 16])
+            .unwrap();
+
+        assert_eq!(store.outbox_clear_retry_frames([1; 16]).unwrap(), 1);
+        assert!(store.outbox_retry_frame(mine).unwrap().is_none());
+        assert!(store.outbox_retry_frame(other).unwrap().is_some());
+        // msg_hash переживает сброс — ACK на уже улетевший кадр всё ещё
+        // найдёт строку (сообщение могло дойти прямо перед rotate).
+        let (found, _) = store.outbox_by_msg_hash(&[0xA1; 16]).unwrap().unwrap();
+        assert_eq!(found, mine);
+    }
+
+    /// Рестарт приложения не должен отдавать строки secure-очереди
+    /// opportunistic-реплею: у них пустой `payload`, и тот честно, но фатально
+    /// пометил бы их `dead`. Именно так «в пути» превращалось в «не доставлено»
+    /// при первом же перезапуске.
+    #[test]
+    fn resurrect_skips_delivery_queue_rows() {
+        let store = Store::open_in_memory().unwrap();
+        let queued = store.outbox_insert([1; 16], b"", 1000).unwrap();
+        let plain = store.outbox_insert([2; 16], b"wire", 1000).unwrap();
+        store
+            .outbox_set_retry_frame(queued, b"ct", 2, &[0xC3; 16])
+            .unwrap();
+        store
+            .outbox_promote_to_in_flight_until(queued, 5000)
+            .unwrap();
+        store
+            .outbox_promote_to_in_flight_until(plain, 5000)
+            .unwrap();
+
+        assert_eq!(store.outbox_resurrect_in_flight(9_000).unwrap(), 1);
+        assert_eq!(
+            store.outbox_get(queued).unwrap().unwrap().status,
+            Status::InFlight,
+            "строка очереди остаётся за delivery-тиком",
+        );
+        assert_eq!(
+            store.outbox_get(plain).unwrap().unwrap().status,
+            Status::Pending,
+            "обычная строка по-прежнему воскресает",
+        );
+    }
+
+    /// Пир вернулся ⇒ его строки готовы немедленно, но счётчик попыток не
+    /// растёт (иначе каждый announce раздувал бы backoff), и чужие строки
+    /// не трогаются.
+    #[test]
+    fn redrive_pulls_only_target_peer_without_bumping_attempts() {
+        let store = Store::open_in_memory().unwrap();
+        let mine = store.outbox_insert([1; 16], b"a", 1000).unwrap();
+        let other = store.outbox_insert([2; 16], b"b", 1000).unwrap();
+        // `has_unacked` считает только строки secure-очереди (с `msg_hash`) —
+        // обычные outbox-строки принадлежат opportunistic-пути.
+        store
+            .outbox_set_retry_frame(mine, b"ct", 2, &[0xD4; 16])
+            .unwrap();
+        store
+            .outbox_promote_to_in_flight_until(mine, 3_600_000)
+            .unwrap();
+        store
+            .outbox_promote_to_in_flight_until(other, 3_600_000)
+            .unwrap();
+        let attempts_before = store.outbox_get(mine).unwrap().unwrap().attempts;
+
+        assert_eq!(store.outbox_redrive_unacked([1; 16], 50_000).unwrap(), 1);
+        let due = store.outbox_due_unacked(50_000, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, mine);
+        assert_eq!(
+            due[0].attempts, attempts_before,
+            "re-drive — не новая попытка"
+        );
+        assert!(store.outbox_has_unacked([1; 16]).unwrap());
+        assert!(
+            !store.outbox_has_unacked([2; 16]).unwrap(),
+            "обычная outbox-строка в secure-очередь не считается",
+        );
+
+        // Повторный re-drive на уже-готовой строке ничего не меняет.
+        assert_eq!(store.outbox_redrive_unacked([1; 16], 50_000).unwrap(), 0);
+    }
+
+    #[test]
+    fn reschedule_keeps_row_in_flight_and_grows_attempts() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; 16], b"a", 1000).unwrap();
+        store.outbox_promote_to_in_flight_until(id, 5_000).unwrap();
+
+        assert!(store.outbox_reschedule_unacked(id, 65_000).unwrap());
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.status, Status::InFlight, "в pending не уходим");
+        assert_eq!(e.attempts, 2);
+        assert_eq!(e.next_attempt_at_ms, 65_000);
+        assert!(store.outbox_due_unacked(64_999, 10).unwrap().is_empty());
+
+        // Доставленную строку переносить уже нечего.
+        store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
+        assert!(!store.outbox_reschedule_unacked(id, 99_000).unwrap());
     }
 
     #[test]

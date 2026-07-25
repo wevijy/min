@@ -246,6 +246,8 @@ class MinService : Service() {
         // транспорта. Rust-дефолт ON, но без re-push выбор OFF не пережил бы
         // рестарт узла. No-op для off-ветки (узел стоит → NotRunning best-effort).
         MinApp.from(this).setBackgroundDeliveryAsync(MinApp.from(this).backgroundDelivery)
+        // MSGR-DELIVERY: та же логика для исходящей половины («Досылка в фоне»).
+        MinApp.from(this).setBackgroundResendAsync(MinApp.from(this).backgroundResend)
         // MSGR-PROFILE: re-push self-статуса активной identity после (ре)старта
         // узла (иначе announce нёс бы пустой статус до ручного edit).
         MinApp.from(this).pushProfileStatusAsync()

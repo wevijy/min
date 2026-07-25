@@ -145,6 +145,11 @@
     <string name="s_scrsec_sub">Блокировать скриншоты, запись экрана и превью в «Недавних» для меня самого</string>
     <string name="s_bg_delivery">Доставка в фоне</string>
     <string name="s_bg_delivery_sub">Не терять сообщения, пришедшие пока приложение свёрнуто — они зашифрованно копятся и доезжают при возврате</string>
+    <!-- MSGR-DELIVERY: исходящая половина фоновой работы + отметки о прочтении. -->
+    <string name="s_bg_resend">Досылка в фоне</string>
+    <string name="s_bg_resend_sub">Дописывать неотправленное, пока приложение свёрнуто — сообщение уедет само, как только собеседник появится в сети</string>
+    <string name="s_read_receipts">Отметки о прочтении</string>
+    <string name="s_read_receipts_sub">Показывать собеседникам, что вы прочитали их сообщения. Если выключить, вы тоже не будете видеть отметки на своих</string>
 
     <!-- net settings -->
     <string name="net_title">Сеть</string>
@@ -156,20 +161,14 @@
     <string name="net_nearby_label">Рядом</string>
     <string name="net_transport_off_hint">Включите Wi-Fi или Bluetooth, чтобы находить устройства рядом</string>
 
-    <string name="net_prop_label">Ретрансляторы</string>
     <string name="net_nodes_label">Узлы подключения</string>
     <string name="net_node_add">Добавить узел</string>
     <string name="net_node_connected">Подключён</string>
     <string name="net_node_local_saved">Локальный · сохранён</string>
     <string name="net_node_saved">Сохранён</string>
-    <string name="net_relay_body">Хранят сообщения, пока получатель не в сети, и доставляют позже. Пробуются по порядку — перетащите, чтобы сменить приоритет.</string>
-    <string name="net_relay_add">Добавить ретранслятор</string>
-    <string name="net_relay_active">Активен · приоритет %1$d</string>
-    <string name="net_relay_standby">Резервный · приоритет %1$d</string>
     <string name="net_add_confirm">Добавить</string>
     <string name="net_add_cancel">Отмена</string>
     <string name="net_prop_body">Хранит сообщения, пока получатель офлайн, и доставляет позже. Вставьте hex-адрес ноды (32 символа) или оставьте пустым.</string>
-    <string name="net_prop_hint">32 hex-символа адреса propagation-ноды</string>
     <string name="net_prop_save">Сохранить</string>
     <string name="net_prop_invalid">Нужно 32 hex-символа (0–9, a–f)</string>
     <string name="net_prop_saved">Сохранено</string>
@@ -236,6 +235,12 @@
     <string name="chat_reply">Ответить</string>
     <string name="chat_reply_cancel">Отменить ответ</string>
     <string name="chat_reply_quoted">Цитируемое сообщение</string>
+    <!-- MSGR-DELIVERY: состояния исходящего сообщения (озвучка значка + подпись). -->
+    <string name="msg_status_pending">В пути</string>
+    <string name="msg_status_delivered">Доставлено</string>
+    <string name="msg_status_read">Прочитано</string>
+    <string name="msg_status_failed">Не доставлено</string>
+    <string name="msg_retry_hint">Нажмите, чтобы отправить снова</string>
     <string name="chat_block_contact">Заблокировать</string>
     <string name="chat_rename_contact">Переименовать</string>
     <string name="chat_rename_dialog_title">Переименовать контакт</string>

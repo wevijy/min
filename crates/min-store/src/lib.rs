@@ -337,6 +337,7 @@ impl Store {
             (17, include_str!("migrations/0017_attachments.sql")),
             (18, include_str!("migrations/0018_roster_blocks.sql")),
             (19, include_str!("migrations/0019_known_dest_prekey.sql")),
+            (20, include_str!("migrations/0020_delivery_retry.sql")),
         ];
         for &(version, sql) in MIGRATIONS {
             if current < version {
@@ -583,7 +584,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 19);
+        assert_eq!(v, 20);
     }
 
     #[test]
@@ -645,7 +646,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 19);
+        assert_eq!(v, 20);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -677,7 +678,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 19);
+        assert_eq!(v, 20);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
@@ -716,7 +717,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 19);
+        assert_eq!(v, 20);
         // Колонки content/title существуют и NULL для legacy строки.
         let content: Option<Vec<u8>> = s
             .conn
@@ -769,7 +770,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 19);
+        assert_eq!(v, 20);
         // Старые данные v3 выжили.
         let payload: Vec<u8> = s
             .conn
@@ -830,7 +831,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 19);
+        assert_eq!(v, 20);
         // Старые v4-строки выжили.
         let payload: Vec<u8> = s
             .conn
@@ -905,7 +906,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 19);
+        assert_eq!(v, 20);
         // Старая v13-строка mls_state выжила.
         let mls_blob: Vec<u8> = s
             .conn
@@ -989,7 +990,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 19);
+        assert_eq!(v, 20);
         // Старая строка выжила, новая колонка = NULL (точечный lookup + load_all).
         assert!(s.known_dest_prekey([0x22u8; 16]).unwrap().is_none());
         let loaded = s.known_dest_load_all().unwrap();

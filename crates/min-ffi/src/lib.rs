@@ -3759,6 +3759,40 @@ impl NodeApi {
         Ok(())
     }
 
+    /// MSGR-DELIVERY (SIM-FIND-8): ручной повтор недоставленного сообщения.
+    ///
+    /// Воскрешает СУЩЕСТВУЮЩУЮ строку очереди по `send_id` — тот же пузырь в
+    /// UI, тот же транспорт, что у оригинала. Раньше кнопка «Повторить» звала
+    /// обычный `send_lxmf`, из-за чего повтор secure-сообщения молча уходил
+    /// opportunistic-путём. Статус приедет обычными `SendReceipt`-событиями.
+    pub async fn outbox_resend(&self, send_id: String) -> Result<(), FfiError> {
+        self.dispatch_command(CoreCommand::ResendOutbox { send_id })
+            .await
+    }
+
+    /// MSGR-DELIVERY (SIM-FIND-8): Privacy-тоггл «Досылка в фоне» —
+    /// зеркало [`Self::set_background_delivery`] для ИСХОДЯЩИХ. `true` ⇒
+    /// очередь неподтверждённых сообщений досылается и при свёрнутом
+    /// приложении (пересылается сохранённый шифротекст, device-DEK не нужен);
+    /// `false` ⇒ повторы ждут возвращения в приложение. Android — источник
+    /// истины (prefs), re-push на старте узла + при смене тогла.
+    /// Fire-and-forget, как у соседа.
+    pub async fn set_background_resend(&self, enabled: bool) -> Result<(), FfiError> {
+        let guard = self.state.lock().await;
+        if let Some(state) = guard.as_ref() {
+            state
+                .commands_tx
+                .try_send(CoreCommand::SetBackgroundResend { enabled })
+                .map_err(|e| match e {
+                    mpsc::error::TrySendError::Full(_) => {
+                        FfiError::Transport("command buffer full".to_string())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+                })?;
+        }
+        Ok(())
+    }
+
     /// MSGR-PROFILE: обновить self-статус в live announce `app_data`.
     /// Fire-and-forget по образцу `set_background_delivery`: команда
     /// перехватывается в `node_loop`, пересобирает `announce_app_data`, и

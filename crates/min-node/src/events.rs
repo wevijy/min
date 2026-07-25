@@ -493,6 +493,21 @@ pub enum NodeCommand {
     /// `background_delivery`), НЕ в `handle_command`. См.
     /// `plans/sealed-inbound-spool.md` (M3).
     SetBackgroundDelivery { enabled: bool },
+    /// MSGR-DELIVERY (SIM-FIND-8): зеркало [`Self::SetBackgroundDelivery`] для
+    /// ИСХОДЯЩИХ. `true` ⇒ delivery-тик досылает очередь и при свёрнутом
+    /// приложении: он пересылает сохранённый MLS-шифротекст, device-DEK ему не
+    /// нужен. `false` ⇒ повторы ждут возвращения в приложение (сообщение
+    /// остаётся «в пути», TTL очереди не тикает впустую — истечение тоже
+    /// откладывается, чтобы не объявить «не доставлено» без последней попытки).
+    /// Источник истины — Android prefs, re-push на старте узла + при смене.
+    /// Перехватывается в `node_loop`, НЕ в `handle_command`.
+    SetBackgroundResend { enabled: bool },
+    /// MSGR-DELIVERY (SIM-FIND-8): ручной повтор из UI («Повторить» на пузыре
+    /// «не доставлено»). Воскрешает СУЩЕСТВУЮЩУЮ строку очереди по `send_id`
+    /// вместо новой отправки — раньше кнопка звала обычный `send`, из-за чего
+    /// сообщение уходило opportunistic-путём, молча теряя secure-транспорт.
+    /// Перехватывается в `node_loop` (нужен owned Store), НЕ в `handle_command`.
+    ResendOutbox { send_id: String },
     /// MSGR-PROFILE: обновить self-статус в live announce `app_data`.
     /// Перехватывается в `node_loop` (mirror [`Self::SetBackgroundDelivery`]) —
     /// мутирует loop-local `profile_status` и пересобирает `announce_app_data`
@@ -804,6 +819,13 @@ pub struct LxmfOutcome {
     /// `outbox_mark_read_to`, НЕ эмитит `LxmfReceived`. Unverified
     /// read-receipt'ы отвергаются (`from_parsed` обнуляет).
     pub read_to: Option<f64>,
+    /// MSGR-DELIVERY: подтверждение доставки (`lxmf.delivery_ack`).
+    /// `Some(msg_hash)` + пустой content+title ⇒ meta-сообщение: node.rs
+    /// помечает строку очереди доставленной, НЕ эмитит `LxmfReceived` и НЕ
+    /// отвечает своим ACK'ом (иначе петля). Unverified ACK'и отвергаются
+    /// (`from_parsed` обнуляет — иначе чужой подписью можно было бы
+    /// остановить повторы, то есть заглушить доставку).
+    pub delivery_ack: Option<[u8; 16]>,
     /// MSGR-REACT: реакция-ссылка (`lxmf.reaction`). `Some(ReactionRef)`+
     /// пустой content+title ⇒ meta-сообщение: node.rs применит к
     /// outbox/inbox через `*_set_reaction(Theirs)`, НЕ эмитит
@@ -986,6 +1008,7 @@ impl LxmfOutcome {
                 image: lxmf.image,
                 files: lxmf.files,
                 read_to: lxmf.read_to,
+                delivery_ack: lxmf.delivery_ack,
                 reaction: lxmf.reaction,
                 channel_id: lxmf.channel_id,
                 edit_ref: lxmf.edit_ref,
@@ -1024,6 +1047,7 @@ impl LxmfOutcome {
                 image: None,
                 files: Vec::new(),
                 read_to: None,
+                delivery_ack: None,
                 reaction: None,
                 channel_id: None,
                 edit_ref: None,

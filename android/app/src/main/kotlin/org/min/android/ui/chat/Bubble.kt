@@ -343,12 +343,23 @@ fun Bubble(
                     style = MaterialTheme.typography.labelSmall,
                 )
                 if (mine) {
-                    // MSGR-READ + IFACE-BACKING: blue ✓✓ для прочитанных
-                    // (readAtMs != null) — только если showRead; красное =
-                    // FAILED; серое = SENDING. Минимальный режим
-                    // (!deliveryDetailed) гасит зелёное «доставлено» в
-                    // нейтральное (FAILED/SENDING сохраняются).
+                    // MSGR-DELIVERY: четыре различимых состояния вместо одной
+                    // галочки, менявшей только оттенок (серый/зелёный/синий
+                    // «чек» пользователь читал как один и тот же значок):
+                    //   ⏳ в пути · ✓ доставлено · ✓✓ прочитано · ⚠ не доставлено.
+                    // «Доставлено» приходит подтверждением от устройства
+                    // адресата (min:ack), «в пути» держится, пока сообщение
+                    // лежит в очереди — в том числе когда собеседник офлайн.
+                    // MSGR-READ + IFACE-BACKING: ✓✓ показываем только при
+                    // showRead; минимальный режим (!deliveryDetailed) гасит
+                    // зелёное «доставлено» в нейтральное.
                     val read = showRead && msg.readAtMs != null
+                    val icon = when {
+                        msg.status == MsgStatus.FAILED -> MinIcons.Warning
+                        msg.status == MsgStatus.SENDING -> MinIcons.Clock
+                        read -> MinIcons.Check2
+                        else -> MinIcons.Check1
+                    }
                     val c = when {
                         msg.status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
                         msg.status == MsgStatus.SENDING -> MaterialTheme.minColors.text2
@@ -356,11 +367,28 @@ fun Bubble(
                         deliveryDetailed -> MaterialTheme.minColors.ok
                         else -> MaterialTheme.minColors.text2
                     }
-                    val desc =
-                        if (read) "READ"
-                        else msg.status.name
+                    val desc = when {
+                        msg.status == MsgStatus.FAILED ->
+                            stringResource(R.string.msg_status_failed)
+                        msg.status == MsgStatus.SENDING ->
+                            stringResource(R.string.msg_status_pending)
+                        read -> stringResource(R.string.msg_status_read)
+                        else -> stringResource(R.string.msg_status_delivered)
+                    }
+                    // «Не доставлено» подписываем словами: одного значка мало,
+                    // чтобы понять, что сообщение не дошло и по нему можно
+                    // нажать. Остальные состояния остаются значком (подпись у
+                    // каждого сообщения была бы шумом) — их читает screen
+                    // reader через contentDescription.
+                    if (msg.status == MsgStatus.FAILED) {
+                        Text(
+                            desc,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                     Icon(
-                        MinIcons.Check2,
+                        icon,
                         contentDescription = desc,
                         tint = c,
                         modifier = Modifier.size(13.dp),

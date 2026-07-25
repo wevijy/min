@@ -49,6 +49,9 @@ fun PrivacySettingsScreen(
     var selfScr by remember { mutableStateOf(MinApp.from(ctx).selfScreenSecurity) }
     // FT-net4 bug-2/7: «Доставка в фоне» (default ON).
     var bgDelivery by remember { mutableStateOf(MinApp.from(ctx).backgroundDelivery) }
+    // MSGR-DELIVERY: «Досылка в фоне» (исходящие) + «Отметки о прочтении».
+    var bgResend by remember { mutableStateOf(MinApp.from(ctx).backgroundResend) }
+    var readReceipts by remember { mutableStateOf(MinApp.from(ctx).sendReadReceipts) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -93,6 +96,30 @@ fun PrivacySettingsScreen(
                 MinApp.from(ctx).backgroundDelivery = on
                 MinApp.from(ctx).setBackgroundDeliveryAsync(on)
                 bgDelivery = on
+            }
+            ToggleRow(
+                MinIcons.Send,
+                MaterialTheme.colorScheme.primary,
+                R.string.s_bg_resend,
+                R.string.s_bg_resend_sub,
+                bgResend,
+            ) { on ->
+                // MSGR-DELIVERY: зеркало «Доставки в фоне» для исходящих.
+                MinApp.from(ctx).backgroundResend = on
+                MinApp.from(ctx).setBackgroundResendAsync(on)
+                bgResend = on
+            }
+            ToggleRow(
+                MinIcons.Check2,
+                MaterialTheme.minColors.accent,
+                R.string.s_read_receipts,
+                R.string.s_read_receipts_sub,
+                readReceipts,
+            ) { on ->
+                // MSGR-DELIVERY: гейт стоит на отправке (NodeViewModel), живой
+                // узел уведомлять не нужно — команду мы просто не пошлём.
+                MinApp.from(ctx).sendReadReceipts = on
+                readReceipts = on
             }
         }
     }

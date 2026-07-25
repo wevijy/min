@@ -16,7 +16,7 @@ use min_transport::{IncomingPacket, Transport, TransportEvent};
 use rand::Rng;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use zeroize::Zeroizing;
 
 use crate::announce_rate::{AnnounceRateLimiter, IncomingPerSourceLimiter};
@@ -81,6 +81,12 @@ struct PendingSecureSend {
     image: Option<(String, Vec<u8>)>,
     files: Vec<(String, Vec<u8>)>,
     enqueued_at: tokio::time::Instant,
+    /// MSGR-DELIVERY: LXMF wire-timestamp, зафиксированный при постановке в
+    /// очередь. Тот же самый используется при КАЖДОЙ попытке отправки —
+    /// иначе повтор строил бы другой wire, с другим хэшем, и ACK на прежний
+    /// уже не нашёл бы строку. Он же ложится в `lxmf_timestamp_f64`
+    /// (cursor отметок о прочтении).
+    wire_ts: f64,
 }
 
 /// Pending path-разрешение для одного destination. Phase 3d: несколько
@@ -201,6 +207,37 @@ fn lr_retransmit_due(
     attempts < RATCHET_LR_MAX_ATTEMPTS
         && now.saturating_duration_since(last_sent)
             >= RATCHET_LR_RETRANSMIT_BASE * (1u32 << attempts)
+}
+
+/// MSGR-DELIVERY (SIM-FIND-8): политика надёжной доставки 1-1, собранная один
+/// раз из `[outbox]`-секции конфига и протянутая по send-пути. Отдельный тип
+/// вместо двух `i64`-параметров в и без того длинных сигнатурах — и чтобы
+/// арифметика дедлайнов жила в одном месте, а не размазывалась по call-сайтам.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DeliveryPolicy {
+    /// Сколько ждём delivery-ACK, прежде чем считать отправку потерянной.
+    unacked_deadline_ms: i64,
+    /// Сколько сообщение живёт в очереди до честного «не доставлено».
+    queue_ttl_ms: i64,
+}
+
+impl DeliveryPolicy {
+    pub(crate) fn from_config(c: &crate::config::OutboxConfig) -> Self {
+        Self {
+            unacked_deadline_ms: (c.unacked_deadline_secs as i64).saturating_mul(1000),
+            queue_ttl_ms: (c.queue_ttl_secs as i64).saturating_mul(1000),
+        }
+    }
+
+    /// Момент, после которого молчание считается потерей отправки.
+    fn ack_deadline_at(&self, now_ms: i64) -> i64 {
+        now_ms.saturating_add(self.unacked_deadline_ms)
+    }
+
+    /// Исчерпан ли TTL очереди для строки, поставленной в `created_at_ms`.
+    fn queue_expired(&self, created_at_ms: i64, now_ms: i64) -> bool {
+        now_ms.saturating_sub(created_at_ms) >= self.queue_ttl_ms
+    }
 }
 
 /// A-S4c2-miss-resume: TTL ожидания path-resolution для отложенного
@@ -1222,6 +1259,14 @@ fn emit_lxmf_or_apply_receipt(
 ) {
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if is_meta {
+        // MSGR-DELIVERY (SIM-FIND-8): подтверждение доставки нашего сообщения.
+        // Идёт ПЕРВЫМ среди meta-веток и всегда `return` — ACK не должен ни
+        // попасть в историю, ни (главное) породить ответный ACK: петля из двух
+        // узлов, бесконечно подтверждающих подтверждения, легко бы возникла.
+        if let Some(msg_hash) = lxmf.delivery_ack {
+            apply_incoming_delivery_ack(tx, store, lxmf.source_hash, msg_hash);
+            return;
+        }
         if let Some(read_to_f64) = lxmf.read_to {
             let now = clock.unix_ms_i64();
             match store.outbox_mark_read_to(lxmf.source_hash, read_to_f64, now) {
@@ -1441,6 +1486,63 @@ fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
 /// Пробуем outbox первым — более частый сценарий. Эмитит ReactionApplied
 /// независимо от count (UI прикладывает оптимистично; count=0 = legacy
 /// row без lxmf_ts).
+/// MSGR-DELIVERY (SIM-FIND-8): применить входящее подтверждение доставки.
+///
+/// `msg_hash` присылает получатель ПОСЛЕ того, как расшифровал и записал наше
+/// сообщение, поэтому переход сразу в терминальный `DeliveredLxmf` — «лежит у
+/// адресата», а не «долетели байты».
+///
+/// Идемпотентность (класс SIM-FIND-4): `outbox_mark_delivered` не понижает
+/// статус (`WHERE status IN (...)`), поэтому дубль ACK'а — тихий no-op. Событие
+/// при этом эмитим повторно: оно однозначно (`Delivered`), а UI применяет его
+/// идемпотентно; молчать было бы хуже — первое событие могло потеряться на
+/// стыке с перезапуском UI.
+///
+/// Неизвестный `msg_hash` (строку уже вычистил retention, либо ACK на чужое) —
+/// debug и выход, без ошибки: это не аномалия, а нормальная гонка с GC.
+fn apply_incoming_delivery_ack(
+    tx: &Option<EventSink>,
+    store: &min_store::Store,
+    peer_hash: [u8; 16],
+    msg_hash: [u8; 16],
+) {
+    let found = match store.outbox_by_msg_hash(&msg_hash) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!(error = %e, "MSGR-DELIVERY: lookup по msg_hash сорвался — ACK потерян");
+            return;
+        }
+    };
+    let Some((outbox_id, send_id)) = found else {
+        debug!(
+            peer = %hex::encode(peer_hash),
+            msg_hash = %hex::encode(msg_hash),
+            "MSGR-DELIVERY: ACK на неизвестную строку (retention/чужое) — игнор",
+        );
+        return;
+    };
+    if let Err(e) = store.outbox_mark_delivered(outbox_id, min_store::outbox::ProofKind::Lxmf) {
+        warn!(error = %e, outbox_id, "MSGR-DELIVERY: mark_delivered сорвался");
+        return;
+    }
+    debug!(
+        peer = %hex::encode(peer_hash),
+        outbox_id,
+        "MSGR-DELIVERY: доставлено (ACK получателя)",
+    );
+    if let Some(send_id) = send_id {
+        emit(
+            tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Delivered {
+                    kind: ProofKind::Lxmf,
+                },
+            },
+        );
+    }
+}
+
 fn apply_incoming_reaction(
     clock: Clock,
     tx: &Option<EventSink>,
@@ -1867,6 +1969,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // god-сигнатуру `handle_command`).
     let mut background_delivery = true;
 
+    // MSGR-DELIVERY (SIM-FIND-8): зеркало `background_delivery` для ИСХОДЯЩИХ.
+    // ВКЛ ⇒ delivery-тик досылает очередь и при свёрнутом приложении (запертом
+    // DEK) — он пересылает сохранённый шифротекст, ключ ему не нужен. ВЫКЛ ⇒
+    // повторы ждут возвращения в приложение. Отдельный тумблер (решение
+    // 2026-07-25), дефолт ON; мутируется `NodeCommand::SetBackgroundResend`.
+    let mut background_resend = true;
+
     // MSGR-PROFILE: self-профиль (display-name + status) в announce app_data.
     // `identity_name` фиксируется на старте; `profile_status` — loop-local,
     // мутируется `NodeCommand::SetProfileStatus` (перехват в cmd-арме ниже,
@@ -1909,6 +2018,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut outbox_tick =
         tokio::time::interval(Duration::from_secs(config.outbox.tick_interval_secs.max(1)));
     outbox_tick.tick().await;
+    // MSGR-DELIVERY (SIM-FIND-8): политика надёжной доставки 1-1 — один раз из
+    // конфига, дальше по значению (Copy) в send-путь и delivery-тик.
+    let delivery_policy = DeliveryPolicy::from_config(&config.outbox);
     let mut proof_gc_tick = tokio::time::interval(Duration::from_secs(60));
     proof_gc_tick.tick().await;
     let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
@@ -2089,6 +2201,40 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         info!(enabled, "FT-net4: background_delivery toggle применён");
                                                         continue;
                                                     }
+                                                    // MSGR-DELIVERY: тумблер досылки исходящих в фоне
+                                                    // (mirror SetBackgroundDelivery — loop-local, читается
+                                                    // только delivery-тиком).
+                                                    if let NodeCommand::SetBackgroundResend { enabled } = command {
+                                                        background_resend = enabled;
+                                                        info!(enabled, "MSGR-DELIVERY: background_resend toggle применён");
+                                                        continue;
+                                                    }
+                                                    // MSGR-DELIVERY: ручной повтор — воскрешаем строку
+                                                    // очереди; отправит ближайший delivery-тик тем же
+                                                    // путём, что и оригинал (без понижения транспорта).
+                                                    if let NodeCommand::ResendOutbox { send_id } = command {
+                                                        let now_ms = clock.unix_ms_i64();
+                                                        match store.outbox_revive_for_resend(&send_id, now_ms) {
+                                                            Ok(Some(id)) => {
+                                                                info!(outbox_id = id, %send_id,
+                                                                    "MSGR-DELIVERY: ручной повтор — строка воскрешена");
+                                                                emit(&events_tx, NodeEvent::SendReceipt {
+                                                                    send_id,
+                                                                    status: SendStatus::Queued,
+                                                                });
+                                                            }
+                                                            Ok(None) => {
+                                                                // Строки нет либо она уже доставлена —
+                                                                // повторять нечего (не ошибка: пользователь
+                                                                // мог нажать на устаревшем экране).
+                                                                debug!(%send_id,
+                                                                    "MSGR-DELIVERY: повтор без подходящей строки");
+                                                            }
+                                                            Err(e) => warn!(error = %e, %send_id,
+                                                                "MSGR-DELIVERY: повтор не удался"),
+                                                        }
+                                                        continue;
+                                                    }
                                                     // MSGR-PROFILE: обновить self-статус → пересобрать
                                                     // announce_app_data (mirror SetBackgroundDelivery: loop-local,
                                                     // перехват до god-сигнатуры handle_command). Следующий
@@ -2138,6 +2284,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             &link_registry,
                                                             &transport,
                                                             &events_tx,
+                                                            // Explicit P1a-путь outbox-строки не заводит
+                                                            // ⇒ ни истории, ни повтора (UI на него больше
+                                                            // не ходит — шлёт через SendLxmf).
+                                                            None,
+                                                            None,
+                                                            delivery_policy,
                                                         )
                                                         .await;
                                                         store = st;
@@ -2199,6 +2351,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             &mut pending_ratchet_links,
                                                             &mut pending_secure_establish,
                                                             &path_table,
+                                                            delivery_policy,
                                                         )
                                                         .await;
                                                         store = st;
@@ -2662,6 +2815,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     }
                                                     Err(e) => warn!(error = %e, "outbox_list_pending failed on tick"),
                                                 }
+                                                // MSGR-DELIVERY (SIM-FIND-8): очередь secure 1-1 живёт в
+                                                // `in_flight` (её строки opportunistic-путь трогать не
+                                                // должен) ⇒ отдельный проход по неподтверждённым.
+                                                let (st, reg) = delivery_tick(
+                                                    clock, delivery_policy, background_resend, &me,
+                                                    store, ratchet_registry, &link_registry,
+                                                    &transport, &events_tx,
+                                                )
+                                                .await;
+                                                store = st;
+                                                ratchet_registry = reg;
                                             }
 
                                             _ = secure_flush_tick.tick() => {
@@ -2701,6 +2865,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 &link_registry,
                                                                 &transport,
                                                                 &events_tx,
+                                                                Some(item.outbox_id),
+                                                                Some(item.wire_ts),
+                                                                delivery_policy,
                                                             )
                                                             .await;
                                                             store = st;
@@ -2789,20 +2956,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     continue;
                                                                 }
                                                             }
-                                                            if let Err(e) =
-                                                                store.outbox_mark_dead(item.outbox_id, "secure establish timeout")
-                                                            {
-                                                                warn!(error = %e, outbox_id = item.outbox_id,
-                                                                    "P1b: mark_dead on establish-timeout failed");
-                                                            }
-                                                            emit(&events_tx, NodeEvent::SendReceipt {
-                                                                send_id: item.send_id,
-                                                                status: SendStatus::Failed {
-                                                                    reason: "secure session establish timeout \
-                                                                             (fail-closed, no opportunistic fallback)"
-                                                                        .into(),
-                                                                },
-                                                            });
+                                                            // MSGR-DELIVERY (SIM-FIND-8): раньше здесь было
+                                                            // mark_dead + Failed — сообщение умирало через
+                                                            // 30 секунд только потому, что адресат ещё не
+                                                            // появился в сети. Это и давало «45/45 потеряно»
+                                                            // в churn-сценариях. Теперь строка остаётся в
+                                                            // долговременной очереди (она уже in_flight):
+                                                            // delivery-тик поднимет сессию по announce
+                                                            // адресата и дошлёт, а «не доставлено»
+                                                            // наступит только по TTL очереди.
+                                                            // Из памяти запись уходит — тело живёт в строке.
+                                                            debug!(
+                                                                outbox_id = item.outbox_id,
+                                                                peer = %hex::encode(dest),
+                                                                "MSGR-DELIVERY: establish не успел — сообщение остаётся в очереди",
+                                                            );
                                                         }
                                                     }
                                                 }
@@ -3060,6 +3228,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             .await;
                                                                         }
                                                                     }
+                                                                    // MSGR-DELIVERY (SIM-FIND-8): peer снова в
+                                                                    // сети ⇒ его строки очереди становятся
+                                                                    // готовыми немедленно, не дожидаясь
+                                                                    // backoff'а (иначе сообщение лежало бы час
+                                                                    // после его возвращения через минуту).
+                                                                    redrive_delivery_queue(
+                                                                        &store,
+                                                                        outcome.destination_hash,
+                                                                        clock.unix_ms_i64(),
+                                                                    );
                                                                     // SIM-FIND-9: peer вернулся (его announce)
                                                                     // при in-flight LR — ре-шлём сохранённый LR
                                                                     // сразу, не дожидаясь RATCHET_LINK_TTL-
@@ -3092,9 +3270,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     // TTL-sweep'ом до возврата peer'а) — новый
                                                                     // establish, очередь дренится flush-тиком.
                                                                     {
+                                                                        // MSGR-DELIVERY (SIM-FIND-8): очередь
+                                                                        // теперь бывает и durable — строки
+                                                                        // пережили и уход пира, и наш рестарт.
+                                                                        // Без этого условия повтор упирался бы
+                                                                        // в мёртвый Link: сессия отвалилась
+                                                                        // вместе с уходом адресата, а поднять
+                                                                        // её было некому.
                                                                         let has_queue = pending_secure_send
                                                                             .get(&outcome.destination_hash)
-                                                                            .is_some_and(|q| !q.is_empty());
+                                                                            .is_some_and(|q| !q.is_empty())
+                                                                            || store
+                                                                                .outbox_has_unacked(
+                                                                                    outcome.destination_hash,
+                                                                                )
+                                                                                .unwrap_or(false);
                                                                         let in_flight = pending_secure_establish
                                                                             .contains_key(&outcome.destination_hash)
                                                                             || pending_ratchet_links.values().any(|p| {
@@ -3224,6 +3414,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     link_registry.note_inbound(
                                                                                         &link_id, clock.now(),
                                                                                     );
+                                                                                    // MSGR-DELIVERY: подтверждения,
+                                                                                    // накопленные за разбор пачки
+                                                                                    // (peer_dest, msg_hash). Шлём ПОСЛЕ
+                                                                                    // цикла — encrypt_app требует
+                                                                                    // owned store/registry, а внутри
+                                                                                    // они заняты обходом actions.
+                                                                                    let mut pending_acks: Vec<([u8; 16], [u8; 16])> = Vec::new();
                                                                                     for a in actions {
                                                                                         match a {
                                                                                             RatchetAction::SendOnLink {
@@ -3247,6 +3444,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                             RatchetAction::Established {
                                                                                                 dest_hash, role,
                                                                                             } => {
+                                                                                                // MSGR-DELIVERY (SIM-FIND-8):
+                                                                                                // сессия с пиром установлена
+                                                                                                // ЗАНОВО ⇒ сохранённые кадры
+                                                                                                // сделаны прежним ratchet'ом и
+                                                                                                // принадлежат прошлой эпохе MLS —
+                                                                                                // получатель их отвергнет
+                                                                                                // («Wrong Epoch»). Сбрасываем,
+                                                                                                // чтобы delivery-тик перешифровал
+                                                                                                // из строки текущей сессией.
+                                                                                                if let Err(e) = store
+                                                                                                    .outbox_clear_retry_frames(dest_hash)
+                                                                                                {
+                                                                                                    warn!(error = %e,
+                                                                                                        "MSGR-DELIVERY: сброс кадров после establish не удался");
+                                                                                                }
                                                                                                 emit(&events_tx,
                                                                                                     NodeEvent::SecureSessionEstablished {
                                                                                                         dest_hash, role,
@@ -3261,8 +3473,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                                     });
                                                                                             }
                                                                                             RatchetAction::DecryptedApp {
-                                                                                                dest_hash: _, plaintext,
+                                                                                                dest_hash: peer_dest, plaintext,
                                                                                             } => {
+                                                                                                // MSGR-DELIVERY: хэш ровно того
+                                                                                                // подписанного wire'а, который
+                                                                                                // хэшировал отправитель.
+                                                                                                let msg_hash = min_identity::truncated_hash(&plaintext);
                                                                                                 if let Some(lxmf) =
                                                                                                     crate::handlers::ingest_link_lxmf(
         clock,
@@ -3275,6 +3491,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                                         None,
                                                                                                     )
                                                                                                 {
+                                                                                                    // MSGR-DELIVERY (SIM-FIND-8):
+                                                                                                    // сообщение легло на диск
+                                                                                                    // (inbox либо sealed-спул при
+                                                                                                    // запертом DEK) ⇒ подтверждаем.
+                                                                                                    // Условия: тело непустое (meta —
+                                                                                                    // read/react/typing — в очереди
+                                                                                                    // отправителя не лежат), подпись
+                                                                                                    // проверена, и это не сам ACK
+                                                                                                    // (иначе петля подтверждений).
+                                                                                                    let is_body = !(lxmf.content.is_empty()
+                                                                                                        && lxmf.title.is_empty());
+                                                                                                    if is_body
+                                                                                                        && lxmf.verified
+                                                                                                        && lxmf.delivery_ack.is_none()
+                                                                                                    {
+                                                                                                        pending_acks.push((peer_dest, msg_hash));
+                                                                                                    }
                                                                                                     let relay_pkts =
                                                                                                         prepare_relay_packets(
                                 clock,
@@ -3319,6 +3552,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                                 }
                                                                                             }
                                                                                         }
+                                                                                    }
+                                                                                    if !pending_acks.is_empty() {
+                                                                                        let (st, reg) = send_delivery_acks(
+                                                                                            pending_acks, clock, &me, store,
+                                                                                            ratchet_registry, &link_registry,
+                                                                                            &transport,
+                                                                                        )
+                                                                                        .await;
+                                                                                        store = st;
+                                                                                        ratchet_registry = reg;
                                                                                     }
                                                                                 }
                                                                                 Err(e) => {
@@ -4687,8 +4930,12 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
     pending_secure_establish: &mut HashMap<[u8; 16], tokio::time::Instant>,
     path_table: &PathTable,
+    delivery: DeliveryPolicy,
 ) -> (min_store::Store, RatchetRegistry) {
     let now_ms = clock.unix_ms_i64();
+    // MSGR-DELIVERY: wire-timestamp фиксируется ОДИН раз на сообщение и
+    // переживает все попытки — см. `PendingSecureSend::wire_ts`.
+    let wire_ts = clock.unix_secs_f64();
     // 0. Early fail-closed size-gate для вложений: крупное 1-1 вложение по
     //    secure = Resource-over-secure-Link = carry (не реализовано) → честный
     //    Failed СРАЗУ, НЕ поднимая напрасно Link/ratchet и не оставляя outbox-
@@ -4726,7 +4973,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             return (store, registry);
         }
     }
-    // 1. Персист (empty payload) + promote in_flight.
+    // 1. Персист + promote in_flight с ACK-дедлайном (MSGR-DELIVERY).
     let f0 = files.first();
     let outbox_id = match store.outbox_insert_full(min_store::outbox::OutboxInsertFull {
         send_id: &send_id,
@@ -4741,7 +4988,11 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         now_ms,
         expires_at_ms: ttl_deadline(now_ms, ttl_secs),
         reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
-        lxmf_timestamp_f64: None,
+        // MSGR-DELIVERY: раньше здесь была `None` — из-за чего secure-строки
+        // не матчились cursor'ом отметок о прочтении (`outbox_mark_read_to`
+        // пропускает строки без timestamp'а). Теперь тот же ts, что уходит
+        // в wire.
+        lxmf_timestamp_f64: Some(wire_ts),
         image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
         image_type: image.as_ref().map(|(t, _)| t.as_str()),
         file_name: f0.map(|(n, _)| n.as_bytes()),
@@ -4762,15 +5013,19 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             return (store, registry);
         }
     };
-    // in_flight ⇒ steady-state outbox_tick (list_pending) её не трогает; только
-    // startup-resurrect вернёт в pending → replay → mark_dead (empty payload).
-    if let Err(e) = store.outbox_promote_to_in_flight(outbox_id) {
+    // MSGR-DELIVERY: in_flight с дедлайном ACK'а. `payload` остаётся пустым
+    // (opportunistic-replay такую строку не отправит — fail-closed якорь
+    // P1b цел), но байты для ПОВТОРА кладёт `handle_send_secure` в
+    // `retry_frame` сразу после успешного encrypt'а. По истечении дедлайна
+    // строку подхватывает delivery-тик (`outbox_due_unacked`).
+    if let Err(e) =
+        store.outbox_promote_to_in_flight_until(outbox_id, delivery.ack_deadline_at(now_ms))
+    {
         warn!(error = %e, outbox_id, "P1b: promote_to_in_flight failed");
     }
 
     // 2. Established уже сейчас → secure-send немедленно (тот же путь, что P1a
-    //    opt-in SendLxmfSecure). Outbox-строка (empty payload, in_flight)
-    //    остаётся маркером; secure delivery-proof/receipts = отдельный слайс.
+    //    opt-in SendLxmfSecure).
     if registry.is_established(&recipient_hash) {
         return handle_send_secure(
             clock,
@@ -4788,6 +5043,9 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             link_registry,
             transport,
             events_tx,
+            Some(outbox_id),
+            Some(wire_ts),
+            delivery,
         )
         .await;
     }
@@ -4805,6 +5063,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         image,
         files,
         enqueued_at: tokio::time::Instant::now(),
+        wire_ts,
     });
     emit(
         events_tx,
@@ -4850,6 +5109,351 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     (store, registry)
 }
 
+/// MSGR-DELIVERY: всё, что нужно для повторной отправки сохранённого кадра.
+/// Собирается синхронно (ссылки на `Store`/`RatchetRegistry` не `Sync`,
+/// держать их через `.await` нельзя), затем уходит в broadcast.
+struct QueuedResend {
+    frame: Vec<u8>,
+    flags: u8,
+    link_id: [u8; 16],
+    link_key: [u8; 64],
+    my_dir: u8,
+}
+
+/// MSGR-DELIVERY (SIM-FIND-8): сколько строк очереди обрабатываем за один тик.
+/// Ограничение против длинной блокирующей пачки на старте после долгого офлайна
+/// (каждая строка = MLS-encrypt либо broadcast); недообработанные подождут
+/// следующего тика — их дедлайн уже в прошлом, порядок сохраняется по
+/// `next_attempt_at_ms, id`.
+const DELIVERY_TICK_BATCH: usize = 32;
+
+/// MSGR-DELIVERY (SIM-FIND-8): тик надёжной доставки 1-1.
+///
+/// Разбирает `in_flight`-строки, по которым не пришёл ACK к дедлайну, и решает
+/// судьбу каждой:
+/// 1. истёк TTL очереди → `dead` + честный `Failed` (в UI «не доставлено»);
+/// 2. сессии с пиром нет (он офлайн) → отложить с backoff'ом; вернётся раньше
+///    по его announce (`redrive_delivery_queue`);
+/// 3. есть сессия и сохранённый кадр → переслать кадр и отложить дедлайн.
+///
+/// Пересылается именно сохранённый MLS-шифротекст, а не свежее шифрование:
+/// тело лежит в sealed-колонке и при запертом DEK недоступно, а «Досылка в
+/// фоне» должна работать со свёрнутым приложением. Link-обёртка при этом
+/// пересобирается на АКТУАЛЬНОМ Link'е — старый умер вместе с уходом пира.
+#[allow(clippy::too_many_arguments)]
+async fn delivery_tick<T: Transport>(
+    clock: Clock,
+    delivery: DeliveryPolicy,
+    background_resend: bool,
+    me: &PrivateIdentity,
+    mut store: min_store::Store,
+    mut registry: RatchetRegistry,
+    link_registry: &LinkRegistry,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+) -> (min_store::Store, RatchetRegistry) {
+    let now_ms = clock.unix_ms_i64();
+    let due = match store.outbox_due_unacked(now_ms, DELIVERY_TICK_BATCH) {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(error = %e, "MSGR-DELIVERY: выборка неподтверждённых сорвалась");
+            return (store, registry);
+        }
+    };
+    if due.is_empty() {
+        return (store, registry);
+    }
+    // Приложение свёрнуто (DEK заперт) и пользователь выключил досылку в фоне —
+    // тик молчит целиком. Истечение TTL тоже ждёт: пометить «не доставлено», не
+    // сделав последней попытки, было бы враньём в пользу пессимизма.
+    if store.is_locked() && !background_resend {
+        return (store, registry);
+    }
+    for row in due {
+        if delivery.queue_expired(row.created_at_ms, now_ms) {
+            if let Err(e) = store.outbox_mark_dead(row.id, DELIVERY_EXPIRED_REASON) {
+                warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: mark_dead сорвался");
+                continue;
+            }
+            info!(
+                outbox_id = row.id,
+                peer = %hex::encode(row.dest_hash),
+                attempts = row.attempts,
+                "MSGR-DELIVERY: истёк срок очереди — не доставлено",
+            );
+            if let Some(send_id) = row.send_id.clone() {
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: DELIVERY_EXPIRED_REASON.into(),
+                        },
+                    },
+                );
+            }
+            continue;
+        }
+
+        // Повтор ПЕРЕШИФРОВЫВАЕТ, а не пересылает сохранённый кадр, когда ключ
+        // доступен. Причина не в удобстве: сохранённый шифротекст занимает
+        // фиксированное поколение ratchet'а, а пока сообщение лежит в очереди,
+        // к тому же адресату уходят новые — и приёмник продвигает своё
+        // состояние вперёд. Старое поколение выходит за окно допустимого
+        // рассинхрона (`out_of_order_tolerance`) и отвергается: в замерах
+        // 282 пересылки кадров давали ~6 доставок. Свежее шифрование всегда
+        // попадает в голову ratchet'а. Кадр остаётся запасным путём для
+        // запертого ключа — там перешифровать нечем.
+        let can_reencrypt = !store.is_locked() && registry.is_established(&row.dest_hash);
+        if can_reencrypt {
+            let (st, reg) = reencrypt_and_send_queued(
+                clock,
+                delivery,
+                row.id,
+                me,
+                store,
+                registry,
+                link_registry,
+                transport,
+                events_tx,
+            )
+            .await;
+            store = st;
+            registry = reg;
+            continue;
+        }
+        // Всё чтение состояния — до `.await`: `&Store`/`&RatchetRegistry` не
+        // `Sync`, и удержание ссылки через await сделало бы future узлового
+        // цикла не-`Send` (он уходит в `tokio::spawn`).
+        let resend: Option<QueuedResend> = if row.has_retry_frame {
+            registry
+                .established_link_id(&row.dest_hash)
+                .and_then(|link_id| {
+                    let (frame, flags) = store.outbox_retry_frame(row.id).ok().flatten()?;
+                    let key = link_registry.derived_key(&link_id)?;
+                    let dir = link_registry.get(&link_id).map(|s| s.role.tx_dir())?;
+                    Some(QueuedResend {
+                        frame,
+                        flags,
+                        link_id,
+                        link_key: key,
+                        my_dir: dir,
+                    })
+                })
+        } else {
+            None
+        };
+        if let Some(r) = resend {
+            let wrapped = wrap_for_ratchet(&r.frame, &r.link_id, r.my_dir, r.flags, &r.link_key);
+            let pkt = DataPacket::new_for_link(r.link_id, wrapped, min_packet::CONTEXT_RATCHET);
+            transport.broadcast(pkt.to_bytes()).await;
+            debug!(
+                outbox_id = row.id,
+                peer = %hex::encode(row.dest_hash),
+                attempts = row.attempts,
+                "MSGR-DELIVERY: повтор отправки",
+            );
+        }
+        // Откладываем в любом случае: и после пересылки (ждём ACK), и когда
+        // переслать нечем (пир офлайн / кадр сброшен ре-ключом). Backoff растёт
+        // по `attempts`, поэтому «пир офлайн неделю» не превращается в
+        // непрерывный радиошум.
+        let next_at = now_ms.saturating_add(delivery_backoff_ms(row.attempts));
+        if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
+            warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: reschedule сорвался");
+        }
+    }
+    (store, registry)
+}
+
+/// MSGR-DELIVERY (SIM-FIND-8): собрать сообщение из строки очереди заново и
+/// отправить по текущей сессии.
+///
+/// Нужно там, где переслать сохранённый шифротекст нельзя: сообщение встало в
+/// очередь до появления сессии, либо кадр сброшен ре-ключом. Требует
+/// разблокированного device-DEK — тело лежит в sealed-колонках.
+///
+/// Wire собирается с ИСХОДНЫМ `lxmf_timestamp_f64`, поэтому повторная сборка
+/// байт-идентична первой (Ed25519 детерминирован) — `msg_hash` совпадёт с
+/// прежним, и ACK на любую из попыток закроет строку.
+#[allow(clippy::too_many_arguments)]
+async fn reencrypt_and_send_queued<T: Transport>(
+    clock: Clock,
+    delivery: DeliveryPolicy,
+    outbox_id: i64,
+    me: &PrivateIdentity,
+    store: min_store::Store,
+    registry: RatchetRegistry,
+    link_registry: &LinkRegistry,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+) -> (min_store::Store, RatchetRegistry) {
+    let row = match store.outbox_get(outbox_id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return (store, registry),
+        Err(e) => {
+            warn!(error = %e, outbox_id, "MSGR-DELIVERY: строка очереди не читается");
+            return (store, registry);
+        }
+    };
+    // Без исходного timestamp'а пересборка дала бы другой wire (и другой хэш),
+    // так что ACK уже не нашёл бы строку. Такие строки (legacy, до v20) просто
+    // доживут до TTL — молча ломать сопоставление хуже, чем честно не доставить.
+    let Some(wire_ts) = row.lxmf_timestamp_f64 else {
+        debug!(
+            outbox_id,
+            "MSGR-DELIVERY: строка без wire-timestamp — пропуск"
+        );
+        return (store, registry);
+    };
+    let Some(content) = row.content.clone() else {
+        return (store, registry);
+    };
+    let send_id = row.send_id.clone().unwrap_or_else(generate_replay_send_id);
+    let files = match (row.file_name.clone(), row.file_bytes.clone()) {
+        (Some(n), Some(b)) => vec![(String::from_utf8_lossy(&n).into_owned(), b)],
+        _ => Vec::new(),
+    };
+    let image = match (row.image_type.clone(), row.image_bytes.clone()) {
+        (Some(t), Some(b)) => Some((t, b)),
+        _ => None,
+    };
+    // ttl восстанавливаем из expires_at (обратная операция `ttl_deadline`).
+    let ttl_secs = row
+        .expires_at_ms
+        .map(|exp| ((exp - row.created_at_ms).max(0) / 1000) as u32)
+        .filter(|t| *t > 0);
+    handle_send_secure(
+        clock,
+        send_id,
+        row.dest_hash,
+        row.title.clone().unwrap_or_default(),
+        content,
+        ttl_secs,
+        row.reply_quote
+            .as_deref()
+            .map(|q| String::from_utf8_lossy(q).into_owned()),
+        image,
+        files,
+        me,
+        store,
+        registry,
+        link_registry,
+        transport,
+        events_tx,
+        Some(outbox_id),
+        Some(wire_ts),
+        delivery,
+    )
+    .await
+}
+
+/// MSGR-DELIVERY: причина в `last_error` и в `Failed`-событии по истечении TTL.
+/// Пользовательская формулировка, а не техническая: строка доезжает до UI.
+const DELIVERY_EXPIRED_REASON: &str = "не доставлено: истёк срок ожидания";
+
+/// MSGR-DELIVERY: пауза до следующей попытки. Переиспользует существующую
+/// кривую `min_store::retry::next_backoff` (30 с → 1 ч + jitter). Отличие от
+/// её контракта одно: исчерпание `MAX_ATTEMPTS` НЕ означает сдаться — сдаёмся
+/// только по TTL очереди (иначе она молча умирала бы через ~5 часов вместо
+/// выбранных 7 суток), поэтому дальше просто идём с потолочным интервалом.
+fn delivery_backoff_ms(attempts: u32) -> i64 {
+    min_store::retry::next_backoff(attempts)
+        .unwrap_or(min_store::retry::MAX)
+        .as_millis() as i64
+}
+
+/// MSGR-DELIVERY (SIM-FIND-8): пир объявился — подтянуть его строки очереди
+/// НЕМЕДЛЕННО, не дожидаясь backoff'а. Без этого сообщение, отложенное на час,
+/// пролежало бы час, хотя адресат вернулся в сеть через минуту: именно так
+/// выглядела «потеря» в churn-сценариях симуляции.
+///
+/// Тот же приём, что SIM-FIND-9 применил к in-flight LR (`d3905e9`), только
+/// для очереди сообщений.
+fn redrive_delivery_queue(store: &min_store::Store, peer_dest: [u8; 16], now_ms: i64) {
+    match store.outbox_redrive_unacked(peer_dest, now_ms) {
+        Ok(0) => {}
+        Ok(n) => debug!(
+            peer = %hex::encode(peer_dest),
+            rows = n,
+            "MSGR-DELIVERY: пир вернулся — очередь подтянута",
+        ),
+        Err(e) => warn!(error = %e, "MSGR-DELIVERY: re-drive очереди сорвался"),
+    }
+}
+
+/// MSGR-DELIVERY (SIM-FIND-8): разослать накопленные подтверждения доставки
+/// поверх тех же secure-сессий, по которым пришли подтверждаемые сообщения.
+///
+/// ACK — обычное «пустое» LXMF-сообщение с `min:ack`, зашифрованное тем же
+/// ratchet'ом, что и тело ⇒ наблюдателю на wire оно неотличимо от короткого
+/// сообщения, а адрес и содержимое подтверждения не утекают.
+///
+/// Best-effort по построению: потерянный ACK не теряет сообщение — отправитель
+/// просто повторит по дедлайну, а получатель на дубль ответит новым ACK'ом
+/// (`outbox_mark_delivered` идемпотентен). Поэтому любая осечка здесь — `warn`,
+/// а не ошибка: единственное следствие — лишний повтор.
+async fn send_delivery_acks<T: Transport>(
+    acks: Vec<([u8; 16], [u8; 16])>,
+    clock: Clock,
+    me: &PrivateIdentity,
+    mut store: min_store::Store,
+    mut registry: RatchetRegistry,
+    link_registry: &LinkRegistry,
+    transport: &T,
+) -> (min_store::Store, RatchetRegistry) {
+    for (peer_dest, msg_hash) in acks {
+        if !registry.is_established(&peer_dest) {
+            debug!(
+                peer = %hex::encode(peer_dest),
+                "MSGR-DELIVERY: сессия ушла до отправки ACK — отправитель повторит",
+            );
+            continue;
+        }
+        let ack_wire =
+            min_lxmf::build_delivery_ack(me, peer_dest, clock.unix_secs_f64(), &msg_hash);
+        let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
+            let r = registry.encrypt_app(&peer_dest, &ack_wire, &mut store);
+            (r, store, registry)
+        })
+        .await
+        .expect("delivery-ACK encrypt blocking task panicked");
+        store = st_back;
+        registry = reg_back;
+        let Ok(RatchetAction::SendOnLink {
+            link_id,
+            wrapper_flags,
+            plain,
+        }) = res
+        else {
+            warn!(
+                peer = %hex::encode(peer_dest),
+                "MSGR-DELIVERY: encrypt ACK не дал SendOnLink — пропуск",
+            );
+            continue;
+        };
+        let (Some(link_key), Some(my_dir)) = (
+            link_registry.derived_key(&link_id),
+            link_registry.get(&link_id).map(|s| s.role.tx_dir()),
+        ) else {
+            warn!(
+                link = %hex::encode(link_id),
+                "MSGR-DELIVERY: Link умер до отправки ACK — отправитель повторит",
+            );
+            continue;
+        };
+        let wrapped = wrap_for_ratchet(&plain, &link_id, my_dir, wrapper_flags, &link_key);
+        let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
+        transport.broadcast(pkt.to_bytes()).await;
+        debug!(
+            peer = %hex::encode(peer_dest),
+            msg_hash = %hex::encode(msg_hash),
+            "MSGR-DELIVERY: ACK отправлен",
+        );
+    }
+    (store, registry)
+}
+
 /// A-S4c2 secure-send (`NodeCommand::SendLxmfSecure`), вынесен из
 /// `handle_command`: MLS encrypt + CAS-save синхронны и тяжёлые ⇒ уходят в
 /// `spawn_blocking`, которому нужны owned `Store`/`RatchetRegistry`
@@ -4887,6 +5491,14 @@ async fn handle_send_secure<T: Transport>(
     link_registry: &LinkRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
+    // MSGR-DELIVERY: строка очереди, которую эта отправка обслуживает.
+    // `None` — explicit-путь `NodeCommand::SendLxmfSecure` (P1a opt-in),
+    // он outbox-строку не заводит ⇒ повторять нечего.
+    outbox_id: Option<i64>,
+    // MSGR-DELIVERY: зафиксированный wire-timestamp (см. `PendingSecureSend`).
+    // `None` ⇒ взять текущее время (explicit-путь без очереди).
+    wire_ts: Option<f64>,
+    delivery: DeliveryPolicy,
 ) -> (min_store::Store, RatchetRegistry) {
     if !registry.is_established(&recipient_hash) {
         emit(
@@ -4905,7 +5517,7 @@ async fn handle_send_secure<T: Transport>(
     // Build signed LXMF wire — тот же builder, что opportunistic
     // (`build_with_attachments`), ⇒ байт-идентичный симметричный wire
     // (receive-side `ingest_link_lxmf` уже парсит ttl/reply/attach).
-    let timestamp = clock.unix_secs_f64();
+    let timestamp = wire_ts.unwrap_or_else(|| clock.unix_secs_f64());
     let lxmf_wire = min_lxmf::build_with_attachments(
         me,
         recipient_hash,
@@ -4936,6 +5548,45 @@ async fn handle_send_secure<T: Transport>(
                              (Resource-over-secure-Link не реализован)"
                         .into(),
                 },
+            },
+        );
+        return (store, registry);
+    }
+    // MSGR-DELIVERY: ключ сопоставления delivery-ACK'а со строкой очереди.
+    // Считается ДО encrypt'а (дальше `lxmf_wire` уезжает в spawn_blocking);
+    // получатель выведет тот же хэш из расшифрованного тела.
+    let msg_hash = min_identity::truncated_hash(&lxmf_wire);
+    // Пишем хэш СРАЗУ, не дожидаясь успешного шифрования: он же метит строку
+    // как принадлежащую secure-очереди, а по этой метке announce вернувшегося
+    // адресата решает поднимать сессию. Пока запись стояла после encrypt'а,
+    // сообщения из offline-окна оставались без метки — и очередь к вернувшемуся
+    // адресату не оживала вовсе.
+    if let Some(id) = outbox_id {
+        if let Err(e) = store.outbox_set_msg_hash(id, &msg_hash) {
+            warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: msg_hash не записан");
+        }
+    }
+    // MSGR-DELIVERY (SIM-FIND-8): Link к адресату мёртв (он ушёл из сети) —
+    // НЕ шифруем. Тот же принцип, что у size-gate выше: `encrypt_app`
+    // проворачивает ratchet, и поколение, потраченное на отправку в никуда,
+    // получатель потом пропустит. Пока адресата нет, десятки таких поколений
+    // уводят стороны за окно допустимого рассинхрона, и даже дошедший позже
+    // шифротекст уже не открывается — ровно это оставляло churn-сообщения
+    // недоставленными. Строка очереди просто ждёт: delivery-тик зашифрует её
+    // текущей сессией, когда адресат вернётся.
+    let link_alive = registry
+        .established_link_id(&recipient_hash)
+        .is_some_and(|lid| link_registry.derived_key(&lid).is_some());
+    if !link_alive && outbox_id.is_some() {
+        debug!(
+            peer = %hex::encode(recipient_hash),
+            "MSGR-DELIVERY: Link мёртв — откладываем шифрование до возвращения адресата",
+        );
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Sending,
             },
         );
         return (store, registry);
@@ -4980,35 +5631,50 @@ async fn handle_send_secure<T: Transport>(
         );
         return (store, registry);
     };
-    let Some(link_key) = link_registry.derived_key(&link_id) else {
-        emit(
-            events_tx,
-            NodeEvent::SendReceipt {
-                send_id,
-                status: SendStatus::Failed {
-                    reason: format!(
-                        "link {} session не активна (teardown?)",
-                        hex::encode(link_id)
-                    ),
-                },
-            },
-        );
-        return (store, registry);
-    };
-    // S4: dir = tx_dir нашей роли в Link (anti-reflection).
-    let Some(my_dir) = link_registry.get(&link_id).map(|s| s.role.tx_dir()) else {
-        emit(
-            events_tx,
-            NodeEvent::SendReceipt {
-                send_id,
-                status: SendStatus::Failed {
-                    reason: format!(
-                        "link {} session gone after key fetch (teardown?)",
-                        hex::encode(link_id)
-                    ),
-                },
-            },
-        );
+    // MSGR-DELIVERY (SIM-FIND-8): сохраняем всё нужное для повтора СРАЗУ после
+    // успешного шифрования — до проверок живости Link'а. Порядок принципиален:
+    // именно в churn-сценарии Link уже мёртв (адресат ушёл), и при сохранении
+    // «перед broadcast'ом» функция выходила по guard'у раньше, чем кадр
+    // попадал в строку. Ratchet при этом уже провернулся, то есть сообщение
+    // было потеряно безвозвратно — ровно те «45/45 молча» из симуляции.
+    //
+    // `plain` = MLS PrivateMessage, уже шифротекст для адресата, поэтому
+    // колонка не sealed и читается при запертом DEK (фоновая досылка).
+    // Link-обёртка (`wrap_for_ratchet`) намеренно НЕ сохраняется: она привязана
+    // к конкретному `link_id` и умирает вместе с Link'ом — повтор соберёт её
+    // на актуальном. `msg_hash` считается от подписанного LXMF-wire, то есть
+    // получатель выведет тот же хэш из расшифрованного тела и вернёт в ACK'е.
+    if let Some(id) = outbox_id {
+        if let Err(e) = store.outbox_set_retry_frame(id, &plain, wrapper_flags, &msg_hash) {
+            warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: retry-кадр не сохранён — повтор будет требовать re-encrypt");
+        }
+        // Перевод в in_flight нужен строкам из очереди `pending_secure_send`
+        // (они остались pending с момента постановки); для только что
+        // промоученных это no-op по `WHERE status='pending'`.
+        let deadline = delivery.ack_deadline_at(clock.unix_ms_i64());
+        if let Err(e) = store.outbox_promote_to_in_flight_until(id, deadline) {
+            warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: promote failed");
+        }
+    }
+    // Link мёртв (teardown / адресат ушёл). Для строки очереди это НЕ провал:
+    // кадр сохранён, delivery-тик поднимет сессию по announce адресата и
+    // дошлёт. Честный `Failed` остаётся только для explicit-пути без строки —
+    // там повторять действительно нечего.
+    let link_alive = link_registry
+        .derived_key(&link_id)
+        .zip(link_registry.get(&link_id).map(|s| s.role.tx_dir()));
+    let Some((link_key, my_dir)) = link_alive else {
+        let status = if outbox_id.is_some() {
+            SendStatus::Sending
+        } else {
+            SendStatus::Failed {
+                reason: format!(
+                    "link {} session не активна (teardown?)",
+                    hex::encode(link_id)
+                ),
+            }
+        };
+        emit(events_tx, NodeEvent::SendReceipt { send_id, status });
         return (store, registry);
     };
     let wrapped = wrap_for_ratchet(&plain, &link_id, my_dir, wrapper_flags, &link_key);
@@ -5516,6 +6182,18 @@ async fn handle_command<T: Transport>(
                 false,
                 "SetBackgroundDelivery должен перехватываться в node_loop"
             );
+        }
+        NodeCommand::SetBackgroundResend { .. } => {
+            // MSGR-DELIVERY: тоже перехватывается в node_loop (mirror
+            // SetBackgroundDelivery) — арм только для exhaustiveness.
+            debug_assert!(
+                false,
+                "SetBackgroundResend должен перехватываться в node_loop"
+            );
+        }
+        NodeCommand::ResendOutbox { .. } => {
+            // MSGR-DELIVERY: перехватывается в node_loop (нужен owned Store).
+            debug_assert!(false, "ResendOutbox должен перехватываться в node_loop");
         }
         NodeCommand::SetProfileStatus { .. } => {
             // MSGR-PROFILE: перехватывается в node_loop до dispatch (мутирует
@@ -7979,6 +8657,16 @@ mod tests {
     use min_store::roster::RosterPolicy;
     use tokio::sync::mpsc;
 
+    /// MSGR-DELIVERY: meta-LXMF «доставлено» — пустые content/title,
+    /// verified (SEC-5 обнулил бы ack на неверифицированном).
+    fn fake_outcome_delivery_ack(source_hash: [u8; 16], msg_hash: [u8; 16]) -> LxmfOutcome {
+        let mut o = fake_outcome_channel(source_hash, "", b"");
+        o.channel_id = None;
+        o.content = Vec::new();
+        o.delivery_ack = Some(msg_hash);
+        o
+    }
+
     fn fake_outcome_channel(
         source_hash: [u8; 16],
         roster_id_hex: &str,
@@ -7991,6 +8679,7 @@ mod tests {
             content: content.to_vec(),
             verified: true,
             reply_quote: None,
+            delivery_ack: None,
             image: None,
             files: Vec::new(),
             read_to: None,
@@ -8175,6 +8864,7 @@ mod tests {
             content: Vec::new(),
             verified,
             reply_quote: None,
+            delivery_ack: None,
             image: None,
             files: Vec::new(),
             read_to: None,
@@ -8220,6 +8910,7 @@ mod tests {
             content: Vec::new(),
             verified: true,
             reply_quote: None,
+            delivery_ack: None,
             image: None,
             files: Vec::new(),
             read_to: None,
@@ -8295,6 +8986,118 @@ mod tests {
             other => panic!("ожидали ChannelPostReceived, получили {other:?}"),
         }
         assert!(rx.try_recv().is_err(), "должно быть ровно одно событие");
+    }
+
+    /// MSGR-DELIVERY: очередь сдаётся ТОЛЬКО по TTL. Контракт
+    /// `retry::next_backoff` (None после MAX_ATTEMPTS) здесь намеренно не
+    /// применяется — иначе 7-дневная очередь умирала бы через ~5 часов.
+    #[test]
+    fn delivery_backoff_grows_and_never_gives_up() {
+        let first = super::delivery_backoff_ms(1);
+        let later = super::delivery_backoff_ms(4);
+        assert!(
+            first > 0 && later > first,
+            "backoff растёт: {first} → {later}"
+        );
+        let cap = min_store::retry::MAX.as_millis() as i64;
+        for attempts in [min_store::retry::MAX_ATTEMPTS, 1_000, u32::MAX] {
+            let ms = super::delivery_backoff_ms(attempts);
+            assert_eq!(
+                ms, cap,
+                "после исчерпания попыток идём потолочным интервалом, а не сдаёмся",
+            );
+        }
+    }
+
+    #[test]
+    fn queue_ttl_boundary_is_inclusive() {
+        let p = super::DeliveryPolicy::from_config(&crate::config::OutboxConfig {
+            tick_interval_secs: 10,
+            unacked_deadline_secs: 30,
+            queue_ttl_secs: 60,
+        });
+        assert_eq!(p.ack_deadline_at(1_000), 31_000);
+        assert!(!p.queue_expired(0, 59_999));
+        assert!(p.queue_expired(0, 60_000));
+    }
+
+    /// MSGR-DELIVERY (SIM-FIND-8): входящий ACK переводит строку очереди в
+    /// «доставлено» и адресует событие нужному пузырю по `send_id`.
+    /// Дубль ACK'а статус не меняет (идемпотентность класса SIM-FIND-4).
+    #[test]
+    fn delivery_ack_marks_row_delivered_and_is_idempotent() {
+        let me = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let peer = [0x42u8; 16];
+        let msg_hash = [0x9Fu8; 16];
+        let id = store
+            .outbox_insert_full(min_store::outbox::OutboxInsertFull {
+                send_id: "snd-1",
+                dest_hash: peer,
+                payload: &[],
+                title: None,
+                content: b"hi",
+                now_ms: 1_000,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: None,
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
+            })
+            .unwrap();
+        store
+            .outbox_set_retry_frame(id, b"ct", 2, &msg_hash)
+            .unwrap();
+        store.outbox_promote_to_in_flight_until(id, 31_000).unwrap();
+
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let sink = Some(EventSink::test(tx.clone()));
+        let outcome = fake_outcome_delivery_ack(peer, msg_hash);
+        emit_lxmf_or_apply_receipt(Clock::real(), &sink, &store, &me, outcome);
+
+        match rx.try_recv().expect("должно прийти событие") {
+            NodeEvent::SendReceipt { send_id, status } => {
+                assert_eq!(send_id, "snd-1");
+                assert!(matches!(status, crate::SendStatus::Delivered { .. }));
+            }
+            other => panic!("ожидали SendReceipt, получили {other:?}"),
+        }
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().status,
+            min_store::outbox::Status::DeliveredLxmf,
+        );
+
+        // Дубль: статус тот же, откатов нет.
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &sink,
+            &store,
+            &me,
+            fake_outcome_delivery_ack(peer, msg_hash),
+        );
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().status,
+            min_store::outbox::Status::DeliveredLxmf,
+        );
+    }
+
+    /// ACK на неизвестный хэш (строку вычистил retention / чужое подтверждение)
+    /// — тихий no-op, без события и без паники.
+    #[test]
+    fn delivery_ack_for_unknown_hash_is_silent_noop() {
+        let me = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            fake_outcome_delivery_ack([0x11u8; 16], [0xEEu8; 16]),
+        );
+        assert!(rx.try_recv().is_err(), "события быть не должно");
     }
 
     #[test]
@@ -8651,6 +9454,7 @@ mod tests {
             image: None,
             files: Vec::new(),
             enqueued_at: tokio::time::Instant::now(),
+            wire_ts: 1.0,
         };
 
         let sent = Arc::new(Mutex::new(Vec::new()));

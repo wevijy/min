@@ -29,6 +29,8 @@ toml = "0.9.6"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# Только для примера-раннера: опциональный RUST_LOG-вывод узловых слоёв.
+tracing-subscriber = { workspace = true }
 
 [[example]]
 name = "run_scenario"

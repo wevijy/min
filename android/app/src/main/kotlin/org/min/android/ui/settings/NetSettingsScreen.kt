@@ -2,7 +2,6 @@ package org.min.android.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,15 +33,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.MinApp
-import org.min.android.NodeConfig
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
@@ -64,9 +60,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     val app = remember { MinApp.from(ctx) }
 
     var nodes by remember { mutableStateOf(app.nodeAddresses) }
-    var relays by remember { mutableStateOf(app.relayNodes) }
     var addNodeOpen by remember { mutableStateOf(false) }
-    var addRelayOpen by remember { mutableStateOf(false) }
 
     // Активный TCP-узел = lastNodeAddress при включённом tcpOn (зелёная точка).
     val activeNode = if (ui.tcpOn) app.lastNodeAddress?.trim() else null
@@ -131,54 +125,13 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 )
             }
 
-            // ── РЕТРАНСЛЯТОРЫ ───────────────────────────────────────────
-            SectionLabel(stringResource(R.string.net_prop_label), count = relays.size)
-            Text(
-                stringResource(R.string.net_relay_body),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-            )
-            val density = LocalDensity.current
-            val rowPx = with(density) { ROW_HEIGHT.toPx() }
-            Column(
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surface)
-                    // Drag-reorder на уровне контейнера (стабильный pointerInput, не
-                    // per-row — иначе своп пересоздавал бы жест). Y пальца → индекс.
-                    .pointerInput(relays.size) {
-                        var from = -1
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { off -> from = (off.y / rowPx).toInt() },
-                            onDragEnd = { from = -1 },
-                            onDragCancel = { from = -1 },
-                            onDrag = { change, _ ->
-                                if (from !in relays.indices) return@detectDragGesturesAfterLongPress
-                                val to = (change.position.y / rowPx).toInt()
-                                if (to != from && to in relays.indices) {
-                                    relays = relays.toMutableList().apply {
-                                        add(to, removeAt(from))
-                                    }
-                                    app.relayNodes = relays
-                                    from = to
-                                }
-                            },
-                        )
-                    },
-            ) {
-                relays.forEachIndexed { i, hex ->
-                    RelayRow(
-                        hex = hex,
-                        priority = i + 1,
-                        active = i == 0,
-                        onDelete = {
-                            relays = relays.filterNot { it == hex }
-                            app.relayNodes = relays
-                        },
-                    )
-                }
-                AddRow(stringResource(R.string.net_relay_add)) { addRelayOpen = true }
-            }
+            // MSGR-DELIVERY (решение 2026-07-25): секция «Ретрансляторы»
+            // убрана. Она обещала больше, чем делала: список с приоритетами и
+            // drag-reorder, из которого бэкенд использовал только первый адрес,
+            // а сменить его без перезапуска узла всё равно было нельзя. Роль
+            // хранилища офлайн-сообщений позже возьмут обычные min-node узлы.
+            // Rust/FFI/config.toml не тронуты — ПК-узлы настраиваются как
+            // прежде, а возврат UI будет чисто Kotlin-правкой.
             Spacer(Modifier.height(20.dp))
         }
     }
@@ -194,20 +147,6 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 nodes = nodes + v.trim()
                 app.nodeAddresses = nodes
                 addNodeOpen = false
-            },
-        )
-    }
-    if (addRelayOpen) {
-        AddDialog(
-            title = stringResource(R.string.net_relay_add),
-            hint = stringResource(R.string.net_prop_hint),
-            keyboard = KeyboardType.Ascii,
-            validate = { NodeConfig.isValidNodeHex(it.trim()) && it.trim() !in relays },
-            onDismiss = { addRelayOpen = false },
-            onConfirm = { v ->
-                relays = relays + v.trim()
-                app.relayNodes = relays
-                addRelayOpen = false
             },
         )
     }
@@ -291,70 +230,6 @@ private fun NodeRow(
     }
 }
 
-@Composable
-private fun RelayRow(
-    hex: String,
-    priority: Int,
-    active: Boolean,
-    onDelete: () -> Unit,
-) {
-    val sub = stringResource(
-        if (active) R.string.net_relay_active else R.string.net_relay_standby,
-        priority,
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(ROW_HEIGHT)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        DragHandle()
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                truncateHex(hex),
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                sub,
-                color = if (active) MaterialTheme.minColors.ok else MaterialTheme.minColors.text3,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        DeleteButton(onDelete)
-    }
-}
-
-/** hex32 → `74da52b0aceb8e0a…f8409243` (первые/последние 8). */
-private fun truncateHex(hex: String): String =
-    if (hex.length > 20) "${hex.take(8)}…${hex.takeLast(8)}" else hex
-
-/** ⠿ — две колонки по три точки. */
-@Composable
-private fun DragHandle() {
-    Column(
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-        modifier = Modifier.size(width = 16.dp, height = 24.dp)
-            .padding(vertical = 2.dp),
-    ) {
-        repeat(3) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                repeat(2) {
-                    Box(
-                        modifier = Modifier
-                            .size(3.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.minColors.text3),
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun DeleteButton(onClick: () -> Unit) {

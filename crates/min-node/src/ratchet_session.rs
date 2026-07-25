@@ -273,6 +273,18 @@ impl RatchetRegistry {
         matches!(self.entries.get(peer_dest), Some(Entry::Established { .. }))
     }
 
+    /// MSGR-DELIVERY (SIM-FIND-8): `link_id` живой Established-сессии с пиром.
+    /// Нужен повтору отправки: он пересылает СОХРАНЁННЫЙ MLS-кадр, а не шифрует
+    /// заново (тело лежит в sealed-колонке и при запертом DEK недоступно), —
+    /// поэтому `link_id` неоткуда взять из `encrypt_app`, как это делает обычный
+    /// send-путь. `None` для Pending/отсутствующей сессии.
+    pub fn established_link_id(&self, peer_dest: &[u8; 16]) -> Option<[u8; 16]> {
+        match self.entries.get(peer_dest) {
+            Some(Entry::Established { link_id, .. }) => Some(*link_id),
+            _ => None,
+        }
+    }
+
     /// Contact-delete S2: drop **всех** in-memory state'ов сессии с пиром
     /// (Pending / PendingResponder / Established) + связанные `link_id`-
     /// mapping'и. Возвращает `true` если что-то было удалено. Idempotent.
@@ -811,6 +823,9 @@ impl RatchetRegistry {
                     },
                 );
                 self.persist_after_op(&peer_dest, store)?;
+                // MSGR-DELIVERY: сброс устаревших retry-кадров делает caller на
+                // `RatchetAction::Established` — единая точка для rotate и для
+                // обычного (пере)установления сессии.
                 Ok(vec![RatchetAction::Established {
                     dest_hash: peer_dest,
                     role: LinkRole::Responder,
