@@ -130,6 +130,36 @@ pub enum PairSelection {
     AllToOne { sink: NodeId },
 }
 
+/// SIM-2 P2 S2: к чему отнесён `period_ms` — ко всей сети или к узлу.
+///
+/// До S2 выбора не было: поток сообщений был фиксирован на сеть, сколько бы
+/// в ней ни было участников. Для вопросов ёмкости это искажает сразу два
+/// числа — нагрузка при большом N занижена в N раз, а доля announce в эфире
+/// растёт «сама собой», потому что растёт только служебный трафик.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RateScaling {
+    /// `period_ms` — интервал между отправками во всей сети (поведение
+    /// SIM-1; дефолт ради сопоставимости со старыми прогонами).
+    #[default]
+    PerNetwork,
+    /// `period_ms` — интервал отправок КАЖДОГО участника: сетевой интервал
+    /// равен `period_ms / nodes`. Нагрузка масштабируется с людьми, как в
+    /// жизни.
+    PerNode,
+}
+
+impl RateScaling {
+    /// Сетевой интервал между отправками при данном числе узлов.
+    /// Не опускается ниже 1 мс: нулевой период — бесконечный цикл отправок
+    /// в виртуальном времени, которое при этом не движется.
+    pub fn network_period_ms(&self, period_ms: u64, nodes: u32) -> u64 {
+        match self {
+            RateScaling::PerNetwork => period_ms.max(1),
+            RateScaling::PerNode => (period_ms / nodes.max(1) as u64).max(1),
+        }
+    }
+}
+
 /// Нагрузка сценария. `Uniform` исполняется харнесом
 /// ([`crate::harness::SimRun::run`]): каждые `period_ms` — одна отправка
 /// `NodeCommand::SendLxmf` с payload'ом из `send_id`-маркера + zero-padding
@@ -142,12 +172,14 @@ pub enum Workload {
         /// Пауза перед первой отправкой (виртуальные мс) — окно на
         /// announce-конвергенцию топологии.
         warmup_ms: u64,
-        /// Период между отправками, мс (> 0).
+        /// Период между отправками, мс (> 0). Трактовка — [`RateScaling`].
         period_ms: u64,
         /// Полный размер payload'а (маркер + padding); маркер длиннее —
         /// payload равен маркеру.
         payload_bytes: usize,
         pairs: PairSelection,
+        /// К чему отнесён `period_ms` (S2).
+        rate: RateScaling,
     },
 }
 
@@ -510,6 +542,7 @@ mod tests {
             period_ms: 100,
             payload_bytes: 32,
             pairs: PairSelection::Fixed(vec![(n(0), n(0))]),
+            rate: RateScaling::PerNetwork,
         };
         assert!(matches!(
             s.validate(),
@@ -520,10 +553,26 @@ mod tests {
             period_ms: 0,
             payload_bytes: 32,
             pairs: PairSelection::RandomPairs,
+            rate: RateScaling::PerNetwork,
         };
         assert!(matches!(
             s.validate(),
             Err(ScenarioError::InvalidWorkload { .. })
         ));
+    }
+
+    /// S2: нагрузка на узел обязана расти с числом участников — иначе
+    /// большие N меряют сеть, в которой люди молчат.
+    #[test]
+    fn per_node_rate_scales_network_period_with_nodes() {
+        let per_net = RateScaling::PerNetwork;
+        let per_node = RateScaling::PerNode;
+        assert_eq!(per_net.network_period_ms(1_000, 80), 1_000);
+        assert_eq!(per_node.network_period_ms(1_000, 1), 1_000);
+        assert_eq!(per_node.network_period_ms(1_000, 10), 100);
+        assert_eq!(per_node.network_period_ms(1_000, 80), 12);
+        // Пол в 1 мс: иначе цикл отправок не даёт виртуальному времени идти.
+        assert_eq!(per_node.network_period_ms(10, 4_000), 1);
+        assert_eq!(per_net.network_period_ms(0, 4), 1);
     }
 }

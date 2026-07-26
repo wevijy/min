@@ -1,0 +1,45 @@
+# SIM-2 P2 S2: ТОЛПА НА BLE, НАГРУЗКА РАСТЁТ ВМЕСТЕ С ЛЮДЬМИ.
+#
+# Отличие от `ble_crowd.toml` ровно одно: `rate = "per_node"`. Там поток
+# сообщений фиксирован на всю сеть (1/с, сколько бы ни было участников) —
+# это искажало сразу два вывода:
+#   * при N=80 предложенная нагрузка была занижена в 16 раз;
+#   * доля announce в эфире «росла с N» (28% → 42%) отчасти потому, что рос
+#     только служебный трафик, а полезный стоял на месте.
+# Здесь период относится к КАЖДОМУ участнику: сетевой интервал = 30с / N.
+#
+# Почему 30 с на человека: активное мероприятие, где люди переписываются, но
+# не спамят. Порядок величины важнее точности — вопрос стоит про колено
+# кривой, а не про третий знак.
+#
+# Развёртка (многосидовая — иначе дельта тонет в шуме):
+#   cargo run -p min-sim --release --example run_campaign -- \
+#     crates/min-sim/scenarios/ble_crowd_pernode.toml \
+#     --seeds 5 --sweep nodes=5,10,20,40,80 --out target/sim-out/crowd-pernode
+schema_version = 1
+name = "ble_crowd_pernode"
+seed = 1
+nodes = 10
+duration_ms = 300000
+
+[topology]
+kind = "full_mesh"
+
+[link]
+preset = "ble"
+
+[medium]
+preset = "ble"
+
+[workload]
+kind = "uniform"
+warmup_ms = 30000
+period_ms = 30000
+payload_bytes = 128
+pairs = "random"
+rate = "per_node"
+
+[node_config]
+# Продакшн-дефолт (config.rs:15). Занижать здесь нельзя: интервал announce —
+# главный множитель служебного трафика, и на нём стоит весь вопрос ёмкости.
+self_announce_interval_secs = 240

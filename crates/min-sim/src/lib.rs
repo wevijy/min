@@ -40,16 +40,38 @@
 //! бит-экзактность трейсов не обещается. Полный byte-детерминизм
 //! потребовал бы сидируемого RNG в крипто-пути — за периметром симулятора.
 //!
-//! ## Scope (S1–S5 закрыты)
+//! ## Scope
 //!
-//! Топологии line/ring/star/mesh/граф + per-edge [`LinkOverride`]; harness
-//! ([`harness::spawn_scenario`]) — N реальных `node_loop` поверх одного
-//! [`SimNet`]; workload ([`Workload::Uniform`]) с e2e-метриками
-//! ([`LatencyStats`]); радио-модель (пресеты, [`geo`], BLE-фрагментация,
-//! schedule); TOML-runner (`examples/run_scenario.rs`) с контрактом
-//! [`trace`] (`summary.json` + `trace.ndjson`, schema v1); web-вьюер и
+//! **SIM-1 (S1–S5):** топологии line/ring/star/mesh/граф + per-edge
+//! [`LinkOverride`]; harness ([`harness::spawn_scenario`]) — N реальных
+//! `node_loop` поверх одного [`SimNet`]; workload ([`Workload::Uniform`]) с
+//! e2e-метриками ([`LatencyStats`]); радио-модель (пресеты, [`geo`],
+//! BLE-фрагментация, schedule); TOML-runner (`examples/run_scenario.rs`) с
+//! контрактом [`trace`] (`summary.json` + `trace.ndjson`); web-вьюер и
 //! sweep-аналитика — `viz/` в корне репо (standalone, вне workspace).
+//!
+//! **SIM-2 (P0–P2): инструмент ёмкости.** Наблюдаемость (классы передач,
+//! per-node счётчики, атрибуция недоставки) → модель ОБЩЕЙ СРЕДЫ
+//! ([`medium`]: эфирное время, CSMA, коллизии у получателя, half-duplex,
+//! очередь передатчика) → инструменты сравнения:
+//!
+//! - [`campaign`] + `examples/run_campaign.rs` — многосидовая кампания с
+//!   развёрткой параметра; печатает медиану И разброс. **Одиночный прогон
+//!   выводом не является:** `OsRng` в крипто-слое (red-line) даёт разброс
+//!   доставки в единицы процентов, то есть порядка типичной дельты правки.
+//! - [`RateScaling`] — `period_ms` на сеть либо на участника: без этого
+//!   большие толпы меряются при нагрузке, заниженной в N раз.
+//! - [`geo::Layout`] — генератор плотности (толпа задаётся радиусом, а не
+//!   списком координат), сцена зависит от seed'а.
+//! - `tests/capacity_gate.rs` — пол кривой ёмкости в тесте.
+//!
+//! Что этим уже найдено: `SIM-FIND-10` (relay `LinkProof`/`Data`/`Proof`
+//! без подавления дублей ⇒ широковещательный шторм в меше с циклами) и
+//! `SIM-FIND-11` (31-фрагментный announce схлопывает радиус визитки до
+//! ~4.7 м и даёт хвост p95 в десятки секунд). Детали — в шапках
+//! `scenarios/ble_crowd.toml` и `scenarios/ble_sparse.toml`.
 
+pub mod campaign;
 mod clock;
 pub mod geo;
 pub mod harness;
@@ -59,10 +81,12 @@ pub mod medium;
 mod net;
 mod presets;
 mod report;
+pub mod runner;
 mod scenario;
 pub mod scenario_file;
 pub mod trace;
 
+pub use campaign::{Aggregate, CampaignJson, CampaignPoint, SeedRun, CAMPAIGN_SCHEMA_VERSION};
 pub use clock::VirtualClock;
 pub use geo::{derive_link, topology_from_positions, DeriveLink, Position, RadioProfile};
 pub use harness::{
@@ -74,9 +98,10 @@ pub use medium::{MediumModel, MediumReport};
 pub use net::{NodeId, SimNet};
 pub use presets::{BLE_FRAG_HEADER, BLE_MTU, LORA_MTU};
 pub use report::{LatencyStats, RunReport, SimReport, WorkloadReport};
+pub use runner::{run_once, RunOnce, RunOnceArgs, TraceLevel};
 pub use scenario::{
-    LinkOverride, NetAction, PairSelection, Scenario, ScenarioError, ScheduledEvent, Topology,
-    Workload,
+    LinkOverride, NetAction, PairSelection, RateScaling, Scenario, ScenarioError, ScheduledEvent,
+    Topology, Workload,
 };
 pub use scenario_file::{
     load_scenario_str, load_scenario_value, set_toml_path, LoadedScenario, ScenarioFileError,

@@ -26,21 +26,32 @@
 //! period_ms = 2000
 //! payload_bytes = 64
 //! pairs = "random"         # random|fixed|all_to_one
+//! rate = "per_network"     # per_network (дефолт) | per_node — с per_node
+//!                          # период относится к КАЖДОМУ участнику, то есть
+//!                          # нагрузка растёт вместе с толпой
+//!
+//! [radio]                  # только для topology.kind = "positions"
+//! max_range_m = 30.0       # дальность слышимости
+//! layout = "uniform_disc"  # S3-генератор: uniform_disc | grid
+//! radius_m = 60.0          # радиус толпы (для uniform_disc)
+//! # positions = [[0,0],…]  # альтернатива layout: явные координаты
 //!
 //! [node_config]
 //! relay = [1]              # NodeId с TransportMode::On
+//! relay_all = false        # все узлы — relay (mesh: иначе многохоповая
+//!                          # доставка в разрежённой толпе невозможна)
 //! self_announce_interval_secs = 1
 //! ```
 
 use serde::Deserialize;
 
-use crate::geo::{topology_from_positions, Position, RadioProfile};
+use crate::geo::{layout_positions, topology_from_positions, Layout, Position, RadioProfile};
 use crate::link::{LinkModel, LossModel, MtuPolicy};
 use crate::medium::MediumModel;
 use crate::net::NodeId;
 use crate::scenario::{
-    LinkOverride, NetAction, PairSelection, Scenario, ScenarioError, ScheduledEvent, Topology,
-    Workload,
+    LinkOverride, NetAction, PairSelection, RateScaling, Scenario, ScenarioError, ScheduledEvent,
+    Topology, Workload,
 };
 /// Версия схемы ВХОДНОГО файла сценария (`schema_version` в TOML).
 ///
@@ -280,6 +291,8 @@ struct WorkloadRepr {
     pairs: Option<String>,
     fixed: Option<Vec<[u32; 2]>>,
     sink: Option<u32>,
+    /// S2: `per_network` (дефолт, поведение SIM-1) | `per_node`.
+    rate: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,7 +318,61 @@ struct RadioRepr {
     loss_ceil: f64,
     #[serde(default = "default_loss_exp")]
     loss_exp: f64,
-    positions: Vec<[f64; 2]>,
+    /// Явный список координат. Взаимоисключим с `layout`.
+    positions: Option<Vec<[f64; 2]>>,
+    /// S3: генератор раскладки — `uniform_disc` | `grid`.
+    layout: Option<String>,
+    /// Радиус толпы для `uniform_disc`, м.
+    radius_m: Option<f64>,
+    /// Шаг решётки для `grid`, м.
+    spacing_m: Option<f64>,
+}
+
+impl RadioRepr {
+    /// Позиции узлов: явный список либо генератор. `seed` — из сценария,
+    /// поэтому многосидовая кампания перебирает и геометрию.
+    fn resolve_positions(&self, nodes: u32, seed: u64) -> Result<Vec<Position>, ScenarioFileError> {
+        match (&self.positions, &self.layout) {
+            (Some(_), Some(_)) => Err(ScenarioFileError::Invalid(
+                "[radio]: positions и layout взаимоисключительны".into(),
+            )),
+            (None, None) => Err(ScenarioFileError::Invalid(
+                "[radio] требует positions или layout (uniform_disc|grid)".into(),
+            )),
+            (Some(list), None) => {
+                if list.len() != nodes as usize {
+                    return Err(ScenarioFileError::Invalid(format!(
+                        "radio.positions: {} позиций для nodes={nodes}",
+                        list.len()
+                    )));
+                }
+                Ok(list
+                    .iter()
+                    .map(|[x, y]| Position { x_m: *x, y_m: *y })
+                    .collect())
+            }
+            (None, Some(kind)) => {
+                let need = |v: Option<f64>, field: &str| {
+                    v.ok_or_else(|| {
+                        ScenarioFileError::Invalid(format!("layout={kind} требует {field}"))
+                    })
+                };
+                let layout = match kind.as_str() {
+                    "uniform_disc" => Layout::UniformDisc {
+                        radius_m: need(self.radius_m, "radius_m")?,
+                    },
+                    "grid" => Layout::Grid {
+                        spacing_m: need(self.spacing_m, "spacing_m")?,
+                    },
+                    other => {
+                        return Err(ScenarioFileError::UnknownKind(format!("layout: {other}")))
+                    }
+                };
+                layout_positions(layout, nodes, seed)
+                    .map_err(|e| ScenarioFileError::Invalid(e.to_string()))
+            }
+        }
+    }
 }
 
 fn default_loss_floor() -> f64 {
@@ -323,7 +390,25 @@ fn default_loss_exp() -> f64 {
 struct NodeConfigRepr {
     #[serde(default)]
     relay: Vec<u32>,
+    /// S3: все узлы — relay. Для разрежённой толпы иначе не бывает
+    /// многохоповой доставки: перечислять сотню id руками бессмысленно.
+    #[serde(default)]
+    relay_all: bool,
     self_announce_interval_secs: Option<u64>,
+}
+
+impl NodeConfigRepr {
+    fn relays(&self, nodes: u32) -> Result<Vec<u32>, ScenarioFileError> {
+        match (self.relay_all, self.relay.is_empty()) {
+            (true, false) => Err(ScenarioFileError::Invalid(
+                "[node_config]: relay_all и relay заданы одновременно — \
+                 неоднозначно, оставьте одно"
+                    .into(),
+            )),
+            (true, true) => Ok((0..nodes).collect()),
+            (false, _) => Ok(self.relay.clone()),
+        }
+    }
 }
 
 fn edge(a: u32, b: u32) -> (NodeId, NodeId) {
@@ -424,18 +509,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
             let radio = repr.radio.as_ref().ok_or_else(|| {
                 ScenarioFileError::Invalid("topology.kind=positions требует [radio]".into())
             })?;
-            if radio.positions.len() != repr.nodes as usize {
-                return Err(ScenarioFileError::Invalid(format!(
-                    "radio.positions: {} позиций для nodes={}",
-                    radio.positions.len(),
-                    repr.nodes
-                )));
-            }
-            let positions: Vec<Position> = radio
-                .positions
-                .iter()
-                .map(|[x, y]| Position { x_m: *x, y_m: *y })
-                .collect();
+            let positions = radio.resolve_positions(repr.nodes, repr.seed)?;
             let profile = RadioProfile {
                 base: radio.link.resolve()?,
                 max_range_m: radio.max_range_m,
@@ -485,6 +559,11 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                     },
                     other => return Err(ScenarioFileError::UnknownKind(format!("pairs: {other}"))),
                 };
+                let rate = match w.rate.as_deref().unwrap_or("per_network") {
+                    "per_network" => RateScaling::PerNetwork,
+                    "per_node" => RateScaling::PerNode,
+                    other => return Err(ScenarioFileError::UnknownKind(format!("rate: {other}"))),
+                };
                 Workload::Uniform {
                     warmup_ms: w.warmup_ms,
                     period_ms: w.period_ms.ok_or_else(|| {
@@ -494,6 +573,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                         ScenarioFileError::Invalid("workload.uniform требует payload_bytes".into())
                     })?,
                     pairs,
+                    rate,
                 }
             }
             other => return Err(ScenarioFileError::UnknownKind(format!("workload: {other}"))),
@@ -553,7 +633,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
     Ok(LoadedScenario {
         name: repr.name,
         scenario,
-        relays: repr.node_config.relay.clone(),
+        relays: repr.node_config.relays(repr.nodes)?,
         announce_interval_secs: repr.node_config.self_announce_interval_secs,
         positions: positions_out,
     })
@@ -652,6 +732,141 @@ preset = "wifi_adhoc"
         assert_eq!(edges.len(), 2);
         assert_eq!(loaded.scenario.link_overrides.len(), 2);
         assert_eq!(loaded.positions.as_ref().unwrap().len(), 3);
+    }
+
+    /// S2: без `rate` — прежняя трактовка (период на сеть), с `per_node` —
+    /// период на участника. Дефолт обязан остаться прежним: иначе все
+    /// сценарии репо молча поменяли бы нагрузку.
+    #[test]
+    fn workload_rate_defaults_to_per_network() {
+        let loaded = load_scenario_str(LINE3).unwrap();
+        assert!(matches!(
+            loaded.scenario.workload,
+            Workload::Uniform {
+                rate: RateScaling::PerNetwork,
+                ..
+            }
+        ));
+        let per_node = LINE3.replace(
+            "pairs = \"fixed\"",
+            "rate = \"per_node\"\npairs = \"fixed\"",
+        );
+        let loaded = load_scenario_str(&per_node).unwrap();
+        assert!(matches!(
+            loaded.scenario.workload,
+            Workload::Uniform {
+                rate: RateScaling::PerNode,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn unknown_workload_rate_is_rejected() {
+        let bad = LINE3.replace(
+            "pairs = \"fixed\"",
+            "rate = \"per_hour\"\npairs = \"fixed\"",
+        );
+        assert!(matches!(
+            load_scenario_str(&bad),
+            Err(ScenarioFileError::UnknownKind(_))
+        ));
+    }
+
+    const GEO_BASE: &str = r#"
+schema_version = 1
+name = "geo"
+seed = 4
+nodes = 30
+duration_ms = 10000
+
+[topology]
+kind = "positions"
+
+[radio]
+max_range_m = 30.0
+
+[radio.link]
+preset = "ble"
+"#;
+
+    /// S3: раскладка генерируется из плотности, а не выкладывается руками.
+    #[test]
+    fn layout_generator_builds_positions() {
+        let toml_str = GEO_BASE.replace(
+            "max_range_m = 30.0",
+            "max_range_m = 30.0\nlayout = \"uniform_disc\"\nradius_m = 60.0",
+        );
+        let loaded = load_scenario_str(&toml_str).unwrap();
+        assert_eq!(loaded.positions.as_ref().unwrap().len(), 30);
+        // Радиус вдвое больше дальности ⇒ толпа разрежена: часть пар вне
+        // слышимости, полного графа нет.
+        let Topology::Graph { edges } = &loaded.scenario.topology else {
+            panic!("positions → Graph");
+        };
+        assert!(edges.len() < 30 * 29 / 2, "рёбер {}", edges.len());
+        assert!(!edges.is_empty(), "толпа не должна рассыпаться в пыль");
+    }
+
+    #[test]
+    fn layout_and_positions_are_mutually_exclusive() {
+        let both = GEO_BASE.replace(
+            "max_range_m = 30.0",
+            "max_range_m = 30.0\nlayout = \"grid\"\nspacing_m = 5.0\npositions = [[0.0, 0.0]]",
+        );
+        assert!(matches!(
+            load_scenario_str(&both),
+            Err(ScenarioFileError::Invalid(_))
+        ));
+        // Ни того, ни другого — тоже ошибка, а не пустая сцена.
+        assert!(matches!(
+            load_scenario_str(GEO_BASE),
+            Err(ScenarioFileError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn layout_requires_its_own_parameter() {
+        let no_radius = GEO_BASE.replace(
+            "max_range_m = 30.0",
+            "max_range_m = 30.0\nlayout = \"uniform_disc\"",
+        );
+        assert!(matches!(
+            load_scenario_str(&no_radius),
+            Err(ScenarioFileError::Invalid(_))
+        ));
+        let bad_kind = GEO_BASE.replace(
+            "max_range_m = 30.0",
+            "max_range_m = 30.0\nlayout = \"spiral\"\nradius_m = 10.0",
+        );
+        assert!(matches!(
+            load_scenario_str(&bad_kind),
+            Err(ScenarioFileError::UnknownKind(_))
+        ));
+    }
+
+    /// Геометрия зависит от seed'а — иначе многосидовая кампания по
+    /// плотности перебирала бы одну и ту же сцену.
+    #[test]
+    fn layout_scene_follows_scenario_seed() {
+        let with_layout = GEO_BASE.replace(
+            "max_range_m = 30.0",
+            "max_range_m = 30.0\nlayout = \"uniform_disc\"\nradius_m = 60.0",
+        );
+        let a = load_scenario_str(&with_layout).unwrap();
+        let b = load_scenario_str(&with_layout.replace("seed = 4", "seed = 5")).unwrap();
+        assert_ne!(a.positions, b.positions);
+    }
+
+    #[test]
+    fn relay_all_marks_every_node() {
+        let all = LINE3.replace("relay = [1]", "relay_all = true");
+        assert_eq!(load_scenario_str(&all).unwrap().relays, vec![0, 1, 2]);
+        let both = LINE3.replace("relay = [1]", "relay = [1]\nrelay_all = true");
+        assert!(matches!(
+            load_scenario_str(&both),
+            Err(ScenarioFileError::Invalid(_))
+        ));
     }
 
     #[test]

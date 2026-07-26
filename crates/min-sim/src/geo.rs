@@ -3,8 +3,15 @@
 //! доминирует технология канала, не расстояние) — база берётся из
 //! профильного [`LinkModel`], дистанция масштабирует только потери.
 
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+
 use crate::link::{LinkModel, LossModel};
 use crate::net::NodeId;
+
+/// Соль RNG раскладки: поток случайности геометрии независим от
+/// SimNet-RNG (потери) и workload-RNG (выбор пар) при общем `Scenario::seed`.
+const LAYOUT_SEED_SALT: u64 = 0x5349_4d4c_4159_4f55; // "SIMLAYOU"
 
 /// Позиция узла на плоскости, метры.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -16,6 +23,81 @@ pub struct Position {
 impl Position {
     pub fn distance_m(&self, other: &Position) -> f64 {
         ((self.x_m - other.x_m).powi(2) + (self.y_m - other.y_m).powi(2)).sqrt()
+    }
+}
+
+/// SIM-2 P2 S3: генератор позиций — «толпа» задаётся плотностью, а не
+/// списком координат.
+///
+/// Зачем: `full_mesh` (все слышат всех) — это плотная толпа в помещении,
+/// верхняя граница конкуренции за эфир. Но самый тяжёлый для announce режим
+/// другой — **разрежённая** толпа, где узлы НЕ слышат друг друга напрямую и
+/// включается релей-флуд (в `line_conv_L5` расслоение копий по хопам вышло
+/// 57/43/29/15). Руками такие сцены не выкладываются: нужен параметр
+/// плотности и повтор по seed'ам.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Layout {
+    /// Равномерно по кругу радиуса `radius_m` (площадь, а не радиус,
+    /// распределена равномерно — иначе центр получается плотнее краёв).
+    /// Плотность задаётся отношением `radius_m` к `max_range_m` профиля.
+    UniformDisc { radius_m: f64 },
+    /// Квадратная решётка с шагом `spacing_m` — детерминированная сцена без
+    /// разброса по seed'ам: полезна как контроль к случайной раскладке.
+    Grid { spacing_m: f64 },
+}
+
+/// Ошибка генератора раскладки.
+#[derive(Debug, thiserror::Error)]
+pub enum LayoutError {
+    #[error("{param} должен быть > 0 (задано {value})")]
+    NonPositive { param: &'static str, value: f64 },
+}
+
+/// Позиции `count` узлов по раскладке. `seed` — `Scenario::seed`, поэтому
+/// многосидовая кампания перебирает и геометрию толпы: одна случайная сцена
+/// результатом не является.
+pub fn layout_positions(
+    layout: Layout,
+    count: u32,
+    seed: u64,
+) -> Result<Vec<Position>, LayoutError> {
+    match layout {
+        Layout::UniformDisc { radius_m } => {
+            if radius_m <= 0.0 {
+                return Err(LayoutError::NonPositive {
+                    param: "radius_m",
+                    value: radius_m,
+                });
+            }
+            let mut rng = StdRng::seed_from_u64(seed ^ LAYOUT_SEED_SALT);
+            Ok((0..count)
+                .map(|_| {
+                    // r = R·√u даёт равномерность по ПЛОЩАДИ.
+                    let r = radius_m * rng.gen::<f64>().sqrt();
+                    let theta = rng.gen::<f64>() * std::f64::consts::TAU;
+                    Position {
+                        x_m: r * theta.cos(),
+                        y_m: r * theta.sin(),
+                    }
+                })
+                .collect())
+        }
+        Layout::Grid { spacing_m } => {
+            if spacing_m <= 0.0 {
+                return Err(LayoutError::NonPositive {
+                    param: "spacing_m",
+                    value: spacing_m,
+                });
+            }
+            let side = (count as f64).sqrt().ceil().max(1.0) as u32;
+            let offset = (side.saturating_sub(1)) as f64 * spacing_m / 2.0;
+            Ok((0..count)
+                .map(|i| Position {
+                    x_m: (i % side) as f64 * spacing_m - offset,
+                    y_m: (i / side) as f64 * spacing_m - offset,
+                })
+                .collect())
+        }
     }
 }
 
@@ -161,6 +243,139 @@ mod tests {
             LossModel::PerFragment { p_frag, .. } => assert!((p_frag - 0.5).abs() < 1e-9),
             _ => panic!("BLE-база должна остаться PerFragment"),
         }
+    }
+
+    #[test]
+    fn uniform_disc_stays_in_radius_and_is_seed_reproducible() {
+        let a = layout_positions(Layout::UniformDisc { radius_m: 50.0 }, 200, 7).unwrap();
+        assert_eq!(a.len(), 200);
+        let center = Position { x_m: 0.0, y_m: 0.0 };
+        assert!(a.iter().all(|p| p.distance_m(&center) <= 50.0 + 1e-9));
+        let b = layout_positions(Layout::UniformDisc { radius_m: 50.0 }, 200, 7).unwrap();
+        assert_eq!(a, b, "тот же seed — та же сцена");
+        let c = layout_positions(Layout::UniformDisc { radius_m: 50.0 }, 200, 8).unwrap();
+        assert_ne!(a, c, "другой seed — другая сцена");
+    }
+
+    /// Равномерность по площади, а не по радиусу: во внешнем кольце
+    /// (r > R/√2) обязана оказаться примерно половина узлов. Наивное
+    /// `r = R·u` дало бы ~30% и незаметно сгустило бы толпу в центре.
+    #[test]
+    fn uniform_disc_is_area_uniform_not_radius_uniform() {
+        let n = 4_000;
+        let points = layout_positions(Layout::UniformDisc { radius_m: 100.0 }, n, 42).unwrap();
+        let center = Position { x_m: 0.0, y_m: 0.0 };
+        let outer = points
+            .iter()
+            .filter(|p| p.distance_m(&center) > 100.0 / std::f64::consts::SQRT_2)
+            .count();
+        let share = outer as f64 / n as f64;
+        assert!((share - 0.5).abs() < 0.05, "внешнее кольцо: {share:.3}");
+    }
+
+    #[test]
+    fn grid_is_deterministic_and_spaced() {
+        let g = layout_positions(Layout::Grid { spacing_m: 10.0 }, 4, 1).unwrap();
+        let g2 = layout_positions(Layout::Grid { spacing_m: 10.0 }, 4, 999).unwrap();
+        assert_eq!(g, g2, "решётка не зависит от seed'а — это контроль");
+        // 2×2 с шагом 10, центрировано: (-5,-5) (5,-5) (-5,5) (5,5).
+        assert_eq!(
+            g[0],
+            Position {
+                x_m: -5.0,
+                y_m: -5.0
+            }
+        );
+        assert_eq!(g[3], Position { x_m: 5.0, y_m: 5.0 });
+    }
+
+    #[test]
+    fn layout_rejects_nonpositive_scale() {
+        assert!(layout_positions(Layout::UniformDisc { radius_m: 0.0 }, 5, 1).is_err());
+        assert!(layout_positions(Layout::Grid { spacing_m: -1.0 }, 5, 1).is_err());
+    }
+
+    /// Смысл генератора: одним параметром (радиус при фиксированной
+    /// дальности) переключаться между плотной толпой и разрежённой, где
+    /// включается релей-флуд.
+    #[test]
+    fn radius_controls_density_of_the_crowd() {
+        let profile = |range: f64| RadioProfile {
+            base: LinkModel::preset_ble(),
+            max_range_m: range,
+            loss_floor: 0.01,
+            loss_ceil: 0.5,
+            loss_exp: 2.0,
+        };
+        let degree = |radius: f64| {
+            let ps = layout_positions(Layout::UniformDisc { radius_m: radius }, 40, 5).unwrap();
+            2.0 * topology_from_positions(&ps, &profile(30.0)).len() as f64 / ps.len() as f64
+        };
+        let dense = degree(10.0);
+        let sparse = degree(120.0);
+        assert!(
+            dense > 30.0,
+            "радиус 10 м при дальности 30 м = все слышат всех, degree={dense}"
+        );
+        assert!(
+            sparse < dense / 2.0,
+            "разрежённая сцена: degree={sparse} против {dense}"
+        );
+    }
+
+    /// P2 S3/S4: сколько метров «слышимости» остаётся у пакета в
+    /// зависимости от числа фрагментов. Считается по той же кривой
+    /// `p(d)`, что и у линков сцены, поэтому это не риторика, а следствие
+    /// модели: потеря ЛЮБОГО фрагмента убивает пакет целиком, значит
+    /// эффективный радиус падает с ростом размера.
+    ///
+    /// Практический смысл: у PQ-announce (5428 Б = 31 фрагмент BLE)
+    /// радиус, на котором он доходит хотя бы в половине случаев, — единицы
+    /// метров, тогда как у однофрагментного пакета это почти вся дальность
+    /// радио. Разрежённая сцена (`ble_sparse.toml`) на этом и ломается.
+    #[test]
+    fn announce_effective_radius_collapses_with_fragment_count() {
+        let profile = RadioProfile {
+            base: LinkModel::preset_ble(),
+            max_range_m: 30.0,
+            loss_floor: 0.01,
+            loss_ceil: 0.5,
+            loss_exp: 2.0,
+        };
+        // Дистанция, на которой пакет доходит ровно в половине случаев.
+        let half_range_m = |bytes: usize| -> f64 {
+            let mut lo = 0.0;
+            let mut hi = profile.max_range_m;
+            for _ in 0..40 {
+                let mid = (lo + hi) / 2.0;
+                let link = derive_link(DeriveLink {
+                    profile: &profile,
+                    distance_m: mid,
+                })
+                .expect("в радиусе");
+                if link.loss.packet_loss_p(bytes) < 0.5 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        let slim = half_range_m(167); // один BLE-фрагмент
+        let pq = half_range_m(5_428); // PQ-announce, 31 фрагмент
+        assert!(
+            slim > 25.0,
+            "однофрагментный пакет обязан жить почти на всей дальности, а не {slim:.1} м"
+        );
+        assert!(
+            pq < 8.0,
+            "31-фрагментный announce должен схлопывать радиус до единиц метров, получено {pq:.1} м"
+        );
+        assert!(
+            slim / pq > 4.0,
+            "во сколько раз слим-announce дальнобойнее: {:.1}×",
+            slim / pq
+        );
     }
 
     #[test]

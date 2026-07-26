@@ -1,0 +1,324 @@
+//! SIM-2 P2 S1: **многосидовая кампания** — развёртка сценария по seed'ам и
+//! (опционально) по одному параметру, с медианой и разбросом.
+//!
+//! ## Зачем
+//!
+//! Полного детерминизма у прогона нет и не будет: крипто-слой узла тянет
+//! `OsRng` (red-line, см. crate-доки, `SIM-DET-RNG`), поэтому повтор ТОГО ЖЕ
+//! seed'а даёт разброс доставки в единицы процентов. Практическое следствие
+//! было хуже, чем «числа шумят»: **любое сравнение «до/после» ничего не
+//! доказывало** — эффект правки тонул в шуме одного прогона. Кампания даёт
+//! точке кривой выборку и разброс, и только после этого дельта становится
+//! утверждением.
+//!
+//! ## Контракт
+//!
+//! `campaign.json` версионируется [`CAMPAIGN_SCHEMA_VERSION`] — отдельно от
+//! [`crate::trace::SCHEMA_VERSION`] (одиночный прогон) и
+//! [`crate::scenario_file::SCENARIO_SCHEMA_VERSION`] (вход). Три контракта
+//! меняются независимо; связывание их одной константой уже однажды стоило бы
+//! правки всех сценариев (урок P0.1).
+//!
+//! Перцентили — nearest-rank, как в [`crate::LatencyStats`]: без
+//! интерполяции, чтобы каждое напечатанное число было реально наблюдённым
+//! прогоном, а не средним между двумя.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+use crate::trace::SummaryJson;
+
+/// Версия схемы `campaign.json`.
+///
+/// - `1` — S1: точки развёртки × seed'ы, метрики плоскими ключами.
+pub const CAMPAIGN_SCHEMA_VERSION: u32 = 1;
+
+/// Сводка по одной метрике внутри точки развёртки.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Aggregate {
+    /// Число прогонов в выборке.
+    pub n: u64,
+    /// Nearest-rank: при чётной выборке — нижний из двух центральных
+    /// (без интерполяции, число реально наблюдалось в прогоне).
+    pub median: f64,
+    /// Нижний квартиль — вместе с `p75` даёт межквартильный разброс.
+    pub p25: f64,
+    pub p75: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Aggregate {
+    /// Агрегат выборки; `None` — пустая выборка.
+    pub fn from_samples(samples: &[f64]) -> Option<Self> {
+        if samples.is_empty() {
+            return None;
+        }
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let nearest_rank = |p: u64| -> f64 {
+            let n = sorted.len() as u64;
+            let rank = (p * n).div_ceil(100).max(1);
+            sorted[(rank - 1) as usize]
+        };
+        Some(Self {
+            n: sorted.len() as u64,
+            median: nearest_rank(50),
+            p25: nearest_rank(25),
+            p75: nearest_rank(75),
+            min: sorted[0],
+            max: sorted[sorted.len() - 1],
+        })
+    }
+
+    /// Разброс относительно медианы, %. Отвечает на главный вопрос кампании:
+    /// «дельта, которую я вижу, больше собственного шума прогона?».
+    pub fn spread_pct(&self) -> f64 {
+        if self.median.abs() < f64::EPSILON {
+            return 0.0;
+        }
+        (self.max - self.min) / self.median.abs() * 100.0
+    }
+}
+
+/// Метрики одного прогона плоскими ключами (стабильный контракт
+/// `campaign.json`). Плоская карта, а не типизированная структура, потому что
+/// набор метрик расширяется чаще, чем меняется форма файла.
+pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
+    let mut m = BTreeMap::new();
+    let mut put = |k: &str, v: f64| {
+        m.insert(k.to_string(), v);
+    };
+
+    if let Some(e2e) = &summary.e2e {
+        put("e2e.sent", e2e.sent as f64);
+        put("e2e.delivered", e2e.delivered as f64);
+        put("e2e.failed", e2e.failed as f64);
+        // Молчаливые потери: ни доставки, ни признанного узлом отказа
+        // (P0.3). Считается здесь, а не берётся из отчёта, потому что это
+        // производная величина — но именно она интересна пользователю.
+        put(
+            "e2e.silent",
+            e2e.sent
+                .saturating_sub(e2e.delivered)
+                .saturating_sub(e2e.failed) as f64,
+        );
+        put("e2e.delivery_ratio", e2e.delivery_ratio);
+        if let Some(l) = e2e.latency {
+            put("e2e.p50_ms", l.p50_ms as f64);
+            put("e2e.p95_ms", l.p95_ms as f64);
+            put("e2e.max_ms", l.max_ms as f64);
+        }
+    }
+
+    put("transport.delivered", summary.transport.delivered as f64);
+    put("transport.lost", summary.transport.lost as f64);
+    put(
+        "transport.bytes_on_wire",
+        summary.transport.bytes_on_wire as f64,
+    );
+
+    if let Some(md) = &summary.medium {
+        put("medium.busy_mean", md.busy_fraction_mean);
+        put("medium.busy_max", md.busy_fraction_max);
+        put("medium.collision_rate", md.collision_rate);
+        put("medium.collisions", md.collisions as f64);
+        put("medium.queue_drops", md.queue_drops as f64);
+        put("medium.airtime_ms", md.airtime_ms as f64);
+        put("medium.deferral_ms", md.deferral_ms as f64);
+        put("medium.tx_frames", md.tx_frames as f64);
+        put(
+            "medium.announce_share_pct",
+            md.airtime_share_pct
+                .get(&crate::trace::PktClass::Announce)
+                .copied()
+                .unwrap_or(0.0),
+        );
+    }
+
+    let sum = |f: fn(&min_node::MetricsSnapshot) -> u64| -> f64 {
+        summary.node_metrics.iter().map(f).sum::<u64>() as f64
+    };
+    put("node.announce_rx", sum(|s| s.announce_rx));
+    put("node.announce_suppressed", sum(|s| s.announce_suppressed));
+    put(
+        "node.announce_relay_fanout",
+        sum(|s| s.announce_relay_fanout),
+    );
+    put("node.path_evictions", sum(|s| s.path_evictions));
+
+    // Средняя степень узла: для геометрических сценариев это и есть
+    // плотность толпы — без неё точки развёртки по площади нечитаемы.
+    if summary.nodes > 0 {
+        put(
+            "topology.mean_degree",
+            2.0 * summary.edges.len() as f64 / summary.nodes as f64,
+        );
+    }
+    m
+}
+
+/// Один прогон внутри точки развёртки.
+#[derive(Debug, Clone, Serialize)]
+pub struct SeedRun {
+    pub seed: u64,
+    pub metrics: BTreeMap<String, f64>,
+}
+
+/// Точка развёртки: значение sweep-параметра + все её прогоны и агрегаты.
+#[derive(Debug, Clone, Serialize)]
+pub struct CampaignPoint {
+    /// Значение sweep-параметра как строка (`"20"`, `"0.05"`). `None` —
+    /// кампания без развёртки, только по seed'ам.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    pub runs: Vec<SeedRun>,
+    pub stats: BTreeMap<String, Aggregate>,
+}
+
+impl CampaignPoint {
+    /// Собрать точку из прогонов: агрегируется каждая метрика, встреченная
+    /// хотя бы в одном прогоне.
+    pub fn from_runs(value: Option<String>, runs: Vec<SeedRun>) -> Self {
+        let mut keys: Vec<String> = runs
+            .iter()
+            .flat_map(|r| r.metrics.keys().cloned())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        let mut stats = BTreeMap::new();
+        for key in keys {
+            let samples: Vec<f64> = runs
+                .iter()
+                .filter_map(|r| r.metrics.get(&key))
+                .copied()
+                .collect();
+            if let Some(agg) = Aggregate::from_samples(&samples) {
+                stats.insert(key, agg);
+            }
+        }
+        Self { value, runs, stats }
+    }
+}
+
+/// Артефакт `campaign.json`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CampaignJson {
+    pub schema_version: u32,
+    /// Имя сценария из TOML.
+    pub scenario: String,
+    /// Развёрнутый параметр (`nodes`, `medium.cw_min`, …); `None` — без
+    /// развёртки.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sweep_key: Option<String>,
+    /// Seed'ы, общие для всех точек, — сравнение точек идёт на одной выборке.
+    pub seeds: Vec<u64>,
+    /// Постоянные `--set`-переопределения кампании (для воспроизводимости).
+    pub sets: Vec<(String, String)>,
+    pub points: Vec<CampaignPoint>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregate_of_empty_is_none() {
+        assert!(Aggregate::from_samples(&[]).is_none());
+    }
+
+    #[test]
+    fn aggregate_nearest_rank_matches_latency_convention() {
+        let samples: Vec<f64> = (1..=100).map(|i| i as f64).collect();
+        let a = Aggregate::from_samples(&samples).unwrap();
+        assert_eq!(a.n, 100);
+        assert_eq!(a.median, 50.0);
+        assert_eq!(a.p25, 25.0);
+        assert_eq!(a.p75, 75.0);
+        assert_eq!(a.min, 1.0);
+        assert_eq!(a.max, 100.0);
+    }
+
+    #[test]
+    fn aggregate_handles_unsorted_and_single() {
+        let a = Aggregate::from_samples(&[0.9, 0.3, 0.6]).unwrap();
+        assert_eq!(a.median, 0.6);
+        assert_eq!(a.min, 0.3);
+        assert_eq!(a.max, 0.9);
+        let one = Aggregate::from_samples(&[0.42]).unwrap();
+        assert_eq!(one.median, 0.42);
+        assert_eq!(one.p25, 0.42);
+        assert_eq!(one.spread_pct(), 0.0);
+    }
+
+    /// Ради этого числа кампания и заводилась: «шум прогона» должен быть
+    /// напечатан рядом с медианой, иначе дельту не с чем сравнить.
+    #[test]
+    fn spread_pct_reports_noise_band() {
+        let a = Aggregate::from_samples(&[0.90, 1.00, 0.95]).unwrap();
+        assert!((a.spread_pct() - 10.526).abs() < 0.01, "{}", a.spread_pct());
+        // Нулевая медиана не должна делить на ноль.
+        let zeros = Aggregate::from_samples(&[0.0, 0.0]).unwrap();
+        assert_eq!(zeros.spread_pct(), 0.0);
+    }
+
+    #[test]
+    fn point_aggregates_every_metric_seen() {
+        let runs = vec![
+            SeedRun {
+                seed: 1,
+                metrics: [("a".to_string(), 1.0), ("b".to_string(), 10.0)]
+                    .into_iter()
+                    .collect(),
+            },
+            SeedRun {
+                seed: 2,
+                // `b` отсутствует — метрика всё равно агрегируется по тому,
+                // что есть (прогон без [medium] не должен ронять кампанию).
+                metrics: [("a".to_string(), 3.0)].into_iter().collect(),
+            },
+        ];
+        let point = CampaignPoint::from_runs(Some("20".into()), runs);
+        assert_eq!(point.stats["a"].n, 2);
+        // Чётная выборка: nearest-rank отдаёт НИЖНИЙ из двух центральных —
+        // напечатанное число всегда наблюдалось в каком-то прогоне.
+        assert_eq!(point.stats["a"].median, 1.0);
+        assert_eq!(point.stats["a"].max, 3.0);
+        assert_eq!(point.stats["b"].n, 1);
+    }
+
+    #[test]
+    fn metrics_of_extracts_e2e_and_silent_losses() {
+        let summary = SummaryJson {
+            schema_version: crate::trace::SCHEMA_VERSION,
+            name: "t".into(),
+            seed: 1,
+            nodes: 4,
+            duration_ms: 1000,
+            node_meta: vec![],
+            edges: vec![],
+            transport: crate::trace::TransportSummary {
+                delivered: 10,
+                lost: 2,
+                bytes_on_wire: 100,
+                latency: None,
+            },
+            e2e: Some(crate::WorkloadReport {
+                sent: 100,
+                delivered: 90,
+                delivery_ratio: 0.9,
+                latency: crate::LatencyStats::from_samples(&[10, 20, 30]),
+                failed: 4,
+            }),
+            node_metrics: vec![],
+            medium: None,
+        };
+        let m = metrics_of(&summary);
+        assert_eq!(m["e2e.delivery_ratio"], 0.9);
+        assert_eq!(m["e2e.silent"], 6.0, "100 - 90 - 4 = 6 молчаливых");
+        assert_eq!(m["e2e.p95_ms"], 30.0);
+        assert!(!m.contains_key("medium.busy_mean"), "без среды — нет ключа");
+        assert_eq!(m["topology.mean_degree"], 0.0);
+    }
+}

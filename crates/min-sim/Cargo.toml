@@ -34,3 +34,6 @@ tracing-subscriber = { workspace = true }
 
 [[example]]
 name = "run_scenario"
+
+[[example]]
+name = "run_campaign"

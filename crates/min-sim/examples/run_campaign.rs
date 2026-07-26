@@ -1,0 +1,318 @@
+//! SIM-2 P2 S1: многосидовая кампания — тот же сценарий на K seed'ах и,
+//! опционально, с развёрткой одного параметра.
+//!
+//! ```text
+//! cargo run -p min-sim --release --example run_campaign -- \
+//!     crates/min-sim/scenarios/ble_crowd.toml \
+//!     --seeds 5 --sweep nodes=5,10,20,40 --out target/sim-out/crowd-curve
+//! ```
+//!
+//! Зачем не `run_scenario` в цикле: одиночный прогон не отличает эффект
+//! правки от собственного шума модели (`OsRng` в крипто-слое — red-line,
+//! `SIM-DET-RNG`). Кампания печатает медиану И разброс, поэтому утверждение
+//! «стало лучше» становится проверяемым.
+//!
+//! Прогоны независимы (свой рантайм, свой store, свои узлы), поэтому идут
+//! параллельно — `--jobs`.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use min_sim::campaign::{
+    metrics_of, CampaignJson, CampaignPoint, SeedRun, CAMPAIGN_SCHEMA_VERSION,
+};
+use min_sim::{load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLevel};
+
+/// Метрики шапки таблицы: что печатаем в консоль (полный набор — в
+/// `campaign.json`).
+const HEADLINE: &[(&str, &str)] = &[
+    ("доставка", "e2e.delivery_ratio"),
+    ("p50 мс", "e2e.p50_ms"),
+    ("p95 мс", "e2e.p95_ms"),
+    ("занятость", "medium.busy_mean"),
+    ("коллизии", "medium.collision_rate"),
+    ("announce эфир %", "medium.announce_share_pct"),
+];
+
+struct Args {
+    scenario_path: PathBuf,
+    out_dir: Option<PathBuf>,
+    seeds: Vec<u64>,
+    sweep: Option<(String, Vec<String>)>,
+    sets: Vec<(String, String)>,
+    jobs: usize,
+}
+
+fn parse_args() -> anyhow::Result<Args> {
+    let mut args = std::env::args().skip(1);
+    let scenario_path = PathBuf::from(args.next().ok_or_else(|| {
+        anyhow::anyhow!(
+            "usage: run_campaign <scenario.toml> [--out DIR] [--seeds N] \
+             [--seed-list a,b,c] [--sweep key=v1,v2,...] [--set k=v]... [--jobs N]"
+        )
+    })?);
+    let mut out_dir = None;
+    let mut seeds: Vec<u64> = (1..=5).collect();
+    let mut sweep = None;
+    let mut sets = Vec::new();
+    let mut jobs = std::thread::available_parallelism()
+        .map(|n| n.get().min(8))
+        .unwrap_or(4);
+    while let Some(flag) = args.next() {
+        let mut next = |what: &str| -> anyhow::Result<String> {
+            args.next()
+                .ok_or_else(|| anyhow::anyhow!("{flag} требует {what}"))
+        };
+        match flag.as_str() {
+            "--out" => out_dir = Some(PathBuf::from(next("директорию")?)),
+            "--seeds" => {
+                let n: u64 = next("число прогонов")?.parse()?;
+                if n == 0 {
+                    anyhow::bail!("--seeds 0: кампания без прогонов");
+                }
+                seeds = (1..=n).collect();
+            }
+            "--seed-list" => {
+                seeds = next("список seed'ов")?
+                    .split(',')
+                    .map(|s| s.trim().parse::<u64>())
+                    .collect::<Result<_, _>>()?;
+                if seeds.is_empty() {
+                    anyhow::bail!("--seed-list: пустой список");
+                }
+            }
+            "--sweep" => {
+                let kv = next("key=v1,v2,...")?;
+                let (k, v) = kv
+                    .split_once('=')
+                    .ok_or_else(|| anyhow::anyhow!("--sweep: ожидается key=v1,v2,..."))?;
+                let values: Vec<String> = v.split(',').map(|s| s.trim().to_string()).collect();
+                if values.iter().any(|s| s.is_empty()) {
+                    anyhow::bail!("--sweep: пустое значение в списке");
+                }
+                sweep = Some((k.to_string(), values));
+            }
+            "--set" => {
+                let kv = next("key=value")?;
+                let (k, v) = kv
+                    .split_once('=')
+                    .ok_or_else(|| anyhow::anyhow!("--set: ожидается key=value, got {kv}"))?;
+                sets.push((k.to_string(), v.to_string()));
+            }
+            "--jobs" => {
+                jobs = next("число потоков")?.parse::<usize>()?.max(1);
+            }
+            other => anyhow::bail!("неизвестный флаг {other}"),
+        }
+    }
+    Ok(Args {
+        scenario_path,
+        out_dir,
+        seeds,
+        sweep,
+        sets,
+        jobs,
+    })
+}
+
+/// Один прогон кампании: точка развёртки × seed.
+struct Job {
+    point: usize,
+    seed: u64,
+}
+
+fn main() -> anyhow::Result<()> {
+    let args = parse_args()?;
+    let toml_text = fs::read_to_string(&args.scenario_path)?;
+
+    let sweep_values: Vec<Option<String>> = match &args.sweep {
+        Some((_, values)) => values.iter().map(|v| Some(v.clone())).collect(),
+        None => vec![None],
+    };
+    let sweep_key = args.sweep.as_ref().map(|(k, _)| k.clone());
+
+    let jobs: Vec<Job> = sweep_values
+        .iter()
+        .enumerate()
+        .flat_map(|(point, _)| {
+            args.seeds
+                .iter()
+                .map(move |seed| Job { point, seed: *seed })
+        })
+        .collect();
+    let total = jobs.len();
+    eprintln!(
+        "кампания: {} прогон(ов) = {} точк(и) × {} seed(ов), потоков {}",
+        total,
+        sweep_values.len(),
+        args.seeds.len(),
+        args.jobs
+    );
+
+    // Результаты по индексу job'а — порядок вывода не зависит от того, кто
+    // финишировал первым.
+    let results: Vec<Mutex<Option<SeedRun>>> = (0..total).map(|_| Mutex::new(None)).collect();
+    let cursor = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let failure: Mutex<Option<String>> = Mutex::new(None);
+
+    std::thread::scope(|scope| {
+        for _ in 0..args.jobs.min(total.max(1)) {
+            scope.spawn(|| loop {
+                let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                if idx >= total {
+                    return;
+                }
+                let job = &jobs[idx];
+                match run_job(
+                    &toml_text,
+                    &args.sets,
+                    sweep_key.as_deref(),
+                    sweep_values[job.point].as_deref(),
+                    job.seed,
+                ) {
+                    Ok(metrics) => {
+                        *results[idx].lock().expect("mutex") = Some(SeedRun {
+                            seed: job.seed,
+                            metrics,
+                        });
+                    }
+                    Err(e) => {
+                        let mut slot = failure.lock().expect("mutex");
+                        if slot.is_none() {
+                            *slot = Some(format!("{e:#}"));
+                        }
+                        return;
+                    }
+                }
+                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                eprint!("\r  готово {n}/{total}");
+            });
+        }
+    });
+    eprintln!();
+
+    if let Some(err) = failure.into_inner().expect("mutex") {
+        anyhow::bail!("прогон кампании упал: {err}");
+    }
+
+    let mut runs_by_point: Vec<Vec<SeedRun>> = vec![Vec::new(); sweep_values.len()];
+    for (idx, slot) in results.into_iter().enumerate() {
+        let run = slot
+            .into_inner()
+            .expect("mutex")
+            .ok_or_else(|| anyhow::anyhow!("прогон {idx} не дал результата"))?;
+        runs_by_point[jobs[idx].point].push(run);
+    }
+
+    let scenario_name = {
+        let value: toml::Value = toml::from_str(&toml_text)?;
+        value
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<без имени>")
+            .to_string()
+    };
+
+    let points: Vec<CampaignPoint> = runs_by_point
+        .into_iter()
+        .zip(sweep_values.iter())
+        .map(|(runs, value)| CampaignPoint::from_runs(value.clone(), runs))
+        .collect();
+
+    print_table(sweep_key.as_deref(), &points);
+
+    let campaign = CampaignJson {
+        schema_version: CAMPAIGN_SCHEMA_VERSION,
+        scenario: scenario_name,
+        sweep_key,
+        seeds: args.seeds.clone(),
+        sets: args.sets.clone(),
+        points,
+    };
+    if let Some(dir) = &args.out_dir {
+        fs::create_dir_all(dir)?;
+        let path = dir.join("campaign.json");
+        fs::write(&path, serde_json::to_string_pretty(&campaign)?)?;
+        println!("campaign: {}", path.display());
+    }
+    Ok(())
+}
+
+/// Собрать сценарий для конкретной точки и seed'а и прогнать его.
+fn run_job(
+    toml_text: &str,
+    sets: &[(String, String)],
+    sweep_key: Option<&str>,
+    sweep_value: Option<&str>,
+    seed: u64,
+) -> anyhow::Result<std::collections::BTreeMap<String, f64>> {
+    let mut value: toml::Value = toml::from_str(toml_text)?;
+    for (k, v) in sets {
+        set_toml_path(&mut value, k, v)?;
+    }
+    if let (Some(k), Some(v)) = (sweep_key, sweep_value) {
+        set_toml_path(&mut value, k, v)?;
+    }
+    set_toml_path(&mut value, "seed", &seed.to_string())?;
+    let loaded = load_scenario_value(value)?;
+
+    // Свежий paused-рантайм на каждый прогон: виртуальные часы обязаны
+    // стартовать с нуля, иначе точки кампании меряют разное время.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()?;
+    let out = runtime.block_on(run_once(RunOnceArgs {
+        loaded: &loaded,
+        trace: TraceLevel::Off,
+    }))?;
+    Ok(metrics_of(&out.summary))
+}
+
+/// Таблица «медиана [min..max]» по точкам развёртки. Разброс печатается
+/// всегда: без него медиана выглядит точнее, чем она есть.
+fn print_table(sweep_key: Option<&str>, points: &[CampaignPoint]) {
+    let label = sweep_key.unwrap_or("прогон");
+    println!();
+    print!("{label:>14} ");
+    for (title, _) in HEADLINE {
+        print!("{title:>28} ");
+    }
+    println!();
+
+    for point in points {
+        let name = point.value.clone().unwrap_or_else(|| "базовый".to_string());
+        print!("{name:>14} ");
+        for (_, key) in HEADLINE {
+            match point.stats.get(*key) {
+                Some(agg) => {
+                    let cell = if key.ends_with("_ms") {
+                        format!("{:.0} [{:.0}..{:.0}]", agg.median, agg.min, agg.max)
+                    } else if key.ends_with("_rate") || key.starts_with("medium.busy") {
+                        format!(
+                            "{:.1}% [{:.1}..{:.1}]",
+                            agg.median * 100.0,
+                            agg.min * 100.0,
+                            agg.max * 100.0
+                        )
+                    } else if key.ends_with("_pct") {
+                        format!("{:.1} [{:.1}..{:.1}]", agg.median, agg.min, agg.max)
+                    } else {
+                        format!("{:.3} [{:.3}..{:.3}]", agg.median, agg.min, agg.max)
+                    };
+                    print!("{cell:>28} ");
+                }
+                None => print!("{:>28} ", "—"),
+            }
+        }
+        println!();
+    }
+    println!();
+    println!(
+        "формат ячейки: медиана [min..max] по seed'ам. Дельта между точками \
+         значима только если она больше собственного разброса точки."
+    );
+}

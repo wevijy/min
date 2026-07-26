@@ -11,8 +11,8 @@ use std::time::Duration;
 use min_node::config::{Config, TransportMode};
 use min_node::NodeEvent;
 use min_sim::{
-    spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, PairSelection, Scenario, SpawnArgs,
-    Topology, Workload,
+    spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, PairSelection, RateScaling, Scenario,
+    SpawnArgs, Topology, Workload,
 };
 
 /// Быстрый announce (1s) — та же ускоренная конвергенция, что в
@@ -111,6 +111,7 @@ async fn line3_relay_delivers_end_to_end() {
             period_ms: 2_000,
             payload_bytes: 64,
             pairs: PairSelection::Fixed(vec![(NodeId(0), NodeId(2))]),
+            rate: RateScaling::PerNetwork,
         },
     };
     let config_fn = |id: NodeId| {
@@ -166,6 +167,7 @@ async fn star4_all_to_one_via_hub() {
             period_ms: 2_000,
             payload_bytes: 48,
             pairs: PairSelection::AllToOne { sink: NodeId(1) },
+            rate: RateScaling::PerNetwork,
         },
     };
     let config_fn = |id: NodeId| {
@@ -446,6 +448,7 @@ async fn same_seed_same_counts() {
                 period_ms: 1_000,
                 payload_bytes: 64,
                 pairs: PairSelection::RandomPairs,
+                rate: RateScaling::PerNetwork,
             },
         };
         let config_fn = |_: NodeId| fast_announce();

@@ -12,6 +12,13 @@
 Пример::
 
     uv run viz/plots.py target/sim-out/sweep-loss-* --out target/sim-out/sweep.png
+
+SIM-2 P2 S1: многосидовая кампания рисуется из ``campaign.json`` — там уже
+посчитаны медиана и квартили, поэтому лента разброса честная, а не
+«соединили точки»::
+
+    uv run viz/plots.py --campaign target/sim-out/crowd-curve/campaign.json \\
+        --out target/sim-out/crowd-curve.png
 """
 
 from __future__ import annotations
@@ -70,9 +77,94 @@ def style_axis(ax: plt.Axes) -> None:
     ax.tick_params(colors=MUTED, labelsize=9)
 
 
+# Панели кампании: (ключ метрики, заголовок, цвет, log-шкала).
+CAMPAIGN_PANELS = (
+    ("e2e.delivery_ratio", "e2e delivery ratio", BLUE, False),
+    ("e2e.p95_ms", "e2e p95, ms (log)", AQUA, True),
+    ("medium.busy_mean", "занятость эфира", MUTED, False),
+    ("medium.announce_share_pct", "эфир под announce, %", CRIT, False),
+)
+
+
+def plot_campaign(campaign_path: Path, out: Path) -> int:
+    """Кривая развёртки из campaign.json: медиана + лента p25..p75 + усы min..max."""
+    campaign = json.loads(campaign_path.read_text())
+    points = campaign["points"]
+    if not points:
+        print("error: в кампании нет точек", file=sys.stderr)
+        return 1
+
+    labels = [p.get("value") or "базовый" for p in points]
+    try:
+        xs = [float(v) for v in labels]
+        numeric = True
+    except ValueError:
+        xs, numeric = list(range(len(labels))), False
+
+    sweep = campaign.get("sweep_key") or "прогон"
+    seeds = len(campaign.get("seeds", []))
+    table = pd.DataFrame(
+        [
+            {"точка": label, **{k: p["stats"].get(k, {}).get("median") for k, *_ in CAMPAIGN_PANELS}}
+            for label, p in zip(labels, points)
+        ]
+    )
+    print(f"кампания {campaign['scenario']}: {sweep} × {seeds} seed(ов)")
+    print(table.to_string(index=False))
+
+    fig, axes = plt.subplots(1, len(CAMPAIGN_PANELS), figsize=(17, 3.8), dpi=140)
+    for ax, (key, title, color, logy) in zip(axes, CAMPAIGN_PANELS):
+        stats = [p["stats"].get(key) for p in points]
+        if not any(stats):
+            ax.set_title(f"{title}\n(нет данных)", fontsize=10)
+            style_axis(ax)
+            continue
+        med = [s["median"] if s else None for s in stats]
+        ax.fill_between(
+            xs,
+            [s["min"] if s else None for s in stats],
+            [s["max"] if s else None for s in stats],
+            color=color,
+            alpha=0.12,
+            linewidth=0,
+        )
+        ax.fill_between(
+            xs,
+            [s["p25"] if s else None for s in stats],
+            [s["p75"] if s else None for s in stats],
+            color=color,
+            alpha=0.25,
+            linewidth=0,
+        )
+        ax.plot(xs, med, color=color, linewidth=2, marker="o", markersize=6)
+        ax.set_title(title, fontsize=10)
+        ax.set_xlabel(sweep, fontsize=9, color=MUTED)
+        if logy:
+            ax.set_yscale("log")
+        style_axis(ax)
+        if not numeric:
+            ax.set_xticks(xs, labels, rotation=20, ha="right")
+    axes[0].set_ylim(0, 1.05)
+    fig.suptitle(
+        f"{campaign['scenario']}: медиана, лента p25..p75, светлая — min..max "
+        f"({seeds} seed(ов) на точку)",
+        fontsize=10,
+        color=MUTED,
+    )
+    fig.tight_layout()
+    fig.savefig(out)
+    print(f"plot: {out}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_dirs", nargs="+", type=Path, help="директории с summary.json")
+    parser.add_argument("run_dirs", nargs="*", type=Path, help="директории с summary.json")
+    parser.add_argument(
+        "--campaign",
+        type=Path,
+        help="campaign.json (run_campaign): кривая развёртки с разбросом по seed'ам",
+    )
     parser.add_argument("--out", type=Path, default=Path("sim-plots.png"), help="выходной PNG")
     parser.add_argument(
         "--x-regex",
@@ -81,6 +173,12 @@ def main() -> int:
         "(линия = медиана, лента = min..max)",
     )
     args = parser.parse_args()
+
+    if args.campaign:
+        return plot_campaign(args.campaign, args.out)
+    if not args.run_dirs:
+        print("error: нужны run-директории или --campaign", file=sys.stderr)
+        return 1
 
     rows = [row for d in args.run_dirs if (row := load_run(d)) is not None]
     if not rows:

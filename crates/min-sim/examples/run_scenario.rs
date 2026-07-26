@@ -10,25 +10,16 @@
 //! `--set key.path=value` переопределяет любое TOML-поле (sweep'ы без
 //! копирования файлов). Прогон детерминирован по seed в пределах
 //! ограничений S1b (см. crate-docs min-sim).
+//!
+//! Один прогон = одна точка и один seed. Для выводов вида «стало лучше»
+//! нужен `run_campaign` (медиана + разброс по seed'ам): собственный шум
+//! модели того же порядка, что и типичная дельта правки.
 
 use std::fs;
 use std::io::{BufWriter, Write as _};
 use std::path::PathBuf;
 
-use min_node::config::{Config, TransportMode};
-use min_sim::{
-    load_scenario_value, set_toml_path, spawn_scenario, NodeId, SpawnArgs, SummaryJson, TraceEvent,
-    TraceRecord, TransportSummary, SCHEMA_VERSION,
-};
-
-/// Уровень трейса: off — только summary; events — app-события;
-/// packets — + каждый транспортный пакет.
-#[derive(Clone, Copy, PartialEq)]
-enum TraceLevel {
-    Off,
-    Events,
-    Packets,
-}
+use min_sim::{load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLevel};
 
 struct Args {
     scenario_path: PathBuf,
@@ -57,16 +48,11 @@ fn parse_args() -> anyhow::Result<Args> {
                 )
             }
             "--trace" => {
-                trace = match args
+                let level = args
                     .next()
-                    .ok_or_else(|| anyhow::anyhow!("--trace требует уровень"))?
-                    .as_str()
-                {
-                    "off" => TraceLevel::Off,
-                    "events" => TraceLevel::Events,
-                    "packets" => TraceLevel::Packets,
-                    other => anyhow::bail!("неизвестный --trace {other}"),
-                }
+                    .ok_or_else(|| anyhow::anyhow!("--trace требует уровень"))?;
+                trace = TraceLevel::from_str_opt(&level)
+                    .ok_or_else(|| anyhow::anyhow!("неизвестный --trace {level}"))?;
             }
             "--set" => {
                 let kv = args
@@ -116,103 +102,32 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .start_paused(true)
         .build()?;
+    let out = runtime.block_on(run_once(RunOnceArgs {
+        loaded: &loaded,
+        trace: args.trace,
+    }))?;
 
-    let relays = loaded.relays.clone();
-    let announce_secs = loaded.announce_interval_secs;
-    let config_fn = move |id: NodeId| {
-        let mut c = Config::default();
-        if let Some(secs) = announce_secs {
-            c.announce.self_interval_secs = secs;
-        }
-        if relays.contains(&id.0) {
-            c.transport.mode = TransportMode::On;
-        }
-        c
-    };
-
-    let (report, node_meta, trace_rx_drain) = runtime.block_on(async {
-        let mut run = spawn_scenario(SpawnArgs {
-            scenario: &loaded.scenario,
-            config_fn: &config_fn,
-        })?;
-
-        let mut trace_rx = None;
-        if args.trace != TraceLevel::Off {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
-            run.set_trace(tx);
-            trace_rx = Some(rx);
-        }
-
-        let node_meta: Vec<min_sim::trace::NodeMeta> = run
-            .nodes
-            .iter()
-            .map(|n| min_sim::trace::NodeMeta {
-                id: n.id.0,
-                dest_hash: hex::encode(n.dest_hash),
-                pos: loaded
-                    .positions
-                    .as_ref()
-                    .map(|ps| [ps[n.id.0 as usize].x_m, ps[n.id.0 as usize].y_m]),
-            })
-            .collect();
-
-        run.run().await?;
-        let report = run.shutdown().await;
-        anyhow::Ok((report, node_meta, trace_rx))
-    })?;
-
-    // Трейс пишем после прогона: канал unbounded уже содержит все записи,
-    // отправители сброшены shutdown'ом.
-    if let Some(mut rx) = trace_rx_drain {
+    if args.trace != TraceLevel::Off {
         let file = fs::File::create(args.out_dir.join("trace.ndjson"))?;
         let mut w = BufWriter::new(file);
-        let mut lines = 0u64;
-        while let Ok(record) = rx.try_recv() {
-            if args.trace == TraceLevel::Events && matches!(record.event, TraceEvent::Pkt { .. }) {
-                continue;
-            }
-            serde_json::to_writer(&mut w, &record)?;
+        for record in &out.trace {
+            serde_json::to_writer(&mut w, record)?;
             w.write_all(b"\n")?;
-            lines += 1;
         }
         w.flush()?;
-        println!("trace.ndjson: {lines} записей");
+        println!("trace.ndjson: {} записей", out.trace.len());
     }
 
-    let edges = loaded
-        .scenario
-        .resolved_edges()
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .into_iter()
-        .map(|(a, b, link)| min_sim::trace::EdgeMeta {
-            a: a.0,
-            b: b.0,
-            link,
-        })
-        .collect();
-
-    let summary = SummaryJson {
-        schema_version: SCHEMA_VERSION,
-        name: loaded.name.clone(),
-        seed: loaded.scenario.seed,
-        nodes: loaded.scenario.nodes,
-        duration_ms: loaded.scenario.duration_ms,
-        node_meta,
-        edges,
-        transport: TransportSummary::from_report(&report.transport),
-        e2e: report.e2e.clone(),
-        node_metrics: report.node_metrics.clone(),
-        medium: report.medium.clone(),
-    };
+    let summary = out.summary;
     let summary_path = args.out_dir.join("summary.json");
     fs::write(&summary_path, serde_json::to_string_pretty(&summary)?)?;
 
     println!("summary: {}", summary_path.display());
     println!(
         "transport: delivered={} lost={} bytes_on_wire={}",
-        report.transport.delivered, report.transport.lost, report.transport.bytes_on_wire
+        summary.transport.delivered, summary.transport.lost, summary.transport.bytes_on_wire
     );
-    if let Some(e2e) = &report.e2e {
+    if let Some(e2e) = &summary.e2e {
         // P0: `silent` = ни доставки, ни признанного узлом отказа. Это та
         // категория, о которой пользователь не узнаёт (SIM-FIND-8).
         let silent = e2e
@@ -230,22 +145,22 @@ fn main() -> anyhow::Result<()> {
             e2e.latency.map(|l| l.p95_ms),
         );
     }
-    let ann_rx: u64 = report.node_metrics.iter().map(|m| m.announce_rx).sum();
-    let ann_sup: u64 = report
+    let ann_rx: u64 = summary.node_metrics.iter().map(|m| m.announce_rx).sum();
+    let ann_sup: u64 = summary
         .node_metrics
         .iter()
         .map(|m| m.announce_suppressed)
         .sum();
-    let ann_fanout: u64 = report
+    let ann_fanout: u64 = summary
         .node_metrics
         .iter()
         .map(|m| m.announce_relay_fanout)
         .sum();
-    let evictions: u64 = report.node_metrics.iter().map(|m| m.path_evictions).sum();
+    let evictions: u64 = summary.node_metrics.iter().map(|m| m.path_evictions).sum();
     println!(
         "announce: rx={ann_rx} suppressed={ann_sup} relay_fanout={ann_fanout} path_evictions={evictions}"
     );
-    match &report.medium {
+    match &summary.medium {
         Some(m) => {
             println!(
                 "среда: занятость сред={:.1}% макс={:.1}% · коллизии={} ({:.1}%) · \

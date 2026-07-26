@@ -296,8 +296,13 @@ impl SimRun {
                 period_ms,
                 payload_bytes,
                 pairs,
+                rate,
             } => {
-                self.run_uniform(warmup_ms, period_ms, payload_bytes, pairs)
+                // S2: `period_ms` может быть задан на узел — тогда сетевой
+                // интервал сжимается в N раз. Пересчёт здесь, а не в
+                // сценарии, потому что число узлов знает только прогон.
+                let network_period_ms = rate.network_period_ms(period_ms, self.scenario.nodes);
+                self.run_uniform(warmup_ms, network_period_ms, payload_bytes, pairs)
                     .await
             }
         }
