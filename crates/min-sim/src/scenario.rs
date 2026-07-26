@@ -227,6 +227,11 @@ pub struct Scenario {
     /// Расписание событий сети (offline/online, разрывы) — исполняется
     /// харнесом в виртуальном времени.
     pub schedule: Vec<ScheduledEvent>,
+    /// P1: общая среда. `None` — модель до P1: у каждой пары своя полоса,
+    /// эфир бесконечен, деградации под нагрузкой не бывает. Вопросы ёмкости
+    /// («сколько рядом выдержит», «как падает скорость от плотности»)
+    /// осмысленны только при `Some`.
+    pub medium: Option<crate::medium::MediumModel>,
 }
 
 impl Default for Scenario {
@@ -242,6 +247,7 @@ impl Default for Scenario {
             duration_ms: 30_000,
             workload: Workload::None,
             schedule: Vec::new(),
+            medium: None,
         }
     }
 }
@@ -358,6 +364,9 @@ impl Scenario {
         self.validate()?;
         let edges = self.resolved_edges()?;
         let net = SimNet::new(self.seed);
+        if let Some(medium) = self.medium {
+            net.set_medium(medium);
+        }
         let ifaces: Vec<SimInterface> = (0..self.nodes).map(|_| net.add_node().1).collect();
         for (a, b, link) in edges {
             net.connect(a, b, link);
@@ -442,7 +451,21 @@ mod tests {
             duration_ms: 1_000,
             workload: Workload::None,
             schedule: Vec::new(),
+            medium: None,
         }
+    }
+
+    #[test]
+    fn build_wires_medium_into_net() {
+        let mut s = base_scenario();
+        assert!(s.build().unwrap().0.medium_report().is_none());
+        s.medium = Some(crate::medium::MediumModel::preset_ble());
+        let (net, _ifaces) = s.build().unwrap();
+        assert!(
+            net.medium_report().is_some(),
+            "среда из сценария обязана доехать до SimNet — иначе прогон молча \
+             идёт по модели с бесконечной ёмкостью"
+        );
     }
 
     #[test]

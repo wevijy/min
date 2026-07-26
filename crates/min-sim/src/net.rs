@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use min_transport::{TransportAddr, TransportEvent};
 use rand::rngs::StdRng;
@@ -13,8 +15,39 @@ use tokio::sync::mpsc;
 use crate::clock::VirtualClock;
 use crate::interface::SimInterface;
 use crate::link::{LinkModel, MtuPolicy};
-use crate::report::SimReport;
-use crate::trace::{PktOutcome, TraceEvent, TraceRecord, TraceSink};
+use crate::medium::{Frame, MediumModel, MediumReport, RadioState};
+use crate::report::{LatencyStats, SimReport};
+use crate::trace::{PktClass, PktOutcome, TraceEvent, TraceRecord, TraceSink};
+
+/// P0: класс и hop-счётчик одной передачи — то, чего трейсу не хватало,
+/// чтобы отделить служебный трафик от полезного и ретрансляцию флуда от
+/// исходной отправки.
+///
+/// `Copy` и считается один раз на передачу (не на адресата): разбор на
+/// каждого соседа стоил бы O(degree) на широковещание, а именно
+/// широковещание нас и интересует по стоимости.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PktMeta {
+    pub(crate) class: PktClass,
+    pub(crate) hops: Option<u8>,
+}
+
+impl PktMeta {
+    fn classify(bytes: &[u8]) -> Self {
+        use min_transport::tcp_client::IncomingPacket as P;
+        let (class, hops) = match min_transport::tcp_client::try_parse_packet(bytes) {
+            Some(P::Announce(p)) => (PktClass::Announce, Some(p.hops)),
+            Some(P::Data(p)) => (PktClass::Data, Some(p.hops)),
+            Some(P::PathRequest(p)) => (PktClass::PathRequest, Some(p.hops)),
+            Some(P::LinkRequest(p)) => (PktClass::Link, Some(p.hops)),
+            Some(P::LinkProof(p)) => (PktClass::Link, Some(p.hops)),
+            Some(P::Proof(p)) => (PktClass::Proof, Some(p.hops)),
+            Some(P::PreauthFragment(_)) => (PktClass::Preauth, None),
+            None => (PktClass::Unparsed, None),
+        };
+        Self { class, hops }
+    }
+}
 
 /// Первый синтетический TCP-порт, используемый для кодирования [`NodeId`] в
 /// [`TransportAddr::Tcp`] (см. `synth_addr`/`id_of_addr`).
@@ -68,6 +101,12 @@ struct SimNetInner {
     report: SimReport,
     /// S4: опциональный sink NDJSON-трейса (link_up/link_down/pkt).
     trace: Option<TraceSink>,
+    /// P1: параметры общей среды. `None` — модель до P1 (бесконечная
+    /// ёмкость): каждая пара «отправитель-адресат» получает свою полосу.
+    medium: Option<MediumModel>,
+    /// P1: состояние радио каждого узла (очередь, занятость, приёмы).
+    /// Пусто, пока среда выключена.
+    radios: HashMap<NodeId, RadioState>,
 }
 
 impl SimNetInner {
@@ -109,6 +148,8 @@ impl SimNet {
                 clock: VirtualClock::start(),
                 report: SimReport::default(),
                 trace: None,
+                medium: None,
+                radios: HashMap::new(),
             })),
         }
     }
@@ -116,6 +157,77 @@ impl SimNet {
     /// Подключить sink NDJSON-трейса (S4). События до вызова не буферятся.
     pub fn set_trace(&self, sink: TraceSink) {
         self.inner.lock().expect("SimNet mutex poisoned").trace = Some(sink);
+    }
+
+    /// P1: включить модель общей среды. Без вызова сеть работает как до P1 —
+    /// с бесконечной ёмкостью канала.
+    ///
+    /// Со включённой средой источником времени сериализации становится
+    /// [`MediumModel::bitrate_bps`], а `LinkModel::bandwidth_bps` из расчёта
+    /// выпадает: полоса общая, а не «своя на каждое ребро». `LinkModel`
+    /// продолжает отвечать за задержку стека, потери, дубли и MTU.
+    pub fn set_medium(&self, model: MediumModel) {
+        self.inner.lock().expect("SimNet mutex poisoned").medium = Some(model);
+    }
+
+    /// Сводка модели среды; `None` — среда выключена.
+    pub fn medium_report(&self) -> Option<MediumReport> {
+        let inner = self.inner.lock().expect("SimNet mutex poisoned");
+        let model = inner.medium?;
+        let elapsed_us = inner.clock.now_us().max(1);
+
+        let mut report = MediumReport {
+            model,
+            tx_frames: 0,
+            offered_frames: 0,
+            queue_drops: 0,
+            collisions: 0,
+            collision_rate: 0.0,
+            airtime_ms: 0,
+            busy_fraction_mean: 0.0,
+            busy_fraction_max: 0.0,
+            deferral_ms: 0,
+            airtime_share_pct: Default::default(),
+            queue_depth: None,
+        };
+        let mut airtime_us = 0u64;
+        let mut deferral_us = 0u64;
+        let mut by_class: std::collections::BTreeMap<PktClass, u64> = Default::default();
+        let mut busy_sum = 0.0;
+        let mut depth_samples: Vec<u64> = Vec::new();
+
+        for radio in inner.radios.values() {
+            report.tx_frames += radio.tx_frames;
+            report.offered_frames += radio.offered_frames;
+            report.queue_drops += radio.queue_drops;
+            report.collisions += radio.collisions;
+            airtime_us += radio.tx_airtime_us;
+            deferral_us += radio.deferral_us;
+            let busy = radio.heard_airtime_us as f64 / elapsed_us as f64;
+            busy_sum += busy;
+            report.busy_fraction_max = report.busy_fraction_max.max(busy);
+            depth_samples.extend_from_slice(&radio.queue_depth_samples);
+            for (class, us) in &radio.airtime_by_class {
+                *by_class.entry(*class).or_insert(0) += us;
+            }
+        }
+        if airtime_us > 0 {
+            report.airtime_share_pct = by_class
+                .into_iter()
+                .map(|(class, us)| (class, 100.0 * us as f64 / airtime_us as f64))
+                .collect();
+        }
+
+        let node_count = inner.radios.len().max(1) as f64;
+        report.busy_fraction_mean = busy_sum / node_count;
+        report.airtime_ms = airtime_us / 1_000;
+        report.deferral_ms = deferral_us / 1_000;
+        let received = report.collisions + inner.report.delivered;
+        if received > 0 {
+            report.collision_rate = report.collisions as f64 / received as f64;
+        }
+        report.queue_depth = LatencyStats::from_samples(&depth_samples);
+        Some(report)
     }
 
     /// Зарегистрировать новый узел, вернуть его [`NodeId`] и подключённый
@@ -127,6 +239,7 @@ impl SimNet {
         let (tx, rx) = mpsc::unbounded_channel();
         inner.inboxes.insert(id, tx);
         inner.peers.insert(id, Vec::new());
+        inner.radios.insert(id, RadioState::default());
         drop(inner);
         (id, SimInterface::new(id, self.clone(), rx))
     }
@@ -222,8 +335,23 @@ impl SimNet {
                 .filter(|p| Some(*p) != except)
                 .collect()
         };
+        // P0: классифицируем один раз на широковещание, а не на адресата.
+        let meta = PktMeta::classify(&bytes);
+        // P1: со средой широковещание — ОДНА передача, сколько бы соседей ни
+        // слушало. Без неё (модель до P1) — k независимых доставок, каждая со
+        // своей полосой; отсюда и брались ложно-оптимистичные цифры ёмкости.
+        if self.medium_enabled() {
+            return self.enqueue_frame(
+                from,
+                Frame {
+                    bytes,
+                    meta,
+                    targets: targets.clone(),
+                },
+            );
+        }
         for &target in &targets {
-            self.schedule_delivery(from, target, bytes.clone());
+            self.schedule_delivery(from, target, bytes.clone(), meta);
         }
         targets.len()
     }
@@ -248,8 +376,307 @@ impl SimNet {
                 "min-sim: peer не подключён (нет ребра в SimNet)",
             ));
         }
-        self.schedule_delivery(from, target, bytes);
+        let meta = PktMeta::classify(&bytes);
+        if self.medium_enabled() {
+            // Адресная отправка на радио — та же занятость эфира, что и
+            // широковещание: соседи всё равно слышат, просто адресат один.
+            self.enqueue_frame(
+                from,
+                Frame {
+                    bytes,
+                    meta,
+                    targets: vec![target],
+                },
+            );
+            return Ok(());
+        }
+        self.schedule_delivery(from, target, bytes, meta);
         Ok(())
+    }
+
+    fn medium_enabled(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .medium
+            .is_some()
+    }
+
+    /// Поставить кадр в очередь передатчика. Возвращает число адресатов,
+    /// которым передача запланирована (`0` при переполнении очереди —
+    /// зеркалит семантику `broadcast`: «скольким начали слать»).
+    ///
+    /// Переполнение — drop-tail и ВИДИМАЯ потеря
+    /// ([`PktOutcome::QueueDrop`]): именно она отделяет «сеть перегружена»
+    /// от «сеть потеряла пакет в эфире».
+    fn enqueue_frame(&self, from: NodeId, frame: Frame) -> usize {
+        let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+        let Some(model) = inner.medium else {
+            return 0;
+        };
+        let radio = inner.radios.entry(from).or_default();
+        radio.offered_frames += 1;
+        radio.queue_depth_samples.push(radio.queue.len() as u64);
+
+        if radio.queue.len() >= model.queue_depth {
+            radio.queue_drops += 1;
+            let (targets, bytes_len, meta) = (frame.targets, frame.bytes.len() as u64, frame.meta);
+            inner.report.lost += targets.len() as u64;
+            for target in targets {
+                inner.emit_trace(TraceEvent::Pkt {
+                    from: from.0,
+                    to: target.0,
+                    bytes: bytes_len,
+                    outcome: PktOutcome::QueueDrop,
+                    delay_ms: 0,
+                    class: meta.class,
+                    hops: meta.hops,
+                });
+            }
+            return 0;
+        }
+
+        let accepted = frame.targets.len();
+        radio.queue.push_back(frame);
+        let need_spawn = !radio.tx_running;
+        if need_spawn {
+            radio.tx_running = true;
+        }
+        drop(inner);
+
+        if need_spawn {
+            let net = self.clone();
+            tokio::spawn(async move { net.run_tx(from).await });
+        }
+        accepted
+    }
+
+    /// Передатчик одного узла: пока в очереди есть кадры — слушает эфир,
+    /// отступает при занятости, занимает среду на время кадра, раздаёт приёмы
+    /// адресатам. Один кадр за раз — это и есть half-duplex-передатчик.
+    async fn run_tx(self, node: NodeId) {
+        loop {
+            let (frame, model) = {
+                let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+                let Some(model) = inner.medium else { return };
+                let Some(radio) = inner.radios.get_mut(&node) else {
+                    return;
+                };
+                match radio.queue.pop_front() {
+                    Some(frame) => (frame, model),
+                    None => {
+                        radio.tx_running = false;
+                        return;
+                    }
+                }
+            };
+
+            self.carrier_sense(node, &model).await;
+            let airtime_us = self.begin_transmission(node, &frame, &model);
+            tokio::time::sleep(Duration::from_micros(airtime_us)).await;
+        }
+    }
+
+    /// Listen-before-talk: пока слышно чужую передачу — ждать её конца плюс
+    /// случайную отсрочку из растущего окна конкуренции. После
+    /// `max_backoff` попыток узел передаёт всё равно — реальные радио не
+    /// откладывают кадр вечно, и получившаяся коллизия должна быть видна.
+    ///
+    /// Перед первой же попыткой станция ВСЕГДА отсиживает случайное число
+    /// слотов, даже если эфир свободен. Это не украшение: под виртуальными
+    /// часами события массово попадают в один и тот же момент времени, и без
+    /// начального разброса узлы стартуют строго синхронно — модель
+    /// показывала бы коллизии там, где их порождает дискретность времени, а
+    /// не физика. В реальном DCF ту же роль играет обязательный backoff.
+    async fn carrier_sense(&self, node: NodeId, model: &MediumModel) {
+        let initial_us = {
+            let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+            let backoff = model.backoff_us(0, &mut inner.rng);
+            if let Some(radio) = inner.radios.get_mut(&node) {
+                radio.deferral_us += backoff;
+            }
+            backoff
+        };
+        if initial_us > 0 {
+            tokio::time::sleep(Duration::from_micros(initial_us)).await;
+        }
+
+        for attempt in 0..model.max_backoff {
+            let wait_us = {
+                let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+                let now_us = inner.clock.now_us();
+                let busy_until = Self::neighbour_busy_until_us(&inner, node);
+                if busy_until <= now_us {
+                    return;
+                }
+                let backoff = model.backoff_us(attempt, &mut inner.rng);
+                // Ждём конца чужой передачи + отсрочка. Слагаемое `busy_until
+                // − now` гарантирует продвижение виртуального времени даже
+                // при нулевом розыгрыше отсрочки — иначе цикл завис бы.
+                let wait = (busy_until - now_us) + backoff;
+                if let Some(radio) = inner.radios.get_mut(&node) {
+                    radio.deferral_us += wait;
+                }
+                wait
+            };
+            tokio::time::sleep(Duration::from_micros(wait_us)).await;
+        }
+    }
+
+    /// До какого момента передаёт хоть кто-то из соседей `node`.
+    fn neighbour_busy_until_us(inner: &SimNetInner, node: NodeId) -> u64 {
+        inner
+            .peers
+            .get(&node)
+            .map(|peers| {
+                peers
+                    .iter()
+                    .filter_map(|p| inner.radios.get(p))
+                    .map(|r| r.tx_busy_until_us)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0)
+    }
+
+    /// Занять эфир под кадр и раздать приёмы адресатам. Возвращает эфирное
+    /// время кадра (мкс) — на него передатчик засыпает.
+    fn begin_transmission(&self, from: NodeId, frame: &Frame, model: &MediumModel) -> u64 {
+        let airtime_us = model.airtime_us(frame.bytes.len());
+        let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+        let now_us = inner.clock.now_us();
+        let end_us = now_us + airtime_us;
+
+        if let Some(radio) = inner.radios.get_mut(&from) {
+            radio.tx_busy_until_us = end_us;
+            radio.tx_frames += 1;
+            radio.tx_airtime_us += airtime_us;
+            radio.heard_airtime_us += airtime_us;
+            *radio.airtime_by_class.entry(frame.meta.class).or_insert(0) += airtime_us;
+        }
+        // Занятость канала — свойство окрестности: соседи «слышат» эфир,
+        // даже если кадр адресован не им.
+        let neighbours = inner.peers.get(&from).cloned().unwrap_or_default();
+        for nb in &neighbours {
+            if let Some(radio) = inner.radios.get_mut(nb) {
+                radio.heard_airtime_us += airtime_us;
+            }
+        }
+
+        for &target in &frame.targets {
+            self.start_reception(&mut inner, from, target, frame, now_us, end_us, airtime_us);
+        }
+        airtime_us
+    }
+
+    /// Начать приём кадра у одного адресата: MTU, розыгрыш потери, регистрация
+    /// приёма (для обнаружения коллизий) и отложенная доставка.
+    ///
+    /// Окно приёма берётся равным окну передачи `[now_us, end_us)`, то есть
+    /// задержка стека (`LinkModel::latency_ms`) на геометрию коллизий не
+    /// влияет — она добавляется уже к моменту доставки. Настоящая задержка
+    /// распространения в радиусе действия радио пренебрежимо мала по
+    /// сравнению с эфирным временем кадра, а `latency_ms` в пресетах
+    /// описывает стек, а не полёт сигнала.
+    #[allow(clippy::too_many_arguments)]
+    fn start_reception(
+        &self,
+        inner: &mut SimNetInner,
+        from: NodeId,
+        target: NodeId,
+        frame: &Frame,
+        now_us: u64,
+        end_us: u64,
+        airtime_us: u64,
+    ) {
+        // Ребро могло исчезнуть, пока кадр стоял в очереди, — принимать некому.
+        let Some(link) = inner.links.get(&edge_key(from, target)).copied() else {
+            return;
+        };
+        let len = frame.bytes.len();
+        let meta = frame.meta;
+        let drop_with = |inner: &mut SimNetInner, outcome: PktOutcome| {
+            inner.report.lost += 1;
+            inner.emit_trace(TraceEvent::Pkt {
+                from: from.0,
+                to: target.0,
+                bytes: len as u64,
+                outcome,
+                delay_ms: 0,
+                class: meta.class,
+                hops: meta.hops,
+            });
+        };
+
+        if len > link.mtu && link.mtu_policy == MtuPolicy::Drop {
+            drop_with(inner, PktOutcome::MtuDrop);
+            return;
+        }
+        let loss_p = link.loss.packet_loss_p(len);
+        if inner.rng.gen_bool(loss_p.clamp(0.0, 1.0)) {
+            drop_with(inner, PktOutcome::Loss);
+            return;
+        }
+
+        let jitter_ms = if inner.rng.gen_bool(link.reorder_p.clamp(0.0, 1.0)) {
+            inner.rng.gen_range(0..=link.latency_ms.max(1))
+        } else {
+            0
+        };
+        let dup = inner.rng.gen_bool(link.dup_p.clamp(0.0, 1.0));
+        let collided = inner
+            .radios
+            .entry(target)
+            .or_default()
+            .begin_rx(now_us, end_us);
+
+        let prop_us = link
+            .latency_ms
+            .saturating_add(jitter_ms)
+            .saturating_mul(1_000);
+        let total_us = airtime_us.saturating_add(prop_us);
+        let delay_ms = total_us / 1_000;
+
+        for copy_idx in 0..if dup { 2 } else { 1 } {
+            let net = self.clone();
+            let payload = frame.bytes.clone();
+            let flag = Arc::clone(&collided);
+            let is_dup = copy_idx > 0;
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_micros(total_us)).await;
+                if flag.load(Ordering::Relaxed) {
+                    net.report_collision(from, target, payload.len() as u64, delay_ms, meta);
+                    return;
+                }
+                net.deliver(from, target, payload, delay_ms, is_dup, meta);
+            });
+        }
+    }
+
+    /// Кадр погиб в эфире: наложилась чужая передача либо получатель в этот
+    /// момент передавал сам.
+    fn report_collision(
+        &self,
+        from: NodeId,
+        target: NodeId,
+        bytes: u64,
+        delay_ms: u64,
+        meta: PktMeta,
+    ) {
+        let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+        inner.report.lost += 1;
+        if let Some(radio) = inner.radios.get_mut(&target) {
+            radio.collisions += 1;
+        }
+        inner.emit_trace(TraceEvent::Pkt {
+            from: from.0,
+            to: target.0,
+            bytes,
+            outcome: PktOutcome::Collision,
+            delay_ms,
+            class: meta.class,
+            hops: meta.hops,
+        });
     }
 
     /// Прокатать RNG за loss/dup/reorder, посчитать задержку по `LinkModel`
@@ -257,7 +684,7 @@ impl SimNet {
     /// `#[tokio::test(start_paused = true)]` `tokio::time::sleep` внутри неё
     /// виртуализирована — реального ожидания нет, но относительный порядок
     /// доставки и накопленные `latency_ms` в отчёте соответствуют модели.
-    fn schedule_delivery(&self, from: NodeId, target: NodeId, bytes: Vec<u8>) {
+    fn schedule_delivery(&self, from: NodeId, target: NodeId, bytes: Vec<u8>, meta: PktMeta) {
         let (drop_pkt, delay_ms, copies) = {
             let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
             let link = inner
@@ -276,6 +703,8 @@ impl SimNet {
                     bytes: bytes.len() as u64,
                     outcome: PktOutcome::MtuDrop,
                     delay_ms: 0,
+                    class: meta.class,
+                    hops: meta.hops,
                 });
                 return;
             }
@@ -289,6 +718,8 @@ impl SimNet {
                     bytes: bytes.len() as u64,
                     outcome: PktOutcome::Loss,
                     delay_ms: 0,
+                    class: meta.class,
+                    hops: meta.hops,
                 });
                 (true, 0, 0)
             } else {
@@ -317,7 +748,7 @@ impl SimNet {
                 if delay_ms > 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 }
-                net.deliver(from, target, payload, delay_ms, is_dup);
+                net.deliver(from, target, payload, delay_ms, is_dup, meta);
             });
         }
     }
@@ -327,7 +758,15 @@ impl SimNet {
     /// `Transport::broadcast` контракт и так принимает уже-un-framed байты,
     /// см. `min-transport/src/tcp_client.rs:send_raw` vs `try_parse_packet`)
     /// и положить в inbox адресата.
-    fn deliver(&self, from: NodeId, target: NodeId, bytes: Vec<u8>, latency_ms: u64, is_dup: bool) {
+    fn deliver(
+        &self,
+        from: NodeId,
+        target: NodeId,
+        bytes: Vec<u8>,
+        latency_ms: u64,
+        is_dup: bool,
+        meta: PktMeta,
+    ) {
         let Some(packet) = min_transport::tcp_client::try_parse_packet(&bytes) else {
             tracing::warn!("min-sim: неразобранный пакет на доставке, drop");
             let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
@@ -338,6 +777,8 @@ impl SimNet {
                 bytes: bytes.len() as u64,
                 outcome: PktOutcome::ParseDrop,
                 delay_ms: latency_ms,
+                class: meta.class,
+                hops: meta.hops,
             });
             return;
         };
@@ -361,6 +802,8 @@ impl SimNet {
                         PktOutcome::Ok
                     },
                     delay_ms: latency_ms,
+                    class: meta.class,
+                    hops: meta.hops,
                 });
             }
         }
@@ -369,4 +812,215 @@ impl SimNet {
 
 fn synth_addr_transport(id: NodeId) -> TransportAddr {
     TransportAddr::Tcp(synth_addr(id))
+}
+
+#[cfg(test)]
+mod medium_tests {
+    use super::*;
+    use crate::interface::SimInterface;
+
+    /// Кадр произвольных байт. Слой среды (эфир, очередь, коллизии) считает
+    /// их ДО разбора пакета, поэтому валидный wire-формат здесь не нужен: на
+    /// доставке такой кадр станет `ParseDrop`, что для проверок ёмкости
+    /// безразлично. Так тест не тянет зависимость на `min-packet` и не
+    /// платит за генерацию PQ-ключей.
+    fn frame(len: usize) -> Vec<u8> {
+        vec![0xA5; len]
+    }
+
+    /// Рёбра — `LinkModel::ideal()` намеренно: эти тесты проверяют СРЕДУ, и
+    /// розыгрыш потерь на радио-линке (BLE даёт ~21% на 2 КБ) маскировал бы
+    /// коллизии случайными пропаданиями. Эфирное время всё равно берётся из
+    /// [`MediumModel`], а не из `LinkModel::bandwidth_bps`.
+    fn clean_link() -> LinkModel {
+        LinkModel::ideal()
+    }
+
+    /// Сеть-звезда со включённой средой. Интерфейсы возвращаются, чтобы их
+    /// не уронил `drop` — иначе закроются inbox'ы адресатов.
+    fn star_net(
+        medium: MediumModel,
+        leaves: u32,
+    ) -> (SimNet, NodeId, Vec<NodeId>, Vec<SimInterface>) {
+        let net = SimNet::new(1);
+        net.set_medium(medium);
+        let mut ifaces = Vec::new();
+        let (hub, hub_iface) = net.add_node();
+        ifaces.push(hub_iface);
+        let mut leaf_ids = Vec::new();
+        for _ in 0..leaves {
+            let (leaf, iface) = net.add_node();
+            ifaces.push(iface);
+            net.connect(hub, leaf, clean_link());
+            leaf_ids.push(leaf);
+        }
+        (net, hub, leaf_ids, ifaces)
+    }
+
+    /// Модель обязана УМЕТЬ ДЕГРАДИРОВАТЬ. До P1 предложенная нагрузка любой
+    /// величины проходила молча — именно поэтому цифры ёмкости были
+    /// ложно-оптимистичными. Здесь перегруз обязан упереться в очередь и
+    /// вынести часть кадров как видимую потерю.
+    #[tokio::test(start_paused = true)]
+    async fn offered_load_above_capacity_drops_tail_and_carries_less() {
+        let mut model = MediumModel::preset_ble();
+        model.queue_depth = 4;
+        let (net, hub, _leaves, _ifaces) = star_net(model, 1);
+
+        // 40 кадров подряд без единого await: передатчик не успевает вытолкнуть
+        // ни одного, очередь переполняется на пятом.
+        for _ in 0..40 {
+            net.broadcast(hub, None, frame(512)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+
+        let report = net.medium_report().expect("среда включена");
+        assert_eq!(report.offered_frames, 40);
+        assert_eq!(report.tx_frames, 4, "в эфир уходит ровно глубина очереди");
+        assert_eq!(report.queue_drops, 36);
+        assert!(
+            report.tx_frames < report.offered_frames,
+            "carried load обязан быть НИЖЕ offered при перегрузе"
+        );
+        let depth = report.queue_depth.expect("были замеры глубины");
+        assert!(depth.max_ms >= 4, "очередь дошла до потолка: {depth:?}");
+    }
+
+    /// Обратная сторона: при нагрузке НИЖЕ ёмкости не теряется ничего.
+    /// Без этого предыдущий тест не отличал бы модель от сломанной.
+    #[tokio::test(start_paused = true)]
+    async fn load_below_capacity_is_carried_in_full() {
+        let (net, hub, _leaves, _ifaces) = star_net(MediumModel::preset_ble(), 1);
+        for _ in 0..5 {
+            net.broadcast(hub, None, frame(512)).await;
+            // 512 Б на 700 кбит/с ≈ 6.9 мс эфира — 50 мс с запасом хватает.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let report = net.medium_report().expect("среда включена");
+        assert_eq!(report.tx_frames, 5);
+        assert_eq!(report.queue_drops, 0);
+        assert_eq!(report.collisions, 0);
+    }
+
+    /// Главная правка P1: широковещание — ОДНА передача, а не по одной на
+    /// соседа. До этого 30 соседей стоили как 30 передач, и плотная толпа в
+    /// модели обходилась бесплатно.
+    #[tokio::test(start_paused = true)]
+    async fn broadcast_airtime_is_independent_of_degree() {
+        let model = MediumModel::preset_ble();
+        let mut airtimes = Vec::new();
+        for leaves in [2u32, 8] {
+            let (net, hub, _leaves, _ifaces) = star_net(model, leaves);
+            net.broadcast(hub, None, frame(1_024)).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let report = net.medium_report().expect("среда включена");
+            assert_eq!(report.tx_frames, 1, "одна передача при {leaves} соседях");
+            airtimes.push(report.airtime_ms);
+        }
+        assert_eq!(
+            airtimes[0], airtimes[1],
+            "эфирное время не должно зависеть от числа слушателей"
+        );
+    }
+
+    /// CSMA работает: два узла, которые СЛЫШАТ друг друга, разъезжаются во
+    /// времени — оба кадра доходят, ценой отсрочки.
+    #[tokio::test(start_paused = true)]
+    async fn carrier_sense_defers_the_second_transmitter() {
+        let net = SimNet::new(7);
+        net.set_medium(MediumModel::preset_ble());
+        let (a, _ia) = net.add_node();
+        let (b, _ib) = net.add_node();
+        net.connect(a, b, clean_link());
+
+        net.broadcast(a, None, frame(2_048)).await;
+        net.broadcast(b, None, frame(2_048)).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+
+        let report = net.medium_report().expect("среда включена");
+        assert_eq!(report.tx_frames, 2, "оба кадра ушли в эфир");
+        assert_eq!(report.collisions, 0, "listen-before-talk снял столкновение");
+        // 2048 Б на 700 кбит/с ≈ 24 мс эфира. Ожидание больше 20 мс means
+        // второй досиживал ЧУЖУЮ передачу, а не только начальный разброс
+        // по слотам (тот не превышает cw_min × slot = 2.5 мс).
+        assert!(
+            report.deferral_ms >= 20,
+            "второй передатчик обязан был досидеть чужой кадр, ждал {} мс",
+            report.deferral_ms
+        );
+    }
+
+    /// Скрытый терминал: `a` и `b` не слышат друг друга, но оба слышны `c`.
+    /// Carrier sense их не спасает — оба кадра гибнут у общего соседа.
+    /// Этот эффект — причина, по которой ёмкость меша падает быстрее, чем
+    /// подсказывает арифметика полосы.
+    #[tokio::test(start_paused = true)]
+    async fn hidden_terminals_collide_at_the_shared_neighbour() {
+        let net = SimNet::new(3);
+        net.set_medium(MediumModel::preset_ble());
+        let (a, _ia) = net.add_node();
+        let (b, _ib) = net.add_node();
+        let (c, _ic) = net.add_node();
+        // Рёбер a—b НЕТ: друг друга они не слышат.
+        net.connect(a, c, clean_link());
+        net.connect(b, c, clean_link());
+
+        net.broadcast(a, None, frame(2_048)).await;
+        net.broadcast(b, None, frame(2_048)).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+
+        let report = net.medium_report().expect("среда включена");
+        assert_eq!(
+            report.collisions, 2,
+            "оба кадра обязаны погибнуть у общего соседа"
+        );
+        // Начальный разброс по слотам (≤ 2.5 мс) есть всегда, но чужой кадр
+        // (~24 мс) никто не досиживал — именно этим скрытый терминал и
+        // отличается от честной конкуренции в соседнем тесте.
+        assert!(
+            report.deferral_ms < 20,
+            "друг друга они не слышат, досиживать было нечего: {} мс",
+            report.deferral_ms
+        );
+    }
+
+    /// Аналитическая граница: узел не может передавать дольше, чем идёт
+    /// время. Ловит ошибки учёта эфира (двойной счёт, отрицательные окна).
+    #[tokio::test(start_paused = true)]
+    async fn own_airtime_never_exceeds_elapsed_time() {
+        let (net, hub, leaves, _ifaces) = star_net(MediumModel::preset_ble(), 3);
+        for i in 0..30 {
+            let from = if i % 2 == 0 { hub } else { leaves[0] };
+            net.broadcast(from, None, frame(1_024)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+
+        let inner = net.inner.lock().expect("SimNet mutex poisoned");
+        let elapsed_us = inner.clock.now_us();
+        for (id, radio) in &inner.radios {
+            assert!(
+                radio.tx_airtime_us <= elapsed_us,
+                "узел {id:?} передавал {} мкс за {elapsed_us} мкс времени",
+                radio.tx_airtime_us
+            );
+        }
+    }
+
+    /// Без `[medium]` поведение обязано остаться прежним — иначе все
+    /// прежние прогоны на проводных пресетах стали бы несопоставимы.
+    #[tokio::test(start_paused = true)]
+    async fn without_medium_there_is_no_report_and_no_queue() {
+        let net = SimNet::new(1);
+        let (a, _ia) = net.add_node();
+        let (b, _ib) = net.add_node();
+        net.connect(a, b, LinkModel::preset_tcp_lan());
+        // Все 100 кадров приняты к отправке: очереди передатчика нет, значит
+        // и drop-tail'а нет — сколько предложили, столько и запланировано.
+        for _ in 0..100 {
+            assert_eq!(net.broadcast(a, None, frame(512)).await, 1);
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(net.medium_report().is_none());
+    }
 }

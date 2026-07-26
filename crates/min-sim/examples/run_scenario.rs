@@ -201,6 +201,8 @@ fn main() -> anyhow::Result<()> {
         edges,
         transport: TransportSummary::from_report(&report.transport),
         e2e: report.e2e.clone(),
+        node_metrics: report.node_metrics.clone(),
+        medium: report.medium.clone(),
     };
     let summary_path = args.out_dir.join("summary.json");
     fs::write(&summary_path, serde_json::to_string_pretty(&summary)?)?;
@@ -211,14 +213,79 @@ fn main() -> anyhow::Result<()> {
         report.transport.delivered, report.transport.lost, report.transport.bytes_on_wire
     );
     if let Some(e2e) = &report.e2e {
+        // P0: `silent` = ни доставки, ни признанного узлом отказа. Это та
+        // категория, о которой пользователь не узнаёт (SIM-FIND-8).
+        let silent = e2e
+            .sent
+            .saturating_sub(e2e.delivered)
+            .saturating_sub(e2e.failed);
         println!(
-            "e2e: sent={} delivered={} ratio={:.3} p50={:?} p95={:?}",
+            "e2e: sent={} delivered={} failed={} silent={} ratio={:.3} p50={:?} p95={:?}",
             e2e.sent,
             e2e.delivered,
+            e2e.failed,
+            silent,
             e2e.delivery_ratio,
             e2e.latency.map(|l| l.p50_ms),
             e2e.latency.map(|l| l.p95_ms),
         );
+    }
+    let ann_rx: u64 = report.node_metrics.iter().map(|m| m.announce_rx).sum();
+    let ann_sup: u64 = report
+        .node_metrics
+        .iter()
+        .map(|m| m.announce_suppressed)
+        .sum();
+    let ann_fanout: u64 = report
+        .node_metrics
+        .iter()
+        .map(|m| m.announce_relay_fanout)
+        .sum();
+    let evictions: u64 = report.node_metrics.iter().map(|m| m.path_evictions).sum();
+    println!(
+        "announce: rx={ann_rx} suppressed={ann_sup} relay_fanout={ann_fanout} path_evictions={evictions}"
+    );
+    match &report.medium {
+        Some(m) => {
+            println!(
+                "среда: занятость сред={:.1}% макс={:.1}% · коллизии={} ({:.1}%) · \
+                 очередь: отброшено={} p95={:?} · эфир={}мс ожидание={}мс · кадров={}/{}",
+                m.busy_fraction_mean * 100.0,
+                m.busy_fraction_max * 100.0,
+                m.collisions,
+                m.collision_rate * 100.0,
+                m.queue_drops,
+                m.queue_depth.map(|q| q.p95_ms),
+                m.airtime_ms,
+                m.deferral_ms,
+                m.tx_frames,
+                m.offered_frames,
+            );
+            let shares: Vec<String> = m
+                .airtime_share_pct
+                .iter()
+                .map(|(class, pct)| format!("{class:?}={pct:.1}%"))
+                .collect();
+            println!("эфир по классам: {}", shares.join(" · "));
+        }
+        None => {
+            // Молчаливая недостоверность — худший исход: цифры выглядят так
+            // же, как честные. Предупреждаем ровно там, где это важно —
+            // на радио-пресете без модели среды.
+            let radio = loaded
+                .scenario
+                .default_link
+                .mtu_policy
+                .eq(&min_sim::MtuPolicy::Fragment)
+                || loaded.scenario.default_link.bandwidth_bps <= 1_000_000;
+            if radio {
+                eprintln!(
+                    "ВНИМАНИЕ: радио-пресет без секции [medium] — эфир в модели \
+                     бесконечен (нет airtime/CSMA/коллизий/очереди). Задержки и \
+                     доставка не отражают нагрузку; цифры ёмкости недостоверны."
+                );
+            }
+        }
     }
     Ok(())
 }

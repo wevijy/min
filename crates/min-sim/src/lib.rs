@@ -18,6 +18,15 @@
 //! `min_node::Clock` (Virtual = paused tokio-time) — время в симуляции
 //! виртуально целиком.
 //!
+//! **Инвариант блокирующей работы (SIM-2 P0.5, доказан
+//! `tests/clock_hazard.rs`):** любая блокирующая операция на пути узла обязана
+//! идти через `tokio::task::spawn_blocking`. Незавершённые `spawn_blocking`
+//! tokio учитывает и часы при них не перематывает (прыжок ровно 0), а вот
+//! пробуждение от сырого `std::thread::spawn` рантайм за работу не считает —
+//! часы уезжают на ближайший дедлайн (в контроле — час) и **все задержки
+//! прогона становятся вымыслом молча**. Масштаб риск не усиливает: чем больше
+//! узлов, тем реже рантайм простаивает.
+//!
 //! ## Потолок детерминизма (SIM-DET-RNG — зафиксировано, не чинится)
 //!
 //! Остаточная недетерминированность прогонов — **не часы**:
@@ -46,6 +55,7 @@ pub mod geo;
 pub mod harness;
 mod interface;
 mod link;
+pub mod medium;
 mod net;
 mod presets;
 mod report;
@@ -60,6 +70,7 @@ pub use harness::{
 };
 pub use interface::SimInterface;
 pub use link::{LinkModel, LossModel, MtuPolicy};
+pub use medium::{MediumModel, MediumReport};
 pub use net::{NodeId, SimNet};
 pub use presets::{BLE_FRAG_HEADER, BLE_MTU, LORA_MTU};
 pub use report::{LatencyStats, RunReport, SimReport, WorkloadReport};
@@ -69,7 +80,9 @@ pub use scenario::{
 };
 pub use scenario_file::{
     load_scenario_str, load_scenario_value, set_toml_path, LoadedScenario, ScenarioFileError,
+    SCENARIO_SCHEMA_VERSION,
 };
 pub use trace::{
-    PktOutcome, SummaryJson, TraceEvent, TraceRecord, TraceSink, TransportSummary, SCHEMA_VERSION,
+    PktClass, PktOutcome, SummaryJson, TraceEvent, TraceRecord, TraceSink, TransportSummary,
+    SCHEMA_VERSION,
 };

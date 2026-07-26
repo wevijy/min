@@ -71,6 +71,11 @@ pub struct WorkloadReport {
     /// `delivered / sent`; `0.0` при `sent == 0`.
     pub delivery_ratio: f64,
     pub latency: Option<LatencyStats>,
+    /// P0: отправки, завершившиеся явным `SendStatus::Failed`.
+    /// `sent - delivered - failed` = **молчаливые** потери, то есть те, о
+    /// которых пользователь не узнаёт. Разделение введено потому, что до
+    /// P0 обе категории сливались в `sent - delivered`.
+    pub failed: u64,
 }
 
 /// Полный отчёт прогона: транспортный слой + e2e-workload.
@@ -84,6 +89,10 @@ pub struct RunReport {
     /// spooled/resource_retransmits. Дополняет wire-метрики `transport`
     /// внутренними счётчиками узла, невидимыми на trace-уровне.
     pub node_metrics: Vec<min_node::MetricsSnapshot>,
+    /// P1: сводка общей среды. `None` — сценарий без `[medium]`, то есть
+    /// модель с бесконечной ёмкостью канала: занятость, коллизии и отбросы
+    /// очереди в таком прогоне не измеряются, а цифры ёмкости недостоверны.
+    pub medium: Option<crate::medium::MediumReport>,
 }
 
 #[cfg(test)]

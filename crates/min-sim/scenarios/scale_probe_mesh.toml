@@ -1,0 +1,40 @@
+# SIM-2 P0: зонд стоимости СТЕПЕНИ узла (full_mesh = N−1 соседей).
+#
+# Парный к scale_probe_ring.toml: та же нагрузка, максимальная степень.
+# Разница между ними и даёт цену одного соседа.
+#
+# Замер 2026-07-25 (24 ядра / 30 ГБ, release), с трафиком:
+#   N=25 → 2.6 с / 36 МБ · N=50 → 7.1 с / 79 МБ
+#   N=100 → 22.5 с / 222 МБ · N=200 → 82.7 с / 764 МБ
+# Рост ~N^1.9 (N² приёмов). Против ring на тех же N: ×4.3 → ×17.6 по времени.
+# Отсюда цена соседа ≈ 2 мс/узел ⇒ реалистичная толпа (k≈30) стоит ~×3 к ring.
+#
+# ВАЖНО: full_mesh — не модель толпы (в толпе степень ограничена радиусом),
+# а верхняя граница. Реалистичную плотность даст топология из P2.
+#
+#   for N in 25 50 100 200; do
+#     cargo run -p min-sim --release --example run_scenario -- \
+#       crates/min-sim/scenarios/scale_probe_mesh.toml \
+#       --out target/sim-out/scale_mesh$N --trace off --set nodes=$N
+#   done
+schema_version = 1
+name = "scale_probe_mesh"
+seed = 1
+nodes = 100
+duration_ms = 120000
+
+[topology]
+kind = "full_mesh"
+
+[link]
+preset = "tcp_lan"
+
+[workload]
+kind = "uniform"
+warmup_ms = 5000
+period_ms = 1000
+payload_bytes = 128
+pairs = "random"
+
+[node_config]
+self_announce_interval_secs = 30

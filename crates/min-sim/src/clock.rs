@@ -33,6 +33,15 @@ impl VirtualClock {
             .saturating_duration_since(self.epoch)
             .as_millis() as u64
     }
+
+    /// То же в микросекундах. Нужно модели среды (P1): эфирное время кадра
+    /// на быстрых каналах — доли миллисекунды (100 Б на 20 Мбит/с = 40 мкс),
+    /// и округление до мс превратило бы занятость канала в ноль.
+    pub fn now_us(&self) -> u64 {
+        Instant::now()
+            .saturating_duration_since(self.epoch)
+            .as_micros() as u64
+    }
 }
 
 impl Default for VirtualClock {

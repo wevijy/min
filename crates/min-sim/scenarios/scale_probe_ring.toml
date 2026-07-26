@@ -1,0 +1,41 @@
+# SIM-2 P0: зонд потолка Tier A при ОГРАНИЧЕННОЙ степени узла (ring = 2).
+#
+# Зачем: вопрос «сколько узлов потянет симулятор» решает не N, а степень —
+# в толпе сосед ограничен радиусом, а не размером сети. Ring даёт нижнюю
+# границу стоимости флуда, full_mesh (scale_probe_mesh.toml) — верхнюю.
+#
+# Замер 2026-07-25 (24 ядра / 30 ГБ, release): строго линеен до 6400 узлов —
+# 26 мс и 0.41 МБ на узел. Экстраполяция: стена по памяти ~70 000 узлов.
+#   400 → 9.7 с / 163 МБ · 1600 → 40.3 с / 620 МБ · 6400 → 167.4 с / 2.6 ГБ
+#
+# Перемерять после каждой фазы SIM-2 (особенно после модели среды в P1 —
+# она добавляет стоимость на каждую передачу):
+#   for N in 400 1600 6400; do
+#     cargo run -p min-sim --release --example run_scenario -- \
+#       crates/min-sim/scenarios/scale_probe_ring.toml \
+#       --out target/sim-out/scale_ring$N --trace off --set nodes=$N
+#   done
+#
+# Announce каждые 30 с при длительности 120 с ⇒ 4 волны + поток сообщений:
+# замеряется установившийся режим, а не только стоимость построения сети.
+schema_version = 1
+name = "scale_probe_ring"
+seed = 1
+nodes = 400
+duration_ms = 120000
+
+[topology]
+kind = "ring"
+
+[link]
+preset = "tcp_lan"
+
+[workload]
+kind = "uniform"
+warmup_ms = 5000
+period_ms = 1000
+payload_bytes = 128
+pairs = "random"
+
+[node_config]
+self_announce_interval_secs = 30

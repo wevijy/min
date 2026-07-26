@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::{node_loop, Clock, EventSink, NodeCommand, NodeContext, NodeEvent};
+use min_node::{node_loop, Clock, EventSink, NodeCommand, NodeContext, NodeEvent, SendStatus};
 use min_store::Store;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -270,6 +270,7 @@ impl SimRun {
                 let trace = self.trace.clone();
                 let mut pending: HashMap<String, PendingSend> = HashMap::new();
                 let mut delivered = 0u64;
+                let mut failed = 0u64;
                 let mut latencies_ms: Vec<u64> = Vec::new();
                 let sleep = tokio::time::sleep(Duration::from_millis(self.scenario.duration_ms));
                 tokio::pin!(sleep);
@@ -279,8 +280,8 @@ impl SimRun {
                         ev = self.agg_rx.recv() => {
                             match ev {
                                 Some(stamped) => Self::handle_event(
-                                    &mut pending, &mut delivered, &mut latencies_ms,
-                                    &trace, stamped,
+                                    &mut pending, &mut delivered, &mut failed,
+                                    &mut latencies_ms, &trace, stamped,
                                 ),
                                 None => break,
                             }
@@ -314,6 +315,7 @@ impl SimRun {
         let mut pending: HashMap<String, PendingSend> = HashMap::new();
         let mut sent: u64 = 0;
         let mut delivered: u64 = 0;
+        let mut failed: u64 = 0;
         let mut latencies_ms: Vec<u64> = Vec::new();
         let mut round_robin: usize = 0;
 
@@ -327,7 +329,7 @@ impl SimRun {
                 ev = self.agg_rx.recv() => {
                     match ev {
                         Some(stamped) => Self::handle_event(
-                            &mut pending, &mut delivered, &mut latencies_ms, &trace, stamped,
+                            &mut pending, &mut delivered, &mut failed, &mut latencies_ms, &trace, stamped,
                         ),
                         None => break,
                     }
@@ -338,6 +340,7 @@ impl SimRun {
             Self::handle_event(
                 &mut pending,
                 &mut delivered,
+                &mut failed,
                 &mut latencies_ms,
                 &trace,
                 stamped,
@@ -392,7 +395,7 @@ impl SimRun {
                     ev = self.agg_rx.recv() => {
                         match ev {
                             Some(stamped) => Self::handle_event(
-                                &mut pending, &mut delivered, &mut latencies_ms, &trace, stamped,
+                                &mut pending, &mut delivered, &mut failed, &mut latencies_ms, &trace, stamped,
                             ),
                             None => break,
                         }
@@ -410,7 +413,7 @@ impl SimRun {
                 ev = self.agg_rx.recv() => {
                     match ev {
                         Some(stamped) => Self::handle_event(
-                            &mut pending, &mut delivered, &mut latencies_ms, &trace, stamped,
+                            &mut pending, &mut delivered, &mut failed, &mut latencies_ms, &trace, stamped,
                         ),
                         None => break,
                     }
@@ -428,6 +431,7 @@ impl SimRun {
             delivered,
             delivery_ratio,
             latency: LatencyStats::from_samples(&latencies_ms),
+            failed,
         });
         Ok(())
     }
@@ -469,6 +473,7 @@ impl SimRun {
     fn handle_event(
         pending: &mut HashMap<String, PendingSend>,
         delivered: &mut u64,
+        failed: &mut u64,
         latencies_ms: &mut Vec<u64>,
         trace: &Option<TraceSink>,
         (node, at_ms, event): (NodeId, u64, NodeEvent),
@@ -512,6 +517,53 @@ impl SimRun {
                     });
                 }
             }
+            // P0: атрибуция недоставки. `Sending` доказывает, что байты
+            // ушли с узла; `Failed` — что узел САМ признал отказ. Всё,
+            // что не попало ни туда, ни в `LxmfDelivered`, — молчаливая
+            // потеря, и это отдельная (худшая) категория для UX.
+            NodeEvent::SendReceipt { send_id, status } => match status {
+                SendStatus::Sending => {
+                    if let Some(sink) = trace {
+                        let _ = sink.send(TraceRecord {
+                            t: at_ms,
+                            event: TraceEvent::LxmfSending {
+                                node: node.0,
+                                send_id,
+                            },
+                        });
+                    }
+                }
+                SendStatus::Failed { reason } => {
+                    // Считаем только свои workload-отправки: узел может
+                    // слать и служебное, чего `pending` не знает.
+                    if pending.remove(&send_id).is_some() {
+                        *failed += 1;
+                    }
+                    if let Some(sink) = trace {
+                        let _ = sink.send(TraceRecord {
+                            t: at_ms,
+                            event: TraceEvent::LxmfFailed {
+                                node: node.0,
+                                send_id,
+                                reason,
+                            },
+                        });
+                    }
+                }
+                _ => {}
+            },
+            NodeEvent::SecureSessionFailed { dest_hash, reason } => {
+                if let Some(sink) = trace {
+                    let _ = sink.send(TraceRecord {
+                        t: at_ms,
+                        event: TraceEvent::SecureFailed {
+                            node: node.0,
+                            dest: hex::encode(dest_hash),
+                            reason,
+                        },
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -533,6 +585,7 @@ impl SimRun {
             transport,
             e2e: self.e2e,
             node_metrics,
+            medium: self.net.medium_report(),
         }
     }
 }

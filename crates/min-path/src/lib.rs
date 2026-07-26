@@ -48,6 +48,11 @@ pub struct PathTable {
     /// SEC-10: предел `by_destination.len()`. Production = `MAX_KNOWN_
     /// DESTINATIONS`; тесты могут уменьшить через [`PathTable::with_cap`].
     max_destinations: usize,
+    /// P0-наблюдаемость: сколько записей вытеснено cap'ом за время жизни
+    /// таблицы. Ненулевое значение означает, что сеть больше, чем узел
+    /// способен помнить — путь к вытесненному адресату придётся
+    /// восстанавливать path-request'ом. Ключевой сигнал ёмкости.
+    evictions: u64,
 }
 
 impl Default for PathTable {
@@ -55,6 +60,7 @@ impl Default for PathTable {
         Self {
             by_destination: HashMap::new(),
             max_destinations: MAX_KNOWN_DESTINATIONS,
+            evictions: 0,
         }
     }
 }
@@ -71,6 +77,7 @@ impl PathTable {
         Self {
             by_destination: HashMap::new(),
             max_destinations,
+            evictions: 0,
         }
     }
 
@@ -117,7 +124,14 @@ impl PathTable {
             .map(|(k, _)| *k)
         {
             self.by_destination.remove(&oldest_key);
+            self.evictions += 1;
         }
+    }
+
+    /// P0: сколько записей вытеснено cap'ом за время жизни таблицы.
+    /// `> 0` ⇒ узел уже не помещает сеть в `MAX_KNOWN_DESTINATIONS`.
+    pub fn evictions(&self) -> u64 {
+        self.evictions
     }
 
     pub fn get(&self, destination_hash: &[u8; TRUNCATED_HASH_LEN]) -> Option<&PathEntry> {
@@ -255,6 +269,7 @@ mod tests {
         t.record_at(&a_ann, a.public(), t0);
         t.record_at(&b_ann, b.public(), t0 + Duration::from_secs(10));
         assert_eq!(t.len(), 2);
+        assert_eq!(t.evictions(), 0, "до переполнения эвиктов нет");
 
         // Вставка третьей → cap exceeded → эвиктится самая старая (a).
         t.record_at(&c_ann, c.public(), t0 + Duration::from_secs(20));
@@ -262,12 +277,14 @@ mod tests {
         assert!(t.get(&a_dest.hash).is_none(), "oldest (a) вытеснена");
         assert!(t.get(&b_dest.hash).is_some());
         assert!(t.get(&c_dest.hash).is_some());
+        assert_eq!(t.evictions(), 1, "P0: вытеснение посчитано");
 
         // Refresh существующего dest (b) — не эвиктит ничего, размер тот же.
         let b_ann2 = AnnouncePacket::build(&b, &b_dest, [1u8; 10], b"b-v2");
         t.record_at(&b_ann2, b.public(), t0 + Duration::from_secs(30));
         assert_eq!(t.len(), 2);
         assert!(t.get(&c_dest.hash).is_some(), "c НЕ эвиктнут refresh'ем b");
+        assert_eq!(t.evictions(), 1, "refresh не инкрементит счётчик");
     }
 
     #[test]

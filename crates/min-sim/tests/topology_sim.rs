@@ -54,6 +54,7 @@ async fn announce_relays_across_line3() {
         default_link: wired_link(),
         link_overrides: Vec::new(),
         schedule: Vec::new(),
+        medium: None,
         duration_ms: 30_000,
         workload: Workload::None,
     };
@@ -103,6 +104,7 @@ async fn line3_relay_delivers_end_to_end() {
         default_link: wired_link(),
         link_overrides: Vec::new(),
         schedule: Vec::new(),
+        medium: None,
         duration_ms: 20_000,
         workload: Workload::Uniform {
             warmup_ms: 15_000,
@@ -157,6 +159,7 @@ async fn star4_all_to_one_via_hub() {
         default_link: wired_link(),
         link_overrides: Vec::new(),
         schedule: Vec::new(),
+        medium: None,
         duration_ms: 18_000,
         workload: Workload::Uniform {
             warmup_ms: 15_000,
@@ -208,6 +211,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
         schedule: Vec::new(),
         duration_ms: 60_000,
         workload: Workload::None,
+        medium: None,
     };
     let config_fn = |_: NodeId| fast_announce();
     let mut run = spawn_scenario(SpawnArgs {
@@ -323,6 +327,7 @@ async fn schedule_offline_online_cycles_announce_flow() {
         ],
         duration_ms: 60_000,
         workload: Workload::None,
+        medium: None,
     };
     let config_fn = |_: NodeId| fast_announce();
     let mut run = spawn_scenario(SpawnArgs {
@@ -434,6 +439,7 @@ async fn same_seed_same_counts() {
             },
             link_overrides: Vec::new(),
             schedule: Vec::new(),
+            medium: None,
             duration_ms: 20_000,
             workload: Workload::Uniform {
                 warmup_ms: 10_000,

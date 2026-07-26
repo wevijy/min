@@ -1767,6 +1767,21 @@ pub struct Metrics {
     /// событиях, ни на trace-уровне sim'а как «повтор» — единственная точка
     /// счёта здесь. Потребитель — `min-sim` RunReport (retransmit-метрика).
     pub resource_retransmits: AtomicU64,
+    /// P0-ёмкость: announce, принятые с wire (до rate-лимитера и до
+    /// Ed25519-verify). Базис для доли служебного трафика.
+    pub announce_rx: AtomicU64,
+    /// P0-ёмкость: announce, погашенные SEC-10 rate-лимитером до verify.
+    /// Высокая доля = сеть плотнее, чем лимитер рассчитан пропускать.
+    pub announce_suppressed: AtomicU64,
+    /// P0-ёмкость: announce, ретранслированные дальше (флуд). Растёт как
+    /// O(N·degree) — главный источник служебной нагрузки на среду.
+    pub announce_relayed: AtomicU64,
+    /// P0-ёмкость: суммарное число получателей ретрансляций
+    /// (`broadcast_except` вернул n). Это и есть цена флуда в передачах.
+    pub announce_relay_fanout: AtomicU64,
+    /// P0-ёмкость: вытеснения из `PathTable` по cap'у
+    /// `MAX_KNOWN_DESTINATIONS`. `> 0` ⇒ узел не помещает сеть в память.
+    pub path_evictions: AtomicU64,
 }
 
 impl Metrics {
@@ -1779,18 +1794,32 @@ impl Metrics {
             dropped: self.dropped.load(Ordering::Relaxed),
             spooled: self.spooled.load(Ordering::Relaxed),
             resource_retransmits: self.resource_retransmits.load(Ordering::Relaxed),
+            announce_rx: self.announce_rx.load(Ordering::Relaxed),
+            announce_suppressed: self.announce_suppressed.load(Ordering::Relaxed),
+            announce_relayed: self.announce_relayed.load(Ordering::Relaxed),
+            announce_relay_fanout: self.announce_relay_fanout.load(Ordering::Relaxed),
+            path_evictions: self.path_evictions.load(Ordering::Relaxed),
         }
     }
 }
 
 /// Plain-снимок [`Metrics`] для передачи через FFI-границу.
-#[derive(Debug, Clone, Copy, Default)]
+///
+/// `Serialize` — для артефактов `min-sim` (`summary.json`); на FFI-путь
+/// не влияет.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct MetricsSnapshot {
     pub rx: u64,
     pub tx: u64,
     pub dropped: u64,
     pub spooled: u64,
     pub resource_retransmits: u64,
+    /// P0-ёмкость (см. одноимённые поля [`Metrics`]).
+    pub announce_rx: u64,
+    pub announce_suppressed: u64,
+    pub announce_relayed: u64,
+    pub announce_relay_fanout: u64,
+    pub path_evictions: u64,
 }
 
 #[derive(Clone)]
@@ -1842,6 +1871,35 @@ impl EventSink {
                 .resource_retransmits
                 .fetch_add(n, Ordering::Relaxed);
         }
+    }
+
+    /// P0: announce принят с wire (до rate-лимитера и до verify).
+    pub fn note_announce_rx(&self) {
+        self.metrics.announce_rx.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// P0: announce погашен SEC-10 rate-лимитером до verify.
+    pub fn note_announce_suppressed(&self) {
+        self.metrics
+            .announce_suppressed
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// P0: announce ретранслирован; `recipients` — сколько соседей его
+    /// получило (цена флуда в передачах).
+    pub fn note_announce_relayed(&self, recipients: u64) {
+        self.metrics
+            .announce_relayed
+            .fetch_add(1, Ordering::Relaxed);
+        self.metrics
+            .announce_relay_fanout
+            .fetch_add(recipients, Ordering::Relaxed);
+    }
+
+    /// P0: текущее суммарное число вытеснений из `PathTable` (значение
+    /// монотонно, поэтому пишем, а не инкрементим).
+    pub fn note_path_evictions(&self, total: u64) {
+        self.metrics.path_evictions.store(total, Ordering::Relaxed);
     }
 }
 
@@ -3056,6 +3114,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         // ограничивает Data/PathRequest/Link* — у них свои
                                                         // защиты (proof_index, tag_cache, LinkRegistry).
                                                         if let IncomingPacket::Announce(a) = &*packet {
+                                                            // P0: считаем ДО лимитера — базис доли служебного трафика.
+                                                            if let Some(sink) = &events_tx {
+                                                                sink.note_announce_rx();
+                                                            }
                                                             // SIM-FIND-5: гибрид per-neighbor + per-originator
                                                             // (destination_hash парсится pre-verify бесплатно).
                                                             if !announce_per_source_rl.allow(
@@ -3064,6 +3126,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 clock.now(),
                                                             ) {
                                                                 tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
+                                                                if let Some(sink) = &events_tx {
+                                                                    sink.note_announce_suppressed();
+                                                                }
                                                                 continue;
                                                             }
                                                         }
@@ -3077,6 +3142,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             .await;
                                                                         tracing::debug!(?from, hops = r.hops, recipients = n,
                                                                             "relayed Announce");
+                                                                        // P0: цена флуда — 1 релей × n получателей.
+                                                                        if let Some(sink) = &events_tx {
+                                                                            sink.note_announce_relayed(n as u64);
+                                                                        }
                                                                     }
                                                                 }
                                                                 IncomingPacket::Data(d) => {
@@ -3175,6 +3244,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         clock,
                                                                     &announce, &mut path_table, Some(&store),
                                                                 ) {
+                                                                    // P0: announce — единственный путь роста таблицы,
+                                                                    // значит и единственный источник cap-вытеснений.
+                                                                    // Синхронизируем сразу здесь (а не по gc-тику раз
+                                                                    // в 60s), иначе короткий прогон теряет хвост.
+                                                                    if let Some(sink) = &events_tx {
+                                                                        sink.note_path_evictions(path_table.evictions());
+                                                                    }
                                                                     // Pathfinder resume: если pending_path ждёт
                                                                     // этот destination — поднимаем pub_id из verify()
                                                                     // и отправляем отложенный LXMF.

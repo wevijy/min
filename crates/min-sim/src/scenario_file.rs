@@ -16,6 +16,10 @@
 //! preset = "wifi_adhoc"    # база; поля ниже — точечный override
 //! loss_p = 0.05
 //!
+//! [medium]                 # P1, опционально: общая среда (эфир, CSMA,
+//! preset = "ble"           # коллизии, очередь). Без секции ёмкость канала
+//! queue_depth = 32         # бесконечна и цифры нагрузки недостоверны.
+//!
 //! [workload]
 //! kind = "uniform"         # none|uniform
 //! warmup_ms = 15000
@@ -32,19 +36,25 @@ use serde::Deserialize;
 
 use crate::geo::{topology_from_positions, Position, RadioProfile};
 use crate::link::{LinkModel, LossModel, MtuPolicy};
+use crate::medium::MediumModel;
 use crate::net::NodeId;
 use crate::scenario::{
     LinkOverride, NetAction, PairSelection, Scenario, ScenarioError, ScheduledEvent, Topology,
     Workload,
 };
-use crate::trace::SCHEMA_VERSION;
+/// Версия схемы ВХОДНОГО файла сценария (`schema_version` в TOML).
+///
+/// Намеренно отдельна от [`crate::trace::SCHEMA_VERSION`] (версия выходных
+/// артефактов): расширение `summary.json` не должно требовать правки каждого
+/// файла в `scenarios/`.
+pub const SCENARIO_SCHEMA_VERSION: u32 = 1;
 
 /// Ошибки загрузки TOML-сценария.
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioFileError {
     #[error("TOML parse: {0}")]
     Toml(#[from] toml::de::Error),
-    #[error("schema_version {found} не поддерживается (ожидается {SCHEMA_VERSION})")]
+    #[error("schema_version {found} не поддерживается (ожидается {SCENARIO_SCHEMA_VERSION})")]
     UnsupportedVersion { found: u32 },
     #[error("неизвестный preset канала: {0}")]
     UnknownPreset(String),
@@ -89,7 +99,75 @@ struct ScenarioFileRepr {
     #[serde(default)]
     radio: Option<RadioRepr>,
     #[serde(default)]
+    medium: Option<MediumRepr>,
+    #[serde(default)]
     node_config: NodeConfigRepr,
+}
+
+/// P1: секция `[medium]` — общая среда. Отсутствие секции = модель до P1
+/// (бесконечная ёмкость канала). Оставлено явным опт-ином, чтобы старые
+/// сценарии на проводных пресетах давали прежние числа, а включение среды
+/// было видимым решением автора сценария, а не побочным эффектом.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediumRepr {
+    preset: Option<String>,
+    bitrate_bps: Option<u64>,
+    overhead_us: Option<u64>,
+    slot_us: Option<u64>,
+    cw_min: Option<u32>,
+    cw_max: Option<u32>,
+    max_backoff: Option<u32>,
+    queue_depth: Option<usize>,
+}
+
+impl MediumRepr {
+    fn resolve(&self) -> Result<MediumModel, ScenarioFileError> {
+        let mut medium = match &self.preset {
+            Some(name) => MediumModel::preset_by_name(name)
+                .ok_or_else(|| ScenarioFileError::UnknownPreset(format!("medium: {name}")))?,
+            None => {
+                return Err(ScenarioFileError::Invalid(
+                    "[medium] требует preset (ble|wifi_adhoc|lora): у среды нет \
+                     осмысленного значения по умолчанию — битрейт и слот задают радио"
+                        .into(),
+                ))
+            }
+        };
+        if let Some(v) = self.bitrate_bps {
+            medium.bitrate_bps = v;
+        }
+        if let Some(v) = self.overhead_us {
+            medium.overhead_us = v;
+        }
+        if let Some(v) = self.slot_us {
+            medium.slot_us = v;
+        }
+        if let Some(v) = self.cw_min {
+            medium.cw_min = v;
+        }
+        if let Some(v) = self.cw_max {
+            medium.cw_max = v;
+        }
+        if let Some(v) = self.max_backoff {
+            medium.max_backoff = v;
+        }
+        if let Some(v) = self.queue_depth {
+            medium.queue_depth = v;
+        }
+        if medium.queue_depth == 0 {
+            return Err(ScenarioFileError::Invalid(
+                "[medium] queue_depth = 0: передатчик не смог бы отправить ни одного кадра".into(),
+            ));
+        }
+        if medium.cw_max < medium.cw_min {
+            return Err(ScenarioFileError::Invalid(format!(
+                "[medium] cw_max ({}) < cw_min ({})",
+                medium.cw_max, medium.cw_min
+            )));
+        }
+        Ok(medium)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -300,7 +378,7 @@ pub fn set_toml_path(
 }
 
 fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFileError> {
-    if repr.schema_version != SCHEMA_VERSION {
+    if repr.schema_version != SCENARIO_SCHEMA_VERSION {
         return Err(ScenarioFileError::UnsupportedVersion {
             found: repr.schema_version,
         });
@@ -468,6 +546,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         duration_ms: repr.duration_ms,
         workload,
         schedule,
+        medium: repr.medium.as_ref().map(|m| m.resolve()).transpose()?,
     };
     scenario.validate()?;
 

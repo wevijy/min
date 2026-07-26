@@ -2,7 +2,7 @@
 <!--
   min-sim viewer — SIM-1 S5. Standalone, zero-deps, без build-step.
 
-  Вход: артефакты run_scenario (контракт min_sim::trace, schema_version=1):
+  Вход: артефакты run_scenario (контракт min_sim::trace, schema_version=1; выход — schema_version=3):
     summary.json  — топология + агрегаты;
     trace.ndjson  — поток событий (node_up/link_up/link_down/pkt/
                     lxmf_sent/lxmf_delivered/announce_rx).
@@ -297,8 +297,9 @@ function edgeUpAt(e, t) {
 
 /* ---------- init ---------- */
 function init(summary, traceText) {
-  if (summary.schema_version !== 1)
-    console.warn("viewer писался под schema_version=1, получено", summary.schema_version);
+  // Схема 2 добавила summary.node_metrics — вьюер её не рисует, но и не ломается.
+  if (summary.schema_version > 3)
+    console.warn("viewer писался под schema_version<=3, получено", summary.schema_version);
   S.summary = summary;
   S.events = parseTrace(traceText || "");
   S.tCur = 0; S.playing = false; syncPlayBtn();

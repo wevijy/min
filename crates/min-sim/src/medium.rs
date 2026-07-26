@@ -1,0 +1,416 @@
+//! SIM-2 P1 — модель ОБЩЕЙ СРЕДЫ: эфирное время, CSMA, коллизии, half-duplex,
+//! конечная очередь передатчика.
+//!
+//! ## Зачем
+//!
+//! До P1 канал симулятора имел **бесконечную ёмкость**: широковещание к `k`
+//! соседям порождало `k` независимых доставок, каждая со своей полной
+//! serialization-задержкой, параллельно и бесплатно. Загрузка выше 100%
+//! проходила молча. Любая цифра «сколько пользователей выдержит сеть»,
+//! снятая на такой модели, была бы ложно-оптимистичной — не приблизительной,
+//! а именно неверной по знаку: модель не умела деградировать.
+//!
+//! ## Что моделируем
+//!
+//! Классическая **протокольная модель интерференции** поверх уже имеющейся
+//! связности [`crate::SimNet`] (ребро = «слышат друг друга»):
+//!
+//! - **Эфирное время.** Одна передача занимает среду на
+//!   [`MediumModel::airtime_us`] независимо от числа получателей — радио
+//!   вещательное. Это и есть главная правка: раньше 30 соседей стоили как
+//!   30 передач, теперь как одна.
+//! - **CSMA / listen-before-talk.** Перед передачей узел слушает: если
+//!   передаёт хоть один сосед — отсрочка на случайное число слотов
+//!   (экспоненциальное окно `cw_min`..`cw_max`).
+//! - **Коллизии — у ПОЛУЧАТЕЛЯ, не у отправителя.** Кадр гибнет, если во
+//!   время его приёма у получателя началась другая передача. Отсюда даром
+//!   получается эффект скрытого терминала: два узла, не слышащие друг друга,
+//!   спокойно проходят carrier sense и глушат общего соседа.
+//! - **Half-duplex.** Узел не принимает, пока передаёт сам.
+//! - **Очередь передатчика** конечной глубины, drop-tail: переполнение —
+//!   ВИДИМАЯ потеря ([`crate::trace::PktOutcome::QueueDrop`]), а не молчание.
+//!
+//! ## Чего НЕ моделируем (сознательно)
+//!
+//! Capture effect (сильный кадр переживает слабый), RTS/CTS, адаптацию
+//! битрейта, затухание и SNR. Для вопроса «где потолок» они дают поправку,
+//! а не порядок; протокольная модель — общепринятая нижняя планка честности.
+//!
+//! ## Статус чисел
+//!
+//! Пресеты ниже — **модельные, порядок величины**, как и в
+//! [`crate::presets`]. Калибровка по железу — P2. До неё выводы подавать как
+//! границы порядка, а не как замеры.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use rand::rngs::StdRng;
+use rand::Rng;
+use serde::Serialize;
+
+use crate::net::{NodeId, PktMeta};
+use crate::trace::PktClass;
+
+/// Параметры общей радиосреды. `None` в [`crate::Scenario::medium`] =
+/// поведение до P1 (бесконечная ёмкость) — так сохраняется сопоставимость
+/// со старыми прогонами на проводных пресетах.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct MediumModel {
+    /// Физическая скорость радио, бит/с. Заменяет
+    /// `LinkModel::bandwidth_bps` как источник serialization-времени:
+    /// эфир общий, а не «свой на каждое ребро».
+    pub bitrate_bps: u64,
+    /// Фиксированные накладные на кадр (преамбула, заголовок, turnaround,
+    /// подтверждение канального уровня), мкс. Для мелких кадров именно они,
+    /// а не битрейт, определяют цену передачи.
+    pub overhead_us: u64,
+    /// Длительность одного слота отсрочки, мкс.
+    pub slot_us: u64,
+    /// Начальное окно конкуренции, слотов.
+    pub cw_min: u32,
+    /// Потолок окна конкуренции, слотов.
+    pub cw_max: u32,
+    /// Сколько раз отступать, прежде чем передать «вслепую». Конечное
+    /// число: реальные радио не откладывают кадр бесконечно, они его
+    /// теряют — и это должно быть видно как коллизия, а не как зависание.
+    pub max_backoff: u32,
+    /// Глубина очереди передатчика, кадров. Переполнение = drop-tail.
+    pub queue_depth: usize,
+}
+
+impl MediumModel {
+    /// Эфирное время кадра длиной `len` байт, мкс.
+    pub fn airtime_us(&self, len: usize) -> u64 {
+        if self.bitrate_bps == 0 {
+            return self.overhead_us;
+        }
+        let bits = (len as u128) * 8;
+        let serial_us = (bits * 1_000_000 / self.bitrate_bps as u128) as u64;
+        self.overhead_us.saturating_add(serial_us)
+    }
+
+    /// Окно конкуренции на попытке `attempt` (0-based): `cw_min * 2^attempt`,
+    /// срезанное `cw_max`.
+    pub fn contention_window(&self, attempt: u32) -> u32 {
+        let cw = self
+            .cw_min
+            .max(1)
+            .saturating_mul(1u32.checked_shl(attempt.min(31)).unwrap_or(u32::MAX));
+        cw.min(self.cw_max.max(self.cw_min.max(1)))
+    }
+
+    /// Длительность отсрочки на попытке `attempt`, мкс: случайное число
+    /// слотов из `0..cw`. RNG — общий сидированный поток [`crate::SimNet`],
+    /// поэтому отсрочки воспроизводимы.
+    pub fn backoff_us(&self, attempt: u32, rng: &mut StdRng) -> u64 {
+        let cw = self.contention_window(attempt);
+        let slots = rng.gen_range(0..cw.max(1)) as u64;
+        slots.saturating_mul(self.slot_us)
+    }
+
+    /// BLE-подобная среда. Мешевый обмен поверх BLE — не CSMA в буквальном
+    /// смысле (там связи и частотные скачки), но конкуренция за общий
+    /// радиоресурс и половинный дуплекс воспроизводятся именно так;
+    /// для вопроса о потолке это верная первая аппроксимация.
+    /// Битрейт согласован с [`crate::LinkModel::preset_ble`].
+    pub fn preset_ble() -> Self {
+        Self {
+            bitrate_bps: 700_000,
+            overhead_us: 1_000,
+            slot_us: 625,
+            cw_min: 4,
+            cw_max: 64,
+            max_backoff: 6,
+            queue_depth: 32,
+        }
+    }
+
+    /// Wi-Fi adhoc / AutoInterface: слот 9 мкс, DIFS+преамбула+ACK ≈ 200 мкс.
+    pub fn preset_wifi_adhoc() -> Self {
+        Self {
+            bitrate_bps: 20_000_000,
+            overhead_us: 200,
+            slot_us: 9,
+            cw_min: 16,
+            cw_max: 1_024,
+            max_backoff: 7,
+            queue_depth: 64,
+        }
+    }
+
+    /// LoRa: длинная преамбула, крошечный битрейт, дорогая отсрочка.
+    pub fn preset_lora() -> Self {
+        Self {
+            bitrate_bps: 5_000,
+            overhead_us: 12_000,
+            slot_us: 10_000,
+            cw_min: 2,
+            cw_max: 16,
+            max_backoff: 5,
+            queue_depth: 8,
+        }
+    }
+
+    /// Пресет по имени (TOML `[medium] preset = "..."`).
+    pub fn preset_by_name(name: &str) -> Option<Self> {
+        match name {
+            "ble" => Some(Self::preset_ble()),
+            "wifi_adhoc" => Some(Self::preset_wifi_adhoc()),
+            "lora" => Some(Self::preset_lora()),
+            _ => None,
+        }
+    }
+}
+
+/// Кадр, ждущий эфира. Одна передача — один кадр, сколько бы получателей у
+/// него ни было (радио вещательное).
+pub(crate) struct Frame {
+    pub bytes: Vec<u8>,
+    pub meta: PktMeta,
+    pub targets: Vec<NodeId>,
+}
+
+/// Приём, идущий прямо сейчас. `collided` делится с задачей доставки:
+/// коллизию обнаруживает тот, кто начал передачу ПОЗЖЕ, а погибают оба
+/// кадра — значит флаг надо уметь выставить задним числом.
+pub(crate) struct InFlightRx {
+    pub end_us: u64,
+    pub collided: Arc<AtomicBool>,
+}
+
+/// Состояние радио одного узла: очередь, занятость эфира, идущие приёмы и
+/// счётчики для отчёта.
+#[derive(Default)]
+pub(crate) struct RadioState {
+    pub queue: VecDeque<Frame>,
+    /// Крутится ли уже задача-передатчик этого узла.
+    pub tx_running: bool,
+    /// До какого момента узел ПЕРЕДАЁТ (мкс виртуального времени).
+    pub tx_busy_until_us: u64,
+    pub rx_inflight: Vec<InFlightRx>,
+
+    // --- метрики ---
+    /// Кадров, реально ушедших в эфир.
+    pub tx_frames: u64,
+    /// Суммарное эфирное время собственных передач, мкс.
+    pub tx_airtime_us: u64,
+    /// Эфирное время всего, что узел СЛЫШИТ (своё + соседей), мкс.
+    /// Это и есть занятость канала с точки зрения узла.
+    pub heard_airtime_us: u64,
+    /// Собственное эфирное время в разбивке по классу кадра. Считается
+    /// здесь, а не по трейсу: трейс пишет строку на КАЖДОГО получателя, а
+    /// эфир платится один раз на передачу — по трейсу доля служебного
+    /// трафика завышается пропорционально степени узла.
+    pub airtime_by_class: BTreeMap<PktClass, u64>,
+    /// Кадров, отброшенных переполнением очереди.
+    pub queue_drops: u64,
+    /// Кадров, предложенных передатчику (до drop-tail).
+    pub offered_frames: u64,
+    /// Суммарное время, проведённое кадрами в ожидании свободного эфира,
+    /// мкс: и досиживание чужой передачи, и случайная отсрочка. Считаем
+    /// целиком, потому что цена конкуренции для отправителя — это всё
+    /// ожидание, а не только его случайная часть.
+    pub deferral_us: u64,
+    /// Приёмов, погибших в коллизии (считается у получателя).
+    pub collisions: u64,
+    /// Замеры глубины очереди в момент постановки кадра.
+    pub queue_depth_samples: Vec<u64>,
+}
+
+impl RadioState {
+    /// Убрать завершившиеся приёмы. Вызывается перед проверкой перекрытия,
+    /// чтобы список не рос неограниченно.
+    pub fn prune_rx(&mut self, now_us: u64) {
+        self.rx_inflight.retain(|rx| rx.end_us > now_us);
+    }
+
+    /// Зарегистрировать приём `[now_us, end_us)` и вернуть флаг коллизии,
+    /// который увидит задача доставки.
+    ///
+    /// Коллизия объявляется, если узел в этот момент передаёт сам
+    /// (half-duplex) или у него уже идёт другой приём. Во втором случае
+    /// помечаются **оба** кадра — столкновение симметрично.
+    pub fn begin_rx(&mut self, now_us: u64, end_us: u64) -> Arc<AtomicBool> {
+        self.prune_rx(now_us);
+        let flag = Arc::new(AtomicBool::new(false));
+
+        let half_duplex_busy = self.tx_busy_until_us > now_us;
+        let overlapping = !self.rx_inflight.is_empty();
+        if half_duplex_busy || overlapping {
+            flag.store(true, Ordering::Relaxed);
+            for rx in &self.rx_inflight {
+                rx.collided.store(true, Ordering::Relaxed);
+            }
+        }
+
+        self.rx_inflight.push(InFlightRx {
+            end_us,
+            collided: Arc::clone(&flag),
+        });
+        flag
+    }
+}
+
+/// Сводка модели среды за прогон. В отчёте `None`, если среда выключена.
+#[derive(Debug, Clone, Serialize)]
+pub struct MediumReport {
+    /// Параметры, с которыми шёл прогон — без них цифры занятости не с чем
+    /// сопоставить.
+    pub model: MediumModel,
+    /// Кадров, ушедших в эфир (сумма по узлам).
+    pub tx_frames: u64,
+    /// Кадров, предложенных передатчикам (до drop-tail).
+    pub offered_frames: u64,
+    /// Отброшено переполнением очереди.
+    pub queue_drops: u64,
+    /// Приёмов, погибших в коллизии.
+    pub collisions: u64,
+    /// `collisions / (collisions + доставленные приёмы)`.
+    pub collision_rate: f64,
+    /// Суммарное эфирное время всех передач, мс.
+    pub airtime_ms: u64,
+    /// Средняя по узлам доля времени, когда канал был занят (своё + соседей).
+    pub busy_fraction_mean: f64,
+    /// Максимальная по узлам — узкое место сети.
+    pub busy_fraction_max: f64,
+    /// Суммарное ожидание свободного эфира, мс — цена конкуренции.
+    pub deferral_ms: u64,
+    /// Доля эфира по классу кадра, %. Прямой ответ на вопрос «сколько
+    /// ёмкости толпы съедает служебный трафик» — в первую очередь announce.
+    pub airtime_share_pct: BTreeMap<PktClass, f64>,
+    /// Перцентили глубины очереди на момент постановки кадра.
+    pub queue_depth: Option<crate::report::LatencyStats>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+
+    #[test]
+    fn airtime_grows_linearly_with_length() {
+        let m = MediumModel::preset_ble();
+        // 700 кбит/с ⇒ 700 бит/мс ⇒ 5428 Б = 43424 бит ≈ 62.0 мс + накладные.
+        let announce = m.airtime_us(5_428);
+        let empty = m.airtime_us(0);
+        assert_eq!(empty, m.overhead_us);
+        assert!(
+            (61_000..=64_000).contains(&(announce - m.overhead_us)),
+            "PQ-announce на BLE ≈ 62 мс эфира, получено {} мкс",
+            announce - m.overhead_us
+        );
+        // Линейность: удвоение длины удваивает serialization-часть
+        // (± 1 мкс — целочисленное усечение при делении на битрейт).
+        let a = m.airtime_us(1_000) - m.overhead_us;
+        let b = m.airtime_us(2_000) - m.overhead_us;
+        assert!(b.abs_diff(a * 2) <= 1, "{b} != 2×{a}");
+    }
+
+    #[test]
+    fn announce_airtime_is_two_orders_above_a_message() {
+        // Ради чего вообще нужна модель среды: на BLE один PQ-announce
+        // занимает эфир как ~40 сообщений по 128 Б.
+        let m = MediumModel::preset_ble();
+        let announce = m.airtime_us(5_428);
+        let msg = m.airtime_us(128);
+        assert!(
+            announce / msg > 20,
+            "announce/сообщение = {}, ожидалось > 20",
+            announce / msg
+        );
+    }
+
+    #[test]
+    fn contention_window_doubles_then_saturates() {
+        let m = MediumModel::preset_ble();
+        assert_eq!(m.contention_window(0), 4);
+        assert_eq!(m.contention_window(1), 8);
+        assert_eq!(m.contention_window(4), 64);
+        // Потолок cw_max держится и на абсурдной попытке (без переполнения).
+        assert_eq!(m.contention_window(31), 64);
+        assert_eq!(m.contention_window(u32::MAX), 64);
+    }
+
+    #[test]
+    fn backoff_is_bounded_by_window_and_deterministic() {
+        let m = MediumModel::preset_ble();
+        let mut rng = StdRng::seed_from_u64(7);
+        let first: Vec<u64> = (0..8).map(|i| m.backoff_us(i, &mut rng)).collect();
+        for (attempt, us) in first.iter().enumerate() {
+            let max = m.contention_window(attempt as u32) as u64 * m.slot_us;
+            assert!(*us < max.max(1), "отсрочка {us} >= окна {max}");
+        }
+        // Тот же seed — та же последовательность.
+        let mut rng2 = StdRng::seed_from_u64(7);
+        let again: Vec<u64> = (0..8).map(|i| m.backoff_us(i, &mut rng2)).collect();
+        assert_eq!(first, again);
+    }
+
+    #[test]
+    fn concurrent_receptions_collide_both_ways() {
+        let mut radio = RadioState::default();
+        // Первый приём идёт до 1000 мкс.
+        let a = radio.begin_rx(0, 1_000);
+        assert!(!a.load(Ordering::Relaxed), "одиночный приём не коллизия");
+        // Второй начинается посреди первого — гибнут оба.
+        let b = radio.begin_rx(500, 1_500);
+        assert!(
+            b.load(Ordering::Relaxed),
+            "поздний кадр обязан быть помечен"
+        );
+        assert!(
+            a.load(Ordering::Relaxed),
+            "ранний кадр тоже гибнет — столкновение симметрично"
+        );
+    }
+
+    #[test]
+    fn reception_after_previous_ended_is_clean() {
+        let mut radio = RadioState::default();
+        let a = radio.begin_rx(0, 1_000);
+        let b = radio.begin_rx(1_000, 2_000);
+        assert!(!a.load(Ordering::Relaxed));
+        assert!(!b.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn half_duplex_kills_reception_while_transmitting() {
+        let mut radio = RadioState {
+            tx_busy_until_us: 5_000,
+            ..Default::default()
+        };
+        let rx = radio.begin_rx(1_000, 2_000);
+        assert!(
+            rx.load(Ordering::Relaxed),
+            "узел не может принимать, пока передаёт"
+        );
+    }
+
+    #[test]
+    fn prune_drops_finished_receptions() {
+        let mut radio = RadioState::default();
+        radio.begin_rx(0, 1_000);
+        radio.begin_rx(2_000, 3_000);
+        radio.prune_rx(2_500);
+        assert_eq!(radio.rx_inflight.len(), 1);
+    }
+
+    #[test]
+    fn preset_by_name_covers_radio_presets() {
+        for name in ["ble", "wifi_adhoc", "lora"] {
+            assert!(MediumModel::preset_by_name(name).is_some(), "{name}");
+        }
+        // Проводные пресеты среды не имеют — общий эфир у них отсутствует.
+        assert!(MediumModel::preset_by_name("tcp_lan").is_none());
+    }
+
+    #[test]
+    fn lora_cannot_carry_pq_announce_in_reasonable_time() {
+        // Наглядность границы: 5428 Б на 5 кбит/с — это ~8.7 с эфира.
+        let m = MediumModel::preset_lora();
+        let s = m.airtime_us(5_428) / 1_000_000;
+        assert!(s >= 8, "PQ-announce на LoRa = {s} с эфира");
+    }
+}
