@@ -9,7 +9,7 @@
 //! destination_hash (16)
 //! context (1)          = 0x00 (NONE)
 //! public_key (64)      = X25519_pub || Ed25519_pub
-//! mldsa_public (1952)  = ML-DSA-65 pubkey (TOFU; НЕ входит в destination_hash)
+//! mldsa_public (1952)  = ML-DSA-65 pubkey (ВХОДИТ в destination_hash, S8c)
 //! name_hash (10)
 //! random_hash (10)     = 5 random + 5 timestamp BE seconds
 //! signature (64)       = Ed25519(signed_data)
@@ -20,9 +20,22 @@
 //! name_hash || random_hash || app_data`.
 //!
 //! Подпись считается **с** `destination_hash` (привязка к адресу, anti-replay)
-//! и **с** `mldsa_public`: классическая Ed25519-подпись аутентифицирует
-//! TOFU-объявленный ML-DSA pubkey (binding без изменения адреса). Verify =
-//! AND-gate: обе подписи обязаны пройти (гибрид против квантового forgery).
+//! и **с** `mldsa_public`. Verify = AND-gate: обе подписи обязаны пройти
+//! (гибрид против квантового forgery).
+//!
+//! **Адрес коммитит к PQ-ключу (S8c), и это несущая гарантия — не деталь.**
+//! `identity_hash = SHA-256(X25519_pub || Ed25519_pub || ML-DSA_pub)[:16]`
+//! (`min_identity::PublicIdentity::hash`), а `verify` пересчитывает
+//! `destination_hash` из него (см. cross-check ниже). Следствие: подменить
+//! ML-DSA-ключ, СОХРАНИВ адрес, нельзя даже сломав Ed25519 — recomputed
+//! dest_hash разойдётся. Поэтому AND-gate защищает установленный адрес, а не
+//! только конкретный пакет. Ранее эта шапка утверждала обратное
+//! («mldsa_public НЕ входит в destination_hash», «binding без изменения
+//! адреса») — текст остался с S8b, до того как S8c изменил вывод адреса.
+//! Ошибка не безобидная: из неё следует ровно противоположный вывод о
+//! стойкости гибрида (проверено 2026-07-27, `announce.rs:301` +
+//! `min-identity/src/lib.rs:394`).
+//!
 //! Hard-cutover: формат НЕ совместим с python-rns (ноль пользователей).
 
 use min_identity::{
@@ -461,6 +474,48 @@ mod tests {
         assert!(matches!(
             announce.verify(),
             Err(AnnounceVerifyError::BadSignature)
+        ));
+    }
+
+    /// S8c: **последняя линия обороны в модели «Ed25519 сломан».**
+    ///
+    /// `verify_rejects_swapped_mldsa_pubkey` выше проверяет не это: там первой
+    /// падает классическая подпись, поэтому адресная привязка не задействуется
+    /// вообще. А смысл гибрида — именно тот случай, когда Ed25519 forgeable.
+    /// Моделируем такого противника максимально сильно: он умеет подписывать
+    /// Ed25519 за жертву (в тесте — просто владеет её ключом), подставляет
+    /// СВОЙ ML-DSA-ключ и честно подписывает им же. Обе подписи проходят.
+    /// Отвергнуть подделку может только пересчёт `destination_hash` из
+    /// identity_hash, куда входит ML-DSA pubkey.
+    ///
+    /// Если этот тест когда-нибудь начнёт падать — гибридный announce
+    /// перестал защищать адрес, а не просто «изменился формат».
+    #[test]
+    fn s8c_address_binding_rejects_forgery_with_broken_ed25519() {
+        let victim = PrivateIdentity::generate();
+        let attacker = PrivateIdentity::generate();
+        let dest = Destination::single_input(&victim.public(), "min", &["chat"]).unwrap();
+        let mut announce = AnnouncePacket::build(&victim, &dest, make_random_hash(7), b"");
+
+        // Противник ставит свой PQ-ключ и переподписывает ОБЕ подписи:
+        // Ed25519 — ключом жертвы (модель форжа), ML-DSA — своим.
+        announce.mldsa_public = attacker.mldsa_public_bytes();
+        let signed = build_signed_data(
+            &announce.destination_hash,
+            &announce.public_key,
+            &announce.mldsa_public,
+            &announce.name_hash,
+            &announce.random_hash,
+            &announce.app_data,
+        );
+        announce.signature = victim.sign(&signed);
+        announce.mldsa_signature = attacker.mldsa_sign(&signed);
+
+        // Санити: AND-gate действительно пройден — обе подписи валидны, и
+        // отказ ниже даёт именно адресная привязка, а не подпись.
+        assert!(matches!(
+            announce.verify(),
+            Err(AnnounceVerifyError::DestinationMismatch)
         ));
     }
 

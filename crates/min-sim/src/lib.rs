@@ -96,7 +96,7 @@ pub use interface::SimInterface;
 pub use link::{LinkModel, LossModel, MtuPolicy};
 pub use medium::{MediumModel, MediumReport};
 pub use net::{NodeId, SimNet};
-pub use presets::{BLE_FRAG_HEADER, BLE_MTU, LORA_MTU};
+pub use presets::{BLE_FRAG_HEADER, BLE_MTU, LORA_MTU, PQ_ANNOUNCE_WIRE_BYTES};
 pub use report::{LatencyStats, RunReport, SimReport, WorkloadReport};
 pub use runner::{run_once, RunOnce, RunOnceArgs, TraceLevel};
 pub use scenario::{
