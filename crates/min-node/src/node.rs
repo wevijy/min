@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_packet::{DataPacket, PacketDestinationType, PathRequest};
 use min_path::PathTable;
-use min_transport::{IncomingPacket, Transport, TransportEvent};
+use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use rand::Rng;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -34,8 +34,8 @@ use crate::ratchet_session::{
 };
 use crate::relay::{
     prepare_relayed_announce, prepare_relayed_data, prepare_relayed_link_proof,
-    prepare_relayed_link_request, prepare_relayed_path_request, prepare_relayed_proof, TagCache,
-    LR_RELAY_DEDUP_TTL,
+    prepare_relayed_link_request, prepare_relayed_path_request, prepare_relayed_proof, PacketDedup,
+    ReversePathTable, TagCache, DATA_RELAY_MEMORY_TTL, LR_RELAY_DEDUP_TTL, REVERSE_PATH_TTL,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
@@ -2102,6 +2102,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // establishment (responder ре-ключил сессию). Короткое окно (< retransmit-
     // base инициатора) — см. doc `LR_RELAY_DEDUP_TTL`.
     let mut lr_relay_cache = TagCache::with_ttl(LR_RELAY_DEDUP_TTL);
+    // SIM-FIND-10: подавление дублей relay'а Data. До этого Data релеился
+    // вообще без dedup — единственным ограничителем был MAX_HOPS = 128, и в
+    // топологии с циклами копия жила 128 ретрансляций (замер: 50% эфира).
+    let mut data_relay_dedup = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
+    // SIM-FIND-10: обратные пути для ответов, у которых НЕТ destination_hash и
+    // которые поэтому нельзя маршрутизировать по path-table:
+    //   link_table    — link_id пройденного LR → сосед, куда вернуть LinkProof;
+    //   reverse_table — packet_hash пройденного Data → сосед, куда вернуть Proof.
+    // Раньше оба шли флудом; LinkProof один давал 48% эфира.
+    let mut link_table: ReversePathTable<TransportAddr> = ReversePathTable::new(REVERSE_PATH_TTL);
+    let mut reverse_table: ReversePathTable<TransportAddr> =
+        ReversePathTable::new(REVERSE_PATH_TTL);
     if config.transport.mode != TransportMode::Off {
         info!(mode = ?config.transport.mode, "transport relay enabled — forwarding packets");
     }
@@ -3150,11 +3162,40 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 }
                                                                 IncomingPacket::Data(d) => {
                                                                     if let Some(r) = prepare_relayed_data(d, our_transport_id) {
-                                                                        let n = transport
-                                                                            .broadcast_except(from, r.to_bytes())
-                                                                            .await;
-                                                                        tracing::debug!(?from, hops = r.hops, recipients = n,
-                                                                            "relayed Data");
+                                                                        let wire = r.to_bytes();
+                                                                        // SIM-FIND-10: identity пакета
+                                                                        // relay-инвариантна (hops и
+                                                                        // transport_id вне хеша), поэтому
+                                                                        // вернувшаяся по петле копия даёт
+                                                                        // тот же ключ. Решение — по `hops`
+                                                                        // ПРИНЯТОГО пакета (`d.hops`, не
+                                                                        // `r.hops`): петля всегда прошла
+                                                                        // больше хопов, ретрансмит — столько
+                                                                        // же, сколько оригинал.
+                                                                        let id = min_packet::compute_packet_hash(&wire);
+                                                                        let fresh = match id {
+                                                                            Some(h) => data_relay_dedup.try_record(h, d.hops, now),
+                                                                            // Хеш не считается только на
+                                                                            // битом буфере — не релеим.
+                                                                            None => false,
+                                                                        };
+                                                                        if fresh {
+                                                                            // Обратный путь для будущего
+                                                                            // PROOF: он адресован
+                                                                            // packet_hash'ем и иначе
+                                                                            // маршрутизируется только флудом.
+                                                                            if let Some(h) = id {
+                                                                                reverse_table.record(h, from, now);
+                                                                            }
+                                                                            let n = transport
+                                                                                .broadcast_except(from, wire)
+                                                                                .await;
+                                                                            tracing::debug!(?from, hops = r.hops, recipients = n,
+                                                                                "relayed Data");
+                                                                        } else {
+                                                                            tracing::trace!(?from,
+                                                                                "SIM-FIND-10: duplicate Data in relay window, drop");
+                                                                        }
                                                                     }
                                                                 }
                                                                 IncomingPacket::PathRequest(pr) => {
@@ -3199,6 +3240,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         now,
                                                                     ) {
                                                                         if let Some(r) = prepare_relayed_link_request(lr) {
+                                                                            // SIM-FIND-10: проходка LR
+                                                                            // прокладывает обратный путь для
+                                                                            // LinkProof — он адресован
+                                                                            // link_id'ом, в нём нет
+                                                                            // destination_hash, и по
+                                                                            // path-table его не отправить.
+                                                                            link_table.record(lr_link_id, from, now);
                                                                             let n = transport
                                                                                 .broadcast_except(from, r.to_bytes())
                                                                                 .await;
@@ -3213,22 +3261,46 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         );
                                                                     }
                                                                 }
+                                                                // SIM-FIND-10: LinkProof и Proof больше НЕ
+                                                                // флудятся. Оба — ответы, и обратный путь
+                                                                // известен бесплатно: через нас проходил
+                                                                // соответствующий LR (Data), мы запомнили
+                                                                // соседа. Один unicast вместо широковещания
+                                                                // снимает амплификацию структурно, без окна
+                                                                // дедупа. Нет записи ⇒ дроп: слепой флуд
+                                                                // как фолбэк вернул бы шторм.
                                                                 IncomingPacket::LinkProof(lp) => {
-                                                                    if let Some(r) = prepare_relayed_link_proof(lp) {
-                                                                        let n = transport
-                                                                            .broadcast_except(from, r.to_bytes())
-                                                                            .await;
-                                                                        tracing::debug!(?from, hops = r.hops, recipients = n,
-                                                                            "relayed LinkProof");
+                                                                    match link_table.take(&lp.link_id, now) {
+                                                                        Some(via) => {
+                                                                            if let Some(r) = prepare_relayed_link_proof(lp) {
+                                                                                match transport.send_to(via, r.to_bytes()).await {
+                                                                                    Ok(()) => tracing::debug!(?from, ?via,
+                                                                                        hops = r.hops, "relayed LinkProof (reverse path)"),
+                                                                                    Err(e) => tracing::debug!(?via, error = %e,
+                                                                                        "LinkProof reverse-path send failed"),
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        None => tracing::trace!(?from,
+                                                                            link_id = %hex::encode(lp.link_id),
+                                                                            "LinkProof без обратного пути, drop"),
                                                                     }
                                                                 }
                                                                 IncomingPacket::Proof(proof) => {
-                                                                    if let Some(r) = prepare_relayed_proof(proof) {
-                                                                        let n = transport
-                                                                            .broadcast_except(from, r.to_bytes())
-                                                                            .await;
-                                                                        tracing::debug!(?from, hops = r.hops, recipients = n,
-                                                                            "relayed Proof");
+                                                                    match reverse_table.take(&proof.packet_hash, now) {
+                                                                        Some(via) => {
+                                                                            if let Some(r) = prepare_relayed_proof(proof) {
+                                                                                match transport.send_to(via, r.to_bytes()).await {
+                                                                                    Ok(()) => tracing::debug!(?from, ?via,
+                                                                                        hops = r.hops, "relayed Proof (reverse path)"),
+                                                                                    Err(e) => tracing::debug!(?via, error = %e,
+                                                                                        "Proof reverse-path send failed"),
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        None => tracing::trace!(?from,
+                                                                            packet_hash = %hex::encode(proof.packet_hash),
+                                                                            "Proof без обратного пути, drop"),
                                                                     }
                                                                 }
                                                                 // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
@@ -9676,6 +9748,46 @@ mod lr_retransmit_tests {
         // Инвариант relay-dedup: base строго больше окна dedup'а.
         assert!(RATCHET_LR_RETRANSMIT_BASE > crate::relay::LR_RELAY_DEDUP_TTL);
         assert!(LR_ANNOUNCE_RESEND_MIN_GAP > crate::relay::LR_RELAY_DEDUP_TTL);
+    }
+
+    /// SIM-FIND-10: зазор для копий на ТОМ ЖЕ расстоянии обязан быть строго
+    /// меньше САМОГО КОРОТКОГО ретрансмита в системе.
+    ///
+    /// Ошибка, которую пинит этот тест (допущена и найдена 2026-07-26): окно
+    /// было выставлено по дедлайну outbox-ACK (30s) и оказалось шире
+    /// `HS_RETRANSMIT_BASE` (1s). Ретрансмит стадии handshake'а через
+    /// relay-хаб съедался, участник группы не получал промежуточный commit и
+    /// падал в `Wrong Epoch` — то есть амплификацию вылечили, а надёжность
+    /// сломали. Сравнивать надо с МИНИМУМОМ по всем ретрансмитам, а не с тем,
+    /// который первым попался.
+    #[test]
+    fn same_hops_gap_is_under_shortest_retransmit() {
+        let shortest = [
+            crate::ratchet_session::HS_RETRANSMIT_BASE,
+            RATCHET_LR_RETRANSMIT_BASE,
+            Duration::from_secs(crate::config::DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS),
+        ]
+        .into_iter()
+        .min()
+        .expect("непустой список");
+        assert!(
+            crate::relay::SAME_HOPS_RELAY_GAP < shortest,
+            "зазор {:?} должен быть < самого короткого ретрансмита {:?}",
+            crate::relay::SAME_HOPS_RELAY_GAP,
+            shortest
+        );
+    }
+
+    /// SIM-FIND-10: обратный путь должен переживать окно ожидания ответа —
+    /// иначе LP/Proof придут к релею с уже истёкшей записью и будут
+    /// дропнуты вместо доставки.
+    #[test]
+    fn reverse_path_ttl_outlives_answer_windows() {
+        assert!(crate::relay::REVERSE_PATH_TTL >= RATCHET_LINK_TTL);
+        assert!(
+            crate::relay::REVERSE_PATH_TTL
+                >= Duration::from_secs(crate::config::DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS)
+        );
     }
 }
 

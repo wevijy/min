@@ -30,6 +30,42 @@ pub const TAG_CACHE_TTL: Duration = Duration::from_secs(30);
 /// SIM-FIND-6/9), иначе relay съест намеренный ретрансмит LR.
 pub const LR_RELAY_DEDUP_TTL: Duration = Duration::from_millis(500);
 
+/// SIM-FIND-10: сколько помним идентичность отрелеенного Data.
+///
+/// Это НЕ «окно подавления» — подавлением управляет счётчик хопов (см.
+/// [`PacketDedup`]), а TTL нужен только чтобы таблица не росла вечно. Поэтому
+/// его можно брать длинным: он обязан переживать оборот копии по петле (под
+/// congestion кадр стоит в очереди секунды — замер `ble_sparse` r=60: ожидание
+/// 4.1e6 мс на 3e5 кадров, p95 глубины очереди = 32 кадра).
+///
+/// ПОЧЕМУ НЕ ОКНО. Окно по одной идентичности не работает ни в одну сторону:
+/// короткое (500ms, как у LR) пропускает вернувшуюся по петле копию — ровно
+/// это и давало шторм; длинное съедает ЧЕСТНЫЙ ретрансмит, потому что
+/// ре-отправка побайтово совпадает с оригиналом (`outbox_retry_frame` хранит
+/// готовый ciphertext, ratchet ре-шлёт стадии handshake'а через
+/// `HS_RETRANSMIT_BASE` = 1s). Разделяет их не время, а `hops`.
+pub const DATA_RELAY_MEMORY_TTL: Duration = Duration::from_secs(30);
+
+/// SIM-FIND-10: минимальный зазор между релеями копий, пришедших на ТОМ ЖЕ
+/// расстоянии в хопах. Такие копии приносят равноудалённые соседи в пределах
+/// одной вспышки флуда (десятки ms) — их гасим; настоящий ретрансмит приходит
+/// не раньше `HS_RETRANSMIT_BASE` (1s), поэтому проходит.
+///
+/// ИНВАРИАНТ: строго МЕНЬШЕ и `HS_RETRANSMIT_BASE`, и
+/// `RATCHET_LR_RETRANSMIT_BASE` (обе 1s) — тот же инвариант, что у
+/// [`LR_RELAY_DEDUP_TTL`], и по той же причине.
+pub const SAME_HOPS_RELAY_GAP: Duration = Duration::from_millis(500);
+
+/// SIM-FIND-10: TTL записи обратного пути. Покрывает окно ожидания LP
+/// инициатором (`RATCHET_LINK_TTL` = 10s) и окно ожидания delivery-proof
+/// отправителем (30s) с запасом на очереди.
+pub const REVERSE_PATH_TTL: Duration = Duration::from_secs(30);
+
+/// SIM-FIND-10: предел записей обратной таблицы. Flood LR/Data от чужого узла
+/// иначе растит её неограниченно (memory-DoS). При переполнении вытесняем
+/// СТАРЕЙШУЮ запись: свежий обратный путь ценнее просроченного.
+pub const REVERSE_PATH_CAP: usize = 4096;
+
 /// Кеш `(target_hash, tag) → first_seen` для anti-loop path-request.
 pub struct TagCache {
     seen: HashMap<([u8; 16], [u8; 16]), Instant>,
@@ -82,6 +118,160 @@ impl TagCache {
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.seen.is_empty()
+    }
+}
+
+/// SIM-FIND-10: кеш идентичностей уже отрелеенных пакетов (аналог RNS
+/// `Transport.packet_hashlist`). Ключ — relay-инвариантный `packet_hash`
+/// (см. [`min_packet::compute_packet_hash`]: ни `hops`, ни `transport_id`
+/// в него не входят, поэтому вернувшаяся по петле копия даёт ТОТ ЖЕ ключ).
+///
+/// **Решение принимается по `hops`, не по времени.** Это ядро фикса. Дедуп по
+/// «идентичность видели в окне» здесь структурно не работает: ре-отправка
+/// побайтово совпадает с оригиналом (см. [`DATA_RELAY_MEMORY_TTL`]), поэтому
+/// любое окно либо пропускает петлю, либо съедает ретрансмит. Но копия,
+/// вернувшаяся по петле, ВСЕГДА прошла больше хопов, чем кратчайший путь, по
+/// которому мы уже видели этот пакет, — а ретрансмит от источника приходит на
+/// том же расстоянии, что и оригинал. Отсюда правило:
+///
+/// - идентичность не видели → релеим, запоминаем `hops`;
+/// - `hops` МЕНЬШЕ запомненного → нашёлся более короткий путь, релеим;
+/// - `hops` РАВЕН запомненному → это либо равноудалённый сосед во вспышке
+///   флуда, либо ретрансмит; различаем по зазору [`SAME_HOPS_RELAY_GAP`];
+/// - `hops` БОЛЬШЕ запомненного → петля, дропаем на весь TTL.
+///
+/// Отличие от [`TagCache`]: ограничен по размеру (flood не растит память),
+/// ключуется одним хешем и учитывает `hops`.
+pub struct PacketDedup {
+    /// `packet_hash → (минимальный виденный hops, когда последний раз релеили)`.
+    seen: HashMap<[u8; 16], (u8, Instant)>,
+    ttl: Duration,
+    cap: usize,
+}
+
+impl PacketDedup {
+    pub fn new(ttl: Duration) -> Self {
+        Self {
+            seen: HashMap::new(),
+            ttl,
+            cap: REVERSE_PATH_CAP,
+        }
+    }
+
+    /// `true` — пакет надо отрелеить, `false` — дубликат, дропаем.
+    ///
+    /// `hops` — счётчик из ПРИНЯТОГО пакета (до инкремента релеем).
+    pub fn try_record(&mut self, packet_hash: [u8; 16], hops: u8, now: Instant) -> bool {
+        self.gc(now);
+        match self.seen.get_mut(&packet_hash) {
+            None => {
+                if self.seen.len() >= self.cap {
+                    evict_oldest(&mut self.seen, |(_, t)| *t);
+                }
+                self.seen.insert(packet_hash, (hops, now));
+                true
+            }
+            Some((min_hops, last_pass)) => {
+                if hops < *min_hops {
+                    *min_hops = hops;
+                    *last_pass = now;
+                    return true;
+                }
+                if hops == *min_hops
+                    && now.saturating_duration_since(*last_pass) >= SAME_HOPS_RELAY_GAP
+                {
+                    *last_pass = now;
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    pub fn gc(&mut self, now: Instant) {
+        let ttl = self.ttl;
+        self.seen
+            .retain(|_, (_, t)| now.saturating_duration_since(*t) <= ttl);
+    }
+
+    pub fn len(&self) -> usize {
+        self.seen.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.seen.is_empty()
+    }
+}
+
+/// SIM-FIND-10: таблица обратного пути (аналог RNS `Transport.link_table` для
+/// LinkProof и `Transport.reverse_table` для Proof).
+///
+/// Зачем вообще: LP адресован `link_id`'ом, Proof — `packet_hash`'ем, ни в том
+/// ни в другом НЕТ destination_hash, поэтому по path-table их маршрутизировать
+/// нельзя, и раньше они шли ФЛУДОМ. Но обратный путь известен бесплатно: когда
+/// через нас проходил LR (или Data), мы видели, от какого соседа он пришёл —
+/// туда и надо вернуть ответ. Один unicast вместо широковещания снимает
+/// амплификацию структурно, без окна дедупа.
+///
+/// Запись ОДНОРАЗОВАЯ ([`Self::take`]): один прошедший LR авторизует ровно один
+/// возврат LP. Потерянный LP лечится ре-LR инициатора (SIM-FIND-6, backoff
+/// 1s/2s/4s) — тот заново проложит запись, поэтому одноразовость не ломает
+/// восстановление, зато не даёт зациклиться на повторных копиях ответа.
+pub struct ReversePathTable<A> {
+    entries: HashMap<[u8; 16], (A, Instant)>,
+    ttl: Duration,
+    cap: usize,
+}
+
+impl<A> ReversePathTable<A> {
+    pub fn new(ttl: Duration) -> Self {
+        Self {
+            entries: HashMap::new(),
+            ttl,
+            cap: REVERSE_PATH_CAP,
+        }
+    }
+
+    /// Запомнить: ответ на `key` надо отдать соседу `via`. Повторная запись
+    /// обновляет и соседа, и время (свежий путь важнее старого).
+    pub fn record(&mut self, key: [u8; 16], via: A, now: Instant) {
+        self.gc(now);
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.cap {
+            evict_oldest(&mut self.entries, |(_, t)| *t);
+        }
+        self.entries.insert(key, (via, now));
+    }
+
+    /// Забрать обратный путь (одноразово). `None` — пути нет либо он просрочен,
+    /// тогда пакет дропается: слепой флуд как фолбэк вернул бы шторм.
+    pub fn take(&mut self, key: &[u8; 16], now: Instant) -> Option<A> {
+        let (via, at) = self.entries.remove(key)?;
+        if now.saturating_duration_since(at) > self.ttl {
+            return None;
+        }
+        Some(via)
+    }
+
+    pub fn gc(&mut self, now: Instant) {
+        let ttl = self.ttl;
+        self.entries
+            .retain(|_, (_, t)| now.saturating_duration_since(*t) <= ttl);
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Вытеснить запись с самым старым timestamp'ом. Вызывается только при
+/// переполнении cap, поэтому линейный проход по ≤ cap записям приемлем.
+fn evict_oldest<V>(map: &mut HashMap<[u8; 16], V>, at: impl Fn(&V) -> Instant) {
+    if let Some(oldest) = map.iter().min_by_key(|(_, v)| at(v)).map(|(k, _)| *k) {
+        map.remove(&oldest);
     }
 }
 
@@ -231,6 +421,157 @@ mod tests {
             [2; 16],
             t0 + LR_RELAY_DEDUP_TTL + Duration::from_millis(1)
         ));
+    }
+
+    // ---- SIM-FIND-10: PacketDedup ----
+
+    /// Ядро SIM-FIND-10: петлевая копия (больше хопов) глушится СКОЛЬ УГОДНО
+    /// долго, а ретрансмит источника (столько же хопов, позже зазора) проходит.
+    /// Именно эта пара свойств несовместима с дедупом по одному окну времени.
+    #[test]
+    fn packet_dedup_kills_loop_copy_but_passes_retransmit() {
+        let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        assert!(d.try_record([7; 16], 0, t0), "первая копия релеится");
+
+        // Копия вернулась по петле: хопов больше. Окно LR (500ms) её бы
+        // пропустило — ровно этот зазор и давал шторм. Правило по hops глушит
+        // её и через 3s, и через 25s.
+        assert!(!d.try_record([7; 16], 2, t0 + Duration::from_secs(3)));
+        assert!(!d.try_record([7; 16], 5, t0 + Duration::from_secs(25)));
+
+        // Ретрансмит источника: тот же hops, что у оригинала, спустя
+        // HS_RETRANSMIT_BASE. Обязан пройти, иначе релей молча съедает
+        // повторную попытку доставки.
+        assert!(
+            d.try_record([7; 16], 0, t0 + Duration::from_secs(1)),
+            "ретрансмит на том же расстоянии обязан пройти"
+        );
+    }
+
+    /// Равноудалённые соседи приносят копию в пределах одной вспышки флуда —
+    /// это дубли, а не ретрансмит.
+    #[test]
+    fn packet_dedup_suppresses_same_hops_burst() {
+        let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        assert!(d.try_record([7; 16], 1, t0));
+        assert!(!d.try_record([7; 16], 1, t0 + Duration::from_millis(10)));
+        assert!(!d.try_record([7; 16], 1, t0 + Duration::from_millis(499)));
+        // За пределами зазора — уже ретрансмит.
+        assert!(d.try_record([7; 16], 1, t0 + SAME_HOPS_RELAY_GAP));
+    }
+
+    /// Более короткий путь — новая информация о маршруте, релеим сразу.
+    #[test]
+    fn packet_dedup_passes_strictly_shorter_path() {
+        let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        assert!(d.try_record([7; 16], 3, t0));
+        assert!(d.try_record([7; 16], 1, t0 + Duration::from_millis(5)));
+        // Теперь запомнен hops=1, и копия с hops=3 — петля.
+        assert!(!d.try_record([7; 16], 3, t0 + Duration::from_millis(10)));
+    }
+
+    /// SIM-FIND-10: копия, пришедшая через ДРУГОГО соседа, обязана давать тот
+    /// же ключ дедупа — relay вписал свой `transport_id` и инкрементил `hops`,
+    /// но identity пакета от этого не меняется. Без этого свойства дедуп на
+    /// релее не работал бы вовсе.
+    #[test]
+    fn relayed_copy_keeps_dedup_identity() {
+        let original = fake_announce(0);
+        let hash_of = |a: &AnnouncePacket| min_packet::compute_packet_hash(&a.to_bytes()).unwrap();
+        let via_r1 = prepare_relayed_announce(&original, [0x5A; 16]).unwrap();
+        let via_r2 = prepare_relayed_announce(&original, [0xA5; 16]).unwrap();
+        assert_eq!(hash_of(&original), hash_of(&via_r1));
+        assert_eq!(hash_of(&via_r1), hash_of(&via_r2));
+    }
+
+    #[test]
+    fn packet_dedup_distinct_hashes_independent() {
+        let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        assert!(d.try_record([1; 16], 0, t0));
+        assert!(d.try_record([2; 16], 0, t0), "другой пакет — не дубликат");
+    }
+
+    #[test]
+    fn packet_dedup_is_bounded_by_cap() {
+        let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        // Больше cap уникальных хешей в пределах окна: память не растёт.
+        for i in 0..(REVERSE_PATH_CAP + 64) {
+            let mut k = [0u8; 16];
+            k[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            d.try_record(k, 0, t0);
+        }
+        assert!(d.len() <= REVERSE_PATH_CAP, "len = {}", d.len());
+    }
+
+    // ---- SIM-FIND-10: ReversePathTable ----
+
+    #[test]
+    fn reverse_path_returns_recorded_neighbour() {
+        let mut t = ReversePathTable::new(REVERSE_PATH_TTL);
+        let t0 = Instant::now();
+        t.record([9; 16], "peer-A", t0);
+        assert_eq!(
+            t.take(&[9; 16], t0 + Duration::from_secs(1)),
+            Some("peer-A")
+        );
+    }
+
+    #[test]
+    fn reverse_path_entry_is_single_use() {
+        let mut t = ReversePathTable::new(REVERSE_PATH_TTL);
+        let t0 = Instant::now();
+        t.record([9; 16], "peer-A", t0);
+        assert!(t.take(&[9; 16], t0).is_some());
+        assert!(
+            t.take(&[9; 16], t0).is_none(),
+            "одна проходка LR авторизует один возврат LP"
+        );
+    }
+
+    #[test]
+    fn reverse_path_unknown_key_is_none_not_flood() {
+        let mut t: ReversePathTable<&str> = ReversePathTable::new(REVERSE_PATH_TTL);
+        assert!(t.take(&[0xEE; 16], Instant::now()).is_none());
+    }
+
+    #[test]
+    fn reverse_path_expired_entry_is_none() {
+        let mut t = ReversePathTable::new(REVERSE_PATH_TTL);
+        let t0 = Instant::now();
+        t.record([9; 16], "peer-A", t0);
+        assert!(t
+            .take(&[9; 16], t0 + REVERSE_PATH_TTL + Duration::from_secs(1))
+            .is_none());
+    }
+
+    #[test]
+    fn reverse_path_record_refreshes_neighbour() {
+        let mut t = ReversePathTable::new(REVERSE_PATH_TTL);
+        let t0 = Instant::now();
+        t.record([9; 16], "peer-A", t0);
+        t.record([9; 16], "peer-B", t0 + Duration::from_secs(1));
+        assert_eq!(
+            t.take(&[9; 16], t0 + Duration::from_secs(2)),
+            Some("peer-B"),
+            "свежий обратный путь важнее старого"
+        );
+    }
+
+    #[test]
+    fn reverse_path_is_bounded_by_cap() {
+        let mut t = ReversePathTable::new(REVERSE_PATH_TTL);
+        let t0 = Instant::now();
+        for i in 0..(REVERSE_PATH_CAP + 64) {
+            let mut k = [0u8; 16];
+            k[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            t.record(k, i, t0);
+        }
+        assert!(t.len() <= REVERSE_PATH_CAP, "len = {}", t.len());
     }
 
     #[test]

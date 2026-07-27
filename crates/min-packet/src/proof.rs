@@ -161,8 +161,16 @@ impl ProofPacket {
 
 /// Вычислить `packet_hash` уже сериализованного DATA/ANNOUNCE-пакета по правилу
 /// RNS `Packet.get_hashable_part`:
-///   `flags_low_nibble || (transport_id если HEADER_2) || dest_hash || tail`
+///   `flags_low_nibble || dest_hash || tail`
 /// где `tail` — байты после dest_hash (context + payload).
+///
+/// **Инвариант к релею** (SIM-FIND-12): ни `hops` (маскируется тем, что байт
+/// просто не хешируется), ни `transport_id` HEADER_2 (пропускается) в хеш не
+/// входят. Поэтому отправитель, хеширующий свой HEADER_1-кадр, и получатель
+/// за N хопов получают ОДИН И ТОТ ЖЕ `packet_hash` — иначе PROOF по multi-hop
+/// не сматчился бы с ожиданием отправителя. Ровно так же поступает RNS
+/// (`hashable_part += raw[TRUNCATED_HASHLENGTH//8+2:]` для HEADER_2 —
+/// срез начинается с dest_hash, `transport_id` остаётся снаружи).
 ///
 /// Возвращает `None` если буфер слишком короткий для своего header_type.
 pub fn compute_packet_hash(packet_bytes: &[u8]) -> Option<[u8; TRUNCATED_HASH_LEN]> {
@@ -177,13 +185,12 @@ pub fn compute_packet_hash(packet_bytes: &[u8]) -> Option<[u8; TRUNCATED_HASH_LE
     hasher.update([flags_low]);
 
     let dest_start = if header_type == 1 {
-        // HEADER_2: после flags+hops лежит transport_id(16) перед dest_hash.
+        // HEADER_2: между flags+hops и dest_hash лежит transport_id(16) —
+        // он меняется на каждом релее и в identity пакета не входит.
         let h2_min = 2 + TRUNCATED_HASH_LEN + TRUNCATED_HASH_LEN + 1;
         if packet_bytes.len() < h2_min {
             return None;
         }
-        let transport_id = &packet_bytes[2..2 + TRUNCATED_HASH_LEN];
-        hasher.update(transport_id);
         2 + TRUNCATED_HASH_LEN
     } else {
         2
@@ -306,11 +313,8 @@ mod tests {
 
     #[test]
     fn compute_packet_hash_header1_invariant_to_header_type_bit() {
-        // bit 6 (header_type) маскируется в hashable_part — переход H1→H2
-        // НЕ должен менять hash, при условии что мы НЕ добавили transport_id.
-        // Но в реальности H2 добавляет 16 байт transport_id перед dest_hash,
-        // поэтому этот инвариант проверяем только когда мы не меняем layout:
-        // меняем только bit 5 (context_flag), который тоже маскируется.
+        // bit 6 (header_type) и bit 5 (context_flag) маскируются в
+        // hashable_part — их смена не меняет hash.
         let mut packet = vec![0x00u8, 0u8];
         packet.extend_from_slice(&[0xAA; 16]);
         packet.push(0x00);
@@ -319,6 +323,51 @@ mod tests {
         packet[0] |= 0b0010_0000; // context_flag=1
         let h1 = compute_packet_hash(&packet).unwrap();
         assert_eq!(h0, h1, "context_flag не должен влиять на packet_hash");
+    }
+
+    /// SIM-FIND-12: `packet_hash` обязан быть ИНВАРИАНТЕН к релею. Отправитель
+    /// хеширует свой HEADER_1-кадр, получатель за ≥1 хопом — HEADER_2 (relay
+    /// вписал `transport_id`). Если `transport_id` попадает в хеш, PROOF
+    /// ссылается на хеш, которого отправитель никогда не регистрировал ⇒
+    /// delivery-ACK по multi-hop не сходится НИКОГДА. RNS
+    /// `Packet.get_hashable_part` пропускает `transport_id` именно поэтому.
+    #[test]
+    fn compute_packet_hash_is_invariant_across_relay() {
+        let h1_wire = {
+            let mut p = vec![0x00u8, 0u8]; // flags: HEADER_1/DATA, hops=0
+            p.extend_from_slice(&[0xAA; 16]); // dest_hash
+            p.extend_from_slice(&[0x00, 0xDE, 0xAD, 0xBE, 0xEF]); // context + payload
+            p
+        };
+        let h2_wire = {
+            // Тот же пакет после релея: HEADER_2, hops=1, transport_id релея.
+            let mut p = vec![0b0100_0000u8, 1u8];
+            p.extend_from_slice(&[0x77; 16]); // transport_id — НЕ часть identity
+            p.extend_from_slice(&[0xAA; 16]); // dest_hash
+            p.extend_from_slice(&[0x00, 0xDE, 0xAD, 0xBE, 0xEF]);
+            p
+        };
+        assert_eq!(
+            compute_packet_hash(&h1_wire).unwrap(),
+            compute_packet_hash(&h2_wire).unwrap(),
+            "transport_id релея не должен входить в packet_hash"
+        );
+    }
+
+    /// Второй релей вписывает СВОЙ `transport_id` — identity пакета не меняется.
+    #[test]
+    fn compute_packet_hash_same_for_two_different_relays() {
+        let relayed_by = |tid: u8| {
+            let mut p = vec![0b0100_0000u8, 2u8];
+            p.extend_from_slice(&[tid; 16]);
+            p.extend_from_slice(&[0xAA; 16]);
+            p.extend_from_slice(&[0x00, 0x01]);
+            p
+        };
+        assert_eq!(
+            compute_packet_hash(&relayed_by(0x11)).unwrap(),
+            compute_packet_hash(&relayed_by(0x22)).unwrap(),
+        );
     }
 
     #[test]

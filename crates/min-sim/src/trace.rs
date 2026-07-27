@@ -24,7 +24,10 @@ use crate::report::{LatencyStats, SimReport, WorkloadReport};
 /// - `1` — SIM-1 S4 (исходный контракт).
 /// - `2` — P0: `summary.node_metrics` (per-node телеметрия узла).
 /// - `3` — P1: `summary.medium` (общая среда) + исходы `collision`/`queue_drop`.
-pub const SCHEMA_VERSION: u32 = 3;
+/// - `4` — SIM-FIND-10: `pkt.class` `link` РАЗДЕЛЁН на `link_request` и
+///   `link_proof`. Форма не расширилась, но значение переименовано — а это
+///   ровно то, из-за чего внешний потребитель молча перестаёт узнавать класс.
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Канал доставки trace-событий (unbounded: писатель — файл/буфер, поток
 /// событий не должен упираться в backpressure симуляции).
@@ -73,8 +76,12 @@ pub enum PktClass {
     Announce,
     Data,
     PathRequest,
-    /// `LinkRequest` / `LinkProof` — установление Link'а.
-    Link,
+    /// SIM-FIND-10: `LinkRequest` и `LinkProof` РАЗДЕЛЕНЫ. Слитый класс
+    /// `Link` скрывал ровно ту разницу, которая нужна для атрибуции шторма:
+    /// у LR relay-dedup есть (`TagCache`), у LP не было. Пока класс был
+    /// один, «Link = 77% эфира» не указывал на виновника.
+    LinkRequest,
+    LinkProof,
     Proof,
     /// Фрагмент pre-Link PQ-handshake'а.
     Preauth,
@@ -278,7 +285,7 @@ mod tests {
             medium: None,
         };
         let json = serde_json::to_string(&summary).unwrap();
-        assert!(json.contains(r#""schema_version":3"#));
+        assert!(json.contains(r#""schema_version":4"#));
         assert!(!json.contains("pos"), "pos скрыт когда None");
         assert!(
             !json.contains("medium"),
