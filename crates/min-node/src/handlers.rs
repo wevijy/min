@@ -278,16 +278,25 @@ pub fn handle_incoming_data(
         }
     };
 
-    // C-S2 SEC-3: encrypted_token первый байт == 0xC0 → SEC-3 envelope.
-    // Нода НЕ decrypt'ит (privacy инвариант), recipient open'ит envelope
-    // + replay-check по HMAC-tag (mirror C-S3d).
-    let is_envelope = data
+    // C-S2 SEC-3: первый байт `encrypted_token` == 0xC0 → похоже на SEC-3
+    // envelope. Нода НЕ decrypt'ит (privacy инвариант), recipient open'ит
+    // envelope + replay-check по HMAC-tag (mirror C-S3d).
+    //
+    // Это ПОДСКАЗКА, а не дискриминатор. У классического конверта на первом
+    // месте лежит первый байт эфемерного X25519-ключа
+    // (`min_crypto::encrypt` = `eph_pub(32) ‖ aead`), то есть равномерно
+    // случайный: ровно один пакет из 256 выглядит propagation-конвертом.
+    // Решает AEAD-тег — открыть пакет способен только один из двух путей,
+    // поэтому неудача одного означает «попробуй второй», а не «выбрось».
+    // Класс `OUTBOX-PAYLOAD-KIND`: опознавать чужое по содержимому — значит
+    // однажды опознать неверно.
+    let looks_like_envelope = data
         .encrypted_token
         .first()
         .map(|&b| b == min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
         .unwrap_or(false);
 
-    let plaintext = if is_envelope {
+    let plaintext = if looks_like_envelope {
         out.proofs.push(
             min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
                 .to_bytes(),
@@ -306,22 +315,34 @@ pub fn handle_incoming_data(
         }
         // dest_is_delivery: recipient путь
         let mut nonce_id = [0u8; 32];
-        let (_dh, pt) = match min_crypto::propagation::open_envelope(
-            me,
-            &data.encrypted_token,
-            Some(&mut nonce_id),
-        ) {
-            Ok(t) => t,
-            Err(e) => {
-                warn!(error = %e, "envelope open failed (delivery path)");
-                return out;
+        match min_crypto::propagation::open_envelope(me, &data.encrypted_token, Some(&mut nonce_id))
+        {
+            Ok((_dh, pt)) => {
+                if !nonce_tracker.check(nonce_id, clock.unix_ms_i64()) {
+                    warn!("replay detected on envelope-delivery, drop");
+                    return out;
+                }
+                pt
             }
-        };
-        if !nonce_tracker.check(nonce_id, clock.unix_ms_i64()) {
-            warn!("replay detected on envelope-delivery, drop");
-            return out;
+            // Каждый 256-й классический пакет попадает сюда: его эфемерный
+            // ключ начался с метки конверта. Раньше это была ТИХАЯ потеря
+            // сообщения (proof уже ушёл, отправитель считал доставленным), и
+            // ловилась она только как «перемежающийся» падающий тест.
+            Err(e) => match min_crypto::decrypt(me, &data.encrypted_token) {
+                Ok(pt) => {
+                    tracing::debug!("0xC0-коллизия эфемерного ключа — классический путь");
+                    pt
+                }
+                Err(classic_err) => {
+                    warn!(
+                        envelope_error = %e,
+                        classic_error = %classic_err,
+                        "пакет не открылся ни конвертом, ни классически — drop"
+                    );
+                    return out;
+                }
+            },
         }
-        pt
     } else {
         let pt = match min_crypto::decrypt(me, &data.encrypted_token) {
             Ok(p) => p,
@@ -1219,6 +1240,80 @@ pub fn handle_incoming_proof(
             tracing::warn!(error = %e, outbox_id, "outbox_mark_delivered failed");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod envelope_prefix_collision_tests {
+    //! Метка конверта (`0xC0`) — подсказка, а не дискриминатор.
+    //!
+    //! У классического пакета `encrypted_token` начинается с эфемерного
+    //! X25519-ключа, первый байт которого равномерно случаен. Раньше каждый
+    //! 256-й такой пакет уходил в разбор SEC-3-конверта, не открывался и
+    //! ТИХО терялся — причём proof отправителю уже был отправлен, так что
+    //! потеря выглядела доставкой. Наружу это вылезало лишь как
+    //! «перемежающийся» падающий тест (`sec5_unverified_strip`, 1 прогон из 4
+    //! на полном `--workspace`).
+    use super::*;
+    use min_identity::{Destination, PrivateIdentity};
+
+    /// Собрать классический DataPacket, у которого первый байт конверта
+    /// совпал с меткой SEC-3. Перебор — единственный способ: байт берётся из
+    /// эфемерного ключа, задать его нельзя.
+    fn classic_packet_with_envelope_prefix(
+        recipient: &PrivateIdentity,
+        dest_hash: [u8; ADDRESS_LEN],
+        plaintext: &[u8],
+    ) -> min_packet::DataPacket {
+        for _ in 0..100_000 {
+            let token = min_crypto::encrypt(&recipient.public(), plaintext);
+            if token.first() == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX) {
+                return min_packet::DataPacket::new(dest_hash, token, min_packet::CONTEXT_NONE);
+            }
+        }
+        panic!("за 100k попыток не выпал первый байт 0xC0 — это не 1/256");
+    }
+
+    #[test]
+    fn classic_packet_starting_with_envelope_prefix_is_not_lost() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
+
+        let body = "не потеряйся".as_bytes();
+        let wire = min_lxmf::build_with_ttl(&alice, bob_lxmf.hash, 1700.0, body, None);
+        let data = classic_packet_with_envelope_prefix(&bob, bob_lxmf.hash, &wire);
+        assert_eq!(
+            data.encrypted_token.first(),
+            Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX),
+            "заготовка теста: пакет обязан выглядеть конвертом"
+        );
+
+        let mut tracker = NonceTracker::new();
+        let out = handle_incoming_data(
+            Clock::real(),
+            &data,
+            &bob,
+            &bob_lxmf.hash,
+            None,
+            &PathTable::new(),
+            Some(&store),
+            &mut tracker,
+            false,
+            true,
+        );
+
+        let lxmf = out
+            .lxmf
+            .expect("классический пакет не должен теряться из-за совпадения первого байта");
+        assert_eq!(
+            lxmf.source_hash,
+            Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+                .unwrap()
+                .hash
+        );
+        assert_eq!(lxmf.timestamp, 1700.0);
     }
 }
 
