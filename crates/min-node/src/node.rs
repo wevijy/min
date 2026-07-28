@@ -31,8 +31,8 @@ use crate::handlers::{
 use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};
 use crate::pathfinder::random_tag;
 use crate::pq_bundle_session::{
-    bind_verified_bundle, build_own_bundle, is_pq_bundle_payload, seal_request, BundlePull,
-    BundlePullPhase,
+    bind_verified_bundle, build_own_bundle, is_pq_bundle_payload, pq_readiness, seal_request,
+    BundlePull, BundlePullPhase, PqReadiness,
 };
 use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
@@ -2442,6 +2442,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             &events_tx,
                                                             &mut pending_secure_send,
                                                             &mut pending_ratchet_links,
+                                                            &mut bundle_pulls,
                                                             &mut pending_secure_establish,
                                                             &path_table,
                                                             delivery_policy,
@@ -3409,24 +3410,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         .remove(&outcome.destination_hash)
                                                                         .is_some()
                                                                     {
-                                                                        if let Some(entry) =
-                                                                            path_table.get(&outcome.destination_hash)
-                                                                        {
-                                                                            let recipient_pub =
-                                                                                entry.public_identity.clone();
-                                                                            initiate_ratchet_link(
-                                                                                outcome.destination_hash,
-                                                                                recipient_pub,
-                                                                                &me,
-                                                                                &mut ratchet_registry,
-                                                                                &transport,
-                                                                                &mut pending_ratchet_links,
-                                                                                &events_tx,
-                                                                                &mut store,
-                                                                                true,
-                                                                            )
-                                                                            .await;
-                                                                        }
+                                                                        begin_secure_establish(
+                                                                            outcome.destination_hash,
+                                                                            &me,
+                                                                            &mut ratchet_registry,
+                                                                            &transport,
+                                                                            &mut pending_ratchet_links,
+                                                                            &mut bundle_pulls,
+                                                                            &events_tx,
+                                                                            &mut store,
+                                                                            &path_table,
+                                                                            true,
+                                                                        )
+                                                                        .await;
                                                                     }
                                                                     // MSGR-DELIVERY (SIM-FIND-8): peer снова в
                                                                     // сети ⇒ его строки очереди становятся
@@ -3495,24 +3491,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             && !ratchet_registry
                                                                                 .is_established(&outcome.destination_hash)
                                                                         {
-                                                                            if let Some(entry) =
-                                                                                path_table.get(&outcome.destination_hash)
-                                                                            {
-                                                                                let recipient_pub =
-                                                                                    entry.public_identity.clone();
-                                                                                initiate_ratchet_link(
-                                                                                    outcome.destination_hash,
-                                                                                    recipient_pub,
-                                                                                    &me,
-                                                                                    &mut ratchet_registry,
-                                                                                    &transport,
-                                                                                    &mut pending_ratchet_links,
-                                                                                    &events_tx,
-                                                                                    &mut store,
-                                                                                    true,
-                                                                                )
-                                                                                .await;
-                                                                            }
+                                                                            begin_secure_establish(
+                                                                                outcome.destination_hash,
+                                                                                &me,
+                                                                                &mut ratchet_registry,
+                                                                                &transport,
+                                                                                &mut pending_ratchet_links,
+                                                                                &mut bundle_pulls,
+                                                                                &events_tx,
+                                                                                &mut store,
+                                                                                &path_table,
+                                                                                true,
+                                                                            )
+                                                                            .await;
                                                                         }
                                                                     }
                                                                     // Propagation delivery (Шаг 4.5 Phase 2b-3):
@@ -3608,6 +3599,44 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 .expect("ratchet RX blocking task panicked");
                                                                             store = st_back;
                                                                             ratchet_registry = reg_back;
+                                                                            // ANNOUNCE-A4 (сторона отвечающего):
+                                                                            // BUNDLE_REQUEST назвал адрес инициатора —
+                                                                            // это первый момент, когда мы знаем, КТО с
+                                                                            // нами говорит. Личность непроверена ⇒
+                                                                            // отвечать нечем: подпись её сообщений мы
+                                                                            // сверить не сможем (`lxmf_source_hash`
+                                                                            // выводится из полной identity), и тело
+                                                                            // резал бы SEC-5. Снимаем pending, тянем
+                                                                            // бандл; повтор запроса (SIM-FIND-6, ~1 с)
+                                                                            // застанет нас готовыми.
+                                                                            if let Some(peer) =
+                                                                                ratchet_registry.dest_for_link(&link_id)
+                                                                            {
+                                                                                if let PqReadiness::NeedsBundle(core) =
+                                                                                    pq_readiness(&peer, &path_table, &store)
+                                                                                {
+                                                                                    if ratchet_registry
+                                                                                        .drop_pending_responder(&peer)
+                                                                                    {
+                                                                                        info!(
+                                                                                            peer = %hex::encode(peer),
+                                                                                            "A4: handshake от непроверенной личности — сперва её PQ-бандл"
+                                                                                        );
+                                                                                        // Пир жив и только что писал —
+                                                                                        // Link не должен протухнуть из-за
+                                                                                        // того, что мы отложили ответ.
+                                                                                        link_registry.note_inbound(
+                                                                                            &link_id, clock.now(),
+                                                                                        );
+                                                                                        initiate_bundle_pull(
+                                                                                            peer, core, &transport,
+                                                                                            &mut bundle_pulls,
+                                                                                        )
+                                                                                        .await;
+                                                                                        continue;
+                                                                                    }
+                                                                                }
+                                                                            }
                                                                             match res {
                                                                                 Ok(actions) => {
                                                                                     link_registry.note_inbound(
@@ -3831,6 +3860,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                             NodeEvent::PqBundleBound {
                                                                                                 dest_hash: peer,
                                                                                             });
+                                                                                        resume_send_after_bundle(
+                                                                                            peer,
+                                                                                            &me,
+                                                                                            &mut ratchet_registry,
+                                                                                            &transport,
+                                                                                            &mut pending_ratchet_links,
+                                                                                            &mut bundle_pulls,
+                                                                                            &mut pending_secure_send,
+                                                                                            &events_tx,
+                                                                                            &mut store,
+                                                                                            &path_table,
+                                                                                        )
+                                                                                        .await;
                                                                                     }
                                                                                     Err(e) => {
                                                                                         warn!(
@@ -5234,6 +5276,140 @@ async fn initiate_bundle_pull<T: Transport>(
     );
 }
 
+/// Чем закончилась попытка начать secure-сессию ([`begin_secure_establish`]).
+#[derive(Debug, PartialEq, Eq)]
+enum SecureEstablishStart {
+    /// Личность проверена — ушёл ratchet-`LinkRequest`.
+    RatchetLink,
+    /// Знаем только core-ключи — ушёл запрос PQ-бандла; handshake будет после
+    /// успешной проверки (см. resume по `PqBundleBound`).
+    BundlePull,
+    /// О пире не известно ничего: нужен `PathRequest`, решает вызывающий.
+    Unknown,
+}
+
+/// ANNOUNCE-A4: единственная воронка «начать secure-сессию с пиром».
+///
+/// **Гейт:** тело 1-1 шифруется только тому, чья личность ДОКАЗАНА — то есть
+/// чей адрес пересчитывается из известных нам ключей (S8c). Пока визитка
+/// толстая, таковы все пиры, и гейт молча пропускает. После слима (A5) визитка
+/// перестаёт быть проверяемой: любой может опубликовать чужой адрес со своим
+/// Ed25519, а identity-binding handshake'а сверяется именно с ним
+/// (`ratchet_session::check_identity_binding`) — то есть без этого гейта первый
+/// контакт уводился бы к самозванцу. Ровно та дыра, через которую взломали
+/// Bridgefy (`plans/announce-redesign.md` §5); закрывает её подтяжка бандла,
+/// поэтому она здесь не оптимизация, а предусловие.
+///
+/// Решение принимается по АДРЕСУ (`pq_readiness`), а не по переданной
+/// `PublicIdentity`: в некоторых точках у нас на руках лишь 64-байтовый
+/// long-term pub из `PendingLink`, который core-only by construction и о
+/// проверенности записи ничего не говорит.
+#[allow(clippy::too_many_arguments)]
+async fn begin_secure_establish<T: Transport>(
+    dest_hash: [u8; ADDRESS_LEN],
+    me: &PrivateIdentity,
+    ratchet_registry: &mut RatchetRegistry,
+    transport: &T,
+    pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    events_tx: &Option<EventSink>,
+    store: &mut min_store::Store,
+    path_table: &PathTable,
+    allow_restore: bool,
+) -> SecureEstablishStart {
+    match pq_readiness(&dest_hash, path_table, store) {
+        PqReadiness::Bound(recipient_pub) => {
+            initiate_ratchet_link(
+                dest_hash,
+                recipient_pub,
+                me,
+                ratchet_registry,
+                transport,
+                pending_ratchet_links,
+                events_tx,
+                store,
+                allow_restore,
+            )
+            .await;
+            SecureEstablishStart::RatchetLink
+        }
+        PqReadiness::NeedsBundle(core_pub) => {
+            info!(
+                dest = %hex::encode(dest_hash),
+                "A4: личность пира не проверена — сперва PQ-бандл, handshake после"
+            );
+            initiate_bundle_pull(dest_hash, core_pub, transport, bundle_pulls).await;
+            SecureEstablishStart::BundlePull
+        }
+        PqReadiness::Unknown => SecureEstablishStart::Unknown,
+    }
+}
+
+/// ANNOUNCE-A4: бандл привязан — поднять secure-сессию, ради которой подтяжка и
+/// затевалась.
+///
+/// Ждущей отправкой считается и RAM-очередь (`pending_secure_send`), и строка
+/// долговременной очереди на диске (`outbox_has_unacked`): после `MSGR-DELIVERY`
+/// сообщение переживает и уход пира, и наш рестарт, поэтому судить только по
+/// RAM значило бы не заметить ровно тот случай, ради которого очередь durable.
+///
+/// **Окно establish'а начинается здесь.** `SECURE_SEND_ESTABLISH_TTL` меряет
+/// время на handshake, а подтяжка бандла — отдельная предшествующая фаза; не
+/// сбросив `enqueued_at`, мы бы отдали handshake'у остаток чужого бюджета и на
+/// медленном линке гарантированно не уложились. Сброс одноразов по конструкции:
+/// повторной подтяжки у того же пира не будет — он уже bound.
+#[allow(clippy::too_many_arguments)]
+async fn resume_send_after_bundle<T: Transport>(
+    peer: [u8; ADDRESS_LEN],
+    me: &PrivateIdentity,
+    ratchet_registry: &mut RatchetRegistry,
+    transport: &T,
+    pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    pending_secure_send: &mut HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
+    events_tx: &Option<EventSink>,
+    store: &mut min_store::Store,
+    path_table: &PathTable,
+) {
+    let waiting = pending_secure_send
+        .get(&peer)
+        .is_some_and(|q| !q.is_empty())
+        || store.outbox_has_unacked(peer).unwrap_or(false);
+    if !waiting {
+        return;
+    }
+    if ratchet_registry.is_established(&peer)
+        || pending_ratchet_links
+            .values()
+            .any(|p| p.peer_dest_hash == peer)
+    {
+        return;
+    }
+    let now = tokio::time::Instant::now();
+    if let Some(queue) = pending_secure_send.get_mut(&peer) {
+        for item in queue.iter_mut() {
+            item.enqueued_at = now;
+        }
+    }
+    info!(
+        dest = %hex::encode(peer),
+        "A4: личность проверена бандлом — поднимаем secure-сессию под ждущую отправку"
+    );
+    begin_secure_establish(
+        peer,
+        me,
+        ratchet_registry,
+        transport,
+        pending_ratchet_links,
+        bundle_pulls,
+        events_tx,
+        store,
+        path_table,
+        true,
+    )
+    .await;
+}
+
 /// FT-net4 bug-2/7 (sealed inbound spool): на DEK-unlock (возврат на
 /// foreground) распечатать накопленный за фоновый период spool и перенести в
 /// inbox. Per-row: `unseal` приватным ключом identity → decode → `inbox_insert`
@@ -5401,6 +5577,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     events_tx: &Option<EventSink>,
     pending_secure_send: &mut HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
     pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     pending_secure_establish: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     path_table: &PathTable,
     delivery: DeliveryPolicy,
@@ -5553,30 +5730,29 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             .values()
             .any(|p| p.peer_dest_hash == recipient_hash);
     if first && !establish_in_flight {
-        match path_table.get(&recipient_hash) {
-            Some(entry) => {
-                let recipient_pub = entry.public_identity.clone();
-                initiate_ratchet_link(
-                    recipient_hash,
-                    recipient_pub,
-                    me,
-                    &mut registry,
-                    transport,
-                    pending_ratchet_links,
-                    events_tx,
-                    &mut store,
-                    true,
-                )
-                .await;
-            }
-            None => {
-                broadcast_path_request(recipient_hash, transport).await;
-                pending_secure_establish.insert(recipient_hash, tokio::time::Instant::now());
-                info!(
-                    dest = %hex::encode(recipient_hash),
-                    "P1b: secure 1-1 send, path MISS — PathRequest broadcast, ждём resolve"
-                );
-            }
+        // ANNOUNCE-A4: воронка сама решает — поднимать handshake или сперва
+        // подтянуть PQ-бандл. Сообщение в обоих случаях уже в очереди, и
+        // отправится, когда сессия появится (`secure_flush_tick`).
+        let started = begin_secure_establish(
+            recipient_hash,
+            me,
+            &mut registry,
+            transport,
+            pending_ratchet_links,
+            bundle_pulls,
+            events_tx,
+            &mut store,
+            path_table,
+            true,
+        )
+        .await;
+        if started == SecureEstablishStart::Unknown {
+            broadcast_path_request(recipient_hash, transport).await;
+            pending_secure_establish.insert(recipient_hash, tokio::time::Instant::now());
+            info!(
+                dest = %hex::encode(recipient_hash),
+                "P1b: secure 1-1 send, path MISS — PathRequest broadcast, ждём resolve"
+            );
         }
     }
     (store, registry)
@@ -6739,30 +6915,27 @@ async fn handle_command<T: Transport>(
             // A-S4c2-miss-resume: HIT → сразу direct-Link initiator; MISS →
             // PathRequest + pending_secure_establish, resume на AnnounceReceived
             // (mirror LXMF pathfinder-resume вместо прежнего Failed{no path}).
-            match path_table.get(&dest_hash) {
-                Some(path_entry) => {
-                    let recipient_pub = path_entry.public_identity.clone();
-                    initiate_ratchet_link(
-                        dest_hash,
-                        recipient_pub,
-                        me,
-                        ratchet_registry,
-                        transport,
-                        pending_ratchet_links,
-                        events_tx,
-                        store,
-                        true,
-                    )
-                    .await;
-                }
-                None => {
-                    broadcast_path_request(dest_hash, transport).await;
-                    pending_secure_establish.insert(dest_hash, tokio::time::Instant::now());
-                    info!(
-                        dest = %hex::encode(dest_hash),
-                        "A-S4c2-miss-resume: no path — PathRequest broadcast, ждём resolve"
-                    );
-                }
+            // ANNOUNCE-A4: HIT без проверенной личности → сперва PQ-бандл.
+            let started = begin_secure_establish(
+                dest_hash,
+                me,
+                ratchet_registry,
+                transport,
+                pending_ratchet_links,
+                bundle_pulls,
+                events_tx,
+                store,
+                path_table,
+                true,
+            )
+            .await;
+            if started == SecureEstablishStart::Unknown {
+                broadcast_path_request(dest_hash, transport).await;
+                pending_secure_establish.insert(dest_hash, tokio::time::Instant::now());
+                info!(
+                    dest = %hex::encode(dest_hash),
+                    "A-S4c2-miss-resume: no path — PathRequest broadcast, ждём resolve"
+                );
             }
         }
         NodeCommand::RequestPqBundle { dest_hash } => {

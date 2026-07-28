@@ -108,6 +108,19 @@ impl PathTable {
         public_identity: PublicIdentity,
         at: Instant,
     ) {
+        // ANNOUNCE-A4: RAM-зеркало правила A2 (`Store::known_dest_upsert`).
+        // Слим-визитка (core-only) обновляет ПУТЬ, но не имеет права понизить
+        // уже проверенную identity: пересчитать core-only визитку в адрес
+        // нельзя (ML-DSA-ключ в неё не входит) ⇒ и права на замену ключей у
+        // неё нет. Без этого правила ленивая подтяжка бандла зацикливалась бы:
+        // каждая визитка пира снова делала бы его «не подтянутым», и узел
+        // качал бы 6.9 КБ после каждого announce.
+        let public_identity = match self.by_destination.get(&packet.destination_hash) {
+            Some(prev) if prev.is_pq_bound() && !public_identity.is_pq_bound() => {
+                prev.public_identity.clone()
+            }
+            _ => public_identity,
+        };
         let entry = PathEntry {
             public_identity,
             hops: packet.hops,
@@ -223,6 +236,56 @@ mod tests {
         t.record(&a2, pub_id);
         assert_eq!(t.len(), 1);
         assert_eq!(t.get(&dest.hash).unwrap().app_data, b"v2");
+    }
+
+    /// ANNOUNCE-A4: слим-визитка (core-only) освежает ПУТЬ, но не понижает уже
+    /// проверенную identity. RAM-зеркало правила A2 на диске; без него ленивая
+    /// подтяжка бандла качала бы 6.9 КБ после каждого announce пира.
+    #[test]
+    fn core_only_announce_refreshes_path_but_keeps_bound_identity() {
+        let alice = PrivateIdentity::generate();
+        let dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let fat = AnnouncePacket::build(&alice, &dest, [0u8; 10], b"v1");
+        let mut slim = AnnouncePacket::build(&alice, &dest, [1u8; 10], b"v2");
+        slim.hops = 4;
+        let core_only = PublicIdentity::from_bytes(&alice.public().to_bytes()).unwrap();
+        assert!(!core_only.is_pq_bound());
+
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(60);
+        let mut t = PathTable::new();
+        t.record_at(&fat, alice.public(), t0);
+        assert!(t.get(&dest.hash).unwrap().is_pq_bound());
+
+        t.record_at(&slim, core_only, t1);
+        let entry = t.get(&dest.hash).unwrap();
+        assert!(
+            entry.is_pq_bound(),
+            "PQ-ключ пира не должен теряться от слим-визитки"
+        );
+        assert_eq!(entry.identity_hash(), Some(dest.identity_hash));
+        // Путевые поля при этом обновились — визитка своё дело сделала.
+        assert_eq!(entry.hops, 4);
+        assert_eq!(entry.app_data, b"v2");
+        assert_eq!(entry.last_seen, t1);
+    }
+
+    /// Обратное направление разрешено: core-only запись повышается до bound,
+    /// иначе первый же слим-announce запирал бы пира в непроверенном виде.
+    #[test]
+    fn bound_identity_upgrades_core_only_entry() {
+        let alice = PrivateIdentity::generate();
+        let dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let ann = AnnouncePacket::build(&alice, &dest, [0u8; 10], b"v1");
+        let core_only = PublicIdentity::from_bytes(&alice.public().to_bytes()).unwrap();
+
+        let t0 = Instant::now();
+        let mut t = PathTable::new();
+        t.record_at(&ann, core_only, t0);
+        assert!(!t.get(&dest.hash).unwrap().is_pq_bound());
+
+        t.record_at(&ann, alice.public(), t0 + Duration::from_secs(1));
+        assert!(t.get(&dest.hash).unwrap().is_pq_bound());
     }
 
     #[test]

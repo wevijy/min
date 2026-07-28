@@ -31,12 +31,25 @@
 //! структура состояния: [`BundlePull`] помнит, ЧЕЙ бандл мы ждём на этом
 //! link_id, и без этой памяти принять ответ попросту нечем.
 //!
-//! ## Что здесь НЕ делается
+//! ## Когда подтяжка запускается (A4)
 //!
-//! Триггера «нет PQ-ключа ⇒ подтяни» нет: он появится в A4 вместе с ленивой
-//! подтяжкой в момент отправки. A3b даёт механизм и явную команду
-//! (`NodeCommand::RequestPqBundle`), announce пока по-прежнему толстый, поэтому
-//! слайс аддитивен — ничего существующего он не ломает.
+//! A3b дал механизм и явную команду (`NodeCommand::RequestPqBundle`); A4
+//! добавил триггер — [`pq_readiness`]. Правило одно на обе стороны: **secure-
+//! сессия только с ПРОВЕРЕННОЙ личностью**, а непроверенная — повод подтянуть
+//! бандл, а не отказать.
+//!
+//! - **Отправитель** — `node::begin_secure_establish`: перед подъёмом сессии
+//!   спрашиваем готовность адресата; `NeedsBundle` ⇒ сперва подтяжка, handshake
+//!   после успешной проверки (resume по `PqBundleBound`).
+//! - **Отвечающий** — арм ratchet-пакета в `node_loop`: `BUNDLE_REQUEST`
+//!   называет адрес инициатора, и это первый момент, когда мы знаем, КТО с нами
+//!   говорит. Непроверенная личность ⇒ снимаем `PendingResponder`, тянем бандл и
+//!   не отвечаем; повтор запроса (SIM-FIND-6, ~1 с) застанет нас готовыми.
+//!
+//! Вторая половина не симметрия ради симметрии: подпись входящего сверяется
+//! через `min_lxmf::lxmf_source_hash`, который выводится из ПОЛНОЙ identity
+//! отправителя. У core-only пересчитать её нельзя ⇒ `verified = false` ⇒ SEC-5
+//! срезает тело, и сообщение приходит пустым.
 
 use std::time::Duration;
 
@@ -82,6 +95,52 @@ pub enum BundlePullPhase {
 impl BundlePull {
     pub fn expired(&self, now: tokio::time::Instant) -> bool {
         now.saturating_duration_since(self.created_at) >= PQ_BUNDLE_PULL_TTL
+    }
+}
+
+/// ANNOUNCE-A4: что мы знаем о пире перед тем, как шифровать ему тело.
+///
+/// Различает не «есть запись / нет записи», а **проверена ли личность**. После
+/// слима (A5) визитка перестаёт быть самодостаточной: её нельзя пересчитать в
+/// адрес, потому что ML-DSA-ключ в неё не входит, — значит core-ключи из неё
+/// суть непроверенная подсказка «к такому адресу есть путь». Проверку замыкает
+/// бандл (S8c), и до неё secure-сессию поднимать нельзя.
+pub enum PqReadiness {
+    /// Адрес пересчитывается из известных ключей ⇒ личность доказана.
+    Bound(PublicIdentity),
+    /// Знаем только core-ключи. Нужен бандл; `PublicIdentity` внутри годится
+    /// для классического Link'а, по которому его и запросим.
+    NeedsBundle(PublicIdentity),
+    /// О пире не известно ничего — сперва путь (`PathRequest`).
+    Unknown,
+}
+
+/// Решить [`PqReadiness`] по обоим местам, где живёт identity пира: in-RAM
+/// `PathTable` и строка `known_destinations` на диске.
+///
+/// `bound` — доказанное свойство, а не состояние кеша: если проверенная запись
+/// нашлась хоть где-то, пир проверен. Порядок иной (RAM, потом диск) значим
+/// только для core-only ветки, где свежее — RAM.
+pub fn pq_readiness(
+    dest: &[u8; ADDRESS_LEN],
+    path_table: &PathTable,
+    store: &min_store::Store,
+) -> PqReadiness {
+    let from_ram = path_table.get(dest).map(|e| e.public_identity.clone());
+    if let Some(id) = from_ram.as_ref().filter(|id| id.is_pq_bound()) {
+        return PqReadiness::Bound(id.clone());
+    }
+    let from_disk = store
+        .known_dest_get(*dest)
+        .ok()
+        .flatten()
+        .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok());
+    if let Some(id) = from_disk.as_ref().filter(|id| id.is_pq_bound()) {
+        return PqReadiness::Bound(id.clone());
+    }
+    match from_ram.or(from_disk) {
+        Some(core) => PqReadiness::NeedsBundle(core),
+        None => PqReadiness::Unknown,
     }
 }
 
@@ -348,6 +407,66 @@ mod tests {
             .expect_err("без core-ключей проверка невозможна");
         assert!(matches!(err, BundleBindError::UnknownPeer { .. }));
         assert!(store.known_dest_get(p.dest.hash).unwrap().is_none());
+    }
+
+    /// A4: пир, о котором известны только core-ключи, требует бандла — это и
+    /// есть триггер ленивой подтяжки.
+    #[test]
+    fn core_only_peer_needs_bundle() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let p = peer();
+        seed_core_only(&store, &mut table, &p, 2);
+
+        match pq_readiness(&p.dest.hash, &table, &store) {
+            PqReadiness::NeedsBundle(core) => {
+                assert_eq!(core.to_bytes(), p.core().to_bytes());
+            }
+            _ => panic!("core-only запись обязана требовать бандл"),
+        }
+    }
+
+    /// …и перестаёт требовать сразу после привязки: подтяжка одноразова за
+    /// жизнь контакта, иначе каждая отправка стоила бы вторых 6.9 КБ.
+    #[test]
+    fn bound_peer_is_ready_and_pull_is_not_repeated() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let p = peer();
+        seed_core_only(&store, &mut table, &p, 2);
+        bind_verified_bundle(&p.bundle_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
+
+        match pq_readiness(&p.dest.hash, &table, &store) {
+            PqReadiness::Bound(id) => assert_eq!(id.hash(), p.dest.identity_hash),
+            _ => panic!("после привязки бандл больше не нужен"),
+        }
+    }
+
+    /// Проверенная строка на диске решает даже при пустой RAM-таблице:
+    /// после рестарта пир не должен превращаться обратно в непроверенного.
+    #[test]
+    fn bound_row_on_disk_survives_empty_path_table() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let p = peer();
+        seed_core_only(&store, &mut table, &p, 2);
+        bind_verified_bundle(&p.bundle_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
+
+        let empty = PathTable::new();
+        assert!(matches!(
+            pq_readiness(&p.dest.hash, &empty, &store),
+            PqReadiness::Bound(_)
+        ));
+    }
+
+    #[test]
+    fn unknown_peer_is_unknown() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let table = PathTable::new();
+        assert!(matches!(
+            pq_readiness(&[0x77; ADDRESS_LEN], &table, &store),
+            PqReadiness::Unknown
+        ));
     }
 
     /// Демукс payload'а Resource'а: тег формата И точная длина.

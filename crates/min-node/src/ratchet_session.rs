@@ -333,6 +333,33 @@ impl RatchetRegistry {
         false
     }
 
+    /// ANNOUNCE-A4 (сторона отвечающего): снять `PendingResponder`, созданный
+    /// `BUNDLE_REQUEST`'ом пира, чью личность мы ещё не можем проверить.
+    ///
+    /// BUNDLE_REQUEST — первый момент, когда мы узнаём АДРЕС собеседника
+    /// (Link-уровень знает лишь эфемерный ключ). Если PQ-ключ этого адреса нам
+    /// неизвестен, проверить подпись его сообщений нечем: `lxmf_source_hash`
+    /// выводится из полной identity, а у core-only её пересчитать нельзя — и
+    /// каждое сообщение приходило бы неподтверждённым, то есть с обрезанным
+    /// SEC-5 телом. Поэтому сессию не начинаем, пока не подтянем бандл.
+    ///
+    /// Снимаем состояние, а не «откладываем»: повтор BUNDLE_REQUEST'а
+    /// прилетит через секунду (SIM-FIND-6) и застанет нас готовыми, а
+    /// идемпотентность дублей (SIM-FIND-4) считает его свежим. `Established`
+    /// и `PendingInitiator` НЕ трогаем — живую сессию отсутствие бандла не
+    /// отменяет. Возвращает `true`, если состояние было снято.
+    pub fn drop_pending_responder(&mut self, peer_dest: &[u8; ADDRESS_LEN]) -> bool {
+        if !matches!(
+            self.entries.get(peer_dest),
+            Some(Entry::PendingResponder { .. })
+        ) {
+            return false;
+        }
+        self.entries.remove(peer_dest);
+        self.link_to_dest.retain(|_, dest| dest != peer_dest);
+        true
+    }
+
     /// Caller вызывает на `NodeCommand::EstablishSecureSession`.
     /// Возвращает `Err` если уже есть Pending* (idempotent) или если
     /// Identity::from_min_identity упал.
@@ -1229,6 +1256,94 @@ mod tests {
             .hash;
         let pub32 = pid.public().sign_pub_bytes();
         (pid, dest, pub32)
+    }
+
+    /// ANNOUNCE-A4 (сторона отвечающего): снятие `PendingResponder` не ломает
+    /// повтор — второй BUNDLE_REQUEST обслуживается как свежий.
+    ///
+    /// Это несущее свойство гейта: узел не отвечает непроверенной личности, но
+    /// и не отказывает ей навсегда — он просто ждёт повтора (SIM-FIND-6),
+    /// который к тому моменту застаёт бандл уже подтянутым.
+    #[test]
+    fn dropped_pending_responder_lets_the_repeat_start_over() {
+        let (alice_pid, alice_dest, alice_pub) = make("lxmf");
+        let (bob_pid, bob_dest, _bob_pub) = make("lxmf");
+        let link_id = [0x11u8; 16];
+        let link_key = [0x22u8; 64];
+
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_b = min_store::Store::open_in_memory().expect("store-b");
+
+        alice.start_initiator(bob_dest, &alice_pid).expect("start");
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .expect("on_link_established");
+        let RatchetAction::SendOnLink {
+            wrapper_flags,
+            plain: bundle_req,
+            ..
+        } = &acts[0]
+        else {
+            panic!("expected SendOnLink")
+        };
+        let wire = wrap_for_ratchet(
+            bundle_req,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            *wrapper_flags,
+            &link_key,
+        );
+        let lookup = |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> {
+            (*dh == alice_dest).then_some(alice_pub)
+        };
+
+        bob.on_link_message(
+            link_id,
+            link_key,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire,
+            &bob_pid,
+            lookup,
+            &mut store_b,
+        )
+        .expect("первый BUNDLE_REQUEST");
+        // Адрес инициатора стал известен — на этом и стоит триггер подтяжки.
+        assert_eq!(bob.dest_for_link(&link_id), Some(alice_dest));
+        assert!(bob.drop_pending_responder(&alice_dest));
+        assert_eq!(bob.dest_for_link(&link_id), None, "link-мэппинг тоже снят");
+        assert!(
+            !bob.drop_pending_responder(&alice_dest),
+            "идемпотентно: снимать больше нечего"
+        );
+
+        // Повтор того же запроса (ретрансмит инициатора) обслуживается заново.
+        let again = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                &bob_pid,
+                lookup,
+                &mut store_b,
+            )
+            .expect("повтор BUNDLE_REQUEST после снятия pending");
+        assert!(matches!(again[0], RatchetAction::SendOnLink { .. }));
+        assert_eq!(bob.dest_for_link(&link_id), Some(alice_dest));
+    }
+
+    /// …и живую сессию гейт не трогает: отсутствие бандла не повод рвать то,
+    /// что уже установлено и проверено.
+    #[test]
+    fn drop_pending_responder_leaves_established_alone() {
+        let (_alice_pid, alice_dest, _alice_pub) = make("lxmf");
+        let (_bob_pid, bob_dest, _bob_pub) = make("lxmf");
+        let mut bob = RatchetRegistry::new(bob_dest);
+        assert!(
+            !bob.drop_pending_responder(&alice_dest),
+            "пустой registry — no-op"
+        );
     }
 
     /// Полный handshake в одном тесте без транспорта: проверяем, что
