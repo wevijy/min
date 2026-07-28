@@ -26,6 +26,7 @@
 
 pub mod handshake;
 pub mod offline_envelope;
+pub mod pq_bundle;
 pub mod pqxdh;
 
 mod state;

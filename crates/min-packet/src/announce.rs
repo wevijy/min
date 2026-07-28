@@ -6,7 +6,7 @@
 //! ```text
 //! flags (1)            = 0x01
 //! hops (1)             = 0
-//! destination_hash (16)
+//! destination_hash (24)  = ADDRESS_LEN (A1: было 16)
 //! context (1)          = 0x00 (NONE)
 //! public_key (64)      = X25519_pub || Ed25519_pub
 //! mldsa_public (1952)  = ML-DSA-65 pubkey (ВХОДИТ в destination_hash, S8c)
@@ -24,7 +24,7 @@
 //! (гибрид против квантового forgery).
 //!
 //! **Адрес коммитит к PQ-ключу (S8c), и это несущая гарантия — не деталь.**
-//! `identity_hash = SHA-256(X25519_pub || Ed25519_pub || ML-DSA_pub)[:16]`
+//! `identity_hash = SHA-256(X25519_pub || Ed25519_pub || ML-DSA_pub)[:ADDRESS_LEN]`
 //! (`min_identity::PublicIdentity::hash`), а `verify` пересчитывает
 //! `destination_hash` из него (см. cross-check ниже). Следствие: подменить
 //! ML-DSA-ключ, СОХРАНИВ адрес, нельзя даже сломав Ed25519 — recomputed
@@ -307,7 +307,10 @@ impl AnnouncePacket {
         }
 
         // Cross-check: destination_hash должен соответствовать name_hash + identity_hash.
-        let expected = compute_destination_hash_from_parts(&self.name_hash, &pub_identity.hash());
+        let expected = min_identity::compute_destination_hash_from_name_hash(
+            &self.name_hash,
+            &pub_identity.hash(),
+        );
         if expected != self.destination_hash {
             return Err(AnnounceVerifyError::DestinationMismatch);
         }
@@ -356,20 +359,6 @@ fn build_signed_data(
     signed.extend_from_slice(random_hash);
     signed.extend_from_slice(app_data);
     signed
-}
-
-fn compute_destination_hash_from_parts(
-    name_hash: &[u8; NAME_HASH_LEN],
-    identity_hash: &[u8; ADDRESS_LEN],
-) -> [u8; ADDRESS_LEN] {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(name_hash);
-    hasher.update(identity_hash);
-    let digest = hasher.finalize();
-    let mut out = [0u8; ADDRESS_LEN];
-    out.copy_from_slice(&digest[..ADDRESS_LEN]);
-    out
 }
 
 #[cfg(test)]

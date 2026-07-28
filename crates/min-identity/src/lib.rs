@@ -677,7 +677,13 @@ fn compute_name_hash(hashing_name: &str) -> [u8; NAME_HASH_LEN] {
 }
 
 /// Destination hash = `SHA-256( name_hash || identity_hash )[:ADDRESS_LEN]`.
-fn compute_destination_hash_from_name_hash(
+///
+/// **Единственный источник этой деривации.** Её пересчитывают все, кто
+/// проверяет адрес: `verify()` announce'а и проверка PQ-бандла
+/// (`min-ratchet::pq_bundle`). Собственная копия у каждого потребителя —
+/// прямой путь к тому, что они разойдутся молча (урок A1: одна величина
+/// была объявлена в четырёх местах).
+pub fn compute_destination_hash_from_name_hash(
     name_hash: &[u8; NAME_HASH_LEN],
     identity_hash: &[u8; ADDRESS_LEN],
 ) -> [u8; ADDRESS_LEN] {
