@@ -479,6 +479,24 @@ impl ResourceLinkContext {
         Ok((ctx, self.outer_seal(&adv_plain)))
     }
 
+    /// ANNOUNCE-A3b: отправить Resource, за которым НЕ стоит ни outbox-строка,
+    /// ни хранимый конверт — сейчас это ответ с PQ-бандлом. Proof получателя
+    /// тогда ничего не завершает: обе карты (`outgoing_ids`/`outgoing_delivery`)
+    /// его не знают, поэтому [`Self::on_link_packet`] честно вернёт пустой
+    /// исход, а не событие о доставке чужого сообщения. Смерть Link'а такой
+    /// transfer тоже не превращает в `Failed` — повторно запросят.
+    pub fn start_send_untracked(
+        &mut self,
+        data: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+    ) -> Result<OutPacket, String> {
+        let (_rhash, (ctx, adv_plain)) =
+            self.state
+                .start_send(data, prefix_random, resource_random)?;
+        Ok((ctx, self.outer_seal(&adv_plain)))
+    }
+
     /// Маршрутизация входящего RESOURCE DataPacket-over-Link. Link-
     /// Token-decrypt → proven `ResourceLinkState::route` → Link-Token-
     /// encrypt ответных пакетов. Битый decrypt / неизвестный пакет —

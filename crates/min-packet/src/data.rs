@@ -26,6 +26,13 @@ pub const CONTEXT_NONE: u8 = 0x00;
 /// Зарезервирован вне диапазона Resource 0x01–0x07 / Channel 0x0E /
 /// RNS 0xFA–0xFE; dispatch-peek в `min-node::handlers::handle_incoming_link_data`.
 pub const CONTEXT_RATCHET: u8 = 0x10;
+/// ANNOUNCE-A3b (Min-extension, НЕ RNS): DataPacket-over-Link с этим context
+/// несёт **запрос PQ-бандла** пира (`min_ratchet::pq_bundle::encode_bundle_
+/// request`, 26 Б). Ответ едет НЕ этим контекстом, а Resource'ом (6915 Б не
+/// влезают в один Link-пакет) и опознаётся по префиксу `0xC1` в payload'е.
+/// Соседний с [`CONTEXT_RATCHET`] и так же вне диапазонов Resource 0x01–0x07 /
+/// Channel 0x0E / RNS 0xFA–0xFE.
+pub const CONTEXT_PQ_BUNDLE_REQ: u8 = 0x11;
 /// Link keepalive: DataPacket-over-Link с этим context и payload = `encrypt([0xFF])`.
 /// Reference: `RNS/Packet.py: KEEPALIVE = 0xFA`.
 pub const CONTEXT_KEEPALIVE: u8 = 0xFA;

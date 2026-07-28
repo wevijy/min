@@ -19,6 +19,7 @@ pub mod link_state;
 pub mod node;
 pub mod nonce_cache;
 pub mod pathfinder;
+pub mod pq_bundle_session;
 pub mod pq_link;
 pub mod profile;
 pub mod propagation;

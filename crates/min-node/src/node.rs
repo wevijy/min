@@ -30,6 +30,10 @@ use crate::handlers::{
 };
 use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};
 use crate::pathfinder::random_tag;
+use crate::pq_bundle_session::{
+    bind_verified_bundle, build_own_bundle, is_pq_bundle_payload, seal_request, BundlePull,
+    BundlePullPhase,
+};
 use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
 };
@@ -2131,6 +2135,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         HashMap::new();
     let mut resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
         HashMap::new();
+    // ANNOUNCE-A3b: идущие подтяжки PQ-бандла, keyed by link_id. Одна карта на
+    // обе фазы (ждём LP → ждём Resource): снаружи это одна операция «получить
+    // PQ-ключи пира», и её исход тоже один.
+    let mut bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull> = HashMap::new();
+    // ANNOUNCE-A3b (сторона отвечающего): на каких Link'ах бандл уже отдан.
+    // Повтор запроса на том же Link'е — идемпотентный no-op, а не вторая
+    // передача 6.9 КБ: потерю чинит ARQ самого Resource'а, а не повторный
+    // запрос (тот же урок, что SIM-FIND-4 про дубли LR/BUNDLE_REQUEST).
+    // Живёт ровно столько же, сколько сам Link — чистится там же, где
+    // `resource_links`.
+    let mut bundle_served: std::collections::HashSet<[u8; min_packet::LINK_ID_LEN]> =
+        std::collections::HashSet::new();
     // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
     ratchet_registry.set_clock(clock);
@@ -2449,6 +2465,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         &mut pending_path,
                                                         &mut pending_links,
                                                         &mut pending_ratchet_links,
+                                                        &mut bundle_pulls,
                                                         &mut pending_secure_establish,
                                                         &mut ratchet_registry,
                                                         &mut group_registry,
@@ -2617,6 +2634,29 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             link_id = %hex::encode(link_id),
                                                             "P2-A.2: delivery LinkProof timeout → drop Link (envelope retained)"
                                                         );
+                                                    }
+                                                }
+                                                // ANNOUNCE-A3b: подтяжка бандла не уложилась в
+                                                // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
+                                                // доехал). Одно окно на обе фазы: наружу это один
+                                                // исход — ключей нет. Честный Failed, чтобы A4 мог
+                                                // отличить «ещё нет» от «не будет».
+                                                let expired_bp: Vec<[u8; min_packet::LINK_ID_LEN]> = bundle_pulls
+                                                    .iter()
+                                                    .filter(|(_, p)| p.expired(now))
+                                                    .map(|(k, _)| *k)
+                                                    .collect();
+                                                for link_id in expired_bp {
+                                                    if let Some(p) = bundle_pulls.remove(&link_id) {
+                                                        info!(
+                                                            peer = %hex::encode(p.peer),
+                                                            link_id = %hex::encode(link_id),
+                                                            "A3b: PQ-bundle pull timeout"
+                                                        );
+                                                        emit(&events_tx, NodeEvent::PqBundleFailed {
+                                                            dest_hash: p.peer,
+                                                            reason: "bundle pull timeout".to_string(),
+                                                        });
                                                     }
                                                 }
                                                 // SIM-FIND-6: LR-ретрансмит с backoff 1s/2s/4s
@@ -2789,6 +2829,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // незавершённые исходящие Resource'ы не
                                                             // доедут. Чистим контекст + honest Failed
                                                             // (UI не виснет; advisor-обязательно).
+                                                            // A3b: отметка «бандл на этом Link'е отдан»
+                                                            // живёт ровно столько же, сколько Link.
+                                                            bundle_served.remove(&link_id);
                                                             if let Some(mut rctx) = resource_links.remove(&link_id) {
                                                                 for (sid, oid) in rctx.drain_outgoing() {
                                                                     if let Err(e) = store.outbox_mark_dead(
@@ -3754,11 +3797,60 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             transport.broadcast(pkt.to_bytes()).await;
                                                                         }
                                                                         if let Some(raw) = r.completed_lxmf {
+                                                                            // ANNOUNCE-A3b: ответ на наш запрос
+                                                                            // PQ-бандла — не LXMF и не конверт.
+                                                                            // Решает КОНТЕКСТ, а не содержимое:
+                                                                            // бандл принимается, только если на
+                                                                            // этом Link'е его запрашивали (тогда же
+                                                                            // известен адрес для проверки), и лишь
+                                                                            // потом смотрим форму. Одного тега
+                                                                            // `0xC1` мало — подписанный LXMF
+                                                                            // начинается со случайного байта
+                                                                            // `destination_hash`, и каждое 256-е
+                                                                            // сообщение уехало бы не в ту ветку.
+                                                                            let awaited_peer = bundle_pulls
+                                                                                .get(&link_id)
+                                                                                .map(|p| p.peer)
+                                                                                .filter(|_| {
+                                                                                    is_pq_bundle_payload(&raw)
+                                                                                });
+                                                                            if let Some(peer) = awaited_peer {
+                                                                                bundle_pulls.remove(&link_id);
+                                                                                match bind_verified_bundle(
+                                                                                    &raw, peer,
+                                                                                    &mut path_table, &store,
+                                                                                    clock.unix_ms_i64(),
+                                                                                ) {
+                                                                                    Ok(()) => {
+                                                                                        info!(
+                                                                                            peer = %hex::encode(peer),
+                                                                                            link_id = %hex::encode(link_id),
+                                                                                            "A3b: PQ-bundle verified against the address → peer is PQ-bound"
+                                                                                        );
+                                                                                        emit(&events_tx,
+                                                                                            NodeEvent::PqBundleBound {
+                                                                                                dest_hash: peer,
+                                                                                            });
+                                                                                    }
+                                                                                    Err(e) => {
+                                                                                        warn!(
+                                                                                            peer = %hex::encode(peer),
+                                                                                            error = %e,
+                                                                                            "A3b: PQ-bundle rejected"
+                                                                                        );
+                                                                                        emit(&events_tx,
+                                                                                            NodeEvent::PqBundleFailed {
+                                                                                                dest_hash: peer,
+                                                                                                reason: e.to_string(),
+                                                                                            });
+                                                                                    }
+                                                                                }
+                                                                            }
                                                                             // P2-A: Resource поверх Propagation-link
                                                                             // несёт opaque envelope (0xC0), НЕ LXMF —
                                                                             // роутим в propagation-очередь (нода
                                                                             // decrypt НЕ может), не parse'я как LXMF.
-                                                                            if raw.first()
+                                                                            else if raw.first()
                                                                                 == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
                                                                                 && link_registry
                                                                                     .get(&link_id)
@@ -3936,6 +4028,88 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 &mut ratchet_registry,
                                                                                 &closed, &events_tx,
                                                                             );
+                                                                            // A3b: отметка «бандл отдан» живёт
+                                                                            // ровно столько же, сколько Link —
+                                                                            // иначе копилась бы по одному ключу
+                                                                            // на каждый закрытый пиром Link.
+                                                                            bundle_served.remove(&closed);
+                                                                        }
+                                                                        // ANNOUNCE-A3b: у нас просят PQ-бандл.
+                                                                        // Отвечаем только за СВОЙ delivery-адрес
+                                                                        // и только один раз на Link (повтор чинит
+                                                                        // ARQ Resource'а, а не второй запрос).
+                                                                        if let Some((link_id, wanted)) =
+                                                                            ld_outcome.pq_bundle_request
+                                                                        {
+                                                                            if wanted != my_lxmf_dest.hash {
+                                                                                tracing::debug!(
+                                                                                    wanted = %hex::encode(wanted),
+                                                                                    "A3b: запрошен бандл чужого адреса, игнор"
+                                                                                );
+                                                                            } else if !bundle_served.insert(link_id) {
+                                                                                tracing::debug!(
+                                                                                    link_id = %hex::encode(link_id),
+                                                                                    "A3b: бандл на этом Link'е уже отдан, дубль игнорируем"
+                                                                                );
+                                                                            } else if let Some(rctx) =
+                                                                                resource_links.get_mut(&link_id)
+                                                                            {
+                                                                                let wire = build_own_bundle(
+                                                                                    &me, &my_lxmf_dest,
+                                                                                    &my_mlkem_prekey,
+                                                                                    crate::handlers::generate_random_hash(),
+                                                                                );
+                                                                                // Collision-retry ≤2 с новым
+                                                                                // resource_random — как у остальных
+                                                                                // start_send-сайтов.
+                                                                                let mut adv: Option<(u8, Vec<u8>)> = None;
+                                                                                for attempt in 0..3 {
+                                                                                    match rctx.start_send_untracked(
+                                                                                        &wire, &random4(), &random4(),
+                                                                                    ) {
+                                                                                        Ok(a) => {
+                                                                                            adv = Some(a);
+                                                                                            break;
+                                                                                        }
+                                                                                        Err(e) if attempt < 2 => warn!(
+                                                                                            error = %e, attempt,
+                                                                                            "A3b: bundle start_send collision, retry"
+                                                                                        ),
+                                                                                        Err(e) => warn!(
+                                                                                            error = %e,
+                                                                                            "A3b: bundle start_send failed"
+                                                                                        ),
+                                                                                    }
+                                                                                }
+                                                                                match adv {
+                                                                                    Some((ctx, payload)) => {
+                                                                                        let pkt =
+                                                                                            DataPacket::new_for_link(
+                                                                                                link_id, payload, ctx,
+                                                                                            );
+                                                                                        transport
+                                                                                            .broadcast(pkt.to_bytes())
+                                                                                            .await;
+                                                                                        info!(
+                                                                                            link_id = %hex::encode(link_id),
+                                                                                            bytes = wire.len(),
+                                                                                            "A3b: PQ-bundle answered via Resource"
+                                                                                        );
+                                                                                    }
+                                                                                    None => {
+                                                                                        // Отдать не смогли — снимаем
+                                                                                        // отметку, повторный запрос
+                                                                                        // на этом Link'е допустим.
+                                                                                        bundle_served.remove(&link_id);
+                                                                                    }
+                                                                                }
+                                                                            } else {
+                                                                                bundle_served.remove(&link_id);
+                                                                                warn!(
+                                                                                    link_id = %hex::encode(link_id),
+                                                                                    "A3b: запрос бандла на Link'е без Resource-контекста, drop"
+                                                                                );
+                                                                            }
                                                                         }
                                                                         // RNS-2: echo-reply 0xFE на probe —
                                                                         // иначе initiator-сторона peer'а
@@ -4591,6 +4765,106 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             link_id = %hex::encode(lp.link_id),
                                                                             "P2-A.2: delivery Link LP verify failed — envelope retained"),
                                                                     }
+                                                                } else if let Some(pull) =
+                                                                    bundle_pulls.remove(&lp.link_id)
+                                                                {
+                                                                    // ANNOUNCE-A3b: Link под подтяжку бандла
+                                                                    // поднялся → шлём запрос и переходим в
+                                                                    // ожидание Resource'а с ответом.
+                                                                    let peer = pull.peer;
+                                                                    let created_at = pull.created_at;
+                                                                    match pull.phase {
+                                                                    // Дубль LP на уже поднятом Link'е (responder
+                                                                    // идемпотентен, SIM-FIND-4): запрос уже
+                                                                    // отправлен — возвращаем запись и ждём ответ.
+                                                                    BundlePullPhase::AwaitingBundle => {
+                                                                        bundle_pulls.insert(
+                                                                            lp.link_id,
+                                                                            BundlePull {
+                                                                                peer,
+                                                                                created_at,
+                                                                                phase:
+                                                                                    BundlePullPhase::AwaitingBundle,
+                                                                            },
+                                                                        );
+                                                                        tracing::debug!(
+                                                                            link_id = %hex::encode(lp.link_id),
+                                                                            "A3b: duplicate LP, запрос уже в пути"
+                                                                        );
+                                                                    }
+                                                                    BundlePullPhase::AwaitingLinkProof(pending) => {
+                                                                    match crate::link_initiator::complete_initiated_link(
+                                                                        &pending, &lp,
+                                                                    ) {
+                                                                        Some(dk) => {
+                                                                            let link_id = pending.expected_link_id;
+                                                                            let now = clock.now();
+                                                                            link_registry.insert(
+                                                                                link_state::LinkSession {
+                                                                                    link_id,
+                                                                                    derived_key: Zeroizing::new(dk),
+                                                                                    role: link_state::LinkRole::Initiator,
+                                                                                    target_kind:
+                                                                                        link_state::LinkTargetKind::Delivery,
+                                                                                    state: link_state::LinkState::Active,
+                                                                                    activated_at: now,
+                                                                                    last_inbound: now,
+                                                                                    last_keepalive_sent: None,
+                                                                                    verified_identity: None,
+                                                                                    rtt: None,
+                                                                                    responder_lp_wire: None,
+                                                                                },
+                                                                            );
+                                                                            emit(&events_tx,
+                                                                                NodeEvent::LinkEstablished {
+                                                                                    link_id,
+                                                                                    role: crate::events::LinkRole::Initiator,
+                                                                                });
+                                                                            // Ответ приедет Resource'ом ⇒ контекст
+                                                                            // нужен ДО отправки запроса.
+                                                                            resource_links.entry(link_id).or_insert_with(
+                                                                                || ResourceLinkContext::new(
+                                                                                    dk, link_id,
+                                                                                    crate::events::LinkRole::Initiator,
+                                                                                ),
+                                                                            );
+                                                                            let payload = seal_request(
+                                                                                &peer, &link_id,
+                                                                                crate::events::LinkRole::Initiator,
+                                                                                &dk,
+                                                                            );
+                                                                            let pkt = DataPacket::new_for_link(
+                                                                                link_id, payload,
+                                                                                min_packet::CONTEXT_PQ_BUNDLE_REQ,
+                                                                            );
+                                                                            transport.broadcast(pkt.to_bytes()).await;
+                                                                            bundle_pulls.insert(
+                                                                                link_id,
+                                                                                BundlePull {
+                                                                                    peer,
+                                                                                    created_at,
+                                                                                    phase:
+                                                                                        BundlePullPhase::AwaitingBundle,
+                                                                                },
+                                                                            );
+                                                                            info!(
+                                                                                peer = %hex::encode(peer),
+                                                                                link_id = %hex::encode(link_id),
+                                                                                "A3b: Link up → PQ-bundle requested"
+                                                                            );
+                                                                        }
+                                                                        None => {
+                                                                            warn!(?from,
+                                                                                link_id = %hex::encode(lp.link_id),
+                                                                                "A3b: LP verify failed — bundle pull aborted");
+                                                                            emit(&events_tx, NodeEvent::PqBundleFailed {
+                                                                                dest_hash: peer,
+                                                                                reason: "LP rejected".to_string(),
+                                                                            });
+                                                                        }
+                                                                    }
+                                                                    }
+                                                                    }
                                                                 } else {
                                                                     tracing::debug!(?from,
                                                                         "LP без pending_links match, игнор");
@@ -4914,6 +5188,49 @@ async fn initiate_ratchet_link<T: Transport>(
         dest = %hex::encode(dest_hash),
         link_id = %hex::encode(expected_link_id),
         "A-S4c2: secure session → direct-Link initiated"
+    );
+}
+
+/// ANNOUNCE-A3b: поднять классический Link под подтяжку PQ-бандла пира.
+///
+/// Отдельная карта от `pending_ratchet_links`/`pending_links` по той же
+/// причине, что и они друг от друга: пост-LP действие иное — не handshake и не
+/// отправка Resource'а, а запрос и ожидание ответа.
+///
+/// Классический Link здесь достаточен и курицы-с-яйцом не создаёт: он держится
+/// на X25519+Ed25519, ML-DSA на этом пути не нужен (`plans/announce-redesign.md`
+/// §6.3). Именно поэтому бандл можно тянуть у пира, о котором известны ТОЛЬКО
+/// core-ключи.
+async fn initiate_bundle_pull<T: Transport>(
+    dest_hash: [u8; ADDRESS_LEN],
+    peer_pub: PublicIdentity,
+    transport: &T,
+    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+) {
+    // Идемпотентность: вторая команда к тому же пиру, пока первая в работе,
+    // подняла бы второй Link и вторую передачу 6.9 КБ.
+    if bundle_pulls.values().any(|p| p.peer == dest_hash) {
+        info!(
+            dest = %hex::encode(dest_hash),
+            "A3b: подтяжка бандла уже идёт, идемпотентный игнор"
+        );
+        return;
+    }
+    let built = crate::link_initiator::build_direct_link_request(dest_hash, peer_pub.to_bytes());
+    let link_id = built.pending.expected_link_id;
+    transport.broadcast(built.lr.to_bytes()).await;
+    bundle_pulls.insert(
+        link_id,
+        BundlePull {
+            peer: dest_hash,
+            created_at: tokio::time::Instant::now(),
+            phase: BundlePullPhase::AwaitingLinkProof(Box::new(built.pending)),
+        },
+    );
+    info!(
+        dest = %hex::encode(dest_hash),
+        link_id = %hex::encode(link_id),
+        "A3b: PQ-bundle pull → direct-Link initiated"
     );
 }
 
@@ -5866,6 +6183,7 @@ async fn handle_command<T: Transport>(
     pending_path: &mut HashMap<[u8; ADDRESS_LEN], PendingResolve>,
     pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
     pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     pending_secure_establish: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     ratchet_registry: &mut RatchetRegistry,
     group_registry: &mut crate::group_session::GroupRegistry,
@@ -6443,6 +6761,41 @@ async fn handle_command<T: Transport>(
                     info!(
                         dest = %hex::encode(dest_hash),
                         "A-S4c2-miss-resume: no path — PathRequest broadcast, ждём resolve"
+                    );
+                }
+            }
+        }
+        NodeCommand::RequestPqBundle { dest_hash } => {
+            // ANNOUNCE-A3b: core-ключи пира нужны и для Link'а (verify LP), и
+            // для проверки бандла. Берём из path-table (RAM) либо из
+            // `known_destinations` (диск) — вторая ветка важна: после слима
+            // (A5) запись о пире вполне может быть core-only и пережившей
+            // рестарт. Пир, о котором не известно ничего, — честный отказ, а
+            // не PathRequest: подтяжка бандла нужна тому, кого мы уже видели
+            // (ленивый триггер по отправке — A4).
+            let peer_pub = path_table
+                .get(&dest_hash)
+                .map(|e| e.public_identity.clone())
+                .or_else(|| {
+                    store
+                        .known_dest_get(dest_hash)
+                        .ok()
+                        .flatten()
+                        .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok())
+                });
+            match peer_pub {
+                Some(p) => initiate_bundle_pull(dest_hash, p, transport, bundle_pulls).await,
+                None => {
+                    warn!(
+                        dest = %hex::encode(dest_hash),
+                        "A3b: RequestPqBundle для неизвестного пира — core-ключей нет"
+                    );
+                    emit(
+                        events_tx,
+                        NodeEvent::PqBundleFailed {
+                            dest_hash,
+                            reason: "peer identity unknown".to_string(),
+                        },
                     );
                 }
             }

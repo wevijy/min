@@ -143,6 +143,43 @@ impl Store {
         Ok(prekey.flatten())
     }
 
+    /// ANNOUNCE-A3b: одна запись по `dest_hash`. Нужна там, где адрес уже
+    /// известен и грузить всю таблицу (`known_dest_load_all`) незачем: привязка
+    /// PQ-бандла случается на каждый новый контакт и должна сохранить путевые
+    /// поля существующей строки (hybrid-upsert заменяет строку целиком).
+    pub fn known_dest_get(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<Option<KnownDest>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT identity_pub, next_hop, hops, last_seen_ms, mlkem_prekey \
+                 FROM known_destinations WHERE dest_hash = ?1",
+                params![&dest_hash[..]],
+                |row| {
+                    let next_hop_blob: Option<Vec<u8>> = row.get(1)?;
+                    let next_hop = match next_hop_blob {
+                        Some(b) => Some(b.try_into().map_err(|v: Vec<u8>| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                1,
+                                rusqlite::types::Type::Blob,
+                                format!("next_hop: {} bytes", v.len()).into(),
+                            )
+                        })?),
+                        None => None,
+                    };
+                    Ok(KnownDest {
+                        dest_hash,
+                        identity_pub: row.get(0)?,
+                        next_hop,
+                        hops: row.get::<_, i64>(2)? as u8,
+                        last_seen_ms: row.get(3)?,
+                        mlkem_prekey: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn known_dest_remove(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<()> {
         self.conn.execute(
             "DELETE FROM known_destinations WHERE dest_hash = ?1",
@@ -202,6 +239,29 @@ mod tests {
         assert_eq!(loaded[0].hops, 2);
         assert_eq!(loaded[0].last_seen_ms, 200);
         assert_eq!(loaded[0].next_hop, Some([9; ADDRESS_LEN]));
+    }
+
+    /// A3b: точечное чтение видит ту же строку, что и `load_all`, и честно
+    /// отдаёт `None` для незнакомого адреса.
+    #[test]
+    fn get_single_row() {
+        let store = Store::open_in_memory().unwrap();
+        let mut e = entry(1, 4, 300, Some(8));
+        e.mlkem_prekey = Some(vec![0x33u8; 1568]);
+        store.known_dest_upsert(&e).unwrap();
+
+        let got = store
+            .known_dest_get([1; ADDRESS_LEN])
+            .unwrap()
+            .expect("строка есть");
+        assert_eq!(got.dest_hash, [1; ADDRESS_LEN]);
+        assert_eq!(got.identity_pub.len(), CORE_PUBLIC_LEN);
+        assert_eq!(got.next_hop, Some([8; ADDRESS_LEN]));
+        assert_eq!(got.hops, 4);
+        assert_eq!(got.last_seen_ms, 300);
+        assert_eq!(got.mlkem_prekey, Some(vec![0x33u8; 1568]));
+
+        assert!(store.known_dest_get([2; ADDRESS_LEN]).unwrap().is_none());
     }
 
     #[test]

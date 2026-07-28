@@ -68,6 +68,15 @@ pub const PQ_BUNDLE_PREFIX: u8 = 0xC1;
 /// Версия формата бандла. Входит в подписанный материал.
 pub const PQ_BUNDLE_VER: u8 = 1;
 
+/// Префикс ЗАПРОСА бандла (A3b). Отличается и от ответа (`0xC1`), и от
+/// офлайн-конверта (`0xC0`): запрос едет отдельным Link-контекстом
+/// (`min_packet::CONTEXT_PQ_BUNDLE_REQ`), а ответ — Resource'ом, и обе
+/// стороны должны различаться по ЯВНОМУ тегу, а не по длине.
+pub const PQ_BUNDLE_REQUEST_PREFIX: u8 = 0xC2;
+
+/// Длина запроса на проводе: `prefix ‖ ver ‖ destination_hash`.
+pub const PQ_BUNDLE_REQUEST_WIRE_LEN: usize = 1 + 1 + ADDRESS_LEN;
+
 /// Длина freshness-поля: 5 random + 5 BE unix-seconds, как `random_hash`
 /// announce'а (`min_packet::announce::RANDOM_HASH_LEN`).
 pub const FRESHNESS_LEN: usize = 10;
@@ -266,6 +275,42 @@ impl PqBundle {
 
         Ok(bound)
     }
+}
+
+/// A3b: запрос бандла — «дай PQ-ключи вот этого адреса».
+///
+/// `wanted` называется ЯВНО, хотя Link уже установлен к конкретному
+/// destination'у: узел держит несколько адресов (delivery, propagation), и
+/// отвечающий обязан проверить, что просят именно его адрес, а не выводить это
+/// из контекста. Симметрично [`PqBundle::verify`], где адрес называет уже
+/// проверяющий.
+///
+/// Подписи нет намеренно: запрос едет внутри установленного Link'а (AEAD под
+/// session-key, `min_crypto::seal_link`), а ответ самопроверяем против адреса.
+/// Подделать запрос — значит уже иметь Link; ничего сверх этого подпись не
+/// добавит.
+pub fn encode_bundle_request(wanted: &[u8; ADDRESS_LEN]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(PQ_BUNDLE_REQUEST_WIRE_LEN);
+    out.push(PQ_BUNDLE_REQUEST_PREFIX);
+    out.push(PQ_BUNDLE_VER);
+    out.extend_from_slice(wanted);
+    out
+}
+
+/// Разобрать запрос → адрес, бандл которого просят.
+pub fn decode_bundle_request(bytes: &[u8]) -> Result<[u8; ADDRESS_LEN], PqBundleError> {
+    if bytes.len() != PQ_BUNDLE_REQUEST_WIRE_LEN {
+        return Err(PqBundleError::BadLength { got: bytes.len() });
+    }
+    if bytes[0] != PQ_BUNDLE_REQUEST_PREFIX {
+        return Err(PqBundleError::BadPrefix { got: bytes[0] });
+    }
+    if bytes[1] != PQ_BUNDLE_VER {
+        return Err(PqBundleError::UnsupportedVersion { got: bytes[1] });
+    }
+    let mut wanted = [0u8; ADDRESS_LEN];
+    wanted.copy_from_slice(&bytes[2..]);
+    Ok(wanted)
 }
 
 /// Подписываемый материал (DRY между `build` и `verify`).
@@ -474,6 +519,46 @@ mod tests {
         bad_ver[1] = PQ_BUNDLE_VER + 1;
         assert_eq!(
             PqBundle::from_bytes(&bad_ver),
+            Err(PqBundleError::UnsupportedVersion {
+                got: PQ_BUNDLE_VER + 1
+            })
+        );
+    }
+
+    /// A3b: запрос — round-trip + отказы по форме. Ключевое: запрос НЕ
+    /// перепутается ни с ответом, ни с офлайн-конвертом — префиксы разные.
+    #[test]
+    fn bundle_request_roundtrip_and_distinct_prefixes() {
+        let p = peer();
+        let wire = encode_bundle_request(&p.dest.hash);
+        assert_eq!(wire.len(), PQ_BUNDLE_REQUEST_WIRE_LEN);
+        assert_eq!(decode_bundle_request(&wire), Ok(p.dest.hash));
+
+        // Три тега на одном Link'е должны различаться ЯВНО.
+        assert_ne!(PQ_BUNDLE_REQUEST_PREFIX, PQ_BUNDLE_PREFIX);
+        assert_ne!(
+            PQ_BUNDLE_REQUEST_PREFIX,
+            min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX
+        );
+
+        assert_eq!(
+            decode_bundle_request(&wire[..wire.len() - 1]),
+            Err(PqBundleError::BadLength {
+                got: PQ_BUNDLE_REQUEST_WIRE_LEN - 1
+            })
+        );
+        let mut bad_prefix = wire.clone();
+        bad_prefix[0] = PQ_BUNDLE_PREFIX;
+        assert_eq!(
+            decode_bundle_request(&bad_prefix),
+            Err(PqBundleError::BadPrefix {
+                got: PQ_BUNDLE_PREFIX
+            })
+        );
+        let mut bad_ver = wire.clone();
+        bad_ver[1] = PQ_BUNDLE_VER + 1;
+        assert_eq!(
+            decode_bundle_request(&bad_ver),
             Err(PqBundleError::UnsupportedVersion {
                 got: PQ_BUNDLE_VER + 1
             })

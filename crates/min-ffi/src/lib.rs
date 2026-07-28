@@ -1393,6 +1393,12 @@ impl From<min_store::ReactionSide> for ReactionSide {
 /// forward-compat страховку для будущих internal-only вариантов.
 fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
     let ev = match core {
+        // ANNOUNCE-A3b: подтяжка PQ-ключей пира — внутреннее дело протокола.
+        // UI про неё знать не обязан (пользователь не выбирает, качать ли
+        // ключи), поэтому это первые варианты БЕЗ FFI-зеркала — ровно тот
+        // случай, под который `None` здесь и зарезервирован. Потребитель —
+        // A4 (ленивая подтяжка) внутри `node_loop`.
+        CoreEvent::PqBundleBound { .. } | CoreEvent::PqBundleFailed { .. } => return None,
         CoreEvent::AnnounceReceived {
             destination_hash,
             identity_hash,
