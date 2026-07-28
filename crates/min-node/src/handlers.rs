@@ -67,22 +67,28 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
     };
     let mut warmed = 0usize;
     let mut stale = 0usize;
+    let mut unbound = 0usize;
     let now_instant = clock.now();
     for kd in loaded {
         if now_ms.saturating_sub(kd.last_seen_ms) > ttl_ms {
             stale += 1;
             continue;
         }
-        // S8c: identity_pub персистится как hybrid (2016B = 64B core ‖ 1952B
-        // ML-DSA pub) ⇒ восстанавливаем BOUND identity, чей hash() = адрес.
-        // Legacy 64B-записи (до cutover) дадут InvalidKeyLength → skip (flag-day).
-        let pub_id = match PublicIdentity::from_hybrid_bytes(&kd.identity_pub) {
+        // ANNOUNCE-A2: identity_pub персистится в двух видах — hybrid (2016B,
+        // S8c bound: hash() = адрес) и core-only (64B, PQ-бандл ещё не
+        // получен). Второй вид тоже поднимаем: путь к пиру не должен зависеть
+        // от того, качали ли мы уже его PQ-ключ. Классический путь
+        // (X25519-шифрование, Ed25519-verify) работает на core-ключах.
+        let pub_id = match PublicIdentity::from_stored_bytes(&kd.identity_pub) {
             Ok(p) => p,
             Err(e) => {
                 warn!(error = %e, "warm-up: bad identity_pub, skip");
                 continue;
             }
         };
+        if !pub_id.is_pq_bound() {
+            unbound += 1;
+        }
         let entry = min_path::PathEntry {
             public_identity: pub_id,
             hops: kd.hops,
@@ -94,7 +100,9 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
         warmed += 1;
     }
     if warmed + stale > 0 {
-        info!(warmed, stale, "PathTable warm-up from disk");
+        // `unbound` — сколько путей подняты без PQ-ключа. Это не ошибка, а
+        // объём работы для ленивой подтяжки бандла (A4).
+        info!(warmed, stale, unbound, "PathTable warm-up from disk");
     }
 }
 
@@ -117,26 +125,28 @@ pub fn handle_incoming_announce(
                 "announce received"
             );
             if let Some(s) = store {
-                // S8c: персистим hybrid (2016B = core ‖ ML-DSA pub) ⇒ warm-up
-                // восстановит BOUND identity. pub_id из verify() всегда bound,
-                // потому hybrid_bytes() = Some; иначе пропускаем persist.
-                if let Some(identity_pub) = pub_id.hybrid_bytes() {
-                    // PQ-BODY-1 P3-C: извлекаем офлайн ML-KEM пре-ключ из
-                    // v2-профиля. Длина уже провалидирована в `profile::decode`
-                    // (Some только при ровно `MLKEM1024_EK_LEN`) ⇒ persist'им
-                    // как есть; None — legacy/v1 announce (нет офлайн PQ-пути).
-                    let mlkem_prekey = crate::profile::decode(&announce.app_data).mlkem_prekey;
-                    let entry = min_store::known_dest::KnownDest {
-                        dest_hash: announce.destination_hash,
-                        identity_pub,
-                        next_hop: announce.transport_id,
-                        hops: announce.hops,
-                        last_seen_ms: clock.unix_ms_i64(),
-                        mlkem_prekey,
-                    };
-                    if let Err(e) = s.known_dest_upsert(&entry) {
-                        warn!(error = %e, "known_dest_upsert failed");
-                    }
+                // ANNOUNCE-A2: персистим в том виде, в каком знаем пира —
+                // hybrid (2016B = core ‖ ML-DSA pub) либо core-only (64B).
+                // Прежняя ветка `if let Some(hybrid_bytes())` молча ТЕРЯЛА бы
+                // путь к пиру, о котором PQ-ключ ещё не известен; core-only
+                // upsert при этом не может затереть уже добытый PQ-материал
+                // (см. `known_dest_upsert`).
+                let identity_pub = pub_id.stored_bytes();
+                // PQ-BODY-1 P3-C: извлекаем офлайн ML-KEM пре-ключ из
+                // v2-профиля. Длина уже провалидирована в `profile::decode`
+                // (Some только при ровно `MLKEM1024_EK_LEN`) ⇒ persist'им
+                // как есть; None — legacy/v1 announce (нет офлайн PQ-пути).
+                let mlkem_prekey = crate::profile::decode(&announce.app_data).mlkem_prekey;
+                let entry = min_store::known_dest::KnownDest {
+                    dest_hash: announce.destination_hash,
+                    identity_pub,
+                    next_hop: announce.transport_id,
+                    hops: announce.hops,
+                    last_seen_ms: clock.unix_ms_i64(),
+                    mlkem_prekey,
+                };
+                if let Err(e) = s.known_dest_upsert(&entry) {
+                    warn!(error = %e, "known_dest_upsert failed");
                 }
             }
             let identity_hash = pub_id.hash();
@@ -2235,5 +2245,91 @@ mod link_context_tests {
             false,
         );
         assert_eq!(outcome, LinkDataOutcome::default());
+    }
+}
+
+#[cfg(test)]
+mod warm_up_tests {
+    //! ANNOUNCE-A2: путь к пиру должен переживать рестарт независимо от того,
+    //! получен ли уже его PQ-бандл. До A2 warm-up умел читать только hybrid
+    //! (2016B) и на core-only записи молча терял путь.
+    use super::*;
+    use min_identity::Destination;
+    use min_store::known_dest::KnownDest;
+
+    /// Записать в `known_destinations` строку о пире, про которого известны
+    /// только core-ключи (PQ-бандл ещё не запрашивали).
+    fn seed_core_only(
+        store: &min_store::Store,
+        clock: Clock,
+        peer: &PrivateIdentity,
+    ) -> Destination {
+        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"]).unwrap();
+        let core_only = PublicIdentity::from_bytes(&peer.public().to_bytes()).unwrap();
+        assert!(!core_only.is_pq_bound());
+        store
+            .known_dest_upsert(&KnownDest {
+                dest_hash: dest.hash,
+                identity_pub: core_only.stored_bytes(),
+                next_hop: Some([0x42; ADDRESS_LEN]),
+                hops: 3,
+                last_seen_ms: clock.unix_ms_i64(),
+                mlkem_prekey: None,
+            })
+            .unwrap();
+        dest
+    }
+
+    /// Гейт A2: рестарт с core-only записью НЕ теряет путь.
+    #[test]
+    fn warm_up_restores_path_from_core_only_record() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let peer = PrivateIdentity::generate();
+        let dest = seed_core_only(&store, clock, &peer);
+
+        let mut table = PathTable::new();
+        warm_up_path_table(clock, &store, &mut table);
+
+        let entry = table
+            .get(&dest.hash)
+            .expect("путь поднят из core-only записи");
+        assert_eq!(entry.hops, 3);
+        assert_eq!(entry.transport_id, Some([0x42; ADDRESS_LEN]));
+        // Ключи те же ⇒ classic-путь (шифрование к пиру, verify подписи) готов.
+        assert_eq!(entry.public_identity.to_bytes(), peer.public().to_bytes());
+        // PQ-ключа нет, и таблица про это честно говорит — это вход для A4.
+        assert!(!entry.is_pq_bound());
+        // Адрес по такой identity не восстанавливается: он коммитит к ML-DSA
+        // pub, которого у нас нет. Ключ таблицы — адрес из announce, не hash().
+        assert_eq!(entry.identity_hash(), None);
+        assert_ne!(entry.public_identity.hash(), dest.identity_hash);
+    }
+
+    /// Регрессия: bound-запись по-прежнему поднимается как bound, и её адрес
+    /// пересчитывается из identity (S8c).
+    #[test]
+    fn warm_up_restores_bound_record_as_bound() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let peer = PrivateIdentity::generate();
+        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"]).unwrap();
+        store
+            .known_dest_upsert(&KnownDest {
+                dest_hash: dest.hash,
+                identity_pub: peer.public().stored_bytes(),
+                next_hop: None,
+                hops: 1,
+                last_seen_ms: clock.unix_ms_i64(),
+                mlkem_prekey: None,
+            })
+            .unwrap();
+
+        let mut table = PathTable::new();
+        warm_up_path_table(clock, &store, &mut table);
+
+        let entry = table.get(&dest.hash).expect("путь поднят");
+        assert!(entry.is_pq_bound());
+        assert_eq!(entry.identity_hash(), Some(dest.identity_hash));
     }
 }

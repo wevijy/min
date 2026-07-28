@@ -66,6 +66,12 @@ pub enum StoreError {
     /// warn'ит и пропускает вложение; текст/заголовок сообщения сохраняются.
     #[error("attachment too large: {size} bytes (max {max})")]
     AttachmentTooLarge { size: usize, max: usize },
+    /// ANNOUNCE-A2: `known_destinations.identity_pub` допускает ровно две
+    /// длины — 64 (core-only, PQ-ключ ещё не получен) и 2016 (hybrid).
+    /// Отвергаем на записи: блоб иной длины warm-up молча пропустил бы, и
+    /// путь к пиру потерялся бы без единого следа.
+    #[error("known_dest.identity_pub: unexpected length {got}")]
+    InvalidIdentityPub { got: usize },
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;

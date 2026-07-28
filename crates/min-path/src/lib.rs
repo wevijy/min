@@ -38,8 +38,22 @@ pub struct PathEntry {
 }
 
 impl PathEntry {
-    pub fn identity_hash(&self) -> [u8; ADDRESS_LEN] {
-        self.public_identity.hash()
+    /// Адрес identity этого пира — **только** если PQ-ключ известен.
+    ///
+    /// ANNOUNCE-A2: у core-only записи (PQ-бандл ещё не получен)
+    /// `PublicIdentity::hash()` вернул бы хеш core-ключей той же ширины —
+    /// значение, которое выглядит адресом, но им не является. Поэтому здесь
+    /// `Option`, а не молчаливая подмена.
+    pub fn identity_hash(&self) -> Option<[u8; ADDRESS_LEN]> {
+        self.public_identity
+            .is_pq_bound()
+            .then(|| self.public_identity.hash())
+    }
+
+    /// ANNOUNCE-A2: получен ли PQ-ключ пира. `false` ⇒ путь знаем, бандл —
+    /// нет (вход для ленивой подтяжки в A4).
+    pub fn is_pq_bound(&self) -> bool {
+        self.public_identity.is_pq_bound()
     }
 }
 

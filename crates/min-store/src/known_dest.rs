@@ -4,14 +4,17 @@
 //! Периодически (или на announce-receive): upsert одной записи.
 //! GC по TTL делает сам `PathTable::gc` в RAM; на диске следующий snapshot перепишет.
 
-use min_identity::ADDRESS_LEN;
+use min_identity::{ADDRESS_LEN, CORE_PUBLIC_LEN, HYBRID_PUBLIC_LEN};
 use rusqlite::{params, OptionalExtension};
 
-use crate::{Result, Store};
+use crate::{Result, Store, StoreError};
 
 #[derive(Debug, Clone)]
 pub struct KnownDest {
     pub dest_hash: [u8; ADDRESS_LEN],
+    /// Публичная identity пира в persist-представлении: [`HYBRID_PUBLIC_LEN`]
+    /// байт, если PQ-ключ получен, либо [`CORE_PUBLIC_LEN`] (core-only), если
+    /// ещё нет. Разбирать — только через `PublicIdentity::from_stored_bytes`.
     pub identity_pub: Vec<u8>,
     pub next_hop: Option<[u8; ADDRESS_LEN]>,
     pub hops: u8,
@@ -23,17 +26,54 @@ pub struct KnownDest {
     pub mlkem_prekey: Option<Vec<u8>>,
 }
 
+impl KnownDest {
+    /// ANNOUNCE-A2: получен ли PQ-ключ пира. `false` — запись core-only,
+    /// то есть «путь знаем, PQ-бандл ещё не подтянут» (A3/A4).
+    pub fn is_pq_bound(&self) -> bool {
+        self.identity_pub.len() == HYBRID_PUBLIC_LEN
+    }
+}
+
 impl Store {
-    /// Upsert одну запись (INSERT OR REPLACE по `dest_hash`). Единственный
-    /// продакшн-вызов — `handle_incoming_announce`, где announce всегда несёт
-    /// полный профиль ⇒ `mlkem_prekey` не затирается «частичным» upsert'ом.
+    /// Upsert одну запись по `dest_hash`.
+    ///
+    /// ANNOUNCE-A2: семантика зависит от того, несёт ли `entry` PQ-ключ.
+    ///
+    /// - **hybrid** (`is_pq_bound`) — полная замена строки. Такая запись
+    ///   проверяема против адреса (S8c: `dest_hash` коммитит к ML-DSA pub),
+    ///   поэтому она вправе перезаписать всё, включая пре-ключ.
+    /// - **core-only** — обновляются ТОЛЬКО путевые поля (`next_hop`, `hops`,
+    ///   `last_seen_ms`); `identity_pub` и `mlkem_prekey` существующей строки
+    ///   остаются нетронутыми.
+    ///
+    /// Второе правило — не оптимизация, а условие работоспособности слим-
+    /// announce (A5): после слима КАЖДЫЙ announce станет частичным, и
+    /// `INSERT OR REPLACE` стирал бы 6.9 КБ PQ-бандла, добытые A3, при каждом
+    /// приёме визитки — бандл перезапрашивался бы вечно. Побочно core-only
+    /// announce не может переписать уже известные ключи пира: слим-визитку
+    /// нельзя пересчитать в адрес, значит доверять ей замену ключей нельзя
+    /// (TOFU остаётся за первой проверяемой записью, ср. SEC-15).
     pub fn known_dest_upsert(&self, entry: &KnownDest) -> Result<()> {
+        let len = entry.identity_pub.len();
+        if len != CORE_PUBLIC_LEN && len != HYBRID_PUBLIC_LEN {
+            return Err(StoreError::InvalidIdentityPub { got: len });
+        }
         let next_hop: Option<&[u8]> = entry.next_hop.as_ref().map(|h| &h[..]);
         let prekey: Option<&[u8]> = entry.mlkem_prekey.as_deref();
-        self.conn.execute(
+        let sql = if entry.is_pq_bound() {
             "INSERT OR REPLACE INTO known_destinations \
              (dest_hash, identity_pub, next_hop, hops, last_seen_ms, mlkem_prekey) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+        } else {
+            "INSERT INTO known_destinations \
+             (dest_hash, identity_pub, next_hop, hops, last_seen_ms, mlkem_prekey) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(dest_hash) DO UPDATE SET \
+             next_hop = excluded.next_hop, hops = excluded.hops, \
+             last_seen_ms = excluded.last_seen_ms"
+        };
+        self.conn.execute(
+            sql,
             params![
                 &entry.dest_hash[..],
                 &entry.identity_pub,
@@ -116,14 +156,24 @@ impl Store {
 mod tests {
     use super::*;
 
+    /// Core-only запись (PQ-ключ ещё не получен).
     fn entry(h: u8, hops: u8, last_seen: i64, next: Option<u8>) -> KnownDest {
         KnownDest {
             dest_hash: [h; ADDRESS_LEN],
-            identity_pub: vec![h; 64],
+            identity_pub: vec![h; CORE_PUBLIC_LEN],
             next_hop: next.map(|n| [n; ADDRESS_LEN]),
             hops,
             last_seen_ms: last_seen,
             mlkem_prekey: None,
+        }
+    }
+
+    /// Bound-запись: тот же пир, но с PQ-ключом. Содержимое блоба store не
+    /// разбирает — здесь важна только его длина.
+    fn hybrid_entry(h: u8, hops: u8, last_seen: i64, next: Option<u8>) -> KnownDest {
+        KnownDest {
+            identity_pub: vec![h; HYBRID_PUBLIC_LEN],
+            ..entry(h, hops, last_seen, next)
         }
     }
 
@@ -194,17 +244,95 @@ mod tests {
     }
 
     #[test]
-    fn upsert_clears_prekey_when_absent() {
-        // Пир, ранее объявивший пре-ключ, затем анонсировался без него
-        // (даунгрейд/ротация) — новый upsert затирает старый ключ (INSERT OR
-        // REPLACE), lookup честно возвращает None вместо устаревшего ключа.
+    fn hybrid_upsert_clears_prekey_when_absent() {
+        // Пир, ранее объявивший пре-ключ, затем прислал ПРОВЕРЯЕМУЮ (hybrid)
+        // запись без него — даунгрейд/ротация ключа. Полная замена строки,
+        // lookup честно возвращает None вместо устаревшего ключа.
         let store = Store::open_in_memory().unwrap();
-        let mut e = entry(1, 0, 100, None);
+        let mut e = hybrid_entry(1, 0, 100, None);
         e.mlkem_prekey = Some(vec![0x11u8; 1568]);
         store.known_dest_upsert(&e).unwrap();
         assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_some());
 
-        store.known_dest_upsert(&entry(1, 0, 200, None)).unwrap();
+        store
+            .known_dest_upsert(&hybrid_entry(1, 0, 200, None))
+            .unwrap();
         assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_none());
+    }
+
+    /// ANNOUNCE-A2, главный инвариант: core-only upsert обновляет путь и НЕ
+    /// трогает PQ-материал. Без этого слим-announce (A5) стирал бы бандл,
+    /// добытый A3, при каждом приёме визитки — и бандл качался бы вечно.
+    #[test]
+    fn core_only_upsert_refreshes_path_but_keeps_pq_material() {
+        let store = Store::open_in_memory().unwrap();
+        let mut bound = hybrid_entry(1, 5, 100, None);
+        bound.mlkem_prekey = Some(vec![0x11u8; 1568]);
+        store.known_dest_upsert(&bound).unwrap();
+
+        // Пришла слим-визитка того же пира: другой путь, PQ-ключа нет.
+        store.known_dest_upsert(&entry(1, 2, 200, Some(9))).unwrap();
+
+        let loaded = store.known_dest_load_all().unwrap();
+        assert_eq!(loaded.len(), 1);
+        let row = &loaded[0];
+        // Путевые поля обновились…
+        assert_eq!(row.hops, 2);
+        assert_eq!(row.last_seen_ms, 200);
+        assert_eq!(row.next_hop, Some([9; ADDRESS_LEN]));
+        // …а PQ-материал на месте.
+        assert!(row.is_pq_bound(), "identity_pub осталась hybrid");
+        assert_eq!(row.identity_pub, vec![1u8; HYBRID_PUBLIC_LEN]);
+        assert_eq!(
+            store.known_dest_prekey([1; ADDRESS_LEN]).unwrap(),
+            Some(vec![0x11u8; 1568])
+        );
+    }
+
+    /// Первая встреча с пиром по слим-визитке: строки нет — core-only
+    /// вставляется как есть и честно помечена «PQ не получен».
+    #[test]
+    fn core_only_insert_creates_unbound_row() {
+        let store = Store::open_in_memory().unwrap();
+        store.known_dest_upsert(&entry(1, 3, 100, Some(4))).unwrap();
+        let loaded = store.known_dest_load_all().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert!(!loaded[0].is_pq_bound());
+        assert_eq!(loaded[0].identity_pub.len(), CORE_PUBLIC_LEN);
+        assert_eq!(loaded[0].hops, 3);
+    }
+
+    /// Bound-запись поверх core-only — штатное завершение A3: бандл получен,
+    /// проверен против адреса, строка становится полной.
+    #[test]
+    fn hybrid_upsert_upgrades_core_only_row() {
+        let store = Store::open_in_memory().unwrap();
+        store.known_dest_upsert(&entry(1, 3, 100, None)).unwrap();
+        let mut bound = hybrid_entry(1, 1, 200, None);
+        bound.mlkem_prekey = Some(vec![0x22u8; 1568]);
+        store.known_dest_upsert(&bound).unwrap();
+
+        let loaded = store.known_dest_load_all().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert!(loaded[0].is_pq_bound());
+        assert_eq!(loaded[0].hops, 1);
+        assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_some());
+    }
+
+    /// Блоб иной длины отвергается на записи: warm-up пропустил бы такую
+    /// строку молча, и путь к пиру исчез бы без следа.
+    #[test]
+    fn upsert_rejects_identity_pub_of_other_length() {
+        let store = Store::open_in_memory().unwrap();
+        for len in [0usize, 32, 63, 65, HYBRID_PUBLIC_LEN - 1] {
+            let mut e = entry(1, 0, 100, None);
+            e.identity_pub = vec![0u8; len];
+            let err = store.known_dest_upsert(&e).unwrap_err();
+            assert!(
+                matches!(err, StoreError::InvalidIdentityPub { got } if got == len),
+                "len={len} → {err}"
+            );
+        }
+        assert!(store.known_dest_load_all().unwrap().is_empty());
     }
 }

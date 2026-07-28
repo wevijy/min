@@ -2989,7 +2989,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         .into_iter()
                                                                         .find(|kd| kd.dest_hash == dest)
                                                                         .and_then(|kd| {
-                                                                            min_identity::PublicIdentity::from_hybrid_bytes(
+                                                                            // ANNOUNCE-A2: hybrid ЛИБО core-only —
+                                                                            // classic-seal нужен лишь X25519 pub.
+                                                                            min_identity::PublicIdentity::from_stored_bytes(
                                                                                 &kd.identity_pub,
                                                                             )
                                                                             .ok()
@@ -7562,11 +7564,12 @@ async fn drive_pending_path<T: Transport>(
                             .into_iter()
                             .find(|kd| kd.dest_hash == dest)
                             .and_then(|kd| {
-                                // S8c: known_dest.identity_pub персистится как
-                                // hybrid (2016B) ⇒ from_hybrid_bytes, симметрично
-                                // warm_up_path_table. from_bytes (64B) дал бы None
-                                // для всех bound-адресов (тихий NoRecipientPub).
-                                min_identity::PublicIdentity::from_hybrid_bytes(&kd.identity_pub)
+                                // ANNOUNCE-A2: identity_pub персистится как
+                                // hybrid (2016B) ЛИБО core-only (64B) ⇒
+                                // from_stored_bytes, симметрично
+                                // warm_up_path_table. Узкий парсер дал бы тихий
+                                // NoRecipientPub на половине записей.
+                                min_identity::PublicIdentity::from_stored_bytes(&kd.identity_pub)
                                     .ok()
                             })
                     })

@@ -73,6 +73,14 @@ pub const NAME_HASH_LEN: usize = 10;
 pub const ML_DSA_65_PUB_LEN: usize = 1952;
 /// WIRE-CRYPTO-2 S8: длина подписи ML-DSA-65 — 3309 байт.
 pub const ML_DSA_65_SIG_LEN: usize = 3309;
+
+/// Длина classic-части публичной identity: X25519 pub (32) ‖ Ed25519 pub (32).
+///
+/// ANNOUNCE-A2: это же и длина **core-only** persist-представления — записи
+/// о пире, чей PQ-ключ ещё не получен (см. [`PublicIdentity::from_stored_bytes`]).
+pub const CORE_PUBLIC_LEN: usize = 64;
+/// Длина hybrid-представления публичной identity: core (64) ‖ ML-DSA-65 pub (1952).
+pub const HYBRID_PUBLIC_LEN: usize = CORE_PUBLIC_LEN + ML_DSA_65_PUB_LEN;
 /// HKDF-info для деривации ML-DSA seed из Ed25519 sign-seed (domain-separation).
 const MLDSA_SEED_INFO: &[u8] = b"min/mldsa65/v1";
 /// PQ-BODY-1 P3-B.2: HKDF-info для деривации статического офлайн ML-KEM base-seed
@@ -84,6 +92,12 @@ const MLKEM_SEED_INFO: &[u8] = b"min/mlkem1024/v1";
 pub enum IdentityError {
     #[error("неверная длина публичного ключа: ожидалось {expected}, получено {got}")]
     InvalidKeyLength { expected: usize, got: usize },
+    /// ANNOUNCE-A2: persist-представление допускает ровно две длины —
+    /// [`CORE_PUBLIC_LEN`] (PQ-ключ ещё не получен) и [`HYBRID_PUBLIC_LEN`].
+    /// Отдельный вариант нужен, чтобы сообщение не врало про единственное
+    /// «ожидалось».
+    #[error("неверная длина persist-identity: ожидалось {CORE_PUBLIC_LEN} (core-only) либо {HYBRID_PUBLIC_LEN} (hybrid), получено {got}")]
+    InvalidStoredLength { got: usize },
     #[error("неверный Ed25519 ключ: {0}")]
     InvalidEd25519(#[from] ed25519_dalek::SignatureError),
 }
@@ -340,9 +354,9 @@ pub struct PublicIdentity {
 impl PublicIdentity {
     /// Создать из сырых 64 байт (X25519 pub || Ed25519 pub).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, IdentityError> {
-        if bytes.len() != 64 {
+        if bytes.len() != CORE_PUBLIC_LEN {
             return Err(IdentityError::InvalidKeyLength {
-                expected: 64,
+                expected: CORE_PUBLIC_LEN,
                 got: bytes.len(),
             });
         }
@@ -377,18 +391,38 @@ impl PublicIdentity {
     /// Симметрично [`PublicIdentity::hybrid_bytes`]; используется warm-up'ом
     /// path-table из `known_destinations.identity_pub`.
     pub fn from_hybrid_bytes(bytes: &[u8]) -> Result<Self, IdentityError> {
-        const HYBRID_LEN: usize = 64 + ML_DSA_65_PUB_LEN;
-        if bytes.len() != HYBRID_LEN {
+        if bytes.len() != HYBRID_PUBLIC_LEN {
             return Err(IdentityError::InvalidKeyLength {
-                expected: HYBRID_LEN,
+                expected: HYBRID_PUBLIC_LEN,
                 got: bytes.len(),
             });
         }
-        let mut core = [0u8; 64];
-        core.copy_from_slice(&bytes[..64]);
+        let mut core = [0u8; CORE_PUBLIC_LEN];
+        core.copy_from_slice(&bytes[..CORE_PUBLIC_LEN]);
         let mut mldsa = [0u8; ML_DSA_65_PUB_LEN];
-        mldsa.copy_from_slice(&bytes[64..]);
+        mldsa.copy_from_slice(&bytes[CORE_PUBLIC_LEN..]);
         Self::from_core_and_mldsa(&core, &mldsa)
+    }
+
+    /// ANNOUNCE-A2: разобрать **persist-представление** — то, что лежит в
+    /// `known_destinations.identity_pub`. Допустимы ровно две длины:
+    ///
+    /// - [`HYBRID_PUBLIC_LEN`] (2016) — PQ-ключ получен, identity bound,
+    ///   `hash()` даёт адрес;
+    /// - [`CORE_PUBLIC_LEN`] (64) — **PQ-ключ ещё не получен**. Такая identity
+    ///   годится для всего classic-пути (X25519-шифрование, Ed25519-verify),
+    ///   но её `hash()` — НЕ адрес (см. doc структуры), а `mldsa_public()` даёт
+    ///   `None`, и это единственный признак «бандл ещё не подтянут».
+    ///
+    /// Нужна, потому что после слим-announce (A5) о пире сперва известны
+    /// только core-ключи, и путь к нему обязан переживать рестарт до того, как
+    /// PQ-бандл запрошен. Обратная операция — [`PublicIdentity::stored_bytes`].
+    pub fn from_stored_bytes(bytes: &[u8]) -> Result<Self, IdentityError> {
+        match bytes.len() {
+            HYBRID_PUBLIC_LEN => Self::from_hybrid_bytes(bytes),
+            CORE_PUBLIC_LEN => Self::from_bytes(bytes),
+            got => Err(IdentityError::InvalidStoredLength { got }),
+        }
     }
 
     /// 64 байта: X25519 pub (32) || Ed25519 pub (32).
@@ -404,10 +438,27 @@ impl PublicIdentity {
     /// (без ML-DSA pub) — её незачем сохранять как адресуемого peer'а.
     pub fn hybrid_bytes(&self) -> Option<Vec<u8>> {
         let m = self.mldsa_public.as_ref()?;
-        let mut out = Vec::with_capacity(64 + ML_DSA_65_PUB_LEN);
+        let mut out = Vec::with_capacity(HYBRID_PUBLIC_LEN);
         out.extend_from_slice(&self.to_bytes());
         out.extend_from_slice(&m[..]);
         Some(out)
+    }
+
+    /// ANNOUNCE-A2: persist-представление — [`HYBRID_PUBLIC_LEN`] байт для
+    /// bound identity, [`CORE_PUBLIC_LEN`] для core-only. В отличие от
+    /// [`PublicIdentity::hybrid_bytes`] не может вернуть `None`: core-only пир
+    /// теперь сохраняем осознанно (путь к нему нужен до PQ-бандла).
+    /// Обратная операция — [`PublicIdentity::from_stored_bytes`].
+    pub fn stored_bytes(&self) -> Vec<u8> {
+        self.hybrid_bytes()
+            .unwrap_or_else(|| self.to_bytes().to_vec())
+    }
+
+    /// ANNOUNCE-A2: получен ли PQ-ключ этого пира. `false` ⇒ адрес по этой
+    /// identity **не вычисляется** и Link-proof PQ-подпись проверять нечем —
+    /// нужен запрос PQ-бандла (A3/A4).
+    pub fn is_pq_bound(&self) -> bool {
+        self.mldsa_public.is_some()
     }
 
     /// S8c: ML-DSA-65 pub этого peer'а, если identity bound (из announce/
@@ -430,9 +481,12 @@ impl PublicIdentity {
     }
 
     /// Identity hash. Bound (S8c): `SHA-256(X25519_pub || Ed25519_pub ||
-    /// ML-DSA-65_pub)[:16]` ⇒ адрес коммитит к PQ-ключу. Unbound (нет ML-DSA
-    /// pub): legacy `SHA-256(X25519_pub || Ed25519_pub)[:16]` (НЕ адрес —
-    /// используется только в core-key контекстах, см. doc структуры).
+    /// ML-DSA-65_pub)[:ADDRESS_LEN]` ⇒ адрес коммитит к PQ-ключу. Unbound
+    /// (нет ML-DSA pub): `SHA-256(X25519_pub || Ed25519_pub)[:ADDRESS_LEN]` —
+    /// **это НЕ адрес**, а хеш core-ключей той же ширины, и подставить его
+    /// вместо адреса компилятор не помешает. Проверяй
+    /// [`PublicIdentity::is_pq_bound`] прежде чем трактовать результат как
+    /// адрес (ANNOUNCE-A2: core-only записи теперь штатны).
     pub fn hash(&self) -> [u8; ADDRESS_LEN] {
         let mut hasher = Sha256::new();
         hasher.update(self.encryption_pub.as_bytes());
@@ -676,6 +730,51 @@ mod tests {
         let spoofed =
             PublicIdentity::from_core_and_mldsa(&core, &other_mldsa).expect("spoof bound");
         assert_ne!(spoofed.hash(), pub_id.hash(), "подмена ML-DSA меняет адрес");
+    }
+
+    /// ANNOUNCE-A2: persist-представление читается обеими ширинами, и
+    /// core-only честно сообщает, что PQ-ключа нет.
+    #[test]
+    fn stored_bytes_roundtrip_core_only_and_hybrid() {
+        let priv_id = PrivateIdentity::generate();
+        let bound = priv_id.public();
+        let core_only = PublicIdentity::from_bytes(&bound.to_bytes()).expect("parse core");
+
+        let bound_blob = bound.stored_bytes();
+        assert_eq!(bound_blob.len(), HYBRID_PUBLIC_LEN);
+        let parsed = PublicIdentity::from_stored_bytes(&bound_blob).expect("hybrid");
+        assert_eq!(parsed, bound);
+        assert!(parsed.is_pq_bound());
+
+        let core_blob = core_only.stored_bytes();
+        assert_eq!(core_blob.len(), CORE_PUBLIC_LEN);
+        let parsed = PublicIdentity::from_stored_bytes(&core_blob).expect("core-only");
+        assert_eq!(parsed, core_only);
+        assert!(!parsed.is_pq_bound());
+        // Core-ключи те же — шифровать и проверять подпись можно уже сейчас.
+        assert_eq!(parsed.to_bytes(), bound.to_bytes());
+        // …но адреса у неё нет: hash() core-only совпадает с core-хешем,
+        // а не с адресом bound-identity.
+        assert_ne!(parsed.hash(), bound.hash());
+    }
+
+    /// Любая иная длина persist-блоба — ошибка, а не «почти core».
+    #[test]
+    fn from_stored_bytes_rejects_other_lengths() {
+        for len in [
+            0usize,
+            32,
+            63,
+            65,
+            HYBRID_PUBLIC_LEN - 1,
+            HYBRID_PUBLIC_LEN + 1,
+        ] {
+            let err = PublicIdentity::from_stored_bytes(&vec![0u8; len]).unwrap_err();
+            assert!(
+                matches!(err, IdentityError::InvalidStoredLength { got } if got == len),
+                "len={len} → {err}"
+            );
+        }
     }
 
     #[test]
