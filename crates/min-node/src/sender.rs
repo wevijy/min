@@ -240,7 +240,7 @@ mod tests {
 
         // Получатель сможет распарсить и расшифровать.
         let parsed = DataPacket::from_bytes(&wire).expect("from_bytes");
-        assert_eq!(parsed.destination_hash, bob_dest.hash);
+        assert_eq!(parsed.target, min_packet::DataTarget::Single(bob_dest.hash));
         let plaintext = min_crypto::decrypt(&bob, &parsed.encrypted_token).unwrap();
         let lxmf = min_lxmf::parse(&plaintext).unwrap();
         assert_eq!(lxmf.content, b"hello bob");

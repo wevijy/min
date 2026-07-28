@@ -16,6 +16,7 @@ use min_identity::TRUNCATED_HASH_LEN;
 use thiserror::Error;
 
 use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
+use crate::link::LINK_ID_LEN;
 
 pub const CONTEXT_NONE: u8 = 0x00;
 /// A-S4c2 (Min-extension, НЕ RNS): DataPacket-over-Link с этим context
@@ -39,16 +40,82 @@ pub const CONTEXT_LINKCLOSE: u8 = 0xFC;
 /// IV+block+HMAC+wrapper) — устарело после hard-cutover'а на AEAD (резало
 /// Link-REQ/keepalive < 115B → тихий drop на `from_bytes`).
 const MIN_TOKEN_LEN: usize = 1 + 24 + 16;
-const HEADER1_OVERHEAD: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
-const HEADER2_OVERHEAD: usize = HEADER1_OVERHEAD + TRUNCATED_HASH_LEN; // 35
+/// Байты до адресного поля: `flags(1) + hops(1)`.
+const PRE_TARGET_LEN: usize = 2;
+
+/// Адресат data-пакета: одно поле на wire, два несовместимых смысла.
+///
+/// `Single` несёт destination hash получателя, `Link` — `link_id` уже
+/// установленного линка (RNS адресует link-пакеты именно так, отличая их
+/// `destination_type` в flags-байте). Раньше оба лежали в общем поле
+/// `destination_hash: [u8; TRUNCATED_HASH_LEN]`, из-за чего адрес и link_id
+/// были для компилятора взаимозаменяемы, а doc-комментарий вынужденно
+/// объяснял, что «destination_hash иногда не destination hash».
+///
+/// Разделение — пререквизит расширения адреса: адрес станет шире
+/// (`min_identity::ADDRESS_LEN`), [`LINK_ID_LEN`] останется 16-байтовым, и
+/// ширина поля на wire начнёт зависеть от `destination_type`. Парсер узнаёт
+/// тип из flags до чтения поля, поэтому разная ширина однозначна.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataTarget {
+    Single([u8; TRUNCATED_HASH_LEN]),
+    Link([u8; LINK_ID_LEN]),
+}
+
+impl DataTarget {
+    /// Значение `destination_type` во flags-байте для этого адресата.
+    pub fn destination_type(&self) -> DestinationType {
+        match self {
+            DataTarget::Single(_) => DestinationType::Single,
+            DataTarget::Link(_) => DestinationType::Link,
+        }
+    }
+
+    /// Сырые байты поля — для логов и ключей кешей, где смысл уже не важен.
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            DataTarget::Single(h) => h,
+            DataTarget::Link(id) => id,
+        }
+    }
+
+    /// Адрес назначения, либо `None` если пакет адресован линку.
+    pub fn as_single(&self) -> Option<&[u8; TRUNCATED_HASH_LEN]> {
+        match self {
+            DataTarget::Single(h) => Some(h),
+            DataTarget::Link(_) => None,
+        }
+    }
+
+    /// `link_id`, либо `None` если пакет адресован destination'у.
+    pub fn as_link(&self) -> Option<&[u8; LINK_ID_LEN]> {
+        match self {
+            DataTarget::Link(id) => Some(id),
+            DataTarget::Single(_) => None,
+        }
+    }
+
+    fn wire_len(&self) -> usize {
+        self.as_bytes().len()
+    }
+
+    /// Ширина адресного поля на wire для данного `destination_type`.
+    /// `None` ⇒ тип, который этот парсер не обслуживает.
+    fn wire_len_for(destination_type: DestinationType) -> Option<usize> {
+        match destination_type {
+            DestinationType::Single => Some(TRUNCATED_HASH_LEN),
+            DestinationType::Link => Some(LINK_ID_LEN),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataPacket {
-    pub destination_hash: [u8; TRUNCATED_HASH_LEN],
-    /// `Single` — обычный DataPacket с identity_crypto envelope (ephemeral X25519 + XChaCha20-Poly1305 AEAD).
-    /// `Link` — DataPacket-over-Link: `destination_hash` = link_id, encrypted_token —
-    /// чистый `Token(derived_key).encrypt(plain)` без X25519-префикса.
-    pub destination_type: DestinationType,
+    /// Адресат: destination hash (`Single`, envelope = ephemeral X25519 +
+    /// XChaCha20-Poly1305) либо link_id (`Link`, envelope = чистый
+    /// `Token(derived_key).encrypt(plain)` без X25519-префикса).
+    pub target: DataTarget,
     pub context: u8,
     pub hops: u8,
     pub transport_id: Option<[u8; TRUNCATED_HASH_LEN]>,
@@ -71,8 +138,7 @@ impl DataPacket {
         context: u8,
     ) -> Self {
         Self {
-            destination_hash,
-            destination_type: DestinationType::Single,
+            target: DataTarget::Single(destination_hash),
             context,
             hops: 0,
             transport_id: None,
@@ -80,15 +146,10 @@ impl DataPacket {
         }
     }
 
-    /// Собрать LINK-data пакет (Token-encrypted через session key, dest_hash=link_id).
-    pub fn new_for_link(
-        link_id: [u8; TRUNCATED_HASH_LEN],
-        encrypted_token: Vec<u8>,
-        context: u8,
-    ) -> Self {
+    /// Собрать LINK-data пакет (Token-encrypted через session key, адресат = link_id).
+    pub fn new_for_link(link_id: [u8; LINK_ID_LEN], encrypted_token: Vec<u8>, context: u8) -> Self {
         Self {
-            destination_hash: link_id,
-            destination_type: DestinationType::Link,
+            target: DataTarget::Link(link_id),
             context,
             hops: 0,
             transport_id: None,
@@ -100,7 +161,7 @@ impl DataPacket {
     ///
     /// `transport_id = None` → HEADER_1 BROADCAST (originator).
     /// `transport_id = Some(_)` → HEADER_2 TRANSPORT (relay): между `hops` и
-    /// `destination_hash` пишется 16-байтовый transport_id промежуточного узла.
+    /// адресным полем пишется transport_id промежуточного узла.
     pub fn to_bytes(&self) -> Vec<u8> {
         let (header_type, transport_type, extra) = match self.transport_id {
             None => (HeaderType::Header1, TransportType::Broadcast, 0),
@@ -114,58 +175,81 @@ impl DataPacket {
             header_type,
             context_flag: false,
             transport_type,
-            destination_type: self.destination_type,
+            destination_type: self.target.destination_type(),
             packet_type: PacketType::Data,
         };
-        let mut out = Vec::with_capacity(HEADER1_OVERHEAD + extra + self.encrypted_token.len());
+        let capacity =
+            PRE_TARGET_LEN + extra + self.target.wire_len() + 1 + self.encrypted_token.len();
+        let mut out = Vec::with_capacity(capacity);
         out.push(flags.pack());
         out.push(self.hops);
         if let Some(tid) = &self.transport_id {
             out.extend_from_slice(tid);
         }
-        out.extend_from_slice(&self.destination_hash);
+        out.extend_from_slice(self.target.as_bytes());
         out.push(self.context);
         out.extend_from_slice(&self.encrypted_token);
         out
     }
 
     /// Парсить wire-байты. Принимаются HEADER_1 и HEADER_2 (без ratchet).
+    ///
+    /// Ширина адресного поля берётся из `destination_type` во flags — он
+    /// читается до поля, поэтому SINGLE-адрес и `link_id` могут иметь разную
+    /// длину без неоднозначности (см. [`DataTarget`]).
     pub fn from_bytes(buf: &[u8]) -> Result<Self, DataParseError> {
-        if buf.len() < HEADER1_OVERHEAD + MIN_TOKEN_LEN {
+        if buf.len() < PRE_TARGET_LEN {
             return Err(DataParseError::TooShort {
                 got: buf.len(),
-                min: HEADER1_OVERHEAD + MIN_TOKEN_LEN,
+                min: PRE_TARGET_LEN,
             });
         }
         let flags_byte = buf[0];
         let flags = PacketFlags::unpack(flags_byte);
-        let supported = !flags.context_flag
-            && (flags.destination_type == DestinationType::Single
-                || flags.destination_type == DestinationType::Link)
-            && flags.packet_type == PacketType::Data;
-        if !supported {
+        if flags.context_flag || flags.packet_type != PacketType::Data {
             return Err(DataParseError::UnsupportedFlags(flags_byte));
+        }
+        let Some(target_len) = DataTarget::wire_len_for(flags.destination_type) else {
+            return Err(DataParseError::UnsupportedFlags(flags_byte));
+        };
+
+        let transport_len = match flags.header_type {
+            HeaderType::Header1 => 0,
+            HeaderType::Header2 => TRUNCATED_HASH_LEN,
+        };
+        let overhead = PRE_TARGET_LEN + transport_len + target_len + 1;
+        if buf.len() < overhead + MIN_TOKEN_LEN {
+            return Err(DataParseError::TooShort {
+                got: buf.len(),
+                min: overhead + MIN_TOKEN_LEN,
+            });
         }
 
         let hops = buf[1];
-        let (transport_id, mut cursor) = match flags.header_type {
-            HeaderType::Header1 => (None, 2usize),
+        let mut cursor = PRE_TARGET_LEN;
+        let transport_id = match flags.header_type {
+            HeaderType::Header1 => None,
             HeaderType::Header2 => {
-                if buf.len() < HEADER2_OVERHEAD + MIN_TOKEN_LEN {
-                    return Err(DataParseError::TooShort {
-                        got: buf.len(),
-                        min: HEADER2_OVERHEAD + MIN_TOKEN_LEN,
-                    });
-                }
                 let mut tid = [0u8; TRUNCATED_HASH_LEN];
-                tid.copy_from_slice(&buf[2..2 + TRUNCATED_HASH_LEN]);
-                (Some(tid), 2 + TRUNCATED_HASH_LEN)
+                tid.copy_from_slice(&buf[cursor..cursor + TRUNCATED_HASH_LEN]);
+                cursor += TRUNCATED_HASH_LEN;
+                Some(tid)
             }
         };
 
-        let mut destination_hash = [0u8; TRUNCATED_HASH_LEN];
-        destination_hash.copy_from_slice(&buf[cursor..cursor + TRUNCATED_HASH_LEN]);
-        cursor += TRUNCATED_HASH_LEN;
+        let target = match flags.destination_type {
+            DestinationType::Link => {
+                let mut id = [0u8; LINK_ID_LEN];
+                id.copy_from_slice(&buf[cursor..cursor + LINK_ID_LEN]);
+                DataTarget::Link(id)
+            }
+            _ => {
+                let mut h = [0u8; TRUNCATED_HASH_LEN];
+                h.copy_from_slice(&buf[cursor..cursor + TRUNCATED_HASH_LEN]);
+                DataTarget::Single(h)
+            }
+        };
+        cursor += target_len;
 
         let context = buf[cursor];
         cursor += 1;
@@ -173,8 +257,7 @@ impl DataPacket {
         let encrypted_token = buf[cursor..].to_vec();
 
         Ok(Self {
-            destination_hash,
-            destination_type: flags.destination_type,
+            target,
             context,
             hops,
             transport_id,
@@ -199,34 +282,53 @@ mod tests {
         let parsed = DataPacket::from_bytes(&bytes).unwrap();
         assert_eq!(parsed, pkt);
         assert_eq!(parsed.transport_id, None);
-        assert_eq!(parsed.destination_type, DestinationType::Single);
+        assert_eq!(
+            parsed.target,
+            DataTarget::Single([0x11; TRUNCATED_HASH_LEN])
+        );
     }
 
     #[test]
     fn link_data_packet_roundtrip_and_flag_byte() {
-        let pkt =
-            DataPacket::new_for_link([0xCC; TRUNCATED_HASH_LEN], dummy_token(120), CONTEXT_NONE);
+        let pkt = DataPacket::new_for_link([0xCC; LINK_ID_LEN], dummy_token(120), CONTEXT_NONE);
         let bytes = pkt.to_bytes();
         // HEADER_1, BROADCAST, LINK(3)<<2, DATA = 0b00001100 = 0x0C
         assert_eq!(bytes[0], 0x0C);
         let parsed = DataPacket::from_bytes(&bytes).unwrap();
         assert_eq!(parsed, pkt);
-        assert_eq!(parsed.destination_type, DestinationType::Link);
+        assert_eq!(parsed.target, DataTarget::Link([0xCC; LINK_ID_LEN]));
+    }
+
+    /// Адрес и `link_id` больше не взаимозаменяемы: одни и те же байты,
+    /// разложенные по разным вариантам, дают разные пакеты — и разный
+    /// flags-байт на wire. До разделения оба были `[u8; 16]`, и перепутать
+    /// их можно было молча.
+    #[test]
+    fn single_and_link_targets_are_distinct() {
+        let bytes = [0x5A; LINK_ID_LEN];
+        let single = DataTarget::Single(bytes);
+        let link = DataTarget::Link(bytes);
+        assert_ne!(single, link);
+        assert_eq!(single.as_bytes(), link.as_bytes());
+        assert!(single.as_link().is_none());
+        assert!(link.as_single().is_none());
+        assert_eq!(single.destination_type(), DestinationType::Single);
+        assert_eq!(link.destination_type(), DestinationType::Link);
     }
 
     #[test]
     fn data_packet_flags_byte_is_zero() {
         // HEADER_1, BROADCAST, SINGLE, DATA, без context_flag → 0x00
-        let pkt = DataPacket::new([0u8; 16], dummy_token(96), CONTEXT_NONE);
+        let pkt = DataPacket::new([0u8; TRUNCATED_HASH_LEN], dummy_token(96), CONTEXT_NONE);
         let bytes = pkt.to_bytes();
         assert_eq!(bytes[0], 0x00);
         assert_eq!(bytes[1], 0); // hops
-        assert_eq!(bytes[2 + TRUNCATED_HASH_LEN], CONTEXT_NONE);
+        assert_eq!(bytes[PRE_TARGET_LEN + TRUNCATED_HASH_LEN], CONTEXT_NONE);
     }
 
     #[test]
     fn from_bytes_rejects_non_data_flags() {
-        let mut buf = vec![0u8; HEADER1_OVERHEAD + MIN_TOKEN_LEN];
+        let mut buf = vec![0u8; PRE_TARGET_LEN + TRUNCATED_HASH_LEN + 1 + MIN_TOKEN_LEN];
         buf[0] = 0x01; // ANNOUNCE flags
         assert!(matches!(
             DataPacket::from_bytes(&buf),
@@ -260,7 +362,7 @@ mod tests {
 
         let parsed = DataPacket::from_bytes(&buf).unwrap();
         assert_eq!(parsed.transport_id, Some(transport_id));
-        assert_eq!(parsed.destination_hash, dest_hash);
+        assert_eq!(parsed.target, DataTarget::Single(dest_hash));
         assert_eq!(parsed.hops, 1);
     }
 }

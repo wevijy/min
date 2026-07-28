@@ -30,6 +30,19 @@ pub const MLKEM_CT_LEN: usize = 1568;
 /// S8c-6: длина ML-DSA-65 подписи в PQ-LinkProof (hybrid Ed25519+ML-DSA proof).
 pub const MLDSA_SIG_LEN: usize = ML_DSA_65_SIG_LEN; // 3309
 
+/// Ширина `link_id` — 16 байт, и это **не** ширина адреса.
+///
+/// `link_id` живёт ровно столько, сколько живёт линк, и уникален лишь среди
+/// одновременно открытых линков узла; подмена чужого линка защищена не им, а
+/// session-ключом (пакет с чужим link_id не пройдёт AEAD). Поэтому при
+/// расширении адреса (A1) `link_id` остаётся 16-байтовым — иначе каждый
+/// link-адресованный data-пакет, самый частый пакет в разговоре, вырос бы
+/// на 8 байт без выигрыша в стойкости.
+///
+/// Держится отдельной константой именно для того, чтобы `link_id` не поехал
+/// за адресом при следующем изменении ширины.
+pub const LINK_ID_LEN: usize = 16;
+
 const LR_HEADER_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
 const LR_PAYLOAD_MIN: usize = ECPUB_LEN * 2; // 64
 const LR_PAYLOAD_MAX: usize = ECPUB_LEN * 2 + SIGNALLING_LEN; // 67
@@ -49,7 +62,7 @@ const _: () = assert!(
         && LR_PAYLOAD_RESTORE_MAX == LR_PAYLOAD_MAX + RESTORE_MARKER_LEN,
 );
 
-const LP_HEADER_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
+const LP_HEADER_LEN: usize = 1 + 1 + LINK_ID_LEN + 1; // 19
 const LP_PAYLOAD_MIN: usize = SIG_LEN + ECPUB_LEN; // 96
 const LP_PAYLOAD_MAX: usize = SIG_LEN + ECPUB_LEN + SIGNALLING_LEN; // 99
 
@@ -130,7 +143,7 @@ pub struct LinkRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkProof {
-    pub link_id: [u8; TRUNCATED_HASH_LEN],
+    pub link_id: [u8; LINK_ID_LEN],
     pub hops: u8,
     pub signature: [u8; SIG_LEN],
     pub responder_x25519_pub: [u8; ECPUB_LEN],
@@ -349,9 +362,9 @@ impl LinkProof {
             return Err(LinkParseError::UnsupportedFlags(flags_byte));
         }
         let hops = buf[1];
-        let mut link_id = [0u8; TRUNCATED_HASH_LEN];
-        link_id.copy_from_slice(&buf[2..2 + TRUNCATED_HASH_LEN]);
-        let ctx_pos = 2 + TRUNCATED_HASH_LEN;
+        let mut link_id = [0u8; LINK_ID_LEN];
+        link_id.copy_from_slice(&buf[2..2 + LINK_ID_LEN]);
+        let ctx_pos = 2 + LINK_ID_LEN;
         if buf[ctx_pos] != LRPROOF_CONTEXT {
             return Err(LinkParseError::BadContext {
                 expected: LRPROOF_CONTEXT,
@@ -433,7 +446,7 @@ impl LinkProof {
 ///
 /// **Без** signalling_bytes — даже если LR их включает, в hashable_part они отрезаются
 /// (`Link.py:344-345`). Обе стороны (initiator и responder) получают идентичный link_id.
-pub fn compute_link_id(lr: &LinkRequest) -> [u8; TRUNCATED_HASH_LEN] {
+pub fn compute_link_id(lr: &LinkRequest) -> [u8; LINK_ID_LEN] {
     let flags_byte = PacketFlags {
         header_type: HeaderType::Header1,
         context_flag: false,
@@ -451,8 +464,8 @@ pub fn compute_link_id(lr: &LinkRequest) -> [u8; TRUNCATED_HASH_LEN] {
     hasher.update(lr.initiator_x25519_pub);
     hasher.update(lr.initiator_ed25519_pub);
     let digest = hasher.finalize();
-    let mut out = [0u8; TRUNCATED_HASH_LEN];
-    out.copy_from_slice(&digest[..TRUNCATED_HASH_LEN]);
+    let mut out = [0u8; LINK_ID_LEN];
+    out.copy_from_slice(&digest[..LINK_ID_LEN]);
     out
 }
 
@@ -463,12 +476,12 @@ pub fn compute_link_id(lr: &LinkRequest) -> [u8; TRUNCATED_HASH_LEN] {
 /// `responder_ed25519_pub_long_term` — постоянный sig pub key Bob'а из destination identity
 /// (НЕ ephemeral, в отличие от Alice).
 pub fn signed_data_for_proof(
-    link_id: &[u8; TRUNCATED_HASH_LEN],
+    link_id: &[u8; LINK_ID_LEN],
     responder_x25519_pub: &[u8; ECPUB_LEN],
     responder_ed25519_pub_long_term: &[u8; ECPUB_LEN],
     signalling: Option<&[u8; SIGNALLING_LEN]>,
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(TRUNCATED_HASH_LEN + ECPUB_LEN * 2 + SIGNALLING_LEN);
+    let mut out = Vec::with_capacity(LINK_ID_LEN + ECPUB_LEN * 2 + SIGNALLING_LEN);
     out.extend_from_slice(link_id);
     out.extend_from_slice(responder_x25519_pub);
     out.extend_from_slice(responder_ed25519_pub_long_term);
@@ -489,7 +502,7 @@ pub fn signed_data_for_proof(
 /// этого атакующий мог бы подменить CT (splice). Инициатор verify'ит подпись
 /// над ПОЛУЧЕННЫМ CT до доверия bundle'у.
 pub fn signed_data_for_proof_pq(
-    link_id: &[u8; TRUNCATED_HASH_LEN],
+    link_id: &[u8; LINK_ID_LEN],
     responder_x25519_pub: &[u8; ECPUB_LEN],
     responder_ed25519_pub_long_term: &[u8; ECPUB_LEN],
     signalling: Option<&[u8; SIGNALLING_LEN]>,

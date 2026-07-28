@@ -38,7 +38,11 @@ pub const SIGNATURE_LEN: usize = 64;
 pub const PROOF_DATA_LEN: usize = PUBKEY_LEN + SIGNATURE_LEN;
 
 /// Длина `link_id` (`Link.py`; truncated SHA-256 над эфемералями).
-pub const LINK_ID_LEN: usize = 16;
+///
+/// Реэкспорт канонической [`crate::link::LINK_ID_LEN`] — раньше здесь лежал
+/// независимый литерал `16`, и расхождение двух определений при изменении
+/// ширины прошло бы молча.
+pub use crate::link::LINK_ID_LEN;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum IdentifyError {

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
-use min_packet::{DataPacket, PacketDestinationType, PathRequest};
+use min_packet::{DataPacket, PathRequest};
 use min_path::PathTable;
 use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use rand::Rng;
@@ -3492,8 +3492,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             }
                                                             IncomingPacket::Data(data) => {
                                                                 tracing::debug!(?from, "data from peer");
-                                                                if data.destination_type == PacketDestinationType::Link {
-                                                                    let link_id = data.destination_hash;
+                                                                if let Some(link_id) = data.target.as_link().copied() {
                                                                     // A-S4c2: RATCHET-контекст peek ДО Resource
                                                                     // (новый dedicated 0x10 — не пересекается).
                                                                     if is_ratchet_context(data.context) {

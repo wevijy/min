@@ -27,7 +27,8 @@ pub use channel::{
     SMT_STREAM_DATA, STREAM_ID_MAX,
 };
 pub use data::{
-    DataPacket, DataParseError, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE, CONTEXT_RATCHET,
+    DataPacket, DataParseError, DataTarget, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
+    CONTEXT_RATCHET,
 };
 pub use hdlc::{
     drain_hdlc_frames, hdlc_decode_frame, hdlc_encode, split_hdlc_frames_consumed, HdlcError,
@@ -41,8 +42,8 @@ pub use identify::{
 };
 pub use link::{
     compute_link_id, parse_signalling, signalling_bytes, signed_data_for_proof, LinkParseError,
-    LinkProof, LinkRequest, LRPROOF_CONTEXT, LR_CONTEXT_NONE, MODE_AES256_CBC, RNS_MTU,
-    SIGNALLING_LEN,
+    LinkProof, LinkRequest, LINK_ID_LEN, LRPROOF_CONTEXT, LR_CONTEXT_NONE, MODE_AES256_CBC,
+    RNS_MTU, SIGNALLING_LEN,
 };
 pub use lrrtt::{decode_rtt, encode_rtt, LrrttError, LRRTT_CONTEXT};
 pub use path::{

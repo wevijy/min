@@ -200,7 +200,11 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     let pkts = broadcasts.lock().unwrap().clone();
     assert_eq!(pkts.len(), 1, "ровно один forward packet к Carol");
     let dp = DataPacket::from_bytes(&pkts[0]).expect("DataPacket::from_bytes");
-    assert_eq!(dp.destination_hash, carol_dest, "адрес = Carol");
+    assert_eq!(
+        dp.target,
+        min_packet::DataTarget::Single(carol_dest),
+        "адрес = Carol"
+    );
     let lxmf_wire = min_crypto::decrypt(&carol, &dp.encrypted_token).expect("Carol decrypt");
     let lxmf = min_lxmf::parse(&lxmf_wire).expect("parse forwarded LXMF");
     min_lxmf::verify(&lxmf, &bob.public(), &lxmf_wire)

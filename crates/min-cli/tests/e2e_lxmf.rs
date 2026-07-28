@@ -32,7 +32,10 @@ fn alice_to_bob_full_stack() {
 
     // -- Bob side --
     let parsed_packet = DataPacket::from_bytes(&wire).expect("parse DataPacket");
-    assert_eq!(parsed_packet.destination_hash, bob_dest.hash);
+    assert_eq!(
+        parsed_packet.target,
+        min_packet::DataTarget::Single(bob_dest.hash)
+    );
 
     let lxmf_bytes_decoded = decrypt(&bob, &parsed_packet.encrypted_token).expect("decrypt");
     assert_eq!(lxmf_bytes_decoded, lxmf_bytes);

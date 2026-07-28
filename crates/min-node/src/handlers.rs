@@ -247,8 +247,13 @@ pub fn handle_incoming_data(
     background_delivery: bool,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
-    let dest_is_delivery = data.destination_hash == *my_lxmf_dest_hash;
-    let dest_is_propagation = my_propagation_dest_hash.is_some_and(|h| data.destination_hash == *h);
+    // Link-адресованные пакеты сюда не относятся — их разбирает
+    // `handle_incoming_link_data`.
+    let Some(dest_hash) = data.target.as_single() else {
+        return out;
+    };
+    let dest_is_delivery = dest_hash == my_lxmf_dest_hash;
+    let dest_is_propagation = my_propagation_dest_hash.is_some_and(|h| dest_hash == h);
     if !dest_is_delivery && !dest_is_propagation {
         return out;
     }
@@ -692,7 +697,10 @@ pub fn handle_incoming_link_data(
     now_ms: i64,
     enforce_stamps: bool,
 ) -> LinkDataOutcome {
-    let link_id = data.destination_hash;
+    let Some(link_id) = data.target.as_link().copied() else {
+        tracing::debug!("DataPacket-over-Link: пакет адресован destination'у, а не линку — игнор");
+        return LinkDataOutcome::default();
+    };
     let Some(key) = registry.derived_key(&link_id) else {
         tracing::debug!(
             link_id = %hex::encode(link_id),
