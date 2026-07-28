@@ -13,7 +13,7 @@
 //! `tests/interop/verify_link_proof.py`.
 
 use min_crypto::derive_session_key;
-use min_identity::PrivateIdentity;
+use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_packet::link::{
     compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
     MODE_AES256_CBC, RNS_MTU,
@@ -68,7 +68,7 @@ fn main() {
         }
     }
 
-    let dest = parse_hex_array::<16>(&dest_hash.expect("--dest-hash"), "--dest-hash");
+    let dest = parse_hex_array::<ADDRESS_LEN>(&dest_hash.expect("--dest-hash"), "--dest-hash");
     let init_xpub = parse_hex_array::<32>(
         &init_x25519.expect("--initiator-x25519-pub"),
         "--initiator-x25519-pub",

@@ -10,6 +10,7 @@
 //! Тест-support API (как `tcp_server::serve("127.0.0.1:0")`): малый,
 //! pure-tokio, без unsafe — не gate'им фичей.
 
+use min_identity::ADDRESS_LEN;
 use tokio::task::JoinHandle;
 
 use crate::ble::transport_handle::{
@@ -17,8 +18,8 @@ use crate::ble::transport_handle::{
 };
 
 /// Идентичности сторон мок-пары (identity-hash, D2).
-pub const MOCK_PEER_A: [u8; 16] = [0xAA; 16];
-pub const MOCK_PEER_B: [u8; 16] = [0xBB; 16];
+pub const MOCK_PEER_A: [u8; ADDRESS_LEN] = [0xAA; ADDRESS_LEN];
+pub const MOCK_PEER_B: [u8; ADDRESS_LEN] = [0xBB; ADDRESS_LEN];
 
 /// Связанная мок-BLE-пара: A↔B. Каждая сторона видит другую как
 /// подключённого пира; outbound одной = inbound-чанки другой

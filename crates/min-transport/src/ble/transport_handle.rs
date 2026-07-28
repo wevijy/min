@@ -9,6 +9,7 @@
 //! `peers`-cache. Identity-keyed (D2 — пир = 16B identity-hash, НЕ
 //! MAC). Фрагментация = S1 [`crate::ble::fragment`].
 
+use min_identity::ADDRESS_LEN;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
@@ -35,17 +36,20 @@ const BLE_REASM_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 #[derive(Debug)]
 pub enum BleInbound {
     /// Пир подключён, GATT-MTU согласован (D2: peer = identity-hash).
-    PeerConnected { peer: [u8; 16], mtu: u16 },
+    PeerConnected { peer: [u8; ADDRESS_LEN], mtu: u16 },
     /// Пир отключён (все его адреса; identity-level — D2).
-    PeerDisconnected { peer: [u8; 16] },
+    PeerDisconnected { peer: [u8; ADDRESS_LEN] },
     /// Сырой GATT-чанк (после identity-handshake; peer уже известен).
-    Chunk { from: [u8; 16], chunk: Vec<u8> },
+    Chunk {
+        from: [u8; ADDRESS_LEN],
+        chunk: Vec<u8>,
+    },
 }
 
 /// Один outbound-чанк ОТ handle К радио (конкретному пиру).
 #[derive(Debug, Clone)]
 pub struct BleOutbound {
-    pub to: [u8; 16],
+    pub to: [u8; ADDRESS_LEN],
     pub chunk: Vec<u8>,
 }
 
@@ -57,7 +61,7 @@ pub struct BleRadioPort {
 }
 
 /// identity-hash → negotiated GATT-MTU.
-type BlePeers = Arc<RwLock<HashMap<[u8; 16], u16>>>;
+type BlePeers = Arc<RwLock<HashMap<[u8; ADDRESS_LEN], u16>>>;
 
 /// Handle для `node_loop` (через `Iface::Ble`). Send-методы фрагментят
 /// и пушат в outbound; `recv` сливает peer/packet-события.
@@ -167,7 +171,7 @@ impl BleTransportHandle {
 
     /// Фрагментировать пакет под MTU пира и запушить чанки в outbound.
     /// `false` = outbound-канал закрыт (радио отвалилось).
-    async fn send_packet_to(&self, peer: [u8; 16], mtu: u16, bytes: &[u8]) -> bool {
+    async fn send_packet_to(&self, peer: [u8; ADDRESS_LEN], mtu: u16, bytes: &[u8]) -> bool {
         for chunk in BleFragmenter::new(mtu).fragment_packet(bytes) {
             if self
                 .outbound_tx
@@ -184,7 +188,7 @@ impl BleTransportHandle {
 
 impl Transport for BleTransportHandle {
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
-        let snapshot: Vec<([u8; 16], u16)> = {
+        let snapshot: Vec<([u8; ADDRESS_LEN], u16)> = {
             let m = self.peers.read().await;
             m.iter().map(|(p, mtu)| (*p, *mtu)).collect()
         };
@@ -204,7 +208,7 @@ impl Transport for BleTransportHandle {
             TransportAddr::Ble(id) => Some(id),
             _ => None,
         };
-        let snapshot: Vec<([u8; 16], u16)> = {
+        let snapshot: Vec<([u8; ADDRESS_LEN], u16)> = {
             let m = self.peers.read().await;
             m.iter()
                 .filter(|(p, _)| Some(**p) != except_id)

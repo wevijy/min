@@ -16,6 +16,7 @@
 //!   - target row resolved по (peer, lxmf_timestamp_f64) — тот же primary
 //!     primitive что MSGR-REACT/READ.
 
+use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
 use crate::{seal_with, Result, Store, StoreError};
@@ -26,7 +27,7 @@ impl Store {
     /// (0 = target не найден / LWW отсек / deleted state).
     pub fn inbox_set_edit(
         &self,
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         new_content: &[u8],
         edit_at_ms: i64,
@@ -50,7 +51,7 @@ impl Store {
     /// `content` НЕ затирается (carry — tombstone-wipe возможен позже).
     pub fn inbox_set_deleted(
         &self,
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         deleted_at_ms: i64,
     ) -> Result<u64> {
@@ -71,7 +72,7 @@ impl Store {
     /// или ретрансляция от другого устройства). Зеркало `inbox_set_edit`.
     pub fn outbox_set_edit(
         &self,
-        dest_hash: [u8; 16],
+        dest_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         new_content: &[u8],
         edit_at_ms: i64,
@@ -94,7 +95,7 @@ impl Store {
     /// Применить delete к outbox-row.
     pub fn outbox_set_deleted(
         &self,
-        dest_hash: [u8; 16],
+        dest_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         deleted_at_ms: i64,
     ) -> Result<u64> {
@@ -117,7 +118,7 @@ mod tests {
     use super::*;
     use rusqlite::params;
 
-    fn seed_inbox(s: &Store, peer: [u8; 16], ts_f64: f64) {
+    fn seed_inbox(s: &Store, peer: [u8; ADDRESS_LEN], ts_f64: f64) {
         s.conn
             .execute(
                 "INSERT INTO inbox (from_hash, content, received_at_ms, read, lxmf_timestamp_f64) \
@@ -127,7 +128,7 @@ mod tests {
             .unwrap();
     }
 
-    fn seed_outbox(s: &Store, dest: [u8; 16], ts_f64: f64) {
+    fn seed_outbox(s: &Store, dest: [u8; ADDRESS_LEN], ts_f64: f64) {
         s.conn
             .execute(
                 "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
@@ -151,7 +152,7 @@ mod tests {
     #[test]
     fn inbox_edit_writes_content_and_ts_lww_holds() {
         let s = Store::open_in_memory().unwrap();
-        let peer = [0x11u8; 16];
+        let peer = [0x11u8; ADDRESS_LEN];
         let ts = 1000.5;
         seed_inbox(&s, peer, ts);
 
@@ -176,7 +177,7 @@ mod tests {
     #[test]
     fn inbox_delete_sets_deleted_at_and_edit_no_op_after() {
         let s = Store::open_in_memory().unwrap();
-        let peer = [0x22u8; 16];
+        let peer = [0x22u8; ADDRESS_LEN];
         let ts = 50.0;
         seed_inbox(&s, peer, ts);
 
@@ -195,7 +196,7 @@ mod tests {
     #[test]
     fn delete_lww_later_ts_overrides() {
         let s = Store::open_in_memory().unwrap();
-        let peer = [0x33u8; 16];
+        let peer = [0x33u8; ADDRESS_LEN];
         let ts = 10.0;
         seed_inbox(&s, peer, ts);
 
@@ -214,7 +215,7 @@ mod tests {
     #[test]
     fn outbox_edit_mirror_inbox_semantics() {
         let s = Store::open_in_memory().unwrap();
-        let dest = [0x44u8; 16];
+        let dest = [0x44u8; ADDRESS_LEN];
         let ts = 99.99;
         seed_outbox(&s, dest, ts);
 
@@ -230,7 +231,7 @@ mod tests {
     #[test]
     fn no_target_row_returns_zero_no_error() {
         let s = Store::open_in_memory().unwrap();
-        let peer = [0x55u8; 16];
+        let peer = [0x55u8; ADDRESS_LEN];
         // Никаких строк не seed'или.
         assert_eq!(s.inbox_set_edit(peer, 1.0, b"x", 1).unwrap(), 0);
         assert_eq!(s.inbox_set_deleted(peer, 1.0, 1).unwrap(), 0);
@@ -246,7 +247,7 @@ mod tests {
             rand::random::<u64>()
         ));
         let mut s = Store::open(&path, Some([0x66u8; 32])).unwrap();
-        let peer = [0x77u8; 16];
+        let peer = [0x77u8; ADDRESS_LEN];
         seed_inbox(&s, peer, 1.0);
         s.lock();
         assert!(matches!(
@@ -269,7 +270,7 @@ mod tests {
             rand::random::<u64>()
         ));
         let s = Store::open(&path, Some([0x88u8; 32])).unwrap();
-        let peer = [0x99u8; 16];
+        let peer = [0x99u8; ADDRESS_LEN];
         seed_inbox(&s, peer, 1.0);
         s.inbox_set_edit(peer, 1.0, "новое".as_bytes(), 100)
             .unwrap();

@@ -27,6 +27,7 @@
 //! чтобы фото/файл, пришедшие при залоченном DEK, не терялись на drain.
 
 use min_crypto::identity_crypto::{self, IdentityCryptoError};
+use min_identity::ADDRESS_LEN;
 use min_identity::{PrivateIdentity, PublicIdentity};
 use thiserror::Error;
 
@@ -50,7 +51,7 @@ pub enum SpoolError {
 /// content/title/reply_quote/ttl/lxmf_timestamp + inline image/file).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpoolRecord {
-    pub source_hash: [u8; 16],
+    pub source_hash: [u8; ADDRESS_LEN],
     pub title: Option<Vec<u8>>,
     pub content: Vec<u8>,
     pub received_at: i64,
@@ -97,7 +98,7 @@ impl SpoolRecord {
         if ver != SPOOL_VER && ver != SPOOL_VER_LEGACY {
             return Err(SpoolError::BadVersion(ver));
         }
-        let source_hash = c.array16()?;
+        let source_hash = c.address()?;
         let received_at = i64::from_be_bytes(c.take(8)?.try_into().unwrap());
         let lxmf_timestamp = f64::from_be_bytes(c.take(8)?.try_into().unwrap());
         let ttl_secs = if c.u8()? == 1 {
@@ -191,8 +192,9 @@ impl<'a> Cursor<'a> {
     fn u8(&mut self) -> Result<u8, SpoolError> {
         Ok(self.take(1)?[0])
     }
-    fn array16(&mut self) -> Result<[u8; 16], SpoolError> {
-        Ok(self.take(16)?.try_into().unwrap())
+    /// Прочитать адрес ([`ADDRESS_LEN`] байт) — `source_hash` записи.
+    fn address(&mut self) -> Result<[u8; ADDRESS_LEN], SpoolError> {
+        Ok(self.take(ADDRESS_LEN)?.try_into().unwrap())
     }
     fn u32_len(&mut self) -> Result<usize, SpoolError> {
         Ok(u32::from_be_bytes(self.take(4)?.try_into().unwrap()) as usize)
@@ -230,7 +232,7 @@ mod tests {
         rq: Option<&[u8]>,
     ) -> SpoolRecord {
         SpoolRecord {
-            source_hash: [0xAB; 16],
+            source_hash: [0xAB; ADDRESS_LEN],
             title: title.map(|t| t.to_vec()),
             content: content.to_vec(),
             received_at: 1_700_000_000_123,

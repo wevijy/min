@@ -9,6 +9,7 @@
 //! `Err`/`Ok(None)` вместо panic'а на crafted ciphertext, и сессия
 //! остаётся usable для следующего валидного сообщения.
 
+use min_identity::ADDRESS_LEN;
 use min_node::group_session::GroupRegistry;
 use min_ratchet::{Identity, Session};
 
@@ -75,7 +76,7 @@ fn registry_apply_commit_recovers_from_openmls_panic() {
 
     let mut reg = GroupRegistry::new();
     // Owner-only группа (нулевой initial_members — pending_invites пуст).
-    let initial_members: [[u8; 16]; 0] = [];
+    let initial_members: [[u8; ADDRESS_LEN]; 0] = [];
     let _gid = reg
         .create_group(&me, &initial_members, &mut store, 0)
         .expect("create_group");
@@ -85,7 +86,12 @@ fn registry_apply_commit_recovers_from_openmls_panic() {
     // не panic. Оборачиваем выполнение в catch_unwind, чтобы test'овый
     // harness падал именно на этом utверждении.
     let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        reg.apply_commit_for_group(&[0u8; 4], &[0u8; 16], &[0u8; 16], &mut store)
+        reg.apply_commit_for_group(
+            &[0u8; 4],
+            &[0u8; ADDRESS_LEN],
+            &[0u8; ADDRESS_LEN],
+            &mut store,
+        )
     }));
     assert!(
         panic_result.is_ok(),

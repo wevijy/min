@@ -8,6 +8,7 @@
 //!
 //! Index не нужен дольше 5 минут — за это время PROOF либо пришёл, либо потерян.
 
+use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
 use crate::{Result, Store};
@@ -21,7 +22,7 @@ impl Store {
         &self,
         packet_hash: [u8; 16],
         outbox_id: i64,
-        dest_hash: [u8; 16],
+        dest_hash: [u8; ADDRESS_LEN],
         now_ms: i64,
     ) -> Result<()> {
         self.conn.execute(
@@ -64,9 +65,11 @@ mod tests {
     #[test]
     fn record_and_lookup() {
         let store = Store::open_in_memory().unwrap();
-        let outbox_id = store.outbox_insert([0xAA; 16], b"x", 1000).unwrap();
+        let outbox_id = store
+            .outbox_insert([0xAA; ADDRESS_LEN], b"x", 1000)
+            .unwrap();
         store
-            .proof_record_outgoing([0x42; 16], outbox_id, [0xAA; 16], 2000)
+            .proof_record_outgoing([0x42; 16], outbox_id, [0xAA; ADDRESS_LEN], 2000)
             .unwrap();
         let found = store.proof_lookup([0x42; 16]).unwrap();
         assert_eq!(found, Some(outbox_id));
@@ -77,12 +80,12 @@ mod tests {
     #[test]
     fn gc_removes_old_records() {
         let store = Store::open_in_memory().unwrap();
-        let outbox_id = store.outbox_insert([1; 16], b"x", 0).unwrap();
+        let outbox_id = store.outbox_insert([1; ADDRESS_LEN], b"x", 0).unwrap();
         store
-            .proof_record_outgoing([1; 16], outbox_id, [1; 16], 1_000)
+            .proof_record_outgoing([1; 16], outbox_id, [1; ADDRESS_LEN], 1_000)
             .unwrap();
         store
-            .proof_record_outgoing([2; 16], outbox_id, [1; 16], 1_000_000)
+            .proof_record_outgoing([2; 16], outbox_id, [1; ADDRESS_LEN], 1_000_000)
             .unwrap();
         // now=1_000_000 → cutoff = now - TTL = 700_000.
         // sent=1_000 < 700_000 → выпадает; sent=1_000_000 не < 700_000 → остаётся.
@@ -97,9 +100,9 @@ mod tests {
     fn outbox_cascade_drops_proof_rows() {
         // FOREIGN KEY ON DELETE CASCADE → удаление outbox row уносит proof_index rows.
         let store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"x", 0).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"x", 0).unwrap();
         store
-            .proof_record_outgoing([7; 16], id, [1; 16], 100)
+            .proof_record_outgoing([7; 16], id, [1; ADDRESS_LEN], 100)
             .unwrap();
         store
             .conn

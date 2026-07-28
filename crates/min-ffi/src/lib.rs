@@ -20,12 +20,13 @@
 //! context (например, из Kotlin coroutine) приводит к панике
 //! `Cannot drop a runtime in a context where blocking is not allowed`.
 
+use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use min_crypto::{at_rest, backup, recovery};
 use min_identity::storage::{save_identity, StorageError};
-use min_identity::{mnemonic, Destination, PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
+use min_identity::{mnemonic, Destination, PrivateIdentity, PublicIdentity};
 use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
     SendStatus as CoreSendStatus,
@@ -4217,32 +4218,32 @@ fn fmt_transport_addr(addr: &TransportAddr) -> String {
     }
 }
 
-/// Распарсить hex-строку destination_hash в `[u8; 16]`. Ошибка → `InvalidArgument`.
-fn parse_dest_hash(hex_str: &str) -> Result<[u8; TRUNCATED_HASH_LEN], FfiError> {
+/// Распарсить hex-строку destination_hash в `[u8; ADDRESS_LEN]`. Ошибка → `InvalidArgument`.
+fn parse_dest_hash(hex_str: &str) -> Result<[u8; ADDRESS_LEN], FfiError> {
     let bytes = hex::decode(hex_str.trim())
         .map_err(|e| FfiError::InvalidArgument(format!("recipient_hash not valid hex: {e}")))?;
-    if bytes.len() != TRUNCATED_HASH_LEN {
+    if bytes.len() != ADDRESS_LEN {
         return Err(FfiError::InvalidArgument(format!(
-            "recipient_hash must be {TRUNCATED_HASH_LEN} bytes ({} hex chars), got {} bytes",
-            TRUNCATED_HASH_LEN * 2,
+            "recipient_hash must be {ADDRESS_LEN} bytes ({} hex chars), got {} bytes",
+            ADDRESS_LEN * 2,
             bytes.len()
         )));
     }
-    let mut out = [0u8; TRUNCATED_HASH_LEN];
+    let mut out = [0u8; ADDRESS_LEN];
     out.copy_from_slice(&bytes);
     Ok(out)
 }
 
 /// Шаг 6 S3: валидировать сырой BLE peer-id (Kotlin шлёт `Vec<u8>`) —
-/// ровно `TRUNCATED_HASH_LEN` (16) байт identity-hash (D2).
-fn ble_peer_id(bytes: &[u8]) -> Result<[u8; TRUNCATED_HASH_LEN], FfiError> {
-    if bytes.len() != TRUNCATED_HASH_LEN {
+/// ровно [`ADDRESS_LEN`] байт identity-hash (D2).
+fn ble_peer_id(bytes: &[u8]) -> Result<[u8; ADDRESS_LEN], FfiError> {
+    if bytes.len() != ADDRESS_LEN {
         return Err(FfiError::InvalidArgument(format!(
-            "ble peer_id must be {TRUNCATED_HASH_LEN} bytes, got {}",
+            "ble peer_id must be {ADDRESS_LEN} bytes, got {}",
             bytes.len()
         )));
     }
-    let mut out = [0u8; TRUNCATED_HASH_LEN];
+    let mut out = [0u8; ADDRESS_LEN];
     out.copy_from_slice(bytes);
     Ok(out)
 }

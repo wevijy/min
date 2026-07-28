@@ -7,6 +7,7 @@
 //! известным `derived_key`, payload Token-шифруется этим ключом — точный
 //! wire-путь `node_loop` для Link-data.
 
+use min_identity::ADDRESS_LEN;
 use std::time::{Duration, Instant};
 
 use min_crypto::encrypt as identity_encrypt;
@@ -55,7 +56,7 @@ fn batch_datapacket(messages: &[Vec<u8>]) -> DataPacket {
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 
-fn two_msgs_for(bob: &PrivateIdentity) -> ([u8; 16], Vec<Vec<u8>>) {
+fn two_msgs_for(bob: &PrivateIdentity) -> ([u8; ADDRESS_LEN], Vec<Vec<u8>>) {
     let alice = PrivateIdentity::generate();
     let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
         .unwrap()
@@ -183,7 +184,7 @@ fn delivery_link_data_does_not_ingest() {
 /// (как клиент шлёт propagation-push: тот же конверт что обычный LXMF send).
 fn prop_datapacket(
     node: &PrivateIdentity,
-    node_prop_hash: [u8; 16],
+    node_prop_hash: [u8; ADDRESS_LEN],
     plaintext: &[u8],
 ) -> DataPacket {
     let envelope = identity_encrypt(&node.public(), plaintext);

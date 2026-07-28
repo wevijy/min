@@ -2,7 +2,7 @@
 //!
 //! Wire-формат (WIRE-CRYPTO-2 S3 cutover):
 //! ```text
-//! 0xC0 || ver(2) || dest_hash(16) || eph_pub(32) || aead_wire
+//! 0xC0 || ver(2) || dest_hash(DEST_HASH_LEN) || eph_pub(32) || aead_wire
 //! ```
 //! Где `aead_wire = aead::seal(XChaChaPqHybrid, key32, aad=eph_pub, batch)` =
 //! `suite_tag(1) ‖ nonce(24) ‖ ct ‖ poly1305_tag(16)` под per-recipient
@@ -43,9 +43,12 @@ const KDF_INFO: &[u8] = b"min-prop-envelope-aead-v2";
 /// suite этого конверта (max-security cutover).
 const SUITE: CryptoSuite = CryptoSuite::XChaChaPqHybrid;
 
-const DEST_HASH_LEN: usize = 16;
+/// Ширина `dest_hash` в propagation-конверте = ширина адреса
+/// ([`min_identity::ADDRESS_LEN`]); держится локальной константой, чтобы
+/// wire-layout читался без прыжка в другой крейт.
+const DEST_HASH_LEN: usize = min_identity::ADDRESS_LEN;
 const EPH_PUB_LEN: usize = 32;
-/// Минимальная длина wire-заголовка: prefix(1) + ver(1) + dest_hash(16) +
+/// Минимальная длина wire-заголовка: prefix(1) + ver(1) + dest_hash(DEST_HASH_LEN) +
 /// eph_pub(32). Token-bytes (iv+ct+hmac) идут следом — минимум 48B для
 /// нулевого plaintext (block-padding всегда добавляет ≥16).
 pub const PROPAGATION_ENVELOPE_HEADER_LEN: usize = 1 + 1 + DEST_HASH_LEN + EPH_PUB_LEN;
@@ -188,9 +191,10 @@ pub fn open_envelope(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use min_identity::ADDRESS_LEN;
 
-    fn dest_hash(b: u8) -> [u8; 16] {
-        [b; 16]
+    fn dest_hash(b: u8) -> [u8; ADDRESS_LEN] {
+        [b; ADDRESS_LEN]
     }
 
     #[test]

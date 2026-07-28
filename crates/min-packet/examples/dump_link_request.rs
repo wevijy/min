@@ -11,6 +11,7 @@
 //!     [--no-signalling]
 //! ```
 
+use min_identity::ADDRESS_LEN;
 use min_packet::link::{compute_link_id, signalling_bytes, LinkRequest, MODE_AES256_CBC, RNS_MTU};
 
 fn parse_hex_array<const N: usize>(s: &str, label: &str) -> [u8; N] {
@@ -57,7 +58,7 @@ fn main() {
         }
     }
 
-    let dest = parse_hex_array::<16>(&dest_hash.expect("--dest-hash"), "--dest-hash");
+    let dest = parse_hex_array::<ADDRESS_LEN>(&dest_hash.expect("--dest-hash"), "--dest-hash");
     let xpub = parse_hex_array::<32>(&x25519_pub.expect("--x25519-pub"), "--x25519-pub");
     let edpub = parse_hex_array::<32>(&ed25519_pub.expect("--ed25519-pub"), "--ed25519-pub");
 

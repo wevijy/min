@@ -9,6 +9,7 @@
 //! Требования к рантайму — те же, что у всего крейта: current-thread +
 //! `start_paused = true` (см. crate-level docs).
 
+use min_identity::ADDRESS_LEN;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -59,7 +60,7 @@ pub struct SpawnArgs<'a> {
 pub struct SimNodeHandle {
     pub id: NodeId,
     /// LXMF delivery dest-hash узла (адресат для `SendLxmf`).
-    pub dest_hash: [u8; 16],
+    pub dest_hash: [u8; ADDRESS_LEN],
     pub cmd_tx: mpsc::Sender<NodeCommand>,
     pub cancel: CancellationToken,
     pub join: JoinHandle<anyhow::Result<()>>,
@@ -199,7 +200,11 @@ fn spawn_schedule_executor(net: &SimNet, scenario: &Scenario) -> anyhow::Result<
 
 /// `NodeCommand::SendLxmf` с минимальным набором полей (без вложений/
 /// каналов) — общий конструктор для workload'а и ручных тестов.
-pub fn plain_send_lxmf(send_id: &str, recipient_hash: [u8; 16], content: Vec<u8>) -> NodeCommand {
+pub fn plain_send_lxmf(
+    send_id: &str,
+    recipient_hash: [u8; ADDRESS_LEN],
+    content: Vec<u8>,
+) -> NodeCommand {
     NodeCommand::SendLxmf {
         send_id: send_id.to_string(),
         recipient_hash,

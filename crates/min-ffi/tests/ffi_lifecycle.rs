@@ -5,6 +5,7 @@
 //! `NodeApi::new` создаёт свой Tokio runtime, и вызов из tokio-context
 //! ломается ошибкой "Cannot start a runtime from within a runtime".
 
+use min_identity::ADDRESS_LEN;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -121,8 +122,8 @@ fn lifecycle_start_announce_recv_stop_restart() {
             } = ev
             {
                 assert_eq!(app_data, "bob-mobile");
-                assert_eq!(identity_hash_hex.len(), 32);
-                assert_eq!(destination_hash_hex.len(), 32);
+                assert_eq!(identity_hash_hex.len(), ADDRESS_LEN * 2);
+                assert_eq!(destination_hash_hex.len(), ADDRESS_LEN * 2);
                 got_announce = true;
                 break;
             }
@@ -656,7 +657,7 @@ retries = 1
         .unwrap();
 
         // Случайный destination_hash — никто его не объявлял, path-table пуст.
-        let random_dest = "0123456789abcdef0123456789abcdef".to_string();
+        let random_dest = "0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
         let send_id = api
             .send_lxmf(
                 None,
@@ -751,7 +752,7 @@ retries = 1
         .unwrap();
 
         // Один и тот же неизвестный destination для обоих сообщений.
-        let dest = "0123456789abcdef0123456789abcdef".to_string();
+        let dest = "0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
         let send_id_a = api
             .send_lxmf(
                 None,
@@ -865,7 +866,7 @@ tick_interval_secs = 1
         .await
         .unwrap();
 
-        let random_dest = "0123456789abcdef0123456789abcdef".to_string();
+        let random_dest = "0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
         let send_id = api
             .send_lxmf(
                 None,
@@ -937,7 +938,9 @@ fn send_lxmf_when_idle_returns_not_running() {
         let err = api
             .send_lxmf(
                 None,
-                "00112233445566778899aabbccddeeff".to_string(),
+                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+                    [..ADDRESS_LEN * 2]
+                    .to_string(),
                 "".to_string(),
                 "x".to_string(),
                 None,
@@ -1027,7 +1030,7 @@ fn send_lxmf_rejects_bad_recipient_hash() {
 fn inject_in_flight_outbox_row(
     config_dir: &Path,
     identity_name: &str,
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     payload: &[u8],
     send_id: &str,
 ) -> i64 {
@@ -1053,7 +1056,7 @@ fn seed_known_dest(
     config_dir: &Path,
     identity_name: &str,
     identity_pub: Vec<u8>,
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
 ) {
     let store_dir = config_dir.join(identity_name);
     std::fs::create_dir_all(&store_dir).unwrap();
@@ -1071,11 +1074,11 @@ fn seed_known_dest(
         .unwrap();
 }
 
-/// Декодировать FFI hex-полей IdentityInfo в `[u8; 16]` (destination_hash)
+/// Декодировать FFI hex-полей IdentityInfo в `[u8; ADDRESS_LEN]` (destination_hash)
 /// и `PublicIdentity` (по 64 byte public_key_hex).
-fn decode_identity_info(info: &min_ffi::IdentityInfo) -> ([u8; 16], PublicIdentity) {
+fn decode_identity_info(info: &min_ffi::IdentityInfo) -> ([u8; ADDRESS_LEN], PublicIdentity) {
     let dest_bytes = hex::decode(&info.destination_hash_hex).unwrap();
-    let mut dest = [0u8; 16];
+    let mut dest = [0u8; ADDRESS_LEN];
     dest.copy_from_slice(&dest_bytes);
     // S8c: реконструируем BOUND identity (с ML-DSA pub) из hybrid hex, чтобы
     // pub_id.hash() == binding-адрес и hybrid_bytes() был доступен для seed.
@@ -1236,7 +1239,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     let store = Store::open(&store_path, None).unwrap();
     let now_ms = min_store::now_ms();
     let outbox_id = store
-        .outbox_insert([0xAA; 16], b"legacy payload", now_ms)
+        .outbox_insert([0xAA; ADDRESS_LEN], b"legacy payload", now_ms)
         .unwrap();
     // Подделываем in_flight для симуляции pre-restart in_flight выхода.
     assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
@@ -1345,12 +1348,12 @@ fn history_returns_merged_inbox_outbox_sorted() {
     {
         let store = Store::open(store_dir.join("messages.db"), None).unwrap();
         store
-            .inbox_insert([1u8; 16], Some(b"t-in"), b"hello-in", 1000)
+            .inbox_insert([1u8; ADDRESS_LEN], Some(b"t-in"), b"hello-in", 1000)
             .unwrap();
         store
             .outbox_insert_with_send_id(
                 "sid-a",
-                [2u8; 16],
+                [2u8; ADDRESS_LEN],
                 b"wire",
                 Some(b"t-out"),
                 b"hello-out",
@@ -1365,7 +1368,7 @@ fn history_returns_merged_inbox_outbox_sorted() {
     // Отсортировано по timestamp ASC: inbox(1000) затем outbox(2000).
     let inb = &items[0];
     assert!(!inb.mine);
-    assert_eq!(inb.peer_hash_hex, "01".repeat(16));
+    assert_eq!(inb.peer_hash_hex, "01".repeat(ADDRESS_LEN));
     assert_eq!(inb.text, "hello-in");
     assert_eq!(inb.title.as_deref(), Some("t-in"));
     assert_eq!(inb.timestamp_ms, 1000);
@@ -1375,7 +1378,7 @@ fn history_returns_merged_inbox_outbox_sorted() {
 
     let out = &items[1];
     assert!(out.mine);
-    assert_eq!(out.peer_hash_hex, "02".repeat(16));
+    assert_eq!(out.peer_hash_hex, "02".repeat(ADDRESS_LEN));
     assert_eq!(out.text, "hello-out");
     assert_eq!(out.title.as_deref(), Some("t-out"));
     assert_eq!(out.timestamp_ms, 2000);
@@ -1394,16 +1397,18 @@ fn history_skips_legacy_null_content_outbox_row() {
     {
         let store = Store::open(store_dir.join("messages.db"), None).unwrap();
         // Legacy: outbox без plaintext (content NULL) — должна быть исключена.
-        store.outbox_insert([9u8; 16], b"legacy-wire", 500).unwrap();
+        store
+            .outbox_insert([9u8; ADDRESS_LEN], b"legacy-wire", 500)
+            .unwrap();
         // v3: с plaintext — должна попасть.
         store
-            .outbox_insert_with_send_id("sid-v3", [7u8; 16], b"wire", None, b"kept", 1500)
+            .outbox_insert_with_send_id("sid-v3", [7u8; ADDRESS_LEN], b"wire", None, b"kept", 1500)
             .unwrap();
     }
 
     let items = api.history("bob".to_string(), 100).unwrap();
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].peer_hash_hex, "07".repeat(16));
+    assert_eq!(items[0].peer_hash_hex, "07".repeat(ADDRESS_LEN));
     assert_eq!(items[0].text, "kept");
     assert!(items[0].title.is_none());
 

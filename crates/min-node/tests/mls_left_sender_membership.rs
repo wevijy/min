@@ -17,6 +17,7 @@
 //! - forge: посторонний dest_hash+identity_hash (не owner, не в map) → drop.
 //! - forge для unknown group_id: am_member_of fail-early → drop.
 
+use min_identity::ADDRESS_LEN;
 use min_node::group_session::GroupRegistry;
 
 fn make_store(tag: &str) -> min_store::Store {
@@ -34,10 +35,10 @@ fn make_store(tag: &str) -> min_store::Store {
 
 /// LXMF dest_hash для `me` — зеркало приватного хелпера в `node.rs` /
 /// `group_session.rs` для производства dest_hash вне registry'а.
-fn lxmf_dest_for(me: &min_identity::PrivateIdentity) -> [u8; 16] {
+fn lxmf_dest_for(me: &min_identity::PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
         .map(|d| d.hash)
-        .unwrap_or([0u8; 16])
+        .unwrap_or([0u8; ADDRESS_LEN])
 }
 
 /// Зеркало policy-проверки из `node.rs` (F8 S2 + SEC-1 F8) — изолированная
@@ -46,8 +47,8 @@ fn lxmf_dest_for(me: &min_identity::PrivateIdentity) -> [u8; 16] {
 fn mls_left_check_passes(
     reg: &GroupRegistry,
     group_id: &[u8],
-    sender_dest: &[u8; 16],
-    sender_identity_hash: &[u8; 16],
+    sender_dest: &[u8; ADDRESS_LEN],
+    sender_identity_hash: &[u8; ADDRESS_LEN],
 ) -> bool {
     if !reg.am_member_of(group_id) {
         return false; // не наша группа — drop (forge-protection)
@@ -149,14 +150,14 @@ fn forge_path_non_member_mls_left_rejected() {
     let mut alice_store = make_store("forge");
     let mut alice_reg = GroupRegistry::new();
 
-    let initial_members: [[u8; 16]; 0] = [];
+    let initial_members: [[u8; ADDRESS_LEN]; 0] = [];
     let gid = alice_reg
         .create_group(&alice, &initial_members, &mut alice_store, 0)
         .expect("create_group");
 
     // Attacker = валидный LXMF-узел, но не член группы.
-    let attacker_dest = [0xAAu8; 16];
-    let attacker_id = [0xBBu8; 16];
+    let attacker_dest = [0xAAu8; ADDRESS_LEN];
+    let attacker_id = [0xBBu8; ADDRESS_LEN];
     assert!(
         !alice_reg.is_member(&gid, &attacker_dest, &attacker_id),
         "attacker не в roster ни по dest_hash, ни по identity_hash"
@@ -185,14 +186,14 @@ fn unknown_group_id_rejected_early() {
     let mut alice_store = make_store("unknown");
     let mut alice_reg = GroupRegistry::new();
 
-    let initial_members: [[u8; 16]; 0] = [];
+    let initial_members: [[u8; ADDRESS_LEN]; 0] = [];
     let _gid = alice_reg
         .create_group(&alice, &initial_members, &mut alice_store, 0)
         .expect("create_group");
 
     let unknown_gid = b"unknown-group-id";
-    let attacker_dest = [0xBBu8; 16];
-    let attacker_id = [0xCCu8; 16];
+    let attacker_dest = [0xBBu8; ADDRESS_LEN];
+    let attacker_id = [0xCCu8; ADDRESS_LEN];
     assert!(
         !mls_left_check_passes(&alice_reg, unknown_gid, &attacker_dest, &attacker_id),
         "mls_left для unknown group_id — drop (am_member_of fail-early)"

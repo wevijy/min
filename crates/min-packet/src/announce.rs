@@ -39,8 +39,8 @@
 //! Hard-cutover: формат НЕ совместим с python-rns (ноль пользователей).
 
 use min_identity::{
-    mldsa_verify, Destination, PrivateIdentity, PublicIdentity, ML_DSA_65_PUB_LEN,
-    ML_DSA_65_SIG_LEN, NAME_HASH_LEN, TRUNCATED_HASH_LEN,
+    mldsa_verify, Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, ML_DSA_65_PUB_LEN,
+    ML_DSA_65_SIG_LEN, NAME_HASH_LEN,
 };
 use thiserror::Error;
 
@@ -57,7 +57,7 @@ pub const CONTEXT_PATH_RESPONSE: u8 = 0x0B;
 /// (ML-DSA pubkey) +3309 (ML-DSA sig) к классическому payload.
 pub const MIN_ANNOUNCE_LEN_HEADER1: usize = 1
     + 1
-    + TRUNCATED_HASH_LEN
+    + ADDRESS_LEN
     + 1
     + PUBLIC_KEY_LEN
     + ML_DSA_65_PUB_LEN
@@ -67,13 +67,13 @@ pub const MIN_ANNOUNCE_LEN_HEADER1: usize = 1
     + ML_DSA_65_SIG_LEN;
 /// Минимальный размер announce-пакета HEADER_2 (с transport_id) без app_data:
 /// HEADER_1 минимум + 16 байт transport_id = 183 байт.
-pub const MIN_ANNOUNCE_LEN_HEADER2: usize = MIN_ANNOUNCE_LEN_HEADER1 + TRUNCATED_HASH_LEN;
+pub const MIN_ANNOUNCE_LEN_HEADER2: usize = MIN_ANNOUNCE_LEN_HEADER1 + ADDRESS_LEN;
 /// Алиас для обратной совместимости — равен HEADER_1 минимуму.
 pub const MIN_ANNOUNCE_LEN: usize = MIN_ANNOUNCE_LEN_HEADER1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnnouncePacket {
-    pub destination_hash: [u8; TRUNCATED_HASH_LEN],
+    pub destination_hash: [u8; ADDRESS_LEN],
     pub public_key: [u8; PUBLIC_KEY_LEN],
     /// S8b: ML-DSA-65 публичный ключ (TOFU), аутентифицируется `signature`.
     pub mldsa_public: [u8; ML_DSA_65_PUB_LEN],
@@ -87,7 +87,7 @@ pub struct AnnouncePacket {
     pub hops: u8,
     /// Transport id релея — присутствует только если пакет пришёл с HEADER_2.
     /// При сериализации через `to_bytes()` мы всегда выдаём HEADER_1 (исходящий announce без relay).
-    pub transport_id: Option<[u8; TRUNCATED_HASH_LEN]>,
+    pub transport_id: Option<[u8; ADDRESS_LEN]>,
     /// `true`, если announce был получен с `context = PATH_RESPONSE (0x0B)` —
     /// это ответ узла-relay на path-request от нас. Wire-format идентичен обычному announce.
     pub is_path_response: bool,
@@ -156,11 +156,7 @@ impl AnnouncePacket {
     pub fn to_bytes(&self) -> Vec<u8> {
         let (header_type, transport_type, extra) = match self.transport_id {
             None => (HeaderType::Header1, TransportType::Broadcast, 0),
-            Some(_) => (
-                HeaderType::Header2,
-                TransportType::Transport,
-                TRUNCATED_HASH_LEN,
-            ),
+            Some(_) => (HeaderType::Header2, TransportType::Transport, ADDRESS_LEN),
         };
         let flags = PacketFlags {
             header_type,
@@ -222,15 +218,15 @@ impl AnnouncePacket {
                         min: MIN_ANNOUNCE_LEN_HEADER2,
                     });
                 }
-                let mut tid = [0u8; TRUNCATED_HASH_LEN];
-                tid.copy_from_slice(&buf[2..2 + TRUNCATED_HASH_LEN]);
-                (Some(tid), 2 + TRUNCATED_HASH_LEN)
+                let mut tid = [0u8; ADDRESS_LEN];
+                tid.copy_from_slice(&buf[2..2 + ADDRESS_LEN]);
+                (Some(tid), 2 + ADDRESS_LEN)
             }
         };
 
-        let mut destination_hash = [0u8; TRUNCATED_HASH_LEN];
-        destination_hash.copy_from_slice(&buf[cursor..cursor + TRUNCATED_HASH_LEN]);
-        cursor += TRUNCATED_HASH_LEN;
+        let mut destination_hash = [0u8; ADDRESS_LEN];
+        destination_hash.copy_from_slice(&buf[cursor..cursor + ADDRESS_LEN]);
+        cursor += ADDRESS_LEN;
 
         let context_byte = buf[cursor];
         let is_path_response = match context_byte {
@@ -338,7 +334,7 @@ pub enum AnnounceVerifyError {
 /// `build` и `verify`): `dest_hash || pubkey || mldsa_pub || name_hash ||
 /// random_hash || app_data`.
 fn build_signed_data(
-    destination_hash: &[u8; TRUNCATED_HASH_LEN],
+    destination_hash: &[u8; ADDRESS_LEN],
     public_key: &[u8; PUBLIC_KEY_LEN],
     mldsa_public: &[u8; ML_DSA_65_PUB_LEN],
     name_hash: &[u8; NAME_HASH_LEN],
@@ -346,7 +342,7 @@ fn build_signed_data(
     app_data: &[u8],
 ) -> Vec<u8> {
     let mut signed = Vec::with_capacity(
-        TRUNCATED_HASH_LEN
+        ADDRESS_LEN
             + PUBLIC_KEY_LEN
             + ML_DSA_65_PUB_LEN
             + NAME_HASH_LEN
@@ -364,15 +360,15 @@ fn build_signed_data(
 
 fn compute_destination_hash_from_parts(
     name_hash: &[u8; NAME_HASH_LEN],
-    identity_hash: &[u8; TRUNCATED_HASH_LEN],
-) -> [u8; TRUNCATED_HASH_LEN] {
+    identity_hash: &[u8; ADDRESS_LEN],
+) -> [u8; ADDRESS_LEN] {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(name_hash);
     hasher.update(identity_hash);
     let digest = hasher.finalize();
-    let mut out = [0u8; TRUNCATED_HASH_LEN];
-    out.copy_from_slice(&digest[..TRUNCATED_HASH_LEN]);
+    let mut out = [0u8; ADDRESS_LEN];
+    out.copy_from_slice(&digest[..ADDRESS_LEN]);
     out
 }
 
@@ -542,7 +538,7 @@ mod tests {
         announce.is_path_response = true;
         let bytes = announce.to_bytes();
         // context-байт после flags(1) + hops(1) + dest_hash(16) = offset 18.
-        assert_eq!(bytes[1 + 1 + TRUNCATED_HASH_LEN], CONTEXT_PATH_RESPONSE);
+        assert_eq!(bytes[1 + 1 + ADDRESS_LEN], CONTEXT_PATH_RESPONSE);
 
         let parsed = AnnouncePacket::from_bytes(&bytes).unwrap();
         assert!(parsed.is_path_response);
@@ -559,7 +555,7 @@ mod tests {
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
         let announce = AnnouncePacket::build(&id, &dest, make_random_hash(10), b"");
         let mut bytes = announce.to_bytes();
-        bytes[1 + 1 + TRUNCATED_HASH_LEN] = 0x42; // неизвестный context
+        bytes[1 + 1 + ADDRESS_LEN] = 0x42; // неизвестный context
         assert!(matches!(
             AnnouncePacket::from_bytes(&bytes),
             Err(AnnounceParseError::UnexpectedContext(0x42))

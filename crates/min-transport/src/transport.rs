@@ -7,6 +7,7 @@
 //! [`tcp_server::ServerHandle`]: crate::tcp_server::ServerHandle
 //! [`auto_iface::AutoInterfaceHandle`]: crate::auto_iface::AutoInterfaceHandle
 
+use min_identity::ADDRESS_LEN;
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr};
 
@@ -27,7 +28,7 @@ pub enum TransportAddr {
     /// BLE-пир (Шаг 6). Ключ = 16-байтовый identity-hash, НЕ MAC/RPA
     /// (D2: ble-reticulum ключует `spawned_interfaces[id_hash]`;
     /// MAC-ротация решается Kotlin-стороной, в Rust не протекает).
-    Ble([u8; 16]),
+    Ble([u8; ADDRESS_LEN]),
 }
 
 /// Событие, прилетевшее наверх в `node_loop` от транспорта.

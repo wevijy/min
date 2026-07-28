@@ -8,6 +8,7 @@
 //! transport recv, реальные сокеты) = A4c; здесь — протокол-логика на
 //! реальных примитивах через in-memory обмен байтами.
 
+use min_identity::ADDRESS_LEN;
 use std::time::Instant;
 
 use min_crypto::cookie;
@@ -25,7 +26,7 @@ const RNS_MTU: usize = 500;
 /// `TransportAddr` инициатора, как его наблюдает responder (anti-amplification
 /// привязка cookie — R2: к transport-observed source, не к payload-addr).
 fn initiator_addr() -> TransportAddr {
-    TransportAddr::Ble([0x1A; 16])
+    TransportAddr::Ble([0x1A; ADDRESS_LEN])
 }
 
 /// Сериализовать addr в байты для cookie-MAC (в реале — то, по чему
@@ -70,7 +71,7 @@ fn pq_link_full_pipeline_matching_base() {
     let responder = PrivateIdentity::generate();
     let responder_lt_pub = responder.public().to_bytes();
     let built = build_pq_link_request(
-        [0x42; 16],
+        [0x42; ADDRESS_LEN],
         responder_lt_pub,
         Some(Box::new(responder.mldsa_public_bytes())),
     );
@@ -109,7 +110,7 @@ fn pq_link_full_pipeline_matching_base() {
     // ── A1 фрагментация LP → A2 guard reassembly у инициатора ───────────
     let lp_frags = fr.fragment(HS_ID, &lp_wire);
     let mut init_guard = PreauthGuard::new();
-    let resp_addr = TransportAddr::Ble([0x2B; 16]);
+    let resp_addr = TransportAddr::Ble([0x2B; ADDRESS_LEN]);
     let lp_bytes = reassemble(&mut init_guard, &lp_frags, resp_addr, now);
     let lp_parsed = LinkProof::from_bytes(&lp_bytes).expect("parse LP");
     assert!(
@@ -137,7 +138,7 @@ fn tampered_lp_fragment_rejected_at_finish() {
     let fr = PreauthFragmenter::new(RNS_MTU);
     let responder = PrivateIdentity::generate();
     let built = build_pq_link_request(
-        [0x42; 16],
+        [0x42; ADDRESS_LEN],
         responder.public().to_bytes(),
         Some(Box::new(responder.mldsa_public_bytes())),
     );
@@ -153,7 +154,7 @@ fn tampered_lp_fragment_rejected_at_finish() {
 
     let lp_frags = fr.fragment(HS_ID, &lp_wire);
     let mut init_guard = PreauthGuard::new();
-    let resp_addr = TransportAddr::Ble([0x2B; 16]);
+    let resp_addr = TransportAddr::Ble([0x2B; ADDRESS_LEN]);
     let lp_bytes = reassemble(&mut init_guard, &lp_frags, resp_addr, now);
     let lp_parsed = LinkProof::from_bytes(&lp_bytes).expect("parse LP");
     // ML-DSA подпись испорчена ⇒ verify против bound ML-DSA pub не проходит.

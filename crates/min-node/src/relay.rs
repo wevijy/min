@@ -12,6 +12,8 @@
 //! Pure logic — без сокетов, без I/O, без tokio. Caller вызывает helpers,
 //! применяет (или нет) выводы, шлёт через `ServerSender::broadcast_except`.
 
+use min_identity::{ADDRESS_LEN, TRUNCATED_HASH_LEN};
+use min_packet::TAG_LEN;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -68,7 +70,7 @@ pub const REVERSE_PATH_CAP: usize = 4096;
 
 /// Кеш `(target_hash, tag) → first_seen` для anti-loop path-request.
 pub struct TagCache {
-    seen: HashMap<([u8; 16], [u8; 16]), Instant>,
+    seen: HashMap<([u8; ADDRESS_LEN], [u8; TAG_LEN]), Instant>,
     ttl: Duration,
 }
 
@@ -93,7 +95,12 @@ impl TagCache {
 
     /// Записать `(target, tag)` как seen. Возвращает `true` если это новая запись
     /// (caller должен форвардить), `false` если дубликат в окне.
-    pub fn try_record(&mut self, target: [u8; 16], tag: [u8; 16], now: Instant) -> bool {
+    pub fn try_record(
+        &mut self,
+        target: [u8; ADDRESS_LEN],
+        tag: [u8; TAG_LEN],
+        now: Instant,
+    ) -> bool {
         self.gc(now);
         let key = (target, tag);
         if self.seen.contains_key(&key) {
@@ -144,7 +151,8 @@ impl TagCache {
 /// ключуется одним хешем и учитывает `hops`.
 pub struct PacketDedup {
     /// `packet_hash → (минимальный виденный hops, когда последний раз релеили)`.
-    seen: HashMap<[u8; 16], (u8, Instant)>,
+    /// Ключ — `packet_hash`, а не адрес: остаётся 16-байтовым.
+    seen: HashMap<[u8; TRUNCATED_HASH_LEN], (u8, Instant)>,
     ttl: Duration,
     cap: usize,
 }
@@ -218,7 +226,8 @@ impl PacketDedup {
 /// 1s/2s/4s) — тот заново проложит запись, поэтому одноразовость не ломает
 /// восстановление, зато не даёт зациклиться на повторных копиях ответа.
 pub struct ReversePathTable<A> {
-    entries: HashMap<[u8; 16], (A, Instant)>,
+    /// Ключ — `link_id` либо `packet_hash` (чем адресован ответ), не адрес.
+    entries: HashMap<[u8; TRUNCATED_HASH_LEN], (A, Instant)>,
     ttl: Duration,
     cap: usize,
 }
@@ -234,7 +243,7 @@ impl<A> ReversePathTable<A> {
 
     /// Запомнить: ответ на `key` надо отдать соседу `via`. Повторная запись
     /// обновляет и соседа, и время (свежий путь важнее старого).
-    pub fn record(&mut self, key: [u8; 16], via: A, now: Instant) {
+    pub fn record(&mut self, key: [u8; TRUNCATED_HASH_LEN], via: A, now: Instant) {
         self.gc(now);
         if !self.entries.contains_key(&key) && self.entries.len() >= self.cap {
             evict_oldest(&mut self.entries, |(_, t)| *t);
@@ -244,7 +253,7 @@ impl<A> ReversePathTable<A> {
 
     /// Забрать обратный путь (одноразово). `None` — пути нет либо он просрочен,
     /// тогда пакет дропается: слепой флуд как фолбэк вернул бы шторм.
-    pub fn take(&mut self, key: &[u8; 16], now: Instant) -> Option<A> {
+    pub fn take(&mut self, key: &[u8; TRUNCATED_HASH_LEN], now: Instant) -> Option<A> {
         let (via, at) = self.entries.remove(key)?;
         if now.saturating_duration_since(at) > self.ttl {
             return None;
@@ -269,7 +278,7 @@ impl<A> ReversePathTable<A> {
 
 /// Вытеснить запись с самым старым timestamp'ом. Вызывается только при
 /// переполнении cap, поэтому линейный проход по ≤ cap записям приемлем.
-fn evict_oldest<V>(map: &mut HashMap<[u8; 16], V>, at: impl Fn(&V) -> Instant) {
+fn evict_oldest<V>(map: &mut HashMap<[u8; TRUNCATED_HASH_LEN], V>, at: impl Fn(&V) -> Instant) {
     if let Some(oldest) = map.iter().min_by_key(|(_, v)| at(v)).map(|(k, _)| *k) {
         map.remove(&oldest);
     }
@@ -282,7 +291,7 @@ fn evict_oldest<V>(map: &mut HashMap<[u8; 16], V>, at: impl Fn(&V) -> Instant) {
 /// помечаем себя как промежуточный узел в HEADER_2.
 pub fn prepare_relayed_announce(
     src: &AnnouncePacket,
-    our_transport_id: [u8; 16],
+    our_transport_id: [u8; ADDRESS_LEN],
 ) -> Option<AnnouncePacket> {
     if src.hops >= MAX_HOPS {
         return None;
@@ -298,7 +307,10 @@ pub fn prepare_relayed_announce(
 }
 
 /// Подготовить relayed-копию data-пакета. Возвращает `None` если hops превышен.
-pub fn prepare_relayed_data(src: &DataPacket, our_transport_id: [u8; 16]) -> Option<DataPacket> {
+pub fn prepare_relayed_data(
+    src: &DataPacket,
+    our_transport_id: [u8; ADDRESS_LEN],
+) -> Option<DataPacket> {
     if src.hops >= MAX_HOPS {
         return None;
     }
@@ -311,7 +323,7 @@ pub fn prepare_relayed_data(src: &DataPacket, our_transport_id: [u8; 16]) -> Opt
 /// Подготовить relayed-копию path-request. Возвращает `None` если hops превышен.
 pub fn prepare_relayed_path_request(
     src: &PathRequest,
-    our_transport_id: [u8; 16],
+    our_transport_id: [u8; ADDRESS_LEN],
 ) -> Option<PathRequest> {
     if src.hops >= MAX_HOPS {
         return None;
@@ -382,7 +394,7 @@ mod tests {
     fn tag_cache_first_record_succeeds() {
         let mut c = TagCache::new();
         let now = Instant::now();
-        assert!(c.try_record([1; 16], [2; 16], now));
+        assert!(c.try_record([1; ADDRESS_LEN], [2; 16], now));
         assert_eq!(c.len(), 1);
     }
 
@@ -390,8 +402,8 @@ mod tests {
     fn tag_cache_duplicate_within_ttl_rejected() {
         let mut c = TagCache::new();
         let t0 = Instant::now();
-        c.try_record([1; 16], [2; 16], t0);
-        let same = c.try_record([1; 16], [2; 16], t0 + Duration::from_secs(10));
+        c.try_record([1; ADDRESS_LEN], [2; 16], t0);
+        let same = c.try_record([1; ADDRESS_LEN], [2; 16], t0 + Duration::from_secs(10));
         assert!(!same);
     }
 
@@ -399,9 +411,9 @@ mod tests {
     fn tag_cache_duplicate_after_ttl_accepted() {
         let mut c = TagCache::new();
         let t0 = Instant::now();
-        c.try_record([1; 16], [2; 16], t0);
+        c.try_record([1; ADDRESS_LEN], [2; 16], t0);
         let later = c.try_record(
-            [1; 16],
+            [1; ADDRESS_LEN],
             [2; 16],
             t0 + TAG_CACHE_TTL + Duration::from_secs(1),
         );
@@ -412,12 +424,12 @@ mod tests {
     fn tag_cache_with_ttl_short_window_reallows_after_expiry() {
         let mut c = TagCache::with_ttl(LR_RELAY_DEDUP_TTL);
         let t0 = Instant::now();
-        assert!(c.try_record([1; 16], [2; 16], t0));
+        assert!(c.try_record([1; ADDRESS_LEN], [2; 16], t0));
         // Внутри короткого окна — дубль.
-        assert!(!c.try_record([1; 16], [2; 16], t0 + Duration::from_millis(100)));
+        assert!(!c.try_record([1; ADDRESS_LEN], [2; 16], t0 + Duration::from_millis(100)));
         // После истечения — снова разрешён (ретрансмит инициатора проходит).
         assert!(c.try_record(
-            [1; 16],
+            [1; ADDRESS_LEN],
             [2; 16],
             t0 + LR_RELAY_DEDUP_TTL + Duration::from_millis(1)
         ));
@@ -481,8 +493,8 @@ mod tests {
     fn relayed_copy_keeps_dedup_identity() {
         let original = fake_announce(0);
         let hash_of = |a: &AnnouncePacket| min_packet::compute_packet_hash(&a.to_bytes()).unwrap();
-        let via_r1 = prepare_relayed_announce(&original, [0x5A; 16]).unwrap();
-        let via_r2 = prepare_relayed_announce(&original, [0xA5; 16]).unwrap();
+        let via_r1 = prepare_relayed_announce(&original, [0x5A; ADDRESS_LEN]).unwrap();
+        let via_r2 = prepare_relayed_announce(&original, [0xA5; ADDRESS_LEN]).unwrap();
         assert_eq!(hash_of(&original), hash_of(&via_r1));
         assert_eq!(hash_of(&via_r1), hash_of(&via_r2));
     }
@@ -577,7 +589,7 @@ mod tests {
     #[test]
     fn prepare_relayed_announce_increments_hops_and_sets_transport_id() {
         let a = fake_announce(3);
-        let our_id = [0xAA; 16];
+        let our_id = [0xAA; ADDRESS_LEN];
         let relayed = prepare_relayed_announce(&a, our_id).expect("under MAX_HOPS");
         assert_eq!(relayed.hops, 4);
         assert_eq!(relayed.transport_id, Some(our_id));
@@ -586,13 +598,13 @@ mod tests {
     #[test]
     fn prepare_relayed_announce_drops_at_max_hops() {
         let a = fake_announce(MAX_HOPS);
-        assert!(prepare_relayed_announce(&a, [0; 16]).is_none());
+        assert!(prepare_relayed_announce(&a, [0; ADDRESS_LEN]).is_none());
     }
 
     #[test]
     fn relayed_announce_wire_format_is_header2_roundtrip() {
         let a = fake_announce(0);
-        let our_id = [0x77; 16];
+        let our_id = [0x77; ADDRESS_LEN];
         let relayed = prepare_relayed_announce(&a, our_id).unwrap();
         let bytes = relayed.to_bytes();
         let parsed = AnnouncePacket::from_bytes(&bytes).expect("HEADER_2 parses");
@@ -606,9 +618,9 @@ mod tests {
     fn relayed_data_wire_format_is_header2_roundtrip() {
         // Сборка минимально-валидного DataPacket-стуба.
         let token: Vec<u8> = vec![0xABu8; 96];
-        let mut p = DataPacket::new([0x11; 16], token, 0x00);
+        let mut p = DataPacket::new([0x11; ADDRESS_LEN], token, 0x00);
         p.hops = 5;
-        let our_id = [0x99; 16];
+        let our_id = [0x99; ADDRESS_LEN];
         let relayed = prepare_relayed_data(&p, our_id).unwrap();
         let bytes = relayed.to_bytes();
         let parsed = DataPacket::from_bytes(&bytes).expect("HEADER_2 parses");
@@ -618,7 +630,7 @@ mod tests {
 
     fn fake_link_request(hops: u8) -> LinkRequest {
         LinkRequest {
-            destination_hash: [0x11; 16],
+            destination_hash: [0x11; ADDRESS_LEN],
             hops,
             initiator_x25519_pub: [0x22; 32],
             initiator_ed25519_pub: [0x33; 32],

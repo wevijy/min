@@ -4,6 +4,7 @@
 //! `NodeEvent` несёт сырые байты (`Vec<u8>`) — UTF-8 lossy decode делает caller
 //! (FFI слой при сериализации в Kotlin `String`).
 
+use min_identity::ADDRESS_LEN;
 use min_lxmf::{EditRef, ReactionRef, RosterRemoveRef};
 use min_packet::ProofKind;
 use min_store::ReactionSide;
@@ -45,15 +46,15 @@ impl LinkRole {
 pub enum NodeEvent {
     /// Полученный verified announce.
     AnnounceReceived {
-        destination_hash: [u8; 16],
-        identity_hash: [u8; 16],
+        destination_hash: [u8; ADDRESS_LEN],
+        identity_hash: [u8; ADDRESS_LEN],
         /// Reference RNS app_data — обычно имя узла в UTF-8.
         app_data: Vec<u8>,
     },
     /// Полученный LXMF-message (для нас). `verified=true` означает подтверждённую
     /// Ed25519 подпись отправителя через known PathTable.
     LxmfReceived {
-        source_hash: [u8; 16],
+        source_hash: [u8; ADDRESS_LEN],
         timestamp: f64,
         title: Vec<u8>,
         content: Vec<u8>,
@@ -91,7 +92,7 @@ pub enum NodeEvent {
     /// его sig не пройдёт Ed25519-проверку через owner_identity.
     ChannelPostReceived {
         roster_id_hex: String,
-        source_hash: [u8; 16],
+        source_hash: [u8; ADDRESS_LEN],
         timestamp: f64,
         content: Vec<u8>,
         /// MSGR-GROUP G-S1: hex Ed25519 pubkey оригинального автора если
@@ -106,7 +107,7 @@ pub enum NodeEvent {
     /// Unverified edit отвергнут на уровне `LxmfOutcome::from_parsed`
     /// (этот event эмитится только после sender-verify).
     EditApplied {
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         new_content: Vec<u8>,
         edit_at_ms: i64,
@@ -115,7 +116,7 @@ pub enum NodeEvent {
     /// MSGR-EDITDEL B3: incoming delete применён к inbox-row. UI заменяет
     /// Bubble на placeholder «(удалено)». `count` 0 = LWW/missing.
     DeleteApplied {
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         deleted_at_ms: i64,
         count: u64,
@@ -140,11 +141,17 @@ pub enum NodeEvent {
     /// A-S4c2: PQXDH→MLS secure session с пиром установлен (1:1). UI рисует
     /// shield-индикатор (A-S4d). `dest_hash` = LXMF dest пира. `role`
     /// Initiator/Responder — кто кому отправил BUNDLE_REQUEST.
-    SecureSessionEstablished { dest_hash: [u8; 16], role: LinkRole },
+    SecureSessionEstablished {
+        dest_hash: [u8; ADDRESS_LEN],
+        role: LinkRole,
+    },
     /// A-S4c2: secure session НЕ установлен (timeout / identity-binding /
     /// MLS-join-error / LP rejected). UI должен снять «устанавливается…»
     /// и оставить shield серым. `reason` — короткая диагностика.
-    SecureSessionFailed { dest_hash: [u8; 16], reason: String },
+    SecureSessionFailed {
+        dest_hash: [u8; ADDRESS_LEN],
+        reason: String,
+    },
     /// A-S1 S3: responder обнаружил MLS-state drift через restore-LR пира.
     /// Эпохи совпадают, но `state_fingerprint` расходится — типично из-за
     /// orphan Commit'а у одной из сторон. **Silent на wire** (LP НЕ
@@ -179,7 +186,7 @@ pub enum NodeEvent {
     /// как прочитанные (✓✓ blue). `count` = число помеченных строк
     /// (0 = idempotent re-mark / нет совпадений).
     ReadReceiptApplied {
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         read_to_f64: f64,
         count: u64,
     },
@@ -199,7 +206,7 @@ pub enum NodeEvent {
     /// очищен). `count`=0 ⇒ target_ts не найден (legacy NULL ts) —
     /// UI обычно показывает оптимистично, store-side это no-op.
     ReactionApplied {
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         emoji: String,
         side: ReactionSide,
@@ -208,17 +215,17 @@ pub enum NodeEvent {
     /// MSGR-TYPING (meta-LXMF): peer прислал typing-marker. UI должен
     /// показать «X печатает…» на 8 секунд (debounce); каждый новый
     /// TypingReceived продлевает таймер. Verified-only (SEC-5 strip).
-    TypingReceived { peer_hash: [u8; 16] },
+    TypingReceived { peer_hash: [u8; ADDRESS_LEN] },
     /// SCRSEC-2 A (screen-policy): peer прислал `min:noss`. `no_screenshot`
     /// = текущее состояние тогла A пира. UI персистит per-conversation и
     /// FLAG_SECURE'ит экран чата с этим пиром. Verified-only (SEC-5 strip).
     ScreenPolicyReceived {
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         no_screenshot: bool,
     },
     /// SCRSEC-2 уведомление: peer сделал скриншот нашего чата (`min:ss_taken`).
     /// UI показывает строку «N сделал скриншот». Verified-only (SEC-5 strip).
-    ScreenshotTaken { peer_hash: [u8; 16] },
+    ScreenshotTaken { peer_hash: [u8; ADDRESS_LEN] },
     /// FT-net4 bug-2/7 (sealed inbound spool, M4): входящее DM пришло, пока
     /// DEK залочен (приложение свёрнуто), и ушло в sealed spool. Контент НЕ
     /// несём (он доедет в чат на drain после unlock) — только `source_hash`
@@ -226,14 +233,14 @@ pub enum NodeEvent {
     /// это в фоне и постит контент-less уведомление через тот же missed-ID,
     /// что снимается на возврат в foreground. Реальная вставка в inbox +
     /// `LxmfReceived` — на `drain_inbound_spool` (unlock).
-    BackgroundMessageSpooled { source_hash: [u8; 16] },
+    BackgroundMessageSpooled { source_hash: [u8; ADDRESS_LEN] },
     /// GROUP-leave-wire: owner получил от member'а сигнал «я выхожу из
     /// roster R». Sender верифицирован: `member_source_hash` совпадает с
     /// `hash(member_identity)` одного из `roster_list_members(R)`. node.rs
     /// уже выполнил `roster_remove_member`. UI обновляет список members.
     RosterMemberLeft {
         roster_id_hex: String,
-        member_source_hash: [u8; 16],
+        member_source_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-remove-wire: owner roster'а R удалил member M. Этот event
     /// эмитится у member'а **который НЕ был удалён** (другой участник
@@ -265,7 +272,7 @@ pub enum NodeEvent {
     /// «новые сообщения с [welcome arrival ts]» при `true`.
     GroupCreated {
         group_id: Vec<u8>,
-        members: Vec<[u8; 16]>,
+        members: Vec<[u8; ADDRESS_LEN]>,
         previous_membership: bool,
     },
     /// GROUP-FS F4: pending-invite истёк по TTL (1h). Owner отправил
@@ -273,7 +280,7 @@ pub enum NodeEvent {
     /// path-miss / refusal). UI рисует «не удалось пригласить X».
     GroupMemberInviteFailed {
         group_id: Vec<u8>,
-        member_source_hash: [u8; 16],
+        member_source_hash: [u8; ADDRESS_LEN],
         reason: String,
     },
     /// GROUP-FS F5: входящее application-сообщение группы расшифровано.
@@ -284,7 +291,7 @@ pub enum NodeEvent {
     /// в F11).
     GroupMessageReceived {
         group_id: Vec<u8>,
-        sender: [u8; 16],
+        sender: [u8; ADDRESS_LEN],
         plaintext: Vec<u8>,
     },
     /// GROUP-FS F6 S2: новый член добавлен в существующую группу
@@ -293,7 +300,7 @@ pub enum NodeEvent {
     /// (для диагностики/F9 rejoin distinction).
     GroupMemberAdded {
         group_id: Vec<u8>,
-        member_dest_hash: [u8; 16],
+        member_dest_hash: [u8; ADDRESS_LEN],
         new_epoch: u64,
     },
     /// GROUP-FS F6 S2: receiver-side эмит после `apply_commit` (existing
@@ -308,7 +315,7 @@ pub enum NodeEvent {
     /// (его MLS-сессия станет inactive — forward-secrecy).
     GroupMemberRemoved {
         group_id: Vec<u8>,
-        member_dest_hash: [u8; 16],
+        member_dest_hash: [u8; ADDRESS_LEN],
         new_epoch: u64,
     },
     /// GROUP-FS F8 S2: self leaving-эмит после `NodeCommand::LeaveGroup`.
@@ -329,7 +336,7 @@ pub enum NodeEvent {
     /// hash-naming]` для общего refactor mapping'а).
     GroupMemberLeft {
         group_id: Vec<u8>,
-        member_identity_hash: [u8; 16],
+        member_identity_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-FS F9 S3: kicked-side эмит после incoming `min:mls_kicked`
     /// hint от owner'а. Receiver уже mark'нул `previous_membership=true`
@@ -345,7 +352,7 @@ pub enum NodeEvent {
     /// (форж/недостаточные права/reserved-байт) события сюда НЕ доходят.
     GroupRoleChanged {
         group_id: Vec<u8>,
-        target_dest_hash: [u8; 16],
+        target_dest_hash: [u8; ADDRESS_LEN],
         new_role: u8,
     },
     /// GROUP-ROLES S7: snapshot-ответ на [`NodeCommand::RequestGroupRoles`] —
@@ -357,7 +364,7 @@ pub enum NodeEvent {
     /// отдельным [`Self::GroupRoleChanged`].
     GroupRolesSnapshot {
         group_id: Vec<u8>,
-        members: Vec<([u8; 16], u8)>,
+        members: Vec<([u8; ADDRESS_LEN], u8)>,
         open: bool,
     },
     /// GROUP-FS F10 S1: ack-эмит после успешного `BlockGroupMember`.
@@ -367,7 +374,7 @@ pub enum NodeEvent {
     /// `inserted=false` ⇒ idempotent (был уже blocked); UI ignores.
     GroupMemberBlocked {
         group_id: Vec<u8>,
-        member_dest_hash: [u8; 16],
+        member_dest_hash: [u8; ADDRESS_LEN],
         inserted: bool,
     },
     /// GROUP-FS F10 S1: ack-эмит после `UnblockGroupMember`. Зеркало
@@ -375,7 +382,7 @@ pub enum NodeEvent {
     /// уже unblocked).
     GroupMemberUnblocked {
         group_id: Vec<u8>,
-        member_dest_hash: [u8; 16],
+        member_dest_hash: [u8; ADDRESS_LEN],
         removed: bool,
     },
     /// GROUP-FS F10 S2: `AddGroupMember` отвергнут потому что
@@ -384,7 +391,7 @@ pub enum NodeEvent {
     /// Эмит ВМЕСТО `GroupMemberAdded`-цепочки (kp_req не отправляется).
     GroupMemberBlockedReject {
         group_id: Vec<u8>,
-        member_dest_hash: [u8; 16],
+        member_dest_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-FS F10 S4: ack после успешного `GenerateInviteToken`. UI
     /// строит QR-URL `min://invite?gid=<group_id_hex>&inviter=<self_hex>&token=<token_hex>`
@@ -397,7 +404,7 @@ pub enum NodeEvent {
     /// (invalid token = silent drop без event'а).
     QrInviteAccepted {
         group_id: Vec<u8>,
-        scanner_dest_hash: [u8; 16],
+        scanner_dest_hash: [u8; ADDRESS_LEN],
     },
 }
 
@@ -426,7 +433,7 @@ pub enum NodeCommand {
     /// `NodeApi` и используется для корреляции `SendReceipt`.
     SendLxmf {
         send_id: String,
-        recipient_hash: [u8; 16],
+        recipient_hash: [u8; ADDRESS_LEN],
         title: Vec<u8>,
         content: Vec<u8>,
         /// MSGR-EPHEMERAL (E1b): TTL в секундах. `None` = не истекает;
@@ -462,7 +469,7 @@ pub enum NodeCommand {
     /// outbox (свою копию). `send_id` коррелирует с SendReceipt.
     SendEdit {
         send_id: String,
-        recipient_hash: [u8; 16],
+        recipient_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         new_content: String,
     },
@@ -470,7 +477,7 @@ pub enum NodeCommand {
     /// ставим deleted_at_ms на наш outbox-row.
     SendDelete {
         send_id: String,
-        recipient_hash: [u8; 16],
+        recipient_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
     },
     /// SEC-9: APPLOCK lock → обнулить `Store.dek` в живом `node_loop`'е.
@@ -522,7 +529,7 @@ pub enum NodeCommand {
     /// эвикт старой сессии и rehandshake (carry `[A-S4c2-multiple-secure-per-peer]`).
     /// MISS (path неизвестен) → SecureSessionFailed{reason="no path"};
     /// pathfinder-resume для secure-сессий = carry `[A-S4c2-miss-resume]`.
-    EstablishSecureSession { dest_hash: [u8; 16] },
+    EstablishSecureSession { dest_hash: [u8; ADDRESS_LEN] },
     /// S6-A4c: инициировать pre-Link **PQ transport-handshake** к пиру
     /// (X25519 + ML-KEM-1024 hybrid Link session-key, фрагментируется на
     /// wire). Ортогонален [`NodeCommand::EstablishSecureSession`] (тот —
@@ -533,7 +540,7 @@ pub enum NodeCommand {
     /// в его dest_hash через S8c; `Some(_)` ⇒ инициатор verify'ит ML-DSA подпись
     /// LP против него (anti-PQ-театр). На успехе обе стороны эмитят `LinkEstablished`.
     InitiatePqLink {
-        dest_hash: [u8; 16],
+        dest_hash: [u8; ADDRESS_LEN],
         responder_pub64: [u8; 64],
         responder_mldsa_pub: Option<Box<[u8; min_identity::ML_DSA_65_PUB_LEN]>>,
     },
@@ -546,7 +553,7 @@ pub enum NodeCommand {
     /// Без bootstrap'а первое сообщение QR-контакту парк'ится в MISS до
     /// следующего периодического announce-тика (или навсегда, если тик
     /// разошёлся по времени). Idempotent; light-weight (НЕ поднимает Link).
-    ResolveContact { dest_hash: [u8; 16] },
+    ResolveContact { dest_hash: [u8; ADDRESS_LEN] },
     /// Contact-delete S2: hard-wipe всех per-peer-1:1 состояний.
     /// node_loop оркеструет: `store.forget_contact(peer_hash)` (inbox/
     /// outbox/known_destinations + proof_index cascade) + `path_table.
@@ -555,7 +562,7 @@ pub enum NodeCommand {
     /// mapping). `mls_state` НЕ трогается (separate ResetRatchet action).
     /// `nonce_journal` НЕ трогается (global replay protection). Idempotent.
     /// Android `ContactStore` (alias/QR/verified) wiped UI-стороной.
-    ForgetContact { peer_hash: [u8; 16] },
+    ForgetContact { peer_hash: [u8; ADDRESS_LEN] },
     /// A-S1 S4a: сбросить persisted MLS-state для пира — удаляет строку
     /// `mls_state` по `peer_credential_pk` (= ключ из `SessionDesyncDetected`).
     /// Idempotent: нет строки → silent ok. **Не инициирует** новый handshake
@@ -577,7 +584,7 @@ pub enum NodeCommand {
     /// остаются opportunistic (`SendLxmf`).
     SendLxmfSecure {
         send_id: String,
-        recipient_hash: [u8; 16],
+        recipient_hash: [u8; ADDRESS_LEN],
         title: Vec<u8>,
         content: Vec<u8>,
         /// MSGR-EPHEMERAL: TTL секунд (own-copy expiry), mirror `SendLxmf`.
@@ -596,7 +603,7 @@ pub enum NodeCommand {
     /// пути нет, receipt тихо дропается (не запихиваем в propagation:
     /// volatile cursor устаревает быстрее доставки).
     SendReadReceipt {
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         read_to_f64: f64,
     },
     /// MSGR-REACT: отправить emoji-реакцию пиру (empty-content LXMF
@@ -608,7 +615,7 @@ pub enum NodeCommand {
     /// dispatcher применяет реакцию к локальному store (side=Mine) —
     /// UX обновляется немедленно, не ждёт delivery-loop.
     SendReaction {
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         emoji: String,
     },
@@ -616,25 +623,25 @@ pub enum NodeCommand {
     /// (≥5s между отправками) делается на Android-стороне; здесь fire-and-
     /// forget HIT-only — typing волатильный, в propagation не сваливаем.
     /// Receiver видит → 8s indicator.
-    SendTyping { peer_hash: [u8; 16] },
+    SendTyping { peer_hash: [u8; ADDRESS_LEN] },
     /// SCRSEC-2 A (screen-policy): послать пиру текущую политику A
     /// (`min:noss=<no_screenshot>`). HIT-only opportunistic (volatile sync,
     /// в propagation не сваливаем; path-miss → silent drop). Шлётся на
     /// открытии чата + при флипе тогла A.
     SendScreenPolicy {
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         no_screenshot: bool,
     },
     /// SCRSEC-2 уведомление: сообщить пиру «я сделал скриншот»
     /// (`min:ss_taken=true`). HIT-only opportunistic (mirror SendTyping).
-    SendScreenshotTaken { peer_hash: [u8; 16] },
+    SendScreenshotTaken { peer_hash: [u8; ADDRESS_LEN] },
     /// GROUP-leave-wire: послать owner'у сигнал «я выхожу из roster R».
     /// Caller (Android) уже выполнил локально `roster_delete(R)` — node.rs
     /// здесь ТОЛЬКО строит meta-LXMF и broadcast'ит, без self-mutation.
     /// HIT-only (mirror SendReadReceipt) — volatile membership-sync, в
     /// propagation не сваливаем; path-miss → silent drop.
     SendRosterLeave {
-        owner_hash: [u8; 16],
+        owner_hash: [u8; ADDRESS_LEN],
         roster_id_hex: String,
     },
     /// GROUP-remove-wire: owner посылает удалённому member'у сигнал
@@ -643,7 +650,7 @@ pub enum NodeCommand {
     /// удалённому member'у; уведомление остальных members = carry
     /// [GROUP-remove-wire-fanout]. HIT-only.
     SendRosterRemove {
-        member_hash: [u8; 16],
+        member_hash: [u8; ADDRESS_LEN],
         roster_id_hex: String,
         member_identity_hex: String,
     },
@@ -656,7 +663,7 @@ pub enum NodeCommand {
     /// эмит `GroupCreated{group_id, members=[me]}`.
     CreateGroup {
         name: String,
-        initial_members: Vec<[u8; 16]>,
+        initial_members: Vec<[u8; ADDRESS_LEN]>,
     },
     /// GROUP-FS F5: отправить application-сообщение в группу. Node_loop
     /// делает MLS encrypt → fan-out по одному LXMF на каждого known
@@ -680,7 +687,7 @@ pub enum NodeCommand {
     /// прогресс через `GroupMemberAdded` / `GroupMemberInviteFailed`.
     AddGroupMember {
         group_id: Vec<u8>,
-        member_dest_hash: [u8; 16],
+        member_dest_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-FS F8 S1: удалить члена из существующей MLS-группы.
     /// Owner-only de facto (lookup credential по [`dest_hash`] в
@@ -694,7 +701,7 @@ pub enum NodeCommand {
     /// MVP; полноценное `GroupMemberRemoveFailed` — carry).
     RemoveGroupMember {
         group_id: Vec<u8>,
-        member_dest_hash: [u8; 16],
+        member_dest_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-FS F8 S2: добровольно покинуть группу. Node_loop делает
     /// best-effort fan-out `min:mls_left` каждому known оставшемуся члену
@@ -717,14 +724,14 @@ pub enum NodeCommand {
     /// silent log (MVP без BlockFailed-event).
     BlockGroupMember {
         group_id: Vec<u8>,
-        member_dest_hash: [u8; 16],
+        member_dest_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-FS F10 S1: убрать `member_dest_hash` из admin-block list.
     /// Зеркало [`Self::BlockGroupMember`], idempotent. node_loop emit
     /// `GroupMemberUnblocked`.
     UnblockGroupMember {
         group_id: Vec<u8>,
-        member_dest_hash: [u8; 16],
+        member_dest_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-FS F10 S4: сгенерить 32-байт QR-invite token для существующей
     /// группы. node_loop вызывает [`GroupRegistry::generate_invite_token`]
@@ -737,7 +744,7 @@ pub enum NodeCommand {
     /// triggers AddGroupMember(scanner). Scanner НЕ хранит state — событие
     /// `GroupCreated` (welcomed-path) сигнализирует успех.
     AcceptInviteByQr {
-        inviter_dest_hash: [u8; 16],
+        inviter_dest_hash: [u8; ADDRESS_LEN],
         token: [u8; 32],
     },
     /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).
@@ -755,7 +762,7 @@ pub enum NodeCommand {
     /// role_table = S5 (anchor) / S6 (convergence).
     ChangeGroupRole {
         group_id: Vec<u8>,
-        target_dest_hash: [u8; 16],
+        target_dest_hash: [u8; ADDRESS_LEN],
         new_role: u8,
     },
     /// GROUP-ROLES S7: запрос снимка ролей членов группы для UI-гидрации.
@@ -765,7 +772,7 @@ pub enum NodeCommand {
     /// UI-known member dest_hashes; неизвестная Rust'у группа ⇒ пустой snapshot.
     RequestGroupRoles {
         group_id: Vec<u8>,
-        dests: Vec<[u8; 16]>,
+        dests: Vec<[u8; ADDRESS_LEN]>,
     },
 }
 
@@ -783,8 +790,8 @@ pub struct ProofOutcome {
 /// записан в `PathTable`/store; `None` — announce отвергнут.
 #[derive(Debug, Clone)]
 pub struct AnnounceOutcome {
-    pub destination_hash: [u8; 16],
-    pub identity_hash: [u8; 16],
+    pub destination_hash: [u8; ADDRESS_LEN],
+    pub identity_hash: [u8; ADDRESS_LEN],
     pub app_data: Vec<u8>,
 }
 
@@ -798,12 +805,12 @@ pub struct DataOutcome {
     /// `Some(source_hash)`. `lxmf` тогда подавлен (доезжает на drain), но
     /// node.rs эмитит контент-less `BackgroundMessageSpooled` ⇒ FGS-нотиф
     /// «новое сообщение» пока приложение свёрнуто. `None` ⇒ не спулилось.
-    pub spooled_sender: Option<[u8; 16]>,
+    pub spooled_sender: Option<[u8; ADDRESS_LEN]>,
 }
 
 #[derive(Debug, Clone)]
 pub struct LxmfOutcome {
-    pub source_hash: [u8; 16],
+    pub source_hash: [u8; ADDRESS_LEN],
     pub timestamp: f64,
     pub title: Vec<u8>,
     pub content: Vec<u8>,
@@ -825,7 +832,8 @@ pub struct LxmfOutcome {
     /// отвечает своим ACK'ом (иначе петля). Unverified ACK'и отвергаются
     /// (`from_parsed` обнуляет — иначе чужой подписью можно было бы
     /// остановить повторы, то есть заглушить доставку).
-    pub delivery_ack: Option<[u8; 16]>,
+    /// `msg_hash` подтверждаемого сообщения — не адрес, 16 байт.
+    pub delivery_ack: Option<[u8; min_lxmf::DELIVERY_ACK_LEN]>,
     /// MSGR-REACT: реакция-ссылка (`lxmf.reaction`). `Some(ReactionRef)`+
     /// пустой content+title ⇒ meta-сообщение: node.rs применит к
     /// outbox/inbox через `*_set_reaction(Theirs)`, НЕ эмитит
@@ -893,7 +901,7 @@ pub struct LxmfOutcome {
     /// `None` ⇒ direct-welcome от owner'а (legacy path) ⇒ fallback на
     /// `source_hash`. SEC-5 strip: unverified ⇒ `None` (атакер не может
     /// форс'ить нас записать любой dest_hash как owner'а).
-    pub mls_welcome_owner_override: Option<[u8; 16]>,
+    pub mls_welcome_owner_override: Option<[u8; ADDRESS_LEN]>,
     /// GROUP-ROLES S5: self-certifying owner-anchor для welcome-relay
     /// (`min:welcome_owner_sig` = owner-pubkey(64) + owner-подпись над
     /// `DOMAIN ‖ sha256(welcome_bytes)`). node.rs верифицирует и при успехе
@@ -986,7 +994,7 @@ pub struct LxmfOutcome {
     /// эмитит `LxmfReceived` (доедет на drain), а шлёт контент-less
     /// `BackgroundMessageSpooled`. `None` ⇒ не спулилось (зеркало
     /// `DataOutcome::spooled_sender` для opportunistic-пути).
-    pub spooled_sender: Option<[u8; 16]>,
+    pub spooled_sender: Option<[u8; ADDRESS_LEN]>,
 }
 
 impl LxmfOutcome {

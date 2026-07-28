@@ -32,7 +32,9 @@
 //! EXPLICIT-PROOF (dest_hash = packet_hash). IMPLICIT-mode (dest_hash = original
 //! dest_hash) отложен — Min↔Min для 3f покрывается EXPLICIT.
 
-use min_identity::{PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
+use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN, TRUNCATED_HASH_LEN};
+
+use crate::link::LINK_ID_LEN;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -161,8 +163,8 @@ impl ProofPacket {
 
 /// Вычислить `packet_hash` уже сериализованного DATA/ANNOUNCE-пакета по правилу
 /// RNS `Packet.get_hashable_part`:
-///   `flags_low_nibble || dest_hash || tail`
-/// где `tail` — байты после dest_hash (context + payload).
+///   `flags_low_nibble || адресное поле || tail`
+/// где `tail` — байты после адресного поля (context + payload).
 ///
 /// **Инвариант к релею** (SIM-FIND-12): ни `hops` (маскируется тем, что байт
 /// просто не хешируется), ни `transport_id` HEADER_2 (пропускается) в хеш не
@@ -170,35 +172,36 @@ impl ProofPacket {
 /// за N хопов получают ОДИН И ТОТ ЖЕ `packet_hash` — иначе PROOF по multi-hop
 /// не сматчился бы с ожиданием отправителя. Ровно так же поступает RNS
 /// (`hashable_part += raw[TRUNCATED_HASHLENGTH//8+2:]` для HEADER_2 —
-/// срез начинается с dest_hash, `transport_id` остаётся снаружи).
+/// срез начинается с адреса, `transport_id` остаётся снаружи).
+///
+/// **Ширина адресного поля здесь не нужна.** Хешируется непрерывный хвост от
+/// начала поля, поэтому функция одинаково работает и для SINGLE-пакета
+/// ([`min_identity::ADDRESS_LEN`]), и для link-адресованного
+/// ([`crate::link::LINK_ID_LEN`]), и для PROOF (`packet_hash`). Единственное
+/// место, где ширина важна, — пропуск `transport_id` в HEADER_2: он **всегда**
+/// адрес, отсюда `ADDRESS_LEN`.
 ///
 /// Возвращает `None` если буфер слишком короткий для своего header_type.
 pub fn compute_packet_hash(packet_bytes: &[u8]) -> Option<[u8; TRUNCATED_HASH_LEN]> {
-    if packet_bytes.len() < 2 + TRUNCATED_HASH_LEN + 1 {
-        return None;
-    }
-    let flags = packet_bytes[0];
+    let flags = *packet_bytes.first()?;
     let flags_low = flags & 0x0F;
     let header_type = (flags >> 6) & 0b11;
 
-    let mut hasher = Sha256::new();
-    hasher.update([flags_low]);
-
     let dest_start = if header_type == 1 {
-        // HEADER_2: между flags+hops и dest_hash лежит transport_id(16) —
+        // HEADER_2: между flags+hops и адресным полем лежит transport_id —
         // он меняется на каждом релее и в identity пакета не входит.
-        let h2_min = 2 + TRUNCATED_HASH_LEN + TRUNCATED_HASH_LEN + 1;
-        if packet_bytes.len() < h2_min {
-            return None;
-        }
-        2 + TRUNCATED_HASH_LEN
+        2 + ADDRESS_LEN
     } else {
         2
     };
+    // Минимально возможное адресное поле — link_id; плюс байт context.
+    if packet_bytes.len() < dest_start + LINK_ID_LEN + 1 {
+        return None;
+    }
 
-    let dest_end = dest_start + TRUNCATED_HASH_LEN;
-    hasher.update(&packet_bytes[dest_start..dest_end]);
-    hasher.update(&packet_bytes[dest_end..]);
+    let mut hasher = Sha256::new();
+    hasher.update([flags_low]);
+    hasher.update(&packet_bytes[dest_start..]);
 
     let digest = hasher.finalize();
     let mut out = [0u8; TRUNCATED_HASH_LEN];
@@ -302,7 +305,7 @@ mod tests {
         // hops меняется на relay'е, но hash должен оставаться тем же.
         // Сделаем минимальный синтетический "DATA-пакет" длиной 19+1 = 20 байт.
         let mut packet = vec![0x00u8, 0u8]; // flags=DATA, hops=0
-        packet.extend_from_slice(&[0xAA; 16]); // dest_hash
+        packet.extend_from_slice(&[0xAA; ADDRESS_LEN]); // dest_hash
         packet.push(0x00); // context
         let h0 = compute_packet_hash(&packet).unwrap();
 
@@ -316,7 +319,7 @@ mod tests {
         // bit 6 (header_type) и bit 5 (context_flag) маскируются в
         // hashable_part — их смена не меняет hash.
         let mut packet = vec![0x00u8, 0u8];
-        packet.extend_from_slice(&[0xAA; 16]);
+        packet.extend_from_slice(&[0xAA; ADDRESS_LEN]);
         packet.push(0x00);
         let h0 = compute_packet_hash(&packet).unwrap();
 
@@ -335,15 +338,15 @@ mod tests {
     fn compute_packet_hash_is_invariant_across_relay() {
         let h1_wire = {
             let mut p = vec![0x00u8, 0u8]; // flags: HEADER_1/DATA, hops=0
-            p.extend_from_slice(&[0xAA; 16]); // dest_hash
+            p.extend_from_slice(&[0xAA; ADDRESS_LEN]); // dest_hash
             p.extend_from_slice(&[0x00, 0xDE, 0xAD, 0xBE, 0xEF]); // context + payload
             p
         };
         let h2_wire = {
             // Тот же пакет после релея: HEADER_2, hops=1, transport_id релея.
             let mut p = vec![0b0100_0000u8, 1u8];
-            p.extend_from_slice(&[0x77; 16]); // transport_id — НЕ часть identity
-            p.extend_from_slice(&[0xAA; 16]); // dest_hash
+            p.extend_from_slice(&[0x77; ADDRESS_LEN]); // transport_id — НЕ часть identity
+            p.extend_from_slice(&[0xAA; ADDRESS_LEN]); // dest_hash
             p.extend_from_slice(&[0x00, 0xDE, 0xAD, 0xBE, 0xEF]);
             p
         };
@@ -359,8 +362,8 @@ mod tests {
     fn compute_packet_hash_same_for_two_different_relays() {
         let relayed_by = |tid: u8| {
             let mut p = vec![0b0100_0000u8, 2u8];
-            p.extend_from_slice(&[tid; 16]);
-            p.extend_from_slice(&[0xAA; 16]);
+            p.extend_from_slice(&[tid; ADDRESS_LEN]);
+            p.extend_from_slice(&[0xAA; ADDRESS_LEN]);
             p.extend_from_slice(&[0x00, 0x01]);
             p
         };
@@ -373,7 +376,7 @@ mod tests {
     #[test]
     fn compute_packet_hash_changes_on_payload_change() {
         let mut packet = vec![0x00u8, 0u8];
-        packet.extend_from_slice(&[0xAA; 16]);
+        packet.extend_from_slice(&[0xAA; ADDRESS_LEN]);
         packet.extend_from_slice(&[0x00, 0xDE, 0xAD]);
         let h0 = compute_packet_hash(&packet).unwrap();
         packet[20] ^= 0x01;

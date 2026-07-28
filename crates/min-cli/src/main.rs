@@ -8,6 +8,7 @@
 //! - `run` — длинноживущий процесс: announce + listen + decrypt incoming LXMF.
 //! - `send` — однократная отправка LXMF-сообщения к destination.
 
+use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -680,10 +681,13 @@ async fn link_initiator(
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
 
     let to_bytes = hex::decode(&to_hex).context("--to не hex")?;
-    if to_bytes.len() != 16 {
-        anyhow::bail!("--to должен быть 16 байт, получено {}", to_bytes.len());
+    if to_bytes.len() != ADDRESS_LEN {
+        anyhow::bail!(
+            "--to должен быть {ADDRESS_LEN} байт, получено {}",
+            to_bytes.len()
+        );
     }
-    let mut to_dest = [0u8; 16];
+    let mut to_dest = [0u8; ADDRESS_LEN];
     to_dest.copy_from_slice(&to_bytes);
 
     let to_pub_bytes = hex::decode(&to_pub_hex).context("--to-pub не hex")?;
@@ -833,13 +837,14 @@ async fn send(
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
 
     let to_bytes = hex::decode(&to_hex).context("--to не hex")?;
-    if to_bytes.len() != 16 {
+    if to_bytes.len() != ADDRESS_LEN {
         anyhow::bail!(
-            "--to должен быть 16 байт (32 hex chars), получено {}",
+            "--to должен быть {ADDRESS_LEN} байт ({} hex chars), получено {}",
+            ADDRESS_LEN * 2,
             to_bytes.len()
         );
     }
-    let mut to_arr = [0u8; 16];
+    let mut to_arr = [0u8; ADDRESS_LEN];
     to_arr.copy_from_slice(&to_bytes);
 
     // Persistent connection: announce + (path-request) + data в одном TCP. rnsd удаляет path

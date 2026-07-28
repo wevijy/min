@@ -9,11 +9,12 @@
 //! не повреждает tls_codec-структуру (byte-equality). Type-correctness
 //! KeyPackage'а проверяется на F4 на сайте `Session::add_member`.
 
+use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
 use min_lxmf::{build_kp_request, build_kp_response, parse, verify, MAX_KP_RESP_BYTES};
 use min_ratchet::Identity;
 
-fn lxmf_dest(identity: &PrivateIdentity) -> [u8; 16] {
+fn lxmf_dest(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     Destination::single_input(&identity.public(), "lxmf", &["delivery"])
         .expect("destination")
         .hash

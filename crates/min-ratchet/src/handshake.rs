@@ -59,7 +59,7 @@ pub const HS_TYPE_WELCOME: u8 = 0x03;
 pub const PSK_LABEL_LEN: usize = 16;
 
 /// Длина identity-binding-якоря (LXMF dest_hash) в BUNDLE_REQUEST.
-pub const INITIATOR_DEST_HASH_LEN: usize = 16;
+pub const INITIATOR_DEST_HASH_LEN: usize = min_identity::ADDRESS_LEN;
 
 /// State-machine инициатора handshake'а (Alice).
 pub struct HandshakeInitiator {

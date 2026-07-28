@@ -8,9 +8,9 @@
 //! = поздний Android/FFI-слайс; здесь только крипто/auth-ядро.
 
 use min_crypto::{open_group_message, seal_group_message, ChannelMsgError, GroupSecret};
-use min_identity::{Destination, PrivateIdentity};
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 
-fn group_fixture() -> (GroupSecret, [u8; 16]) {
+fn group_fixture() -> (GroupSecret, [u8; ADDRESS_LEN]) {
     let owner = PrivateIdentity::generate();
     let dest =
         Destination::group_input(&owner.public(), "min", &["group", "yard"]).expect("group_input");

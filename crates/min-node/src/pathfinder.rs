@@ -7,6 +7,8 @@
 //! [`Transport`]: min_transport::Transport
 //! [`TcpAnnounceClient`]: min_transport::TcpAnnounceClient
 
+use min_identity::ADDRESS_LEN;
+use min_packet::TAG_LEN;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -22,10 +24,11 @@ pub const PATHFINDER_G: Duration = Duration::from_secs(5);
 /// `PATHFINDER_RW = 0.5` сек — random jitter, чтобы избежать sync flood'а.
 pub const PATHFINDER_RW_MS: u64 = 500;
 
-/// 16-байтовый случайный tag для path-request
-/// (`Identity.get_random_hash()` — `TRUNCATED_HASHLENGTH/8 = 16` байт).
-pub fn random_tag() -> [u8; 16] {
-    let mut out = [0u8; 16];
+/// Случайный tag для path-request ([`TAG_LEN`] байт). Не адрес и не хеш —
+/// nonce, поэтому при расширении адреса остаётся 16-байтовым
+/// (`Identity.get_random_hash()`).
+pub fn random_tag() -> [u8; TAG_LEN] {
+    let mut out = [0u8; TAG_LEN];
     rand::thread_rng().fill_bytes(&mut out);
     out
 }
@@ -37,7 +40,7 @@ pub fn random_tag() -> [u8; 16] {
 /// попытки или ошибку, если все попытки превышены.
 pub async fn resolve_via_path_request_with_retries(
     client: &mut TcpAnnounceClient,
-    target_hash: [u8; 16],
+    target_hash: [u8; ADDRESS_LEN],
     per_attempt: Duration,
 ) -> Result<PublicIdentity> {
     let mut last_err: Option<anyhow::Error> = None;
@@ -77,7 +80,7 @@ pub async fn resolve_via_path_request_with_retries(
 /// является основным gate'ом.
 pub async fn resolve_via_path_request(
     client: &mut TcpAnnounceClient,
-    target_hash: [u8; 16],
+    target_hash: [u8; ADDRESS_LEN],
     timeout: Duration,
 ) -> Result<PublicIdentity> {
     let tag = random_tag();

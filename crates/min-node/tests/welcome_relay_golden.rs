@@ -10,16 +10,17 @@
 //! но кросс-валидация against MLS = достаточно).
 
 use min_identity::PrivateIdentity;
+use min_identity::ADDRESS_LEN;
 use min_lxmf::{build_mls_welcome_relay, parse, verify, MAX_WELCOME_BYTES};
 use min_node::group_session::GroupRegistry;
 
-fn make_alice_with_bob_group() -> (PrivateIdentity, Vec<u8>, [u8; 16], Vec<u8>) {
+fn make_alice_with_bob_group() -> (PrivateIdentity, Vec<u8>, [u8; ADDRESS_LEN], Vec<u8>) {
     // Alice создаёт группу с Bob'ом → Welcome для Bob (через
     // handle_kp_response). Возвращаем welcome_bytes + carol_dest
     // (потенциальный target) + group_id (для S4 wire-fix post-bug).
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
-    let bob_src: [u8; 16] = bob.public().hash();
+    let bob_src: [u8; ADDRESS_LEN] = bob.public().hash();
     let mut store = min_store::Store::open_in_memory().unwrap();
     let mut reg = GroupRegistry::new();
     let gid = reg
@@ -33,7 +34,7 @@ fn make_alice_with_bob_group() -> (PrivateIdentity, Vec<u8>, [u8; 16], Vec<u8>) 
         .handle_kp_response(bob_src, &bob_kp, &mut store)
         .unwrap()
         .unwrap();
-    let target = [0xCA; 16]; // synthetic Carol-dest
+    let target = [0xCA; ADDRESS_LEN]; // synthetic Carol-dest
     (alice, out.welcome_bytes, target, gid)
 }
 
@@ -44,7 +45,7 @@ fn welcome_relay_real_mls_welcome_roundtrip_byte_exact() {
         !welcome_bytes.is_empty() && (welcome_bytes.len() as u64) < MAX_WELCOME_BYTES,
         "real MLS Welcome ~1.5-2.5KB должно поместиться в cap 8KB"
     );
-    let bob_relayer = [4u8; 16];
+    let bob_relayer = [4u8; ADDRESS_LEN];
     let w = build_mls_welcome_relay(
         &alice,
         bob_relayer,
@@ -68,7 +69,7 @@ fn welcome_relay_real_mls_signed_part_covers_relay_field() {
     // Tamper-detection: меняем bit в welcome_bytes уже на wire'е →
     // verify должен упасть (signed_part покрывает relay-payload).
     let (alice, welcome_bytes, carol_target, gid) = make_alice_with_bob_group();
-    let bob_relayer = [4u8; 16];
+    let bob_relayer = [4u8; ADDRESS_LEN];
     let mut w = build_mls_welcome_relay(
         &alice,
         bob_relayer,
@@ -92,7 +93,7 @@ fn welcome_relay_real_mls_signed_part_covers_relay_field() {
 fn welcome_relay_regression_no_key_when_not_used() {
     // Прежние builders без welcome_relay НЕ имеют 17-й min:-key на wire.
     let (alice, _w, _t, _g) = make_alice_with_bob_group();
-    let bob = [3u8; 16];
+    let bob = [3u8; ADDRESS_LEN];
     let plain = min_lxmf::build(&alice, bob, 1.0, b"hi");
     assert!(
         !plain.windows(20).any(|s| s == b"min:mls_welcome_relay"),

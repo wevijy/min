@@ -29,6 +29,7 @@
 //! Силитель: B silent на wire (LP НЕ отправляется) — гарантировано
 //! `node.rs:2102-2160` (silent-drop arm).
 
+use min_identity::ADDRESS_LEN;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
@@ -62,11 +63,11 @@ fn fast_announce_config() -> Config {
 enum BMsg {
     AliceAnnounced,
     SecureEstablished {
-        dest: [u8; 16],
+        dest: [u8; ADDRESS_LEN],
         role: LinkRole,
     },
     SecureFailed {
-        _dest: [u8; 16],
+        _dest: [u8; ADDRESS_LEN],
         reason: String,
     },
     Desync {
@@ -81,9 +82,17 @@ enum BMsg {
 #[derive(Debug)]
 enum B2Msg {
     AliceAnnounced,
-    SecureEstablished { dest: [u8; 16], role: LinkRole },
-    SecureFailed { reason: String },
-    LxmfGot { content: Vec<u8>, verified: bool },
+    SecureEstablished {
+        dest: [u8; ADDRESS_LEN],
+        role: LinkRole,
+    },
+    SecureFailed {
+        reason: String,
+    },
+    LxmfGot {
+        content: Vec<u8>,
+        verified: bool,
+    },
 }
 
 /// A-S1 S3c (S5 happy-path): restart node-A → re-establish через restore-LR →
@@ -169,7 +178,10 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     });
 
     // Хелпер: дождаться от node-A событие SecureSessionEstablished{bob, Initiator}.
-    async fn wait_alice_established(rx: &mut mpsc::Receiver<NodeEvent>, bob_dest_hash: [u8; 16]) {
+    async fn wait_alice_established(
+        rx: &mut mpsc::Receiver<NodeEvent>,
+        bob_dest_hash: [u8; ADDRESS_LEN],
+    ) {
         loop {
             match rx.recv().await {
                 Some(NodeEvent::SecureSessionEstablished { dest_hash, role })
@@ -186,7 +198,10 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
             }
         }
     }
-    async fn wait_alice_path_hit(rx: &mut mpsc::Receiver<NodeEvent>, bob_dest_hash: [u8; 16]) {
+    async fn wait_alice_path_hit(
+        rx: &mut mpsc::Receiver<NodeEvent>,
+        bob_dest_hash: [u8; ADDRESS_LEN],
+    ) {
         loop {
             match rx.recv().await {
                 Some(NodeEvent::AnnounceReceived {
@@ -197,7 +212,10 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
             }
         }
     }
-    async fn wait_bob_established(rx: &mut mpsc::Receiver<B2Msg>, alice_dest_hash: [u8; 16]) {
+    async fn wait_bob_established(
+        rx: &mut mpsc::Receiver<B2Msg>,
+        alice_dest_hash: [u8; ADDRESS_LEN],
+    ) {
         loop {
             match rx.recv().await {
                 Some(B2Msg::SecureEstablished { dest, role }) => {

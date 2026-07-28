@@ -11,7 +11,7 @@
 //! replay на самом AEAD-слое. Sender-привязка обеспечена встроенной Ed25519-
 //! подписью (недоступна до расшифровки ⇒ в AAD не входит, там избыточна).
 
-use min_identity::{PrivateIdentity, PublicIdentity};
+use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -95,7 +95,7 @@ pub enum ChannelMsgError {
 
 /// Материал, который подписывает автор: `domain ‖ channel_dest_hash ‖
 /// payload`. Привязка к `dest_hash` блокирует cross-channel replay.
-fn author_signed_material(channel_dest_hash: &[u8; 16], payload: &[u8]) -> Vec<u8> {
+fn author_signed_material(channel_dest_hash: &[u8; ADDRESS_LEN], payload: &[u8]) -> Vec<u8> {
     let mut m = Vec::with_capacity(CHANNEL_AUTHOR_SIG_DOMAIN.len() + 16 + payload.len());
     m.extend_from_slice(CHANNEL_AUTHOR_SIG_DOMAIN);
     m.extend_from_slice(channel_dest_hash);
@@ -110,7 +110,7 @@ fn author_signed_material(channel_dest_hash: &[u8; 16], payload: &[u8]) -> Vec<u
 pub fn seal_channel_message(
     secret: &GroupSecret,
     author: &PrivateIdentity,
-    channel_dest_hash: &[u8; 16],
+    channel_dest_hash: &[u8; ADDRESS_LEN],
     payload: &[u8],
 ) -> Vec<u8> {
     let sig = author.sign(&author_signed_material(channel_dest_hash, payload));
@@ -138,7 +138,7 @@ pub fn seal_channel_message(
 pub fn open_channel_message(
     secret: &GroupSecret,
     author_pub: &PublicIdentity,
-    channel_dest_hash: &[u8; 16],
+    channel_dest_hash: &[u8; ADDRESS_LEN],
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, ChannelMsgError> {
     let mut key = secret.aead_key();
@@ -181,7 +181,7 @@ pub struct GroupMessage {
 /// чужое сообщение на другого участника; dest_hash ⇒ нет cross-group
 /// replay.
 fn group_signed_material(
-    group_dest_hash: &[u8; 16],
+    group_dest_hash: &[u8; ADDRESS_LEN],
     sender_pub: &[u8; SENDER_PUB_LEN],
     payload: &[u8],
 ) -> Vec<u8> {
@@ -204,7 +204,7 @@ fn group_signed_material(
 pub fn seal_group_message(
     secret: &GroupSecret,
     sender: &PrivateIdentity,
-    group_dest_hash: &[u8; 16],
+    group_dest_hash: &[u8; ADDRESS_LEN],
     payload: &[u8],
 ) -> Vec<u8> {
     let sender_pub = sender.public().to_bytes();
@@ -233,7 +233,7 @@ pub fn seal_group_message(
 /// (`BadAuthorSignature`) — подмена / cross-group replay.
 pub fn open_group_message(
     secret: &GroupSecret,
-    group_dest_hash: &[u8; 16],
+    group_dest_hash: &[u8; ADDRESS_LEN],
     ciphertext: &[u8],
 ) -> Result<GroupMessage, ChannelMsgError> {
     let mut key = secret.aead_key();
@@ -304,7 +304,7 @@ mod aead_forge_tests {
     use super::*;
 
     const PSK: [u8; GROUP_SECRET_LEN] = [0x7C; GROUP_SECRET_LEN];
-    const DH: [u8; 16] = [0x11; 16];
+    const DH: [u8; ADDRESS_LEN] = [0x11; ADDRESS_LEN];
 
     /// Знание PSK НЕ даёт авторства: валидный AEAD-конверт с pubkey Боба и
     /// мусорной подписью → `BadAuthorSignature` (Боб не давал подписи).

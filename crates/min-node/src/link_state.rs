@@ -149,7 +149,8 @@ pub enum TickAction {
 
 #[derive(Default)]
 pub struct LinkRegistry {
-    sessions: HashMap<[u8; 16], LinkSession>,
+    /// Ключ — `link_id` (не адрес): 16 байт.
+    sessions: HashMap<[u8; LINK_ID_LEN], LinkSession>,
 }
 
 impl LinkRegistry {
@@ -246,7 +247,7 @@ impl LinkRegistry {
     /// 3. **Stale**, тишина ≥ `STALE_TIME + STALE_GRACE` → `SendTeardown` + remove.
     pub fn tick(&mut self, now: Instant) -> Vec<TickAction> {
         let mut actions = Vec::new();
-        let mut to_remove: Vec<[u8; 16]> = Vec::new();
+        let mut to_remove: Vec<[u8; LINK_ID_LEN]> = Vec::new();
 
         for (link_id, s) in self.sessions.iter_mut() {
             let since_inbound = now.saturating_duration_since(s.last_inbound);

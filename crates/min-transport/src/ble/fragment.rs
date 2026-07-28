@@ -13,6 +13,7 @@
 //! single-fragment ⇒ `START` (ветка `i==0` выигрывает); `seq` 0-based;
 //! `total = num_fragments`.
 
+use min_identity::ADDRESS_LEN;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -58,7 +59,7 @@ pub const PARTIAL_BUFFER_TTL: Duration = Duration::from_secs(30);
 
 /// Идентификатор отправителя для реассембли. Шаг 6: 16-байтовый
 /// identity-hash пира (D2 — peer ключуется по identity, НЕ MAC).
-pub type SenderId = [u8; 16];
+pub type SenderId = [u8; ADDRESS_LEN];
 
 /// Резалка пакета на BLE-фрагменты. Без состояния (per-MTU).
 #[derive(Debug, Clone, Copy)]
@@ -341,8 +342,8 @@ mod tests {
     /// пира и не трогает чужие.
     #[test]
     fn clear_peer_removes_only_target_peer_buffers() {
-        let peer_a: SenderId = [0xAA; 16];
-        let peer_b: SenderId = [0xBB; 16];
+        let peer_a: SenderId = [0xAA; ADDRESS_LEN];
+        let peer_b: SenderId = [0xBB; ADDRESS_LEN];
         let mut reasm = BleReassembler::new();
 
         // Заполняем partial для A: START фрагмент пакета 0..3 (total=3, seq=0).
@@ -381,15 +382,15 @@ mod tests {
     #[test]
     fn clear_peer_unknown_is_noop() {
         let mut reasm = BleReassembler::new();
-        reasm.clear_peer([0x42; 16]);
-        assert_eq!(reasm.buffer_count_for_peer([0x42; 16]), 0);
+        reasm.clear_peer([0x42; ADDRESS_LEN]);
+        assert_eq!(reasm.buffer_count_for_peer([0x42; ADDRESS_LEN]), 0);
     }
 
     /// C3: cap на partial-буферы — новый `total`-ключ сверх
     /// [`MAX_PARTIAL_BUFFERS`] отвергнут; существующий ключ достраивается.
     #[test]
     fn cap_rejects_new_total_keys_over_limit() {
-        let peer: SenderId = [0xCC; 16];
+        let peer: SenderId = [0xCC; ADDRESS_LEN];
         let t0 = Instant::now();
         let mut reasm = BleReassembler::new();
 
@@ -422,7 +423,7 @@ mod tests {
     /// свежий (TTL по времени первого фрагмента).
     #[test]
     fn sweep_evicts_stale_keeps_fresh() {
-        let peer: SenderId = [0xDD; 16];
+        let peer: SenderId = [0xDD; ADDRESS_LEN];
         let t0 = Instant::now();
         let mut reasm = BleReassembler::new();
 
@@ -445,7 +446,7 @@ mod tests {
     /// C3: успешная сборка в пределах лимитов не сломана (регресс-guard).
     #[test]
     fn assembly_within_limits_unbroken() {
-        let peer: SenderId = [0xEE; 16];
+        let peer: SenderId = [0xEE; ADDRESS_LEN];
         let t0 = Instant::now();
         let mut reasm = BleReassembler::new();
 
@@ -463,7 +464,7 @@ mod tests {
     /// отвергается на переполняющем фрагменте и сбрасывается.
     #[test]
     fn reassembly_over_cap_rejected_and_buffer_dropped() {
-        let peer: SenderId = [0xDD; 16];
+        let peer: SenderId = [0xDD; ADDRESS_LEN];
         let t0 = Instant::now();
         let mut reasm = BleReassembler::new();
 

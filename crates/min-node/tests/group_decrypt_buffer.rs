@@ -10,6 +10,7 @@
 //! доказан 3-node e2e в `group_add_member_3node_e2e.rs`.
 
 use min_identity::PrivateIdentity;
+use min_identity::ADDRESS_LEN;
 use min_node::group_session::GroupRegistry;
 
 #[test]
@@ -28,7 +29,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     let mut carol_reg = GroupRegistry::new();
 
     // 1. Alice создаёт группу с Bob'ом как initial_member.
-    let bob_source: [u8; 16] = bob.public().hash();
+    let bob_source: [u8; ADDRESS_LEN] = bob.public().hash();
     let gid = alice_reg
         .create_group(&alice, &[bob_source], &mut alice_store, 1_000)
         .expect("create_group");
@@ -50,7 +51,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     assert_eq!(bob_reg.session_mut(&gid).unwrap().current_epoch(), 1);
 
     // 2. Alice добавляет Carol → epoch=1→2. Alice сразу на epoch=2.
-    let carol_source: [u8; 16] = carol.public().hash();
+    let carol_source: [u8; ADDRESS_LEN] = carol.public().hash();
     alice_reg
         .register_pending_invite(&gid, carol_source, 2_000)
         .expect("register_pending");
@@ -84,7 +85,12 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     );
 
     // 6. Node-loop buffer'ит ct (F6 S3).
-    bob_reg.buffer_app_msg(gid.clone(), carol_app_ct.clone(), [0xCAu8; 16], 3_000);
+    bob_reg.buffer_app_msg(
+        gid.clone(),
+        carol_app_ct.clone(),
+        [0xCAu8; ADDRESS_LEN],
+        3_000,
+    );
     assert_eq!(bob_reg.buffered_count(), 1);
 
     // 7. Через какое-то время Alice'ов Commit доходит → Bob applies → epoch=2.
@@ -104,7 +110,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     // 8. Flush буфера + повторный decrypt — должен вернуть plaintext.
     let buffered = bob_reg.flush_buffered_for_group(&gid);
     assert_eq!(buffered.len(), 1);
-    assert_eq!(buffered[0].sender_hint, [0xCAu8; 16]);
+    assert_eq!(buffered[0].sender_hint, [0xCAu8; ADDRESS_LEN]);
     let plaintext = bob_reg
         .session_mut(&gid)
         .unwrap()
@@ -132,7 +138,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
     );
 
     // Setup: 3-node группа на epoch=2.
-    let bob_src: [u8; 16] = bob.public().hash();
+    let bob_src: [u8; ADDRESS_LEN] = bob.public().hash();
     let gid = alice_reg
         .create_group(&alice, &[bob_src], &mut alice_store, 1_000)
         .unwrap();
@@ -149,7 +155,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
             &mut bob_store,
         )
         .unwrap();
-    let carol_src: [u8; 16] = carol.public().hash();
+    let carol_src: [u8; ADDRESS_LEN] = carol.public().hash();
     alice_reg
         .register_pending_invite(&gid, carol_src, 2_000)
         .unwrap();

@@ -1,5 +1,6 @@
 //! Inbox — входящие сообщения, прошедшие decrypt + LXMF parse.
 
+use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
 use crate::{ReactionSide, Result, Store};
@@ -7,7 +8,7 @@ use crate::{ReactionSide, Result, Store};
 #[derive(Debug, Clone)]
 pub struct InboxEntry {
     pub id: i64,
-    pub from_hash: [u8; 16],
+    pub from_hash: [u8; ADDRESS_LEN],
     pub title: Option<Vec<u8>>,
     pub content: Vec<u8>,
     pub received_at_ms: i64,
@@ -107,7 +108,7 @@ impl Store {
 /// Сырая строка как лежит в БД (BLOB'ы ещё sealed/legacy, не распечатаны).
 struct RawInbox {
     id: i64,
-    from_hash: [u8; 16],
+    from_hash: [u8; ADDRESS_LEN],
     title: Option<Vec<u8>>,
     content: Vec<u8>,
     received_at_ms: i64,
@@ -135,7 +136,7 @@ struct RawInbox {
 /// LXMF-данным (ttl / reply / wire-ts / attach), которые receive-path раньше
 /// дописывал отдельными UPDATE.
 pub struct InboxInsertFull<'a> {
-    pub from_hash: [u8; 16],
+    pub from_hash: [u8; ADDRESS_LEN],
     pub title: Option<&'a [u8]>,
     pub content: &'a [u8],
     /// epoch-миллисекунды (копия получателя).
@@ -153,7 +154,7 @@ pub struct InboxInsertFull<'a> {
 impl Store {
     pub fn inbox_insert(
         &self,
-        from_hash: [u8; 16],
+        from_hash: [u8; ADDRESS_LEN],
         title: Option<&[u8]>,
         content: &[u8],
         now_ms: i64,
@@ -282,13 +283,14 @@ impl Store {
             let rows = stmt
                 .query_map(params![limit as i64], |row| {
                     let from_blob: Vec<u8> = row.get(1)?;
-                    let from_hash: [u8; 16] = from_blob.try_into().map_err(|v: Vec<u8>| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            1,
-                            rusqlite::types::Type::Blob,
-                            format!("from_hash: expected 16 bytes, got {}", v.len()).into(),
-                        )
-                    })?;
+                    let from_hash: [u8; ADDRESS_LEN] =
+                        from_blob.try_into().map_err(|v: Vec<u8>| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                1,
+                                rusqlite::types::Type::Blob,
+                                format!("from_hash: expected 16 bytes, got {}", v.len()).into(),
+                            )
+                        })?;
                     Ok(RawInbox {
                         id: row.get(0)?,
                         from_hash,
@@ -409,7 +411,7 @@ impl Store {
     /// NULL lxmf_ts / неверный peer). Re-seal на диск не делаем (read-only).
     pub fn inbox_get_attachment(
         &self,
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         lxmf_ts: f64,
     ) -> Result<Option<AttachmentRow>> {
         use rusqlite::OptionalExtension;
@@ -543,7 +545,7 @@ impl Store {
     /// от `peer_hash`. Receiver использует это значение как cursor для
     /// отправки read-receipt'а пиру (`min:read_to = max_ts`). `None` если
     /// сообщений от пира нет либо ни одно не имеет lxmf_timestamp_f64.
-    pub fn inbox_max_lxmf_timestamp(&self, peer_hash: [u8; 16]) -> Result<Option<f64>> {
+    pub fn inbox_max_lxmf_timestamp(&self, peer_hash: [u8; ADDRESS_LEN]) -> Result<Option<f64>> {
         let v: Option<f64> = self.conn.query_row(
             "SELECT MAX(lxmf_timestamp_f64) FROM inbox WHERE from_hash = ?1",
             params![&peer_hash[..]],
@@ -563,7 +565,7 @@ impl Store {
     /// LWW-семантика per-slot (mine/theirs не пересекаются).
     pub fn inbox_set_reaction(
         &self,
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         side: ReactionSide,
         emoji: &str,
@@ -601,13 +603,15 @@ mod tests {
     fn insert_and_list_newest_first() {
         let store = Store::open_in_memory().unwrap();
         store
-            .inbox_insert([1; 16], Some(b"t1"), b"old", 1000)
+            .inbox_insert([1; ADDRESS_LEN], Some(b"t1"), b"old", 1000)
             .unwrap();
-        store.inbox_insert([2; 16], None, b"new", 2000).unwrap();
+        store
+            .inbox_insert([2; ADDRESS_LEN], None, b"new", 2000)
+            .unwrap();
         let list = store.inbox_list(10).unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].content, b"new");
-        assert_eq!(list[0].from_hash, [2; 16]);
+        assert_eq!(list[0].from_hash, [2; ADDRESS_LEN]);
         assert!(list[0].title.is_none());
         assert_eq!(list[1].content, b"old");
         assert_eq!(list[1].title.as_deref(), Some(&b"t1"[..]));
@@ -616,7 +620,9 @@ mod tests {
     #[test]
     fn mark_read_flips_flag() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.inbox_insert([1; 16], None, b"hi", 1000).unwrap();
+        let id = store
+            .inbox_insert([1; ADDRESS_LEN], None, b"hi", 1000)
+            .unwrap();
         assert!(!store.inbox_list(1).unwrap()[0].read);
         store.inbox_mark_read(id).unwrap();
         assert!(store.inbox_list(1).unwrap()[0].read);
@@ -631,7 +637,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let id = store
             .inbox_insert_full(InboxInsertFull {
-                from_hash: [7; 16],
+                from_hash: [7; ADDRESS_LEN],
                 title: Some(b"ttl"),
                 content: b"hello",
                 received_at_ms: 5000,
@@ -646,7 +652,7 @@ mod tests {
             .unwrap();
         let e = &store.inbox_list(10).unwrap()[0];
         assert_eq!(e.id, id);
-        assert_eq!(e.from_hash, [7; 16]);
+        assert_eq!(e.from_hash, [7; ADDRESS_LEN]);
         assert_eq!(e.content, b"hello");
         assert_eq!(e.title.as_deref(), Some(&b"ttl"[..]));
         assert!(!e.read);
@@ -677,7 +683,7 @@ mod tests {
             let mut store = Store::open(&path, Some(dek())).unwrap();
             store.lock();
             let r = store.inbox_insert_full(InboxInsertFull {
-                from_hash: [1; 16],
+                from_hash: [1; ADDRESS_LEN],
                 title: None,
                 content: b"x",
                 received_at_ms: 1,
@@ -733,7 +739,12 @@ mod tests {
         {
             let store = Store::open(&path, Some(dek())).unwrap();
             let id = store
-                .inbox_insert([9; 16], Some(b"secret-title"), b"secret-body", 1000)
+                .inbox_insert(
+                    [9; ADDRESS_LEN],
+                    Some(b"secret-title"),
+                    b"secret-body",
+                    1000,
+                )
                 .unwrap();
             // На диске — ciphertext (MNK1), НЕ plaintext.
             let raw = raw_content(&store, id);
@@ -757,7 +768,7 @@ mod tests {
         {
             let store = Store::open(&path, None).unwrap();
             store
-                .inbox_insert([3; 16], Some(b"t"), b"legacy-msg", 500)
+                .inbox_insert([3; ADDRESS_LEN], Some(b"t"), b"legacy-msg", 500)
                 .unwrap();
         }
         // 2) переоткрыть с DEK → read должен расшифровать-как-legacy +
@@ -783,7 +794,7 @@ mod tests {
         let path = tmpdb();
         {
             let s = Store::open(&path, Some(dek())).unwrap();
-            s.inbox_insert([1; 16], None, b"x", 1).unwrap();
+            s.inbox_insert([1; ADDRESS_LEN], None, b"x", 1).unwrap();
         }
         {
             let s = Store::open(&path, Some([0x11; 32])).unwrap(); // чужой DEK
@@ -797,8 +808,12 @@ mod tests {
     #[test]
     fn set_expires_then_purge_removes_inbox_row() {
         let store = Store::open_in_memory().unwrap();
-        let a = store.inbox_insert([1; 16], None, b"a", 1000).unwrap();
-        store.inbox_insert([2; 16], None, b"b", 1000).unwrap(); // NULL ttl
+        let a = store
+            .inbox_insert([1; ADDRESS_LEN], None, b"a", 1000)
+            .unwrap();
+        store
+            .inbox_insert([2; ADDRESS_LEN], None, b"b", 1000)
+            .unwrap(); // NULL ttl
         store.inbox_set_expires(a, Some(500)).unwrap();
         assert_eq!(store.purge_expired(1000).unwrap(), 1);
         let list = store.inbox_list(10).unwrap();
@@ -811,7 +826,9 @@ mod tests {
     #[test]
     fn set_reply_quote_roundtrip_through_list() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.inbox_insert([1; 16], None, b"answer", 1000).unwrap();
+        let id = store
+            .inbox_insert([1; ADDRESS_LEN], None, b"answer", 1000)
+            .unwrap();
         // До set: None.
         assert!(store.inbox_list(1).unwrap()[0].reply_quote.is_none());
         store
@@ -833,7 +850,9 @@ mod tests {
         let path = tmpdb();
         {
             let store = Store::open(&path, Some(dek())).unwrap();
-            let id = store.inbox_insert([1; 16], None, b"reply", 1000).unwrap();
+            let id = store
+                .inbox_insert([1; ADDRESS_LEN], None, b"reply", 1000)
+                .unwrap();
             store
                 .inbox_set_reply_quote(id, Some(b"sensitive-quote"))
                 .unwrap();
@@ -864,7 +883,9 @@ mod tests {
     #[test]
     fn inbox_set_attachment_roundtrip_through_list() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.inbox_insert([1; 16], None, b"caption", 1000).unwrap();
+        let id = store
+            .inbox_insert([1; ADDRESS_LEN], None, b"caption", 1000)
+            .unwrap();
         // До set: всё None.
         let row = &store.inbox_list(1).unwrap()[0];
         assert!(row.image_bytes.is_none());
@@ -898,7 +919,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         store
             .inbox_insert_full(InboxInsertFull {
-                from_hash: [5; 16],
+                from_hash: [5; ADDRESS_LEN],
                 title: None,
                 content: b"caption",
                 received_at_ms: 1000,
@@ -935,7 +956,7 @@ mod tests {
     #[test]
     fn inbox_get_attachment_roundtrip_and_missing() {
         let store = Store::open_in_memory().unwrap();
-        let peer = [0xAB; 16];
+        let peer = [0xAB; ADDRESS_LEN];
         store
             .inbox_insert_full(InboxInsertFull {
                 from_hash: peer,
@@ -961,7 +982,7 @@ mod tests {
         // Неверный ts → None; неверный peer → None.
         assert!(store.inbox_get_attachment(peer, 9.9).unwrap().is_none());
         assert!(store
-            .inbox_get_attachment([0xCC; 16], 7.5)
+            .inbox_get_attachment([0xCC; ADDRESS_LEN], 7.5)
             .unwrap()
             .is_none());
     }
@@ -973,7 +994,9 @@ mod tests {
         let path = tmpdb();
         {
             let store = Store::open(&path, Some(dek())).unwrap();
-            let id = store.inbox_insert([1; 16], None, b"c", 1000).unwrap();
+            let id = store
+                .inbox_insert([1; ADDRESS_LEN], None, b"c", 1000)
+                .unwrap();
             store
                 .inbox_set_attachment(
                     id,
@@ -1017,7 +1040,9 @@ mod tests {
     #[test]
     fn inbox_set_expires_none_clears() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.inbox_insert([1; 16], None, b"x", 1000).unwrap();
+        let id = store
+            .inbox_insert([1; ADDRESS_LEN], None, b"x", 1000)
+            .unwrap();
         store.inbox_set_expires(id, Some(100)).unwrap();
         store.inbox_set_expires(id, None).unwrap(); // снять
         assert_eq!(store.purge_expired(9_999).unwrap(), 0);
@@ -1031,7 +1056,7 @@ mod tests {
         // Два слота в одной строке независимы: mine vs theirs пишутся в
         // разные колонки, LWW per-slot.
         let store = Store::open_in_memory().unwrap();
-        let alice = [0xAA; 16];
+        let alice = [0xAA; ADDRESS_LEN];
         let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
         store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
 
@@ -1064,7 +1089,7 @@ mod tests {
     fn inbox_set_reaction_empty_emoji_clears_slot() {
         // Empty emoji (wire unreact) ⇒ NULL обеих колонок слота.
         let store = Store::open_in_memory().unwrap();
-        let alice = [0xAA; 16];
+        let alice = [0xAA; ADDRESS_LEN];
         let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
         store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
         store
@@ -1085,7 +1110,7 @@ mod tests {
         // Target_ts/peer не найдены ⇒ 0 affected, не ошибка. Например,
         // legacy-row без lxmf_timestamp_f64 (NULL) или неверный peer.
         let store = Store::open_in_memory().unwrap();
-        let alice = [0xAA; 16];
+        let alice = [0xAA; ADDRESS_LEN];
         let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
         let _ = id; // namespace_кl
                     // ts не выставлен ⇒ NULL ≠ 1.5
@@ -1097,7 +1122,7 @@ mod tests {
         );
         // правильный ts, но чужой peer:
         store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
-        let other = [0xBB; 16];
+        let other = [0xBB; ADDRESS_LEN];
         assert_eq!(
             store
                 .inbox_set_reaction(other, 1.5, ReactionSide::Mine, "👍", 2_000)
@@ -1122,7 +1147,7 @@ mod tests {
         for i in 1..=5 {
             store
                 .inbox_insert(
-                    [i as u8; 16],
+                    [i as u8; ADDRESS_LEN],
                     None,
                     format!("m{i}").as_bytes(),
                     (i as i64) * 100,
@@ -1148,7 +1173,9 @@ mod tests {
     fn inbox_set_attachment_rejects_oversized_blob() {
         use crate::{StoreError, MAX_ATTACH_BYTES};
         let store = Store::open_in_memory().unwrap();
-        let id = store.inbox_insert([1; 16], None, b"caption", 1000).unwrap();
+        let id = store
+            .inbox_insert([1; ADDRESS_LEN], None, b"caption", 1000)
+            .unwrap();
         let big = vec![0u8; MAX_ATTACH_BYTES + 1];
         // image_bytes oversized → отклонено, ничего не записано.
         let err = store
@@ -1188,8 +1215,8 @@ mod tests {
         // MSGR-READ S2: helper для receiver-cursor'а — MAX(lxmf_ts) по
         // пиру, NULL/other-peer не учитываются.
         let store = Store::open_in_memory().unwrap();
-        let alice = [0xAA; 16];
-        let bob = [0xBB; 16];
+        let alice = [0xAA; ADDRESS_LEN];
+        let bob = [0xBB; ADDRESS_LEN];
         let id1 = store.inbox_insert(alice, None, b"hi", 1000).unwrap();
         let id2 = store.inbox_insert(alice, None, b"hi2", 2000).unwrap();
         let id3 = store.inbox_insert(alice, None, b"hi3", 3000).unwrap();
@@ -1202,7 +1229,7 @@ mod tests {
 
         assert_eq!(store.inbox_max_lxmf_timestamp(alice).unwrap(), Some(2.5));
         assert_eq!(store.inbox_max_lxmf_timestamp(bob).unwrap(), Some(9.9));
-        let other = [0xCC; 16];
+        let other = [0xCC; ADDRESS_LEN];
         assert_eq!(store.inbox_max_lxmf_timestamp(other).unwrap(), None);
     }
 }

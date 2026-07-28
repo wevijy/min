@@ -10,9 +10,9 @@
 //! on-device-шаг не добавил бы доказательной силы.
 
 use min_crypto::{open_channel_message, seal_channel_message, ChannelMsgError, GroupSecret};
-use min_identity::{Destination, PrivateIdentity};
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 
-fn channel_fixture() -> (PrivateIdentity, GroupSecret, [u8; 16]) {
+fn channel_fixture() -> (PrivateIdentity, GroupSecret, [u8; ADDRESS_LEN]) {
     let channel_id = PrivateIdentity::generate();
     let dest = Destination::group_input(&channel_id.public(), "min", &["channel", "news"])
         .expect("group_input");

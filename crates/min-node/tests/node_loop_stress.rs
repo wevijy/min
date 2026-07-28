@@ -10,6 +10,7 @@
 //! шум без сигнала. `MemoryTransport` + `spawn_node()` переиспользуемы; Phase 2
 //! добавит сюда propagation-command-during-resolve кейсы тем же harness'ом.
 
+use min_identity::ADDRESS_LEN;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -113,7 +114,7 @@ fn spawn_node() -> Harness {
 fn send_lxmf_cmd(tag: u8) -> NodeCommand {
     NodeCommand::SendLxmf {
         send_id: format!("stress-{tag}"),
-        recipient_hash: [tag; 16], // никем не анонсированный dest → pathfinder MISS
+        recipient_hash: [tag; ADDRESS_LEN], // никем не анонсированный dest → pathfinder MISS
         title: Vec::new(),
         content: format!("stress msg {tag}").into_bytes(),
         ttl_secs: None,

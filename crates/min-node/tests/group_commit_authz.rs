@@ -10,6 +10,7 @@
 //! owner-pin → role_table → дефолт Member.
 
 use min_identity::PrivateIdentity;
+use min_identity::ADDRESS_LEN;
 use min_node::group_session::GroupRegistry;
 
 struct Fx {
@@ -28,7 +29,7 @@ fn setup() -> Fx {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
-    let alice_id: [u8; 16] = alice.public().hash();
+    let alice_id: [u8; ADDRESS_LEN] = alice.public().hash();
 
     let mut alice_store = min_store::Store::open_in_memory().unwrap();
     let mut bob_store = min_store::Store::open_in_memory().unwrap();
@@ -39,7 +40,7 @@ fn setup() -> Fx {
     let mut carol_reg = GroupRegistry::new();
 
     // Alice создаёт группу с Bob'ом (initial member) → epoch 1.
-    let bob_src: [u8; 16] = bob.public().hash();
+    let bob_src: [u8; ADDRESS_LEN] = bob.public().hash();
     let gid = alice_reg
         .create_group(&alice, &[bob_src], &mut alice_store, 1_000)
         .unwrap();
@@ -53,7 +54,7 @@ fn setup() -> Fx {
         .unwrap();
 
     // Alice добавляет Carol → epoch 2. Bob применяет commit (actor = owner).
-    let carol_src: [u8; 16] = carol.public().hash();
+    let carol_src: [u8; ADDRESS_LEN] = carol.public().hash();
     alice_reg
         .register_pending_invite(&gid, carol_src, 2_000)
         .unwrap();
@@ -96,7 +97,7 @@ fn setup() -> Fx {
 #[test]
 fn member_forged_remove_commit_rejected() {
     let mut fx = setup();
-    let carol_dest: [u8; 16] = fx.carol.public().hash();
+    let carol_dest: [u8; ADDRESS_LEN] = fx.carol.public().hash();
 
     // Carol (Member) крафтит remove-commit убирающий другого члена — MLS это
     // ПОЗВОЛЯЕТ (любой член вправе commit'нуть Remove-proposal).
@@ -132,7 +133,7 @@ fn member_forged_remove_commit_rejected() {
 #[test]
 fn member_forged_add_commit_rejected() {
     let mut fx = setup();
-    let carol_dest: [u8; 16] = fx.carol.public().hash();
+    let carol_dest: [u8; ADDRESS_LEN] = fx.carol.public().hash();
 
     // Carol (Member) крафтит add-commit, приглашающий Mallory.
     let mallory = PrivateIdentity::generate();
@@ -165,8 +166,8 @@ fn member_forged_add_commit_rejected() {
 fn owner_remove_commit_applied() {
     // Positive control: owner (Alice) удаляет Carol ⇒ Bob применяет.
     let mut fx = setup();
-    let alice_id: [u8; 16] = fx.alice.public().hash();
-    let carol_src: [u8; 16] = fx.carol.public().hash();
+    let alice_id: [u8; ADDRESS_LEN] = fx.alice.public().hash();
+    let carol_src: [u8; ADDRESS_LEN] = fx.carol.public().hash();
 
     let ro = fx
         .alice_reg

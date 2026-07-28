@@ -42,6 +42,8 @@ const TUNNEL_TTL: Duration = Duration::from_secs(30);
 /// подавляется (семантика RNS «transport уже обработал пакет»).
 #[derive(Default)]
 pub struct TunnelTable {
+    /// НЕ адрес: ключ — усечённый SHA-256 самого relay-пакета, остаётся
+    /// 16-байтовым при расширении адреса.
     seen: HashMap<[u8; 16], Instant>,
 }
 

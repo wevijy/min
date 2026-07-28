@@ -15,6 +15,7 @@
 //! ephemeral, responder_x25519), link_id)`. Симметрично responder'у
 //! ⇒ обе стороны получают идентичный 64-байт session key.
 
+use min_identity::ADDRESS_LEN;
 use min_identity::{PrivateIdentity, PublicIdentity};
 use min_packet::link::{
     compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
@@ -33,7 +34,7 @@ pub struct PendingLink {
     /// `--to-pub`).
     pub responder_long_term_pub: [u8; 64],
     /// Кому инициируем (для логов/маршрутизации Resource в R4a).
-    pub dest_hash: [u8; 16],
+    pub dest_hash: [u8; ADDRESS_LEN],
 }
 
 /// Результат [`build_direct_link_request`].
@@ -50,7 +51,7 @@ pub struct BuiltLinkRequest {
 /// участвует (proof валидируется pub'ом пира, сессия — эфемерным
 /// ECDH) — `me` не нужен.
 pub fn build_direct_link_request(
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     responder_long_term_pub: [u8; 64],
 ) -> BuiltLinkRequest {
     let ephemeral = PrivateIdentity::generate();
@@ -93,7 +94,7 @@ pub fn build_direct_link_request(
 /// `marker.epoch / marker.fingerprint` берутся из
 /// [`min_ratchet::Session::state_fingerprint`] на persisted session'е.
 pub fn build_restore_link_request(
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     responder_long_term_pub: [u8; 64],
     fingerprint: StateFingerprint,
 ) -> BuiltLinkRequest {
@@ -202,7 +203,7 @@ mod tests {
     #[test]
     fn handshake_crypto_symmetric_session_key() {
         let peer = PrivateIdentity::generate();
-        let built = build_direct_link_request([0xAB; 16], peer.public().to_bytes());
+        let built = build_direct_link_request([0xAB; ADDRESS_LEN], peer.public().to_bytes());
 
         let (lp, responder_key) = simulate_responder(&built.lr, &peer);
         let initiator_key = complete_initiated_link(&built.pending, &lp).expect("LP must validate");
@@ -210,13 +211,13 @@ mod tests {
         // Обе стороны выводят ИДЕНТИЧНЫЙ session key (ECDH-симметрия) —
         // Resource part'ы шифруются им (R4a).
         assert_eq!(initiator_key, responder_key);
-        assert_eq!(built.pending.dest_hash, [0xAB; 16]);
+        assert_eq!(built.pending.dest_hash, [0xAB; ADDRESS_LEN]);
     }
 
     #[test]
     fn rejects_wrong_link_id() {
         let peer = PrivateIdentity::generate();
-        let built = build_direct_link_request([0x01; 16], peer.public().to_bytes());
+        let built = build_direct_link_request([0x01; ADDRESS_LEN], peer.public().to_bytes());
         let (mut lp, _) = simulate_responder(&built.lr, &peer);
         lp.link_id = [0xFF; 16]; // чужой
         assert!(complete_initiated_link(&built.pending, &lp).is_none());
@@ -229,14 +230,14 @@ mod tests {
             epoch: 42,
             fingerprint: [0x7Eu8; 16],
         };
-        let restore = build_restore_link_request([0x03; 16], peer.public().to_bytes(), fp);
+        let restore = build_restore_link_request([0x03; ADDRESS_LEN], peer.public().to_bytes(), fp);
         assert_eq!(
             restore.lr.restore_marker.map(|m| (m.epoch, m.fingerprint)),
             Some((42, [0x7Eu8; 16])),
             "restore-marker должен попасть на wire"
         );
         // Регрессия для invariant'а из A-S1 S2: marker НЕ contributes в link_id.
-        let regular = build_direct_link_request([0x03; 16], peer.public().to_bytes());
+        let regular = build_direct_link_request([0x03; ADDRESS_LEN], peer.public().to_bytes());
         let mut without_marker = restore.lr.clone();
         without_marker.restore_marker = None;
         // Различные ephemeral'ы у двух build'ов — сравним link_id одного LR с/без marker'а.
@@ -267,7 +268,7 @@ mod tests {
             epoch: 7,
             fingerprint: [0x99u8; 16],
         };
-        let built = build_restore_link_request([0xCD; 16], peer.public().to_bytes(), fp);
+        let built = build_restore_link_request([0xCD; ADDRESS_LEN], peer.public().to_bytes(), fp);
         let (lp, responder_key) = simulate_responder(&built.lr, &peer);
         let initiator_key =
             complete_initiated_link(&built.pending, &lp).expect("restore-LP must validate");
@@ -278,7 +279,7 @@ mod tests {
     fn rejects_forged_signature_wrong_identity() {
         let peer = PrivateIdentity::generate();
         let attacker = PrivateIdentity::generate();
-        let built = build_direct_link_request([0x02; 16], peer.public().to_bytes());
+        let built = build_direct_link_request([0x02; ADDRESS_LEN], peer.public().to_bytes());
         // LP подписан НЕ тем long-term ключом, что мы ожидаем (MITM).
         let (lp, _) = simulate_responder(&built.lr, &attacker);
         assert!(complete_initiated_link(&built.pending, &lp).is_none());

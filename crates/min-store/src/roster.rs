@@ -13,6 +13,7 @@
 //! Role/policy maps в SQL через явный match (`as_sql`/`from_sql`) — injection
 //! невозможен; CHECK в schema = second-line defence.
 
+use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
 
@@ -24,7 +25,7 @@ use crate::{open_with, seal_with, Result, Store, StoreError};
 pub struct RosterPostRow {
     pub id: i64,
     pub roster_id: [u8; 16],
-    pub source_hash: [u8; 16],
+    pub source_hash: [u8; ADDRESS_LEN],
     pub content: Vec<u8>,
     pub lxmf_timestamp_f64: f64,
     pub received_at_ms: i64,
@@ -387,7 +388,7 @@ impl Store {
     pub fn roster_post_insert(
         &self,
         roster_id: &[u8; 16],
-        source_hash: &[u8; 16],
+        source_hash: &[u8; ADDRESS_LEN],
         content: &[u8],
         lxmf_timestamp_f64: f64,
         received_at_ms: i64,
@@ -446,7 +447,7 @@ impl Store {
             out.push(RosterPostRow {
                 id,
                 roster_id: *roster_id,
-                source_hash: bytes_to_array16(&sh)?,
+                source_hash: bytes_to_address(&sh)?,
                 content: plain,
                 lxmf_timestamp_f64: ts,
                 received_at_ms: ra,
@@ -499,9 +500,22 @@ impl Store {
     }
 }
 
+/// BLOB → `roster_id`. Локальный идентификатор ростера, **не адрес** —
+/// остаётся 16-байтовым при расширении адреса.
 fn bytes_to_array16(v: &[u8]) -> Result<[u8; 16]> {
     v.try_into()
         .map_err(|_| StoreError::Migration(format!("expected 16B blob, got {}", v.len())))
+}
+
+/// BLOB → адрес ([`ADDRESS_LEN`] байт). Отдельно от [`bytes_to_array16`]
+/// именно потому, что ширины разные и путать их нельзя.
+fn bytes_to_address(v: &[u8]) -> Result<[u8; ADDRESS_LEN]> {
+    v.try_into().map_err(|_| {
+        StoreError::Migration(format!(
+            "expected {ADDRESS_LEN}B address blob, got {}",
+            v.len()
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -734,7 +748,7 @@ mod tests {
         let rid = s
             .roster_create(&owner, "ch", RosterPolicy::Channel, 1)
             .unwrap();
-        let src = [0x55u8; 16];
+        let src = [0x55u8; ADDRESS_LEN];
         let id1 = s
             .roster_post_insert(&rid, &src, b"first", 100.0, 1000)
             .unwrap();
@@ -755,7 +769,7 @@ mod tests {
         let rid = s
             .roster_create(&owner, "g", RosterPolicy::Group, 1)
             .unwrap();
-        let src = [0x66u8; 16];
+        let src = [0x66u8; ADDRESS_LEN];
         let id1 = s.roster_post_insert(&rid, &src, b"x", 50.0, 100).unwrap();
         assert!(id1 > 0);
         // Тот же (roster, source, lxmf_ts) — fan-out по двум путям ⇒
@@ -775,7 +789,7 @@ mod tests {
         for i in 1..=5 {
             s.roster_post_insert(
                 &rid,
-                &[i as u8; 16],
+                &[i as u8; ADDRESS_LEN],
                 format!("p{i}").as_bytes(),
                 i as f64,
                 i as i64 * 100,
@@ -796,9 +810,9 @@ mod tests {
         let rid = s
             .roster_create(&owner, "g", RosterPolicy::Channel, 1)
             .unwrap();
-        s.roster_post_insert(&rid, &[1u8; 16], b"x", 1.0, 1)
+        s.roster_post_insert(&rid, &[1u8; ADDRESS_LEN], b"x", 1.0, 1)
             .unwrap();
-        s.roster_post_insert(&rid, &[2u8; 16], b"y", 2.0, 2)
+        s.roster_post_insert(&rid, &[2u8; ADDRESS_LEN], b"y", 2.0, 2)
             .unwrap();
         s.roster_delete(&rid).unwrap();
         assert_eq!(
@@ -820,7 +834,7 @@ mod tests {
         let rid = s
             .roster_create(&owner, "c", RosterPolicy::Channel, 1)
             .unwrap();
-        s.roster_post_insert(&rid, &[1u8; 16], "секрет".as_bytes(), 1.0, 1)
+        s.roster_post_insert(&rid, &[1u8; ADDRESS_LEN], "секрет".as_bytes(), 1.0, 1)
             .unwrap();
         let raw: Vec<u8> = s
             .conn

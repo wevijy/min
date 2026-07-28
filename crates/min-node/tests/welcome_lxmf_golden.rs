@@ -7,23 +7,24 @@
 //! (`min:mls_welcome` / `min:mls_commit` / `min:mls_app_msg`)". Этот файл
 //! закрывает Welcome-часть; commit и app_msg уже в их golden-файлах.
 
+use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
 use min_lxmf::{build, build_mls_welcome, parse, verify, MAX_WELCOME_BYTES};
 use min_node::group_session::GroupRegistry;
 
-fn lxmf_dest(identity: &PrivateIdentity) -> [u8; 16] {
+fn lxmf_dest(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     Destination::single_input(&identity.public(), "lxmf", &["delivery"])
         .expect("destination")
         .hash
 }
 
-fn make_welcome_for_bob() -> (PrivateIdentity, [u8; 16], Vec<u8>) {
+fn make_welcome_for_bob() -> (PrivateIdentity, [u8; ADDRESS_LEN], Vec<u8>) {
     // Alice создаёт группу{Bob}; после handle_kp_response получаем реальный
     // Welcome-bytes для Bob под ciphersuite
     // MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
-    let bob_src: [u8; 16] = bob.public().hash();
+    let bob_src: [u8; ADDRESS_LEN] = bob.public().hash();
     let bob_dest = lxmf_dest(&bob);
     let mut store = min_store::Store::open_in_memory().unwrap();
     let mut alice_reg = GroupRegistry::new();

@@ -34,7 +34,9 @@ use crate::RatchetError;
 /// Версия офлайн PQ-конверта. Отделена от ver=2 (X25519-only propagation).
 pub const OFFLINE_ENVELOPE_VER: u8 = 3;
 
-const DEST_HASH_LEN: usize = 16;
+/// Ширина `dest_hash` в offline-конверте = ширина адреса
+/// ([`min_identity::ADDRESS_LEN`]).
+const DEST_HASH_LEN: usize = min_identity::ADDRESS_LEN;
 const EPH_PUB_LEN: usize = 32;
 /// Длина фикс-заголовка: prefix(1) + ver(1) + dest_hash(16) + eph_pub(32).
 pub const OFFLINE_ENVELOPE_HEADER_LEN: usize = 1 + 1 + DEST_HASH_LEN + EPH_PUB_LEN;
@@ -159,6 +161,7 @@ pub fn open_offline_envelope(
 mod tests {
     use super::*;
     use crate::pqxdh::derive_static_mlkem_from_seed;
+    use min_identity::ADDRESS_LEN;
 
     /// Реальный получатель: одна `PrivateIdentity` даёт и долговременный X25519
     /// (enc-ключ), и детерминированный статический ML-KEM пре-ключ.
@@ -167,13 +170,13 @@ mod tests {
         OfflineDecapKey,
         [u8; MLKEM1024_EK_LEN],
         [u8; 32],
-        [u8; 16],
+        [u8; DEST_HASH_LEN],
     ) {
         let id = PrivateIdentity::from_seeds([0x11u8; 32], [0x22u8; 32]);
         let seed = id.mlkem_derivation_seed();
         let (dk, ek) = derive_static_mlkem_from_seed(&seed);
         let x_pub = id.public().encryption_pub_bytes();
-        (id, dk, ek, x_pub, [0xAB; 16])
+        (id, dk, ek, x_pub, [0xAB; ADDRESS_LEN])
     }
 
     #[test]
@@ -193,9 +196,10 @@ mod tests {
         let env = seal_offline_envelope(&dh, &x_pub, &ek, b"x").expect("seal");
         assert_eq!(env[0], PROPAGATION_ENVELOPE_PREFIX);
         assert_eq!(env[1], OFFLINE_ENVELOPE_VER);
-        assert_eq!(&env[2..18], &dh);
-        // eph_pub@18..50, mlkem_ct@50..1618, затем aead_wire.
-        assert_eq!(env[50..50 + MLKEM1024_CT_LEN].len(), MLKEM1024_CT_LEN);
+        assert_eq!(&env[2..2 + DEST_HASH_LEN], &dh);
+        // eph_pub сразу за dest_hash, затем mlkem_ct, затем aead_wire.
+        let ct_at = OFFLINE_ENVELOPE_HEADER_LEN;
+        assert_eq!(env[ct_at..ct_at + MLKEM1024_CT_LEN].len(), MLKEM1024_CT_LEN);
         assert_eq!(
             env.len(),
             OFFLINE_ENVELOPE_HEADER_LEN + MLKEM1024_CT_LEN + (1 + 24 + 1 + 16)

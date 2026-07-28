@@ -10,6 +10,7 @@
 //! - forge: non-owner-as-sender → check rejects (group state intact);
 //! - legacy: entry с owner_dest_hash=None → fail-closed drop.
 
+use min_identity::ADDRESS_LEN;
 use min_node::group_session::GroupRegistry;
 
 fn make_store(tag: &str) -> min_store::Store {
@@ -28,7 +29,11 @@ fn make_store(tag: &str) -> min_store::Store {
 /// Зеркало policy-проверки из `node.rs` (F9 S3 + SEC-1 P1) — изолированная
 /// pure-функция. Возвращает `true`, если kicked-hint следует применить,
 /// `false` — drop.
-fn mls_kicked_check_passes(reg: &GroupRegistry, group_id: &[u8], source_hash: [u8; 16]) -> bool {
+fn mls_kicked_check_passes(
+    reg: &GroupRegistry,
+    group_id: &[u8],
+    source_hash: [u8; ADDRESS_LEN],
+) -> bool {
     if !reg.am_member_of(group_id) {
         return false; // не наша группа — drop (forge-protection)
     }
@@ -41,10 +46,10 @@ fn mls_kicked_check_passes(reg: &GroupRegistry, group_id: &[u8], source_hash: [u
 
 /// LXMF dest_hash для `me` — зеркало приватного хелпера в `node.rs` для
 /// производства owner-hash вне registry'а.
-fn owner_dest_for(me: &min_identity::PrivateIdentity) -> [u8; 16] {
+fn owner_dest_for(me: &min_identity::PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
         .map(|d| d.hash)
-        .unwrap_or([0u8; 16])
+        .unwrap_or([0u8; ADDRESS_LEN])
 }
 
 #[test]
@@ -52,7 +57,7 @@ fn happy_path_owner_kick_accepted() {
     let owner_id = min_identity::PrivateIdentity::generate();
     let mut store = make_store("happy");
     let mut reg = GroupRegistry::new();
-    let initial_members: [[u8; 16]; 0] = [];
+    let initial_members: [[u8; ADDRESS_LEN]; 0] = [];
     let gid = reg
         .create_group(&owner_id, &initial_members, &mut store, 0)
         .expect("create_group");
@@ -75,13 +80,13 @@ fn forge_path_non_owner_kick_rejected() {
     let owner_id = min_identity::PrivateIdentity::generate();
     let mut store = make_store("forge");
     let mut reg = GroupRegistry::new();
-    let initial_members: [[u8; 16]; 0] = [];
+    let initial_members: [[u8; ADDRESS_LEN]; 0] = [];
     let gid = reg
         .create_group(&owner_id, &initial_members, &mut store, 0)
         .expect("create_group");
 
     // Attacker (любой другой verified member) пытается выслать mls_kicked.
-    let attacker = [0xAAu8; 16];
+    let attacker = [0xAAu8; ADDRESS_LEN];
     assert!(
         !mls_kicked_check_passes(&reg, &gid, attacker),
         "kicked от non-owner'а должен быть отвергнут (SEC-1 P1)"
@@ -133,7 +138,7 @@ fn legacy_entry_without_owner_fail_closed() {
         !mls_kicked_check_passes(&bob_reg, &gid, real_owner_dh),
         "legacy entry без owner ⇒ kicked drop'ается (fail-closed)"
     );
-    let attacker = [0xBBu8; 16];
+    let attacker = [0xBBu8; ADDRESS_LEN];
     assert!(
         !mls_kicked_check_passes(&bob_reg, &gid, attacker),
         "forge на legacy entry тоже drop'ается"
@@ -186,7 +191,7 @@ fn welcomed_member_records_inviter_as_owner() {
         mls_kicked_check_passes(&bob_reg, &gid, owner_dh),
         "kicked от owner'а проходит check"
     );
-    let attacker = [0xCCu8; 16];
+    let attacker = [0xCCu8; ADDRESS_LEN];
     assert!(
         !mls_kicked_check_passes(&bob_reg, &gid, attacker),
         "kicked от attacker'а отвергается"

@@ -9,6 +9,7 @@
 //! fix content ушёл бы наверх.
 
 use min_crypto::encrypt as identity_encrypt;
+use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::handlers::handle_incoming_data;
 use min_packet::{DataPacket, CONTEXT_NONE};
@@ -17,7 +18,7 @@ use min_store::Store;
 
 fn prop_datapacket(
     node: &PrivateIdentity,
-    node_lxmf_hash: [u8; 16],
+    node_lxmf_hash: [u8; ADDRESS_LEN],
     plaintext: &[u8],
 ) -> DataPacket {
     let envelope = identity_encrypt(&node.public(), plaintext);

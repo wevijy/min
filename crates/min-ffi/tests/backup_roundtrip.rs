@@ -6,6 +6,7 @@
 use min_ffi::{
     backup_export, backup_import_apply, backup_import_parse, BackupSecret, FfiError, NodeApi,
 };
+use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 
 /// ≥14 символов, 4 класса — проходит force-strong #3.
@@ -38,7 +39,12 @@ fn export_import_roundtrip_via_passphrase_and_mnemonic() {
         std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
         let store = min_store::Store::open(&db_path, Some([0x33u8; 32])).unwrap();
         store
-            .inbox_insert([7u8; 16], Some(b"hi".as_ref()), b"secret-body", 1000)
+            .inbox_insert(
+                [7u8; ADDRESS_LEN],
+                Some(b"hi".as_ref()),
+                b"secret-body",
+                1000,
+            )
             .unwrap();
     }
 

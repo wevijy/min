@@ -14,6 +14,7 @@
 //!   bytes=<hex>
 //!   bytes_len=<int>
 
+use min_identity::ADDRESS_LEN;
 use min_packet::{path_request_destination_hash, PathRequest};
 
 fn parse_hex_array<const N: usize>(s: &str, label: &str) -> [u8; N] {
@@ -55,9 +56,10 @@ fn main() {
         }
     }
 
-    let target = parse_hex_array::<16>(&target.expect("--target-hash обязателен"), "--target-hash");
+    let target =
+        parse_hex_array::<ADDRESS_LEN>(&target.expect("--target-hash обязателен"), "--target-hash");
     let tag = parse_hex_array::<16>(&tag.expect("--tag обязателен"), "--tag");
-    let transport_id = transport_id.map(|s| parse_hex_array::<16>(&s, "--transport-id"));
+    let transport_id = transport_id.map(|s| parse_hex_array::<ADDRESS_LEN>(&s, "--transport-id"));
 
     let pr = PathRequest {
         target_hash: target,

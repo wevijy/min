@@ -12,6 +12,9 @@
 //! - **Версионирование схемы** — таблица `schema_version`, миграция через
 //!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v12.
 
+// Используется только в тестах этого файла (несколько test-модулей).
+#[cfg(test)]
+use min_identity::ADDRESS_LEN;
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -201,6 +204,10 @@ pub struct Store {
     pub(crate) locked: bool,
 }
 
+/// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
+/// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
+pub const LATEST_SCHEMA_VERSION: i64 = 21;
+
 impl Store {
     /// Открыть/создать БД по пути, прогнать миграции. `dek=Some` →
     /// чувствительные BLOB-колонки sealed at-rest (тот же device-DEK, что
@@ -338,6 +345,10 @@ impl Store {
             (18, include_str!("migrations/0018_roster_blocks.sql")),
             (19, include_str!("migrations/0019_known_dest_prekey.sql")),
             (20, include_str!("migrations/0020_delivery_retry.sql")),
+            (
+                21,
+                include_str!("migrations/0021_address_width_cutover.sql"),
+            ),
         ];
         for &(version, sql) in MIGRATIONS {
             if current < version {
@@ -352,6 +363,7 @@ impl Store {
         // `.dbinfo`, бэкап-валидаторы) читает её без знания нашей таблицы
         // `schema_version`. Идемпотентно.
         let latest = MIGRATIONS.last().map_or(0, |&(v, _)| v);
+        debug_assert_eq!(latest, LATEST_SCHEMA_VERSION);
         tx.pragma_update(None, "user_version", latest)?;
         tx.commit()?;
         Ok(())
@@ -428,14 +440,14 @@ mod sec9_lock_tests {
         let mut store = Store::open(&path, Some(dek())).unwrap();
         // Pre-lock: запись успешна.
         store
-            .inbox_insert([0xAA; 16], None, b"before lock", 1_000)
+            .inbox_insert([0xAA; ADDRESS_LEN], None, b"before lock", 1_000)
             .unwrap();
         // Lock.
         store.lock();
         assert!(store.is_locked());
         // Post-lock: запись отвергнута Locked, НИЧЕГО на диск.
         let err = store
-            .inbox_insert([0xAA; 16], None, b"during lock", 2_000)
+            .inbox_insert([0xAA; ADDRESS_LEN], None, b"during lock", 2_000)
             .unwrap_err();
         assert!(
             matches!(err, StoreError::Locked),
@@ -443,7 +455,7 @@ mod sec9_lock_tests {
         );
         // Outbox тоже:
         let err2 = store
-            .outbox_insert_with_send_id("sid", [0xBB; 16], b"p", None, b"c", 3_000)
+            .outbox_insert_with_send_id("sid", [0xBB; ADDRESS_LEN], b"p", None, b"c", 3_000)
             .unwrap_err();
         assert!(matches!(err2, StoreError::Locked));
     }
@@ -454,7 +466,7 @@ mod sec9_lock_tests {
         let path = tmp_db_path("locked_read.db");
         let mut store = Store::open(&path, Some(dek())).unwrap();
         store
-            .inbox_insert([0xAA; 16], None, b"sealed payload", 1_000)
+            .inbox_insert([0xAA; ADDRESS_LEN], None, b"sealed payload", 1_000)
             .unwrap();
         store.lock();
         // inbox_list → open_col под капотом ⇒ Err(Locked).
@@ -469,7 +481,7 @@ mod sec9_lock_tests {
         let path = tmp_db_path("unlock.db");
         let mut store = Store::open(&path, Some(dek())).unwrap();
         store
-            .inbox_insert([0xAA; 16], None, b"pre lock", 1_000)
+            .inbox_insert([0xAA; ADDRESS_LEN], None, b"pre lock", 1_000)
             .unwrap();
         store.lock();
         store.unlock(dek());
@@ -479,7 +491,7 @@ mod sec9_lock_tests {
         assert_eq!(entries[0].content, b"pre lock");
         // Новая запись после unlock работает.
         store
-            .inbox_insert([0xAA; 16], None, b"post unlock", 2_000)
+            .inbox_insert([0xAA; ADDRESS_LEN], None, b"post unlock", 2_000)
             .unwrap();
         let entries2 = store.inbox_list(10).unwrap();
         assert_eq!(entries2.len(), 2);
@@ -505,11 +517,11 @@ mod sec9_lock_tests {
         let mut store = Store::open_in_memory().unwrap();
         // Pre-lock: legacy passthrough работает.
         store
-            .inbox_insert([0xAA; 16], None, b"legacy", 1_000)
+            .inbox_insert([0xAA; ADDRESS_LEN], None, b"legacy", 1_000)
             .unwrap();
         store.lock();
         let err = store
-            .inbox_insert([0xAA; 16], None, b"after", 2_000)
+            .inbox_insert([0xAA; ADDRESS_LEN], None, b"after", 2_000)
             .unwrap_err();
         assert!(matches!(err, StoreError::Locked));
     }
@@ -584,7 +596,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 20);
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
     }
 
     #[test]
@@ -622,7 +634,7 @@ mod tests {
                 .unwrap();
             assert_eq!(mode, "delete", "journal_mode должен быть DELETE");
             store
-                .inbox_insert([1u8; 16], None, b"x", 1)
+                .inbox_insert([1u8; ADDRESS_LEN], None, b"x", 1)
                 .expect("write a row");
             assert!(!wal.exists(), "WAL-сайдкар не должен существовать в DELETE");
         }
@@ -646,7 +658,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 20);
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -668,7 +680,7 @@ mod tests {
             conn.execute(
                 "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
                  VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
-                rusqlite::params![&[0x11u8; 16][..], b"legacy".as_ref(), 1000i64],
+                rusqlite::params![&[0x11u8; ADDRESS_LEN][..], b"legacy".as_ref(), 1000i64],
             )
             .unwrap();
         }
@@ -678,7 +690,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 20);
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
         // Колонка send_id должна существовать и быть NULL для legacy строки.
         let send_id: Option<String> = s
             .conn
@@ -708,7 +720,7 @@ mod tests {
             conn.execute(
                 "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
                  VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
-                rusqlite::params![&[0x22u8; 16][..], b"legacy".as_ref(), 2000i64],
+                rusqlite::params![&[0x22u8; ADDRESS_LEN][..], b"legacy".as_ref(), 2000i64],
             )
             .unwrap();
         }
@@ -717,7 +729,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 20);
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
         // Колонки content/title существуют и NULL для legacy строки.
         let content: Option<Vec<u8>> = s
             .conn
@@ -755,13 +767,13 @@ mod tests {
             conn.execute(
                 "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
                  VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
-                rusqlite::params![&[0x33u8; 16][..], b"v3-payload".as_ref(), 3000i64],
+                rusqlite::params![&[0x33u8; ADDRESS_LEN][..], b"v3-payload".as_ref(), 3000i64],
             )
             .unwrap();
             conn.execute(
                 "INSERT INTO inbox (from_hash, content, received_at_ms) \
                  VALUES (?1, ?2, ?3)",
-                rusqlite::params![&[0x44u8; 16][..], b"v3-inbox".as_ref(), 3001i64],
+                rusqlite::params![&[0x44u8; ADDRESS_LEN][..], b"v3-inbox".as_ref(), 3001i64],
             )
             .unwrap();
         }
@@ -770,7 +782,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 20);
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
         // Старые данные v3 выжили.
         let payload: Vec<u8> = s
             .conn
@@ -816,13 +828,13 @@ mod tests {
             conn.execute(
                 "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
                  VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
-                rusqlite::params![&[0x33u8; 16][..], b"v4-payload".as_ref(), 4000i64],
+                rusqlite::params![&[0x33u8; ADDRESS_LEN][..], b"v4-payload".as_ref(), 4000i64],
             )
             .unwrap();
             conn.execute(
                 "INSERT INTO inbox (from_hash, content, received_at_ms) \
                  VALUES (?1, ?2, ?3)",
-                rusqlite::params![&[0x44u8; 16][..], b"v4-inbox".as_ref(), 4001i64],
+                rusqlite::params![&[0x44u8; ADDRESS_LEN][..], b"v4-inbox".as_ref(), 4001i64],
             )
             .unwrap();
         }
@@ -831,7 +843,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 20);
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
         // Старые v4-строки выжили.
         let payload: Vec<u8> = s
             .conn
@@ -906,17 +918,16 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 20);
-        // Старая v13-строка mls_state выжила.
-        let mls_blob: Vec<u8> = s
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
+        // v13-строка mls_state НЕ выживает: миграция 21 (расширение адреса)
+        // чистит mls_state целиком — entry-blob группы несёт dest_hash'и
+        // участников, и со старой шириной он не декодируется. Сессия
+        // пересоздаётся handshake'ом, поэтому потеря штатная.
+        let mls_rows: i64 = s
             .conn
-            .query_row(
-                "SELECT blob FROM mls_state WHERE credential_pk = ?",
-                rusqlite::params![&[0x11u8; 32][..]],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM mls_state", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(mls_blob, b"v13-snap");
+        assert_eq!(mls_rows, 0, "миграция 21 чистит mls_state");
         // Новая таблица mls_groups существует и пуста.
         let n: i64 = s
             .conn
@@ -981,7 +992,7 @@ mod tests {
                 "INSERT INTO known_destinations \
                  (dest_hash, identity_pub, next_hop, hops, last_seen_ms) \
                  VALUES (?1, ?2, NULL, 0, 18000)",
-                rusqlite::params![&[0x22u8; 16][..], &[0x33u8; 64][..]],
+                rusqlite::params![&[0x22u8; ADDRESS_LEN][..], &[0x33u8; 64][..]],
             )
             .unwrap();
         }
@@ -990,12 +1001,15 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 20);
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
         // Старая строка выжила, новая колонка = NULL (точечный lookup + load_all).
-        assert!(s.known_dest_prekey([0x22u8; 16]).unwrap().is_none());
+        assert!(s
+            .known_dest_prekey([0x22u8; ADDRESS_LEN])
+            .unwrap()
+            .is_none());
         let loaded = s.known_dest_load_all().unwrap();
         assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].dest_hash, [0x22u8; 16]);
+        assert_eq!(loaded[0].dest_hash, [0x22u8; ADDRESS_LEN]);
         assert_eq!(loaded[0].identity_pub, vec![0x33u8; 64]);
         assert!(loaded[0].mlkem_prekey.is_none());
         let _ = std::fs::remove_file(&tmp);

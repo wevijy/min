@@ -11,6 +11,7 @@
 //!
 //! node-B = `serve()` (responder), node-A = `connect_persistent()` (initiator).
 
+use min_identity::ADDRESS_LEN;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
@@ -40,9 +41,18 @@ fn fast_announce_config() -> Config {
 
 enum BMsg {
     AliceAnnounced,
-    SecureEstablished { dest: [u8; 16], role: LinkRole },
-    SecureFailed { _dest: [u8; 16], reason: String },
-    Lxmf { content: Vec<u8>, verified: bool },
+    SecureEstablished {
+        dest: [u8; ADDRESS_LEN],
+        role: LinkRole,
+    },
+    SecureFailed {
+        _dest: [u8; ADDRESS_LEN],
+        reason: String,
+    },
+    Lxmf {
+        content: Vec<u8>,
+        verified: bool,
+    },
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

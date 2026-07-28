@@ -11,11 +11,12 @@
 //! Commit bytes; (c) regression — builders без commit байт-идентичны
 //! прежним.
 
+use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
 use min_lxmf::{build, build_mls_commit, parse, verify, MAX_COMMIT_BYTES};
 use min_ratchet::{Identity, Session};
 
-fn lxmf_dest(identity: &PrivateIdentity) -> [u8; 16] {
+fn lxmf_dest(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     Destination::single_input(&identity.public(), "lxmf", &["delivery"])
         .expect("destination")
         .hash

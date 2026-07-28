@@ -7,9 +7,14 @@
 //! - Ed25519 — подпись (announce, link proof и т.д.).
 //! - X25519  — Diffie-Hellman key exchange для последующего симметричного шифрования.
 //!
-//! Identity hash = `SHA-256(pub_x25519 || pub_ed25519)[:16]`.
-//! Destination hash (для SINGLE) = `SHA-256( SHA-256(name_utf8)[:10] || identity_hash )[:16]`,
+//! Identity hash = `SHA-256(pub_x25519 || pub_ed25519 || pub_mldsa)[:ADDRESS_LEN]`
+//! (S8c — адрес коммитит к PQ-ключу).
+//! Destination hash (для SINGLE) =
+//! `SHA-256( SHA-256(name_utf8)[:10] || identity_hash )[:ADDRESS_LEN]`,
 //! где `name_utf8` это `app_name` либо `app_name.aspect1.aspect2…` без identity hex.
+//!
+//! [`ADDRESS_LEN`] = 24 байта; RNS использует 16 и на этом месте мы с ним
+//! намеренно расходимся (см. doc константы).
 
 pub mod mnemonic;
 pub mod storage;
@@ -22,8 +27,45 @@ use thiserror::Error;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-/// Длина усечённого хеша identity и destination — 16 байт (128 бит).
+/// Ширина адреса (`identity_hash`, `destination_hash`, `transport_id`,
+/// `source_hash`) — 24 байта (192 бита).
+///
+/// У самосертифицирующегося адреса две разные стойкости, и они защищают
+/// разное. **Second-preimage** (подделать *чужой* существующий адрес) = 2^(8·N)
+/// — то, что защищает пользователя, и он был недостижим уже при 16 байтах.
+/// **Collision** (найти две своих пары ключей с одним адресом) = 2^(4·N): при
+/// 16 байтах это 2^64, порядка минут работы сети масштаба Bitcoin, и ломает
+/// логику «адрес однозначно определяет личность» — роли в ростере, членство
+/// MLS. 24 байта дают 2^96, чего для этого класса хватает с запасом.
+///
+/// Почему не 32: адрес присутствует дважды в релеенном пакете
+/// (`destination_hash` + `transport_id`), и типичное сообщение 128 Б payload
+/// даёт 179 Б при 24 байтах (один BLE-фрагмент) против 195 Б при 32 (два) —
+/// удвоение вероятности потери на самом частом пакете в меше. Побочно
+/// 24 Б = ровно 32 символа base64, без паддинга.
+///
+/// **Не путать с [`TRUNCATED_HASH_LEN`]**: та обозначает RNS
+/// `Identity.truncated_hash` и остаётся 16-байтовой.
+/// Проект: `plans/announce-redesign.md`, §4 и §9 (A1).
+pub const ADDRESS_LEN: usize = 24;
+
+/// Длина RNS `Identity.truncated_hash` — 16 байт (128 бит).
+///
+/// Это **не** ширина адреса (см. [`ADDRESS_LEN`]). Под этой константой живут
+/// значения, которые адресами не являются и остаются byte-exact к python-rns:
+/// `msg_hash` (хеш подписанного LXMF-wire), `request_id` / `path_hash`
+/// (`min-packet::request`, своя константа), resource-хеши (`min-resource`,
+/// своя константа), `packet_hash`. Расширять её вместе с адресом было бы
+/// ошибкой: это молча раздуло бы и их.
 pub const TRUNCATED_HASH_LEN: usize = 16;
+/// Compile-time инвариант: адрес ШИРЕ RNS-truncated-hash.
+///
+/// На этом различии держится вся безопасность миграции ширины: пока длины
+/// разные, компилятор не даст подставить `link_id`/`packet_hash`/`msg_hash`
+/// туда, где ожидается адрес, и наоборот. Если константы когда-нибудь
+/// сравняются, упадёт сборка, а не тест.
+const _ASSERT_ADDRESS_WIDER_THAN_TRUNCATED_HASH: () = assert!(ADDRESS_LEN > TRUNCATED_HASH_LEN);
+
 /// Длина хеша имени, используемого для destination — 10 байт (80 бит).
 pub const NAME_HASH_LEN: usize = 10;
 
@@ -160,8 +202,8 @@ impl PrivateIdentity {
         }
     }
 
-    /// Усечённый identity hash (16 байт). S8c: binding (включает ML-DSA pub).
-    pub fn hash(&self) -> [u8; TRUNCATED_HASH_LEN] {
+    /// Усечённый identity hash ([`ADDRESS_LEN`] байт). S8c: binding (включает ML-DSA pub).
+    pub fn hash(&self) -> [u8; ADDRESS_LEN] {
         self.public().hash()
     }
 
@@ -391,7 +433,7 @@ impl PublicIdentity {
     /// ML-DSA-65_pub)[:16]` ⇒ адрес коммитит к PQ-ключу. Unbound (нет ML-DSA
     /// pub): legacy `SHA-256(X25519_pub || Ed25519_pub)[:16]` (НЕ адрес —
     /// используется только в core-key контекстах, см. doc структуры).
-    pub fn hash(&self) -> [u8; TRUNCATED_HASH_LEN] {
+    pub fn hash(&self) -> [u8; ADDRESS_LEN] {
         let mut hasher = Sha256::new();
         hasher.update(self.encryption_pub.as_bytes());
         hasher.update(self.verifying_key.as_bytes());
@@ -399,12 +441,12 @@ impl PublicIdentity {
             hasher.update(&m[..]);
         }
         let digest = hasher.finalize();
-        let mut out = [0u8; TRUNCATED_HASH_LEN];
-        out.copy_from_slice(&digest[..TRUNCATED_HASH_LEN]);
+        let mut out = [0u8; ADDRESS_LEN];
+        out.copy_from_slice(&digest[..ADDRESS_LEN]);
         out
     }
 
-    /// Identity hash в hex (32 символа) — для отображения и для display name destination.
+    /// Identity hash в hex (48 символов) — для отображения и для display name destination.
     pub fn hex_hash(&self) -> String {
         hex::encode(self.hash())
     }
@@ -433,10 +475,10 @@ pub enum DestinationType {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
     destination_type: DestinationType,
-    /// Hash самой identity (16 байт).
-    pub identity_hash: [u8; TRUNCATED_HASH_LEN],
-    /// Hash destination как такового (16 байт). Это адрес, на который шлются пакеты.
-    pub hash: [u8; TRUNCATED_HASH_LEN],
+    /// Hash самой identity ([`ADDRESS_LEN`] байт).
+    pub identity_hash: [u8; ADDRESS_LEN],
+    /// Hash destination как такового ([`ADDRESS_LEN`] байт). Это адрес, на который шлются пакеты.
+    pub hash: [u8; ADDRESS_LEN],
     /// Hash имени destination (10 байт, без identity hex) — попадает в announce-payload.
     pub name_hash: [u8; NAME_HASH_LEN],
     /// Полное display name: `app_name.identity_hex.aspect1.aspect2`.
@@ -580,18 +622,18 @@ fn compute_name_hash(hashing_name: &str) -> [u8; NAME_HASH_LEN] {
     out
 }
 
-/// Destination hash = `SHA-256( name_hash || identity_hash )[:16]`.
+/// Destination hash = `SHA-256( name_hash || identity_hash )[:ADDRESS_LEN]`.
 fn compute_destination_hash_from_name_hash(
     name_hash: &[u8; NAME_HASH_LEN],
-    identity_hash: &[u8; TRUNCATED_HASH_LEN],
-) -> [u8; TRUNCATED_HASH_LEN] {
+    identity_hash: &[u8; ADDRESS_LEN],
+) -> [u8; ADDRESS_LEN] {
     let mut hasher = Sha256::new();
     hasher.update(name_hash);
     hasher.update(identity_hash);
     let digest = hasher.finalize();
 
-    let mut out = [0u8; TRUNCATED_HASH_LEN];
-    out.copy_from_slice(&digest[..TRUNCATED_HASH_LEN]);
+    let mut out = [0u8; ADDRESS_LEN];
+    out.copy_from_slice(&digest[..ADDRESS_LEN]);
     out
 }
 
@@ -637,13 +679,25 @@ mod tests {
     }
 
     #[test]
-    fn identity_hash_is_16_bytes_and_stable() {
+    fn identity_hash_is_address_wide_and_stable() {
         let priv_id = PrivateIdentity::generate();
         let pub_id = priv_id.public();
         let h1 = pub_id.hash();
         let h2 = pub_id.hash();
-        assert_eq!(h1.len(), TRUNCATED_HASH_LEN);
+        assert_eq!(h1.len(), ADDRESS_LEN);
         assert_eq!(h1, h2);
+    }
+
+    /// Ширины зафиксированы значениями: адрес — 24, RNS-truncated-hash — 16.
+    /// Само их НЕРАВЕНСТВО проверяется на этапе компиляции
+    /// ([`_ASSERT_ADDRESS_WIDER_THAN_TRUNCATED_HASH`]) — именно оно
+    /// заставляет компилятор находить адресные сайты, и если константы
+    /// сойдутся, сборка упадёт, а не тест.
+    #[test]
+    fn address_and_truncated_hash_widths_are_pinned() {
+        assert_eq!(ADDRESS_LEN, 24);
+        assert_eq!(TRUNCATED_HASH_LEN, 16);
+        assert_eq!(truncated_hash(b"x").len(), TRUNCATED_HASH_LEN);
     }
 
     #[test]

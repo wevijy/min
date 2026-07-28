@@ -9,6 +9,7 @@
 //! детерминизм `SimNet` (seeded RNG + порядок доставки) опирается на
 //! single-threaded планирование (см. `min_sim` crate-level docs).
 
+use min_identity::ADDRESS_LEN;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
@@ -36,8 +37,8 @@ struct Pair {
     cmd_tx: mpsc::Sender<NodeCommand>,
     eva_rx: mpsc::Receiver<NodeEvent>,
     evb_rx: mpsc::Receiver<NodeEvent>,
-    bob_dest_hash: [u8; 16],
-    alice_dest_hash: [u8; 16],
+    bob_dest_hash: [u8; ADDRESS_LEN],
+    alice_dest_hash: [u8; ADDRESS_LEN],
 }
 
 async fn spawn_pair(seed: u64, link: LinkModel) -> Pair {
@@ -116,7 +117,7 @@ async fn spawn_pair(seed: u64, link: LinkModel) -> Pair {
     }
 }
 
-async fn wait_announce(rx: &mut mpsc::Receiver<NodeEvent>, dest_hash: [u8; 16]) {
+async fn wait_announce(rx: &mut mpsc::Receiver<NodeEvent>, dest_hash: [u8; ADDRESS_LEN]) {
     loop {
         match rx.recv().await {
             Some(NodeEvent::AnnounceReceived {
@@ -147,7 +148,11 @@ async fn shutdown(pair: Pair) {
     let _ = tokio::time::timeout(Duration::from_secs(5), pair.join_b).await;
 }
 
-fn send_lxmf_cmd(send_id: String, recipient_hash: [u8; 16], content: Vec<u8>) -> NodeCommand {
+fn send_lxmf_cmd(
+    send_id: String,
+    recipient_hash: [u8; ADDRESS_LEN],
+    content: Vec<u8>,
+) -> NodeCommand {
     NodeCommand::SendLxmf {
         send_id,
         recipient_hash,

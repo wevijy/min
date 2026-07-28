@@ -9,7 +9,7 @@
 use min_ratchet::handshake::{HandshakeInitiator, HandshakeResponder, HS_TYPE_BUNDLE_REQUEST};
 use min_ratchet::Identity;
 
-fn make_identities() -> (Identity, Identity, [u8; 16]) {
+fn make_identities() -> (Identity, Identity, [u8; min_identity::ADDRESS_LEN]) {
     let alice_pid = min_identity::PrivateIdentity::generate();
     let bob_pid = min_identity::PrivateIdentity::generate();
     let alice = Identity::from_min_identity(&alice_pid).expect("alice bind");

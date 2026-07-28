@@ -9,6 +9,7 @@
 //!  (3) `broadcast` (self-announce путь) НЕ дедуплицируется даже при
 //!      N≥2 — легит-ретрансмиты целы.
 
+use min_identity::ADDRESS_LEN;
 use min_transport::{
     start_ble_transport, BleInbound, BleTransportHandle, Iface, MultiTransport, Transport,
     TransportAddr,
@@ -18,7 +19,7 @@ use std::time::Duration;
 
 /// Поднять BLE-handle с одним подключённым пиром `peer`; outbound
 /// дренируется фоном (иначе backpressure застопорит send).
-async fn handle_with_peer(peer: [u8; 16]) -> BleTransportHandle {
+async fn handle_with_peer(peer: [u8; ADDRESS_LEN]) -> BleTransportHandle {
     let (h, port) = start_ble_transport();
     port.inbound_tx
         .send(BleInbound::PeerConnected { peer, mtu: 185 })
@@ -50,7 +51,7 @@ fn other_addr() -> TransportAddr {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn g9_transparent_at_n1() {
-    let h = handle_with_peer([0x11; 16]).await;
+    let h = handle_with_peer([0x11; ADDRESS_LEN]).await;
     let mt = MultiTransport::new(vec![Iface::Ble(h)]);
 
     // N=1: тот же пакет релеится КАЖДЫЙ раз (G9 неактивен).
@@ -61,8 +62,8 @@ async fn g9_transparent_at_n1() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn g9_dedups_relay_at_n2() {
-    let h1 = handle_with_peer([0x11; 16]).await;
-    let h2 = handle_with_peer([0x22; 16]).await;
+    let h1 = handle_with_peer([0x11; ADDRESS_LEN]).await;
+    let h2 = handle_with_peer([0x22; ADDRESS_LEN]).await;
     let mt = MultiTransport::new(vec![Iface::Ble(h1), Iface::Ble(h2)]);
 
     // Первый relay пакета: fan-out на оба iface (по 1 пиру) = 2.
@@ -98,8 +99,8 @@ async fn g9_dedups_relay_at_n2() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn g9_does_not_touch_broadcast_path() {
-    let h1 = handle_with_peer([0x11; 16]).await;
-    let h2 = handle_with_peer([0x22; 16]).await;
+    let h1 = handle_with_peer([0x11; ADDRESS_LEN]).await;
+    let h2 = handle_with_peer([0x22; ADDRESS_LEN]).await;
     let mt = MultiTransport::new(vec![Iface::Ble(h1), Iface::Ble(h2)]);
 
     // `broadcast` (self-announce путь, node.rs:269) — НЕ дедуплицируется

@@ -8,13 +8,14 @@
 //! `Err(Locked)` ⇒ поиск тоже честно отклоняется (без plaintext-результатов).
 
 use crate::{Result, Store};
+use min_identity::ADDRESS_LEN;
 
 /// Одно совпадение поиска: достаточно для навигации к чату + превью.
 #[derive(Debug, Clone)]
 pub struct SearchHit {
     /// `from_hash` (входящее) / `dest_hash` (исходящее) — ключ чата (raw 16 байт;
     /// hex-кодирование делает FFI-слой, как в `history()`).
-    pub peer_hash: [u8; 16],
+    pub peer_hash: [u8; ADDRESS_LEN],
     /// `false` = входящее (inbox), `true` = исходящее (outbox).
     pub mine: bool,
     /// Расшифрованный текст совпавшего сообщения (для превью). При
@@ -115,14 +116,15 @@ fn matches(body: &[u8], title: Option<&[u8]>, needle: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::{Store, StoreError};
+    use min_identity::ADDRESS_LEN;
 
-    fn peer(b: u8) -> [u8; 16] {
-        [b; 16]
+    fn peer(b: u8) -> [u8; ADDRESS_LEN] {
+        [b; ADDRESS_LEN]
     }
 
     /// Входящее сообщение + установка `lxmf_timestamp_f64` (нужен для
     /// delete-теста по ключу `(peer, ts)`).
-    fn add_inbox(store: &Store, from: [u8; 16], text: &str, ts_ms: i64, lxmf: f64) {
+    fn add_inbox(store: &Store, from: [u8; ADDRESS_LEN], text: &str, ts_ms: i64, lxmf: f64) {
         let id = store
             .inbox_insert(from, None, text.as_bytes(), ts_ms)
             .unwrap();
@@ -131,7 +133,7 @@ mod tests {
 
     /// Исходящее сообщение с заполненным `content` (через `_with_send_id` —
     /// обычный `outbox_insert` оставляет content=NULL ⇒ не индексируется).
-    fn add_outbox(store: &Store, dest: [u8; 16], text: &str, ts_ms: i64) {
+    fn add_outbox(store: &Store, dest: [u8; ADDRESS_LEN], text: &str, ts_ms: i64) {
         store
             .outbox_insert_with_send_id(
                 &format!("sid-{ts_ms}"),

@@ -13,6 +13,7 @@
 //! level'а. CPU-вектор Ed25519-verify закрывается ДО самого verify (иначе
 //! verify становится DoS-усилителем).
 
+use min_identity::ADDRESS_LEN;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -128,7 +129,7 @@ struct SourceBucket {
 /// verify-CPU + broadcast-IO.
 pub struct IncomingPerSourceLimiter {
     buckets: HashMap<TransportAddr, SourceBucket>,
-    originators: HashMap<[u8; 16], SourceBucket>,
+    originators: HashMap<[u8; ADDRESS_LEN], SourceBucket>,
     capacity: u32,
     originator_capacity: u32,
     window: Duration,
@@ -228,7 +229,12 @@ impl IncomingPerSourceLimiter {
     /// `true` — пакет принять; `false` — отказать. `originator` =
     /// `destination_hash` announce'а (стабильный per-author ключ, доступен
     /// pre-verify). Fixed-window по обеим осям.
-    pub fn allow(&mut self, from: TransportAddr, originator: [u8; 16], now: Instant) -> bool {
+    pub fn allow(
+        &mut self,
+        from: TransportAddr,
+        originator: [u8; ADDRESS_LEN],
+        now: Instant,
+    ) -> bool {
         let neighbor_ok = bucket_under_cap(
             &mut self.buckets,
             from,
@@ -343,8 +349,8 @@ mod tests {
 
     /// Автор (destination_hash) с уникальным номером — чтобы тесты
     /// per-neighbor-оси не упирались в originator-cap.
-    fn dst(n: u8) -> [u8; 16] {
-        [n; 16]
+    fn dst(n: u8) -> [u8; ADDRESS_LEN] {
+        [n; ADDRESS_LEN]
     }
 
     /// with_caps c просторной originator-осью (тестируем neighbor-ось).

@@ -19,11 +19,13 @@
 //! + suite-tag cutover) = A4c; здесь — только crypto-compute.
 
 use min_crypto::suite::SUITE_TAG_XCHACHA_PQ_HYBRID;
+use min_identity::ADDRESS_LEN;
 use min_identity::{mldsa_verify, PrivateIdentity, PublicIdentity, ML_DSA_65_PUB_LEN};
 use min_packet::link::{
     compute_link_id, signalling_bytes, signed_data_for_proof_pq, LinkProof, LinkRequest,
     MODE_AES256_CBC, RNS_MTU,
 };
+use min_packet::LINK_ID_LEN;
 use min_ratchet::pqxdh::{
     initiator_finish, initiator_start, link_handshake_context, responder_complete, InitiatorBundle,
     InitiatorEphemeral, ResponderResponse,
@@ -47,7 +49,7 @@ pub struct PqPendingLink {
     /// решение локальное на доверенных данных, не атакуемо с wire).
     pub responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
     /// Кому инициируем.
-    pub dest_hash: [u8; 16],
+    pub dest_hash: [u8; ADDRESS_LEN],
     /// Байт-точный wire-образ нашего LR — для transcript-context на finish
     /// (обе стороны хэшируют идентичный LR-wire).
     pub lr_wire: Vec<u8>,
@@ -73,7 +75,7 @@ fn pq_session_base(hybrid: &[u8; 32]) -> Zeroizing<[u8; 64]> {
 /// `initiator_x25519_pub` = pqxdh-bundle X25519; `initiator_ed25519_pub` =
 /// независимый эфемерал (только для link_id-binding — инициатор не подписывает).
 pub fn build_pq_link_request(
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     responder_long_term_pub: [u8; 64],
     responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
 ) -> BuiltPqLinkRequest {
@@ -115,7 +117,7 @@ pub fn build_pq_link_request(
 /// classical). Responder реассемблит как обычный PQ-LR; marker резолвится
 /// тем же `resolve_restore_marker`-путём после установления сессии.
 pub fn build_pq_restore_link_request(
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     responder_long_term_pub: [u8; 64],
     responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
     fingerprint: min_ratchet::StateFingerprint,
@@ -293,13 +295,13 @@ pub enum PqDispatch {
         /// `lr.destination_hash` — к какому нашему destination адресован LR.
         /// Caller сверяет с propagation-hash, чтобы пометить сессию
         /// `Propagation` vs `Delivery` (A4c-followup: link-data демукс).
-        matched_dest: [u8; 16],
+        matched_dest: [u8; ADDRESS_LEN],
     },
     /// Reassembled LP завершил инициированный handshake: установить сессию
     /// (`link_id`, 64B base) на стороне инициатора.
     FinishAndEstablish {
         link_id: [u8; 16],
-        dest_hash: [u8; 16],
+        dest_hash: [u8; ADDRESS_LEN],
         base: Zeroizing<[u8; 64]>,
         /// RNS-C2-S3b: измеренный handshake-RTT (сек) = `now − LR_sent`, если
         /// `initiate` записал отметку времени. Caller шлёт его LRRTT-пакетом.
@@ -318,10 +320,12 @@ pub struct PqLinkState {
     fragmenter: PreauthFragmenter,
     /// Инициированные нами PQ-Link'и: link_id → (hs_id, pending). hs_id
     /// нужен, чтобы не реассемблить собственные LP-фрагменты обратно.
-    initiated: std::collections::HashMap<[u8; 16], PqPendingLink>,
+    /// Ключ — `expected_link_id` (не адрес).
+    initiated: std::collections::HashMap<[u8; LINK_ID_LEN], PqPendingLink>,
     /// RNS-C2-S3b: момент отправки LR по link_id — для измерения handshake-RTT
     /// на finish (`now − sent`). Снимается вместе с pending.
-    sent_at: std::collections::HashMap<[u8; 16], Instant>,
+    /// Ключ — `link_id` (не адрес).
+    sent_at: std::collections::HashMap<[u8; LINK_ID_LEN], Instant>,
     /// S6-A4c R2: ротируемый 32B cookie-secret (anti-amplification).
     /// Полный round-trip echo = A4c-followup; на mesh primary = guard
     /// per-source cap + TTL (см. doc cookie.rs).
@@ -346,7 +350,7 @@ impl PqLinkState {
     /// Caller broadcast'ит `framed_fragments`.
     pub fn initiate(
         &mut self,
-        dest_hash: [u8; 16],
+        dest_hash: [u8; ADDRESS_LEN],
         responder_long_term_pub: [u8; 64],
         responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
         hs_id: HandshakeId,
@@ -470,7 +474,7 @@ mod tests {
         let responder = PrivateIdentity::generate();
         let responder_lt_pub = responder.public().to_bytes();
         let built = build_pq_link_request(
-            [0x42; 16],
+            [0x42; ADDRESS_LEN],
             responder_lt_pub,
             Some(Box::new(responder.mldsa_public_bytes())),
         );
@@ -490,7 +494,7 @@ mod tests {
         let responder = PrivateIdentity::generate();
         let responder_lt_pub = responder.public().to_bytes();
         let built = build_pq_link_request(
-            [0x42; 16],
+            [0x42; ADDRESS_LEN],
             responder_lt_pub,
             Some(Box::new(responder.mldsa_public_bytes())),
         );
@@ -509,7 +513,7 @@ mod tests {
         let attacker = PrivateIdentity::generate();
         // pending ждёт ATTACKER'а, а LP подписан RESPONDER'ом
         let built = build_pq_link_request(
-            [0x42; 16],
+            [0x42; ADDRESS_LEN],
             attacker.public().to_bytes(),
             Some(Box::new(attacker.mldsa_public_bytes())),
         );
@@ -521,7 +525,8 @@ mod tests {
     #[test]
     fn non_pq_lr_rejected_fail_closed() {
         let responder = PrivateIdentity::generate();
-        let mut built = build_pq_link_request([0x42; 16], responder.public().to_bytes(), None);
+        let mut built =
+            build_pq_link_request([0x42; ADDRESS_LEN], responder.public().to_bytes(), None);
         built.lr.initiator_mlkem_ek = None; // classical LR
         assert!(respond_pq_link(&built.lr, &responder).is_none());
     }
@@ -532,12 +537,12 @@ mod tests {
         let responder = PrivateIdentity::generate();
         let responder_lt_pub = responder.public().to_bytes();
         let built_a = build_pq_link_request(
-            [0x11; 16],
+            [0x11; ADDRESS_LEN],
             responder_lt_pub,
             Some(Box::new(responder.mldsa_public_bytes())),
         );
         let built_b = build_pq_link_request(
-            [0x22; 16],
+            [0x22; ADDRESS_LEN],
             responder_lt_pub,
             Some(Box::new(responder.mldsa_public_bytes())),
         );
@@ -552,11 +557,11 @@ mod tests {
     #[test]
     fn pq_link_state_full_glue_roundtrip() {
         let now = Instant::now();
-        let init_addr = TransportAddr::Ble([0x1A; 16]);
-        let resp_addr = TransportAddr::Ble([0x2B; 16]);
+        let init_addr = TransportAddr::Ble([0x1A; ADDRESS_LEN]);
+        let resp_addr = TransportAddr::Ble([0x2B; ADDRESS_LEN]);
         let responder = PrivateIdentity::generate();
         let responder_lt_pub = responder.public().to_bytes();
-        let dest = [0x42; 16];
+        let dest = [0x42; ADDRESS_LEN];
 
         let mut init_state = PqLinkState::new([0xC0; 32]);
         let mut resp_state = PqLinkState::new([0xC1; 32]);
@@ -635,7 +640,7 @@ mod tests {
             fingerprint: [0x99u8; 16],
         };
         let built = build_pq_restore_link_request(
-            [0xCD; 16],
+            [0xCD; ADDRESS_LEN],
             responder.public().to_bytes(),
             Some(Box::new(responder.mldsa_public_bytes())),
             fp,
@@ -665,7 +670,7 @@ mod tests {
         // pending: core (Ed25519/x25519) responder'а ⇒ Ed25519 verify пройдёт;
         // но bound ML-DSA pub = attacker'а ⇒ ML-DSA verify провалится.
         let built = build_pq_link_request(
-            [0x42; 16],
+            [0x42; ADDRESS_LEN],
             responder.public().to_bytes(),
             Some(Box::new(attacker.mldsa_public_bytes())),
         );
@@ -681,7 +686,7 @@ mod tests {
     fn tampered_mldsa_sig_rejected() {
         let responder = PrivateIdentity::generate();
         let built = build_pq_link_request(
-            [0x42; 16],
+            [0x42; ADDRESS_LEN],
             responder.public().to_bytes(),
             Some(Box::new(responder.mldsa_public_bytes())),
         );
@@ -698,7 +703,7 @@ mod tests {
     fn missing_mldsa_sig_rejected_when_bound() {
         let responder = PrivateIdentity::generate();
         let built = build_pq_link_request(
-            [0x42; 16],
+            [0x42; ADDRESS_LEN],
             responder.public().to_bytes(),
             Some(Box::new(responder.mldsa_public_bytes())),
         );

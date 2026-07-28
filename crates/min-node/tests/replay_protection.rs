@@ -6,6 +6,7 @@
 //! Под C-S2 SEC-3 (`498af31`) Link-propagation arm принимает только
 //! envelope (`0xC0||ver=1||...`); legacy plain `0xC0`-batch drop'ается.
 
+use min_identity::ADDRESS_LEN;
 use std::time::Instant;
 
 use min_crypto::link_nonce_of;
@@ -45,7 +46,7 @@ fn link_datapacket(plain: &[u8]) -> DataPacket {
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 
-fn envelope_for(bob: &PrivateIdentity) -> (Vec<u8>, [u8; 16]) {
+fn envelope_for(bob: &PrivateIdentity) -> (Vec<u8>, [u8; ADDRESS_LEN]) {
     let bob_dest = min_identity::Destination::single_input(&bob.public(), "lxmf", &["delivery"])
         .unwrap()
         .hash;

@@ -12,6 +12,7 @@
 //! реассембли (out-of-order, dup-same игнор, dup-diff сброс+ошибка,
 //! missing, total-mismatch) — faithful-boundary как Channel S2.
 
+use min_identity::ADDRESS_LEN;
 use min_transport::ble::{
     BleFragmenter, BleReassembler, FragError, HEADER_SIZE, TYPE_CONTINUE, TYPE_END, TYPE_START,
 };
@@ -70,7 +71,10 @@ fn ble_fragment_golden_byte_exact() {
             let mut re = BleReassembler::new();
             let mut out = None;
             for f in &got {
-                if let Some(p) = re.receive_fragment(f, [0u8; 16]).expect("reassemble") {
+                if let Some(p) = re
+                    .receive_fragment(f, [0u8; ADDRESS_LEN])
+                    .expect("reassemble")
+                {
                     out = Some(p);
                 }
             }
@@ -100,7 +104,7 @@ fn reassemble_out_of_order_and_types() {
     let mut out = None;
     // обратный порядок — frag 0 приходит последним.
     for f in frags.iter().rev() {
-        if let Some(p) = re.receive_fragment(f, [7u8; 16]).expect("ooo") {
+        if let Some(p) = re.receive_fragment(f, [7u8; ADDRESS_LEN]).expect("ooo") {
             out = Some(p);
         }
     }
@@ -112,7 +116,7 @@ fn reassemble_out_of_order_and_types() {
 fn reassemble_duplicate_semantics() {
     let payload: Vec<u8> = (0..50u32).map(|i| (i & 0xFF) as u8).collect();
     let frags = BleFragmenter::new(23).fragment_packet(&payload);
-    let sender = [1u8; 16];
+    let sender = [1u8; ADDRESS_LEN];
 
     let mut re = BleReassembler::new();
     assert_eq!(re.receive_fragment(&frags[0], sender), Ok(None));
@@ -141,17 +145,17 @@ fn reassemble_duplicate_semantics() {
 fn reassemble_header_validation() {
     let mut re = BleReassembler::new();
     assert_eq!(
-        re.receive_fragment(&[0x01, 0x00], [0u8; 16]),
+        re.receive_fragment(&[0x01, 0x00], [0u8; ADDRESS_LEN]),
         Err(FragError::HeaderTooShort(2))
     );
     // type, seq=0, total=0 → ZeroTotal.
     assert_eq!(
-        re.receive_fragment(&[0x01, 0x00, 0x00, 0x00, 0x00], [0u8; 16]),
+        re.receive_fragment(&[0x01, 0x00, 0x00, 0x00, 0x00], [0u8; ADDRESS_LEN]),
         Err(FragError::ZeroTotal)
     );
     // seq=3, total=2 → SeqOutOfRange.
     assert_eq!(
-        re.receive_fragment(&[0x02, 0x00, 0x03, 0x00, 0x02], [0u8; 16]),
+        re.receive_fragment(&[0x02, 0x00, 0x03, 0x00, 0x02], [0u8; ADDRESS_LEN]),
         Err(FragError::SeqOutOfRange { seq: 3, total: 2 })
     );
 }
@@ -172,11 +176,17 @@ fn reassembler_isolates_by_sender() {
 
     let mut re = BleReassembler::new();
     // первый фрагмент от sender A, остальное — переплетено с sender B.
-    assert_eq!(re.receive_fragment(&frags[0], [0xAA; 16]), Ok(None));
-    assert_eq!(re.receive_fragment(&frags[0], [0xBB; 16]), Ok(None));
+    assert_eq!(
+        re.receive_fragment(&frags[0], [0xAA; ADDRESS_LEN]),
+        Ok(None)
+    );
+    assert_eq!(
+        re.receive_fragment(&frags[0], [0xBB; ADDRESS_LEN]),
+        Ok(None)
+    );
     let mut a_done = None;
     for f in &frags {
-        if let Some(p) = re.receive_fragment(f, [0xAA; 16]).expect("A") {
+        if let Some(p) = re.receive_fragment(f, [0xAA; ADDRESS_LEN]).expect("A") {
             a_done = Some(p);
         }
     }

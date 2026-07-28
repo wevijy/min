@@ -12,6 +12,7 @@
 //! не секрет; та же модель что `inbox.from_hash`/`mls_state.credential_pk`.
 //! Group_id тоже сырой (32B MLS group_id; внутренний идентификатор).
 
+use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
 use crate::{Result, Store};
@@ -21,7 +22,7 @@ use crate::{Result, Store};
 pub struct GroupInboxEntry {
     pub id: i64,
     pub group_id: Vec<u8>,
-    pub sender: [u8; 16],
+    pub sender: [u8; ADDRESS_LEN],
     /// `true` ⇒ outgoing (наш собственный send_group_message);
     /// `false` ⇒ incoming (расшифрованный из mls_app_msg).
     pub mine: bool,
@@ -35,7 +36,7 @@ pub struct GroupInboxEntry {
 struct RawGroupInbox {
     id: i64,
     group_id: Vec<u8>,
-    sender: [u8; 16],
+    sender: [u8; ADDRESS_LEN],
     mine: bool,
     plaintext: Vec<u8>,
     ts_ms: i64,
@@ -49,7 +50,7 @@ impl Store {
     pub fn group_inbox_insert(
         &self,
         group_id: &[u8],
-        sender: [u8; 16],
+        sender: [u8; ADDRESS_LEN],
         mine: bool,
         plaintext: &[u8],
         ts_ms: i64,
@@ -79,8 +80,8 @@ impl Store {
             )?;
             let rows = stmt.query_map(params![group_id, limit], |r| {
                 let sender_vec: Vec<u8> = r.get(2)?;
-                let mut sender = [0u8; 16];
-                if sender_vec.len() == 16 {
+                let mut sender = [0u8; ADDRESS_LEN];
+                if sender_vec.len() == ADDRESS_LEN {
                     sender.copy_from_slice(&sender_vec);
                 }
                 Ok(RawGroupInbox {
@@ -147,19 +148,19 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let gid = vec![0xAB; 32];
         store
-            .group_inbox_insert(&gid, [1u8; 16], false, b"hello", 1_000)
+            .group_inbox_insert(&gid, [1u8; ADDRESS_LEN], false, b"hello", 1_000)
             .unwrap();
         store
-            .group_inbox_insert(&gid, [2u8; 16], true, b"hi back", 2_000)
+            .group_inbox_insert(&gid, [2u8; ADDRESS_LEN], true, b"hi back", 2_000)
             .unwrap();
         let items = store.group_history(&gid, 100).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].plaintext, b"hello");
         assert!(!items[0].mine);
-        assert_eq!(items[0].sender, [1u8; 16]);
+        assert_eq!(items[0].sender, [1u8; ADDRESS_LEN]);
         assert_eq!(items[1].plaintext, b"hi back");
         assert!(items[1].mine);
-        assert_eq!(items[1].sender, [2u8; 16]);
+        assert_eq!(items[1].sender, [2u8; ADDRESS_LEN]);
     }
 
     #[test]
@@ -168,10 +169,10 @@ mod tests {
         let g1 = vec![1u8; 32];
         let g2 = vec![2u8; 32];
         store
-            .group_inbox_insert(&g1, [9u8; 16], false, b"in-g1", 1)
+            .group_inbox_insert(&g1, [9u8; ADDRESS_LEN], false, b"in-g1", 1)
             .unwrap();
         store
-            .group_inbox_insert(&g2, [9u8; 16], false, b"in-g2", 1)
+            .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, b"in-g2", 1)
             .unwrap();
         let h1 = store.group_history(&g1, 100).unwrap();
         let h2 = store.group_history(&g2, 100).unwrap();
@@ -195,16 +196,16 @@ mod tests {
         let g1 = vec![1u8; 32];
         let g2 = vec![2u8; 32];
         store
-            .group_inbox_insert(&g1, [9u8; 16], false, b"a", 100)
+            .group_inbox_insert(&g1, [9u8; ADDRESS_LEN], false, b"a", 100)
             .unwrap();
         store
-            .group_inbox_insert(&g2, [9u8; 16], false, b"b", 200)
+            .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, b"b", 200)
             .unwrap();
         store
-            .group_inbox_insert(&g1, [9u8; 16], false, b"c", 300)
+            .group_inbox_insert(&g1, [9u8; ADDRESS_LEN], false, b"c", 300)
             .unwrap();
         store
-            .group_inbox_insert(&g2, [9u8; 16], false, b"d", 400)
+            .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, b"d", 400)
             .unwrap();
         // Оставить 2 самых свежих (ts 400, 300) → удалить 2.
         let removed = store.group_inbox_gc(2).unwrap();
@@ -226,7 +227,13 @@ mod tests {
         let gid = vec![0xDD; 32];
         for i in 0..10 {
             store
-                .group_inbox_insert(&gid, [3u8; 16], false, format!("msg{i}").as_bytes(), i)
+                .group_inbox_insert(
+                    &gid,
+                    [3u8; ADDRESS_LEN],
+                    false,
+                    format!("msg{i}").as_bytes(),
+                    i,
+                )
                 .unwrap();
         }
         let items = store.group_history(&gid, 3).unwrap();

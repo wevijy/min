@@ -14,7 +14,7 @@
 //! источником доверия (receiver его игнорирует для anchor-пути). Без этого
 //! compromised-relayer мог бы подменить owner'а → fake-kicks F9 mls_kicked.
 
-use min_identity::{Destination, PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
+use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
 use min_node::handle_incoming_group_meta;
@@ -59,11 +59,7 @@ impl Transport for MockTransport {
     }
 }
 
-fn seed_path(
-    table: &mut PathTable,
-    target_pub: &PublicIdentity,
-    target_dest: [u8; TRUNCATED_HASH_LEN],
-) {
+fn seed_path(table: &mut PathTable, target_pub: &PublicIdentity, target_dest: [u8; ADDRESS_LEN]) {
     let entry = PathEntry {
         public_identity: target_pub.clone(),
         hops: 1,
@@ -76,8 +72,8 @@ fn seed_path(
 
 fn make_welcome_relay_outcome(
     sender: &PrivateIdentity,
-    recipient: [u8; 16],
-    target_dest: [u8; 16],
+    recipient: [u8; ADDRESS_LEN],
+    target_dest: [u8; ADDRESS_LEN],
     welcome_bytes: &[u8],
     group_id: &[u8],
 ) -> LxmfOutcome {
@@ -113,9 +109,9 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
-    let alice_id: [u8; 16] = alice.public().hash();
-    let bob_id: [u8; 16] = bob.public().hash();
-    let carol_id: [u8; 16] = carol.public().hash();
+    let alice_id: [u8; ADDRESS_LEN] = alice.public().hash();
+    let bob_id: [u8; ADDRESS_LEN] = bob.public().hash();
+    let carol_id: [u8; ADDRESS_LEN] = carol.public().hash();
     let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
         .unwrap()
         .hash;
@@ -287,8 +283,8 @@ async fn carol_falls_back_to_source_hash_when_override_absent() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
-    let bob_id: [u8; 16] = bob.public().hash();
-    let carol_id: [u8; 16] = carol.public().hash();
+    let bob_id: [u8; ADDRESS_LEN] = bob.public().hash();
+    let carol_id: [u8; ADDRESS_LEN] = carol.public().hash();
     let carol_dest = Destination::single_input(&carol.public(), "lxmf", &["delivery"])
         .unwrap()
         .hash;
@@ -363,9 +359,9 @@ async fn carol_drops_welcome_with_tampered_owner_anchor() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
-    let bob_id: [u8; 16] = bob.public().hash();
-    let carol_id: [u8; 16] = carol.public().hash();
-    let alice_id: [u8; 16] = alice.public().hash();
+    let bob_id: [u8; ADDRESS_LEN] = bob.public().hash();
+    let carol_id: [u8; ADDRESS_LEN] = carol.public().hash();
+    let alice_id: [u8; ADDRESS_LEN] = alice.public().hash();
     let carol_dest = Destination::single_input(&carol.public(), "lxmf", &["delivery"])
         .unwrap()
         .hash;

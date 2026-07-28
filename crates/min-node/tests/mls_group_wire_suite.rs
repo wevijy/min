@@ -18,6 +18,7 @@
 //!   DataPacket::from_bytes → min_crypto::decrypt(me, encrypted_token)
 
 use min_crypto::suite::{SUITE_TAG_CLASSIC_RNS_CBC, SUITE_TAG_XCHACHA_PQ_HYBRID};
+use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
 use min_lxmf::{build_mls_app_msg, build_mls_commit, build_mls_welcome, parse, verify};
 use min_packet::{DataPacket, CONTEXT_NONE};
@@ -29,7 +30,7 @@ const SUITE_TAG_OFFSET: usize = EPHEMERAL_PUB_LEN;
 /// Минимум: eph_pub(32) + suite(1) + nonce(24) + tag(16).
 const MIN_GROUP_ENVELOPE_LEN: usize = EPHEMERAL_PUB_LEN + 1 + 24 + 16;
 
-fn lxmf_dest(identity: &PrivateIdentity) -> [u8; 16] {
+fn lxmf_dest(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     Destination::single_input(&identity.public(), "lxmf", &["delivery"])
         .expect("destination")
         .hash

@@ -16,11 +16,11 @@
 
 use std::io::Cursor;
 
-use min_identity::{Destination, PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
+use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub const DESTINATION_LEN: usize = TRUNCATED_HASH_LEN; // 16
+pub const DESTINATION_LEN: usize = ADDRESS_LEN;
 pub const SIGNATURE_LEN: usize = 64;
 const HEADER_LEN: usize = DESTINATION_LEN + DESTINATION_LEN + SIGNATURE_LEN; // 96
 const MESSAGE_HASH_LEN: usize = 32;
@@ -453,7 +453,7 @@ pub struct LxmfMessage {
     /// от `MlsMessageOut` после `Session::add_member`. Cap
     /// [`MAX_WELCOME_BYTES`]; превышение ⇒ `None` (forward-compat).
     pub mls_welcome: Option<Vec<u8>>,
-    /// SEC-1 P1: `Some([u8;16])` ⇒ override для `owner_dest_hash` группы,
+    /// SEC-1 P1: `Some([u8; DESTINATION_LEN])` ⇒ override для `owner_dest_hash` группы,
     /// записываемого `handle_welcome`'ом на receiver-стороне. Заполняется
     /// relayer'ом (см. `mls_welcome_relay` handler в node.rs) — это
     /// owner-хеш, известный relayer'у локально. Receiver выбирает
@@ -533,7 +533,7 @@ pub struct LxmfMessage {
 /// доступа). Owner знает group_id и пишет; relayer читает, чтобы выполнить
 /// forge-protection check (`am_member_of(group_id)`).
 ///
-/// Cap'ы валидируются by construction parse: `target=[u8;16]` (LXMF
+/// Cap'ы валидируются by construction parse: `target=[u8; DESTINATION_LEN]` (LXMF
 /// dest_hash длина), `welcome ≤ MAX_WELCOME_BYTES`, `group_id ≤
 /// MAX_GROUP_ID_BYTES`.
 #[derive(Clone, Debug, PartialEq)]
@@ -3576,7 +3576,7 @@ mod tests {
     #[test]
     fn build_roster_leave_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let rid = roster_id_hex();
         let w = build_roster_leave(&alice, bob_dest, 1.0, &rid);
         let m = parse(&w).expect("parse leave");
@@ -3590,7 +3590,7 @@ mod tests {
     #[test]
     fn build_roster_remove_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let rid = roster_id_hex();
         let mid = member_identity_hex();
         let w = build_roster_remove(&alice, bob_dest, 1.0, &rid, &mid);
@@ -3608,7 +3608,7 @@ mod tests {
         // Regression: build_with_ttl без rost_* должен оставить wire
         // байт-идентичным к билду до carry.
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let wire_with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
         // Wire НЕ содержит min:rost_leave / min:rost_rem_r/_m.
         assert!(!wire_with_ttl.windows(14).any(|w| w == b"min:rost_leave"));
@@ -3619,7 +3619,7 @@ mod tests {
     #[test]
     fn roster_remove_atomic_pair_missing_one_key_ignored() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         // Сконструируем wire с ОДНИМ rost_rem_r без rost_rem_m.
         let mut f = Vec::new();
         rmp::encode::write_map_len(&mut f, 1).unwrap();
@@ -3657,7 +3657,7 @@ mod tests {
     #[test]
     fn build_kp_request_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let w = build_kp_request(&alice, bob_dest, 1.5);
         let m = parse(&w).expect("parse kp_req");
         assert!(m.kp_request, "kp_request marker должен быть true");
@@ -3673,7 +3673,7 @@ mod tests {
     #[test]
     fn build_kp_response_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         // Opaque KP-bytes (proxy for tls_codec(KeyPackage)). Реальный KP
         // ~500B; здесь используем неmagic-bytes 256B + sentinels.
         let kp: Vec<u8> = (0..256u32).map(|i| (i ^ 0xA5) as u8).collect();
@@ -3690,7 +3690,7 @@ mod tests {
         // Sender путь: KP длиннее MAX_KP_RESP_BYTES молча НЕ выписывается
         // в wire (force-Resource-path semantic). Receiver видит «нет поля».
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let huge: Vec<u8> = vec![0u8; (MAX_KP_RESP_BYTES as usize) + 1];
         let w = build_kp_response(&alice, bob_dest, 1.0, &huge);
         let m = parse(&w).expect("parse");
@@ -3724,7 +3724,7 @@ mod tests {
         // Boundary: ровно MAX_KP_RESP_BYTES — принимается. Это запинивает
         // cap'у в decode-инварианте.
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let kp: Vec<u8> = vec![0x42; MAX_KP_RESP_BYTES as usize];
         let w = build_kp_response(&alice, bob_dest, 1.0, &kp);
         let m = parse(&w).expect("parse");
@@ -3737,7 +3737,7 @@ mod tests {
         // байт-идентичным к билду до F3. Проверяем 4 ключевых: build,
         // build_with_ttl, build_with_fields, build_typing.
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let plain = build(&alice, bob_dest, 1.0, b"hi");
         let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
         let with_reply = build_with_fields(&alice, bob_dest, 1.0, b"hi", None, Some("q"));
@@ -3756,7 +3756,7 @@ mod tests {
     #[test]
     fn build_screen_policy_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         for want in [true, false] {
             let w = build_screen_policy(&alice, bob_dest, 1.0, want);
             let m = parse(&w).expect("parse screen_policy");
@@ -3771,7 +3771,7 @@ mod tests {
     #[test]
     fn build_screenshot_taken_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let w = build_screenshot_taken(&alice, bob_dest, 1.0);
         let m = parse(&w).expect("parse screenshot_taken");
         assert!(m.ss_taken);
@@ -3785,7 +3785,7 @@ mod tests {
         // Regression: builders без scrsec не содержат min:noss / min:ss_taken
         // ⇒ wire байт-идентичен прежнему (append-в-конце meta-map).
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let plain = build(&alice, bob_dest, 1.0, b"hi");
         let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
         let typing = build_typing(&alice, bob_dest, 1.0);
@@ -3889,7 +3889,7 @@ mod tests {
     #[test]
     fn build_mls_welcome_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         // Proxy для tls_codec Welcome bytes; реальный размер ~1.5-2.5KB
         // тестируется golden в min-node/tests/group_first_welcome_e2e.rs.
         let welcome: Vec<u8> = (0..1024u32).map(|i| (i ^ 0xC3) as u8).collect();
@@ -3906,7 +3906,7 @@ mod tests {
     fn welcome_oversize_dropped_at_encode() {
         // Sender путь: Welcome длиннее MAX_WELCOME_BYTES молча НЕ выписывается.
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
         let w = build_mls_welcome(&alice, bob_dest, 1.0, &huge);
         let m = parse(&w).expect("parse");
@@ -3935,7 +3935,7 @@ mod tests {
     #[test]
     fn welcome_at_cap_accepted() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let w_bytes: Vec<u8> = vec![0x77; MAX_WELCOME_BYTES as usize];
         let w = build_mls_welcome(&alice, bob_dest, 1.0, &w_bytes);
         let m = parse(&w).expect("parse");
@@ -3946,7 +3946,7 @@ mod tests {
     fn no_welcome_key_byte_identical_to_pre_f4() {
         // Regression: все прежние builders без mls_welcome остаются byte-id.
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let plain = build(&alice, bob_dest, 1.0, b"hi");
         let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
         let kp_req = build_kp_request(&alice, bob_dest, 1.0);
@@ -3984,7 +3984,7 @@ mod tests {
     #[test]
     fn build_mls_commit_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         // Proxy для tls_codec Commit bytes; real-MLS golden — в
         // min-node/tests/commit_lxmf_golden.rs.
         let commit: Vec<u8> = (0..768u32).map(|i| (i ^ 0xA5) as u8).collect();
@@ -4000,7 +4000,7 @@ mod tests {
     #[test]
     fn commit_oversize_dropped_at_encode() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let huge: Vec<u8> = vec![0u8; (MAX_COMMIT_BYTES as usize) + 1];
         let w = build_mls_commit(&alice, bob_dest, 1.0, &huge);
         let m = parse(&w).expect("parse");
@@ -4028,7 +4028,7 @@ mod tests {
         // Regression: все прежние builders без mls_commit остаются byte-id —
         // ключ НЕ появляется на wire когда поле не запрошено.
         let alice = PrivateIdentity::generate();
-        let bob_dest = [3u8; 16];
+        let bob_dest = [3u8; DESTINATION_LEN];
         let plain = build(&alice, bob_dest, 1.0, b"hi");
         let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
         let kp_req = build_kp_request(&alice, bob_dest, 1.0);
@@ -4046,8 +4046,8 @@ mod tests {
     #[test]
     fn build_mls_welcome_relay_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [4u8; 16]; // relayer (existing member)
-        let carol_target = [9u8; 16]; // new member
+        let bob_dest = [4u8; DESTINATION_LEN]; // relayer (existing member)
+        let carol_target = [9u8; DESTINATION_LEN]; // new member
         let welcome: Vec<u8> = (0..512u32).map(|i| (i ^ 0x55) as u8).collect();
         let gid = b"test-gid-32-bytes-padding-zzzzzz".to_vec();
         let w = build_mls_welcome_relay(&alice, bob_dest, 7.0, &carol_target, &welcome, &gid);
@@ -4069,8 +4069,8 @@ mod tests {
         // GROUP-ROLES S5: anchored relay несёт min:welcome_owner_sig; plain
         // relay — нет (regression byte-safe: ключ отсутствует).
         let alice = PrivateIdentity::generate();
-        let bob_dest = [4u8; 16];
-        let carol = [9u8; 16];
+        let bob_dest = [4u8; DESTINATION_LEN];
+        let carol = [9u8; DESTINATION_LEN];
         let welcome: Vec<u8> = (0..300u32).map(|i| i as u8).collect();
         let gid = b"gid-roles-s5".to_vec();
         // S8c: owner_pubkey = 2016B hybrid.
@@ -4098,7 +4098,7 @@ mod tests {
     #[test]
     fn delivery_ack_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [0x7Au8; 16];
+        let bob_dest = [0x7Au8; DESTINATION_LEN];
         let msg_hash = [0x5Cu8; DELIVERY_ACK_LEN];
         let w = build_delivery_ack(&alice, bob_dest, 3.5, &msg_hash);
         let m = parse(&w).expect("parse delivery ack");
@@ -4112,7 +4112,7 @@ mod tests {
     #[test]
     fn ordinary_message_has_no_delivery_ack() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [1u8; 16];
+        let bob_dest = [1u8; DESTINATION_LEN];
         let w = build(&alice, bob_dest, 1.0, b"hello");
         let m = parse(&w).expect("parse");
         assert!(m.delivery_ack.is_none());
@@ -4161,8 +4161,8 @@ mod tests {
     #[test]
     fn relay_oversize_welcome_dropped_at_encode() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [4u8; 16];
-        let carol = [9u8; 16];
+        let bob_dest = [4u8; DESTINATION_LEN];
+        let carol = [9u8; DESTINATION_LEN];
         let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
         let gid = b"gid".to_vec();
         let w = build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &huge, &gid);
@@ -4180,7 +4180,7 @@ mod tests {
         rmp::encode::write_map_len(&mut f, 1).unwrap();
         rmp::encode::write_str(&mut f, "min:mls_welcome_relay").unwrap();
         rmp::encode::write_array_len(&mut f, 3).unwrap();
-        rmp::encode::write_bin(&mut f, &[0u8; 16]).unwrap();
+        rmp::encode::write_bin(&mut f, &[0u8; DESTINATION_LEN]).unwrap();
         let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
         rmp::encode::write_bin(&mut f, &huge).unwrap();
         rmp::encode::write_bin(&mut f, b"gid").unwrap();
@@ -4215,7 +4215,7 @@ mod tests {
         rmp::encode::write_map_len(&mut f, 1).unwrap();
         rmp::encode::write_str(&mut f, "min:mls_welcome_relay").unwrap();
         rmp::encode::write_array_len(&mut f, 2).unwrap();
-        rmp::encode::write_bin(&mut f, &[0u8; 16]).unwrap();
+        rmp::encode::write_bin(&mut f, &[0u8; DESTINATION_LEN]).unwrap();
         rmp::encode::write_bin(&mut f, b"welcome").unwrap();
         let wire = wire_with_fields(b"", &f);
         let m = parse(&wire).expect("parse");
@@ -4227,7 +4227,7 @@ mod tests {
         // Regression: 17-й min:-key добавляется ТОЛЬКО когда set; прежние
         // builders без relay → byte-identical (relay-key не появляется).
         let alice = PrivateIdentity::generate();
-        let dest = [3u8; 16];
+        let dest = [3u8; DESTINATION_LEN];
         let plain = build(&alice, dest, 1.0, b"hi");
         let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
         let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
@@ -4245,7 +4245,7 @@ mod tests {
     #[test]
     fn build_mls_left_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [5u8; 16];
+        let bob_dest = [5u8; DESTINATION_LEN];
         let gid = b"sample-mls-group-id-bytes".to_vec();
         let w = build_mls_left(&alice, bob_dest, 7.0, &gid);
         let m = parse(&w).expect("parse");
@@ -4256,7 +4256,7 @@ mod tests {
     #[test]
     fn build_mls_left_oversize_dropped_at_encode() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [5u8; 16];
+        let bob_dest = [5u8; DESTINATION_LEN];
         let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
         let w = build_mls_left(&alice, bob_dest, 1.0, &huge);
         let m = parse(&w).expect("parse");
@@ -4267,7 +4267,7 @@ mod tests {
     #[test]
     fn build_mls_left_empty_dropped_at_encode() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [5u8; 16];
+        let bob_dest = [5u8; DESTINATION_LEN];
         let w = build_mls_left(&alice, bob_dest, 1.0, &[]);
         let m = parse(&w).expect("parse");
         assert!(m.mls_left.is_none(), "empty gid → encode drop");
@@ -4293,7 +4293,7 @@ mod tests {
         // Regression: 18-й min:-key добавляется ТОЛЬКО когда set; прежние
         // builders без mls_left → wire НЕ содержит min:mls_left ключа.
         let alice = PrivateIdentity::generate();
-        let dest = [3u8; 16];
+        let dest = [3u8; DESTINATION_LEN];
         let plain = build(&alice, dest, 1.0, b"hi");
         let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
         let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
@@ -4311,7 +4311,7 @@ mod tests {
     #[test]
     fn build_mls_kicked_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [5u8; 16];
+        let bob_dest = [5u8; DESTINATION_LEN];
         let gid = b"sample-mls-group-id-bytes".to_vec();
         let w = build_mls_kicked(&alice, bob_dest, 7.0, &gid);
         let m = parse(&w).expect("parse");
@@ -4326,7 +4326,7 @@ mod tests {
     #[test]
     fn build_mls_kicked_oversize_dropped_at_encode() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [5u8; 16];
+        let bob_dest = [5u8; DESTINATION_LEN];
         let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
         let w = build_mls_kicked(&alice, bob_dest, 1.0, &huge);
         let m = parse(&w).expect("parse");
@@ -4337,7 +4337,7 @@ mod tests {
     #[test]
     fn build_mls_kicked_empty_dropped_at_encode() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [5u8; 16];
+        let bob_dest = [5u8; DESTINATION_LEN];
         let w = build_mls_kicked(&alice, bob_dest, 1.0, &[]);
         let m = parse(&w).expect("parse");
         assert!(m.mls_kicked.is_none(), "empty gid → encode drop");
@@ -4363,7 +4363,7 @@ mod tests {
         // Regression: 19-й min:-key добавляется ТОЛЬКО когда set; прежние
         // builders без mls_kicked → wire НЕ содержит min:mls_kicked ключа.
         let alice = PrivateIdentity::generate();
-        let dest = [3u8; 16];
+        let dest = [3u8; DESTINATION_LEN];
         let plain = build(&alice, dest, 1.0, b"hi");
         let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
         let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
@@ -4381,8 +4381,8 @@ mod tests {
     #[test]
     fn build_role_change_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate(); // актор (owner/admin)
-        let dest = [5u8; 16]; // адресат fan-out'а
-        let target = [0x11u8; 16]; // чью роль меняют
+        let dest = [5u8; DESTINATION_LEN]; // адресат fan-out'а
+        let target = [0x11u8; DESTINATION_LEN]; // чью роль меняют
         let gid = b"sample-mls-group-id-bytes".to_vec();
         let w = build_role_change(&alice, dest, 7.0, &gid, &target, 1 /* Admin */);
         let m = parse(&w).expect("parse");
@@ -4406,15 +4406,35 @@ mod tests {
         // not_string_literals`). Ожидаемые байты выписаны независимо (литерал),
         // не через encode_payload ⇒ non-circular.
         let alice = PrivateIdentity::generate();
-        let dest = [5u8; 16];
-        let target = [0xABu8; 16];
+        let dest = [5u8; DESTINATION_LEN];
+        let target = [0xABu8; DESTINATION_LEN];
         let w = build_role_change(&alice, dest, 1.0, b"gid8", &target, 2 /* Member */);
         let mut expected = vec![
             0xAF, // fixstr len 15
-            b'm', b'i', b'n', b':', b'r', b'o', b'l', b'e', b'_', b'c', b'h', b'a', b'n', b'g',
-            b'e', 0x93, // array len 3
-            0xC4, 0x04, b'g', b'i', b'd', b'8', // bin8(4) group_id
-            0xC4, 0x10, // bin8(16) target_dest_hash
+            b'm',
+            b'i',
+            b'n',
+            b':',
+            b'r',
+            b'o',
+            b'l',
+            b'e',
+            b'_',
+            b'c',
+            b'h',
+            b'a',
+            b'n',
+            b'g',
+            b'e',
+            0x93, // array len 3
+            0xC4,
+            0x04,
+            b'g',
+            b'i',
+            b'd',
+            b'8', // bin8(4) group_id
+            0xC4,
+            DESTINATION_LEN as u8, // bin8 target_dest_hash
         ];
         expected.extend_from_slice(&target);
         expected.push(0x02); // positive fixint new_role=2 (Member), НЕ str
@@ -4427,9 +4447,9 @@ mod tests {
     #[test]
     fn build_role_change_oversize_gid_dropped_at_encode() {
         let alice = PrivateIdentity::generate();
-        let dest = [5u8; 16];
+        let dest = [5u8; DESTINATION_LEN];
         let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
-        let w = build_role_change(&alice, dest, 1.0, &huge, &[1u8; 16], 1);
+        let w = build_role_change(&alice, dest, 1.0, &huge, &[1u8; DESTINATION_LEN], 1);
         let m = parse(&w).expect("parse");
         assert!(m.role_change.is_none(), "oversize gid → encode drop");
         assert!(!w.windows(15).any(|s| s == b"min:role_change"));
@@ -4438,8 +4458,8 @@ mod tests {
     #[test]
     fn build_role_change_empty_gid_dropped_at_encode() {
         let alice = PrivateIdentity::generate();
-        let dest = [5u8; 16];
-        let w = build_role_change(&alice, dest, 1.0, &[], &[1u8; 16], 1);
+        let dest = [5u8; DESTINATION_LEN];
+        let w = build_role_change(&alice, dest, 1.0, &[], &[1u8; DESTINATION_LEN], 1);
         let m = parse(&w).expect("parse");
         assert!(m.role_change.is_none(), "empty gid → encode drop");
     }
@@ -4455,7 +4475,7 @@ mod tests {
         rmp::encode::write_str(&mut f, "min:role_change").unwrap();
         rmp::encode::write_array_len(&mut f, 3).unwrap();
         rmp::encode::write_bin(&mut f, b"gid").unwrap();
-        rmp::encode::write_bin(&mut f, &[7u8; 16]).unwrap();
+        rmp::encode::write_bin(&mut f, &[7u8; DESTINATION_LEN]).unwrap();
         rmp::encode::write_uint(&mut f, 3).unwrap(); // reserved
         let wire = wire_with_fields(b"", &f);
         let m = parse(&wire).expect("parse не падает");
@@ -4490,7 +4510,7 @@ mod tests {
         rmp::encode::write_array_len(&mut f, 3).unwrap();
         let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
         rmp::encode::write_bin(&mut f, &huge).unwrap();
-        rmp::encode::write_bin(&mut f, &[1u8; 16]).unwrap();
+        rmp::encode::write_bin(&mut f, &[1u8; DESTINATION_LEN]).unwrap();
         rmp::encode::write_uint(&mut f, 1).unwrap();
         let wire = wire_with_fields(b"", &f);
         let m = parse(&wire).expect("parse не падает");
@@ -4507,7 +4527,7 @@ mod tests {
         rmp::encode::write_str(&mut f, "min:role_change").unwrap();
         rmp::encode::write_array_len(&mut f, 3).unwrap();
         rmp::encode::write_bin(&mut f, b"gid").unwrap();
-        rmp::encode::write_bin(&mut f, &[1u8; 16]).unwrap();
+        rmp::encode::write_bin(&mut f, &[1u8; DESTINATION_LEN]).unwrap();
         rmp::encode::write_uint(&mut f, 300).unwrap();
         let wire = wire_with_fields(b"", &f);
         let m = parse(&wire).expect("parse не падает");
@@ -4519,7 +4539,7 @@ mod tests {
         // Regression: role_change-ключ добавляется ТОЛЬКО когда set; прежние
         // builders без role_change → wire НЕ содержит min:role_change.
         let alice = PrivateIdentity::generate();
-        let dest = [3u8; 16];
+        let dest = [3u8; DESTINATION_LEN];
         let plain = build(&alice, dest, 1.0, b"hi");
         let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
         let kicked = build_mls_kicked(&alice, dest, 1.0, b"gid");
@@ -4537,8 +4557,8 @@ mod tests {
     #[test]
     fn build_member_block_roundtrip_and_signed() {
         let alice = PrivateIdentity::generate(); // актор (owner/admin)
-        let dest = [5u8; 16]; // адресат fan-out'а
-        let target = [0x11u8; 16]; // кого блокируют
+        let dest = [5u8; DESTINATION_LEN]; // адресат fan-out'а
+        let target = [0x11u8; DESTINATION_LEN]; // кого блокируют
         let gid = b"sample-mls-group-id-bytes".to_vec();
         // block=true
         let w = build_member_block(&alice, dest, 7.0, &gid, &target, true);
@@ -4568,16 +4588,37 @@ mod tests {
         // fixstr-ключ, array(3), bin8-framing и — главное — blocked как
         // msgpack bool 0xC3 (true), НЕ строку/uint. Литерал, non-circular.
         let alice = PrivateIdentity::generate();
-        let dest = [5u8; 16];
-        let target = [0xABu8; 16];
+        let dest = [5u8; DESTINATION_LEN];
+        let target = [0xABu8; DESTINATION_LEN];
         let w = build_member_block(&alice, dest, 1.0, b"gid8", &target, true);
         // "min:member_block" = 16 символов ⇒ fixstr 0xB0 (0xA0|16).
         let mut expected = vec![
             0xB0, // fixstr len 16
-            b'm', b'i', b'n', b':', b'm', b'e', b'm', b'b', b'e', b'r', b'_', b'b', b'l', b'o',
-            b'c', b'k', 0x93, // array len 3
-            0xC4, 0x04, b'g', b'i', b'd', b'8', // bin8(4) group_id
-            0xC4, 0x10, // bin8(16) target_dest_hash
+            b'm',
+            b'i',
+            b'n',
+            b':',
+            b'm',
+            b'e',
+            b'm',
+            b'b',
+            b'e',
+            b'r',
+            b'_',
+            b'b',
+            b'l',
+            b'o',
+            b'c',
+            b'k',
+            0x93, // array len 3
+            0xC4,
+            0x04,
+            b'g',
+            b'i',
+            b'd',
+            b'8', // bin8(4) group_id
+            0xC4,
+            DESTINATION_LEN as u8, // bin8 target_dest_hash
         ];
         expected.extend_from_slice(&target);
         expected.push(0xC3); // msgpack bool true, НЕ str/uint
@@ -4590,9 +4631,9 @@ mod tests {
     #[test]
     fn build_member_block_oversize_gid_dropped_at_encode() {
         let alice = PrivateIdentity::generate();
-        let dest = [5u8; 16];
+        let dest = [5u8; DESTINATION_LEN];
         let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
-        let w = build_member_block(&alice, dest, 1.0, &huge, &[1u8; 16], true);
+        let w = build_member_block(&alice, dest, 1.0, &huge, &[1u8; DESTINATION_LEN], true);
         let m = parse(&w).expect("parse");
         assert!(m.member_block.is_none(), "oversize gid → encode drop");
         assert!(!w.windows(16).any(|s| s == b"min:member_block"));
@@ -4601,8 +4642,8 @@ mod tests {
     #[test]
     fn build_member_block_empty_gid_dropped_at_encode() {
         let alice = PrivateIdentity::generate();
-        let dest = [5u8; 16];
-        let w = build_member_block(&alice, dest, 1.0, &[], &[1u8; 16], true);
+        let dest = [5u8; DESTINATION_LEN];
+        let w = build_member_block(&alice, dest, 1.0, &[], &[1u8; DESTINATION_LEN], true);
         let m = parse(&w).expect("parse");
         assert!(m.member_block.is_none(), "empty gid → encode drop");
     }
@@ -4635,7 +4676,7 @@ mod tests {
         rmp::encode::write_array_len(&mut f, 3).unwrap();
         let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
         rmp::encode::write_bin(&mut f, &huge).unwrap();
-        rmp::encode::write_bin(&mut f, &[1u8; 16]).unwrap();
+        rmp::encode::write_bin(&mut f, &[1u8; DESTINATION_LEN]).unwrap();
         rmp::encode::write_bool(&mut f, true).unwrap();
         let wire = wire_with_fields(b"", &f);
         let m = parse(&wire).expect("parse не падает");
@@ -4652,7 +4693,7 @@ mod tests {
         rmp::encode::write_str(&mut f, "min:member_block").unwrap();
         rmp::encode::write_array_len(&mut f, 3).unwrap();
         rmp::encode::write_bin(&mut f, b"gid").unwrap();
-        rmp::encode::write_bin(&mut f, &[1u8; 16]).unwrap();
+        rmp::encode::write_bin(&mut f, &[1u8; DESTINATION_LEN]).unwrap();
         rmp::encode::write_uint(&mut f, 1).unwrap(); // НЕ bool
         let wire = wire_with_fields(b"", &f);
         let m = parse(&wire).expect("parse не падает");
@@ -4664,10 +4705,10 @@ mod tests {
         // Regression: member_block-ключ добавляется ТОЛЬКО когда set; прежние
         // builders без member_block → wire НЕ содержит min:member_block.
         let alice = PrivateIdentity::generate();
-        let dest = [3u8; 16];
+        let dest = [3u8; DESTINATION_LEN];
         let plain = build(&alice, dest, 1.0, b"hi");
         let kicked = build_mls_kicked(&alice, dest, 1.0, b"gid");
-        let role = build_role_change(&alice, dest, 1.0, b"gid", &[1u8; 16], 1);
+        let role = build_role_change(&alice, dest, 1.0, b"gid", &[1u8; DESTINATION_LEN], 1);
         for w in [&plain, &kicked, &role] {
             assert!(
                 !w.windows(16).any(|s| s == b"min:member_block"),
@@ -4681,7 +4722,7 @@ mod tests {
     #[test]
     fn build_qr_invite_roundtrip_and_signed() {
         let scanner = PrivateIdentity::generate();
-        let inviter_dest = [9u8; 16];
+        let inviter_dest = [9u8; DESTINATION_LEN];
         let token: [u8; QR_INVITE_TOKEN_LEN] = [0xABu8; QR_INVITE_TOKEN_LEN];
         let w = build_qr_invite(&scanner, inviter_dest, 4.0, &token);
         let m = parse(&w).expect("parse");
@@ -4693,7 +4734,7 @@ mod tests {
     #[test]
     fn build_qr_invite_wrong_length_dropped_at_encode() {
         let scanner = PrivateIdentity::generate();
-        let inviter_dest = [9u8; 16];
+        let inviter_dest = [9u8; DESTINATION_LEN];
         // Слишком короткий (31B).
         let short: [u8; 31] = [1u8; 31];
         let w = build_qr_invite(&scanner, inviter_dest, 1.0, &short);
@@ -4720,7 +4761,7 @@ mod tests {
     #[test]
     fn no_qr_invite_key_byte_identical_to_pre_f10() {
         let alice = PrivateIdentity::generate();
-        let dest = [3u8; 16];
+        let dest = [3u8; DESTINATION_LEN];
         let plain = build(&alice, dest, 1.0, b"hi");
         let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
         let kicked = build_mls_kicked(&alice, dest, 1.0, b"gid");

@@ -12,6 +12,7 @@
 //!   применимо лишь к роли ≤ своей»; стартовую роль новичку назначает invite-
 //!   source (TOFU, слайс S5).
 
+use min_identity::ADDRESS_LEN;
 use std::collections::BTreeMap;
 
 /// Роль участника в группе.
@@ -126,7 +127,7 @@ pub struct GroupCtx {
 
 /// Per-group таблица ролей: `member_dest_hash → Role`. BTreeMap для
 /// детерминированной сериализации в blob V4 (как `blocked`).
-pub type RoleTable = BTreeMap<[u8; 16], Role>;
+pub type RoleTable = BTreeMap<[u8; ADDRESS_LEN], Role>;
 
 /// Чистая проверка прав (матрица §3 дизайн-дока). Возвращает `true`, если
 /// `actor` вправе выполнить `action` (над `target`, если действие адресное).

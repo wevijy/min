@@ -4,7 +4,7 @@
 //!
 //! Reference: `python-rns/RNS/Link.py` (читается как описание формата).
 
-use min_identity::{ML_DSA_65_SIG_LEN, TRUNCATED_HASH_LEN};
+use min_identity::{ADDRESS_LEN, ML_DSA_65_SIG_LEN};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -43,7 +43,7 @@ pub const MLDSA_SIG_LEN: usize = ML_DSA_65_SIG_LEN; // 3309
 /// за адресом при следующем изменении ширины.
 pub const LINK_ID_LEN: usize = 16;
 
-const LR_HEADER_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1; // 19
+const LR_HEADER_LEN: usize = 1 + 1 + ADDRESS_LEN + 1; // 27
 const LR_PAYLOAD_MIN: usize = ECPUB_LEN * 2; // 64
 const LR_PAYLOAD_MAX: usize = ECPUB_LEN * 2 + SIGNALLING_LEN; // 67
 /// A-S1-persist-startup-wiring S2: размер restore-marker'а в LR-payload =
@@ -120,7 +120,7 @@ impl RestoreMarker {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkRequest {
-    pub destination_hash: [u8; TRUNCATED_HASH_LEN],
+    pub destination_hash: [u8; ADDRESS_LEN],
     pub hops: u8,
     pub initiator_x25519_pub: [u8; ECPUB_LEN],
     pub initiator_ed25519_pub: [u8; ECPUB_LEN],
@@ -228,9 +228,9 @@ impl LinkRequest {
             return Err(LinkParseError::UnsupportedFlags(flags_byte));
         }
         let hops = buf[1];
-        let mut destination_hash = [0u8; TRUNCATED_HASH_LEN];
-        destination_hash.copy_from_slice(&buf[2..2 + TRUNCATED_HASH_LEN]);
-        let ctx_pos = 2 + TRUNCATED_HASH_LEN;
+        let mut destination_hash = [0u8; ADDRESS_LEN];
+        destination_hash.copy_from_slice(&buf[2..2 + ADDRESS_LEN]);
+        let ctx_pos = 2 + ADDRESS_LEN;
         if buf[ctx_pos] != LR_CONTEXT_NONE {
             return Err(LinkParseError::BadContext {
                 expected: LR_CONTEXT_NONE,
@@ -523,7 +523,7 @@ mod tests {
     use super::*;
 
     fn fixed_lr() -> LinkRequest {
-        let mut dest = [0u8; TRUNCATED_HASH_LEN];
+        let mut dest = [0u8; ADDRESS_LEN];
         for (i, b) in dest.iter_mut().enumerate() {
             *b = i as u8;
         }
@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(bytes.len(), LR_HEADER_LEN + LR_PAYLOAD_MAX);
         assert_eq!(bytes[0], 0x02); // flags: SINGLE+LINKREQUEST
         assert_eq!(bytes[1], 0); // hops
-        assert_eq!(bytes[18], LR_CONTEXT_NONE);
+        assert_eq!(bytes[2 + ADDRESS_LEN], LR_CONTEXT_NONE);
         let parsed = LinkRequest::from_bytes(&bytes).unwrap();
         assert_eq!(parsed, lr);
     }
@@ -587,7 +587,7 @@ mod tests {
             *b = (0x20 + i) as u8;
         }
         let lp = LinkProof {
-            link_id: [0xAB; TRUNCATED_HASH_LEN],
+            link_id: [0xAB; LINK_ID_LEN],
             hops: 0,
             signature,
             responder_x25519_pub: x25519,
@@ -718,7 +718,7 @@ mod tests {
 
     #[test]
     fn signed_data_for_proof_layout() {
-        let link_id = [0x11; TRUNCATED_HASH_LEN];
+        let link_id = [0x11; LINK_ID_LEN];
         let xpub = [0x22; ECPUB_LEN];
         let edpub = [0x33; ECPUB_LEN];
         let s = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
@@ -805,7 +805,7 @@ mod tests {
             for ct in [true, false] {
                 for mldsa in [true, false] {
                     let lp = LinkProof {
-                        link_id: [0xAB; TRUNCATED_HASH_LEN],
+                        link_id: [0xAB; LINK_ID_LEN],
                         hops: 0,
                         signature: [0x11; SIG_LEN],
                         responder_x25519_pub: [0x22; ECPUB_LEN],
@@ -829,7 +829,7 @@ mod tests {
     /// signed_data_for_proof_pq = classical signed_data ‖ CT.
     #[test]
     fn signed_data_pq_appends_ct() {
-        let link_id = [0x11; TRUNCATED_HASH_LEN];
+        let link_id = [0x11; LINK_ID_LEN];
         let xpub = [0x22; ECPUB_LEN];
         let edpub = [0x33; ECPUB_LEN];
         let ct = fixed_ct();

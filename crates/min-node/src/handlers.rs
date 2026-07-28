@@ -3,6 +3,7 @@
 //! Извлечено из `min-cli/src/main.rs` при выделении `min-node` (Stage 4).
 //! Эти функции вызываются из `node_loop` для каждого `TransportEvent::Packet`.
 
+use min_identity::ADDRESS_LEN;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
@@ -238,8 +239,8 @@ pub fn handle_incoming_data(
     clock: Clock,
     data: &DataPacket,
     me: &PrivateIdentity,
-    my_lxmf_dest_hash: &[u8; 16],
-    my_propagation_dest_hash: Option<&[u8; 16]>,
+    my_lxmf_dest_hash: &[u8; ADDRESS_LEN],
+    my_propagation_dest_hash: Option<&[u8; ADDRESS_LEN]>,
     table: &PathTable,
     store: Option<&min_store::Store>,
     nonce_tracker: &mut NonceTracker,
@@ -1414,7 +1415,7 @@ mod channel_post_tests {
         table.record(&make_announce(&alice), alice.public());
 
         let group_id = [0x42u8; 16];
-        let target = [0x07u8; 16];
+        let target = [0x07u8; ADDRESS_LEN];
         let raw = min_lxmf::build_role_change(&alice, bob_lxmf.hash, 1.0, &group_id, &target, 1);
         let (wire, _) =
             crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
@@ -1461,7 +1462,7 @@ mod channel_post_tests {
         table.record(&make_announce(&alice), alice.public());
 
         let group_id = [0x42u8; 16];
-        let target = [0x07u8; 16];
+        let target = [0x07u8; ADDRESS_LEN];
         let raw =
             min_lxmf::build_member_block(&alice, bob_lxmf.hash, 1.0, &group_id, &target, true);
         let (wire, _) =

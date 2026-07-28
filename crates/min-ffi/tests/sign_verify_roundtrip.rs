@@ -144,7 +144,7 @@ fn ble_auth_bad_key_length_errors() {
 fn ble_auth_identity_hash_recompute_matches() {
     // Самый важный layout-инвариант: identity_hash, который peer объявит в
     // Identity-char READ, ДОЛЖЕН совпасть с binding-hash, пересчитанным из
-    // AUTH_RESPONSE. S8c: hash = SHA256(x25519 ‖ ed25519 ‖ ML-DSA-65 pub)[:16]
+    // AUTH_RESPONSE. S8c: hash = SHA256(x25519 ‖ ed25519 ‖ ML-DSA-65 pub)[:ADDRESS_LEN]
     // (ML-DSA вшит в адрес). Если перепутать порядок ключей — тест упадёт и
     // закроет identity-substitution.
     use sha2::{Digest, Sha256};
@@ -160,7 +160,7 @@ fn ble_auth_identity_hash_recompute_matches() {
     hasher.update(&ed_pub);
     hasher.update(mldsa_pub);
     let digest = hasher.finalize();
-    let recomputed_hex = hex::encode(&digest[..16]);
+    let recomputed_hex = hex::encode(&digest[..min_identity::ADDRESS_LEN]);
     assert_eq!(
         claimed_hash_hex, recomputed_hex,
         "identity_hash must be SHA256(x25519_pub || ed25519_pub || mldsa65_pub)[:16]"

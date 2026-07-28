@@ -5,6 +5,7 @@
 //! неизвестные значения enum-полей (например `mode = "roaming"`) валят запуск,
 //! чтобы пользователь явно увидел typo / non-supported feature.
 
+use min_identity::ADDRESS_LEN;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -250,10 +251,10 @@ pub struct PropagationConfig {
 impl PropagationConfig {
     /// Распарсить `node_dest_hex` в 16-байтный destination-hash.
     /// `None` если поле не задано / некорректный hex / не 16 байт.
-    pub fn node_dest(&self) -> Option<[u8; 16]> {
+    pub fn node_dest(&self) -> Option<[u8; ADDRESS_LEN]> {
         let h = self.node_dest_hex.as_ref()?;
         let bytes = hex::decode(h).ok()?;
-        let arr: [u8; 16] = bytes.try_into().ok()?;
+        let arr: [u8; ADDRESS_LEN] = bytes.try_into().ok()?;
         Some(arr)
     }
 }
@@ -396,15 +397,16 @@ mod tests {
         assert!(p.propagation.enabled);
         assert!(!p.propagation.enforce_stamps);
 
-        // node_dest_hex: валидный hex → Some([u8;16]).
-        let nd: Config =
-            toml::from_str(r#"propagation.node_dest_hex = "0123456789abcdef0123456789abcdef""#)
-                .unwrap();
+        // node_dest_hex: валидный hex → Some(адрес).
+        let nd: Config = toml::from_str(
+            r#"propagation.node_dest_hex = "0123456789abcdef0123456789abcdef0123456789abcdef""#,
+        )
+        .unwrap();
         assert_eq!(
             nd.propagation.node_dest(),
             Some([
                 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab,
-                0xcd, 0xef
+                0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef
             ])
         );
         // невалидный hex / неверная длина → None (клиент просто не пушит).

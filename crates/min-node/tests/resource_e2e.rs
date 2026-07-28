@@ -12,6 +12,7 @@
 //! HDLC: `client.send_data` и server per-peer writer фреймят сами —
 //! в тест передаём RAW `to_bytes()` (НЕ pre-encode).
 
+use min_identity::ADDRESS_LEN;
 use std::time::Duration;
 
 use min_identity::PrivateIdentity;
@@ -71,7 +72,7 @@ async fn resource_2node_loopback_100kb_byte_equal() {
     let (done_tx, done_rx) = oneshot::channel::<Vec<u8>>();
 
     let b_task = tokio::spawn(async move {
-        let mut st: Option<(ResourceLinkState, [u8; 16], [u8; 64])> = None;
+        let mut st: Option<(ResourceLinkState, [u8; min_packet::LINK_ID_LEN], [u8; 64])> = None;
         let mut done_tx = Some(done_tx);
         loop {
             match tokio::time::timeout(Duration::from_secs(25), server.events.recv()).await {
@@ -118,7 +119,7 @@ async fn resource_2node_loopback_100kb_byte_equal() {
         .await
         .expect("connect");
 
-    let built = build_direct_link_request([0xB0; 16], b_pub64);
+    let built = build_direct_link_request([0xB0; ADDRESS_LEN], b_pub64);
     client.send_link_request(&built.lr).await.expect("send LR");
 
     let dk_a = loop {

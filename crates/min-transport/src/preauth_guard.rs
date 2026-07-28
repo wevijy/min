@@ -214,9 +214,10 @@ impl PreauthGuard {
 mod tests {
     use super::*;
     use crate::preauth_frag::PreauthFragmenter;
+    use min_identity::ADDRESS_LEN;
 
     fn src(n: u8) -> TransportAddr {
-        TransportAddr::Ble([n; 16])
+        TransportAddr::Ble([n; ADDRESS_LEN])
     }
 
     /// Завершённый handshake освобождает per-source слот + ловится replay.

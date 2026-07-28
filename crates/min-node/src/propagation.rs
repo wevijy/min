@@ -11,6 +11,9 @@
 //! = accept-all (старое поведение, реверсивно через config-флаг).
 //! Дедуп по `transient_id` (`min_lxmf::transient_id` = full SHA-256).
 
+// Используется только в тестах этого файла (несколько test-модулей).
+#[cfg(test)]
+use min_identity::ADDRESS_LEN;
 use min_store::Store;
 
 /// C-S2 SEC-3: сохранить SEC-3 propagation envelope в очередь opaque
@@ -96,7 +99,7 @@ mod tests {
     use min_identity::{Destination, PrivateIdentity};
     use min_store::Store;
 
-    fn dest_hash(recipient: &PrivateIdentity) -> [u8; 16] {
+    fn dest_hash(recipient: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         Destination::single_input(&recipient.public(), "lxmf", &["delivery"])
             .unwrap()
             .hash

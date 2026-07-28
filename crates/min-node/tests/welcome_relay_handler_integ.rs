@@ -6,7 +6,7 @@
 //! который не работает без Alice знающей Carol'ин path; здесь
 //! direct-call минимум сценария).
 
-use min_identity::{Destination, PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
+use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
 use min_node::handle_incoming_group_meta;
@@ -49,11 +49,7 @@ impl Transport for MockTransport {
     }
 }
 
-fn seed_path(
-    table: &mut PathTable,
-    target_pub: &PublicIdentity,
-    target_dest: [u8; TRUNCATED_HASH_LEN],
-) {
+fn seed_path(table: &mut PathTable, target_pub: &PublicIdentity, target_dest: [u8; ADDRESS_LEN]) {
     let entry = PathEntry {
         public_identity: target_pub.clone(),
         hops: 1,
@@ -70,9 +66,9 @@ struct Fixture {
     alice: PrivateIdentity,
     bob: PrivateIdentity,
     carol: PrivateIdentity,
-    bob_dest: [u8; 16],
-    carol_dest: [u8; 16],
-    alice_dest: [u8; 16],
+    bob_dest: [u8; ADDRESS_LEN],
+    carol_dest: [u8; ADDRESS_LEN],
+    alice_dest: [u8; ADDRESS_LEN],
     welcome_bytes_for_carol: Vec<u8>,
     bob_reg: GroupRegistry,
     bob_store: min_store::Store,
@@ -83,8 +79,8 @@ fn make_fixture() -> Fixture {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
-    let bob_src: [u8; 16] = bob.public().hash();
-    let carol_src: [u8; 16] = carol.public().hash();
+    let bob_src: [u8; ADDRESS_LEN] = bob.public().hash();
+    let carol_src: [u8; ADDRESS_LEN] = carol.public().hash();
     let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
         .unwrap()
         .hash;
@@ -160,8 +156,8 @@ fn make_fixture() -> Fixture {
 
 fn make_lxmf_outcome_with_relay(
     sender: &PrivateIdentity,
-    recipient: [u8; 16],
-    target_dest: [u8; 16],
+    recipient: [u8; ADDRESS_LEN],
+    target_dest: [u8; ADDRESS_LEN],
     welcome_bytes: &[u8],
     group_id: &[u8],
     verified: bool,
@@ -217,7 +213,7 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
     let pkts = broadcasts.lock().unwrap();
     assert_eq!(pkts.len(), 1, "ровно один forward packet к Carol");
     assert!(
-        pkts[0].windows(16).any(|w| w == fx.carol_dest),
+        pkts[0].windows(ADDRESS_LEN).any(|w| w == fx.carol_dest),
         "DataPacket destination = Carol'ин dest_hash",
     );
     let _ = fx.gid;

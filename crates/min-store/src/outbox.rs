@@ -13,6 +13,7 @@
 //!   in_flight → dead    (mark_failed с None)
 //!   in_flight → delivered_packet → delivered_lxmf
 
+use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
 use crate::{ReactionSide, Result, Store};
@@ -73,7 +74,7 @@ pub enum ProofKind {
 #[derive(Debug, Clone)]
 pub struct UnackedRow {
     pub id: i64,
-    pub dest_hash: [u8; 16],
+    pub dest_hash: [u8; ADDRESS_LEN],
     pub attempts: u32,
     pub created_at_ms: i64,
     pub send_id: Option<String>,
@@ -86,7 +87,7 @@ pub struct UnackedRow {
 #[derive(Debug, Clone)]
 pub struct OutboxEntry {
     pub id: i64,
-    pub dest_hash: [u8; 16],
+    pub dest_hash: [u8; ADDRESS_LEN],
     pub payload: Vec<u8>,
     pub status: Status,
     pub attempts: u32,
@@ -154,7 +155,7 @@ pub struct OutboxEntry {
 /// идут через `send_id`, поэтому он обязателен (не `Option`).
 pub struct OutboxInsertFull<'a> {
     pub send_id: &'a str,
-    pub dest_hash: [u8; 16],
+    pub dest_hash: [u8; ADDRESS_LEN],
     pub payload: &'a [u8],
     pub title: Option<&'a [u8]>,
     pub content: &'a [u8],
@@ -172,7 +173,12 @@ pub struct OutboxInsertFull<'a> {
 
 impl Store {
     /// Вставить новое исходящее сообщение. Возвращает row-id.
-    pub fn outbox_insert(&self, dest_hash: [u8; 16], payload: &[u8], now_ms: i64) -> Result<i64> {
+    pub fn outbox_insert(
+        &self,
+        dest_hash: [u8; ADDRESS_LEN],
+        payload: &[u8],
+        now_ms: i64,
+    ) -> Result<i64> {
         let sealed_payload = self.seal_col(payload)?;
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
@@ -188,7 +194,7 @@ impl Store {
     pub fn outbox_insert_with_send_id(
         &self,
         send_id: &str,
-        dest_hash: [u8; 16],
+        dest_hash: [u8; ADDRESS_LEN],
         payload: &[u8],
         title: Option<&[u8]>,
         content: &[u8],
@@ -403,7 +409,7 @@ impl Store {
     /// Возвращает число помеченных строк.
     pub fn outbox_mark_read_to(
         &self,
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         read_to_f64: f64,
         now_ms: i64,
     ) -> Result<u64> {
@@ -426,7 +432,7 @@ impl Store {
     /// число обновлённых строк (0 = target не найден).
     pub fn outbox_set_reaction(
         &self,
-        peer_hash: [u8; 16],
+        peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         side: ReactionSide,
         emoji: &str,
@@ -624,7 +630,7 @@ impl Store {
     /// к `dest_hash`. Зовётся при rotate secure-сессии (A-S4c2): старый
     /// шифротекст сделан прежним ratchet'ом и новой сессией не откроется —
     /// строка должна быть перешифрована из `content`. Возвращает число строк.
-    pub fn outbox_clear_retry_frames(&self, dest_hash: [u8; 16]) -> Result<usize> {
+    pub fn outbox_clear_retry_frames(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<usize> {
         let n = self.conn.execute(
             "UPDATE outbox SET retry_frame = NULL, retry_flags = NULL \
              WHERE dest_hash = ?1 AND status IN ('pending', 'in_flight')",
@@ -689,7 +695,7 @@ impl Store {
     /// сессию заново, иначе повтор упрётся в мёртвый Link и очередь простоит
     /// до следующего backoff'а впустую. Plain-колонки ⇒ работает при
     /// locked-Store.
-    pub fn outbox_has_unacked(&self, dest_hash: [u8; 16]) -> Result<bool> {
+    pub fn outbox_has_unacked(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<bool> {
         let n: i64 = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM outbox WHERE dest_hash = ?1 AND status = 'in_flight' \
              AND msg_hash IS NOT NULL)",
@@ -704,7 +710,11 @@ impl Store {
     /// не новая попытка, а перенос уже запланированной на «сейчас», и накрутка
     /// счётчика раздула бы backoff за каждый announce пира.
     /// Только plain-колонки ⇒ работает при locked-Store.
-    pub fn outbox_redrive_unacked(&self, dest_hash: [u8; 16], now_ms: i64) -> Result<usize> {
+    pub fn outbox_redrive_unacked(
+        &self,
+        dest_hash: [u8; ADDRESS_LEN],
+        now_ms: i64,
+    ) -> Result<usize> {
         let n = self.conn.execute(
             "UPDATE outbox SET next_attempt_at_ms = ?2 \
              WHERE dest_hash = ?1 AND status = 'in_flight' AND next_attempt_at_ms > ?2",
@@ -728,7 +738,7 @@ impl Store {
         let rows = stmt
             .query_map(params![now_ms, limit as i64], |row| {
                 let dest_blob: Vec<u8> = row.get(1)?;
-                let dest_hash: [u8; 16] = dest_blob.try_into().map_err(|v: Vec<u8>| {
+                let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
                     rusqlite::Error::FromSqlConversionFailure(
                         1,
                         rusqlite::types::Type::Blob,
@@ -998,7 +1008,7 @@ impl Store {
     /// [`Store::inbox_get_attachment`]. `None` если строки нет.
     pub fn outbox_get_attachment(
         &self,
-        dest_hash: [u8; 16],
+        dest_hash: [u8; ADDRESS_LEN],
         lxmf_ts: f64,
     ) -> Result<Option<crate::inbox::AttachmentRow>> {
         use rusqlite::OptionalExtension;
@@ -1166,7 +1176,7 @@ impl Store {
 /// чистый column-extract без крипто (используется во всех 5 read-методах).
 struct RawOutbox {
     id: i64,
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     payload: Vec<u8>,
     status: Status,
     attempts: u32,
@@ -1204,7 +1214,7 @@ struct RawOutbox {
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
     let dest_blob: Vec<u8> = row.get(1)?;
-    let dest_hash: [u8; 16] = dest_blob.try_into().map_err(|v: Vec<u8>| {
+    let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
         rusqlite::Error::FromSqlConversionFailure(
             1,
             rusqlite::types::Type::Blob,
@@ -1259,7 +1269,7 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
 /// 23=length(image_bytes), 24=length(file_bytes).
 fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
     let dest_blob: Vec<u8> = row.get(1)?;
-    let dest_hash: [u8; 16] = dest_blob.try_into().map_err(|v: Vec<u8>| {
+    let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
         rusqlite::Error::FromSqlConversionFailure(
             1,
             rusqlite::types::Type::Blob,
@@ -1315,10 +1325,12 @@ mod tests {
     #[test]
     fn insert_and_get() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([0x11; 16], b"hello", 1000).unwrap();
+        let id = store
+            .outbox_insert([0x11; ADDRESS_LEN], b"hello", 1000)
+            .unwrap();
         assert_eq!(id, 1);
         let e = store.outbox_get(id).unwrap().unwrap();
-        assert_eq!(e.dest_hash, [0x11; 16]);
+        assert_eq!(e.dest_hash, [0x11; ADDRESS_LEN]);
         assert_eq!(e.payload, b"hello");
         assert_eq!(e.status, Status::Pending);
         assert_eq!(e.attempts, 0);
@@ -1333,7 +1345,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         store.unlock([7u8; 32]);
         let id = store
-            .outbox_insert([1; 16], b"plain payload", 1000)
+            .outbox_insert([1; ADDRESS_LEN], b"plain payload", 1000)
             .unwrap();
         store
             .outbox_set_retry_frame(id, b"mls-ciphertext", 0b0000_0010, &[0xAB; 16])
@@ -1358,7 +1370,7 @@ mod tests {
     #[test]
     fn unacked_rows_surface_only_after_ack_deadline() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"hi", 1000).unwrap();
         store.outbox_promote_to_in_flight_until(id, 31_000).unwrap();
 
         assert!(
@@ -1383,7 +1395,7 @@ mod tests {
     #[test]
     fn duplicate_delivery_ack_is_idempotent() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"hi", 1000).unwrap();
         store.outbox_promote_to_in_flight_until(id, 31_000).unwrap();
 
         store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
@@ -1401,8 +1413,8 @@ mod tests {
     #[test]
     fn clear_retry_frames_is_scoped_to_dest() {
         let store = Store::open_in_memory().unwrap();
-        let mine = store.outbox_insert([1; 16], b"a", 1000).unwrap();
-        let other = store.outbox_insert([2; 16], b"b", 1000).unwrap();
+        let mine = store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
+        let other = store.outbox_insert([2; ADDRESS_LEN], b"b", 1000).unwrap();
         store
             .outbox_set_retry_frame(mine, b"frame-a", 2, &[0xA1; 16])
             .unwrap();
@@ -1410,7 +1422,10 @@ mod tests {
             .outbox_set_retry_frame(other, b"frame-b", 2, &[0xB2; 16])
             .unwrap();
 
-        assert_eq!(store.outbox_clear_retry_frames([1; 16]).unwrap(), 1);
+        assert_eq!(
+            store.outbox_clear_retry_frames([1; ADDRESS_LEN]).unwrap(),
+            1
+        );
         assert!(store.outbox_retry_frame(mine).unwrap().is_none());
         assert!(store.outbox_retry_frame(other).unwrap().is_some());
         // msg_hash переживает сброс — ACK на уже улетевший кадр всё ещё
@@ -1426,8 +1441,10 @@ mod tests {
     #[test]
     fn resurrect_skips_delivery_queue_rows() {
         let store = Store::open_in_memory().unwrap();
-        let queued = store.outbox_insert([1; 16], b"", 1000).unwrap();
-        let plain = store.outbox_insert([2; 16], b"wire", 1000).unwrap();
+        let queued = store.outbox_insert([1; ADDRESS_LEN], b"", 1000).unwrap();
+        let plain = store
+            .outbox_insert([2; ADDRESS_LEN], b"wire", 1000)
+            .unwrap();
         store
             .outbox_set_retry_frame(queued, b"ct", 2, &[0xC3; 16])
             .unwrap();
@@ -1457,8 +1474,8 @@ mod tests {
     #[test]
     fn redrive_pulls_only_target_peer_without_bumping_attempts() {
         let store = Store::open_in_memory().unwrap();
-        let mine = store.outbox_insert([1; 16], b"a", 1000).unwrap();
-        let other = store.outbox_insert([2; 16], b"b", 1000).unwrap();
+        let mine = store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
+        let other = store.outbox_insert([2; ADDRESS_LEN], b"b", 1000).unwrap();
         // `has_unacked` считает только строки secure-очереди (с `msg_hash`) —
         // обычные outbox-строки принадлежат opportunistic-пути.
         store
@@ -1472,7 +1489,12 @@ mod tests {
             .unwrap();
         let attempts_before = store.outbox_get(mine).unwrap().unwrap().attempts;
 
-        assert_eq!(store.outbox_redrive_unacked([1; 16], 50_000).unwrap(), 1);
+        assert_eq!(
+            store
+                .outbox_redrive_unacked([1; ADDRESS_LEN], 50_000)
+                .unwrap(),
+            1
+        );
         let due = store.outbox_due_unacked(50_000, 10).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].id, mine);
@@ -1480,20 +1502,25 @@ mod tests {
             due[0].attempts, attempts_before,
             "re-drive — не новая попытка"
         );
-        assert!(store.outbox_has_unacked([1; 16]).unwrap());
+        assert!(store.outbox_has_unacked([1; ADDRESS_LEN]).unwrap());
         assert!(
-            !store.outbox_has_unacked([2; 16]).unwrap(),
+            !store.outbox_has_unacked([2; ADDRESS_LEN]).unwrap(),
             "обычная outbox-строка в secure-очередь не считается",
         );
 
         // Повторный re-drive на уже-готовой строке ничего не меняет.
-        assert_eq!(store.outbox_redrive_unacked([1; 16], 50_000).unwrap(), 0);
+        assert_eq!(
+            store
+                .outbox_redrive_unacked([1; ADDRESS_LEN], 50_000)
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
     fn reschedule_keeps_row_in_flight_and_grows_attempts() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"a", 1000).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
         store.outbox_promote_to_in_flight_until(id, 5_000).unwrap();
 
         assert!(store.outbox_reschedule_unacked(id, 65_000).unwrap());
@@ -1511,11 +1538,11 @@ mod tests {
     #[test]
     fn claim_due_promotes_to_in_flight() {
         let mut store = Store::open_in_memory().unwrap();
-        store.outbox_insert([1; 16], b"a", 1000).unwrap();
-        store.outbox_insert([2; 16], b"b", 1500).unwrap();
+        store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
+        store.outbox_insert([2; ADDRESS_LEN], b"b", 1500).unwrap();
         let due = store.outbox_claim_due(1200, 10).unwrap();
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0].dest_hash, [1; 16]);
+        assert_eq!(due[0].dest_hash, [1; ADDRESS_LEN]);
         assert_eq!(due[0].status, Status::InFlight);
         assert_eq!(due[0].attempts, 1);
         // Second call — no pending in due-window
@@ -1526,7 +1553,7 @@ mod tests {
     #[test]
     fn mark_failed_returns_to_pending() {
         let mut store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"hi", 1000).unwrap();
         store.outbox_claim_due(1000, 10).unwrap();
         store
             .outbox_mark_failed(id, Some(5000), "tcp closed")
@@ -1544,7 +1571,7 @@ mod tests {
     #[test]
     fn mark_failed_none_marks_dead() {
         let mut store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"hi", 1000).unwrap();
         store.outbox_claim_due(1000, 10).unwrap();
         store.outbox_mark_failed(id, None, "max attempts").unwrap();
         let e = store.outbox_get(id).unwrap().unwrap();
@@ -1554,7 +1581,7 @@ mod tests {
     #[test]
     fn proof_packet_then_lxmf() {
         let mut store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"hi", 1000).unwrap();
         store.outbox_claim_due(1000, 10).unwrap();
 
         store.outbox_mark_delivered(id, ProofKind::Packet).unwrap();
@@ -1576,7 +1603,7 @@ mod tests {
         let id = store
             .outbox_insert_with_send_id(
                 "sid-1",
-                [0x22; 16],
+                [0x22; ADDRESS_LEN],
                 b"payload",
                 Some(b"subj"),
                 b"hello",
@@ -1589,7 +1616,7 @@ mod tests {
         assert_eq!(by_id.title.as_deref(), Some(b"subj".as_ref()));
         let by_sid = store.outbox_get_by_send_id("sid-1").unwrap().unwrap();
         assert_eq!(by_sid.id, id);
-        assert_eq!(by_sid.dest_hash, [0x22; 16]);
+        assert_eq!(by_sid.dest_hash, [0x22; ADDRESS_LEN]);
         assert_eq!(by_sid.content.as_deref(), Some(b"hello".as_ref()));
         assert!(store.outbox_get_by_send_id("missing").unwrap().is_none());
     }
@@ -1602,7 +1629,7 @@ mod tests {
         let id = store
             .outbox_insert_full(OutboxInsertFull {
                 send_id: "sid-full",
-                dest_hash: [0x33; 16],
+                dest_hash: [0x33; ADDRESS_LEN],
                 payload: b"wire-bytes",
                 title: Some(b"subj"),
                 content: b"body",
@@ -1618,7 +1645,7 @@ mod tests {
             .unwrap();
         let e = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(e.send_id.as_deref(), Some("sid-full"));
-        assert_eq!(e.dest_hash, [0x33; 16]);
+        assert_eq!(e.dest_hash, [0x33; ADDRESS_LEN]);
         assert_eq!(e.payload, b"wire-bytes");
         assert_eq!(e.content.as_deref(), Some(b"body".as_ref()));
         assert_eq!(e.title.as_deref(), Some(b"subj".as_ref()));
@@ -1652,7 +1679,7 @@ mod tests {
         store
             .outbox_insert_full(OutboxInsertFull {
                 send_id: "sid-lite",
-                dest_hash: [6; 16],
+                dest_hash: [6; ADDRESS_LEN],
                 payload: b"wire",
                 title: None,
                 content: b"body",
@@ -1687,7 +1714,7 @@ mod tests {
     #[test]
     fn outbox_get_attachment_roundtrip_and_missing() {
         let store = Store::open_in_memory().unwrap();
-        let dest = [0xDD; 16];
+        let dest = [0xDD; ADDRESS_LEN];
         store
             .outbox_insert_full(OutboxInsertFull {
                 send_id: "sid-att",
@@ -1713,7 +1740,7 @@ mod tests {
         assert_eq!(got.file_bytes.as_deref(), Some(&b"file-bytes"[..]));
         assert!(store.outbox_get_attachment(dest, 9.9).unwrap().is_none());
         assert!(store
-            .outbox_get_attachment([0xEE; 16], 3.25)
+            .outbox_get_attachment([0xEE; ADDRESS_LEN], 3.25)
             .unwrap()
             .is_none());
     }
@@ -1722,10 +1749,10 @@ mod tests {
     fn insert_with_duplicate_send_id_fails() {
         let store = Store::open_in_memory().unwrap();
         store
-            .outbox_insert_with_send_id("sid-dup", [1; 16], b"a", None, b"a", 1000)
+            .outbox_insert_with_send_id("sid-dup", [1; ADDRESS_LEN], b"a", None, b"a", 1000)
             .unwrap();
         let err = store
-            .outbox_insert_with_send_id("sid-dup", [2; 16], b"b", None, b"b", 1001)
+            .outbox_insert_with_send_id("sid-dup", [2; ADDRESS_LEN], b"b", None, b"b", 1001)
             .unwrap_err();
         let msg = format!("{err}");
         assert!(
@@ -1737,7 +1764,9 @@ mod tests {
     #[test]
     fn legacy_insert_has_null_send_id_and_can_be_filled_in() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([3; 16], b"legacy", 500).unwrap();
+        let id = store
+            .outbox_insert([3; ADDRESS_LEN], b"legacy", 500)
+            .unwrap();
         let e = store.outbox_get(id).unwrap().unwrap();
         assert!(e.send_id.is_none());
         store.outbox_set_send_id(id, "sid-late").unwrap();
@@ -1753,7 +1782,7 @@ mod tests {
     fn update_payload_replaces_bytes() {
         let store = Store::open_in_memory().unwrap();
         let id = store
-            .outbox_insert_with_send_id("sid-x", [5; 16], b"", None, b"draft", 1000)
+            .outbox_insert_with_send_id("sid-x", [5; ADDRESS_LEN], b"", None, b"draft", 1000)
             .unwrap();
         store.outbox_update_payload(id, b"refilled wire").unwrap();
         let e = store.outbox_get(id).unwrap().unwrap();
@@ -1765,9 +1794,9 @@ mod tests {
     #[test]
     fn resurrect_in_flight_moves_rows_back_to_pending() {
         let mut store = Store::open_in_memory().unwrap();
-        store.outbox_insert([1; 16], b"a", 1000).unwrap();
-        store.outbox_insert([2; 16], b"b", 1000).unwrap();
-        store.outbox_insert([3; 16], b"c", 1000).unwrap();
+        store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
+        store.outbox_insert([2; ADDRESS_LEN], b"b", 1000).unwrap();
+        store.outbox_insert([3; ADDRESS_LEN], b"c", 1000).unwrap();
         // Промоут первых двух в in_flight через claim_due (старый путь).
         let due = store.outbox_claim_due(1000, 2).unwrap();
         assert_eq!(due.len(), 2);
@@ -1787,18 +1816,24 @@ mod tests {
     fn list_pending_returns_due_rows_ordered() {
         let store = Store::open_in_memory().unwrap();
         // next_attempt_at_ms задаётся = created_at_ms.
-        store.outbox_insert([1; 16], b"early", 1000).unwrap();
-        store.outbox_insert([2; 16], b"later", 2000).unwrap();
-        store.outbox_insert([3; 16], b"toolate", 5000).unwrap();
+        store
+            .outbox_insert([1; ADDRESS_LEN], b"early", 1000)
+            .unwrap();
+        store
+            .outbox_insert([2; ADDRESS_LEN], b"later", 2000)
+            .unwrap();
+        store
+            .outbox_insert([3; ADDRESS_LEN], b"toolate", 5000)
+            .unwrap();
         // now=2500: должны вернуться id=1 и id=2, в порядке next_attempt_at_ms ASC.
         let rows = store.outbox_list_pending(2500, 10).unwrap();
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].dest_hash, [1; 16]);
-        assert_eq!(rows[1].dest_hash, [2; 16]);
+        assert_eq!(rows[0].dest_hash, [1; ADDRESS_LEN]);
+        assert_eq!(rows[1].dest_hash, [2; ADDRESS_LEN]);
         // Limit cap.
         let rows = store.outbox_list_pending(2500, 1).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].dest_hash, [1; 16]);
+        assert_eq!(rows[0].dest_hash, [1; ADDRESS_LEN]);
     }
 
     #[test]
@@ -1806,12 +1841,14 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         // Две v3-строки с plaintext (разный created_at_ms) + одна legacy без content.
         store
-            .outbox_insert_with_send_id("s2", [2; 16], b"w2", None, b"second", 2000)
+            .outbox_insert_with_send_id("s2", [2; ADDRESS_LEN], b"w2", None, b"second", 2000)
             .unwrap();
         store
-            .outbox_insert_with_send_id("s1", [1; 16], b"w1", Some(b"t"), b"first", 1000)
+            .outbox_insert_with_send_id("s1", [1; ADDRESS_LEN], b"w1", Some(b"t"), b"first", 1000)
             .unwrap();
-        store.outbox_insert([9; 16], b"legacy-wire", 1500).unwrap();
+        store
+            .outbox_insert([9; ADDRESS_LEN], b"legacy-wire", 1500)
+            .unwrap();
         let rows = store.outbox_list(10).unwrap();
         // legacy (content NULL) исключена; порядок created_at_ms ASC.
         assert_eq!(rows.len(), 2);
@@ -1828,7 +1865,7 @@ mod tests {
     #[test]
     fn promote_to_in_flight_targeted() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"x", 1000).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"x", 1000).unwrap();
         // Pending → in_flight, attempts++.
         assert!(store.outbox_promote_to_in_flight(id).unwrap());
         let e = store.outbox_get(id).unwrap().unwrap();
@@ -1845,7 +1882,7 @@ mod tests {
     #[test]
     fn mark_dead_works_from_pending() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"x", 1000).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"x", 1000).unwrap();
         // Row остаётся pending — outbox_mark_failed(_, None, _) не сработает
         // здесь (guard на in_flight), а outbox_mark_dead — должен сработать.
         store.outbox_mark_dead(id, "NoPath exhausted").unwrap();
@@ -1857,7 +1894,7 @@ mod tests {
     #[test]
     fn packet_proof_does_not_downgrade_lxmf() {
         let mut store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"hi", 1000).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"hi", 1000).unwrap();
         store.outbox_claim_due(1000, 10).unwrap();
         store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
         // Out-of-order: Packet-PROOF приехал после LXMF-PROOF — игнорируем.
@@ -1876,7 +1913,11 @@ mod tests {
         // 4 строки, created_at_ms = 100..400.
         for i in 1..=4 {
             store
-                .outbox_insert([i as u8; 16], format!("p{i}").as_bytes(), (i as i64) * 100)
+                .outbox_insert(
+                    [i as u8; ADDRESS_LEN],
+                    format!("p{i}").as_bytes(),
+                    (i as i64) * 100,
+                )
                 .unwrap();
         }
         // Оставить 1 самую свежую → удалить 3.
@@ -1895,7 +1936,7 @@ mod tests {
         use crate::{StoreError, MAX_ATTACH_BYTES};
         let store = Store::open_in_memory().unwrap();
         let id = store
-            .outbox_insert_with_send_id("sid", [1; 16], b"w", None, b"body", 1000)
+            .outbox_insert_with_send_id("sid", [1; ADDRESS_LEN], b"w", None, b"body", 1000)
             .unwrap();
         let big = vec![0u8; MAX_ATTACH_BYTES + 1];
         let err = store
@@ -1963,7 +2004,7 @@ mod tests {
             let id = s
                 .outbox_insert_with_send_id(
                     "sid",
-                    [7; 16],
+                    [7; ADDRESS_LEN],
                     b"wire-bytes",
                     Some(b"subj"),
                     b"body-text",
@@ -1998,7 +2039,8 @@ mod tests {
         let path = tmpdb();
         {
             let mut s = Store::open(&path, Some(dek())).unwrap();
-            s.outbox_insert([1; 16], b"due-wire", 1000).unwrap();
+            s.outbox_insert([1; ADDRESS_LEN], b"due-wire", 1000)
+                .unwrap();
             let due = s.outbox_claim_due(1500, 10).unwrap();
             assert_eq!(due.len(), 1);
             assert_eq!(due[0].payload, b"due-wire", "claim_due расшифровал payload");
@@ -2015,8 +2057,15 @@ mod tests {
         let path = tmpdb();
         {
             let s = Store::open(&path, None).unwrap(); // legacy plaintext
-            s.outbox_insert_with_send_id("s", [2; 16], b"legacy-w", Some(b"t"), b"legacy-c", 500)
-                .unwrap();
+            s.outbox_insert_with_send_id(
+                "s",
+                [2; ADDRESS_LEN],
+                b"legacy-w",
+                Some(b"t"),
+                b"legacy-c",
+                500,
+            )
+            .unwrap();
         }
         {
             let s = Store::open(&path, Some(dek())).unwrap();
@@ -2038,7 +2087,7 @@ mod tests {
             let s = Store::open(&path, Some(dek())).unwrap();
             // С content (иначе outbox_list фильтрует content IS NOT NULL);
             // проверяем через outbox_get — без content-фильтра.
-            s.outbox_insert_with_send_id("s", [1; 16], b"x", None, b"c", 1)
+            s.outbox_insert_with_send_id("s", [1; ADDRESS_LEN], b"x", None, b"c", 1)
                 .unwrap()
         };
         {
@@ -2056,8 +2105,8 @@ mod tests {
     #[test]
     fn set_expires_then_purge_removes_only_expired() {
         let store = Store::open_in_memory().unwrap();
-        let a = store.outbox_insert([1; 16], b"a", 1000).unwrap();
-        let b = store.outbox_insert([2; 16], b"b", 1000).unwrap();
+        let a = store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
+        let b = store.outbox_insert([2; ADDRESS_LEN], b"b", 1000).unwrap();
         store.outbox_set_expires(a, Some(500)).unwrap(); // истёк к now=1000
                                                          // b — без TTL (NULL) → вечный.
         assert_eq!(store.purge_expired(1000).unwrap(), 1);
@@ -2068,7 +2117,7 @@ mod tests {
     #[test]
     fn set_expires_none_clears_ttl() {
         let store = Store::open_in_memory().unwrap();
-        let id = store.outbox_insert([1; 16], b"x", 1000).unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"x", 1000).unwrap();
         store.outbox_set_expires(id, Some(100)).unwrap();
         store.outbox_set_expires(id, None).unwrap(); // снять TTL
         assert_eq!(store.purge_expired(9_999).unwrap(), 0);
@@ -2087,7 +2136,7 @@ mod tests {
     fn set_reply_quote_outbox_roundtrip_via_list_and_get() {
         let store = Store::open_in_memory().unwrap();
         let id = store
-            .outbox_insert_with_send_id("sid", [1; 16], b"wire", None, b"my reply", 1000)
+            .outbox_insert_with_send_id("sid", [1; ADDRESS_LEN], b"wire", None, b"my reply", 1000)
             .unwrap();
         assert!(store.outbox_get(id).unwrap().unwrap().reply_quote.is_none());
         store
@@ -2117,7 +2166,7 @@ mod tests {
         {
             let mut s = Store::open(&path, Some(dek())).unwrap();
             let id = s
-                .outbox_insert_with_send_id("sid", [1; 16], b"wire", None, b"body", 1000)
+                .outbox_insert_with_send_id("sid", [1; ADDRESS_LEN], b"wire", None, b"body", 1000)
                 .unwrap();
             s.outbox_set_reply_quote(id, Some(b"original-snippet"))
                 .unwrap();
@@ -2151,7 +2200,14 @@ mod tests {
         {
             let s = Store::open(&path, Some(dek())).unwrap();
             let id = s
-                .outbox_insert_with_send_id("sid", [1; 16], b"wire", None, b"caption", 1000)
+                .outbox_insert_with_send_id(
+                    "sid",
+                    [1; ADDRESS_LEN],
+                    b"wire",
+                    None,
+                    b"caption",
+                    1000,
+                )
                 .unwrap();
             assert!(s.outbox_get(id).unwrap().unwrap().image_bytes.is_none());
             s.outbox_set_attachment(
@@ -2191,8 +2247,8 @@ mod tests {
     fn mark_read_to_marks_only_le_cursor_and_known_timestamp() {
         // MSGR-READ S2: cursor cmp + NULL-skip + не трогает чужого пира.
         let store = Store::open_in_memory().unwrap();
-        let peer = [0xAA; 16];
-        let other = [0xBB; 16];
+        let peer = [0xAA; ADDRESS_LEN];
+        let other = [0xBB; ADDRESS_LEN];
         let id1 = store.outbox_insert(peer, b"a", 1000).unwrap();
         let id2 = store.outbox_insert(peer, b"b", 1100).unwrap();
         let id3 = store.outbox_insert(peer, b"c", 1200).unwrap();
@@ -2230,7 +2286,7 @@ mod tests {
         // MSGR-READ S2: re-mark с тем же или большим cursor'ом не
         // обновляет read_at_ms (read_at_ms IS NULL guard).
         let store = Store::open_in_memory().unwrap();
-        let peer = [0xAA; 16];
+        let peer = [0xAA; ADDRESS_LEN];
         let id = store.outbox_insert(peer, b"a", 1000).unwrap();
         store.outbox_set_lxmf_timestamp(id, 100.0).unwrap();
         let first = store.outbox_mark_read_to(peer, 200.0, 5000).unwrap();
@@ -2250,7 +2306,7 @@ mod tests {
     fn outbox_set_reaction_both_slots_independent_and_clear() {
         // mine/theirs пишутся в разные колонки; empty emoji = clear.
         let store = Store::open_in_memory().unwrap();
-        let peer = [0xBB; 16];
+        let peer = [0xBB; ADDRESS_LEN];
         let id = store.outbox_insert(peer, b"hi", 1_000).unwrap();
         store.outbox_set_lxmf_timestamp(id, 1.5).unwrap();
 
@@ -2291,7 +2347,7 @@ mod tests {
     fn outbox_set_reaction_no_match_returns_zero() {
         // Не совпало по peer ИЛИ ts ⇒ 0 affected, не ошибка.
         let store = Store::open_in_memory().unwrap();
-        let peer = [0xBB; 16];
+        let peer = [0xBB; ADDRESS_LEN];
         let id = store.outbox_insert(peer, b"hi", 1_000).unwrap();
         // Без set_lxmf_timestamp колонка NULL ≠ 1.5
         assert_eq!(
@@ -2302,7 +2358,7 @@ mod tests {
         );
         store.outbox_set_lxmf_timestamp(id, 1.5).unwrap();
         // Чужой peer.
-        let other = [0xCC; 16];
+        let other = [0xCC; ADDRESS_LEN];
         assert_eq!(
             store
                 .outbox_set_reaction(other, 1.5, ReactionSide::Mine, "👍", 1)

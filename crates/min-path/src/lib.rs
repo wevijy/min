@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use min_identity::{PublicIdentity, TRUNCATED_HASH_LEN};
+use min_identity::{PublicIdentity, ADDRESS_LEN};
 use min_packet::AnnouncePacket;
 
 /// Default TTL для path-записей = 7 дней (`DESTINATION_TIMEOUT` в RNS).
@@ -31,20 +31,20 @@ pub const MAX_KNOWN_DESTINATIONS: usize = 4096;
 pub struct PathEntry {
     pub public_identity: PublicIdentity,
     pub hops: u8,
-    pub transport_id: Option<[u8; TRUNCATED_HASH_LEN]>,
+    pub transport_id: Option<[u8; ADDRESS_LEN]>,
     pub app_data: Vec<u8>,
     /// Момент последнего обновления (запись/refresh после re-announce).
     pub last_seen: Instant,
 }
 
 impl PathEntry {
-    pub fn identity_hash(&self) -> [u8; TRUNCATED_HASH_LEN] {
+    pub fn identity_hash(&self) -> [u8; ADDRESS_LEN] {
         self.public_identity.hash()
     }
 }
 
 pub struct PathTable {
-    by_destination: HashMap<[u8; TRUNCATED_HASH_LEN], PathEntry>,
+    by_destination: HashMap<[u8; ADDRESS_LEN], PathEntry>,
     /// SEC-10: предел `by_destination.len()`. Production = `MAX_KNOWN_
     /// DESTINATIONS`; тесты могут уменьшить через [`PathTable::with_cap`].
     max_destinations: usize,
@@ -110,7 +110,7 @@ impl PathTable {
     /// SEC-10: если новый ключ И таблица заполнена — эвиктим запись с
     /// минимальным `last_seen`. Для существующего ключа — no-op (это
     /// refresh, размер не растёт).
-    fn evict_oldest_if_full(&mut self, incoming_key: &[u8; TRUNCATED_HASH_LEN]) {
+    fn evict_oldest_if_full(&mut self, incoming_key: &[u8; ADDRESS_LEN]) {
         if self.by_destination.contains_key(incoming_key) {
             return;
         }
@@ -134,14 +134,14 @@ impl PathTable {
         self.evictions
     }
 
-    pub fn get(&self, destination_hash: &[u8; TRUNCATED_HASH_LEN]) -> Option<&PathEntry> {
+    pub fn get(&self, destination_hash: &[u8; ADDRESS_LEN]) -> Option<&PathEntry> {
         self.by_destination.get(destination_hash)
     }
 
     /// Прямая вставка entry (для warm-up из persistent snapshot, где нет AnnouncePacket).
     /// `record`/`record_at` использовать когда есть подписанный AnnouncePacket; `seed` —
     /// когда строим entry вручную из disk-кэша. Перезаписывает существующую запись.
-    pub fn seed(&mut self, destination_hash: [u8; TRUNCATED_HASH_LEN], entry: PathEntry) {
+    pub fn seed(&mut self, destination_hash: [u8; ADDRESS_LEN], entry: PathEntry) {
         // SEC-10: тот же cap+LRU и для warm-up snapshot'а.
         self.evict_oldest_if_full(&destination_hash);
         self.by_destination.insert(destination_hash, entry);
@@ -155,13 +155,13 @@ impl PathTable {
         self.by_destination.is_empty()
     }
 
-    pub fn destinations(&self) -> impl Iterator<Item = (&[u8; TRUNCATED_HASH_LEN], &PathEntry)> {
+    pub fn destinations(&self) -> impl Iterator<Item = (&[u8; ADDRESS_LEN], &PathEntry)> {
         self.by_destination.iter()
     }
 
     /// Contact-delete S2: точечно удалить запись по destination_hash.
     /// Возвращает `true` если строка была. Idempotent.
-    pub fn remove(&mut self, destination_hash: &[u8; TRUNCATED_HASH_LEN]) -> bool {
+    pub fn remove(&mut self, destination_hash: &[u8; ADDRESS_LEN]) -> bool {
         self.by_destination.remove(destination_hash).is_some()
     }
 

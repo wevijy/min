@@ -337,7 +337,7 @@ pub struct OfflineSealSender {
 /// Domain-context для offline-seal: `dest_hash` получателя (привязка к адресату,
 /// зеркалит salt=dest_hash классического конверта). Совмещается с trailing-tag
 /// [`OFFLINE_SEAL_INFO`] внутри HKDF.
-pub fn offline_seal_context(dest_hash: &[u8; 16]) -> Vec<u8> {
+pub fn offline_seal_context(dest_hash: &[u8; min_identity::ADDRESS_LEN]) -> Vec<u8> {
     dest_hash.to_vec()
 }
 
@@ -486,6 +486,7 @@ fn hkdf_combine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use min_identity::ADDRESS_LEN;
 
     #[test]
     fn handshake_produces_matching_secret() {
@@ -647,7 +648,7 @@ mod tests {
     #[test]
     fn offline_seal_roundtrip_matches() {
         let (dk, ek, x_priv, x_pub) = static_recipient();
-        let ctx = offline_seal_context(&[0xAB; 16]);
+        let ctx = offline_seal_context(&[0xAB; ADDRESS_LEN]);
         let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
         let recovered =
             offline_seal_recover(&dk, &x_priv, &sender.eph_x25519_pub, &sender.mlkem_ct, &ctx)
@@ -662,14 +663,14 @@ mod tests {
     fn offline_seal_cross_context_reject() {
         // Тот же ct/eph, но другой context (другой dest_hash) ⇒ другой ключ.
         let (dk, ek, x_priv, x_pub) = static_recipient();
-        let sender =
-            offline_seal_derive(&x_pub, &ek, &offline_seal_context(&[0x11; 16])).expect("derive");
+        let sender = offline_seal_derive(&x_pub, &ek, &offline_seal_context(&[0x11; ADDRESS_LEN]))
+            .expect("derive");
         let recovered = offline_seal_recover(
             &dk,
             &x_priv,
             &sender.eph_x25519_pub,
             &sender.mlkem_ct,
-            &offline_seal_context(&[0x22; 16]),
+            &offline_seal_context(&[0x22; ADDRESS_LEN]),
         )
         .expect("recover не падает");
         assert_ne!(*sender.key, *recovered);
@@ -680,7 +681,7 @@ mod tests {
         // FO implicit-reject: порча ct не паникует, но даёт другой mlkem_ss ⇒
         // другой ключ ⇒ AEAD-open (P3-B) завалится.
         let (dk, ek, x_priv, x_pub) = static_recipient();
-        let ctx = offline_seal_context(&[0x33; 16]);
+        let ctx = offline_seal_context(&[0x33; ADDRESS_LEN]);
         let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
         let mut ct = sender.mlkem_ct;
         ct[0] ^= 0xFF;
@@ -694,7 +695,7 @@ mod tests {
         // Чужой получатель (другой dk/x_priv) не восстановит ключ отправителя.
         let (_dk, ek, _x_priv, x_pub) = static_recipient();
         let (other_dk, _ek2, other_x_priv, _x_pub2) = static_recipient();
-        let ctx = offline_seal_context(&[0x44; 16]);
+        let ctx = offline_seal_context(&[0x44; ADDRESS_LEN]);
         let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
         let recovered = offline_seal_recover(
             &other_dk,
@@ -743,7 +744,7 @@ mod tests {
         let (dk, ek) = derive_static_mlkem_from_seed(&[0x77u8; 32]);
         let x_priv = X25519Secret::from([0x11u8; 32]);
         let x_pub = X25519Pub::from(&x_priv).to_bytes();
-        let ctx = offline_seal_context(&[0xC0; 16]);
+        let ctx = offline_seal_context(&[0xC0; ADDRESS_LEN]);
         let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
         let recovered =
             offline_seal_recover(&dk, &x_priv, &sender.eph_x25519_pub, &sender.mlkem_ct, &ctx)

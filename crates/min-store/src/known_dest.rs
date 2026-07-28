@@ -4,15 +4,16 @@
 //! Периодически (или на announce-receive): upsert одной записи.
 //! GC по TTL делает сам `PathTable::gc` в RAM; на диске следующий snapshot перепишет.
 
+use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
 use crate::{Result, Store};
 
 #[derive(Debug, Clone)]
 pub struct KnownDest {
-    pub dest_hash: [u8; 16],
+    pub dest_hash: [u8; ADDRESS_LEN],
     pub identity_pub: Vec<u8>,
-    pub next_hop: Option<[u8; 16]>,
+    pub next_hop: Option<[u8; ADDRESS_LEN]>,
     pub hops: u8,
     pub last_seen_ms: i64,
     /// PQ-BODY-1 P3-C: статический ML-KEM-1024 офлайн пре-ключ пира (1568B),
@@ -54,7 +55,7 @@ impl Store {
         let rows = stmt
             .query_map([], |row| {
                 let dest_blob: Vec<u8> = row.get(0)?;
-                let dest_hash: [u8; 16] = dest_blob.try_into().map_err(|v: Vec<u8>| {
+                let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
                     rusqlite::Error::FromSqlConversionFailure(
                         0,
                         rusqlite::types::Type::Blob,
@@ -88,7 +89,7 @@ impl Store {
     /// Вернуть офлайн ML-KEM пре-ключ пира по `dest_hash`, если он был извлечён
     /// из v2-announce и сохранён. `None` — записи нет либо пир анонсировался без
     /// пре-ключа (legacy/v1). Потребитель — офлайн-seal (PQ-BODY-1 P3-C).
-    pub fn known_dest_prekey(&self, dest_hash: [u8; 16]) -> Result<Option<Vec<u8>>> {
+    pub fn known_dest_prekey(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<Option<Vec<u8>>> {
         let prekey = self
             .conn
             .query_row(
@@ -102,7 +103,7 @@ impl Store {
         Ok(prekey.flatten())
     }
 
-    pub fn known_dest_remove(&self, dest_hash: [u8; 16]) -> Result<()> {
+    pub fn known_dest_remove(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<()> {
         self.conn.execute(
             "DELETE FROM known_destinations WHERE dest_hash = ?1",
             params![&dest_hash[..]],
@@ -117,9 +118,9 @@ mod tests {
 
     fn entry(h: u8, hops: u8, last_seen: i64, next: Option<u8>) -> KnownDest {
         KnownDest {
-            dest_hash: [h; 16],
+            dest_hash: [h; ADDRESS_LEN],
             identity_pub: vec![h; 64],
-            next_hop: next.map(|n| [n; 16]),
+            next_hop: next.map(|n| [n; ADDRESS_LEN]),
             hops,
             last_seen_ms: last_seen,
             mlkem_prekey: None,
@@ -134,10 +135,10 @@ mod tests {
         let mut loaded = store.known_dest_load_all().unwrap();
         loaded.sort_by_key(|e| e.dest_hash[0]);
         assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded[0].dest_hash, [1; 16]);
+        assert_eq!(loaded[0].dest_hash, [1; ADDRESS_LEN]);
         assert_eq!(loaded[0].hops, 0);
         assert!(loaded[0].next_hop.is_none());
-        assert_eq!(loaded[1].next_hop, Some([7; 16]));
+        assert_eq!(loaded[1].next_hop, Some([7; ADDRESS_LEN]));
         assert_eq!(loaded[1].hops, 3);
     }
 
@@ -150,14 +151,14 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].hops, 2);
         assert_eq!(loaded[0].last_seen_ms, 200);
-        assert_eq!(loaded[0].next_hop, Some([9; 16]));
+        assert_eq!(loaded[0].next_hop, Some([9; ADDRESS_LEN]));
     }
 
     #[test]
     fn remove() {
         let store = Store::open_in_memory().unwrap();
         store.known_dest_upsert(&entry(1, 0, 0, None)).unwrap();
-        store.known_dest_remove([1; 16]).unwrap();
+        store.known_dest_remove([1; ADDRESS_LEN]).unwrap();
         assert!(store.known_dest_load_all().unwrap().is_empty());
     }
 
@@ -169,24 +170,27 @@ mod tests {
         assert!(store.known_dest_load_all().unwrap()[0]
             .mlkem_prekey
             .is_none());
-        assert!(store.known_dest_prekey([1; 16]).unwrap().is_none());
+        assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_none());
 
         // Пир С пре-ключом: значение переживает round-trip и достаётся точечно.
         let pk = vec![0xABu8; 1568];
         let mut e = entry(2, 0, 200, None);
         e.mlkem_prekey = Some(pk.clone());
         store.known_dest_upsert(&e).unwrap();
-        assert_eq!(store.known_dest_prekey([2; 16]).unwrap(), Some(pk.clone()));
+        assert_eq!(
+            store.known_dest_prekey([2; ADDRESS_LEN]).unwrap(),
+            Some(pk.clone())
+        );
         let loaded = store
             .known_dest_load_all()
             .unwrap()
             .into_iter()
-            .find(|k| k.dest_hash == [2; 16])
+            .find(|k| k.dest_hash == [2; ADDRESS_LEN])
             .unwrap();
         assert_eq!(loaded.mlkem_prekey, Some(pk));
 
         // Неизвестный dest_hash — тоже None (нет строки).
-        assert!(store.known_dest_prekey([9; 16]).unwrap().is_none());
+        assert!(store.known_dest_prekey([9; ADDRESS_LEN]).unwrap().is_none());
     }
 
     #[test]
@@ -198,9 +202,9 @@ mod tests {
         let mut e = entry(1, 0, 100, None);
         e.mlkem_prekey = Some(vec![0x11u8; 1568]);
         store.known_dest_upsert(&e).unwrap();
-        assert!(store.known_dest_prekey([1; 16]).unwrap().is_some());
+        assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_some());
 
         store.known_dest_upsert(&entry(1, 0, 200, None)).unwrap();
-        assert!(store.known_dest_prekey([1; 16]).unwrap().is_none());
+        assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_none());
     }
 }

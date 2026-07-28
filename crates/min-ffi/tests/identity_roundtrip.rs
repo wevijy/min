@@ -2,6 +2,7 @@
 //! Kotlin-сторона тестируется отдельно (Phase 4).
 
 use min_ffi::{recovery_unwrap_dek, recovery_wrap_dek, FfiError, NodeApi};
+use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 
 /// Уникальный temp-каталог per-test (избегаем коллизий при параллельном `cargo test`).
@@ -26,8 +27,12 @@ fn identity_create_then_load_roundtrips_hash() {
         .identity_create("alice".to_string(), false, false)
         .unwrap();
     assert_eq!(created.name, "alice");
-    assert_eq!(created.identity_hash_hex.len(), 32, "16 байт hex = 32 char");
-    assert_eq!(created.destination_hash_hex.len(), 32);
+    assert_eq!(
+        created.identity_hash_hex.len(),
+        ADDRESS_LEN * 2,
+        "адрес в hex = 2 символа на байт"
+    );
+    assert_eq!(created.destination_hash_hex.len(), ADDRESS_LEN * 2);
     assert_eq!(created.public_key_hex.len(), 128, "64 байта hex = 128 char");
 
     let loaded = api.identity_load("alice".to_string()).unwrap();

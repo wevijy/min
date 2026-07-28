@@ -19,6 +19,7 @@
 //! - PathTable in-memory + RatchetRegistry sessions — running-node state,
 //!   wipe'ится в node.rs orchestration (S2 carry).
 
+use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
 use crate::{Result, Store, StoreError};
@@ -38,7 +39,7 @@ impl Store {
     ///
     /// `proof_index` каскадирует через FK от `outbox.id`. `mls_state` НЕ
     /// удаляется (separate command, см. модуль-doc).
-    pub fn forget_contact(&mut self, peer_hash: &[u8; 16]) -> Result<ForgetContactStats> {
+    pub fn forget_contact(&mut self, peer_hash: &[u8; ADDRESS_LEN]) -> Result<ForgetContactStats> {
         if self.locked {
             return Err(StoreError::Locked);
         }
@@ -68,24 +69,24 @@ impl Store {
 mod tests {
     use super::*;
 
-    const PEER: [u8; 16] = [0x11; 16];
-    const OTHER: [u8; 16] = [0x22; 16];
+    const PEER: [u8; ADDRESS_LEN] = [0x11; ADDRESS_LEN];
+    const OTHER: [u8; ADDRESS_LEN] = [0x22; ADDRESS_LEN];
 
-    fn seed_inbox(s: &Store, from: [u8; 16], n: usize) {
+    fn seed_inbox(s: &Store, from: [u8; ADDRESS_LEN], n: usize) {
         for i in 0..n {
             s.inbox_insert(from, None, format!("msg-{i}").as_bytes(), 1_000 + i as i64)
                 .unwrap();
         }
     }
 
-    fn seed_outbox(s: &Store, to: [u8; 16], n: usize) {
+    fn seed_outbox(s: &Store, to: [u8; ADDRESS_LEN], n: usize) {
         for i in 0..n {
             s.outbox_insert(to, format!("payload-{i}").as_bytes(), 2_000 + i as i64)
                 .unwrap();
         }
     }
 
-    fn seed_known_dest(s: &Store, dest: &[u8; 16]) {
+    fn seed_known_dest(s: &Store, dest: &[u8; ADDRESS_LEN]) {
         s.conn
             .execute(
                 "INSERT INTO known_destinations \
@@ -96,7 +97,7 @@ mod tests {
             .unwrap();
     }
 
-    fn count(s: &Store, table: &str, key_col: &str, key: &[u8; 16]) -> i64 {
+    fn count(s: &Store, table: &str, key_col: &str, key: &[u8; ADDRESS_LEN]) -> i64 {
         s.conn
             .query_row(
                 &format!("SELECT COUNT(*) FROM {table} WHERE {key_col} = ?"),

@@ -5,7 +5,7 @@
 //! `handle_send_command` (Stage-4 Phase 3a).
 
 use min_crypto::encrypt as identity_encrypt;
-use min_identity::{PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
+use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN, TRUNCATED_HASH_LEN};
 use min_packet::{compute_packet_hash, DataPacket, CONTEXT_NONE};
 use thiserror::Error;
 
@@ -29,7 +29,7 @@ pub enum SenderError {
 pub fn build_lxmf_datapacket(
     me: &PrivateIdentity,
     recipient_pub: &PublicIdentity,
-    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    dest_hash: [u8; ADDRESS_LEN],
     _title: &[u8],
     content: &[u8],
     timestamp: f64,
@@ -67,7 +67,7 @@ pub const OPPORTUNISTIC_LXMF_MAX: usize = 440;
 pub fn build_lxmf_datapacket_with_attachments(
     me: &PrivateIdentity,
     recipient_pub: &PublicIdentity,
-    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    dest_hash: [u8; ADDRESS_LEN],
     content: &[u8],
     timestamp: f64,
     ttl_secs: Option<u32>,
@@ -107,7 +107,7 @@ pub fn build_lxmf_datapacket_with_attachments(
 pub fn build_lxmf_channel_datapacket(
     me: &PrivateIdentity,
     recipient_pub: &PublicIdentity,
-    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    dest_hash: [u8; ADDRESS_LEN],
     content: &[u8],
     timestamp: f64,
     roster_id_hex: &str,
@@ -125,7 +125,7 @@ pub fn build_lxmf_channel_datapacket(
 pub fn build_lxmf_edit_datapacket(
     me: &PrivateIdentity,
     recipient_pub: &PublicIdentity,
-    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    dest_hash: [u8; ADDRESS_LEN],
     timestamp: f64,
     target_ts: f64,
     new_content: &str,
@@ -142,7 +142,7 @@ pub fn build_lxmf_edit_datapacket(
 pub fn build_lxmf_delete_datapacket(
     me: &PrivateIdentity,
     recipient_pub: &PublicIdentity,
-    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    dest_hash: [u8; ADDRESS_LEN],
     timestamp: f64,
     target_ts: f64,
 ) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
@@ -159,7 +159,7 @@ pub fn build_lxmf_delete_datapacket(
 pub fn build_lxmf_roster_leave_datapacket(
     me: &PrivateIdentity,
     recipient_pub: &PublicIdentity,
-    owner_hash: [u8; TRUNCATED_HASH_LEN],
+    owner_hash: [u8; ADDRESS_LEN],
     timestamp: f64,
     roster_id_hex: &str,
 ) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
@@ -176,7 +176,7 @@ pub fn build_lxmf_roster_leave_datapacket(
 pub fn build_lxmf_roster_remove_datapacket(
     me: &PrivateIdentity,
     recipient_pub: &PublicIdentity,
-    member_hash: [u8; TRUNCATED_HASH_LEN],
+    member_hash: [u8; ADDRESS_LEN],
     timestamp: f64,
     roster_id_hex: &str,
     member_identity_hex: &str,
@@ -202,7 +202,7 @@ pub fn build_lxmf_roster_remove_datapacket(
 /// шифрует Layer-3 к ключу получателя поверх неизменных байт.
 pub fn build_datapacket_from_raw_lxmf(
     recipient_pub: &PublicIdentity,
-    dest_hash: [u8; TRUNCATED_HASH_LEN],
+    dest_hash: [u8; ADDRESS_LEN],
     lxmf_wire: &[u8],
 ) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
     let envelope = identity_encrypt(recipient_pub, lxmf_wire);

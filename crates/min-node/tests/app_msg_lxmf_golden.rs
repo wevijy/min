@@ -8,11 +8,12 @@
 //! SHA256_Ed25519` укладывается в [`min_lxmf::MAX_GROUP_MSG_BYTES`];
 //! (b) wire-роундтрип не повреждает структуру пары (gid, ct).
 
+use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
 use min_lxmf::{build_mls_app_msg, parse, verify, MAX_GROUP_MSG_BYTES};
 use min_ratchet::{Identity, Session};
 
-fn lxmf_dest(identity: &PrivateIdentity) -> [u8; 16] {
+fn lxmf_dest(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     Destination::single_input(&identity.public(), "lxmf", &["delivery"])
         .expect("destination")
         .hash

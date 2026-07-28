@@ -3,6 +3,7 @@
 //! Заменяет дублированные `run_server` (TCP) и `run_auto` (AutoInterface multicast)
 //! в `min-cli`. Новые транспорты (BLE в Шаге 6) добавляют только impl `Transport`.
 
+use min_identity::ADDRESS_LEN;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -137,7 +138,7 @@ struct PendingDeliveryLink {
     envelope: Vec<u8>,
     /// Propagation-store `transient_id` — удаляем по proof получателя.
     transient_id: Vec<u8>,
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     created_at: tokio::time::Instant,
 }
 
@@ -151,7 +152,7 @@ const RESOURCE_LINK_TTL: Duration = Duration::from_secs(10);
 /// Resource start_send vs RatchetRegistry::on_link_established_as_initiator).
 struct PendingRatchetLink {
     pending: crate::link_initiator::PendingLink,
-    peer_dest_hash: [u8; 16],
+    peer_dest_hash: [u8; ADDRESS_LEN],
     created_at: tokio::time::Instant,
     /// A-S1 S3c: `Some` ⇒ restore-mode (initiator держит persisted session,
     /// LP→`restore_established` без BUNDLE). `None` ⇒ vanilla (BUNDLE handshake).
@@ -360,7 +361,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
 
     // source_hash теперь = delivery-dest отправителя (не identity-hash) и
     // PathTable键ован dest-hash → прямой lookup; ключ == сам source_hash.
-    let source_resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+    let source_resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = path_table
         .get(&lxmf.source_hash)
         .map(|entry| (lxmf.source_hash, entry.public_identity.clone()));
 
@@ -452,7 +453,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // на старой epoch'е и не decrypt'нет следующий app-msg — S3
                 // retry лечит). Mirror F5 SendGroupMessage resolution.
                 for cred in &out.existing_members_credentials {
-                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                    let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                         path_table.destinations().find_map(|(d, entry)| {
                             (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                                 .then(|| (*d, entry.public_identity.clone()))
@@ -514,7 +515,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 let owner_pubkey = me.public_hybrid_bytes();
                 let owner_sig = me.sign(&welcome_owner_anchor_msg(&out.welcome_bytes));
                 for cred in &out.existing_members_credentials {
-                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                    let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                         path_table.destinations().find_map(|(d, entry)| {
                             (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                                 .then(|| (*d, entry.public_identity.clone()))
@@ -786,7 +787,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         }
         // HIT-only forward: lookup target в path_table. Если нет — drop
         // (другой member может зарелейнуть, либо S3 retry дотолкает позже).
-        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> = path_table
+        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = path_table
             .destinations()
             .find_map(|(d, entry)| (*d == target).then(|| (*d, entry.public_identity.clone())));
         let Some((dest_hash, target_pub)) = resolved else {
@@ -1503,7 +1504,7 @@ fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
 fn apply_incoming_delivery_ack(
     tx: &Option<EventSink>,
     store: &min_store::Store,
-    peer_hash: [u8; 16],
+    peer_hash: [u8; ADDRESS_LEN],
     msg_hash: [u8; 16],
 ) {
     let found = match store.outbox_by_msg_hash(&msg_hash) {
@@ -1547,7 +1548,7 @@ fn apply_incoming_reaction(
     clock: Clock,
     tx: &Option<EventSink>,
     store: &min_store::Store,
-    peer_hash: [u8; 16],
+    peer_hash: [u8; ADDRESS_LEN],
     reaction: min_lxmf::ReactionRef,
 ) {
     let now = clock.unix_ms_i64();
@@ -1598,7 +1599,7 @@ fn apply_incoming_roster_leave(
     tx: &Option<EventSink>,
     store: &min_store::Store,
     me: &PrivateIdentity,
-    source_hash: [u8; 16],
+    source_hash: [u8; ADDRESS_LEN],
     roster_id_hex: &str,
 ) {
     let Some(roster_id) = parse_roster_id_hex_node(roster_id_hex) else {
@@ -1657,7 +1658,7 @@ fn apply_incoming_roster_remove(
     tx: &Option<EventSink>,
     store: &min_store::Store,
     me: &PrivateIdentity,
-    source_hash: [u8; 16],
+    source_hash: [u8; ADDRESS_LEN],
     rr: &min_lxmf::RosterRemoveRef,
 ) {
     let Some(roster_id) = parse_roster_id_hex_node(&rr.roster_id_hex) else {
@@ -2119,18 +2120,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     }
 
     let pathfinder_cfg = config.pathfinder;
-    let mut pending_path: HashMap<[u8; 16], PendingResolve> = HashMap::new();
+    let mut pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve> = HashMap::new();
     // R4b-integ: исходящие Resource-Link'и в ожидании LinkProof + живые
     // per-Link Resource-контексты (initiator и responder, keyed by link_id).
-    let mut pending_links: HashMap<[u8; 16], PendingResourceLink> = HashMap::new();
+    let mut pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink> =
+        HashMap::new();
     // P2-A.2: link_id → отложенная propagation-доставка (envelope+transient_id),
     // ждём LP получателя. Отдельно от `pending_links` (delete-on-proof, не outbox).
-    let mut pending_delivery_links: HashMap<[u8; 16], PendingDeliveryLink> = HashMap::new();
-    let mut resource_links: HashMap<[u8; 16], ResourceLinkContext> = HashMap::new();
+    let mut pending_delivery_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink> =
+        HashMap::new();
+    let mut resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
+        HashMap::new();
     // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
     ratchet_registry.set_clock(clock);
-    let mut pending_ratchet_links: HashMap<[u8; 16], PendingRatchetLink> = HashMap::new();
+    let mut pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink> =
+        HashMap::new();
     // S6-A4c: pre-Link PQ-handshake состояние (фрагментация + DoS-guard +
     // initiated-pending). Cookie-secret = свежий 32B на жизнь loop'а (ротация
     // = A4c-followup). Транспортный PQ-Link слой ортогонален ratchet/MLS
@@ -2143,13 +2148,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     };
     // A-S4c2-miss-resume: dest'ы с отложенным EstablishSecureSession, ждущие
     // path-resolution (MISS). Resume на AnnounceReceived; TTL-эвикт в тике.
-    let mut pending_secure_establish: HashMap<[u8; 16], tokio::time::Instant> = HashMap::new();
+    let mut pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> =
+        HashMap::new();
     // PQ-BODY-1 P1b: очередь 1-1 LXMF-сообщений, ждущих Established secure-MLS
     // сессии (флип дефолта: тело 1-1 = secure, fail-closed без opportunistic-
     // fallback). Ключ = dest_hash. Флашится в `secure_flush_tick` когда сессия
     // Established; establish-timeout → Failed. Каналы/группы сюда НЕ попадают
     // (перехват только при channel_id_hex==None).
-    let mut pending_secure_send: HashMap<[u8; 16], Vec<PendingSecureSend>> = HashMap::new();
+    let mut pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> =
+        HashMap::new();
     // GROUP-FS F4 + [F-group-restart-restore]: MLS-группы registry создан и
     // восстановлен (sealed mls_groups → active GroupEntry) в boot-spawn_blocking
     // выше — без этой проводки группы не переживают рестарт узла. Skip-
@@ -2476,7 +2483,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 let (retries, expired_fanouts) =
                                                     group_registry.tick_outstanding(now_ms);
                                                 for retry in retries {
-                                                    let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                                                    let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                                                         path_table.destinations().find_map(|(d, entry)| {
                                                             (entry.public_identity.sign_pub_bytes().as_slice()
                                                                 == retry.target_cred.as_slice())
@@ -2518,14 +2525,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // mapping'а на dest_hash используем path_table. Если
                                                     // path пропал → шлём всё-нули dest (UI отрисует как
                                                     // «неизвестно», что честно: мы не знаем кого именно).
-                                                    let member_source_hash: [u8; 16] = path_table
+                                                    let member_source_hash: [u8; ADDRESS_LEN] = path_table
                                                         .destinations()
                                                         .find_map(|(d, entry)| {
                                                             (entry.public_identity.sign_pub_bytes().as_slice()
                                                                 == expired.target_cred.as_slice())
                                                                 .then_some(*d)
                                                         })
-                                                        .unwrap_or([0u8; 16]);
+                                                        .unwrap_or([0u8; ADDRESS_LEN]);
                                                     emit(
                                                         &events_tx,
                                                         NodeEvent::GroupMemberInviteFailed {
@@ -2562,7 +2569,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // RESOURCE_LINK_TTL → honest Failed (НЕ висим вечно;
                                                 // урок G1/G2 live_links).
                                                 let now = tokio::time::Instant::now();
-                                                let expired: Vec<[u8; 16]> = pending_links
+                                                let expired: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_links
                                                     .iter()
                                                     .filter(|(_, pl)| {
                                                         now.duration_since(pl.created_at) > RESOURCE_LINK_TTL
@@ -2596,7 +2603,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // прислал LP за RESOURCE_LINK_TTL → дропаем Link. Конверт
                                                 // ОСТАЁТСЯ в propagation-store (ретрай на след. announce);
                                                 // нет outbox — нет Failed-эмита (мы relay, не sender).
-                                                let expired_dl: Vec<[u8; 16]> = pending_delivery_links
+                                                let expired_dl: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_delivery_links
                                                     .iter()
                                                     .filter(|(_, dl)| {
                                                         now.duration_since(dl.created_at) > RESOURCE_LINK_TTL
@@ -2659,7 +2666,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 }
                                                 // A-S4c2: pending_ratchet_links TTL — LP не пришёл
                                                 // → SecureSessionFailed.
-                                                let expired_rl: Vec<[u8; 16]> = pending_ratchet_links
+                                                let expired_rl: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_ratchet_links
                                                     .iter()
                                                     .filter(|(_, prl)| {
                                                         now.duration_since(prl.created_at) > RATCHET_LINK_TTL
@@ -2715,7 +2722,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 }
                                                 // A-S4c2-miss-resume: path не резолвился за TTL → честный Failed
                                                 // (вместо вечного ожидания resolve, который не придёт).
-                                                let expired_se: Vec<[u8; 16]> = pending_secure_establish
+                                                let expired_se: Vec<[u8; ADDRESS_LEN]> = pending_secure_establish
                                                     .iter()
                                                     .filter(|(_, started)| {
                                                         now.duration_since(**started) > RATCHET_ESTABLISH_PATH_TTL
@@ -2909,7 +2916,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // тела 1-1). TTL(30s) > path(15s)+LP(10s), поэтому покрывает и
                                                 // restore→vanilla fallback-ретрай (даём handshake'у дозреть).
                                                 if !pending_secure_send.is_empty() {
-                                                    let ready: Vec<[u8; 16]> = pending_secure_send
+                                                    let ready: Vec<[u8; ADDRESS_LEN]> = pending_secure_send
                                                         .keys()
                                                         .filter(|d| ratchet_registry.is_established(d))
                                                         .copied()
@@ -2945,7 +2952,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         }
                                                     }
                                                     let now = tokio::time::Instant::now();
-                                                    let expired: Vec<[u8; 16]> = pending_secure_send
+                                                    let expired: Vec<[u8; ADDRESS_LEN]> = pending_secure_send
                                                         .iter()
                                                         .filter(|(d, q)| {
                                                             !ratchet_registry.is_established(d)
@@ -3509,7 +3516,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             // peer_lookup не может ссылаться на path_table из
                                                                             // 'static-замыкания — снапшот pubkey-половин
                                                                             // (таблица мала: SEC-10 cap, mobile-mesh).
-                                                                            let peer_pubs: HashMap<[u8; 16], [u8; 32]> =
+                                                                            let peer_pubs: HashMap<[u8; ADDRESS_LEN], [u8; 32]> =
                                                                                 path_table
                                                                                     .destinations()
                                                                                     .map(|(dh, e)| {
@@ -3567,7 +3574,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     // цикла — encrypt_app требует
                                                                                     // owned store/registry, а внутри
                                                                                     // они заняты обходом actions.
-                                                                                    let mut pending_acks: Vec<([u8; 16], [u8; 16])> = Vec::new();
+                                                                                    let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> = Vec::new();
                                                                                     for a in actions {
                                                                                         match a {
                                                                                             RatchetAction::SendOnLink {
@@ -4034,7 +4041,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     // Box<Session> (min_ratchet::Session !Send) —
                                                                     // удержание через .await сделало бы node_loop
                                                                     // future !Send. peer_dest (16B) = Send.
-                                                                    let resume_peer: Option<[u8; 16]> =
+                                                                    let resume_peer: Option<[u8; ADDRESS_LEN]> =
                                                                         match resolve_restore_marker(&marker, &store) {
                                                                             RestoreOutcome::DriftDetected {
                                                                                 peer_credential_pk,
@@ -4058,8 +4065,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 peer_credential_pk,
                                                                                 ..
                                                                             } => {
-                                                                                if peer_credential_pk.len() == 16 {
-                                                                                    let mut peer_dest = [0u8; 16];
+                                                                                if peer_credential_pk.len() == ADDRESS_LEN {
+                                                                                    let mut peer_dest = [0u8; ADDRESS_LEN];
                                                                                     peer_dest.copy_from_slice(
                                                                                         &peer_credential_pk,
                                                                                     );
@@ -4799,12 +4806,12 @@ fn note_ratchet_link_closed(
 /// эмитит `SecureSessionFailed`. Mirror R4b-integ HIT-large-attach initiator.
 #[allow(clippy::too_many_arguments)]
 async fn initiate_ratchet_link<T: Transport>(
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     recipient_pub: PublicIdentity,
     me: &PrivateIdentity,
     ratchet_registry: &mut RatchetRegistry,
     transport: &T,
-    pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
+    pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     events_tx: &Option<EventSink>,
     // `&mut` (не `&`): Store не Sync (RefCell) ⇒ `&Store` !Send ⇒ future !Send
     // при await внутри node_loop. `&mut Store` Send (Store: Send).
@@ -5060,7 +5067,7 @@ async fn handle_dek_unlock(
 async fn handle_send_lxmf_secure_routed<T: Transport>(
     clock: Clock,
     send_id: String,
-    recipient_hash: [u8; 16],
+    recipient_hash: [u8; ADDRESS_LEN],
     title: Vec<u8>,
     content: Vec<u8>,
     ttl_secs: Option<u32>,
@@ -5073,9 +5080,9 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     link_registry: &LinkRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
-    pending_secure_send: &mut HashMap<[u8; 16], Vec<PendingSecureSend>>,
-    pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
-    pending_secure_establish: &mut HashMap<[u8; 16], tokio::time::Instant>,
+    pending_secure_send: &mut HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
+    pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    pending_secure_establish: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     path_table: &PathTable,
     delivery: DeliveryPolicy,
 ) -> (min_store::Store, RatchetRegistry) {
@@ -5517,7 +5524,7 @@ fn delivery_backoff_ms(attempts: u32) -> i64 {
 ///
 /// Тот же приём, что SIM-FIND-9 применил к in-flight LR (`d3905e9`), только
 /// для очереди сообщений.
-fn redrive_delivery_queue(store: &min_store::Store, peer_dest: [u8; 16], now_ms: i64) {
+fn redrive_delivery_queue(store: &min_store::Store, peer_dest: [u8; ADDRESS_LEN], now_ms: i64) {
     match store.outbox_redrive_unacked(peer_dest, now_ms) {
         Ok(0) => {}
         Ok(n) => debug!(
@@ -5541,7 +5548,7 @@ fn redrive_delivery_queue(store: &min_store::Store, peer_dest: [u8; 16], now_ms:
 /// (`outbox_mark_delivered` идемпотентен). Поэтому любая осечка здесь — `warn`,
 /// а не ошибка: единственное следствие — лишний повтор.
 async fn send_delivery_acks<T: Transport>(
-    acks: Vec<([u8; 16], [u8; 16])>,
+    acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
     clock: Clock,
     me: &PrivateIdentity,
     mut store: min_store::Store,
@@ -5625,7 +5632,7 @@ async fn send_delivery_acks<T: Transport>(
 async fn handle_send_secure<T: Transport>(
     clock: Clock,
     send_id: String,
-    recipient_hash: [u8; 16],
+    recipient_hash: [u8; ADDRESS_LEN],
     _title: Vec<u8>,
     content: Vec<u8>,
     ttl_secs: Option<u32>,
@@ -5854,10 +5861,10 @@ async fn handle_command<T: Transport>(
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    pending_path: &mut HashMap<[u8; 16], PendingResolve>,
-    pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
-    pending_ratchet_links: &mut HashMap<[u8; 16], PendingRatchetLink>,
-    pending_secure_establish: &mut HashMap<[u8; 16], tokio::time::Instant>,
+    pending_path: &mut HashMap<[u8; ADDRESS_LEN], PendingResolve>,
+    pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
+    pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    pending_secure_establish: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     ratchet_registry: &mut RatchetRegistry,
     group_registry: &mut crate::group_session::GroupRegistry,
     pathfinder_cfg: &PathfinderConfig,
@@ -6866,7 +6873,7 @@ async fn handle_command<T: Transport>(
             // (mirror F4 source_resolved паттерн node.rs:200-205).
             let mut wire_sent: usize = 0;
             for cred in &recipients {
-                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                     path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
@@ -7004,7 +7011,7 @@ async fn handle_command<T: Transport>(
             // Commit fan-out HIT-only к оставшимся членам. Path-miss =
             // silent drop (S3 retry лечит — outstanding queue ниже).
             for cred in &outcome.fanout_targets {
-                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                     path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
@@ -7093,7 +7100,7 @@ async fn handle_command<T: Transport>(
             };
             let now_f64 = clock.unix_secs_f64();
             for cred in &outcome.fanout_targets {
-                let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                     path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
@@ -7244,7 +7251,7 @@ async fn handle_command<T: Transport>(
                     // расхождение. `now_f64` (выше) = тот же ts, что в self-apply.
                     let role_byte = applied.to_u8();
                     for cred in group_registry.other_members_credentials(&group_id) {
-                        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+                        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                             path_table.destinations().find_map(|(d, entry)| {
                                 (entry.public_identity.sign_pub_bytes().as_slice()
                                     == cred.as_slice())
@@ -7300,7 +7307,7 @@ async fn handle_command<T: Transport>(
             // group ⇒ role_of=None для всех ⇒ пустой `members`. `openness_of`
             // даёт invite-policy Member (Open ⇒ можно). Command→event (без
             // oneshot: NodeCommand=Clone). Live-дельты — отдельным GroupRoleChanged.
-            let members: Vec<([u8; 16], u8)> = dests
+            let members: Vec<([u8; ADDRESS_LEN], u8)> = dests
                 .iter()
                 .filter_map(|d| {
                     group_registry
@@ -7336,7 +7343,7 @@ async fn handle_command<T: Transport>(
 async fn dispatch_member_block<T: Transport>(
     clock: Clock,
     group_id: Vec<u8>,
-    member_dest_hash: [u8; 16],
+    member_dest_hash: [u8; ADDRESS_LEN],
     blocked: bool,
     me: &PrivateIdentity,
     group_registry: &mut crate::group_session::GroupRegistry,
@@ -7397,7 +7404,7 @@ async fn dispatch_member_block<T: Transport>(
     // mirror role_change S4). Path-miss = silent drop: конвергенция по ts лечит
     // расхождение при следующем действии.
     for cred in group_registry.other_members_credentials(&group_id) {
-        let resolved: Option<([u8; 16], min_identity::PublicIdentity)> =
+        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
             path_table.destinations().find_map(|(d, entry)| {
                 (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                     .then(|| (*d, entry.public_identity.clone()))
@@ -7430,7 +7437,7 @@ async fn dispatch_member_block<T: Transport>(
 }
 
 /// GROUP-FS F4: LXMF dest_hash нашей identity (helper для GroupCreated event).
-fn my_lxmf_dest_hash(me: &PrivateIdentity) -> [u8; 16] {
+fn my_lxmf_dest_hash(me: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     lxmf_dest_hash_of(&me.public())
 }
 
@@ -7439,10 +7446,10 @@ fn my_lxmf_dest_hash(me: &PrivateIdentity) -> [u8; 16] {
 /// и с announce-destination_hash этого узла. Используется при sender-проверке
 /// channel-post/roster-leave (source_hash сравнивается с dest-hash, НЕ
 /// identity-hash). Fail-closed: невалидный pubkey ⇒ нули (не матчит ничего).
-fn lxmf_dest_hash_of(pub_id: &min_identity::PublicIdentity) -> [u8; 16] {
+fn lxmf_dest_hash_of(pub_id: &min_identity::PublicIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(pub_id, "lxmf", &["delivery"])
         .map(|d| d.hash)
-        .unwrap_or([0u8; 16])
+        .unwrap_or([0u8; ADDRESS_LEN])
 }
 
 /// GROUP-ROLES S5: domain-separated сообщение для self-certifying owner-anchor
@@ -7462,7 +7469,7 @@ pub fn welcome_owner_anchor_msg(welcome_bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Отправить один PathRequest на `dest_hash` с свежим random_tag.
-async fn broadcast_path_request<T: Transport>(dest_hash: [u8; 16], transport: &T) {
+async fn broadcast_path_request<T: Transport>(dest_hash: [u8; ADDRESS_LEN], transport: &T) {
     let tag = random_tag();
     let pr = PathRequest::new(dest_hash, tag);
     let n = transport.broadcast(pr.to_bytes()).await;
@@ -7480,7 +7487,7 @@ async fn broadcast_path_request<T: Transport>(dest_hash: [u8; 16], transport: &T
 #[allow(clippy::too_many_arguments)]
 async fn drive_pending_path<T: Transport>(
     clock: Clock,
-    pending_path: &mut HashMap<[u8; 16], PendingResolve>,
+    pending_path: &mut HashMap<[u8; ADDRESS_LEN], PendingResolve>,
     pathfinder_cfg: &PathfinderConfig,
     store: &mut min_store::Store,
     transport: &T,
@@ -7488,14 +7495,14 @@ async fn drive_pending_path<T: Transport>(
     me: &PrivateIdentity,
     path_table: &PathTable,
     propagation_cfg: &crate::config::PropagationConfig,
-    pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
+    pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
 ) {
     if pending_path.is_empty() {
         return;
     }
     let now = tokio::time::Instant::now();
-    let mut to_broadcast: Vec<[u8; 16]> = Vec::new();
-    let mut to_fail: Vec<[u8; 16]> = Vec::new();
+    let mut to_broadcast: Vec<[u8; ADDRESS_LEN]> = Vec::new();
+    let mut to_fail: Vec<[u8; ADDRESS_LEN]> = Vec::new();
 
     for (dest, wait) in pending_path.iter_mut() {
         match wait.phase {
@@ -7628,15 +7635,15 @@ async fn drive_pending_path<T: Transport>(
 async fn try_propagation_fallback<T: Transport>(
     clock: Clock,
     waiter: &PathWaiter,
-    recipient: [u8; 16],
-    node_dest: [u8; 16],
+    recipient: [u8; ADDRESS_LEN],
+    node_dest: [u8; ADDRESS_LEN],
     node_pub: &PublicIdentity,
     recipient_pub: &PublicIdentity,
     me: &PrivateIdentity,
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
+    pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
 ) -> bool {
     let ts = clock.unix_secs_f64();
     let lxmf_raw = min_lxmf::build_with_fields(
@@ -7707,8 +7714,8 @@ async fn try_propagation_fallback<T: Transport>(
 async fn try_pq_offline_propagation<T: Transport>(
     clock: Clock,
     item: &PendingSecureSend,
-    recipient: [u8; 16],
-    node_dest: [u8; 16],
+    recipient: [u8; ADDRESS_LEN],
+    node_dest: [u8; ADDRESS_LEN],
     node_pub: &PublicIdentity,
     recipient_pub: &PublicIdentity,
     recipient_mlkem_ek: &[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
@@ -7716,7 +7723,7 @@ async fn try_pq_offline_propagation<T: Transport>(
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
+    pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
 ) -> bool {
     let ts = clock.unix_secs_f64();
     // Полный 1-1 wire (ttl/reply/вложения) — байт-симметрично secure-single-
@@ -7809,13 +7816,13 @@ async fn resume_pending_send<T: Transport>(
     clock: Clock,
     waiter: PathWaiter,
     attempt: u32,
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     recipient_pub: &PublicIdentity,
     me: &PrivateIdentity,
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    pending_links: &mut HashMap<[u8; 16], PendingResourceLink>,
+    pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
 ) {
     let timestamp = clock.unix_secs_f64();
 
@@ -8026,11 +8033,11 @@ async fn resume_pending_send<T: Transport>(
 /// (`pending_delivery_links` или `resource_links`-delivery), чтобы повторный
 /// Announce не плодил дубль-Link'и.
 async fn deliver_propagation_queue<T: Transport>(
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     recipient_pub: &min_identity::PublicIdentity,
     store: &mut min_store::Store,
     transport: &T,
-    pending_delivery_links: &mut HashMap<[u8; 16], PendingDeliveryLink>,
+    pending_delivery_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
 ) {
     let queued = match store.propagation_list_for_dest(&dest_hash) {
         Ok(q) if !q.is_empty() => q,
@@ -8086,7 +8093,7 @@ async fn deliver_propagation_queue<T: Transport>(
 async fn send_lxmf_now<T: Transport>(
     send_id: String,
     outbox_id: i64,
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     wire: Vec<u8>,
     packet_hash: [u8; 16],
     store: &mut min_store::Store,
@@ -8262,7 +8269,7 @@ async fn broadcast_relay_packets<T: Transport>(packets: Vec<Vec<u8>>, transport:
 async fn handle_send_edit_or_delete<T: Transport>(
     clock: Clock,
     send_id: String,
-    recipient_hash: [u8; 16],
+    recipient_hash: [u8; ADDRESS_LEN],
     target_ts_f64: f64,
     new_content: Option<String>,
     me: &PrivateIdentity,
@@ -8575,7 +8582,7 @@ async fn replay_outbox_at_startup<T: Transport>(
 /// call-site so it can carry site-specific fields (group/peer/role/etc).
 async fn send_opportunistic<T: Transport>(
     transport: &T,
-    dest_hash: [u8; 16],
+    dest_hash: [u8; ADDRESS_LEN],
     recipient_pub: &PublicIdentity,
     signed_lxmf: &[u8],
 ) {
@@ -8599,6 +8606,7 @@ async fn send_opportunistic<T: Transport>(
 mod tests {
     use super::ttl_deadline;
     use crate::clock::Clock;
+    use min_identity::ADDRESS_LEN;
 
     #[test]
     fn ttl_deadline_none_never_expires() {
@@ -8633,7 +8641,7 @@ mod tests {
         let sink = Some(EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)));
 
         let rx_event = || NodeEvent::LxmfReceived {
-            source_hash: [0x33; 16],
+            source_hash: [0x33; ADDRESS_LEN],
             timestamp: 1.0,
             title: Vec::new(),
             content: b"hi".to_vec(),
@@ -8656,7 +8664,7 @@ mod tests {
         emit(
             &sink,
             NodeEvent::BackgroundMessageSpooled {
-                source_hash: [0x44; 16],
+                source_hash: [0x44; ADDRESS_LEN],
             },
         );
         // Не-Sending receipt не должен инкрементить tx.
@@ -8684,7 +8692,7 @@ mod tests {
         let me = min_identity::PrivateIdentity::generate();
         let store = min_store::Store::open_in_memory().unwrap();
         let rec = crate::spool::SpoolRecord {
-            source_hash: [0x11; 16],
+            source_hash: [0x11; ADDRESS_LEN],
             title: Some(b"T".to_vec()),
             content: b"drained body".to_vec(),
             received_at: min_store::now_ms(),
@@ -8720,7 +8728,7 @@ mod tests {
         // не блокируя доставку валидной.
         store.spool_append(b"garbage-not-sealed", 1_000).unwrap();
         let rec = crate::spool::SpoolRecord {
-            source_hash: [0x22; 16],
+            source_hash: [0x22; ADDRESS_LEN],
             title: None,
             content: b"good".to_vec(),
             received_at: 2_000,
@@ -8758,7 +8766,7 @@ mod tests {
         let count = 64usize;
         for i in 0..count {
             let rec = crate::spool::SpoolRecord {
-                source_hash: [0x33; 16],
+                source_hash: [0x33; ADDRESS_LEN],
                 title: None,
                 content: format!("msg-{i:03}").into_bytes(),
                 received_at: 1_000 + i as i64,
@@ -8806,7 +8814,10 @@ mod tests {
 
     /// MSGR-DELIVERY: meta-LXMF «доставлено» — пустые content/title,
     /// verified (SEC-5 обнулил бы ack на неверифицированном).
-    fn fake_outcome_delivery_ack(source_hash: [u8; 16], msg_hash: [u8; 16]) -> LxmfOutcome {
+    fn fake_outcome_delivery_ack(
+        source_hash: [u8; ADDRESS_LEN],
+        msg_hash: [u8; min_lxmf::DELIVERY_ACK_LEN],
+    ) -> LxmfOutcome {
         let mut o = fake_outcome_channel(source_hash, "", b"");
         o.channel_id = None;
         o.content = Vec::new();
@@ -8815,7 +8826,7 @@ mod tests {
     }
 
     fn fake_outcome_channel(
-        source_hash: [u8; 16],
+        source_hash: [u8; ADDRESS_LEN],
         roster_id_hex: &str,
         content: &[u8],
     ) -> LxmfOutcome {
@@ -8888,7 +8899,7 @@ mod tests {
 
         // rel_from = 32B Ed25519 автора (64 hex) — канон после фикса S2.5.
         let author_hex = hex::encode(author.public().sign_pub_bytes());
-        let mut lxmf = fake_outcome_channel([7u8; 16], &rid_hex, b"relayed hello");
+        let mut lxmf = fake_outcome_channel([7u8; ADDRESS_LEN], &rid_hex, b"relayed hello");
         lxmf.relayed_from = Some(author_hex.clone());
 
         // No panic + re-fanout на остальных members (КРОМЕ owner и author).
@@ -8939,7 +8950,7 @@ mod tests {
             )
             .unwrap();
 
-        let mut lxmf = fake_outcome_channel([7u8; 16], &rid_hex, b"x");
+        let mut lxmf = fake_outcome_channel([7u8; ADDRESS_LEN], &rid_hex, b"x");
         lxmf.relayed_from = Some(hex::encode(outsider.public().sign_pub_bytes()));
         assert!(
             super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner).is_empty(),
@@ -8972,7 +8983,7 @@ mod tests {
         }
 
         let author_ed = author.public().sign_pub_bytes();
-        let mut lxmf = fake_outcome_channel([7u8; 16], &rid_hex, b"blocked post");
+        let mut lxmf = fake_outcome_channel([7u8; ADDRESS_LEN], &rid_hex, b"blocked post");
         lxmf.relayed_from = Some(hex::encode(author_ed));
 
         // Sanity: до блока пост ретранслируется на `other`.
@@ -9000,7 +9011,7 @@ mod tests {
 
     /// GROUP-leave-wire S2: empty-meta outcome.
     fn fake_outcome_roster_leave(
-        source_hash: [u8; 16],
+        source_hash: [u8; ADDRESS_LEN],
         roster_id_hex: &str,
         verified: bool,
     ) -> LxmfOutcome {
@@ -9046,7 +9057,7 @@ mod tests {
 
     /// GROUP-remove-wire S2: empty-meta outcome.
     fn fake_outcome_roster_remove(
-        source_hash: [u8; 16],
+        source_hash: [u8; ADDRESS_LEN],
         roster_id_hex: &str,
         member_identity_hex: &str,
     ) -> LxmfOutcome {
@@ -9175,7 +9186,7 @@ mod tests {
     fn delivery_ack_marks_row_delivered_and_is_idempotent() {
         let me = PrivateIdentity::generate();
         let store = min_store::Store::open_in_memory().unwrap();
-        let peer = [0x42u8; 16];
+        let peer = [0x42u8; ADDRESS_LEN];
         let msg_hash = [0x9Fu8; 16];
         let id = store
             .outbox_insert_full(min_store::outbox::OutboxInsertFull {
@@ -9242,7 +9253,7 @@ mod tests {
             &Some(EventSink::test(tx.clone())),
             &store,
             &me,
-            fake_outcome_delivery_ack([0x11u8; 16], [0xEEu8; 16]),
+            fake_outcome_delivery_ack([0x11u8; ADDRESS_LEN], [0xEEu8; min_lxmf::DELIVERY_ACK_LEN]),
         );
         assert!(rx.try_recv().is_err(), "события быть не должно");
     }
@@ -9280,7 +9291,7 @@ mod tests {
         let store = min_store::Store::open_in_memory().unwrap();
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         // Roster в store нет.
-        let outcome = fake_outcome_channel([7u8; 16], "00".repeat(16).as_str(), b"x");
+        let outcome = fake_outcome_channel([7u8; ADDRESS_LEN], "00".repeat(16).as_str(), b"x");
         emit_lxmf_or_apply_receipt(
             Clock::real(),
             &Some(EventSink::test(tx.clone())),
@@ -9296,7 +9307,8 @@ mod tests {
         let me = PrivateIdentity::generate();
         let store = min_store::Store::open_in_memory().unwrap();
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        let outcome = fake_outcome_channel([7u8; 16], "not-hex-32-char-zzzzzzzzzzzzzzz", b"x");
+        let outcome =
+            fake_outcome_channel([7u8; ADDRESS_LEN], "not-hex-32-char-zzzzzzzzzzzzzzz", b"x");
         emit_lxmf_or_apply_receipt(
             Clock::real(),
             &Some(EventSink::test(tx.clone())),
@@ -9368,7 +9380,7 @@ mod tests {
     #[test]
     fn from_parsed_strips_roster_meta_on_unverified() {
         let alice = PrivateIdentity::generate();
-        let bob_dest = [0xAAu8; 16];
+        let bob_dest = [0xAAu8; ADDRESS_LEN];
         let rid_hex = "aa".repeat(16);
         // roster_leave round-trip
         let wire = min_lxmf::build_roster_leave(&alice, bob_dest, 1.0, &rid_hex);
@@ -9608,7 +9620,8 @@ mod tests {
         let transport = CaptureTransport {
             sent: Arc::clone(&sent),
         };
-        let mut pending_links: HashMap<[u8; 16], PendingResourceLink> = HashMap::new();
+        let mut pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink> =
+            HashMap::new();
 
         let pushed = try_pq_offline_propagation(
             Clock::real(),
@@ -9661,6 +9674,7 @@ mod receipt_lane_tests {
     use super::{emit, mpsc, EventSink};
     use crate::events::SendStatus;
     use crate::NodeEvent;
+    use min_identity::ADDRESS_LEN;
 
     /// Главная гарантия: при ПОЛНОМ events-буфере reliable-события
     /// (`SendReceipt`/`BackgroundMessageSpooled`) всё равно доставляются
@@ -9688,7 +9702,7 @@ mod receipt_lane_tests {
         emit(
             &sink,
             NodeEvent::BackgroundMessageSpooled {
-                source_hash: [7u8; 16],
+                source_hash: [7u8; ADDRESS_LEN],
             },
         );
 
@@ -9725,6 +9739,7 @@ mod receipt_lane_tests {
 /// mark_dead + честный `Failed` (fail-closed, зеркало empty-payload MISS-строк).
 #[cfg(test)]
 mod lr_retransmit_tests {
+
     use super::*;
 
     /// SIM-FIND-6: расписание backoff'а 1s/2s/4s, не больше MAX попыток.
@@ -9795,6 +9810,7 @@ mod outbox_replay_resource_tests {
     use super::{replay_outbox_at_startup, EventSink};
     use crate::clock::Clock;
     use crate::events::{NodeEvent, SendStatus};
+    use min_identity::ADDRESS_LEN;
     use min_identity::{Destination, PrivateIdentity};
     use min_transport::{Transport, TransportAddr, TransportEvent};
     use std::sync::{Arc, Mutex};
@@ -9824,7 +9840,7 @@ mod outbox_replay_resource_tests {
     /// wire (начинается с dest_hash — дискриминатор by construction),
     /// как её кладёт большой-attach путь (node.rs `outbox_insert_full`
     /// c `payload: &lxmf_wire`).
-    fn raw_lxmf_row(me: &PrivateIdentity, dest_hash: [u8; 16]) -> Vec<u8> {
+    fn raw_lxmf_row(me: &PrivateIdentity, dest_hash: [u8; ADDRESS_LEN]) -> Vec<u8> {
         min_lxmf::build_with_attachments(
             me,
             dest_hash,
@@ -9846,7 +9862,11 @@ mod outbox_replay_resource_tests {
             .hash;
         let mut store = min_store::Store::open_in_memory().unwrap();
         let lxmf_wire = raw_lxmf_row(&me, dest);
-        assert_eq!(&lxmf_wire[..16], &dest[..], "LXMF wire начинается с dest");
+        assert_eq!(
+            &lxmf_wire[..ADDRESS_LEN],
+            &dest[..],
+            "LXMF wire начинается с dest"
+        );
         let outbox_id = store.outbox_insert(dest, &lxmf_wire, 1_000).unwrap();
         assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
 

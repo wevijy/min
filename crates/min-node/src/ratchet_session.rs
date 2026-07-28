@@ -36,6 +36,8 @@
 //! - `[A-S4c2-miss-resume]` — MISS-path для secure-сессий = honest Failed
 //!   (pathfinder-resume не подключён).
 
+use min_identity::ADDRESS_LEN;
+use min_packet::LINK_ID_LEN;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -101,14 +103,20 @@ pub enum RatchetAction {
         plain: Vec<u8>,
     },
     /// Эмит `NodeEvent::SecureSessionEstablished`.
-    Established { dest_hash: [u8; 16], role: LinkRole },
+    Established {
+        dest_hash: [u8; ADDRESS_LEN],
+        role: LinkRole,
+    },
     /// Эмит `NodeEvent::SecureSessionFailed{reason}`.
-    Failed { dest_hash: [u8; 16], reason: String },
+    Failed {
+        dest_hash: [u8; ADDRESS_LEN],
+        reason: String,
+    },
     /// Расшифрованное app-сообщение (TLS-bytes raw signed LXMF по
     /// конвенции `SendLxmfSecure`). Caller парсит через `min_lxmf` и
     /// эмитит `LxmfReceived`.
     DecryptedApp {
-        dest_hash: [u8; 16],
+        dest_hash: [u8; ADDRESS_LEN],
         plaintext: Vec<u8>,
     },
 }
@@ -239,13 +247,14 @@ enum Entry {
 
 /// In-memory registry secure-сессий одного узла. Keyed by peer LXMF dest_hash.
 pub struct RatchetRegistry {
-    entries: HashMap<[u8; 16], Entry>,
+    entries: HashMap<[u8; ADDRESS_LEN], Entry>,
     /// link_id → peer LXMF dest_hash. Заполняется при on_link_established
     /// (initiator) или при decode BUNDLE_REQUEST (responder).
-    link_to_dest: HashMap<[u8; 16], [u8; 16]>,
+    /// `link_id → dest_hash`: ключ — link_id (16), значение — адрес.
+    link_to_dest: HashMap<[u8; LINK_ID_LEN], [u8; ADDRESS_LEN]>,
     /// Owner's LXMF dest_hash — нужен для concurrent-init tiebreak
     /// (lower-dest_hash-wins) и embed в BUNDLE_REQUEST.
-    my_dest_hash: [u8; 16],
+    my_dest_hash: [u8; ADDRESS_LEN],
     /// SIM-1 S1b: источник `started_at` для pending-TTL (`gc_expired`).
     /// Дефолт = Real; node_loop инжектирует ctx.clock через [`Self::set_clock`]
     /// (сигнатуры `start_initiator`/`on_link_message` не раздуваем — 17+
@@ -254,7 +263,7 @@ pub struct RatchetRegistry {
 }
 
 impl RatchetRegistry {
-    pub fn new(my_dest_hash: [u8; 16]) -> Self {
+    pub fn new(my_dest_hash: [u8; ADDRESS_LEN]) -> Self {
         Self {
             entries: HashMap::new(),
             link_to_dest: HashMap::new(),
@@ -269,7 +278,7 @@ impl RatchetRegistry {
     }
 
     /// `true` ⇒ есть Established-сессия c этим peer'ом.
-    pub fn is_established(&self, peer_dest: &[u8; 16]) -> bool {
+    pub fn is_established(&self, peer_dest: &[u8; ADDRESS_LEN]) -> bool {
         matches!(self.entries.get(peer_dest), Some(Entry::Established { .. }))
     }
 
@@ -278,7 +287,7 @@ impl RatchetRegistry {
     /// заново (тело лежит в sealed-колонке и при запертом DEK недоступно), —
     /// поэтому `link_id` неоткуда взять из `encrypt_app`, как это делает обычный
     /// send-путь. `None` для Pending/отсутствующей сессии.
-    pub fn established_link_id(&self, peer_dest: &[u8; 16]) -> Option<[u8; 16]> {
+    pub fn established_link_id(&self, peer_dest: &[u8; ADDRESS_LEN]) -> Option<[u8; LINK_ID_LEN]> {
         match self.entries.get(peer_dest) {
             Some(Entry::Established { link_id, .. }) => Some(*link_id),
             _ => None,
@@ -290,7 +299,7 @@ impl RatchetRegistry {
     /// mapping'и. Возвращает `true` если что-то было удалено. Idempotent.
     /// `mls_state` в Store **НЕ** трогается — это отдельный slice
     /// (ResetRatchet) или часть Store::forget_contact.
-    pub fn remove(&mut self, peer_dest: &[u8; 16]) -> bool {
+    pub fn remove(&mut self, peer_dest: &[u8; ADDRESS_LEN]) -> bool {
         let had_entry = self.entries.remove(peer_dest).is_some();
         // link_to_dest может иметь несколько link_id'ов для одного peer'а
         // (исторические Pending'и); чистим все.
@@ -302,7 +311,7 @@ impl RatchetRegistry {
 
     /// `Some(dest_hash)` если для `link_id` есть associated peer
     /// (initiator-side после LP, responder-side после BUNDLE_REQUEST).
-    pub fn dest_for_link(&self, link_id: &[u8; 16]) -> Option<[u8; 16]> {
+    pub fn dest_for_link(&self, link_id: &[u8; LINK_ID_LEN]) -> Option<[u8; ADDRESS_LEN]> {
         self.link_to_dest.get(link_id).copied()
     }
 
@@ -313,7 +322,7 @@ impl RatchetRegistry {
     /// («handshake уже в Pending») до 30s-gc — новые establish-попытки
     /// проваливались впустую. Post-LP (`link_id: Some`, BUNDLE в полёте),
     /// Responder и Established НЕ трогаем. Возвращает `true` если снят.
-    pub fn clear_orphaned_initiator(&mut self, peer_dest: &[u8; 16]) -> bool {
+    pub fn clear_orphaned_initiator(&mut self, peer_dest: &[u8; ADDRESS_LEN]) -> bool {
         if matches!(
             self.entries.get(peer_dest),
             Some(Entry::PendingInitiator { link_id: None, .. })
@@ -329,7 +338,7 @@ impl RatchetRegistry {
     /// Identity::from_min_identity упал.
     pub fn start_initiator(
         &mut self,
-        peer_dest_hash: [u8; 16],
+        peer_dest_hash: [u8; ADDRESS_LEN],
         me: &PrivateIdentity,
     ) -> Result<(), RatchetSessionError> {
         if matches!(
@@ -359,7 +368,7 @@ impl RatchetRegistry {
     /// LP пришёл для PendingInitiator. Отправляем BUNDLE_REQUEST поверх Link.
     pub fn on_link_established_as_initiator(
         &mut self,
-        peer_dest_hash: [u8; 16],
+        peer_dest_hash: [u8; ADDRESS_LEN],
         link_id: [u8; 16],
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         let entry = self.entries.get_mut(&peer_dest_hash).ok_or_else(|| {
@@ -407,7 +416,7 @@ impl RatchetRegistry {
         peer_dir: u8,
         wrapped: &[u8],
         me: &PrivateIdentity,
-        peer_pub_lookup: impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
+        peer_pub_lookup: impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]>,
         store: &mut min_store::Store,
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         // S4: `peer_dir` = ожидаемый tx_dir ПИРА (= наш rx_dir; caller считает из
@@ -435,7 +444,7 @@ impl RatchetRegistry {
     /// Err и НЕ broadcast'ит action (save-before-send invariant).
     fn persist_after_op(
         &mut self,
-        peer_dest: &[u8; 16],
+        peer_dest: &[u8; ADDRESS_LEN],
         store: &mut min_store::Store,
     ) -> Result<(), RatchetSessionError> {
         let entry = self.entries.get_mut(peer_dest).ok_or_else(|| {
@@ -468,7 +477,7 @@ impl RatchetRegistry {
         link_key: [u8; 64],
         plain: &[u8],
         me: &PrivateIdentity,
-        peer_pub_lookup: &impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
+        peer_pub_lookup: &impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]>,
         store: &mut min_store::Store,
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         let subtype = plain[0];
@@ -477,7 +486,7 @@ impl RatchetRegistry {
                 if plain.len() < 1 + INITIATOR_DEST_HASH_LEN {
                     return Err(RatchetSessionError::Wrap("BUNDLE_REQUEST: усечён".into()));
                 }
-                let mut peer_dest = [0u8; 16];
+                let mut peer_dest = [0u8; ADDRESS_LEN];
                 peer_dest.copy_from_slice(&plain[1..1 + INITIATOR_DEST_HASH_LEN]);
                 // SIM-FIND-4 (ratchet-слой): дубль того же BUNDLE_REQUEST
                 // (flood в петлевой топологии: прямая копия + relay) НЕ должен
@@ -774,9 +783,9 @@ impl RatchetRegistry {
     /// tracing caller'а; `Failed`-event был бы ложным для UI — сессия жива).
     fn complete_rekey(
         &mut self,
-        peer_dest: [u8; 16],
+        peer_dest: [u8; ADDRESS_LEN],
         plain: &[u8],
-        peer_pub_lookup: &impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
+        peer_pub_lookup: &impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]>,
         store: &mut min_store::Store,
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         let Some(Entry::Established {
@@ -886,7 +895,7 @@ impl RatchetRegistry {
     /// для caller-broadcast'а. `Err` если нет Established.
     pub fn encrypt_app(
         &mut self,
-        peer_dest: &[u8; 16],
+        peer_dest: &[u8; ADDRESS_LEN],
         plaintext: &[u8],
         store: &mut min_store::Store,
     ) -> Result<RatchetAction, RatchetSessionError> {
@@ -937,7 +946,7 @@ impl RatchetRegistry {
     /// `row.version`). Дальнейшие persist'ы инкрементятся от неё.
     pub fn restore_established(
         &mut self,
-        peer_dest: [u8; 16],
+        peer_dest: [u8; ADDRESS_LEN],
         snapshot_blob: &[u8],
         link_id: [u8; 16],
         link_key: [u8; 64],
@@ -1037,11 +1046,11 @@ impl RatchetRegistry {
         acts
     }
 
-    pub fn gc_expired(&mut self, now: Instant) -> Vec<[u8; 16]> {
+    pub fn gc_expired(&mut self, now: Instant) -> Vec<[u8; ADDRESS_LEN]> {
         // Rekey-слоты (rotate при живой Established): expired → ТИХИЙ clear,
         // БЕЗ Failed-эвента и БЕЗ попадания в возвращаемый Vec — сессия
         // работает, ошибка для UI была бы ложной. Peer ре-инициирует сам.
-        let mut stale_rekey_links: Vec<([u8; 16], [u8; 16])> = Vec::new();
+        let mut stale_rekey_links: Vec<([u8; ADDRESS_LEN], [u8; LINK_ID_LEN])> = Vec::new();
         for (dest, entry) in self.entries.iter_mut() {
             if let Entry::Established {
                 rekey,
@@ -1065,7 +1074,7 @@ impl RatchetRegistry {
                 self.link_to_dest.remove(&lid);
             }
         }
-        let expired: Vec<[u8; 16]> = self
+        let expired: Vec<[u8; ADDRESS_LEN]> = self
             .entries
             .iter()
             .filter_map(|(dest, entry)| match entry {
@@ -1162,18 +1171,18 @@ impl RatchetRegistry {
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinkClosedOutcome {
     /// Handshake ехал по умершему Link — caller эмитит `SecureSessionFailed`.
-    PendingAborted { dest_hash: [u8; 16] },
+    PendingAborted { dest_hash: [u8; ADDRESS_LEN] },
     /// Established-сессия отвязана от умершего Link'а; state persisted ⇒
     /// resumable (restore-LR на следующем establish). Caller логирует, БЕЗ
     /// `SecureSessionFailed` (сессия не потеряна, UI-ошибка была бы ложной).
-    EstablishedDetached { dest_hash: [u8; 16] },
+    EstablishedDetached { dest_hash: [u8; ADDRESS_LEN] },
 }
 
 /// Версия существующей persisted-row для peer'а (0 = row нет). Established-
 /// insert стартует CAS-цепочку с неё: завершённый fresh handshake — легитимная
 /// точка замены state (rotate / reinstall peer'а / битый snapshot), а не
 /// rollback. `Locked`/IO-ошибка ⇒ 0 — последующий CAS-save честно упадёт сам.
-fn stored_version(store: &min_store::Store, peer_dest: &[u8; 16]) -> u64 {
+fn stored_version(store: &min_store::Store, peer_dest: &[u8; ADDRESS_LEN]) -> u64 {
     store
         .mls_state_load(peer_dest)
         .ok()
@@ -1187,8 +1196,8 @@ fn stored_version(store: &min_store::Store, peer_dest: &[u8; 16]) -> u64 {
 /// `Err(reason)` для `RatchetAction::Failed`.
 fn check_identity_binding(
     session: &Session,
-    peer_dest: &[u8; 16],
-    peer_pub_lookup: &impl Fn(&[u8; 16]) -> Option<[u8; 32]>,
+    peer_dest: &[u8; ADDRESS_LEN],
+    peer_pub_lookup: &impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]>,
 ) -> Result<Vec<u8>, String> {
     let peer_cred = session
         .other_member_credential()
@@ -1213,7 +1222,7 @@ mod tests {
     use super::*;
     use min_identity::{Destination, PrivateIdentity};
 
-    fn make(name: &str) -> (PrivateIdentity, [u8; 16], [u8; 32]) {
+    fn make(name: &str) -> (PrivateIdentity, [u8; ADDRESS_LEN], [u8; 32]) {
         let pid = PrivateIdentity::generate();
         let dest = Destination::single_input(&pid.public(), name, &["delivery"])
             .expect("dest")
@@ -1262,7 +1271,7 @@ mod tests {
         );
 
         // Bob (peer_pub_lookup возвращает alice_pub под alice_dest):
-        let alice_lookup = |dh: &[u8; 16]| -> Option<[u8; 32]> {
+        let alice_lookup = |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> {
             if *dh == alice_dest {
                 Some(alice_pub)
             } else {
@@ -1295,7 +1304,7 @@ mod tests {
         );
 
         // Alice:
-        let bob_lookup = |dh: &[u8; 16]| -> Option<[u8; 32]> {
+        let bob_lookup = |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> {
             if *dh == bob_dest {
                 Some(bob_pub)
             } else {
@@ -1436,10 +1445,11 @@ mod tests {
             &link_key,
         );
 
-        let alice_lookup =
-            |dh: &[u8; 16]| -> Option<[u8; 32]> { (*dh == alice_dest).then_some(alice_pub) };
+        let alice_lookup = |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> {
+            (*dh == alice_dest).then_some(alice_pub)
+        };
         let bob_lookup =
-            |dh: &[u8; 16]| -> Option<[u8; 32]> { (*dh == bob_dest).then_some(bob_pub) };
+            |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> { (*dh == bob_dest).then_some(bob_pub) };
 
         // Bob получает BUNDLE_REQUEST дважды (flood-дубль).
         let resp1 = bob
@@ -1545,8 +1555,8 @@ mod tests {
         let mut store_a = min_store::Store::open_in_memory().unwrap();
         let mut store_b = min_store::Store::open_in_memory().unwrap();
 
-        let alice_lookup = move |dh: &[u8; 16]| (*dh == alice_dest).then_some(alice_pub);
-        let bob_lookup = move |dh: &[u8; 16]| (*dh == bob_dest).then_some(bob_pub);
+        let alice_lookup = move |dh: &[u8; ADDRESS_LEN]| (*dh == alice_dest).then_some(alice_pub);
+        let bob_lookup = move |dh: &[u8; ADDRESS_LEN]| (*dh == bob_dest).then_some(bob_pub);
 
         alice.start_initiator(bob_dest, &alice_pid).unwrap();
         let acts = alice
@@ -1658,8 +1668,8 @@ mod tests {
         let mut store_a = min_store::Store::open_in_memory().unwrap();
         let mut store_b = min_store::Store::open_in_memory().unwrap();
 
-        let alice_lookup = move |dh: &[u8; 16]| (*dh == alice_dest).then_some(alice_pub);
-        let bob_lookup = move |dh: &[u8; 16]| (*dh == bob_dest).then_some(bob_pub);
+        let alice_lookup = move |dh: &[u8; ADDRESS_LEN]| (*dh == alice_dest).then_some(alice_pub);
+        let bob_lookup = move |dh: &[u8; ADDRESS_LEN]| (*dh == bob_dest).then_some(bob_pub);
 
         alice.start_initiator(bob_dest, &alice_pid).unwrap();
         let acts = alice
@@ -1779,14 +1789,15 @@ mod tests {
         // alice ждёт bob_pub_true, видит attacker ⇒ Failed.
         let attacker = [0xFFu8; 32];
         let _alice_pub_used = _alice_pub_true;
-        let alice_lookup_true = move |dh: &[u8; 16]| -> Option<[u8; 32]> {
+        let alice_lookup_true = move |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> {
             if *dh == alice_dest {
                 Some(_alice_pub_used)
             } else {
                 None
             }
         };
-        let alice_lookup_attacker = |_dh: &[u8; 16]| -> Option<[u8; 32]> { Some(attacker) };
+        let alice_lookup_attacker =
+            |_dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> { Some(attacker) };
         let _ = bob_pub; // bob_pub неиспользован в этом тесте (mock-attacker сценарий)
         let bob_acts = bob
             .on_link_message(
@@ -1973,14 +1984,15 @@ mod tests {
             &link_key,
         );
 
-        let alice_lookup = move |dh: &[u8; 16]| {
+        let alice_lookup = move |dh: &[u8; ADDRESS_LEN]| {
             if *dh == alice_dest {
                 Some(alice_pub)
             } else {
                 None
             }
         };
-        let bob_lookup = move |dh: &[u8; 16]| if *dh == bob_dest { Some(bob_pub) } else { None };
+        let bob_lookup =
+            move |dh: &[u8; ADDRESS_LEN]| if *dh == bob_dest { Some(bob_pub) } else { None };
 
         // До handshake — store пуст.
         assert!(store_a.mls_state_load(&bob_dest).unwrap().is_none());
@@ -2107,14 +2119,15 @@ mod tests {
             &link_key,
         );
 
-        let alice_lookup = move |dh: &[u8; 16]| {
+        let alice_lookup = move |dh: &[u8; ADDRESS_LEN]| {
             if *dh == alice_dest {
                 Some(alice_pub)
             } else {
                 None
             }
         };
-        let bob_lookup = move |dh: &[u8; 16]| if *dh == bob_dest { Some(bob_pub) } else { None };
+        let bob_lookup =
+            move |dh: &[u8; ADDRESS_LEN]| if *dh == bob_dest { Some(bob_pub) } else { None };
 
         let bob_acts = bob
             .on_link_message(
@@ -2301,9 +2314,9 @@ mod tests {
             .start_initiator(eve_dest, &alice_pid)
             .expect("eve-start");
         // Симулируем link_to_dest mapping (без полного handshake).
-        alice.link_to_dest.insert([0x10; 16], bob_dest);
-        alice.link_to_dest.insert([0x11; 16], bob_dest);
-        alice.link_to_dest.insert([0x22; 16], eve_dest);
+        alice.link_to_dest.insert([0x10; LINK_ID_LEN], bob_dest);
+        alice.link_to_dest.insert([0x11; LINK_ID_LEN], bob_dest);
+        alice.link_to_dest.insert([0x22; LINK_ID_LEN], eve_dest);
 
         assert!(alice.remove(&bob_dest));
         assert!(!alice.entries.contains_key(&bob_dest));
@@ -2403,14 +2416,15 @@ mod tests {
         let mut store_a = min_store::Store::open_in_memory().unwrap();
         let mut store_b = min_store::Store::open_in_memory().unwrap();
 
-        let alice_lookup = move |dh: &[u8; 16]| {
+        let alice_lookup = move |dh: &[u8; ADDRESS_LEN]| {
             if *dh == alice_dest {
                 Some(alice_pub)
             } else {
                 None
             }
         };
-        let bob_lookup = move |dh: &[u8; 16]| if *dh == bob_dest { Some(bob_pub) } else { None };
+        let bob_lookup =
+            move |dh: &[u8; ADDRESS_LEN]| if *dh == bob_dest { Some(bob_pub) } else { None };
 
         // Полный handshake (pattern persist_after_each_state_mutation).
         alice.start_initiator(bob_dest, &alice_pid).unwrap();
@@ -2582,7 +2596,7 @@ mod tests {
         let key2 = [0x22u8; 64];
         let mut bob = RatchetRegistry::new(bob_dest);
         let mut store_b = min_store::Store::open_in_memory().unwrap();
-        let no_lookup = |_: &[u8; 16]| -> Option<[u8; 32]> { None };
+        let no_lookup = |_: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> { None };
 
         // BUNDLE_REQUEST на link1 (alice-попытка №1, умрёт).
         let mut alice1 = RatchetRegistry::new(alice_dest);
@@ -2661,7 +2675,7 @@ mod tests {
     struct Side {
         reg: RatchetRegistry,
         pid: PrivateIdentity,
-        dest: [u8; 16],
+        dest: [u8; ADDRESS_LEN],
         pub32: [u8; 32],
         store: min_store::Store,
     }
@@ -2677,9 +2691,9 @@ mod tests {
         }
     }
 
-    fn lookup_for(s: &Side) -> impl Fn(&[u8; 16]) -> Option<[u8; 32]> {
+    fn lookup_for(s: &Side) -> impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]> {
         let (d, p) = (s.dest, s.pub32);
-        move |dh: &[u8; 16]| if *dh == d { Some(p) } else { None }
+        move |dh: &[u8; ADDRESS_LEN]| if *dh == d { Some(p) } else { None }
     }
 
     /// Полный handshake init→resp поверх (link_id, link_key). Wire-поток
@@ -2826,7 +2840,7 @@ mod tests {
     /// Открывает rekey-слот на `a`: «переустановленный» B (fresh registry,
     /// тот же identity) шлёт BUNDLE_REQUEST на (link2, key2), rotate НЕ
     /// завершается.
-    fn open_rekey_slot(a: &mut Side, b: &Side, link2: [u8; 16], key2: [u8; 64]) {
+    fn open_rekey_slot(a: &mut Side, b: &Side, link2: [u8; LINK_ID_LEN], key2: [u8; 64]) {
         let mut b2 = RatchetRegistry::new(b.dest);
         b2.start_initiator(a.dest, &b.pid).unwrap();
         let acts = b2.on_link_established_as_initiator(a.dest, link2).unwrap();
