@@ -21,6 +21,19 @@ use min_packet::{AnnouncePacket, DataPacket, LinkProof, LinkRequest, PathRequest
 
 /// Reference RNS `Transport.PATHFINDER_E = 1`-ish — мы используем 128 как safety.
 /// На практике mesh из 5-10 hop'ов — это уже много; 128 — overkill.
+///
+/// **ANNOUNCE-A6: понижать НЕ нужно, проверено замером.** Задумывался
+/// адаптивный потолок по степени узла (тактика BitChat: TTL 7, при степени ≥6
+/// клампится до 5). Гистограмма хопов на самой тяжёлой релейной сцене
+/// (`ble_sparse` r=60, `--trace packets`, 112 тыс. pkt-событий) показала
+/// максимум **10** хопов, причём на `hops ≥ 7` приходится 1.1% событий, на
+/// `hops ≥ 8` — 0.3%. После подавления дублей (SIM-FIND-10 для `Data`,
+/// A6 для announce) флуд гасит ДЕДУП, а не этот счётчик: каждый узел
+/// ретранслирует пакет примерно однажды, и суммарная цена ≈ N независимо от
+/// потолка. Потолок режет только те floods, чей диаметр его превышает, — то
+/// есть выигрыш ≤1% эфира, а платят за него ровно дальние доставки
+/// (`line_conv_L12` — 11 хопов). Безопасности он тоже не добавляет:
+/// атакующий с `hops = 0` и так получает ≤N ретрансляций, его связывает дедуп.
 pub const MAX_HOPS: u8 = 128;
 
 /// Time-to-live для записей tag-cache. Reference RNS `PR_TAG_WINDOW = 30s`.
@@ -57,6 +70,20 @@ pub const DATA_RELAY_MEMORY_TTL: Duration = Duration::from_secs(30);
 /// `RATCHET_LR_RETRANSMIT_BASE` (обе 1s) — тот же инвариант, что у
 /// [`LR_RELAY_DEDUP_TTL`], и по той же причине.
 pub const SAME_HOPS_RELAY_GAP: Duration = Duration::from_millis(500);
+
+/// ANNOUNCE-A6: сколько помним идентичность уже отрелеенной визитки.
+///
+/// Отдельная константа от [`DATA_RELAY_MEMORY_TTL`], потому что у announce
+/// другой источник повтора. Байт-идентичный Data приходит снова как ЧЕСТНЫЙ
+/// ретрансмит (тот же ciphertext), и там TTL — компромисс. У announce повтора
+/// не бывает вовсе: `random_hash` несёт 5 случайных байт + метку времени,
+/// поэтому каждая новая визитка даёт другой ключ по конструкции, а один и тот
+/// же ключ означает ровно одно — копия, вернувшаяся по сети. Значит TTL нужен
+/// только чтобы пережить оборот копии по диаметру меша под congestion
+/// (замер `ble_sparse` r=60: ожидание эфира до единиц секунд на кадр), и
+/// длинный здесь безопаснее короткого: короткий заново открывает петлю, а
+/// длинный лишь занимает место в таблице с cap'ом.
+pub const ANNOUNCE_RELAY_MEMORY_TTL: Duration = Duration::from_secs(60);
 
 /// SIM-FIND-10: TTL записи обратного пути. Покрывает окно ожидания LP
 /// инициатором (`RATCHET_LINK_TTL` = 10s) и окно ожидания delivery-proof
@@ -306,6 +333,67 @@ pub fn prepare_relayed_announce(
     Some(relayed)
 }
 
+/// ANNOUNCE-A6: что делать с чужой визиткой — исход [`relay_announce`].
+#[derive(Debug)]
+pub enum AnnounceRelay {
+    /// Ретранслировать эти байты. `hops` — уже увеличенный (для логов).
+    Send { wire: Vec<u8>, hops: u8 },
+    /// Подпись не сошлась (или адрес не сошёлся с известным PQ-ключом пира) —
+    /// такое не размножаем.
+    Unverified(min_packet::AnnounceVerifyError),
+    /// Копию этой визитки мы уже отрелеили — петля.
+    Duplicate,
+    /// Счётчик хопов исчерпан.
+    HopLimit,
+}
+
+/// ANNOUNCE-A6: решение о ретрансляции визитки — **два правила в одном месте**,
+/// потому что оба про одно: не платить эфиром за чужой мусор.
+///
+/// 1. **Проверка до релея** (`SEC-ANNOUNCE-RELAY-PREVERIFY`). До A5 порядок был
+///    обратным осознанно: визитка несла ML-DSA-подпись, и проверка до релея
+///    сама становилась CPU-усилителем, поэтому вектор гасили лимитером (SEC-10).
+///    После слима в визитке остался один Ed25519 — причина порядка уехала в
+///    бандл вместе с PQ-материалом. `known_mldsa = Some` (пир проверен) даёт
+///    заодно и отказ ретранслировать подделку на его адрес: она не сойдётся по
+///    `DestinationMismatch` у ПЕРВОГО же узла, который этого пира знает.
+/// 2. **Подавление дублей** — ровно то же, что SIM-FIND-10 сделал для `Data`:
+///    решение по `hops`, а не по времени. Ключ relay-инвариантен
+///    (`compute_packet_hash` не хеширует ни `hops`, ни `transport_id`), поэтому
+///    вернувшаяся по петле копия узнаётся; а НОВАЯ визитка того же автора
+///    всегда даёт другой ключ, потому что `random_hash` несёт случайные байты и
+///    метку времени.
+///
+/// Порядок между ними важен: сперва проверка, потом запись в дедуп — иначе
+/// подделка занимала бы слот и глушила настоящую визитку по тому же ключу.
+pub fn relay_announce(
+    src: &AnnouncePacket,
+    our_transport_id: [u8; ADDRESS_LEN],
+    known_mldsa: Option<&[u8; min_identity::ML_DSA_65_PUB_LEN]>,
+    dedup: &mut PacketDedup,
+    now: Instant,
+) -> AnnounceRelay {
+    if let Err(e) = src.verify(known_mldsa) {
+        return AnnounceRelay::Unverified(e);
+    }
+    let Some(relayed) = prepare_relayed_announce(src, our_transport_id) else {
+        return AnnounceRelay::HopLimit;
+    };
+    let wire = relayed.to_bytes();
+    // Решение по `hops` ПРИНЯТОГО пакета: петля всегда прошла больше хопов,
+    // чем кратчайший путь, по которому мы уже видели эту визитку.
+    let Some(key) = min_packet::compute_packet_hash(&wire) else {
+        return AnnounceRelay::Duplicate;
+    };
+    if !dedup.try_record(key, src.hops, now) {
+        return AnnounceRelay::Duplicate;
+    }
+    AnnounceRelay::Send {
+        wire,
+        hops: relayed.hops,
+    }
+}
+
 /// Подготовить relayed-копию data-пакета. Возвращает `None` если hops превышен.
 pub fn prepare_relayed_data(
     src: &DataPacket,
@@ -497,6 +585,142 @@ mod tests {
         let via_r2 = prepare_relayed_announce(&original, [0xA5; ADDRESS_LEN]).unwrap();
         assert_eq!(hash_of(&original), hash_of(&via_r1));
         assert_eq!(hash_of(&via_r1), hash_of(&via_r2));
+    }
+
+    // ─── ANNOUNCE-A6: relay_announce ────────────────────────────────────────
+
+    /// Визитка конкретной личности (нужна, чтобы подделывать её адрес).
+    fn announce_of(id: &PrivateIdentity, hops: u8) -> (AnnouncePacket, Destination) {
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let mut p = AnnouncePacket::build(id, &dest, [0u8; 10], b"x");
+        p.hops = hops;
+        (p, dest)
+    }
+
+    fn is_send(d: &AnnounceRelay) -> bool {
+        matches!(d, AnnounceRelay::Send { .. })
+    }
+
+    #[test]
+    fn relay_announce_passes_genuine_and_suppresses_loop() {
+        let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        let (a, _) = announce_of(&PrivateIdentity::generate(), 1);
+        assert!(is_send(&relay_announce(
+            &a,
+            [1; ADDRESS_LEN],
+            None,
+            &mut d,
+            t0
+        )));
+        // Та же визитка, вернувшаяся по петле на большем числе хопов.
+        let mut looped = a.clone();
+        looped.hops = 3;
+        assert!(matches!(
+            relay_announce(&looped, [1; ADDRESS_LEN], None, &mut d, t0),
+            AnnounceRelay::Duplicate
+        ));
+    }
+
+    /// Ключ дедупа обязан различать РАЗНЫЕ визитки одного автора, иначе
+    /// подавление съело бы обновление пути и сеть молча перестала бы сходиться.
+    /// Различает их `random_hash` (5 случайных байт + метка времени).
+    #[test]
+    fn relay_announce_does_not_suppress_a_fresh_card_of_same_author() {
+        let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let first = AnnouncePacket::build(&id, &dest, [7u8; 10], b"x");
+        let second = AnnouncePacket::build(&id, &dest, [9u8; 10], b"x");
+        assert!(is_send(&relay_announce(
+            &first,
+            [1; ADDRESS_LEN],
+            None,
+            &mut d,
+            t0
+        )));
+        assert!(
+            is_send(&relay_announce(&second, [1; ADDRESS_LEN], None, &mut d, t0)),
+            "новая визитка того же автора — не дубль"
+        );
+    }
+
+    /// `SEC-ANNOUNCE-RELAY-PREVERIFY`: битую подпись не размножаем.
+    #[test]
+    fn relay_announce_refuses_broken_signature() {
+        let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
+        let (mut a, _) = announce_of(&PrivateIdentity::generate(), 0);
+        a.signature[0] ^= 0xFF;
+        assert!(matches!(
+            relay_announce(&a, [1; ADDRESS_LEN], None, &mut d, Instant::now()),
+            AnnounceRelay::Unverified(_)
+        ));
+    }
+
+    /// Узел, который знает PQ-ключ пира, отказывается ПЕРЕНОСИТЬ подделку на
+    /// его адрес — перехват пути умирает у первого же знающего, не доходя до
+    /// тех, кто проверить не может.
+    #[test]
+    fn relay_announce_refuses_forgery_on_known_peer_address() {
+        let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
+        let victim = PrivateIdentity::generate();
+        let attacker = PrivateIdentity::generate();
+        let (_, victim_dest) = announce_of(&victim, 0);
+        // Подделка: чужие core-ключи, адрес и имя жертвы, подпись безупречна.
+        let mut forged = AnnouncePacket::build(&attacker, &victim_dest, [3u8; 10], b"");
+        forged.destination_hash = victim_dest.hash;
+        forged.name_hash = victim_dest.name_hash;
+        assert!(forged.verify(None).is_ok(), "подпись подделки валидна");
+
+        let known = victim.mldsa_public_bytes();
+        assert!(matches!(
+            relay_announce(
+                &forged,
+                [1; ADDRESS_LEN],
+                Some(&known),
+                &mut d,
+                Instant::now()
+            ),
+            AnnounceRelay::Unverified(min_packet::AnnounceVerifyError::DestinationMismatch)
+        ));
+    }
+
+    /// Порядок «проверка → запись в дедуп»: отвергнутая визитка НЕ занимает
+    /// слот. Иначе подделка глушила бы настоящую визитку по тому же ключу —
+    /// подавление превратилось бы из защиты в оружие.
+    #[test]
+    fn rejected_announce_does_not_burn_a_dedup_slot() {
+        let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        let (genuine, _) = announce_of(&PrivateIdentity::generate(), 1);
+        let mut broken = genuine.clone();
+        broken.signature[0] ^= 0xFF;
+        assert!(matches!(
+            relay_announce(&broken, [1; ADDRESS_LEN], None, &mut d, t0),
+            AnnounceRelay::Unverified(_)
+        ));
+        assert!(d.is_empty(), "отвергнутая визитка не попала в таблицу");
+        assert!(
+            is_send(&relay_announce(
+                &genuine,
+                [1; ADDRESS_LEN],
+                None,
+                &mut d,
+                t0
+            )),
+            "настоящая визитка обязана пройти после отвергнутой"
+        );
+    }
+
+    #[test]
+    fn relay_announce_drops_at_hop_limit() {
+        let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
+        let (a, _) = announce_of(&PrivateIdentity::generate(), MAX_HOPS);
+        assert!(matches!(
+            relay_announce(&a, [1; ADDRESS_LEN], None, &mut d, Instant::now()),
+            AnnounceRelay::HopLimit
+        ));
     }
 
     #[test]

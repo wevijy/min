@@ -21,7 +21,7 @@ pub mod proof;
 pub mod request;
 pub mod resource;
 
-pub use announce::{AnnouncePacket, AnnounceParseError};
+pub use announce::{AnnouncePacket, AnnounceParseError, AnnounceVerifyError};
 pub use channel::{
     ChannelCodecError, Envelope, StreamDataMessage, CHANNEL_CONTEXT, MSGTYPE_RESERVED,
     SMT_STREAM_DATA, STREAM_ID_MAX,

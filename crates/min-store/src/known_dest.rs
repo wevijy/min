@@ -86,6 +86,46 @@ impl Store {
         Ok(())
     }
 
+    /// ANNOUNCE-A6 S5 (`ANNOUNCE-A5-COREONLY-TOFU`): забыть **непроверенную**
+    /// запись об адресе. Возвращает `true`, если строка была удалена.
+    ///
+    /// # Зачем понадобилось
+    ///
+    /// Правило A2 («core-only upsert не трогает ключи») защищает проверенную
+    /// запись — и заодно делает НЕПРОВЕРЕННУЮ несменяемой. После слима (A5)
+    /// визитка адрес не доказывает, поэтому любой узел вправе назвать чужой
+    /// адрес со своими core-ключами; первая такая визитка занимала слот, а
+    /// заменить её было нечем — бандл у неё не сходится по адресу, и каждая
+    /// отправка упиралась в `PqBundleFailed` до истечения TTL пути. Правило A2
+    /// при этом верное, менять его нельзя: лечение — не в кодеке, а в политике
+    /// TOFU среди непроверенных.
+    ///
+    /// # Почему безопасно
+    ///
+    /// Условие `length(identity_pub) = CORE_PUBLIC_LEN` стоит **в самом SQL**,
+    /// а не у вызывающего: проверенную (hybrid) запись этот метод не удалит
+    /// никогда, чей бы код его ни позвал. Значит TOFU-«первопроходец»
+    /// сменяем, а доказанная бандлом личность — нет.
+    ///
+    /// # Честная цена
+    ///
+    /// Вызывать это следует только по ДОКАЗАТЕЛЬСТВУ ошибочности записи —
+    /// `PqBundleError::AddressMismatch`, то есть «бандл приехал и не сошёлся с
+    /// адресом». Атакующий НА ПУТИ может вызвать такой отказ и для верной
+    /// core-only записи, то есть заставить её переучиваться с ближайшей
+    /// визитки. Это осознанный размен: он и так может ронять пакеты, зато
+    /// сеть теперь СХОДИТСЯ (честная визитка, выиграв один раунд, замыкается
+    /// бандлом и становится неприкосновенной), а не залипает на первом
+    /// подделавшем.
+    pub fn known_dest_forget_unverified(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<bool> {
+        let removed = self.conn.execute(
+            "DELETE FROM known_destinations \
+             WHERE dest_hash = ?1 AND length(identity_pub) = ?2",
+            params![&dest_hash[..], CORE_PUBLIC_LEN as i64],
+        )?;
+        Ok(removed > 0)
+    }
+
     /// Загрузить все записи (warm-up для PathTable на старте).
     pub fn known_dest_load_all(&self) -> Result<Vec<KnownDest>> {
         let mut stmt = self.conn.prepare(
@@ -212,6 +252,46 @@ mod tests {
             identity_pub: vec![h; HYBRID_PUBLIC_LEN],
             ..entry(h, hops, last_seen, next)
         }
+    }
+
+    /// A6 S5: непроверенная запись сменяема — иначе визитка-«первопроходец»
+    /// на чужой адрес запирала пира до истечения TTL пути.
+    #[test]
+    fn forget_unverified_removes_core_only_row() {
+        let store = Store::open_in_memory().unwrap();
+        store.known_dest_upsert(&entry(1, 2, 100, Some(9))).unwrap();
+        assert!(store
+            .known_dest_forget_unverified([1; ADDRESS_LEN])
+            .unwrap());
+        assert!(store.known_dest_get([1; ADDRESS_LEN]).unwrap().is_none());
+        // Слот свободен: следующая визитка занимает его как новая запись.
+        store.known_dest_upsert(&entry(1, 1, 200, Some(3))).unwrap();
+        let back = store.known_dest_get([1; ADDRESS_LEN]).unwrap().unwrap();
+        assert_eq!(back.hops, 1);
+    }
+
+    /// **Главное свойство**: доказанную бандлом личность не удаляет никто.
+    /// Условие живёт в SQL, поэтому свойство держится независимо от того,
+    /// какой код позовёт метод.
+    #[test]
+    fn forget_unverified_never_touches_a_bound_row() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .known_dest_upsert(&hybrid_entry(1, 2, 100, Some(9)))
+            .unwrap();
+        assert!(!store
+            .known_dest_forget_unverified([1; ADDRESS_LEN])
+            .unwrap());
+        let kept = store.known_dest_get([1; ADDRESS_LEN]).unwrap().unwrap();
+        assert!(kept.is_pq_bound(), "PQ-привязка пережила попытку забыть");
+    }
+
+    #[test]
+    fn forget_unverified_on_unknown_dest_is_noop() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!store
+            .known_dest_forget_unverified([42; ADDRESS_LEN])
+            .unwrap());
     }
 
     #[test]

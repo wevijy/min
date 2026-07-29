@@ -28,6 +28,16 @@ pub const DEFAULT_WINDOW: Duration = Duration::from_secs(60);
 /// Если capacity не задана — предполагаем 1 Mbps (разумно для Wi-Fi/Ethernet).
 /// Для BLE/LoRa caller обязан передать реальную capacity через config.
 /// Реальный default подаётся caller'ом из `config.announce.capacity_bps`.
+///
+/// **ОТКРЫТЫЙ CARRY (`SIM-FIND-7`, подтверждён замером A6):** «обязан» тут —
+/// пожелание, а не механизм. Ни один вызывающий реальную полосу интерфейса не
+/// передаёт, поэтому на BLE (~700 кбит/с) лимитер считает бюджет от 1 Мбит/с,
+/// а на LoRa (5 кбит/с) разрешённые 2% = 20 кбит/с **вчетверо превышают всю
+/// полосу канала** — то есть ровно там, где он нужен, он не ограничивает
+/// ничего. В прогонах симулятора он тоже ни разу не сработал: 2% от 1 Мбит/с
+/// при визитке 187 Б — это ~13 announce в секунду. Закрывается не здесь:
+/// нужен доступ к полосе интерфейса из `min_transport::Transport`
+/// (кросс-крейтовая правка + все impl'ы + sim), отдельным слайсом.
 #[allow(dead_code)]
 pub const DEFAULT_CAPACITY_BPS: u64 = 1_000_000;
 
@@ -98,6 +108,32 @@ pub const PER_NEIGHBOR_ANNOUNCE_CAPACITY: u32 = 128;
 /// Residual (принято): dest_hash pre-verify НЕ аутентифицирован — атакующий
 /// может выжечь inner-бюджет жертвы на ≤1 окно; стоимость для нас ограничена
 /// внешним per-neighbor cap'ом, путь жертвы обычно уже в PathTable.
+///
+/// # ANNOUNCE-A6: пере-калибровка не потребовалась (проверено контрфактом)
+///
+/// A6 S2 опустил нижнюю границу интервала визитки до 60 с, и арифметика
+/// говорила, что кап начнёт бить: узел степени `d` получает `d + 1` копий
+/// каждой визитки за раунд (соседи ретранслируют её по разу), то есть при
+/// `d ≥ 9` десяти допусков на окно уже не хватает. Замер это подтвердил —
+/// `ble_crowd` N=15 c `relay_all` и интервалом 60 с даёт
+/// `announce_suppressed = 1114` из `rx = 8134` (13.7%), тогда как
+/// `ble_sparse` (степень ≈5, интервал 240 с) даёт ровно ноль.
+///
+/// **Но подъём капа не помогает.** Контрфакт `PER_ORIGINATOR = 64` на тех же
+/// 3 seed'ах: доставка **0.143** [0.130..0.210] против **0.270**
+/// [0.133..0.323] при капе 10, доля announce в эфире не сдвинулась
+/// (1.2% против 1.1%). Причина в том, ЧТО именно гасится: лишние копии —
+/// дубликаты ОДНОГО раунда, пришедшие от разных соседей, и первая из них уже
+/// дала и путь, и повод к возобновлению. Сцена ломается не визитками, а
+/// данными (91% эфира, занятость 100%), поэтому допустить больше копий
+/// значит лишь добавить работы в уже перегруженную среду.
+///
+/// Остаточная цена, принятая осознанно: среди погашенных копий может
+/// оказаться пришедшая по БОЛЕЕ КОРОТКОМУ пути, и тогда улучшение маршрута
+/// теряется молча. Открытым `SIM-FIND`-ом не заводится — эффект не отделён от
+/// шума ни на одной из измеренных сцен; если однажды понадобится, чинить его
+/// надо не капом, а тем, чтобы более короткая копия имела приоритет над
+/// дубликатом (у relay-дедупа такое правило уже есть: `hops` строго меньше).
 pub const PER_ORIGINATOR_ANNOUNCE_CAPACITY: u32 = 10;
 /// Окно подсчёта (обе оси) — то же 60s, что и outgoing-limiter.
 pub const PER_SOURCE_ANNOUNCE_WINDOW: Duration = Duration::from_secs(60);
@@ -275,29 +311,39 @@ impl IncomingPerSourceLimiter {
 mod tests {
     use super::*;
 
+    /// A6: числа в тестах ниже — в единицах РЕАЛЬНОЙ визитки. До A5 здесь
+    /// стояло «announce ~ 240 Б», и это занижало её вдвое ещё тогда (реальная
+    /// была 7008 Б); после слима она **187 Б** (golden-vector 175 Б пакета +
+    /// 12 Б профиля v2). Калибровка теста, разошедшаяся с проводом, охраняет
+    /// не то, что ездит.
+    const ANNOUNCE_WIRE_BYTES: u64 = 187;
+
     fn limiter() -> AnnounceRateLimiter {
-        // 1 Mbps * 2% / 60s window = 150_000 bytes per window. Каждый announce ~ 240B.
+        // 1 Mbps * 2% / 60s window = 150_000 байт на окно ⇒ ~800 визиток.
         AnnounceRateLimiter::new(DEFAULT_CAPACITY_BPS, 2.0, DEFAULT_WINDOW)
     }
 
     #[test]
     fn empty_state_can_send_normal_announce() {
         let mut l = limiter();
-        assert!(l.can_send(Instant::now(), 240));
+        assert!(l.can_send(Instant::now(), ANNOUNCE_WIRE_BYTES));
     }
 
     #[test]
     fn many_small_sends_eventually_block() {
         let mut l = limiter();
         let t0 = Instant::now();
-        // Можем отослать примерно cap_bytes / 240 ≈ 625 announces до cap.
-        // Шлём 500 — должно пройти (под cap).
-        for i in 0..500 {
-            assert!(l.can_send(t0 + Duration::from_millis(i), 240), "i={i}");
-            l.record_sent(t0 + Duration::from_millis(i), 240);
+        // Бюджет окна = 1 Мбит/с × 2% × 60 с / 8 = 150_000 Б ⇒ ~802 визитки.
+        // Шлём 700 — должно пройти (под cap).
+        for i in 0..700 {
+            assert!(
+                l.can_send(t0 + Duration::from_millis(i), ANNOUNCE_WIRE_BYTES),
+                "i={i}"
+            );
+            l.record_sent(t0 + Duration::from_millis(i), ANNOUNCE_WIRE_BYTES);
         }
         // Дальше — за gap'ом.
-        let bytes_in_window = l.bytes_in_window(t0 + Duration::from_millis(500));
+        let bytes_in_window = l.bytes_in_window(t0 + Duration::from_millis(700));
         assert!(bytes_in_window > 100_000, "{bytes_in_window}");
     }
 
@@ -306,13 +352,13 @@ mod tests {
         let mut l = limiter();
         let t0 = Instant::now();
         for i in 0..600 {
-            l.record_sent(t0 + Duration::from_millis(i), 240);
+            l.record_sent(t0 + Duration::from_millis(i), ANNOUNCE_WIRE_BYTES);
         }
         // Через DEFAULT_WINDOW + 1s все samples должны истечь.
         let later = t0 + DEFAULT_WINDOW + Duration::from_secs(1);
         assert_eq!(l.bytes_in_window(later), 0);
         // И можем снова посылать без ограничений.
-        assert!(l.can_send(later, 240));
+        assert!(l.can_send(later, ANNOUNCE_WIRE_BYTES));
     }
 
     #[test]
@@ -325,16 +371,16 @@ mod tests {
 
     #[test]
     fn low_bitrate_link_blocks_normal_announce() {
-        // LoRa-style: 9600 bps, 2% cap = 192 bps = 24 B/s = 1440 B/min.
-        // Один announce 240B уложится. Десять — уже нет.
+        // LoRa-style: 9600 бит/с, 2% = 192 бит/с = 24 Б/с = 1440 Б/мин.
+        // Слим-визитка (187 Б) укладывается семь раз, восьмая уже нет.
         let mut l = AnnounceRateLimiter::new(9600, 2.0, DEFAULT_WINDOW);
         let t0 = Instant::now();
-        for i in 0..6 {
-            assert!(l.can_send(t0 + Duration::from_millis(i * 100), 240));
-            l.record_sent(t0 + Duration::from_millis(i * 100), 240);
+        for i in 0..7 {
+            assert!(l.can_send(t0 + Duration::from_millis(i * 100), ANNOUNCE_WIRE_BYTES));
+            l.record_sent(t0 + Duration::from_millis(i * 100), ANNOUNCE_WIRE_BYTES);
         }
-        // Седьмой превысит 1440 B / 60s — должен быть rejected.
-        assert!(!l.can_send(t0 + Duration::from_secs(1), 240));
+        // Восьмая превысит 1440 Б / 60 с — отказ.
+        assert!(!l.can_send(t0 + Duration::from_secs(1), ANNOUNCE_WIRE_BYTES));
     }
 
     // ─── SEC-10 carry: IncomingPerSourceLimiter ─────────────────────────────

@@ -32,15 +32,16 @@ use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};
 use crate::pathfinder::random_tag;
 use crate::pq_bundle_session::{
     bind_verified_bundle, build_own_bundle, is_pq_bundle_payload, pq_readiness, seal_request,
-    BundlePull, BundlePullPhase, PqReadiness,
+    BundleBindError, BundlePull, BundlePullPhase, PqReadiness,
 };
 use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
 };
 use crate::relay::{
-    prepare_relayed_announce, prepare_relayed_data, prepare_relayed_link_proof,
-    prepare_relayed_link_request, prepare_relayed_path_request, prepare_relayed_proof, PacketDedup,
-    ReversePathTable, TagCache, DATA_RELAY_MEMORY_TTL, LR_RELAY_DEDUP_TTL, REVERSE_PATH_TTL,
+    prepare_relayed_data, prepare_relayed_link_proof, prepare_relayed_link_request,
+    prepare_relayed_path_request, prepare_relayed_proof, relay_announce, AnnounceRelay,
+    PacketDedup, ReversePathTable, TagCache, ANNOUNCE_RELAY_MEMORY_TTL, DATA_RELAY_MEMORY_TTL,
+    LR_RELAY_DEDUP_TTL, REVERSE_PATH_TTL,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
@@ -2140,6 +2141,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let deadline =
         (seconds > 0).then(|| tokio::time::Instant::now() + Duration::from_secs(seconds));
 
+    // ANNOUNCE-A6: интервал визитки остаётся КОНСТАНТОЙ из конфига.
+    // Адаптивный вариант (потолок покоя 240 с + ускорение до 60 с, пока есть
+    // незавершённая работа с пирами) был реализован и ОТКАЧЕН по замеру:
+    // при фиксированном N=15 доставка `ble_crowd` 0.503 [0.437..0.530] против
+    // 0.467 [0.387..0.510] у плоских 240 с и 0.477 [0.383..0.607] у плоских
+    // 60 с — три рукава полностью перекрываются, а эфир под визитки удваивался
+    // (0.3% → 0.6%). На churn-сценах при том же интервале p95 сдвинулся с 89 с
+    // до 85 с (churn_cold) и не сдвинулся вовсе на churn_direct/ring5:
+    // возвращение пира чинит durable-очередь MSGR-DELIVERY, а не визитка.
+    // Подробности и цена ошибки в методике — `plans/announce-redesign.md`
+    // «Итог A6».
     let mut announce_tick = tokio::time::interval(self_announce_interval);
 
     let mut watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
@@ -2180,6 +2192,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // вообще без dedup — единственным ограничителем был MAX_HOPS = 128, и в
     // топологии с циклами копия жила 128 ретрансляций (замер: 50% эфира).
     let mut data_relay_dedup = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
+    // ANNOUNCE-A6: то же подавление для визиток. Их relay-арм был ЕДИНСТВЕННЫМ
+    // без dedup: ограничивал его только per-originator кап 10/60s, то есть
+    // каждый узел ретранслировал до десяти копий каждого автора в минуту.
+    // Замер `ble_sparse` r=60 (relay_all, 30 узлов): 187-байтовая визитка ела
+    // 12.4% эфира при интервале 240 с и 28.2% при 60 с — это дублирование, а
+    // не размер. Прежний отрицательный результат по этой же гипотезе
+    // (SIM-FIND-10) снят по посылке: он мерился на 7-килобайтной визитке,
+    // которая по SIM-FIND-11 не доживала до размножения.
+    let mut announce_relay_dedup = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
     // SIM-FIND-10: обратные пути для ответов, у которых НЕТ destination_hash и
     // которые поэтому нельзя маршрутизировать по path-table:
     //   link_table    — link_id пройденного LR → сосед, куда вернуть LinkProof;
@@ -3403,16 +3424,48 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             let now = clock.now();
                                                             match &*packet {
                                                                 IncomingPacket::Announce(a) => {
-                                                                    if let Some(r) = prepare_relayed_announce(a, our_transport_id) {
-                                                                        let n = transport
-                                                                            .broadcast_except(from, r.to_bytes())
-                                                                            .await;
-                                                                        tracing::debug!(?from, hops = r.hops, recipients = n,
-                                                                            "relayed Announce");
-                                                                        // P0: цена флуда — 1 релей × n получателей.
-                                                                        if let Some(sink) = &events_tx {
-                                                                            sink.note_announce_relayed(n as u64);
+                                                                    // ANNOUNCE-A6 (SEC-ANNOUNCE-RELAY-PREVERIFY):
+                                                                    // ретранслируем только то, что проверили. До A5
+                                                                    // порядок был обратным осознанно — визитка несла
+                                                                    // ML-DSA-подпись, и verify до релея сам становился
+                                                                    // CPU-усилителем. После слима в визитке остался
+                                                                    // Ed25519, и причина порядка ушла вместе с
+                                                                    // PQ-материалом.
+                                                                    //
+                                                                    // Ключ берём ТОЛЬКО из RAM (`store = None`): на
+                                                                    // пути релея синхронное чтение SQLite стоило бы
+                                                                    // дороже самой проверки, а известные пиры и так
+                                                                    // подняты в PathTable warm-up'ом. Знаем пира ⇒
+                                                                    // подделка на его адрес не уезжает дальше нас
+                                                                    // (`DestinationMismatch`); не знаем ⇒ проверяется
+                                                                    // подпись, и мусор без ключа не размножается.
+                                                                    let known = crate::pq_bundle_session::bound_identity(
+                                                                        &a.destination_hash, &path_table, None,
+                                                                    );
+                                                                    match relay_announce(
+                                                                        a,
+                                                                        our_transport_id,
+                                                                        known.as_ref().and_then(|id| id.mldsa_public()),
+                                                                        &mut announce_relay_dedup,
+                                                                        now,
+                                                                    ) {
+                                                                        AnnounceRelay::Send { wire, hops } => {
+                                                                            let n = transport
+                                                                                .broadcast_except(from, wire)
+                                                                                .await;
+                                                                            tracing::debug!(?from, hops, recipients = n,
+                                                                                "relayed Announce");
+                                                                            // P0: цена флуда — 1 релей × n получателей.
+                                                                            if let Some(sink) = &events_tx {
+                                                                                sink.note_announce_relayed(n as u64);
+                                                                            }
                                                                         }
+                                                                        AnnounceRelay::Unverified(e) => tracing::debug!(?from, error = %e,
+                                                                            "A6: announce не прошёл verify — не ретранслируем"),
+                                                                        AnnounceRelay::Duplicate => tracing::trace!(?from,
+                                                                            "A6: дубль announce в окне релея, drop"),
+                                                                        AnnounceRelay::HopLimit => tracing::trace!(?from,
+                                                                            "announce исчерпал счётчик хопов, drop"),
                                                                     }
                                                                 }
                                                                 IncomingPacket::Data(d) => {
@@ -4218,6 +4271,44 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                             error = %e,
                                                                                             "A3b: PQ-bundle rejected"
                                                                                         );
+                                                                                        // ANNOUNCE-A6 S5
+                                                                                        // (`ANNOUNCE-A5-COREONLY-TOFU`):
+                                                                                        // бандл ПРИЕХАЛ и не сошёлся с
+                                                                                        // адресом — это доказательство,
+                                                                                        // что core-ключи в нашей записи
+                                                                                        // этому адресу не принадлежат.
+                                                                                        // Забываем непроверенную запись,
+                                                                                        // чтобы слот достался следующей
+                                                                                        // визитке: иначе первая же
+                                                                                        // подделка запирала пира до
+                                                                                        // истечения TTL пути, а каждая
+                                                                                        // отправка упиралась в этот же
+                                                                                        // отказ. Только AddressMismatch:
+                                                                                        // таймаут или битый Link ничего
+                                                                                        // не доказывают, и по ним
+                                                                                        // выбрасывать запись нельзя.
+                                                                                        // Проверенную (hybrid) запись
+                                                                                        // не тронет и это — условие
+                                                                                        // стоит в SQL.
+                                                                                        if matches!(
+                                                                                            e,
+                                                                                            BundleBindError::Verify(
+                                                                                                min_ratchet::pq_bundle::PqBundleError::AddressMismatch
+                                                                                            )
+                                                                                        ) {
+                                                                                            match store.known_dest_forget_unverified(peer) {
+                                                                                                Ok(true) => {
+                                                                                                    path_table.remove(&peer);
+                                                                                                    warn!(
+                                                                                                        peer = %hex::encode(peer),
+                                                                                                        "A6: непроверенная запись опровергнута бандлом — забыта, слот открыт следующей визитке"
+                                                                                                    );
+                                                                                                }
+                                                                                                Ok(false) => {}
+                                                                                                Err(err) => warn!(error = %err,
+                                                                                                    "A6: не удалось забыть опровергнутую запись"),
+                                                                                            }
+                                                                                        }
                                                                                         emit(&events_tx,
                                                                                             NodeEvent::PqBundleFailed {
                                                                                                 dest_hash: peer,
