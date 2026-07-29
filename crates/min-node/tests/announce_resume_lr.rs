@@ -2,6 +2,20 @@
 //! (вместо ожидания `RATCHET_LINK_TTL`-fallback'а ≈ 9.3s). Harness — mirror
 //! `node_loop_stress.rs` (`MemoryTransport` + `spawn_node`), но broadcast'ы
 //! записываются побайтово для ассертов.
+//!
+//! ANNOUNCE-A5 разделил случай надвое, и это не косметика: первым в эфир
+//! теперь уходит LR **подтяжки бандла**, а не handshake'а — у пира, известного
+//! только по слим-визитке, личность не проверена, и до неё secure-сессии нет.
+//! Поэтому тестов два, по состоянию знания о пире:
+//!
+//! - [`announce_resends_inflight_bundle_pull_lr`] — пир core-only (мир после
+//!   слима): ре-слать нужно LR подтяжки, иначе первый контакт молчит целое
+//!   окно `PQ_BUNDLE_PULL_TTL` (30 с).
+//! - [`announce_resends_inflight_ratchet_lr`] — бандл пира уже подтянут: путь
+//!   тот же, что закрывал SIM-FIND-9, и он обязан продолжать работать.
+//!
+//! Один тест на оба случая молча проверял бы только первый: после A5 узел без
+//! посева знает пира core-only, и до ratchet-LR дело не доходит.
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -37,6 +51,29 @@ impl Transport for RecordingTransport {
     }
 }
 
+/// Store с записью о пире в нужном виде. `PqBound` кладёт полную (hybrid)
+/// identity — ровно то, что после A5 появляется только из PQ-бандла.
+fn seeded_store(
+    knowledge: PeerKnowledge,
+    peer: &PrivateIdentity,
+    dest_hash: [u8; min_identity::ADDRESS_LEN],
+) -> Store {
+    let store = Store::open_in_memory().expect("in-memory store");
+    if knowledge == PeerKnowledge::PqBound {
+        store
+            .known_dest_upsert(&min_store::known_dest::KnownDest {
+                dest_hash,
+                identity_pub: peer.public().stored_bytes(),
+                next_hop: None,
+                hops: 0,
+                last_seen_ms: min_store::now_ms(),
+                mlkem_prekey: None,
+            })
+            .expect("посев bound-записи");
+    }
+    store
+}
+
 fn from_addr() -> TransportAddr {
     TransportAddr::Tcp("127.0.0.1:4242".parse().unwrap())
 }
@@ -49,8 +86,30 @@ fn lr_broadcasts(all: &[Vec<u8>]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Что узел знает о пире до отправки — от этого зависит, КАКОЙ LR полетит.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeerKnowledge {
+    /// Только core-ключи (мир после слим-announce) ⇒ сперва подтяжка бандла.
+    CoreOnly,
+    /// PQ-бандл уже подтянут ⇒ сразу handshake.
+    PqBound,
+}
+
+/// ANNOUNCE-A5: пир известен только по слим-визитке — первым уходит LR
+/// подтяжки бандла, и announce вернувшегося пира обязан ре-слать именно его.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn announce_resends_inflight_lr_before_ttl() {
+async fn announce_resends_inflight_bundle_pull_lr() {
+    resends_inflight_lr_on_announce(PeerKnowledge::CoreOnly).await;
+}
+
+/// SIM-FIND-9 в исходном виде: личность пира проверена, in-flight LR — это
+/// handshake. Посев bound-записи здесь и есть условие задачи.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn announce_resends_inflight_ratchet_lr() {
+    resends_inflight_lr_on_announce(PeerKnowledge::PqBound).await;
+}
+
+async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
     let me = PrivateIdentity::generate();
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
 
@@ -80,7 +139,7 @@ async fn announce_resends_inflight_lr_before_ttl() {
         me,
         my_lxmf_dest,
         my_propagation_dest: None,
-        store: Store::open_in_memory().expect("in-memory store"),
+        store: seeded_store(knowledge, &peer, peer_dest.hash),
         seconds: 0,
         config,
         events_tx: Some(min_node::EventSink::test(events_tx)),
@@ -138,7 +197,8 @@ async fn announce_resends_inflight_lr_before_ttl() {
     assert_eq!(
         lrs_after.len(),
         2,
-        "announce peer'а должен ре-слать in-flight LR задолго до RATCHET_LINK_TTL (10s)"
+        "announce peer'а должен ре-слать in-flight LR задолго до TTL ожидания \
+         (10 с у handshake'а, 30 с у подтяжки бандла)"
     );
     assert_eq!(
         lrs_after[0], lrs_after[1],

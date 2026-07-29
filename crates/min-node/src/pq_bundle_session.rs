@@ -81,6 +81,14 @@ pub struct BundlePull {
     pub peer: [u8; ADDRESS_LEN],
     pub created_at: tokio::time::Instant,
     pub phase: BundlePullPhase,
+    /// ANNOUNCE-A5: сохранённый `LinkRequest` подтяжки — чтобы ре-слать его на
+    /// announce вернувшегося пира (SIM-FIND-9 для ratchet-LR, здесь то же
+    /// самое для LR подтяжки). До A5 путь был редким и жил без ре-send'а;
+    /// после слима им начинается КАЖДЫЙ первый контакт, и потерянный LR стоит
+    /// целого окна [`PQ_BUNDLE_PULL_TTL`] молчания.
+    pub lr_wire: Vec<u8>,
+    /// Когда `lr_wire` уходил в эфир последний раз.
+    pub last_lr_sent: tokio::time::Instant,
 }
 
 /// Фаза подтяжки. Зеркало `PathPhase` в [`crate::node`]: состояние живёт в
@@ -126,22 +134,55 @@ pub fn pq_readiness(
     path_table: &PathTable,
     store: &min_store::Store,
 ) -> PqReadiness {
-    let from_ram = path_table.get(dest).map(|e| e.public_identity.clone());
-    if let Some(id) = from_ram.as_ref().filter(|id| id.is_pq_bound()) {
-        return PqReadiness::Bound(id.clone());
-    }
-    let from_disk = store
-        .known_dest_get(*dest)
-        .ok()
-        .flatten()
-        .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok());
-    if let Some(id) = from_disk.as_ref().filter(|id| id.is_pq_bound()) {
-        return PqReadiness::Bound(id.clone());
+    let (from_ram, from_disk) = lookup_identity(dest, path_table, Some(store));
+    if let Some(id) = bound_of(&from_ram, &from_disk) {
+        return PqReadiness::Bound(id);
     }
     match from_ram.or(from_disk) {
         Some(core) => PqReadiness::NeedsBundle(core),
         None => PqReadiness::Unknown,
     }
+}
+
+/// ANNOUNCE-A5: проверенная (bound) identity пира, если она у нас уже есть.
+///
+/// Отдельная от [`pq_readiness`] точка входа нужна приёму announce: там вопрос
+/// не «готовы ли мы шифровать», а «есть ли чем проверить адрес в визитке».
+/// `store` необязателен — приём announce работает и без хранилища (CLI-режим
+/// без persist), тогда авторитет один, in-RAM.
+pub fn bound_identity(
+    dest: &[u8; ADDRESS_LEN],
+    path_table: &PathTable,
+    store: Option<&min_store::Store>,
+) -> Option<PublicIdentity> {
+    let (from_ram, from_disk) = lookup_identity(dest, path_table, store);
+    bound_of(&from_ram, &from_disk)
+}
+
+/// Оба места, где живёт identity пира: in-RAM `PathTable` и строка
+/// `known_destinations`. Одна деривация на двух потребителей — иначе правило
+/// «проверено где угодно = проверено» существовало бы двумя копиями.
+fn lookup_identity(
+    dest: &[u8; ADDRESS_LEN],
+    path_table: &PathTable,
+    store: Option<&min_store::Store>,
+) -> (Option<PublicIdentity>, Option<PublicIdentity>) {
+    let from_ram = path_table.get(dest).map(|e| e.public_identity.clone());
+    let from_disk = store
+        .and_then(|s| s.known_dest_get(*dest).ok().flatten())
+        .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok());
+    (from_ram, from_disk)
+}
+
+fn bound_of(
+    from_ram: &Option<PublicIdentity>,
+    from_disk: &Option<PublicIdentity>,
+) -> Option<PublicIdentity> {
+    from_ram
+        .as_ref()
+        .filter(|id| id.is_pq_bound())
+        .or_else(|| from_disk.as_ref().filter(|id| id.is_pq_bound()))
+        .cloned()
 }
 
 /// Peek по context-байту входящего `DataPacket-over-Link`. Mirror

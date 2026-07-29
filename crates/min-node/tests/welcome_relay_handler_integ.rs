@@ -206,6 +206,7 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
         &bob_path,
         &mut fx.bob_reg,
         &outcome,
+        &mut Default::default(),
     )
     .await;
     assert!(handled, "relay arm вернул handled=true");
@@ -255,6 +256,7 @@ async fn nonmember_silently_drops_relay() {
         &eve_path,
         &mut eve_reg,
         &outcome,
+        &mut Default::default(),
     )
     .await;
     assert!(handled, "matched relay arm (но silently dropped)");
@@ -293,6 +295,7 @@ async fn unverified_relay_stripped_by_sec5() {
         &bob_path,
         &mut fx.bob_reg,
         &outcome,
+        &mut Default::default(),
     )
     .await;
     // is_meta=true (title/content пустые), но ни одна arm не matched
@@ -331,6 +334,7 @@ async fn unknown_group_id_in_wire_silently_dropped() {
         &bob_path,
         &mut fx.bob_reg,
         &outcome,
+        &mut Default::default(),
     )
     .await;
     assert!(handled, "arm matched (но silently dropped)");

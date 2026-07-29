@@ -1027,7 +1027,10 @@ pub struct ChannelPostInfo {
 pub enum NodeEvent {
     AnnounceReceived {
         destination_hash_hex: String,
-        identity_hash_hex: String,
+        /// ANNOUNCE-A5: `null`, пока PQ-бандл пира не подтянут — слим-визитка
+        /// ML-DSA-ключа не несёт, а без него адрес не пересчитывается.
+        /// Контакт идентифицируется `destination_hash_hex`, он есть всегда.
+        identity_hash_hex: Option<String>,
         /// `app_data` reference RNS, обычно — отображаемое имя узла.
         /// MSGR-PROFILE: декодированное display-name пира (из profile-v1
         /// app_data либо legacy plain-name fallback). Kotlin кладёт в
@@ -1409,7 +1412,7 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             let profile = min_node::profile::decode(&app_data);
             NodeEvent::AnnounceReceived {
                 destination_hash_hex: hex::encode(destination_hash),
-                identity_hash_hex: hex::encode(identity_hash),
+                identity_hash_hex: identity_hash.map(hex::encode),
                 app_data: profile.name,
                 status_text: profile.status,
             }

@@ -1130,6 +1130,14 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
 struct PendingInvite {
     group_id: Vec<u8>,
     expires_at_ms: i64,
+    /// ANNOUNCE-A5: когда последний раз уходил `kp_req` этому пиру. `kp_req`
+    /// был одноразовым (`[F4-pending-invite-retry]` — известный carry), и до
+    /// слима это почти всегда работало: первое же сообщение приходило
+    /// проверяемым. После слима **первое сообщение новому собеседнику
+    /// заведомо не проверяется** — он знает нас только по core-ключам и обязан
+    /// сперва подтянуть бандл. Без повтора приглашение умирало бы молча,
+    /// а группа не создавалась вовсе.
+    last_kp_req_ms: i64,
 }
 
 /// GROUP-FS F10 S4: per-token pending state на owner-side. Каждый
@@ -1424,6 +1432,7 @@ impl GroupRegistry {
                 PendingInvite {
                     group_id: group_id.clone(),
                     expires_at_ms,
+                    last_kp_req_ms: now_ms,
                 },
             );
         }
@@ -1710,6 +1719,7 @@ impl GroupRegistry {
             PendingInvite {
                 group_id: group_id.to_vec(),
                 expires_at_ms,
+                last_kp_req_ms: now_ms,
             },
         );
         Ok(())
@@ -2095,6 +2105,24 @@ impl GroupRegistry {
     /// КРОМЕ self — fan-out targets для opportunistic-рассылки signed
     /// `min:role_change` (mirror `leave_group`/`remove_member`). Unknown
     /// group ⇒ пустой вектор (caller просто ничего не шлёт).
+    /// ANNOUNCE-A5: credentials всех членов всех наших групп, кроме себя.
+    ///
+    /// Нужно затем, что после слима оппортунистическая отправка требует
+    /// подтянутого PQ-бандла адресата (`min_crypto::encrypt` солит ключ
+    /// адресом), а члены группы — это ровно тот список, кому мы обязаны уметь
+    /// написать: commit'ы, Welcome-relay, роли, блокировки. Иначе первый же
+    /// fan-out упирался бы в непривязанного соседа и молча пропускался.
+    pub fn all_other_member_credentials(&self) -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = self
+            .groups
+            .values()
+            .flat_map(|e| e.session.other_members_credentials())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn other_members_credentials(&self, group_id: &[u8]) -> Vec<Vec<u8>> {
         self.groups
             .get(group_id)
@@ -2310,6 +2338,28 @@ impl GroupRegistry {
     /// Tick prune expired pending-invites. Возвращает `[(source_hash,
     /// group_id), …]` для эмита `GroupMemberInviteFailed{reason="timeout"}`.
     /// Mirror handshake `gc_expired` pattern.
+    /// ANNOUNCE-A5: приглашения, которым пора повторить `kp_req`.
+    ///
+    /// Возвращает `(peer_dest, group_id)` для каждого pending-invite, чей
+    /// последний `kp_req` уходил не позже `interval_ms` назад, и сразу
+    /// отмечает попытку — вызывающий обязан отправить. Повтор безвреден по
+    /// конструкции: `kp_req` это запрос без состояния, а дубль ответа
+    /// обслуживается как свежий (SIM-FIND-4).
+    pub fn pending_invites_due(
+        &mut self,
+        now_ms: i64,
+        interval_ms: i64,
+    ) -> Vec<([u8; ADDRESS_LEN], Vec<u8>)> {
+        let mut due = Vec::new();
+        for (peer, invite) in self.pending_invites.iter_mut() {
+            if now_ms.saturating_sub(invite.last_kp_req_ms) >= interval_ms {
+                invite.last_kp_req_ms = now_ms;
+                due.push((*peer, invite.group_id.clone()));
+            }
+        }
+        due
+    }
+
     pub fn gc_expired_pending(&mut self, now_ms: i64) -> Vec<([u8; ADDRESS_LEN], Vec<u8>)> {
         let mut expired = Vec::new();
         self.pending_invites.retain(|source, invite| {

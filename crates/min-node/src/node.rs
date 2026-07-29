@@ -193,6 +193,28 @@ const RATCHET_LINK_TTL: Duration = Duration::from_secs(10);
 /// `relay::LR_RELAY_DEDUP_TTL` (500ms), иначе relay-dedup съест ре-send.
 const LR_ANNOUNCE_RESEND_MIN_GAP: Duration = Duration::from_millis(600);
 
+/// ANNOUNCE-A5: сколько отправителей одновременно могут ждать своего бандла.
+/// Каждая запись — один расшифрованный LXMF (единицы КБ), и попасть в неё
+/// может только тот, чей адрес мы уже знаем из визитки. Потолок на случай
+/// потока от множества незнакомцев.
+const MAX_AWAITING_SENDER_BUNDLE: usize = 64;
+
+/// ANNOUNCE-A5: сколько оппортунистических отправок держим на одного адресата,
+/// пока тянется его бандл. Первый контакт — это единицы сообщений (kp_req,
+/// Welcome, первое app-сообщение группы); потолок нужен, чтобы очередь не
+/// росла, если бандл так и не приедет.
+const MAX_BLOCKED_SENDS_PER_PEER: usize = 8;
+
+/// ANNOUNCE-A5: как часто повторять `kp_req` по незакрытому приглашению.
+///
+/// Пять секунд — не «на всякий случай», а мерка первого контакта: он теперь
+/// начинается с подтяжки PQ-бандла (Link + ~6.9 КБ Resource'ом), и до её
+/// конца адресат не может проверить нашу подпись. Меньше — повтор уйдёт
+/// внутрь ещё идущей подтяжки; больше — создание группы будет выглядеть
+/// зависшим. Верхняя граница попыток — `PENDING_INVITE_TTL_MS` (1 ч), после
+/// чего `GroupMemberInviteFailed`.
+const KP_REQ_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
 /// SIM-FIND-6: база backoff'а LR-ретрансмита (1s/2s/4s, сумма 7s <
 /// [`RATCHET_LINK_TTL`]=10s — все попытки внутри LP-окна). Establishment-
 /// цепочка без ретрансмита теряла сессию на 10-30s от одного дропа LR/LP
@@ -355,6 +377,8 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     path_table: &PathTable,
     group_registry: &mut crate::group_session::GroupRegistry,
     lxmf: &crate::events::LxmfOutcome,
+    // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
+    blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
 ) -> bool {
     // Только meta-msg (content/title пустые) обрабатываем как group-meta.
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
@@ -398,8 +422,14 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
                     let signed_lxmf =
                         min_lxmf::build_kp_response(me, *recipient_dest, now_f64, &kp_bytes);
-                    send_opportunistic(transport, *recipient_dest, recipient_pub, &signed_lxmf)
-                        .await;
+                    send_opportunistic(
+                        transport,
+                        *recipient_dest,
+                        recipient_pub,
+                        &signed_lxmf,
+                        blocked_sends,
+                    )
+                    .await;
                     tracing::debug!(
                         peer = %hex::encode(recipient_dest),
                         "GROUP-FS F4: kp_resp sent opportunistic",
@@ -438,8 +468,14 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         now_f64,
                         &out.welcome_bytes,
                     );
-                    send_opportunistic(transport, *recipient_dest, recipient_pub, &signed_lxmf)
-                        .await;
+                    send_opportunistic(
+                        transport,
+                        *recipient_dest,
+                        recipient_pub,
+                        &signed_lxmf,
+                        blocked_sends,
+                    )
+                    .await;
                     tracing::debug!(
                         peer = %hex::encode(recipient_dest),
                         group = %hex::encode(&out.group_id),
@@ -472,7 +508,14 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                     };
                     let signed_lxmf =
                         min_lxmf::build_mls_commit(me, dest_hash, now_f64, &out.commit_bytes);
-                    send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
+                    send_opportunistic(
+                        transport,
+                        dest_hash,
+                        &member_pub,
+                        &signed_lxmf,
+                        blocked_sends,
+                    )
+                    .await;
                     tracing::debug!(
                         peer = %hex::encode(dest_hash),
                         group = %hex::encode(&out.group_id),
@@ -537,7 +580,14 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         &owner_pubkey,
                         &owner_sig,
                     );
-                    send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
+                    send_opportunistic(
+                        transport,
+                        dest_hash,
+                        &member_pub,
+                        &signed_lxmf,
+                        blocked_sends,
+                    )
+                    .await;
                     tracing::debug!(
                         relayer = %hex::encode(dest_hash),
                         target = %hex::encode(new_member_dest),
@@ -828,7 +878,14 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             ),
             (None, _) => min_lxmf::build_mls_welcome(me, dest_hash, now_f64, &relay.welcome_bytes),
         };
-        send_opportunistic(transport, dest_hash, &target_pub, &signed_lxmf).await;
+        send_opportunistic(
+            transport,
+            dest_hash,
+            &target_pub,
+            &signed_lxmf,
+            blocked_sends,
+        )
+        .await;
         tracing::debug!(
             target = %hex::encode(dest_hash),
             group = %hex::encode(group_id),
@@ -1167,7 +1224,14 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             return true;
         }
         let signed = min_lxmf::build_kp_request(me, scanner_dest, now_f64);
-        send_opportunistic(transport, scanner_dest, &recipient_pub, &signed).await;
+        send_opportunistic(
+            transport,
+            scanner_dest,
+            &recipient_pub,
+            &signed,
+            blocked_sends,
+        )
+        .await;
         tracing::debug!(
             source = %hex::encode(scanner_dest),
             group = %hex::encode(&group_id),
@@ -2046,9 +2110,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // пересобирается при смене статуса и используется ВСЕМИ announce-сайтами
     // (тик/propagation/PathRequest-reply/ResolveContact) ⇒ они байт-идентичны.
     // Источник статуса — Android ProfileStore (push после старта + при edit).
+    //
+    // ANNOUNCE-A5: пре-ключ в визитке — `None` (`prekey_len = 0`). Он весит
+    // 1568 Б при 175 Б самого announce, а нужен ровно тем, кто уже собрался
+    // нам писать, — то есть тем, кто и так тянет PQ-бандл (A3b кладёт пре-ключ
+    // в него). Периодически вещать его всей округе значило бы вернуть на
+    // провод девять десятых веса, который слайс и убирает.
     let mut profile_status = String::new();
-    let mut announce_app_data =
-        crate::profile::encode(&identity_name, &profile_status, Some(&my_mlkem_prekey));
+    let mut announce_app_data = crate::profile::encode(&identity_name, &profile_status, None);
 
     // C-S3 SEC-8 anti-replay: in-memory NonceTracker (10k/1h) + persist
     // в `nonce_journal`. На boot восстанавливаем кэш за TTL (загружен в
@@ -2139,6 +2208,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // обе фазы (ждём LP → ждём Resource): снаружи это одна операция «получить
     // PQ-ключи пира», и её исход тоже один.
     let mut bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull> = HashMap::new();
+    // ANNOUNCE-A5: расшифрованный LXMF от отправителя, чью личность ещё нечем
+    // проверить, — ждёт его PQ-бандла. Один слот на адрес (свежий вытесняет
+    // старый) и потолок на карту: это буфер первого контакта, а не очередь.
+    let mut awaiting_sender_bundle: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
+    // ANNOUNCE-A5: оппортунистические отправки, придержанные до подтяжки
+    // бандла адресата (шифровать нечем — ключ конверта солится адресом).
+    // Разбирается на `PqBundleBound`.
+    let mut blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
     // ANNOUNCE-A3b (сторона отвечающего): на каких Link'ах бандл уже отдан.
     // Повтор запроса на том же Link'е — идемпотентный no-op, а не вторая
     // передача 6.9 КБ: потерю чинит ARQ самого Resource'а, а не повторный
@@ -2186,6 +2263,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     }
     let mut group_pending_tick = tokio::time::interval(Duration::from_secs(60));
     group_pending_tick.tick().await; // skip immediate
+    let mut kp_req_retry_tick = tokio::time::interval(KP_REQ_RETRY_INTERVAL);
+    kp_req_retry_tick.tick().await; // skip immediate
     let mut path_retry_tick = tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
                                   // PQ-BODY-1 P1b: flush-тик очереди отложенных secure 1-1 сообщений.
@@ -2337,7 +2416,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         announce_app_data = crate::profile::encode(
                                                             &identity_name,
                                                             &profile_status,
-                                                            Some(&my_mlkem_prekey),
+                                                            None,
                                                         );
                                                         info!(
                                                             status_len = profile_status.len(),
@@ -2472,7 +2551,130 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         &mut group_registry,
                                                         &pathfinder_cfg,
                                                         &mut pq_link_state,
+                                                        &mut blocked_sends,
                                                     ).await;
+                                                }
+                                            }
+
+                                            _ = kp_req_retry_tick.tick() => {
+                                                // ANNOUNCE-A5: повтор kp_req по незакрытым
+                                                // приглашениям. Первое сообщение новому
+                                                // собеседнику заведомо не проверяется (он знает
+                                                // нас только по слим-визитке и сперва тянет наш
+                                                // бандл), поэтому одноразовый kp_req терял бы
+                                                // группу молча. Закрывает и старый carry
+                                                // `[F4-pending-invite-retry]`.
+                                                let now_ms = clock.unix_ms_i64();
+                                                let due = group_registry.pending_invites_due(
+                                                    now_ms,
+                                                    KP_REQ_RETRY_INTERVAL.as_millis() as i64,
+                                                );
+                                                let now_f64 = clock.unix_secs_f64();
+                                                for (peer_hash, group_id) in due {
+                                                    let Some(entry) = path_table.get(&peer_hash) else {
+                                                        continue;
+                                                    };
+                                                    let recipient_pub = entry.public_identity.clone();
+                                                    // A5: без бандла адресата конверт не откроется —
+                                                    // сперва подтяжка, kp_req уйдёт следующим тиком.
+                                                    if !recipient_pub.is_pq_bound() {
+                                                        if let PqReadiness::NeedsBundle(core_pub) =
+                                                            pq_readiness(&peer_hash, &path_table, &store)
+                                                        {
+                                                            initiate_bundle_pull(
+                                                                peer_hash, core_pub, &transport,
+                                                                &mut bundle_pulls,
+                                                            )
+                                                            .await;
+                                                        }
+                                                        continue;
+                                                    }
+                                                    let signed_lxmf =
+                                                        min_lxmf::build_kp_request(&me, peer_hash, now_f64);
+                                                    send_opportunistic(
+                                                        &transport, peer_hash, &recipient_pub, &signed_lxmf, &mut blocked_sends)
+                                                    .await;
+                                                    tracing::debug!(
+                                                        peer = %hex::encode(peer_hash),
+                                                        group = %hex::encode(&group_id),
+                                                        "A5: повтор kp_req по pending-invite"
+                                                    );
+                                                }
+
+                                                // ANNOUNCE-A5: у придержанных отправок должен
+                                                // быть свой двигатель. `send_opportunistic`
+                                                // умеет только придержать — карты подтяжек у
+                                                // него нет; если никто не тянет бандл, очередь
+                                                // лежит вечно (так и сломался QR-invite: сканер
+                                                // держал токен владельцу, а повода подтянуть у
+                                                // него не было — он ещё не член группы).
+                                                for peer in
+                                                    blocked_sends.keys().copied().collect::<Vec<_>>()
+                                                {
+                                                    match pq_readiness(&peer, &path_table, &store) {
+                                                        PqReadiness::NeedsBundle(core_pub) => {
+                                                            initiate_bundle_pull(
+                                                                peer, core_pub, &transport,
+                                                                &mut bundle_pulls,
+                                                            )
+                                                            .await;
+                                                        }
+                                                        // Пир привязан по другому поводу, а
+                                                        // очередь осталась — выпускаем её здесь
+                                                        // (арм `PqBundleBound` уже не сработает).
+                                                        PqReadiness::Bound(bound_pub) => {
+                                                            if let Some(queued) =
+                                                                blocked_sends.remove(&peer)
+                                                            {
+                                                                for wire in queued {
+                                                                    send_opportunistic(
+                                                                        &transport, peer, &bound_pub,
+                                                                        &wire, &mut blocked_sends,
+                                                                    )
+                                                                    .await;
+                                                                }
+                                                            }
+                                                        }
+                                                        // Путь к пиру потерян — держать нечего.
+                                                        PqReadiness::Unknown => {
+                                                            blocked_sends.remove(&peer);
+                                                        }
+                                                    }
+                                                }
+
+                                                // ANNOUNCE-A5: члены наших групп — это список
+                                                // тех, кому мы ОБЯЗАНЫ уметь написать
+                                                // оппортунистически (commit'ы, Welcome-relay,
+                                                // роли, блокировки), а после слима для этого
+                                                // нужен их PQ-бандл. Подтягиваем заранее и
+                                                // здесь же: иначе fan-out упирался бы в
+                                                // непривязанного соседа и молча пропускался, а
+                                                // повода подтянуть у нас бы не возникло —
+                                                // отправка сама себя отменяла бы.
+                                                // Список ограничен размером групп; подтяжка
+                                                // идемпотентна по пиру.
+                                                for cred in group_registry.all_other_member_credentials() {
+                                                    let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
+                                                        path_table.destinations().find_map(|(d, entry)| {
+                                                            (entry.public_identity.sign_pub_bytes().as_slice()
+                                                                == cred.as_slice())
+                                                            .then(|| (*d, entry.public_identity.clone()))
+                                                        });
+                                                    let Some((dest_hash, member_pub)) = resolved else {
+                                                        continue;
+                                                    };
+                                                    if member_pub.is_pq_bound() {
+                                                        continue;
+                                                    }
+                                                    if let PqReadiness::NeedsBundle(core_pub) =
+                                                        pq_readiness(&dest_hash, &path_table, &store)
+                                                    {
+                                                        initiate_bundle_pull(
+                                                            dest_hash, core_pub, &transport,
+                                                            &mut bundle_pulls,
+                                                        )
+                                                        .await;
+                                                    }
                                                 }
                                             }
 
@@ -2527,7 +2729,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             )
                                                         }
                                                     };
-                                                    send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf).await;
+                                                    send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends).await;
                                                     tracing::debug!(
                                                         peer = %hex::encode(dest_hash),
                                                         group = %hex::encode(&retry.group_id),
@@ -3460,6 +3662,31 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 );
                                                                             }
                                                                         }
+                                                                        // ANNOUNCE-A5: то же самое для LR подтяжки
+                                                                        // бандла. После слима первый контакт
+                                                                        // НАЧИНАЕТСЯ с него, и без ре-send'а
+                                                                        // потерянный LR стоил бы всего окна
+                                                                        // PQ_BUNDLE_PULL_TTL (30 с) молчания —
+                                                                        // ровно тот лаг, который SIM-FIND-9 убрал
+                                                                        // у handshake'а.
+                                                                        for bp in bundle_pulls.values_mut() {
+                                                                            if bp.peer == outcome.destination_hash
+                                                                                && matches!(
+                                                                                    bp.phase,
+                                                                                    BundlePullPhase::AwaitingLinkProof(_)
+                                                                                )
+                                                                                && rl_now.duration_since(bp.last_lr_sent)
+                                                                                    >= LR_ANNOUNCE_RESEND_MIN_GAP
+                                                                            {
+                                                                                transport.broadcast(bp.lr_wire.clone()).await;
+                                                                                bp.last_lr_sent = rl_now;
+                                                                                bp.created_at = rl_now;
+                                                                                info!(
+                                                                                    dest = %hex::encode(outcome.destination_hash),
+                                                                                    "A5: announce от peer'а — ре-send LR подтяжки бандла"
+                                                                                );
+                                                                            }
+                                                                        }
                                                                     }
                                                                     // SIM-FIND-9: непустая secure-очередь без
                                                                     // establishment вообще (in-flight LR истёк
@@ -3751,6 +3978,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                                             &path_table,
                                                                                                             &mut group_registry,
                                                                                                             &lxmf,
+                                                                                                            &mut blocked_sends,
                                                                                                         )
                                                                                                         .await;
                                                                                                     if !consumed {
@@ -3807,6 +4035,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     } else if is_resource_context(data.context)
                                                                         && resource_links.contains_key(&link_id)
                                                                     {
+                                                                        // ANNOUNCE-A5: признак снимаем ДО
+                                                                        // разбора — завершающая часть
+                                                                        // бандла удаляет запись
+                                                                        // `bundle_pulls` ниже, и проверка
+                                                                        // после неё выпустила бы наружу
+                                                                        // ровно один progress = 1.0, то
+                                                                        // есть мигающий прогресс-бар
+                                                                        // вместо ни одного.
+                                                                        let is_bundle_link =
+                                                                            bundle_pulls.contains_key(&link_id);
                                                                         let rctx =
                                                                             resource_links.get_mut(&link_id).unwrap();
                                                                         // RNS-C2-S3b: освежить link-RTT до route'а —
@@ -3868,11 +4106,102 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                             &mut pending_ratchet_links,
                                                                                             &mut bundle_pulls,
                                                                                             &mut pending_secure_send,
+                                                                                            &mut pending_secure_establish,
                                                                                             &events_tx,
                                                                                             &mut store,
                                                                                             &path_table,
                                                                                         )
                                                                                         .await;
+                                                                                        // ANNOUNCE-A5: шифровать
+                                                                                        // теперь есть чем — выпускаем
+                                                                                        // придержанные отправки
+                                                                                        // этому адресату (kp_req,
+                                                                                        // Welcome, app-сообщения
+                                                                                        // группы). Порядок сохранён.
+                                                                                        if let Some(queued) =
+                                                                                            blocked_sends.remove(&peer)
+                                                                                        {
+                                                                                            // Берём проверенную
+                                                                                            // identity ОТКУДА УГОДНО
+                                                                                            // (RAM либо диск): у пира
+                                                                                            // без прежней записи в
+                                                                                            // path-table привязка
+                                                                                            // легла только в store, и
+                                                                                            // чтение из RAM молча
+                                                                                            // выбросило бы очередь.
+                                                                                            let bound_pub =
+                                                                                                crate::pq_bundle_session::bound_identity(
+                                                                                                    &peer, &path_table, Some(&store),
+                                                                                                );
+                                                                                            if let Some(bp) = bound_pub {
+                                                                                                let n = queued.len();
+                                                                                                for wire in queued {
+                                                                                                    send_opportunistic(
+                                                                                                        &transport, peer, &bp,
+                                                                                                        &wire,
+                                                                                                        &mut blocked_sends,
+                                                                                                    )
+                                                                                                    .await;
+                                                                                                }
+                                                                                                info!(
+                                                                                                    peer = %hex::encode(peer),
+                                                                                                    count = n,
+                                                                                                    "A5: придержанные отправки выпущены после привязки"
+                                                                                                );
+                                                                                            }
+                                                                                        }
+                                                                                        // ANNOUNCE-A5: личность
+                                                                                        // доказана — разбираем
+                                                                                        // придержанное сообщение
+                                                                                        // этого отправителя заново.
+                                                                                        // Именно здесь окупается
+                                                                                        // придерживание: у групповой
+                                                                                        // меты и app-сообщений
+                                                                                        // повтора нет, и без
+                                                                                        // повторного разбора первое
+                                                                                        // сообщение от каждого
+                                                                                        // нового собеседника
+                                                                                        // терялось бы навсегда.
+                                                                                        if let Some(wire) =
+                                                                                            awaiting_sender_bundle.remove(&peer)
+                                                                                        {
+                                                                                            if let Some(lxmf) =
+                                                                                                crate::handlers::ingest_link_lxmf(
+                                                                                                    clock, &wire, &path_table,
+                                                                                                    Some(&store), &me,
+                                                                                                    background_delivery, None,
+                                                                                                )
+                                                                                            {
+                                                                                                let relay_pkts =
+                                                                                                    prepare_relay_packets(
+                                                                                                        clock, &lxmf, &store, &me,
+                                                                                                    );
+                                                                                                let consumed =
+                                                                                                    handle_incoming_group_meta(
+                                                                                                        clock, &events_tx,
+                                                                                                        &mut store, &me,
+                                                                                                        &transport, &path_table,
+                                                                                                        &mut group_registry,
+                                                                                                        &lxmf,
+                                                                                                        &mut blocked_sends,
+                                                                                                    )
+                                                                                                    .await;
+                                                                                                if !consumed {
+                                                                                                    emit_lxmf_or_apply_receipt(
+                                                                                                        clock, &events_tx,
+                                                                                                        &store, &me, lxmf,
+                                                                                                    );
+                                                                                                }
+                                                                                                broadcast_relay_packets(
+                                                                                                    relay_pkts, &transport,
+                                                                                                )
+                                                                                                .await;
+                                                                                                info!(
+                                                                                                    peer = %hex::encode(peer),
+                                                                                                    "A5: придержанное сообщение разобрано после привязки"
+                                                                                                );
+                                                                                            }
+                                                                                        }
                                                                                     }
                                                                                     Err(e) => {
                                                                                         warn!(
@@ -3962,6 +4291,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     &path_table,
                                                                                     &mut group_registry,
                                                                                     &lxmf,
+                                                                                    &mut blocked_sends,
                                                                                 )
                                                                                 .await;
                                                                                 if !consumed {
@@ -4035,11 +4365,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         // MSGR-ATTACH-progress-rx: эмит после каждого
                                                                         // продвигающего part'а. UI ключует placeholder
                                                                         // по rhash_hex.
+                                                                        //
+                                                                        // ANNOUNCE-A5: подтяжка PQ-бандла едет тем же
+                                                                        // Resource'ом (6.9 КБ = 17 частей), но это не
+                                                                        // пользовательская передача — как и сами
+                                                                        // `PqBundleBound`/`PqBundleFailed`, она не
+                                                                        // имеет FFI-зеркала (A3b). До слима бандл
+                                                                        // тянули редко, после — при КАЖДОМ первом
+                                                                        // контакте, и UI рисовал бы фантомный
+                                                                        // прогресс-бар «принимаю файл» на каждого
+                                                                        // нового собеседника.
                                                                         if let Some((rh, p)) = r.incoming_progress {
-                                                                            emit(&events_tx,
-                                                                                NodeEvent::ResourceReceiveProgress {
-                                                                                    rhash_hex: rh, progress: p,
-                                                                                });
+                                                                            if !is_bundle_link {
+                                                                                emit(&events_tx,
+                                                                                    NodeEvent::ResourceReceiveProgress {
+                                                                                        rhash_hex: rh, progress: p,
+                                                                                    });
+                                                                            }
                                                                         }
                                                                     } else {
                                                                         let ld_outcome = handle_incoming_link_data(
@@ -4205,6 +4547,28 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 "PROOF send_to failed");
                                                                         }
                                                                     }
+                                                                    // ANNOUNCE-A5: отправитель известен только
+                                                                    // core-only ⇒ подпись проверить нечем.
+                                                                    // Тянем его бандл; сообщение не принято и
+                                                                    // не подтверждено, поэтому повтор придёт
+                                                                    // сам и проверится штатно.
+                                                                    if let Some((src, wire)) = outcome.needs_bundle {
+                                                                        if awaiting_sender_bundle.len()
+                                                                            < MAX_AWAITING_SENDER_BUNDLE
+                                                                            || awaiting_sender_bundle.contains_key(&src)
+                                                                        {
+                                                                            awaiting_sender_bundle.insert(src, wire);
+                                                                        }
+                                                                        if let PqReadiness::NeedsBundle(core_pub) =
+                                                                            pq_readiness(&src, &path_table, &store)
+                                                                        {
+                                                                            initiate_bundle_pull(
+                                                                                src, core_pub, &transport,
+                                                                                &mut bundle_pulls,
+                                                                            )
+                                                                            .await;
+                                                                        }
+                                                                    }
                                                                     // FT-net4 bug-2/7 (M4): входящее ушло в sealed
                                                                     // spool (locked-DEK, фон) ⇒ контент-less нотиф-
                                                                     // event. Взаимоисключимо с outcome.lxmf (при
@@ -4228,6 +4592,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             &path_table,
                                                                             &mut group_registry,
                                                                             &lxmf,
+                                                                            &mut blocked_sends,
                                                                         )
                                                                         .await;
                                                                         if !consumed {
@@ -4815,6 +5180,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     // ожидание Resource'а с ответом.
                                                                     let peer = pull.peer;
                                                                     let created_at = pull.created_at;
+                                                                    // A5: LR переносим в новую запись — фаза
+                                                                    // сменилась, но пир тот же, и ре-send на его
+                                                                    // announce остаётся осмысленным ровно до
+                                                                    // прихода бандла.
+                                                                    let lr_wire = pull.lr_wire;
+                                                                    let last_lr_sent = pull.last_lr_sent;
                                                                     match pull.phase {
                                                                     // Дубль LP на уже поднятом Link'е (responder
                                                                     // идемпотентен, SIM-FIND-4): запрос уже
@@ -4827,6 +5198,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 created_at,
                                                                                 phase:
                                                                                     BundlePullPhase::AwaitingBundle,
+                                                                                lr_wire,
+                                                                                last_lr_sent,
                                                                             },
                                                                         );
                                                                         tracing::debug!(
@@ -4887,6 +5260,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     created_at,
                                                                                     phase:
                                                                                         BundlePullPhase::AwaitingBundle,
+                                                                                    lr_wire,
+                                                                                    last_lr_sent,
                                                                                 },
                                                                             );
                                                                             info!(
@@ -5198,15 +5573,27 @@ async fn initiate_ratchet_link<T: Transport>(
             "SIM-FIND-9: снят осиротевший PendingInitiator (LR умер по TTL)"
         );
     }
-    if let Err(e) = ratchet_registry.start_initiator(dest_hash, me) {
-        emit(
-            events_tx,
-            NodeEvent::SecureSessionFailed {
-                dest_hash,
-                reason: format!("start_initiator: {e}"),
-            },
-        );
-        return;
+    match ratchet_registry.start_initiator(dest_hash, me) {
+        Ok(crate::ratchet_session::StartInitiator::Started) => {}
+        Ok(crate::ratchet_session::StartInitiator::AlreadyInFlight) => {
+            // ANNOUNCE-A5: не отказ, а «уже поднимается». Второй LR тут
+            // означал бы второй handshake к тому же пиру.
+            tracing::debug!(
+                dest = %hex::encode(dest_hash),
+                "handshake уже в полёте — повторный establish пропущен"
+            );
+            return;
+        }
+        Err(e) => {
+            emit(
+                events_tx,
+                NodeEvent::SecureSessionFailed {
+                    dest_hash,
+                    reason: format!("start_initiator: {e}"),
+                },
+            );
+            return;
+        }
     }
     let built_lr =
         crate::link_initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
@@ -5260,13 +5647,17 @@ async fn initiate_bundle_pull<T: Transport>(
     }
     let built = crate::link_initiator::build_direct_link_request(dest_hash, peer_pub.to_bytes());
     let link_id = built.pending.expected_link_id;
-    transport.broadcast(built.lr.to_bytes()).await;
+    let lr_wire = built.lr.to_bytes();
+    transport.broadcast(lr_wire.clone()).await;
+    let sent_at = tokio::time::Instant::now();
     bundle_pulls.insert(
         link_id,
         BundlePull {
             peer: dest_hash,
-            created_at: tokio::time::Instant::now(),
+            created_at: sent_at,
             phase: BundlePullPhase::AwaitingLinkProof(Box::new(built.pending)),
+            lr_wire,
+            last_lr_sent: sent_at,
         },
     );
     info!(
@@ -5367,13 +5758,19 @@ async fn resume_send_after_bundle<T: Transport>(
     pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     pending_secure_send: &mut HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
+    pending_secure_establish: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     events_tx: &Option<EventSink>,
     store: &mut min_store::Store,
     path_table: &PathTable,
 ) {
-    let waiting = pending_secure_send
-        .get(&peer)
-        .is_some_and(|q| !q.is_empty())
+    // Ждущим считается и явная команда `EstablishSecureSession` (A5): у неё
+    // нет ни сообщения в RAM-очереди, ни строки в outbox'е, но сессию просили
+    // поднять — и просьба переживает подтяжку бандла.
+    let explicit = pending_secure_establish.remove(&peer).is_some();
+    let waiting = explicit
+        || pending_secure_send
+            .get(&peer)
+            .is_some_and(|q| !q.is_empty())
         || store.outbox_has_unacked(peer).unwrap_or(false);
     if !waiting {
         return;
@@ -6365,6 +6762,8 @@ async fn handle_command<T: Transport>(
     group_registry: &mut crate::group_session::GroupRegistry,
     pathfinder_cfg: &PathfinderConfig,
     pq_link_state: &mut crate::pq_link::PqLinkState,
+    // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
+    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
 ) {
     match cmd {
         NodeCommand::SendLxmf {
@@ -6929,13 +7328,25 @@ async fn handle_command<T: Transport>(
                 true,
             )
             .await;
-            if started == SecureEstablishStart::Unknown {
-                broadcast_path_request(dest_hash, transport).await;
-                pending_secure_establish.insert(dest_hash, tokio::time::Instant::now());
-                info!(
-                    dest = %hex::encode(dest_hash),
-                    "A-S4c2-miss-resume: no path — PathRequest broadcast, ждём resolve"
-                );
+            match started {
+                SecureEstablishStart::Unknown => {
+                    broadcast_path_request(dest_hash, transport).await;
+                    pending_secure_establish.insert(dest_hash, tokio::time::Instant::now());
+                    info!(
+                        dest = %hex::encode(dest_hash),
+                        "A-S4c2-miss-resume: no path — PathRequest broadcast, ждём resolve"
+                    );
+                }
+                // ANNOUNCE-A5: подтяжка началась — ЗАПОМИНАЕМ, что handshake
+                // ждут. Без этой строки явная команда «подними сессию»
+                // терялась на подтяжке: возобновление после `PqBundleBound`
+                // судит по ЖДУЩЕЙ ОТПРАВКЕ, а у команды без сообщения её нет.
+                // До слима случай был недостижим — пир приезжал проверенным
+                // в толстой визитке, и подтяжки не случалось вовсе.
+                SecureEstablishStart::BundlePull => {
+                    pending_secure_establish.insert(dest_hash, tokio::time::Instant::now());
+                }
+                SecureEstablishStart::RatchetLink => {}
             }
         }
         NodeCommand::RequestPqBundle { dest_hash } => {
@@ -7064,7 +7475,14 @@ async fn handle_command<T: Transport>(
             let recipient_pub = path_entry.public_identity.clone();
             let now_f64 = clock.unix_secs_f64();
             let signed_lxmf = min_lxmf::build_read_receipt(me, peer_hash, now_f64, read_to_f64);
-            send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
+            send_opportunistic(
+                transport,
+                peer_hash,
+                &recipient_pub,
+                &signed_lxmf,
+                blocked_sends,
+            )
+            .await;
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
                 read_to_f64,
@@ -7141,7 +7559,14 @@ async fn handle_command<T: Transport>(
             let now_f64 = clock.unix_secs_f64();
             let signed_lxmf =
                 min_lxmf::build_reaction(me, peer_hash, now_f64, target_ts_f64, &emoji);
-            send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
+            send_opportunistic(
+                transport,
+                peer_hash,
+                &recipient_pub,
+                &signed_lxmf,
+                blocked_sends,
+            )
+            .await;
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
                 target_ts_f64,
@@ -7165,7 +7590,14 @@ async fn handle_command<T: Transport>(
             let recipient_pub = path_entry.public_identity.clone();
             let now_f64 = clock.unix_secs_f64();
             let signed_lxmf = min_lxmf::build_typing(me, peer_hash, now_f64);
-            send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
+            send_opportunistic(
+                transport,
+                peer_hash,
+                &recipient_pub,
+                &signed_lxmf,
+                blocked_sends,
+            )
+            .await;
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
                 "SendTyping: sent opportunistic",
@@ -7190,7 +7622,14 @@ async fn handle_command<T: Transport>(
             let recipient_pub = path_entry.public_identity.clone();
             let now_f64 = clock.unix_secs_f64();
             let signed_lxmf = min_lxmf::build_screen_policy(me, peer_hash, now_f64, no_screenshot);
-            send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
+            send_opportunistic(
+                transport,
+                peer_hash,
+                &recipient_pub,
+                &signed_lxmf,
+                blocked_sends,
+            )
+            .await;
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
                 no_screenshot,
@@ -7213,7 +7652,14 @@ async fn handle_command<T: Transport>(
             let recipient_pub = path_entry.public_identity.clone();
             let now_f64 = clock.unix_secs_f64();
             let signed_lxmf = min_lxmf::build_screenshot_taken(me, peer_hash, now_f64);
-            send_opportunistic(transport, peer_hash, &recipient_pub, &signed_lxmf).await;
+            send_opportunistic(
+                transport,
+                peer_hash,
+                &recipient_pub,
+                &signed_lxmf,
+                blocked_sends,
+            )
+            .await;
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
                 "SendScreenshotTaken: sent opportunistic",
@@ -7334,7 +7780,14 @@ async fn handle_command<T: Transport>(
                 };
                 let recipient_pub = path_entry.public_identity.clone();
                 let signed_lxmf = min_lxmf::build_kp_request(me, *peer_hash, now_f64);
-                send_opportunistic(transport, *peer_hash, &recipient_pub, &signed_lxmf).await;
+                send_opportunistic(
+                    transport,
+                    *peer_hash,
+                    &recipient_pub,
+                    &signed_lxmf,
+                    blocked_sends,
+                )
+                .await;
                 tracing::debug!(
                     peer = %hex::encode(peer_hash),
                     group = %hex::encode(&group_id),
@@ -7400,6 +7853,10 @@ async fn handle_command<T: Transport>(
             // entries, где полная identity сохранена с announce'а
             // (mirror F4 source_resolved паттерн node.rs:200-205).
             let mut wire_sent: usize = 0;
+            // ANNOUNCE-A5: сколько получателей ждут своего PQ-бандла. Их копии
+            // придержаны и уедут на `PqBundleBound` — это «в очереди», а не
+            // «доставлено» и не «не дошло».
+            let mut held: usize = 0;
             for cred in &recipients {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                     path_table.destinations().find_map(|(d, entry)| {
@@ -7416,8 +7873,19 @@ async fn handle_command<T: Transport>(
                 };
                 let signed_lxmf =
                     min_lxmf::build_mls_app_msg(me, dest_hash, now_f64, &group_id, &ciphertext);
-                send_opportunistic(transport, dest_hash, &recipient_pub, &signed_lxmf).await;
-                wire_sent += 1;
+                if send_opportunistic(
+                    transport,
+                    dest_hash,
+                    &recipient_pub,
+                    &signed_lxmf,
+                    blocked_sends,
+                )
+                .await
+                {
+                    wire_sent += 1;
+                } else {
+                    held += 1;
+                }
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
                     group = %hex::encode(&group_id),
@@ -7428,6 +7896,11 @@ async fn handle_command<T: Transport>(
                 SendStatus::Delivered {
                     kind: ProofKind::Packet,
                 }
+            } else if held > 0 {
+                // A5: ни одна копия не ушла, но и не потеряна — все получатели
+                // ждут подтяжки бандла. Сказать `Delivered` было бы враньём в
+                // сторону UI, `Failed` — враньём в другую.
+                SendStatus::Queued
             } else {
                 SendStatus::Failed {
                     reason: "all members unreachable (no paths)".into(),
@@ -7506,7 +7979,14 @@ async fn handle_command<T: Transport>(
             };
             let recipient_pub = path_entry.public_identity.clone();
             let signed_lxmf = min_lxmf::build_kp_request(me, member_dest_hash, now_f64);
-            send_opportunistic(transport, member_dest_hash, &recipient_pub, &signed_lxmf).await;
+            send_opportunistic(
+                transport,
+                member_dest_hash,
+                &recipient_pub,
+                &signed_lxmf,
+                blocked_sends,
+            )
+            .await;
             tracing::debug!(
                 peer = %hex::encode(member_dest_hash),
                 group = %hex::encode(group_id),
@@ -7554,7 +8034,14 @@ async fn handle_command<T: Transport>(
                 };
                 let signed_lxmf =
                     min_lxmf::build_mls_commit(me, dest_hash, now_f64, &outcome.commit_bytes);
-                send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
+                send_opportunistic(
+                    transport,
+                    dest_hash,
+                    &member_pub,
+                    &signed_lxmf,
+                    blocked_sends,
+                )
+                .await;
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
                     group = %hex::encode(&group_id),
@@ -7587,7 +8074,14 @@ async fn handle_command<T: Transport>(
                 .find_map(|(d, entry)| (*d == kicked_dest).then(|| entry.public_identity.clone()));
             if let Some(target_pub) = kicked_pub {
                 let signed_lxmf = min_lxmf::build_mls_kicked(me, kicked_dest, now_f64, &group_id);
-                send_opportunistic(transport, kicked_dest, &target_pub, &signed_lxmf).await;
+                send_opportunistic(
+                    transport,
+                    kicked_dest,
+                    &target_pub,
+                    &signed_lxmf,
+                    blocked_sends,
+                )
+                .await;
                 tracing::debug!(
                     target = %hex::encode(kicked_dest),
                     group = %hex::encode(&group_id),
@@ -7642,7 +8136,14 @@ async fn handle_command<T: Transport>(
                     continue;
                 };
                 let signed_lxmf = min_lxmf::build_mls_left(me, dest_hash, now_f64, &group_id);
-                send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
+                send_opportunistic(
+                    transport,
+                    dest_hash,
+                    &member_pub,
+                    &signed_lxmf,
+                    blocked_sends,
+                )
+                .await;
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
                     group = %hex::encode(&group_id),
@@ -7667,6 +8168,7 @@ async fn handle_command<T: Transport>(
                 transport,
                 store,
                 events_tx,
+                blocked_sends,
             )
             .await;
         }
@@ -7686,6 +8188,7 @@ async fn handle_command<T: Transport>(
                 transport,
                 store,
                 events_tx,
+                blocked_sends,
             )
             .await;
         }
@@ -7726,7 +8229,14 @@ async fn handle_command<T: Transport>(
             };
             let recipient_pub = path_entry.public_identity.clone();
             let signed = min_lxmf::build_qr_invite(me, inviter_dest_hash, now_f64, &token);
-            send_opportunistic(transport, inviter_dest_hash, &recipient_pub, &signed).await;
+            send_opportunistic(
+                transport,
+                inviter_dest_hash,
+                &recipient_pub,
+                &signed,
+                blocked_sends,
+            )
+            .await;
             // GROUP-ROLES S6b: TOFU-pin. Запоминаем inviter как доверенного
             // welcome-owner'а — входящий Welcome с self-certifying anchor
             // должен вывести owner_dest == этот inviter, иначе fail-closed drop
@@ -7801,7 +8311,14 @@ async fn handle_command<T: Transport>(
                             &target_dest_hash,
                             role_byte,
                         );
-                        send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
+                        send_opportunistic(
+                            transport,
+                            dest_hash,
+                            &member_pub,
+                            &signed_lxmf,
+                            blocked_sends,
+                        )
+                        .await;
                         tracing::debug!(
                             peer = %hex::encode(dest_hash),
                             group = %hex::encode(&group_id),
@@ -7879,6 +8396,8 @@ async fn dispatch_member_block<T: Transport>(
     transport: &T,
     store: &mut min_store::Store,
     events_tx: &Option<EventSink>,
+    // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
+    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
 ) {
     let actor_dest = lxmf_dest_hash_of(&me.public());
     let actor_identity = me.public().hash();
@@ -7953,7 +8472,14 @@ async fn dispatch_member_block<T: Transport>(
             &member_dest_hash,
             blocked,
         );
-        send_opportunistic(transport, dest_hash, &member_pub, &signed_lxmf).await;
+        send_opportunistic(
+            transport,
+            dest_hash,
+            &member_pub,
+            &signed_lxmf,
+            blocked_sends,
+        )
+        .await;
         tracing::debug!(
             peer = %hex::encode(dest_hash),
             group = %hex::encode(&group_id),
@@ -9114,7 +9640,33 @@ async fn send_opportunistic<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     recipient_pub: &PublicIdentity,
     signed_lxmf: &[u8],
-) {
+    blocked: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+) -> bool {
+    // ANNOUNCE-A5, fail-closed: адресату, известному только по слим-визитке,
+    // отправить нельзя ФИЗИЧЕСКИ, а не «нежелательно». `min_crypto::encrypt`
+    // солит HKDF значением `recipient.hash()`, и у core-only identity это хеш
+    // core-ключей, а не адрес: получатель солит своим настоящим хешем и
+    // получает другой ключ ⇒ AEAD-тег не сходится. До A5 такого состояния не
+    // существовало (ключи приезжали в визитке), поэтому проверки не было —
+    // и без неё каждый такой вызов клал в эфир заведомо не открываемый пакет.
+    // Кто может — тянет бандл и повторяет (см. тик повтора `kp_req`).
+    if !recipient_pub.is_pq_bound() {
+        // Придерживаем: у оппортунистических потоков (групповая мета,
+        // app-сообщения группы, квитанции) повтора нет вообще, и «пропустить»
+        // значило бы терять первое сообщение каждому новому собеседнику —
+        // то есть приглашение в группу. Очередь разбирается на
+        // `PqBundleBound`, когда шифровать станет чем.
+        let q = blocked.entry(dest_hash).or_default();
+        if q.len() < MAX_BLOCKED_SENDS_PER_PEER {
+            q.push(signed_lxmf.to_vec());
+        }
+        tracing::debug!(
+            dest_hash = %hex::encode(dest_hash),
+            held = q.len(),
+            "A5: адресат без PQ-бандла — отправка придержана до привязки"
+        );
+        return false;
+    }
     let envelope = min_crypto::encrypt(recipient_pub, signed_lxmf);
     let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
     // Observability (silent-drop класс, ср. HDLC frame-loss): broadcast
@@ -9129,6 +9681,7 @@ async fn send_opportunistic<T: Transport>(
             "opportunistic hint reached 0 peers (best-effort, no reliable path used)"
         );
     }
+    true
 }
 
 #[cfg(test)]

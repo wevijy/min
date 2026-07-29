@@ -53,7 +53,7 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
     let a_lxmf = Destination::single_input(&a_id.public(), "lxmf", &["delivery"]).unwrap();
     let b_lxmf = Destination::single_input(&b_id.public(), "lxmf", &["delivery"]).unwrap();
     let c_lxmf = Destination::single_input(&c_id.public(), "lxmf", &["delivery"]).unwrap();
-    let a_hash = a_id.public().hash();
+    let a_dest = a_lxmf.hash;
     let c_dest = c_lxmf.hash;
 
     // B = relay-нода: BLE (к A) + TCP-server (к C) одновременно.
@@ -142,11 +142,9 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
     let saw_a = async {
         loop {
             match evc_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived { identity_hash, .. })
-                    if identity_hash == a_hash =>
-                {
-                    break
-                }
+                Some(NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                }) if destination_hash == a_dest => break,
                 Some(_) => continue,
                 None => panic!("C events закрылся до A-announce (relay не дошёл)"),
             }

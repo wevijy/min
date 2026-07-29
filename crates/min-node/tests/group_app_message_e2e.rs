@@ -52,7 +52,6 @@ async fn group_app_message_2node_loopback() {
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-    let alice_id_hash = alice.public().hash();
     let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
 
@@ -116,11 +115,9 @@ async fn group_app_message_2node_loopback() {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             match evb_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived { identity_hash, .. })
-                    if identity_hash == alice_id_hash =>
-                {
-                    break
-                }
+                Some(NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                }) if destination_hash == alice_dest_hash => break,
                 Some(_) => continue,
                 None => panic!("bob events закрыты до alice-announce"),
             }

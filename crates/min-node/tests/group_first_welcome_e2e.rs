@@ -51,7 +51,6 @@ async fn group_create_kp_welcome_2node_loopback() {
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-    let alice_id_hash = alice.public().hash();
     let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
 
@@ -85,9 +84,9 @@ async fn group_create_kp_welcome_2node_loopback() {
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
             match ev {
-                NodeEvent::AnnounceReceived { identity_hash, .. }
-                    if identity_hash == alice_id_hash =>
-                {
+                NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } if destination_hash == alice_dest_hash => {
                     let _ = b_tx.send(BMsg::AliceAnnounced).await;
                 }
                 NodeEvent::GroupCreated { group_id, .. } => {

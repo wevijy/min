@@ -117,13 +117,20 @@ pub async fn resolve_via_path_request(
                     );
                     continue;
                 }
+                // ANNOUNCE-A5: одноразовая CLI-команда работает поверх голого
+                // TCP-клиента — ни `PathTable`, ни store'а под рукой нет,
+                // значит и ML-DSA-ключа адресата тоже (`None`). Проверяется
+                // только подпись, адрес остаётся непроверенным: мы получаем
+                // core-ключи для классического пути (`min_crypto::encrypt` у
+                // вызывающего), а не доказательство личности. Secure-путь этой
+                // веткой не пользуется — он идёт через `node_loop`, где бандл
+                // подтягивается лениво (A4).
                 let verified = announce
-                    .verify()
+                    .verify(None)
                     .map_err(|e| anyhow::anyhow!("path-response announce.verify: {e}"))?;
                 info!(
                     is_path_response = announce.is_path_response,
                     hops = announce.hops,
-                    identity = %verified.hex_hash(),
                     "path-response received",
                 );
                 return Ok(verified);

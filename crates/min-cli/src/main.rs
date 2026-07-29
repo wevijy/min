@@ -358,7 +358,11 @@ async fn listen(server: String, seconds: u64) -> Result<()> {
         };
 
         match client.recv_announce(recv_timeout).await {
-            Ok(Some(packet)) => match packet.verify() {
+            // ANNOUNCE-A5: `min listen` — наблюдательный режим без store'а и
+            // path-table'а, проверять адрес нечем (`None`). Печатаемый
+            // `identity` — хеш core-ключей визитки, НЕ адрес: адрес рядом,
+            // в `destination`.
+            Ok(Some(packet)) => match packet.verify(None) {
                 Ok(public_identity) => {
                     let relay = match packet.transport_id {
                         Some(tid) => format!(" via {} (hops={})", hex::encode(tid), packet.hops),

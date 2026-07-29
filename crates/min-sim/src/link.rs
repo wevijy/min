@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn per_fragment_loss_grows_with_len() {
-        // frag_payload=180: 180B = 1 фрагмент, 360B = 2, 5428B (PQ-announce) = 31.
+        // frag_payload=180: 180B = 1 фрагмент, 360B = 2, 187B (A5-announce) = 2.
         let loss = LossModel::PerFragment {
             frag_payload: 180,
             p_frag: 0.02,

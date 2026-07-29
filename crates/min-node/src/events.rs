@@ -47,7 +47,10 @@ pub enum NodeEvent {
     /// Полученный verified announce.
     AnnounceReceived {
         destination_hash: [u8; ADDRESS_LEN],
-        identity_hash: [u8; ADDRESS_LEN],
+        /// ANNOUNCE-A5: `Some` только у пира с подтянутым PQ-бандлом — см.
+        /// [`AnnounceOutcome::identity_hash`]. Идентификатор пира —
+        /// `destination_hash`.
+        identity_hash: Option<[u8; ADDRESS_LEN]>,
         /// Reference RNS app_data — обычно имя узла в UTF-8.
         app_data: Vec<u8>,
     },
@@ -813,7 +816,13 @@ pub struct ProofOutcome {
 #[derive(Debug, Clone)]
 pub struct AnnounceOutcome {
     pub destination_hash: [u8; ADDRESS_LEN],
-    pub identity_hash: [u8; ADDRESS_LEN],
+    /// ANNOUNCE-A5: хеш **проверенной** identity пира — `Some` только если его
+    /// PQ-бандл уже подтянут (A3b/A4). Слим-визитка ML-DSA-ключа не несёт, а
+    /// без него адрес не пересчитывается: у core-only identity `hash()` даёт
+    /// хеш core-ключей той же ширины — не-адрес, который компилятор не отличит
+    /// (класс A1). Идентификатор пира здесь один и всегда есть —
+    /// `destination_hash`.
+    pub identity_hash: Option<[u8; ADDRESS_LEN]>,
     pub app_data: Vec<u8>,
 }
 
@@ -828,6 +837,17 @@ pub struct DataOutcome {
     /// node.rs эмитит контент-less `BackgroundMessageSpooled` ⇒ FGS-нотиф
     /// «новое сообщение» пока приложение свёрнуто. `None` ⇒ не спулилось.
     pub spooled_sender: Option<[u8; ADDRESS_LEN]>,
+    /// ANNOUNCE-A5: отправитель известен только core-only ⇒ его подпись
+    /// проверить нечем, и сообщение НЕ принято (ни proof'а, ни inbox'а).
+    /// `Some((source_hash, lxmf_wire))` — чей PQ-бандл надо подтянуть и сам
+    /// расшифрованный LXMF, чтобы разобрать его ЗАНОВО после привязки.
+    ///
+    /// Wire придержан намеренно: у большинства оппортунистических потоков
+    /// (групповая мета, app-сообщения группы, квитанции, реакции) повтора нет
+    /// вообще — они отправляются один раз. Полагаться на повтор значило бы
+    /// терять ровно первое сообщение от каждого нового собеседника, а это как
+    /// раз приглашение в группу.
+    pub needs_bundle: Option<([u8; ADDRESS_LEN], Vec<u8>)>,
 }
 
 #[derive(Debug, Clone)]

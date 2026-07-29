@@ -122,7 +122,10 @@ fn lifecycle_start_announce_recv_stop_restart() {
             } = ev
             {
                 assert_eq!(app_data, "bob-mobile");
-                assert_eq!(identity_hash_hex.len(), ADDRESS_LEN * 2);
+                // ANNOUNCE-A5: визитка незнакомца не даёт проверенной
+                // identity — её принесёт PQ-бандл, а его здесь никто не
+                // запрашивал. Контакт идентифицирует адрес, он есть всегда.
+                assert!(identity_hash_hex.is_none());
                 assert_eq!(destination_hash_hex.len(), ADDRESS_LEN * 2);
                 got_announce = true;
                 break;
@@ -549,10 +552,17 @@ fn send_lxmf_to_known_peer_emits_receipts() {
         assert!(!send_id.is_empty(), "send_id must be non-empty");
 
         // 3) Bob получает Queued + Sending receipt'ы.
+        //
+        // ANNOUNCE-A5: между ними теперь ЛЕГИТИМНО стоит первый контакт —
+        // подтяжка PQ-бандла (Link + Resource) и только затем handshake. В
+        // поток событий попадают `LinkEstablished`/`AnnounceReceived`/
+        // `SecureSessionEstablished`, поэтому «шесть событий» перестало быть
+        // осмысленным бюджетом: ждём по СМЫСЛУ (оба receipt'а) с общим
+        // дедлайном, а не по количеству чужих событий.
         let mut bob_got_queued = false;
         let mut bob_got_sending = false;
-        for _ in 0..6 {
-            let ev = recv_with_timeout(&bob, Duration::from_secs(2))
+        for _ in 0..40 {
+            let ev = recv_with_timeout(&bob, Duration::from_secs(5))
                 .await
                 .expect("bob recv timeout (queued/sending)");
             if let NodeEvent::SendReceipt {

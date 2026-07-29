@@ -121,7 +121,6 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     let alice_priv: [u8; 64] = *alice.private_bytes();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-    let alice_id_hash = alice.public().hash();
     let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
     let alice_db = tmp_db("a-resume");
@@ -151,9 +150,9 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
             match ev {
-                NodeEvent::AnnounceReceived { identity_hash, .. }
-                    if identity_hash == alice_id_hash =>
-                {
+                NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } if destination_hash == alice_dest_hash => {
                     let _ = b_tx.send(B2Msg::AliceAnnounced).await;
                 }
                 NodeEvent::SecureSessionEstablished { dest_hash, role } => {
@@ -412,7 +411,6 @@ async fn restore_lr_with_bad_fingerprint_emits_session_desync_detected() {
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-    let alice_id_hash = alice.public().hash();
     let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
     // Захватить long-term public до move bob в ctx_b — нужен для restore-LR.
@@ -445,9 +443,9 @@ async fn restore_lr_with_bad_fingerprint_emits_session_desync_detected() {
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
             match ev {
-                NodeEvent::AnnounceReceived { identity_hash, .. }
-                    if identity_hash == alice_id_hash =>
-                {
+                NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } if destination_hash == alice_dest_hash => {
                     let _ = b_tx.send(BMsg::AliceAnnounced).await;
                 }
                 NodeEvent::SecureSessionEstablished { dest_hash, role } => {

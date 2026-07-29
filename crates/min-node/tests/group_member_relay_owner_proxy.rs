@@ -188,6 +188,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         &bob_path,
         &mut bob_reg,
         &outcome,
+        &mut Default::default(),
     )
     .await;
     assert!(handled, "relay arm matched");
@@ -253,6 +254,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         &carol_path,
         &mut carol_reg,
         &carol_outcome,
+        &mut Default::default(),
     )
     .await;
     assert!(handled, "Carol mls_welcome arm matched");
@@ -338,6 +340,7 @@ async fn carol_falls_back_to_source_hash_when_override_absent() {
         &carol_path,
         &mut carol_reg,
         &outcome,
+        &mut Default::default(),
     )
     .await;
     assert!(handled, "direct welcome arm matched");
@@ -419,6 +422,7 @@ async fn carol_drops_welcome_with_tampered_owner_anchor() {
         &carol_path,
         &mut carol_reg,
         &outcome,
+        &mut Default::default(),
     )
     .await;
     assert!(handled, "welcome arm matched (consumed)");

@@ -71,7 +71,7 @@ async fn large_1to1_attachment_fail_closed_carry() {
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-    let alice_id_hash = alice.public().hash();
+    let alice_dest_hash = alice_lxmf.hash;
 
     // --- node-B: TCP server + node_loop (responder) ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
@@ -99,9 +99,9 @@ async fn large_1to1_attachment_fail_closed_carry() {
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
             match ev {
-                NodeEvent::AnnounceReceived { identity_hash, .. }
-                    if identity_hash == alice_id_hash =>
-                {
+                NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } if destination_hash == alice_dest_hash => {
                     let _ = b_tx.send(BMsg::AliceAnnounced).await;
                 }
                 NodeEvent::LxmfReceived { .. } => {

@@ -85,6 +85,22 @@ pub enum RatchetSessionError {
     Registry(String),
 }
 
+/// Исход попытки начать handshake со стороны инициатора.
+///
+/// ANNOUNCE-A5: «уже в полёте» перестало быть ошибкой. До слима handshake
+/// начинался сразу на отправке и успевал завершиться между визитками; после
+/// слима первый контакт стоит подтяжки бандла, и в это окно штатно попадает
+/// announce-driven resume — то есть ВТОРАЯ попытка establish'а к тому же пиру.
+/// Считать её отказом значило бы валить пользовательскую отправку ровно тогда,
+/// когда сессия уже поднимается (SIM-FIND-4: дубль обязан быть no-op'ом).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartInitiator {
+    /// Handshake начат — вызывающий обязан отправить LR.
+    Started,
+    /// Handshake с этим пиром уже идёт; делать нечего, ждать существующий.
+    AlreadyInFlight,
+}
+
 impl From<RatchetError> for RatchetSessionError {
     fn from(e: RatchetError) -> Self {
         RatchetSessionError::Ratchet(e.to_string())
@@ -361,20 +377,18 @@ impl RatchetRegistry {
     }
 
     /// Caller вызывает на `NodeCommand::EstablishSecureSession`.
-    /// Возвращает `Err` если уже есть Pending* (idempotent) или если
-    /// Identity::from_min_identity упал.
+    /// `Err` — только настоящий отказ (`Identity::from_min_identity`);
+    /// повторный вызов при живом handshake'е — [`StartInitiator::AlreadyInFlight`].
     pub fn start_initiator(
         &mut self,
         peer_dest_hash: [u8; ADDRESS_LEN],
         me: &PrivateIdentity,
-    ) -> Result<(), RatchetSessionError> {
+    ) -> Result<StartInitiator, RatchetSessionError> {
         if matches!(
             self.entries.get(&peer_dest_hash),
             Some(Entry::PendingInitiator { .. } | Entry::PendingResponder { .. })
         ) {
-            return Err(RatchetSessionError::Registry(
-                "handshake уже в Pending".into(),
-            ));
+            return Ok(StartInitiator::AlreadyInFlight);
         }
         let identity = Identity::from_min_identity(me)?;
         let hs = HandshakeInitiator::new(identity, self.my_dest_hash);
@@ -389,7 +403,7 @@ impl RatchetRegistry {
                 hs_attempts: 0,
             },
         );
-        Ok(())
+        Ok(StartInitiator::Started)
     }
 
     /// LP пришёл для PendingInitiator. Отправляем BUNDLE_REQUEST поверх Link.
@@ -2498,10 +2512,17 @@ mod tests {
         let mut alice = RatchetRegistry::new(alice_dest);
 
         // Pre-LP: снимается, re-init работает.
-        alice.start_initiator(bob_dest, &alice_pid).unwrap();
-        assert!(
-            alice.start_initiator(bob_dest, &alice_pid).is_err(),
-            "повторный init при Pending обязан падать"
+        assert_eq!(
+            alice.start_initiator(bob_dest, &alice_pid).unwrap(),
+            StartInitiator::Started
+        );
+        // ANNOUNCE-A5: повторная попытка при живом handshake'е — no-op, а не
+        // отказ. После слима announce-driven resume штатно попадает в окно
+        // первого контакта (подтяжка бандла + handshake), и «уже в полёте»
+        // означает «уже делается», а не «сломалось».
+        assert_eq!(
+            alice.start_initiator(bob_dest, &alice_pid).unwrap(),
+            StartInitiator::AlreadyInFlight
         );
         assert!(alice.clear_orphaned_initiator(&bob_dest));
         alice

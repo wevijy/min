@@ -83,10 +83,9 @@ async fn remove_member_3node_loopback() {
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let carol_lxmf = Destination::single_input(&carol.public(), "lxmf", &["delivery"]).unwrap();
-    let alice_id_hash = alice.public().hash();
+    let alice_dest = alice_lxmf.hash;
     let bob_dest = bob_lxmf.hash;
     let carol_dest = carol_lxmf.hash;
-    let carol_id_hash = carol.public().hash();
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let bob_addr = server.local_addr.to_string();
@@ -173,16 +172,16 @@ async fn remove_member_3node_loopback() {
     })
     .await;
     wait_for(&mut evc_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { identity_hash, .. } if *identity_hash == alice_id_hash => {
-            Some(())
-        }
+        NodeEvent::AnnounceReceived {
+            destination_hash, ..
+        } if *destination_hash == alice_dest => Some(()),
         _ => None,
     })
     .await;
     wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { identity_hash, .. } if *identity_hash == carol_id_hash => {
-            Some(())
-        }
+        NodeEvent::AnnounceReceived {
+            destination_hash, ..
+        } if *destination_hash == carol_dest => Some(()),
         _ => None,
     })
     .await;

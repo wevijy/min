@@ -611,7 +611,9 @@ mod tests {
         assert_eq!(parsed.transport_id, Some(our_id));
         assert_eq!(parsed.hops, 1);
         // Подпись осталась валидной — wire-байты роутера не трогает signed fields.
-        let _ = parsed.verify().expect("verify after relay");
+        let _ = parsed
+            .verify(None)
+            .expect("подпись переживает релей: hops/transport_id в неё не входят");
     }
 
     #[test]

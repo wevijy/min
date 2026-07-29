@@ -213,13 +213,15 @@ mod tests {
         let alice = PrivateIdentity::generate();
         let dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
         let announce = AnnouncePacket::build(&alice, &dest, [0u8; 10], b"alice-meta");
-        let pub_id = announce.verify().expect("self-verify");
+        let pub_id = announce
+            .verify(Some(&alice.mldsa_public_bytes()))
+            .expect("self-verify");
 
         let mut table = PathTable::new();
         table.record(&announce, pub_id.clone());
         assert_eq!(table.len(), 1);
         let entry = table.get(&dest.hash).unwrap();
-        assert_eq!(entry.public_identity.hash(), pub_id.hash());
+        assert_eq!(entry.public_identity.to_bytes(), pub_id.to_bytes());
         assert_eq!(entry.app_data, b"alice-meta");
     }
 

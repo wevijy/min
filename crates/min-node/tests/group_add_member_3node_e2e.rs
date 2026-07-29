@@ -61,7 +61,15 @@ fn fast_announce(relay: bool) -> Config {
     c
 }
 
-async fn wait_for<F, T>(rx: &mut mpsc::Receiver<NodeEvent>, timeout: Duration, mut pick: F) -> T
+/// Как `wait_for`, но с именем стадии в панике. Без него таймаут в
+/// многошаговом тесте говорит только «что-то не пришло» (mirror
+/// `group_5node_scale`).
+async fn wait_for_stage<F, T>(
+    rx: &mut mpsc::Receiver<NodeEvent>,
+    timeout: Duration,
+    stage: &str,
+    mut pick: F,
+) -> T
 where
     F: FnMut(&NodeEvent) -> Option<T>,
 {
@@ -73,26 +81,29 @@ where
                         return t;
                     }
                 }
-                None => panic!("events channel closed"),
+                None => panic!("events channel closed at stage: {stage}"),
             }
         }
     })
     .await
-    .expect("event timeout")
+    .unwrap_or_else(|_| panic!("event timeout at stage: {stage}"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn add_member_3node_loopback() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let carol_lxmf = Destination::single_input(&carol.public(), "lxmf", &["delivery"]).unwrap();
-    let alice_id_hash = alice.public().hash();
+    let alice_dest = alice_lxmf.hash;
     let bob_dest = bob_lxmf.hash;
     let carol_dest = carol_lxmf.hash;
-    let carol_id_hash = carol.public().hash();
 
     // Bob = hub-relay
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
@@ -169,33 +180,53 @@ async fn add_member_3node_loopback() {
     //    сначала освобождает borrow). Таймауты щедрые — workspace test
     //    run параллельно с другими TCP-loopback тестами (ble_relay,
     //    attachment, и т.п.) тяжёлый для CI.
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived {
-            destination_hash, ..
-        } if *destination_hash == bob_dest => Some(()),
-        _ => None,
-    })
+    wait_for_stage(
+        &mut eva_rx,
+        Duration::from_secs(60),
+        "discovery-a-bob",
+        |ev| match ev {
+            NodeEvent::AnnounceReceived {
+                destination_hash, ..
+            } if *destination_hash == bob_dest => Some(()),
+            _ => None,
+        },
+    )
     .await;
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived {
-            destination_hash, ..
-        } if *destination_hash == carol_dest => Some(()),
-        _ => None,
-    })
+    wait_for_stage(
+        &mut eva_rx,
+        Duration::from_secs(60),
+        "discovery-a-carol",
+        |ev| match ev {
+            NodeEvent::AnnounceReceived {
+                destination_hash, ..
+            } if *destination_hash == carol_dest => Some(()),
+            _ => None,
+        },
+    )
     .await;
-    wait_for(&mut evc_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { identity_hash, .. } if *identity_hash == alice_id_hash => {
-            Some(())
-        }
-        _ => None,
-    })
+    wait_for_stage(
+        &mut evc_rx,
+        Duration::from_secs(60),
+        "discovery-c-alice",
+        |ev| match ev {
+            NodeEvent::AnnounceReceived {
+                destination_hash, ..
+            } if *destination_hash == alice_dest => Some(()),
+            _ => None,
+        },
+    )
     .await;
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::AnnounceReceived { identity_hash, .. } if *identity_hash == carol_id_hash => {
-            Some(())
-        }
-        _ => None,
-    })
+    wait_for_stage(
+        &mut evb_rx,
+        Duration::from_secs(60),
+        "discovery-b-alice",
+        |ev| match ev {
+            NodeEvent::AnnounceReceived {
+                destination_hash, ..
+            } if *destination_hash == carol_dest => Some(()),
+            _ => None,
+        },
+    )
     .await;
 
     // 2. F4: Alice creates {Bob}.
@@ -207,15 +238,25 @@ async fn add_member_3node_loopback() {
         .await
         .unwrap();
 
-    let alice_group_id = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
-        _ => None,
-    })
+    let alice_group_id = wait_for_stage(
+        &mut eva_rx,
+        Duration::from_secs(60),
+        "GroupCreated on alice",
+        |ev| match ev {
+            NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+            _ => None,
+        },
+    )
     .await;
-    let bob_group_id = wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
-        _ => None,
-    })
+    let bob_group_id = wait_for_stage(
+        &mut evb_rx,
+        Duration::from_secs(60),
+        "GroupCreated on bob",
+        |ev| match ev {
+            NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+            _ => None,
+        },
+    )
     .await;
     assert_eq!(alice_group_id, bob_group_id, "F4 byte-equal group_id");
 
@@ -235,35 +276,50 @@ async fn add_member_3node_loopback() {
     // Фильтр по member==carol_dest — отбрасывает прежний
     // GroupMemberAdded(bob, epoch=1) от F4 chain (на Alice's stream он
     // эмитится тоже, kp_resp arm = единая точка для обоих add'ов).
-    let alice_added = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupMemberAdded {
-            group_id,
-            member_dest_hash,
-            new_epoch,
-        } if *member_dest_hash == carol_dest => {
-            Some((group_id.clone(), *member_dest_hash, *new_epoch))
-        }
-        _ => None,
-    })
+    let alice_added = wait_for_stage(
+        &mut eva_rx,
+        Duration::from_secs(60),
+        "GroupMemberAdded(carol) on alice",
+        |ev| match ev {
+            NodeEvent::GroupMemberAdded {
+                group_id,
+                member_dest_hash,
+                new_epoch,
+            } if *member_dest_hash == carol_dest => {
+                Some((group_id.clone(), *member_dest_hash, *new_epoch))
+            }
+            _ => None,
+        },
+    )
     .await;
     assert_eq!(alice_added.0, alice_group_id);
     assert_eq!(alice_added.1, carol_dest);
     assert_eq!(alice_added.2, 2, "Alice epoch 1→2 после add Carol");
 
-    let carol_group_id = wait_for(&mut evc_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
-        _ => None,
-    })
+    let carol_group_id = wait_for_stage(
+        &mut evc_rx,
+        Duration::from_secs(60),
+        "GroupCreated on carol",
+        |ev| match ev {
+            NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+            _ => None,
+        },
+    )
     .await;
     assert_eq!(carol_group_id, alice_group_id, "Carol byte-equal group_id");
 
-    let bob_committed = wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-        NodeEvent::GroupCommitApplied {
-            group_id,
-            new_epoch,
-        } => Some((group_id.clone(), *new_epoch)),
-        _ => None,
-    })
+    let bob_committed = wait_for_stage(
+        &mut evb_rx,
+        Duration::from_secs(60),
+        "GroupCommitApplied on bob",
+        |ev| match ev {
+            NodeEvent::GroupCommitApplied {
+                group_id,
+                new_epoch,
+            } => Some((group_id.clone(), *new_epoch)),
+            _ => None,
+        },
+    )
     .await;
     assert_eq!(
         bob_committed.0, alice_group_id,
@@ -283,7 +339,7 @@ async fn add_member_3node_loopback() {
         .await
         .unwrap();
 
-    let alice_rx = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    let alice_rx = wait_for_stage(&mut eva_rx, Duration::from_secs(60), "s9", |ev| match ev {
         NodeEvent::GroupMessageReceived {
             group_id,
             sender,
@@ -295,7 +351,7 @@ async fn add_member_3node_loopback() {
     assert_eq!(alice_rx.0, alice_group_id);
     assert_eq!(alice_rx.2, plaintext, "Alice byte-equal plaintext");
 
-    let bob_rx = wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    let bob_rx = wait_for_stage(&mut evb_rx, Duration::from_secs(60), "s10", |ev| match ev {
         NodeEvent::GroupMessageReceived {
             group_id,
             sender,

@@ -1,7 +1,10 @@
 //! Announce-пакет Reticulum.
 //!
-//! WIRE-CRYPTO-2 S8b: гибридный PQ-announce (Ed25519 + ML-DSA-65). Wire-
-//! формат (HEADER_1, BROADCAST, SINGLE, ANNOUNCE, без ratchet):
+//! ANNOUNCE-A5 (слим-announce): периодическая визитка несёт только то, что
+//! нужно, чтобы **узнать о существовании пути**. PQ-материал (ML-DSA-65 pub
+//! 1952 Б + подпись 3309 Б) с провода убран — он едет адресно, по запросу, один
+//! раз за жизнь контакта (`min_ratchet::pq_bundle`, слайсы A3a/A3b/A4).
+//! Wire-формат (HEADER_1, BROADCAST, SINGLE, ANNOUNCE, без ratchet):
 //!
 //! ```text
 //! flags (1)            = 0x01
@@ -9,38 +12,46 @@
 //! destination_hash (24)  = ADDRESS_LEN (A1: было 16)
 //! context (1)          = 0x00 (NONE)
 //! public_key (64)      = X25519_pub || Ed25519_pub
-//! mldsa_public (1952)  = ML-DSA-65 pubkey (ВХОДИТ в destination_hash, S8c)
 //! name_hash (10)
 //! random_hash (10)     = 5 random + 5 timestamp BE seconds
 //! signature (64)       = Ed25519(signed_data)
-//! mldsa_signature (3309) = ML-DSA-65(signed_data)
-//! app_data (variable)
+//! app_data (variable)  = профиль v2 БЕЗ пре-ключа (`prekey_len = 0`)
 //! ```
-//! где `signed_data = destination_hash || public_key || mldsa_public ||
-//! name_hash || random_hash || app_data`.
+//! где `signed_data = destination_hash || public_key || name_hash ||
+//! random_hash || app_data`. Итого **175 Б** без app_data (было 5428) —
+//! паритет с Reticulum. На проводе с профилем это 187 Б (замер
+//! `line_convergence`, 2026-07-29) = **2 BLE-фрагмента вместо 39**.
 //!
-//! Подпись считается **с** `destination_hash` (привязка к адресу, anti-replay)
-//! и **с** `mldsa_public`. Verify = AND-gate: обе подписи обязаны пройти
-//! (гибрид против квантового forgery).
+//! # Что даёт подпись, а что нет
 //!
-//! **Адрес коммитит к PQ-ключу (S8c), и это несущая гарантия — не деталь.**
-//! `identity_hash = SHA-256(X25519_pub || Ed25519_pub || ML-DSA_pub)[:ADDRESS_LEN]`
-//! (`min_identity::PublicIdentity::hash`), а `verify` пересчитывает
-//! `destination_hash` из него (см. cross-check ниже). Следствие: подменить
-//! ML-DSA-ключ, СОХРАНИВ адрес, нельзя даже сломав Ed25519 — recomputed
-//! dest_hash разойдётся. Поэтому AND-gate защищает установленный адрес, а не
-//! только конкретный пакет. Ранее эта шапка утверждала обратное
-//! («mldsa_public НЕ входит в destination_hash», «binding без изменения
-//! адреса») — текст остался с S8b, до того как S8c изменил вывод адреса.
-//! Ошибка не безобидная: из неё следует ровно противоположный вывод о
-//! стойкости гибрида (проверено 2026-07-27, `announce.rs:301` +
-//! `min-identity/src/lib.rs:394`).
+//! Ed25519 покрывает `destination_hash` (anti-replay, привязка к конкретной
+//! визитке) и доказывает владение `public_key`. Но **пересчитать адрес из
+//! слим-визитки нельзя**: адрес = `H(name_hash ‖ H(X25519 ‖ Ed25519 ‖
+//! ML-DSA_pub))[:ADDRESS_LEN]` (S8c), а ML-DSA-ключа в ней больше нет.
+//! Поэтому кто угодно вправе назвать в визитке ЛЮБОЙ адрес и честно подписать
+//! её своим ключом — announce от незнакомого адреса это **непроверенная
+//! подсказка «путь туда лежит через меня»**, а не утверждение о личности.
 //!
-//! Hard-cutover: формат НЕ совместим с python-rns (ноль пользователей).
+//! Отсюда сигнатура [`AnnouncePacket::verify`]: она требует явно сказать,
+//! знаем ли мы уже ML-DSA-ключ этого адреса.
+//!
+//! - `known_mldsa = None` — адрес не проверяется, возвращается **core-only**
+//!   identity. Годится, чтобы запомнить путь; хранилище такую запись не даёт
+//!   выдать за проверенную (A2: core-only upsert не трогает ключи).
+//! - `known_mldsa = Some(k)` — адрес пересчитывается и обязан совпасть. Это
+//!   S8c в полном объёме: путь **уже известного** пира перехватить нельзя,
+//!   потому что чужие core-ключи с его ML-DSA-ключом дают другой адрес.
+//!
+//! Разница между двумя ветками и есть цена слима (`plans/announce-redesign.md`
+//! §6.4): под квантовым противником не защищены маршрут к новому адресу и
+//! отображаемый текст профиля — но не подлинность личности и не содержимое
+//! переписки, которые держит PQ-бандл и MLS поверх него.
+//!
+//! Hard-cutover: формат НЕ совместим ни с python-rns, ни с предыдущим
+//! гибридным announce (ноль пользователей).
 
 use min_identity::{
-    mldsa_verify, Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, ML_DSA_65_PUB_LEN,
-    ML_DSA_65_SIG_LEN, NAME_HASH_LEN,
+    Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, ML_DSA_65_PUB_LEN, NAME_HASH_LEN,
 };
 use thiserror::Error;
 
@@ -53,20 +64,13 @@ pub const CONTEXT_NONE: u8 = 0x00;
 /// `Packet.PATH_RESPONSE = 0x0B` — announce, отправленный в ответ на path-request.
 /// Wire-формат идентичен обычному announce; различается только байт context.
 pub const CONTEXT_PATH_RESPONSE: u8 = 0x0B;
-/// Минимальный размер announce-пакета HEADER_1 без app_data. S8b: +1952
-/// (ML-DSA pubkey) +3309 (ML-DSA sig) к классическому payload.
-pub const MIN_ANNOUNCE_LEN_HEADER1: usize = 1
-    + 1
-    + ADDRESS_LEN
-    + 1
-    + PUBLIC_KEY_LEN
-    + ML_DSA_65_PUB_LEN
-    + NAME_HASH_LEN
-    + RANDOM_HASH_LEN
-    + SIGNATURE_LEN
-    + ML_DSA_65_SIG_LEN;
+/// Минимальный размер announce-пакета HEADER_1 без app_data — **175 байт**
+/// (A5: было 5428, из них 5261 — ML-DSA pubkey + подпись). Байтовая раскладка
+/// закреплена `golden_vector_slim_announce_layout`.
+pub const MIN_ANNOUNCE_LEN_HEADER1: usize =
+    1 + 1 + ADDRESS_LEN + 1 + PUBLIC_KEY_LEN + NAME_HASH_LEN + RANDOM_HASH_LEN + SIGNATURE_LEN;
 /// Минимальный размер announce-пакета HEADER_2 (с transport_id) без app_data:
-/// HEADER_1 минимум + 16 байт transport_id = 183 байт.
+/// HEADER_1 минимум + `ADDRESS_LEN` байт transport_id.
 pub const MIN_ANNOUNCE_LEN_HEADER2: usize = MIN_ANNOUNCE_LEN_HEADER1 + ADDRESS_LEN;
 /// Алиас для обратной совместимости — равен HEADER_1 минимуму.
 pub const MIN_ANNOUNCE_LEN: usize = MIN_ANNOUNCE_LEN_HEADER1;
@@ -75,13 +79,9 @@ pub const MIN_ANNOUNCE_LEN: usize = MIN_ANNOUNCE_LEN_HEADER1;
 pub struct AnnouncePacket {
     pub destination_hash: [u8; ADDRESS_LEN],
     pub public_key: [u8; PUBLIC_KEY_LEN],
-    /// S8b: ML-DSA-65 публичный ключ (TOFU), аутентифицируется `signature`.
-    pub mldsa_public: [u8; ML_DSA_65_PUB_LEN],
     pub name_hash: [u8; NAME_HASH_LEN],
     pub random_hash: [u8; RANDOM_HASH_LEN],
     pub signature: [u8; SIGNATURE_LEN],
-    /// S8b: ML-DSA-65 подпись над тем же `signed_data` (гибрид AND-gate).
-    pub mldsa_signature: [u8; ML_DSA_65_SIG_LEN],
     pub app_data: Vec<u8>,
     /// Hop count при получении (увеличивается каждым релеем).
     pub hops: u8,
@@ -116,30 +116,25 @@ impl AnnouncePacket {
         app_data: &[u8],
     ) -> Self {
         let public_key = identity.public_bytes();
-        let mldsa_public = identity.mldsa_public_bytes();
         let destination_hash = destination.hash;
         let name_hash = destination.name_hash;
 
         let signed = build_signed_data(
             &destination_hash,
             &public_key,
-            &mldsa_public,
             &name_hash,
             &random_hash,
             app_data,
         );
 
         let signature = identity.sign(&signed);
-        let mldsa_signature = identity.mldsa_sign(&signed);
 
         Self {
             destination_hash,
             public_key,
-            mldsa_public,
             name_hash,
             random_hash,
             signature,
-            mldsa_signature,
             app_data: app_data.to_vec(),
             hops: 0,
             transport_id: None,
@@ -179,11 +174,9 @@ impl AnnouncePacket {
             CONTEXT_NONE
         });
         out.extend_from_slice(&self.public_key);
-        out.extend_from_slice(&self.mldsa_public);
         out.extend_from_slice(&self.name_hash);
         out.extend_from_slice(&self.random_hash);
         out.extend_from_slice(&self.signature);
-        out.extend_from_slice(&self.mldsa_signature);
         out.extend_from_slice(&self.app_data);
         out
     }
@@ -240,10 +233,6 @@ impl AnnouncePacket {
         public_key.copy_from_slice(&buf[cursor..cursor + PUBLIC_KEY_LEN]);
         cursor += PUBLIC_KEY_LEN;
 
-        let mut mldsa_public = [0u8; ML_DSA_65_PUB_LEN];
-        mldsa_public.copy_from_slice(&buf[cursor..cursor + ML_DSA_65_PUB_LEN]);
-        cursor += ML_DSA_65_PUB_LEN;
-
         let mut name_hash = [0u8; NAME_HASH_LEN];
         name_hash.copy_from_slice(&buf[cursor..cursor + NAME_HASH_LEN]);
         cursor += NAME_HASH_LEN;
@@ -256,20 +245,14 @@ impl AnnouncePacket {
         signature.copy_from_slice(&buf[cursor..cursor + SIGNATURE_LEN]);
         cursor += SIGNATURE_LEN;
 
-        let mut mldsa_signature = [0u8; ML_DSA_65_SIG_LEN];
-        mldsa_signature.copy_from_slice(&buf[cursor..cursor + ML_DSA_65_SIG_LEN]);
-        cursor += ML_DSA_65_SIG_LEN;
-
         let app_data = buf[cursor..].to_vec();
 
         Ok(Self {
             destination_hash,
             public_key,
-            mldsa_public,
             name_hash,
             random_hash,
             signature,
-            mldsa_signature,
             app_data,
             hops,
             transport_id,
@@ -277,42 +260,56 @@ impl AnnouncePacket {
         })
     }
 
-    /// Проверить подпись и cross-check destination_hash == SHA-256(name_hash || identity_hash)[:16].
-    /// Возвращает `Ok(public_identity)` если announce валиден.
-    pub fn verify(&self) -> Result<PublicIdentity, AnnounceVerifyError> {
-        // S8c: реконструируем BOUND identity (core + ML-DSA pub из wire) ⇒
-        // `hash()` = binding-адрес, cross-check ниже коммитит dest_hash к
-        // ML-DSA-ключу. Подмена ML-DSA меняет recomputed identity_hash ⇒
-        // DestinationMismatch (поверх Ed25519-binding, который ловит её раньше).
-        let pub_identity =
-            PublicIdentity::from_core_and_mldsa(&self.public_key, &self.mldsa_public)
-                .map_err(|_| AnnounceVerifyError::InvalidPublicKey)?;
+    /// Проверить Ed25519-подпись и — если ML-DSA-ключ этого адреса уже известен
+    /// — пересчитать адрес (S8c). Возвращает **core-only** [`PublicIdentity`]:
+    /// слим-визитка PQ-ключа не несёт, поэтому и добавить к знанию о ключах
+    /// пира ей нечего (см. `Store::known_dest_upsert` — core-only запись не
+    /// вправе переписать проверенную).
+    ///
+    /// `known_mldsa` — параметр, а не поиск внутри, потому что решение
+    /// «проверяем адрес или принимаем подсказку» обязано приниматься явно на
+    /// каждом call-сайте:
+    ///
+    /// - `None` — о таком адресе мы ещё ничего не знаем. Адрес НЕ проверяется:
+    ///   любой узел вправе назвать любой адрес. Годится только чтобы запомнить
+    ///   путь; TOFU-решение о личности принимает человек (SEC-15), а ключи
+    ///   приезжают PQ-бандлом (A3b/A4).
+    /// - `Some(k)` — пир уже проверен (бандл подтянут). Тогда адрес
+    ///   пересчитывается из `public_key` визитки И `k`, и обязан совпасть.
+    ///   Именно эта ветка не даёт **перехватить путь известного пира**: с
+    ///   чужими core-ключами адрес не сойдётся, а подобрать core-ключи под
+    ///   готовый адрес = сломать SHA-256.
+    pub fn verify(
+        &self,
+        known_mldsa: Option<&[u8; ML_DSA_65_PUB_LEN]>,
+    ) -> Result<PublicIdentity, AnnounceVerifyError> {
+        let pub_identity = PublicIdentity::from_bytes(&self.public_key)
+            .map_err(|_| AnnounceVerifyError::InvalidPublicKey)?;
 
         let signed = build_signed_data(
             &self.destination_hash,
             &self.public_key,
-            &self.mldsa_public,
             &self.name_hash,
             &self.random_hash,
             &self.app_data,
         );
 
-        // S8b AND-gate: классическая Ed25519 (аутентифицирует mldsa_public,
-        // TOFU-binding) И пост-квантовая ML-DSA-65 — обе обязаны пройти.
         if !pub_identity.verify(&signed, &self.signature) {
             return Err(AnnounceVerifyError::BadSignature);
         }
-        if !mldsa_verify(&self.mldsa_public, &signed, &self.mldsa_signature) {
-            return Err(AnnounceVerifyError::BadMldsaSignature);
-        }
 
-        // Cross-check: destination_hash должен соответствовать name_hash + identity_hash.
-        let expected = min_identity::compute_destination_hash_from_name_hash(
-            &self.name_hash,
-            &pub_identity.hash(),
-        );
-        if expected != self.destination_hash {
-            return Err(AnnounceVerifyError::DestinationMismatch);
+        // S8c в объёме, доступном после слима: адрес коммитит к ML-DSA-ключу,
+        // значит проверить его можно ровно тогда, когда этот ключ у нас есть.
+        if let Some(mldsa_public) = known_mldsa {
+            let bound = PublicIdentity::from_core_and_mldsa(&self.public_key, mldsa_public)
+                .map_err(|_| AnnounceVerifyError::InvalidPublicKey)?;
+            let expected = min_identity::compute_destination_hash_from_name_hash(
+                &self.name_hash,
+                &bound.hash(),
+            );
+            if expected != self.destination_hash {
+                return Err(AnnounceVerifyError::DestinationMismatch);
+            }
         }
 
         Ok(pub_identity)
@@ -325,36 +322,28 @@ pub enum AnnounceVerifyError {
     InvalidPublicKey,
     #[error("подпись announce невалидна")]
     BadSignature,
-    #[error("ML-DSA-65 подпись announce невалидна (S8b гибрид)")]
-    BadMldsaSignature,
-    #[error(
-        "destination_hash в заголовке не совпадает с SHA-256(name_hash || identity_hash)[:16]"
-    )]
+    #[error("destination_hash не совпадает с адресом, вычисленным из core-ключей визитки и известного ML-DSA-ключа пира (S8c)")]
     DestinationMismatch,
 }
 
-/// S8b: общий `signed_data` для обеих подписей announce (DRY между
-/// `build` и `verify`): `dest_hash || pubkey || mldsa_pub || name_hash ||
-/// random_hash || app_data`.
+/// Общий `signed_data` announce (DRY между `build` и `verify`):
+/// `dest_hash || pubkey || name_hash || random_hash || app_data`.
+///
+/// A5: `mldsa_public` из подписываемого материала ушёл вместе с проводом.
+/// Привязка к PQ-ключу не потеряна, а стала транзитивной — подпись покрывает
+/// `destination_hash`, а он коммитит к ML-DSA-ключу (S8c).
 fn build_signed_data(
     destination_hash: &[u8; ADDRESS_LEN],
     public_key: &[u8; PUBLIC_KEY_LEN],
-    mldsa_public: &[u8; ML_DSA_65_PUB_LEN],
     name_hash: &[u8; NAME_HASH_LEN],
     random_hash: &[u8; RANDOM_HASH_LEN],
     app_data: &[u8],
 ) -> Vec<u8> {
     let mut signed = Vec::with_capacity(
-        ADDRESS_LEN
-            + PUBLIC_KEY_LEN
-            + ML_DSA_65_PUB_LEN
-            + NAME_HASH_LEN
-            + RANDOM_HASH_LEN
-            + app_data.len(),
+        ADDRESS_LEN + PUBLIC_KEY_LEN + NAME_HASH_LEN + RANDOM_HASH_LEN + app_data.len(),
     );
     signed.extend_from_slice(destination_hash);
     signed.extend_from_slice(public_key);
-    signed.extend_from_slice(mldsa_public);
     signed.extend_from_slice(name_hash);
     signed.extend_from_slice(random_hash);
     signed.extend_from_slice(app_data);
@@ -401,13 +390,59 @@ mod tests {
         assert_eq!(parsed.app_data, app);
     }
 
+    /// A5-гейт: слим-визитка = **175 байт** и вот в таком порядке полей.
+    ///
+    /// Golden-vector здесь не байт-к-байту (подпись зависит от ключа), а
+    /// раскладочный: длина + позиции полей + то, что каждое поле лежит там,
+    /// где его ждёт `from_bytes`. Ловит ровно то, ради чего затевался слайс —
+    /// молчаливое возвращение PQ-материала на провод (любое поле обратно = не
+    /// 175) и сдвиг раскладки при смене ширины адреса.
+    #[test]
+    fn golden_vector_slim_announce_layout() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let rh = make_random_hash(0x11);
+        let bytes = AnnouncePacket::build(&id, &dest, rh, b"").to_bytes();
+
+        assert_eq!(bytes.len(), 175, "слим-announce обязан быть 175 Б");
+        assert_eq!(bytes.len(), MIN_ANNOUNCE_LEN);
+
+        let mut at = 0usize;
+        assert_eq!(bytes[at], 0x01, "flags: HEADER_1 BROADCAST SINGLE ANNOUNCE");
+        at += 1;
+        assert_eq!(bytes[at], 0, "hops");
+        at += 1;
+        assert_eq!(&bytes[at..at + ADDRESS_LEN], &dest.hash[..]);
+        at += ADDRESS_LEN;
+        assert_eq!(bytes[at], CONTEXT_NONE);
+        at += 1;
+        assert_eq!(&bytes[at..at + PUBLIC_KEY_LEN], &id.public_bytes()[..]);
+        at += PUBLIC_KEY_LEN;
+        assert_eq!(&bytes[at..at + NAME_HASH_LEN], &dest.name_hash[..]);
+        at += NAME_HASH_LEN;
+        assert_eq!(&bytes[at..at + RANDOM_HASH_LEN], &rh[..]);
+        at += RANDOM_HASH_LEN;
+        at += SIGNATURE_LEN;
+        assert_eq!(at, 175, "после подписи буфер обязан кончиться");
+    }
+
     #[test]
     fn verify_accepts_well_formed_announce() {
         let id = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
         let announce = AnnouncePacket::build(&id, &dest, make_random_hash(1), b"meta");
-        let verified = announce.verify().expect("должен валидироваться");
-        assert_eq!(verified.hash(), id.public().hash());
+
+        // Незнакомый пир: подпись сходится, identity приходит core-only —
+        // адрес по ней не вычисляется, и это видно в типе.
+        let verified = announce.verify(None).expect("должен валидироваться");
+        assert!(!verified.is_pq_bound());
+        assert_eq!(verified.to_bytes(), id.public().to_bytes());
+
+        // Знакомый пир: адрес пересчитывается и сходится.
+        let bound = announce
+            .verify(Some(&id.mldsa_public_bytes()))
+            .expect("адрес обязан сойтись у известного пира");
+        assert!(!bound.is_pq_bound(), "визитка ключей не добавляет");
     }
 
     #[test]
@@ -417,7 +452,7 @@ mod tests {
         let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(2), b"orig");
         announce.app_data = b"tamp".to_vec();
         assert!(matches!(
-            announce.verify(),
+            announce.verify(None),
             Err(AnnounceVerifyError::BadSignature)
         ));
     }
@@ -427,79 +462,68 @@ mod tests {
         let id = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
         let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(3), b"");
-        // Поменяем dest_hash на чужой, но оставим signature от исходного — обе проверки должны провалиться.
+        // Поменяем dest_hash на чужой, но оставим signature от исходного.
         announce.destination_hash[0] ^= 0xFF;
-        let err = announce.verify().unwrap_err();
-        // Сначала упадёт подпись (т.к. подпись содержит dest_hash), это ожидаемо.
+        let err = announce.verify(None).unwrap_err();
+        // Падает подпись (она содержит dest_hash) — до адресной проверки не доходит.
         assert!(matches!(err, AnnounceVerifyError::BadSignature));
     }
 
+    /// A5, **несущая линия обороны слим-announce**: путь уже известного пира
+    /// перехватить нельзя.
+    ///
+    /// Противник генерирует свои core-ключи, называет в визитке ЧУЖОЙ адрес и
+    /// честно подписывает её своим Ed25519 — подпись безупречна, потому что
+    /// подписывает он своё же. Отличить подделку может только пересчёт адреса,
+    /// а он возможен ровно потому, что ML-DSA-ключ жертвы у нас уже есть
+    /// (PQ-бандл подтянут, A3b/A4).
+    ///
+    /// Обратная сторона того же теста — первая половина: без известного ключа
+    /// (`None`) та же подделка проходит. Это не дефект, а зафиксированная цена
+    /// слима (`plans/announce-redesign.md` §6.4): визитка от незнакомца =
+    /// подсказка о пути, не утверждение о личности. Если первая половина
+    /// когда-нибудь начнёт падать — кто-то вернул проверку, которой нечем
+    /// работать; если вторая — слим-announce перестал защищать известные пути.
     #[test]
-    fn verify_rejects_tampered_mldsa_signature() {
-        let id = PrivateIdentity::generate();
-        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
-        let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(5), b"meta");
-        // Классическая подпись цела, ML-DSA подпись испорчена ⇒ AND-gate валит.
-        announce.mldsa_signature[100] ^= 0xFF;
+    fn a5_known_peer_path_cannot_be_hijacked_unknown_peer_is_only_a_hint() {
+        let victim = PrivateIdentity::generate();
+        let attacker = PrivateIdentity::generate();
+        let victim_dest = Destination::single_input(&victim.public(), "min", &["chat"]).unwrap();
+
+        // Визитка противника, но с адресом жертвы; подпись — его собственная.
+        let mut forged = AnnouncePacket::build(&attacker, &victim_dest, make_random_hash(7), b"");
+        forged.name_hash = victim_dest.name_hash;
+        forged.destination_hash = victim_dest.hash;
+        let signed = build_signed_data(
+            &forged.destination_hash,
+            &forged.public_key,
+            &forged.name_hash,
+            &forged.random_hash,
+            &forged.app_data,
+        );
+        forged.signature = attacker.sign(&signed);
+
+        // Жертва нам неизвестна ⇒ проверять нечем, подделка выглядит валидной.
+        assert!(forged.verify(None).is_ok());
+
+        // Жертва известна (её ML-DSA-ключ у нас есть) ⇒ адрес не сходится.
         assert!(matches!(
-            announce.verify(),
-            Err(AnnounceVerifyError::BadMldsaSignature)
+            forged.verify(Some(&victim.mldsa_public_bytes())),
+            Err(AnnounceVerifyError::DestinationMismatch)
         ));
     }
 
+    /// Проверка адреса действительно ЗАВИСИТ от переданного ML-DSA-ключа:
+    /// подлинная визитка с чужим ключом обязана быть отвергнута. Иначе
+    /// `known_mldsa` был бы декоративным параметром.
     #[test]
-    fn verify_rejects_swapped_mldsa_pubkey() {
+    fn verify_with_wrong_known_mldsa_rejects_genuine_announce() {
         let id = PrivateIdentity::generate();
         let other = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
-        let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(6), b"");
-        // Подменяем TOFU ML-DSA pubkey на чужой: Ed25519 покрывает mldsa_public ⇒
-        // классическая подпись падает первой (binding держит).
-        announce.mldsa_public = other.mldsa_public_bytes();
+        let announce = AnnouncePacket::build(&id, &dest, make_random_hash(6), b"");
         assert!(matches!(
-            announce.verify(),
-            Err(AnnounceVerifyError::BadSignature)
-        ));
-    }
-
-    /// S8c: **последняя линия обороны в модели «Ed25519 сломан».**
-    ///
-    /// `verify_rejects_swapped_mldsa_pubkey` выше проверяет не это: там первой
-    /// падает классическая подпись, поэтому адресная привязка не задействуется
-    /// вообще. А смысл гибрида — именно тот случай, когда Ed25519 forgeable.
-    /// Моделируем такого противника максимально сильно: он умеет подписывать
-    /// Ed25519 за жертву (в тесте — просто владеет её ключом), подставляет
-    /// СВОЙ ML-DSA-ключ и честно подписывает им же. Обе подписи проходят.
-    /// Отвергнуть подделку может только пересчёт `destination_hash` из
-    /// identity_hash, куда входит ML-DSA pubkey.
-    ///
-    /// Если этот тест когда-нибудь начнёт падать — гибридный announce
-    /// перестал защищать адрес, а не просто «изменился формат».
-    #[test]
-    fn s8c_address_binding_rejects_forgery_with_broken_ed25519() {
-        let victim = PrivateIdentity::generate();
-        let attacker = PrivateIdentity::generate();
-        let dest = Destination::single_input(&victim.public(), "min", &["chat"]).unwrap();
-        let mut announce = AnnouncePacket::build(&victim, &dest, make_random_hash(7), b"");
-
-        // Противник ставит свой PQ-ключ и переподписывает ОБЕ подписи:
-        // Ed25519 — ключом жертвы (модель форжа), ML-DSA — своим.
-        announce.mldsa_public = attacker.mldsa_public_bytes();
-        let signed = build_signed_data(
-            &announce.destination_hash,
-            &announce.public_key,
-            &announce.mldsa_public,
-            &announce.name_hash,
-            &announce.random_hash,
-            &announce.app_data,
-        );
-        announce.signature = victim.sign(&signed);
-        announce.mldsa_signature = attacker.mldsa_sign(&signed);
-
-        // Санити: AND-gate действительно пройден — обе подписи валидны, и
-        // отказ ниже даёт именно адресная привязка, а не подпись.
-        assert!(matches!(
-            announce.verify(),
+            announce.verify(Some(&other.mldsa_public_bytes())),
             Err(AnnounceVerifyError::DestinationMismatch)
         ));
     }
@@ -526,16 +550,16 @@ mod tests {
         // Симулируем path-response: помечаем флаг → to_bytes выдаёт context=0x0B.
         announce.is_path_response = true;
         let bytes = announce.to_bytes();
-        // context-байт после flags(1) + hops(1) + dest_hash(16) = offset 18.
+        // context-байт после flags(1) + hops(1) + dest_hash.
         assert_eq!(bytes[1 + 1 + ADDRESS_LEN], CONTEXT_PATH_RESPONSE);
 
         let parsed = AnnouncePacket::from_bytes(&bytes).unwrap();
         assert!(parsed.is_path_response);
         // Подпись остаётся валидной — она не покрывает context.
         let verified = parsed
-            .verify()
+            .verify(Some(&id.mldsa_public_bytes()))
             .expect("path-response announce должен валидироваться");
-        assert_eq!(verified.hash(), id.public().hash());
+        assert_eq!(verified.to_bytes(), id.public().to_bytes());
     }
 
     #[test]

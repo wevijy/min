@@ -16,19 +16,21 @@ pub const LORA_MTU: usize = 255;
 /// крупнее IP-фрагментируются (`MtuPolicy::Fragment`), фрагмент = MTU.
 pub const WIFI_ADHOC_MTU: usize = 1_400;
 /// **Замеренный** (не выведенный) размер production-announce на проводе:
-/// `--trace packets` на `line_convergence`, 2026-07-27 — 7008 Б своего и
-/// 7024 Б отрелеенного (+16 = `transport_id` HEADER_2).
+/// `--trace packets` на `line_convergence`, 2026-07-29 — **187 Б** своего и
+/// **211 Б** отрелеенного (+24 = `transport_id` HEADER_2).
 ///
-/// Раскладка: `min_packet::MIN_ANNOUNCE_LEN` = 5428 (в т.ч. ML-DSA-65 pubkey
-/// 1952 + подпись 3309) + app_data профиля 1580, где 1568 — статический
-/// ML-KEM-1024 пре-ключ (`node.rs`: `profile::encode(.., Some(&my_mlkem_prekey))`
-/// — узел публикует его ВСЕГДА). Итого PQ-материал = 6829 Б из 7008 = **97%**.
+/// Раскладка: `min_packet::MIN_ANNOUNCE_LEN` = 175 + 12 Б профиля v2
+/// (`[тег][len name][name][len status][len prekey]` при имени `node1` и пустых
+/// статусе/пре-ключе). PQ-материала на проводе нет вовсе — ANNOUNCE-A5 увёл
+/// ML-DSA-ключ, ML-DSA-подпись и ML-KEM пре-ключ в адресный PQ-бандл
+/// (`min_ratchet::pq_bundle`, тянется один раз за жизнь контакта).
 ///
-/// Прежние комментарии здесь цитировали 5428, то есть announce БЕЗ app_data;
-/// это занижало число BLE-фрагментов (31 против 39) и вероятность потери
-/// (0.47 против 0.55). Замеры сценариев считались по реальным байтам и
-/// верны — врал только текст рядом с ними.
-pub const PQ_ANNOUNCE_WIRE_BYTES: usize = 7_008;
+/// Прежнее имя константы — `PQ_ANNOUNCE_WIRE_BYTES` = 7008 (замер 2026-07-27).
+/// Переименована намеренно, а не «обновлено число»: у неё изменился СМЫСЛ, и
+/// компилятор обязан привести к обоим call-сайтам, где считалась вероятность
+/// потери — иначе тесты продолжили бы утверждать про 39 фрагментов под новым
+/// значением. Разница — **37.5×**.
+pub const SLIM_ANNOUNCE_WIRE_BYTES: usize = 187;
 
 impl LinkModel {
     /// Проводной/локальный TCP: ~1ms, 100 Mбит/с, без потерь.
@@ -79,8 +81,8 @@ impl LinkModel {
     }
 
     /// BLE: ~30ms, ~700 кбит/с, потери на фрагмент 2% (потеря фрагмента =
-    /// потеря пакета — PQ-announce **7008 Б** ≈ 39 фрагментов ⇒ p_pkt ≈ 0.55,
-    /// после релея 7024 Б = 40 фрагментов ⇒ 0.55).
+    /// потеря пакета). A5: слим-announce 187 Б = 2 фрагмента ⇒ p_pkt ≈ 0.04
+    /// (было 7008 Б = 39 фрагментов и 0.55).
     /// `MtuPolicy::Fragment`: пакеты крупнее MTU проходят через
     /// BLE-фрагментацию нижнего слоя.
     pub fn preset_ble() -> Self {
@@ -142,12 +144,19 @@ mod tests {
         assert!(LinkModel::preset_by_name("adsl").is_none());
     }
 
+    /// ANNOUNCE-A5: цена визитки на BLE. Тест перевёрнут вместе со слайсом —
+    /// раньше он фиксировал, что announce **не долетает** (39 фрагментов,
+    /// p ≈ 0.55), теперь фиксирует, что долетает (2 фрагмента, p ≈ 0.04).
+    /// Если он снова начнёт видеть severe-потерю, значит на broadcast-путь
+    /// вернулся PQ-материал.
     #[test]
-    fn ble_pq_announce_loss_is_severe() {
-        // Наглядная цена PQ-раздува: announce 7008 Б на BLE = 39 фрагментов.
+    fn ble_slim_announce_loss_is_low() {
         let ble = LinkModel::preset_ble();
-        let p = ble.loss.packet_loss_p(PQ_ANNOUNCE_WIRE_BYTES);
-        assert!(p > 0.5, "39 фрагментов × 2% ⇒ p_pkt ≈ 0.55, got {p}");
+        let p = ble.loss.packet_loss_p(SLIM_ANNOUNCE_WIRE_BYTES);
+        let frag_payload = BLE_MTU - BLE_FRAG_HEADER;
+        let frags = SLIM_ANNOUNCE_WIRE_BYTES.div_ceil(frag_payload);
+        assert_eq!(frags, 2, "слим-визитка обязана укладываться в 2 фрагмента");
+        assert!(p < 0.05, "2 фрагмента × 2% ⇒ p_pkt ≈ 0.04, got {p}");
     }
 
     #[test]
@@ -159,13 +168,9 @@ mod tests {
         assert_eq!(wifi.mtu_policy, MtuPolicy::Fragment);
         // Мелкий пакет = 1 фрагмент = плоские ~1% (паритет со старой Uniform).
         assert!((wifi.loss.packet_loss_p(200) - 0.01).abs() < 1e-9);
-        // PQ-announce 7008 Б = 6 фрагментов: заметно дороже, но НЕ blackout.
-        let announce = wifi.loss.packet_loss_p(PQ_ANNOUNCE_WIRE_BYTES);
-        let expected = 1.0 - 0.99f64.powi(6);
-        assert!((announce - expected).abs() < 1e-9, "got {announce}");
-        assert!(
-            announce > 0.01 && announce < 0.1,
-            "elevated, not total: {announce}"
-        );
+        // A5: слим-визитка на Wi-Fi укладывается в одну датаграмму ⇒ плоские
+        // ~1%. Раньше здесь было 6 фрагментов и повышенная потеря.
+        let announce = wifi.loss.packet_loss_p(SLIM_ANNOUNCE_WIRE_BYTES);
+        assert!((announce - 0.01).abs() < 1e-9, "got {announce}");
     }
 }

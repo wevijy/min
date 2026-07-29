@@ -109,47 +109,57 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
 /// Обработать входящий announce: verify подписи, persist в known_destinations,
 /// record в PathTable. Возвращает `Some(AnnounceOutcome)` если verify прошёл,
 /// `None` если announce отвергнут.
+///
+/// ANNOUNCE-A5: перед verify поднимаем **уже проверенную** identity этого
+/// адреса, если она у нас есть. Слим-визитка PQ-ключа не несёт, поэтому адрес
+/// в ней проверяем ровно тогда, когда ключ известен из PQ-бандла — и тогда
+/// подделка отвергается (`DestinationMismatch`), то есть путь известного пира
+/// перехватить нельзя. Для незнакомого адреса проверять нечем: визитка даёт
+/// только «путь туда есть», а личность замкнёт бандл (A4).
 pub fn handle_incoming_announce(
     clock: Clock,
     announce: &AnnouncePacket,
     table: &mut PathTable,
     store: Option<&min_store::Store>,
 ) -> Option<AnnounceOutcome> {
-    match announce.verify() {
+    let known = crate::pq_bundle_session::bound_identity(&announce.destination_hash, table, store);
+    let known_mldsa = known.as_ref().and_then(|id| id.mldsa_public());
+    match announce.verify(known_mldsa) {
         Ok(pub_id) => {
             // SEC-7: app_data несёт display-name (PII) — логируем только длину.
             tracing::info!(
                 destination = %hex::encode(announce.destination_hash),
-                identity = %pub_id.hex_hash(),
+                address_verified = known_mldsa.is_some(),
                 app_data_len = announce.app_data.len(),
                 "announce received"
             );
             if let Some(s) = store {
-                // ANNOUNCE-A2: персистим в том виде, в каком знаем пира —
-                // hybrid (2016B = core ‖ ML-DSA pub) либо core-only (64B).
-                // Прежняя ветка `if let Some(hybrid_bytes())` молча ТЕРЯЛА бы
-                // путь к пиру, о котором PQ-ключ ещё не известен; core-only
-                // upsert при этом не может затереть уже добытый PQ-материал
-                // (см. `known_dest_upsert`).
+                // ANNOUNCE-A2: персистим в том виде, в каком знаем пира. После
+                // A5 визитка всегда core-only (64B) — и это не потеря: hybrid
+                // приезжает бандлом, а core-only upsert по конструкции не может
+                // затереть уже добытый PQ-материал (см. `known_dest_upsert`).
                 let identity_pub = pub_id.stored_bytes();
-                // PQ-BODY-1 P3-C: извлекаем офлайн ML-KEM пре-ключ из
-                // v2-профиля. Длина уже провалидирована в `profile::decode`
-                // (Some только при ровно `MLKEM1024_EK_LEN`) ⇒ persist'им
-                // как есть; None — legacy/v1 announce (нет офлайн PQ-пути).
-                let mlkem_prekey = crate::profile::decode(&announce.app_data).mlkem_prekey;
                 let entry = min_store::known_dest::KnownDest {
                     dest_hash: announce.destination_hash,
                     identity_pub,
                     next_hop: announce.transport_id,
                     hops: announce.hops,
                     last_seen_ms: clock.unix_ms_i64(),
-                    mlkem_prekey,
+                    // ANNOUNCE-A5: офлайн ML-KEM пре-ключ больше не ездит в
+                    // announce (`prekey_len = 0`) — его единственный источник
+                    // теперь PQ-бандл (A3b). Разбирать его отсюда значило бы
+                    // держать второй, всегда пустой путь к тому же полю.
+                    mlkem_prekey: None,
                 };
                 if let Err(e) = s.known_dest_upsert(&entry) {
                     warn!(error = %e, "known_dest_upsert failed");
                 }
             }
-            let identity_hash = pub_id.hash();
+            // Хеш проверенной identity — только если она у нас есть. У
+            // core-only записи `hash()` даёт хеш core-ключей той же ширины:
+            // значение, которое выглядит адресом, но им не является (класс A1),
+            // поэтому наружу отдаём `None`, а не правдоподобный мусор.
+            let identity_hash = known.as_ref().map(|id| id.hash());
             table.record(announce, pub_id);
             Some(AnnounceOutcome {
                 destination_hash: announce.destination_hash,
@@ -158,7 +168,7 @@ pub fn handle_incoming_announce(
             })
         }
         Err(e) => {
-            warn!(error = %e, "rejected invalid announce");
+            warn!(error = %e, destination = %hex::encode(announce.destination_hash), "rejected invalid announce");
             None
         }
     }
@@ -382,6 +392,27 @@ pub fn handle_incoming_data(
         Some(pub_id) => min_lxmf::verify(&lxmf, pub_id, &plaintext).is_ok(),
         None => false,
     };
+
+    // ANNOUNCE-A5: отправителя знаем, но только по слим-визитке — проверить
+    // его подпись нечем. `min_lxmf::verify` сверяет `lxmf_source_hash`,
+    // выводимый из ПОЛНОЙ identity, а у core-only записи её не пересчитать.
+    //
+    // Это ровно то же правило, что A4 ввёл для handshake'а, третьей точкой
+    // входа: **непроверенная личность — повод подтянуть бандл, а не принять
+    // сообщение наполовину.** Наполовину значило бы: тело срезано SEC-5,
+    // meta-поля (kp_req/welcome/reaction) обнулены — и при этом proof
+    // отправителю УЖЕ ушёл, то есть он считает доставленным то, что мы
+    // выбросили. Поэтому выходим до любых побочных эффектов: без proof'а
+    // отправитель повторит, а к повтору бандл будет подтянут.
+    if !verified && source_pub.as_ref().is_some_and(|p| !p.is_pq_bound()) {
+        out.proofs.clear();
+        out.needs_bundle = Some((lxmf.source_hash, plaintext.clone()));
+        tracing::debug!(
+            source = %hex::encode(lxmf.source_hash),
+            "A5: отправитель известен только core-only — тянем бандл, сообщение не принимаем"
+        );
+        return out;
+    }
 
     let verify_status = if verified {
         "verified"
@@ -1334,11 +1365,9 @@ mod channel_post_tests {
         AnnouncePacket {
             destination_hash: dest.hash,
             public_key: me.public().to_bytes(),
-            mldsa_public: [0u8; min_identity::ML_DSA_65_PUB_LEN],
             name_hash: [0u8; 10],
             random_hash: [0u8; 10],
             signature: [0u8; 64],
-            mldsa_signature: [0u8; min_identity::ML_DSA_65_SIG_LEN],
             app_data: Vec::new(),
             hops: 0,
             transport_id: None,
@@ -2508,5 +2537,149 @@ mod warm_up_tests {
         let entry = table.get(&dest.hash).expect("путь поднят");
         assert!(entry.is_pq_bound());
         assert_eq!(entry.identity_hash(), Some(dest.identity_hash));
+    }
+}
+
+#[cfg(test)]
+mod slim_announce_tests {
+    //! ANNOUNCE-A5: приём слим-визитки. Проверяется не кодек (он в min-packet),
+    //! а **решение узла**: чем он проверяет адрес и что делает, когда проверить
+    //! нечем.
+    use super::*;
+    use min_identity::Destination;
+    use min_packet::AnnouncePacket;
+    use min_store::known_dest::KnownDest;
+
+    /// Собрать визитку, называющую ЧУЖОЙ адрес, и честно подписать её своим
+    /// ключом. Ровно то, что после слима может сделать кто угодно: адрес в
+    /// визитке больше не пересчитывается из её же содержимого.
+    fn forge_announce_for(attacker: &PrivateIdentity, victim_dest: &Destination) -> AnnouncePacket {
+        let attacker_dest =
+            Destination::single_input(&attacker.public(), "lxmf", &["delivery"]).unwrap();
+        let mut forged = AnnouncePacket::build(attacker, &attacker_dest, [0x11; 10], b"");
+        forged.destination_hash = victim_dest.hash;
+        forged.name_hash = victim_dest.name_hash;
+        forged.hops = 1;
+        forged.transport_id = Some([0xEE; ADDRESS_LEN]);
+        // Переподписываем — иначе тест ловил бы битую подпись, а не адрес.
+        let rebuilt = AnnouncePacket::build(attacker, victim_dest, forged.random_hash, b"");
+        forged.signature = rebuilt.signature;
+        forged
+    }
+
+    /// **Гейт A5.** Путь пира, чей PQ-бандл уже подтянут, перехватить нельзя:
+    /// адрес пересчитывается из core-ключей визитки и ИЗВЕСТНОГО ML-DSA-ключа,
+    /// и с чужими core-ключами не сходится.
+    ///
+    /// Если этот тест начнёт падать — слим-announce перестал защищать
+    /// известные пути, то есть любой сосед сможет молча увести на себя трафик
+    /// к проверенному контакту.
+    #[test]
+    fn known_peer_path_survives_forged_announce() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let victim = PrivateIdentity::generate();
+        let attacker = PrivateIdentity::generate();
+        let victim_dest =
+            Destination::single_input(&victim.public(), "lxmf", &["delivery"]).unwrap();
+
+        // Бандл жертвы уже подтянут (A3b/A4) — на диске bound-запись.
+        store
+            .known_dest_upsert(&KnownDest {
+                dest_hash: victim_dest.hash,
+                identity_pub: victim.public().stored_bytes(),
+                next_hop: None,
+                hops: 1,
+                last_seen_ms: clock.unix_ms_i64(),
+                mlkem_prekey: None,
+            })
+            .unwrap();
+        let mut table = PathTable::new();
+        warm_up_path_table(clock, &store, &mut table);
+
+        let forged = forge_announce_for(&attacker, &victim_dest);
+        // Санити: подпись у подделки безупречна — отвергнуть её может только
+        // адресная привязка.
+        assert!(forged.verify(None).is_ok());
+
+        assert!(
+            handle_incoming_announce(clock, &forged, &mut table, Some(&store)).is_none(),
+            "визитка с чужими core-ключами на адрес известного пира обязана быть отвергнута"
+        );
+        let entry = table.get(&victim_dest.hash).expect("путь жертвы на месте");
+        assert!(entry.is_pq_bound(), "PQ-ключ жертвы не потерян");
+        assert_eq!(entry.public_identity.to_bytes(), victim.public().to_bytes());
+        assert_eq!(entry.transport_id, None, "next_hop не уведён на атакующего");
+    }
+
+    /// Обратная сторона той же монеты и **зафиксированная цена слима**: о
+    /// незнакомом адресе проверять нечего, визитка принимается как подсказка о
+    /// пути. Личность замкнёт PQ-бандл (A4), до тех пор запись core-only и
+    /// `identity_hash` наружу не отдаётся.
+    #[test]
+    fn unknown_peer_announce_is_accepted_as_core_only_hint() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let peer = PrivateIdentity::generate();
+        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"]).unwrap();
+        let announce = AnnouncePacket::build(&peer, &dest, [0x22; 10], b"");
+
+        let mut table = PathTable::new();
+        let outcome = handle_incoming_announce(clock, &announce, &mut table, Some(&store))
+            .expect("визитка незнакомца — валидный путь");
+        assert_eq!(outcome.destination_hash, dest.hash);
+        assert_eq!(
+            outcome.identity_hash, None,
+            "проверенной identity ещё нет — правдоподобный не-адрес наружу не отдаём"
+        );
+
+        let entry = table.get(&dest.hash).expect("путь записан");
+        assert!(!entry.is_pq_bound());
+        let row = store.known_dest_get(dest.hash).unwrap().expect("persist");
+        assert!(!row.is_pq_bound());
+    }
+
+    /// Регрессия A2/A4 на живом пути приёма: визитка проверенного пира
+    /// освежает путь и **не понижает** его identity — иначе узел качал бы
+    /// 6.9 КБ бандла после каждого announce.
+    #[test]
+    fn known_peer_announce_refreshes_path_without_losing_pq_key() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let peer = PrivateIdentity::generate();
+        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"]).unwrap();
+        store
+            .known_dest_upsert(&KnownDest {
+                dest_hash: dest.hash,
+                identity_pub: peer.public().stored_bytes(),
+                next_hop: None,
+                hops: 0,
+                last_seen_ms: clock.unix_ms_i64(),
+                mlkem_prekey: Some(vec![7u8; 1568]),
+            })
+            .unwrap();
+        let mut table = PathTable::new();
+        warm_up_path_table(clock, &store, &mut table);
+
+        let mut announce = AnnouncePacket::build(&peer, &dest, [0x33; 10], b"");
+        announce.hops = 2;
+        let outcome = handle_incoming_announce(clock, &announce, &mut table, Some(&store))
+            .expect("подлинная визитка известного пира принимается");
+        assert_eq!(
+            outcome.identity_hash,
+            Some(dest.identity_hash),
+            "у проверенного пира identity_hash есть и это адресный хеш"
+        );
+
+        let entry = table.get(&dest.hash).expect("путь");
+        assert_eq!(entry.hops, 2, "путевые поля освежились");
+        assert!(entry.is_pq_bound(), "PQ-ключ пережил визитку");
+        let row = store.known_dest_get(dest.hash).unwrap().expect("persist");
+        assert!(row.is_pq_bound());
+        assert_eq!(
+            row.mlkem_prekey,
+            Some(vec![7u8; 1568]),
+            "офлайн пре-ключ из бандла не стёрт визиткой с prekey_len = 0"
+        );
     }
 }
