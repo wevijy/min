@@ -39,9 +39,9 @@ use crate::ratchet_session::{
 };
 use crate::relay::{
     prepare_relayed_data, prepare_relayed_link_proof, prepare_relayed_path_request,
-    prepare_relayed_proof, relay_announce, relay_link_request, AnnounceRelay, LinkRequestRelay,
-    PacketDedup, ReversePathTable, TagCache, ANNOUNCE_RELAY_MEMORY_TTL, DATA_RELAY_MEMORY_TTL,
-    LR_RELAY_MEMORY_TTL, REVERSE_PATH_TTL,
+    prepare_relayed_proof, relay_announce, relay_link_request, AnnounceRelay, LinkPathTable,
+    LinkRequestRelay, LinkSide, PacketDedup, ReversePathTable, TagCache, ANNOUNCE_RELAY_MEMORY_TTL,
+    DATA_RELAY_MEMORY_TTL, LINK_PATH_TTL, LR_RELAY_MEMORY_TTL, REVERSE_PATH_TTL,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
@@ -2208,6 +2208,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     //   reverse_table — packet_hash пройденного Data → сосед, куда вернуть Proof.
     // Раньше оба шли флудом; LinkProof один давал 48% эфира.
     let mut link_table: ReversePathTable<TransportAddr> = ReversePathTable::new(REVERSE_PATH_TTL);
+    // SIM-FIND-13 S2: путь Link'а под ВЕСЬ его трафик — отдельная таблица, а не
+    // расширение `link_table`. Причина — замер: `Data` = 96% эфира плотной
+    // сцены, и 100% этого Data адресовано `link_id` (`DataTarget::Single` —
+    // ноль передач), то есть по path-table такой пакет не маршрутизируется в
+    // принципе, а путь уже проложен handshake'ом.
+    //
+    // Почему НЕ переиспользована `link_table`: её запись ОДНОРАЗОВАЯ, и эта
+    // одноразовость служит подавлением дублей ответа — первый LP забирает
+    // запись, копии по петле дропаются. Трафику линка нужно ровно обратное:
+    // запись обязана жить весь Link. Слив их в одну таблицу означал бы отдать
+    // LP на амплификацию (у него своего дедупа нет), поэтому у LP поведение
+    // осталось байт-в-байт прежним.
+    let mut link_paths: LinkPathTable<TransportAddr> = LinkPathTable::new(LINK_PATH_TTL);
     let mut reverse_table: ReversePathTable<TransportAddr> =
         ReversePathTable::new(REVERSE_PATH_TTL);
     if config.transport.mode != TransportMode::Off {
@@ -3496,11 +3509,52 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             if let Some(h) = id {
                                                                                 reverse_table.record(h, from, now);
                                                                             }
-                                                                            let n = transport
-                                                                                .broadcast_except(from, wire)
-                                                                                .await;
-                                                                            tracing::debug!(?from, hops = r.hops, recipients = n,
-                                                                                "relayed Data");
+                                                                            // SIM-FIND-13 S2: пакет Link'а идёт
+                                                                            // по проложенному handshake'ом
+                                                                            // пути. Это 96% эфира плотной
+                                                                            // сцены при усилении ≈ числу узлов:
+                                                                            // флуд работал штатно, дорога была
+                                                                            // сама конструкция.
+                                                                            //
+                                                                            // НЕТ ПУТИ ⇒ ДРОП, не флуд. Мы не
+                                                                            // на цепочке этого Link'а: цепочку
+                                                                            // проложили те узлы, через которые
+                                                                            // прошёл LR и вернулся LP, и
+                                                                            // только они знают обе стороны.
+                                                                            // Фолбэк в широковещание выглядит
+                                                                            // безопаснее, но ЗАМЕРЕН и
+                                                                            // отвергнут: с ним каждый
+                                                                            // не-цепочный узел продолжал
+                                                                            // флудить, усиление оставалось ≈ N,
+                                                                            // и механизм не давал ничего
+                                                                            // (406..480 кадров/сообщение против
+                                                                            // 412..491 без него).
+                                                                            match r.target.as_link() {
+                                                                                Some(link_id) => {
+                                                                                    match link_paths.next_hop(link_id, &from, now) {
+                                                                                        Some(via) => match transport.send_to(via, wire).await {
+                                                                                            Ok(()) => tracing::debug!(?from, ?via,
+                                                                                                hops = r.hops, "relayed Data (link path)"),
+                                                                                            Err(e) => tracing::debug!(?via, error = %e,
+                                                                                                "Data link-path send failed"),
+                                                                                        },
+                                                                                        None => tracing::trace!(?from,
+                                                                                            link_id = %hex::encode(link_id),
+                                                                                            "S2: пакет Link'а не на нашей цепочке, drop"),
+                                                                                    }
+                                                                                }
+                                                                                // Адресованный destination'у Data
+                                                                                // маршрутизировать по-прежнему
+                                                                                // нечем (в path-table нет
+                                                                                // соседа) — флуд, как до S2.
+                                                                                None => {
+                                                                                    let n = transport
+                                                                                        .broadcast_except(from, wire)
+                                                                                        .await;
+                                                                                    tracing::debug!(?from, hops = r.hops, recipients = n,
+                                                                                        "relayed Data (flood, single)");
+                                                                                }
+                                                                            }
                                                                         } else {
                                                                             tracing::trace!(?from,
                                                                                 "SIM-FIND-10: duplicate Data in relay window, drop");
@@ -3547,6 +3601,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             // destination_hash, и по
                                                                             // path-table его не отправить.
                                                                             link_table.record(link_id, from, now);
+                                                                            // S2: та же проходка — половина
+                                                                            // пути для всего трафика Link'а.
+                                                                            link_paths.record(
+                                                                                link_id,
+                                                                                LinkSide::Initiator,
+                                                                                from,
+                                                                                now,
+                                                                            );
                                                                             let n = transport
                                                                                 .broadcast_except(from, r.to_bytes())
                                                                                 .await;
@@ -3568,6 +3630,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 // дедупа. Нет записи ⇒ дроп: слепой флуд
                                                                 // как фолбэк вернул бы шторм.
                                                                 IncomingPacket::LinkProof(lp) => {
+                                                                    // S2: LP возвращается от отвечающего ⇒
+                                                                    // сосед, от которого он пришёл, и есть
+                                                                    // вторая половина пути этого Link'а.
+                                                                    // Пересылка самого LP при этом НЕ
+                                                                    // меняется: она по-прежнему одноразовая
+                                                                    // (`link_table`), и это его подавление
+                                                                    // дублей.
+                                                                    link_paths.record(
+                                                                        lp.link_id,
+                                                                        LinkSide::Responder,
+                                                                        from,
+                                                                        now,
+                                                                    );
                                                                     match link_table.take(&lp.link_id, now) {
                                                                         Some(via) => {
                                                                             if let Some(r) = prepare_relayed_link_proof(lp) {

@@ -109,6 +109,18 @@ pub const REVERSE_PATH_TTL: Duration = Duration::from_secs(30);
 /// СТАРЕЙШУЮ запись: свежий обратный путь ценнее просроченного.
 pub const REVERSE_PATH_CAP: usize = 4096;
 
+/// SIM-FIND-13 S2: сколько помним путь Link'а, проходящий через нас.
+///
+/// Ровно столько, сколько живёт сам Link: `link_state::STALE_TIME` = 720 с
+/// (`KEEPALIVE` 360 с × 2). Короче нельзя — запись истекала бы посреди живой
+/// сессии, и трафик Link'а возвращался бы к широковещательному флуду, то есть
+/// ровно к тому, от чего S2 уходит. Обновляется каждым прошедшим пакетом,
+/// поэтому потолок задевает только простаивающие линки. Переполнение
+/// ограничено [`REVERSE_PATH_CAP`] с вытеснением старейшей записи: чужой флуд
+/// LR иначе растил бы таблицу без предела (тот же memory-DoS, что у обратных
+/// путей).
+pub const LINK_PATH_TTL: Duration = Duration::from_secs(720);
+
 /// Кеш `(target_hash, tag) → first_seen` для anti-loop path-request.
 pub struct TagCache {
     seen: HashMap<([u8; ADDRESS_LEN], [u8; TAG_LEN]), Instant>,
@@ -319,9 +331,139 @@ impl<A> ReversePathTable<A> {
     }
 }
 
+/// SIM-FIND-13 S2: с какой стороны Link'а к нам пришёл пакет.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkSide {
+    /// Ближе к инициатору — сторона, откуда пришёл `LinkRequest`.
+    Initiator,
+    /// Ближе к отвечающему — сторона, откуда вернулся `LinkProof`.
+    Responder,
+}
+
+/// SIM-FIND-13 S2: путь установленного Link'а, проходящий через нас — оба
+/// соседа, между которыми мы стоим.
+///
+/// **Зачем.** Замер плотной сцены: `Data` = 96% эфира, и **100% этого `Data`
+/// адресовано `link_id`, а не адресу** (`DataTarget::Single` — ровно 0
+/// передач). То есть «направленная пересылка по path-table» здесь не
+/// маршрутизировала бы вообще ничего: в пакете Link'а нет `destination_hash`.
+/// Зато путь известен бесплатно — его проложил handshake: LR прошёл от
+/// инициатора, LP вернулся от отвечающего, и каждый транзитный узел видел, от
+/// какого соседа пришло то и другое. Дальше трафик Link'а идёт по этой паре
+/// как по коммутируемой метке: пришло со стороны инициатора — отдаём в сторону
+/// отвечающего, и наоборот.
+///
+/// Отличие от [`ReversePathTable`], у которой запись ОДНОРАЗОВАЯ: там один
+/// прошедший LR авторизует один возврат LP. Здесь запись обязана переживать
+/// весь Link (тысячи пакетов, [`LINK_PATH_TTL`]), поэтому она обновляется, а не
+/// потребляется.
+///
+/// **Фолбэк — широковещание, а не дроп.** Если пары нет (LP вернулся не через
+/// нас, запись вытеснена cap'ом или истекла), пакет уходит флудом, как до S2.
+/// Обратное решение — дропать — превратило бы неполное знание пути в потерю
+/// сообщения, то есть обменяло бы эфир на доставку. Для ответов, у которых
+/// повторную попытку делает кто-то другой (LP), выбор противоположный и
+/// сознательный: там дроп, потому что слепой флуд возвращал шторм.
+pub struct LinkPathTable<A> {
+    entries: HashMap<[u8; min_packet::LINK_ID_LEN], LinkPath<A>>,
+    ttl: Duration,
+    cap: usize,
+}
+
+struct LinkPath<A> {
+    toward_initiator: Option<A>,
+    toward_responder: Option<A>,
+    last_seen: Instant,
+}
+
+impl<A: PartialEq + Clone> LinkPathTable<A> {
+    pub fn new(ttl: Duration) -> Self {
+        Self {
+            entries: HashMap::new(),
+            ttl,
+            cap: REVERSE_PATH_CAP,
+        }
+    }
+
+    /// Запомнить соседа с одной из сторон Link'а. Повторная запись обновляет
+    /// и соседа, и время: свежий путь важнее старого (топология меняется).
+    pub fn record(
+        &mut self,
+        link_id: [u8; min_packet::LINK_ID_LEN],
+        side: LinkSide,
+        via: A,
+        now: Instant,
+    ) {
+        self.gc(now);
+        if !self.entries.contains_key(&link_id) && self.entries.len() >= self.cap {
+            evict_oldest(&mut self.entries, |p: &LinkPath<A>| p.last_seen);
+        }
+        let path = self.entries.entry(link_id).or_insert_with(|| LinkPath {
+            toward_initiator: None,
+            toward_responder: None,
+            last_seen: now,
+        });
+        match side {
+            LinkSide::Initiator => path.toward_initiator = Some(via),
+            LinkSide::Responder => path.toward_responder = Some(via),
+        }
+        path.last_seen = now;
+    }
+
+    /// Куда переслать пакет Link'а, пришедший от соседа `from`: на
+    /// ПРОТИВОПОЛОЖНУЮ сторону. `None` — пути нет, звавший обязан решить сам
+    /// (фолбэк — широковещание, см. доки типа).
+    ///
+    /// `from` не совпал ни с одной стороной ⇒ тоже `None`: это копия, пришедшая
+    /// флудом в обход пути, и пересылать её означало бы плодить вторую ветку.
+    pub fn next_hop(
+        &mut self,
+        link_id: &[u8; min_packet::LINK_ID_LEN],
+        from: &A,
+        now: Instant,
+    ) -> Option<A> {
+        let ttl = self.ttl;
+        let path = self.entries.get_mut(link_id)?;
+        if now.saturating_duration_since(path.last_seen) > ttl {
+            return None;
+        }
+        let via = if path.toward_initiator.as_ref() == Some(from) {
+            path.toward_responder.clone()?
+        } else if path.toward_responder.as_ref() == Some(from) {
+            path.toward_initiator.clone()?
+        } else {
+            return None;
+        };
+        path.last_seen = now;
+        Some(via)
+    }
+
+    pub fn gc(&mut self, now: Instant) {
+        let ttl = self.ttl;
+        self.entries
+            .retain(|_, p| now.saturating_duration_since(p.last_seen) <= ttl);
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// Вытеснить запись с самым старым timestamp'ом. Вызывается только при
 /// переполнении cap, поэтому линейный проход по ≤ cap записям приемлем.
-fn evict_oldest<V>(map: &mut HashMap<[u8; TRUNCATED_HASH_LEN], V>, at: impl Fn(&V) -> Instant) {
+///
+/// Ключ параметризован: SIM-FIND-13 S2 добавил вторую таблицу с ключом
+/// `link_id`. Он тоже 16-байтовый, и захардкоженный `[u8; TRUNCATED_HASH_LEN]`
+/// продолжал бы компилироваться — то есть связка по ширине была бы молчаливой.
+fn evict_oldest<K: Copy + Eq + std::hash::Hash, V>(
+    map: &mut HashMap<K, V>,
+    at: impl Fn(&V) -> Instant,
+) {
     if let Some(oldest) = map.iter().min_by_key(|(_, v)| at(v)).map(|(k, _)| *k) {
         map.remove(&oldest);
     }
@@ -941,6 +1083,95 @@ mod tests {
             min_packet::compute_link_id(&lr),
             "link_id не должен зависеть от hops"
         );
+    }
+
+    // ---- SIM-FIND-13 S2: LinkPathTable ----
+
+    const L1: [u8; min_packet::LINK_ID_LEN] = [0xA1; min_packet::LINK_ID_LEN];
+
+    /// Ядро S2: пакет уходит на ПРОТИВОПОЛОЖНУЮ сторону пути, в обе стороны.
+    #[test]
+    fn link_path_forwards_to_the_opposite_side() {
+        let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
+        let t0 = Instant::now();
+        t.record(L1, LinkSide::Initiator, 10, t0);
+        t.record(L1, LinkSide::Responder, 20, t0);
+        assert_eq!(t.next_hop(&L1, &10, t0), Some(20), "от инициатора — дальше");
+        assert_eq!(t.next_hop(&L1, &20, t0), Some(10), "обратно — к инициатору");
+    }
+
+    /// Знаем только одну сторону (LP вернулся не через нас) ⇒ next_hop'а нет,
+    /// и вызывающий обязан уйти в широковещание. Иначе неполное знание пути
+    /// превратилось бы в потерю сообщения.
+    #[test]
+    fn link_path_with_one_known_side_yields_no_next_hop() {
+        let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
+        let t0 = Instant::now();
+        t.record(L1, LinkSide::Initiator, 10, t0);
+        assert_eq!(t.next_hop(&L1, &10, t0), None);
+    }
+
+    /// Копия, пришедшая флудом в обход пути (сосед — ни та ни другая сторона),
+    /// по пути НЕ пересылается: иначе у линка появилась бы вторая ветка.
+    #[test]
+    fn link_path_ignores_a_neighbour_off_the_path() {
+        let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
+        let t0 = Instant::now();
+        t.record(L1, LinkSide::Initiator, 10, t0);
+        t.record(L1, LinkSide::Responder, 20, t0);
+        assert_eq!(t.next_hop(&L1, &99, t0), None);
+    }
+
+    /// Запись живёт весь Link, а не одну передачу: трафик её обновляет.
+    /// Одноразовость (как у `ReversePathTable`) убила бы второй же пакет.
+    #[test]
+    fn link_path_survives_traffic_and_expires_only_on_silence() {
+        let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
+        let mut at = Instant::now();
+        t.record(L1, LinkSide::Initiator, 10, at);
+        t.record(L1, LinkSide::Responder, 20, at);
+        // Тысяча пакетов по половине TTL — путь обязан оставаться живым.
+        for _ in 0..1000 {
+            at += LINK_PATH_TTL / 2;
+            assert_eq!(t.next_hop(&L1, &10, at), Some(20));
+        }
+        // Тишина дольше TTL — запись уходит (иначе таблица вечная).
+        assert_eq!(t.next_hop(&L1, &10, at + LINK_PATH_TTL * 2), None);
+    }
+
+    /// Чужой флуд LR не должен растить таблицу без предела (memory-DoS) —
+    /// тот же cap, что у обратных путей.
+    #[test]
+    fn link_path_is_bounded_by_cap() {
+        let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
+        let t0 = Instant::now();
+        for i in 0..(REVERSE_PATH_CAP + 100) {
+            let mut key = [0u8; min_packet::LINK_ID_LEN];
+            key[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            t.record(
+                key,
+                LinkSide::Initiator,
+                1,
+                t0 + Duration::from_millis(i as u64),
+            );
+        }
+        assert!(
+            t.len() <= REVERSE_PATH_CAP,
+            "таблица выросла до {}",
+            t.len()
+        );
+    }
+
+    /// Топология меняется — повторная запись стороны обновляет соседа, а не
+    /// оставляет первого навсегда.
+    #[test]
+    fn link_path_record_refreshes_the_side() {
+        let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
+        let t0 = Instant::now();
+        t.record(L1, LinkSide::Initiator, 10, t0);
+        t.record(L1, LinkSide::Responder, 20, t0);
+        t.record(L1, LinkSide::Responder, 30, t0 + Duration::from_secs(1));
+        assert_eq!(t.next_hop(&L1, &10, t0 + Duration::from_secs(1)), Some(30));
     }
 
     // ---- SIM-FIND-13: relay_link_request ----
