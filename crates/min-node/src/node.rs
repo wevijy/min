@@ -38,10 +38,10 @@ use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
 };
 use crate::relay::{
-    prepare_relayed_data, prepare_relayed_link_proof, prepare_relayed_link_request,
-    prepare_relayed_path_request, prepare_relayed_proof, relay_announce, AnnounceRelay,
+    prepare_relayed_data, prepare_relayed_link_proof, prepare_relayed_path_request,
+    prepare_relayed_proof, relay_announce, relay_link_request, AnnounceRelay, LinkRequestRelay,
     PacketDedup, ReversePathTable, TagCache, ANNOUNCE_RELAY_MEMORY_TTL, DATA_RELAY_MEMORY_TTL,
-    LR_RELAY_DEDUP_TTL, REVERSE_PATH_TTL,
+    LR_RELAY_MEMORY_TTL, REVERSE_PATH_TTL,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
@@ -191,7 +191,8 @@ const RATCHET_LINK_TTL: Duration = Duration::from_secs(10);
 /// SIM-FIND-9: минимальный зазор между announce-триггерными ре-send'ами
 /// одного in-flight LR (одна волна announce прилетает копиями через
 /// нескольких соседей — не спамим). ИНВАРИАНТ: строго БОЛЬШЕ
-/// `relay::LR_RELAY_DEDUP_TTL` (500ms), иначе relay-dedup съест ре-send.
+/// `relay::SAME_HOPS_RELAY_GAP` (500ms), иначе relay-dedup съест ре-send
+/// (сторожит `same_hops_gap_is_under_shortest_retransmit`).
 const LR_ANNOUNCE_RESEND_MIN_GAP: Duration = Duration::from_millis(600);
 
 /// ANNOUNCE-A5: сколько отправителей одновременно могут ждать своего бандла.
@@ -220,7 +221,7 @@ const KP_REQ_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 /// [`RATCHET_LINK_TTL`]=10s — все попытки внутри LP-окна). Establishment-
 /// цепочка без ретрансмита теряла сессию на 10-30s от одного дропа LR/LP
 /// (LP лечится тем же ре-LR: responder идемпотентен, SIM-FIND-4). ИНВАРИАНТ:
-/// строго БОЛЬШЕ `relay::LR_RELAY_DEDUP_TTL` (500ms) — см. там же.
+/// строго БОЛЬШЕ `relay::SAME_HOPS_RELAY_GAP` (500ms) — см. там же.
 const RATCHET_LR_RETRANSMIT_BASE: Duration = Duration::from_secs(1);
 /// SIM-FIND-6: максимум LR-ретрансмитов на один pending-Link.
 const RATCHET_LR_MAX_ATTEMPTS: u32 = 3;
@@ -2183,11 +2184,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut announce_per_source_rl = IncomingPerSourceLimiter::new();
 
     let mut tag_cache = TagCache::new();
-    // SIM-FIND-4: dedup relay'а LR по (dest_hash, link_id) — петлевая топология
-    // иначе амплифицирует каждый LR (hops-guard = 128 копий), а дубли ломали
-    // establishment (responder ре-ключил сессию). Короткое окно (< retransmit-
-    // base инициатора) — см. doc `LR_RELAY_DEDUP_TTL`.
-    let mut lr_relay_cache = TagCache::with_ttl(LR_RELAY_DEDUP_TTL);
+    // SIM-FIND-13: подавление дублей relay'а LR — по хопам, как у Data и
+    // announce. Прежнее окно 500 мс (SIM-FIND-4) петлю НЕ держало: копия
+    // обходит меш дольше окна, и на замере `ble_sparse` r=30 394 оригинала LR
+    // давали 530 тыс. ретрансляций (×1346, 72% эфира сцены).
+    let mut lr_relay_dedup = PacketDedup::new(LR_RELAY_MEMORY_TTL);
     // SIM-FIND-10: подавление дублей relay'а Data. До этого Data релеился
     // вообще без dedup — единственным ограничителем был MAX_HOPS = 128, и в
     // топологии с циклами копия жила 128 ретрансляций (замер: 50% эфира).
@@ -3537,36 +3538,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 // не-целевые узлы молча дропают чужие LR/LP/
                                                                 // Proof (адресация по dest/link_id/pkt_hash).
                                                                 IncomingPacket::LinkRequest(lr) => {
-                                                                    // SIM-FIND-4: одна (dest, link_id)-пара
-                                                                    // форвардится раз в окне — гасим петлевую
-                                                                    // амплификацию (паттерн PathRequest выше).
-                                                                    let lr_link_id =
-                                                                        min_packet::compute_link_id(lr);
-                                                                    if lr_relay_cache.try_record(
-                                                                        lr.destination_hash,
-                                                                        lr_link_id,
-                                                                        now,
-                                                                    ) {
-                                                                        if let Some(r) = prepare_relayed_link_request(lr) {
+                                                                    match relay_link_request(lr, &mut lr_relay_dedup, now) {
+                                                                        LinkRequestRelay::Send { lr: r, link_id } => {
                                                                             // SIM-FIND-10: проходка LR
                                                                             // прокладывает обратный путь для
                                                                             // LinkProof — он адресован
                                                                             // link_id'ом, в нём нет
                                                                             // destination_hash, и по
                                                                             // path-table его не отправить.
-                                                                            link_table.record(lr_link_id, from, now);
+                                                                            link_table.record(link_id, from, now);
                                                                             let n = transport
                                                                                 .broadcast_except(from, r.to_bytes())
                                                                                 .await;
                                                                             tracing::debug!(?from, hops = r.hops, recipients = n,
                                                                                 "relayed LinkRequest");
                                                                         }
-                                                                    } else {
-                                                                        tracing::trace!(
-                                                                            ?from,
-                                                                            link_id = %hex::encode(lr_link_id),
-                                                                            "duplicate LR in relay window, drop"
-                                                                        );
+                                                                        LinkRequestRelay::Duplicate => tracing::trace!(?from,
+                                                                            "SIM-FIND-13: копия LinkRequest по петле, drop"),
+                                                                        LinkRequestRelay::HopLimit => tracing::trace!(?from,
+                                                                            "LinkRequest исчерпал счётчик хопов, drop"),
                                                                     }
                                                                 }
                                                                 // SIM-FIND-10: LinkProof и Proof больше НЕ
@@ -10957,9 +10947,6 @@ mod lr_retransmit_tests {
             t0,
             RATCHET_LR_MAX_ATTEMPTS
         ));
-        // Инвариант relay-dedup: base строго больше окна dedup'а.
-        assert!(RATCHET_LR_RETRANSMIT_BASE > crate::relay::LR_RELAY_DEDUP_TTL);
-        assert!(LR_ANNOUNCE_RESEND_MIN_GAP > crate::relay::LR_RELAY_DEDUP_TTL);
     }
 
     /// SIM-FIND-10: зазор для копий на ТОМ ЖЕ расстоянии обязан быть строго
@@ -10972,11 +10959,16 @@ mod lr_retransmit_tests {
     /// падал в `Wrong Epoch` — то есть амплификацию вылечили, а надёжность
     /// сломали. Сравнивать надо с МИНИМУМОМ по всем ретрансмитам, а не с тем,
     /// который первым попался.
+    ///
+    /// SIM-FIND-13 добавил в этот список `LR_ANNOUNCE_RESEND_MIN_GAP`: с
+    /// переводом relay'а LR на критерий по хопам зазор стал общим для `Data`,
+    /// announce и `LinkRequest`, а значит и сторожить его надо в одном месте.
     #[test]
     fn same_hops_gap_is_under_shortest_retransmit() {
         let shortest = [
             crate::ratchet_session::HS_RETRANSMIT_BASE,
             RATCHET_LR_RETRANSMIT_BASE,
+            LR_ANNOUNCE_RESEND_MIN_GAP,
             Duration::from_secs(crate::config::DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS),
         ]
         .into_iter()

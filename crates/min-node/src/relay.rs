@@ -39,11 +39,24 @@ pub const MAX_HOPS: u8 = 128;
 /// Time-to-live для записей tag-cache. Reference RNS `PR_TAG_WINDOW = 30s`.
 pub const TAG_CACHE_TTL: Duration = Duration::from_secs(30);
 
-/// SIM-FIND-4: окно dedup relay'а LinkRequest. Flood-дубли в петлевой
-/// топологии прилетают в пределах десятков ms — 500ms их давит. ИНВАРИАНТ:
-/// должен оставаться МЕНЬШЕ базы retransmit-backoff инициатора (1s+,
-/// SIM-FIND-6/9), иначе relay съест намеренный ретрансмит LR.
-pub const LR_RELAY_DEDUP_TTL: Duration = Duration::from_millis(500);
+/// SIM-FIND-13: сколько помним идентичность уже отрелеенного `LinkRequest`.
+///
+/// Смысл тот же, что у [`DATA_RELAY_MEMORY_TTL`]: это НЕ окно подавления —
+/// подавляет счётчик хопов ([`PacketDedup`]), — а только предел жизни записи
+/// в таблице, и потому берётся длинным.
+///
+/// **Почему здесь было окно и почему это оказалось ошибкой.** SIM-FIND-4 гасил
+/// LR-дубли окном 500 мс, выбранным МЕНЬШЕ базы retransmit-backoff инициатора
+/// (1 с), чтобы не съесть намеренный повтор. Ровно про эту конструкцию
+/// предупреждает doc [`DATA_RELAY_MEMORY_TTL`] («короткое окно пропускает
+/// вернувшуюся по петле копию»), но сам LR остался на ней: SIM-FIND-10 перевёл
+/// на хопы `Data`, A6 — announce, а этот арм не тронул никто.
+/// Замер `ble_sparse` r=30 (степень 15.9, `--trace packets`): **394 оригинала
+/// LR порождали 530 163 ретрансляции** — усиление ×1346 и ровное плато копий
+/// по ВСЕМ 128 уровням хопов, то есть 72% эфира сцены. Копия обходит меш
+/// дольше 500 мс, к её возвращению окно истекает, и петля открывается заново
+/// на каждом узле.
+pub const LR_RELAY_MEMORY_TTL: Duration = Duration::from_secs(30);
 
 /// SIM-FIND-10: сколько помним идентичность отрелеенного Data.
 ///
@@ -67,8 +80,9 @@ pub const DATA_RELAY_MEMORY_TTL: Duration = Duration::from_secs(30);
 /// не раньше `HS_RETRANSMIT_BASE` (1s), поэтому проходит.
 ///
 /// ИНВАРИАНТ: строго МЕНЬШЕ и `HS_RETRANSMIT_BASE`, и
-/// `RATCHET_LR_RETRANSMIT_BASE` (обе 1s) — тот же инвариант, что у
-/// [`LR_RELAY_DEDUP_TTL`], и по той же причине.
+/// `RATCHET_LR_RETRANSMIT_BASE` (обе 1s) — иначе релей съедает намеренный
+/// повтор инициатора. С SIM-FIND-13 этот зазор общий для `Data`, announce и
+/// `LinkRequest`: все три различают петлю и ретрансмит одинаково.
 pub const SAME_HOPS_RELAY_GAP: Duration = Duration::from_millis(500);
 
 /// ANNOUNCE-A6: сколько помним идентичность уже отрелеенной визитки.
@@ -112,7 +126,7 @@ impl TagCache {
         Self::with_ttl(TAG_CACHE_TTL)
     }
 
-    /// Кеш с нестандартным окном (SIM-FIND-4: короткое окно LR-relay-dedup).
+    /// Кеш с нестандартным окном.
     pub fn with_ttl(ttl: Duration) -> Self {
         Self {
             seen: HashMap::new(),
@@ -177,8 +191,10 @@ impl TagCache {
 /// Отличие от [`TagCache`]: ограничен по размеру (flood не растит память),
 /// ключуется одним хешем и учитывает `hops`.
 pub struct PacketDedup {
-    /// `packet_hash → (минимальный виденный hops, когда последний раз релеили)`.
-    /// Ключ — `packet_hash`, а не адрес: остаётся 16-байтовым.
+    /// `идентичность → (минимальный виденный hops, когда последний раз релеили)`.
+    /// Ключ — relay-инвариантный хеш пакета, а не адрес: остаётся 16-байтовым.
+    /// У `Data`/announce это `packet_hash`, у `LinkRequest` — `link_id`
+    /// (SIM-FIND-13); оба не хешируют `hops`.
     seen: HashMap<[u8; TRUNCATED_HASH_LEN], (u8, Instant)>,
     ttl: Duration,
     cap: usize,
@@ -440,6 +456,55 @@ pub fn prepare_relayed_link_request(src: &LinkRequest) -> Option<LinkRequest> {
     Some(relayed)
 }
 
+/// SIM-FIND-13: что делать с чужим `LinkRequest` — исход [`relay_link_request`].
+#[derive(Debug)]
+pub enum LinkRequestRelay {
+    /// Ретранслировать. `link_id` отдаётся наружу, потому что вызывающий обязан
+    /// проложить по нему обратный путь для будущего `LinkProof`, а считается он
+    /// здесь же — второй раз хешировать незачем.
+    Send {
+        lr: LinkRequest,
+        link_id: [u8; min_packet::LINK_ID_LEN],
+    },
+    /// Копию этого LR мы уже отрелеили — петля.
+    Duplicate,
+    /// Счётчик хопов исчерпан.
+    HopLimit,
+}
+
+/// SIM-FIND-13: решение о ретрансляции `LinkRequest` — по `hops`, а не по времени.
+///
+/// Тот же критерий, что SIM-FIND-10 дал `Data`, а A6 — визиткам, и по той же
+/// причине: **время не отличает вернувшуюся по петле копию от честного
+/// ретрансмита, а `hops` отличает.** Петля всегда приходит дальше кратчайшего
+/// пути, по которому мы этот LR уже видели; повтор инициатора приходит на том
+/// же расстоянии и позже [`SAME_HOPS_RELAY_GAP`].
+///
+/// Ключ — `compute_link_id`: он хеширует адрес назначения и эфемерные ключи
+/// инициатора, но НЕ `hops`, поэтому relay-инвариантен. Прежний ключ
+/// `(destination_hash, link_id)` был избыточен — адрес и так внутри link_id.
+/// Новая попытка поднять сессию берёт новые эфемерные ключи и потому по
+/// конструкции даёт другой ключ: подавляются копии одной попытки, а не попытки.
+pub fn relay_link_request(
+    src: &LinkRequest,
+    dedup: &mut PacketDedup,
+    now: Instant,
+) -> LinkRequestRelay {
+    let Some(relayed) = prepare_relayed_link_request(src) else {
+        return LinkRequestRelay::HopLimit;
+    };
+    let link_id = min_packet::compute_link_id(src);
+    // Решение по `hops` ПРИНЯТОГО пакета (`src.hops`, не `relayed.hops`) —
+    // симметрично арму `Data`.
+    if !dedup.try_record(link_id, src.hops, now) {
+        return LinkRequestRelay::Duplicate;
+    }
+    LinkRequestRelay::Send {
+        lr: relayed,
+        link_id,
+    }
+}
+
 /// SIM-FIND-1: подготовить relayed-копию `LinkProof`. Возвращает `None` если
 /// hops превышен. HEADER_1 — relay только инкрементит `hops`. LP адресован
 /// `link_id`'ом; только инициатор с pending-link'ом его consume'ит, прочие
@@ -506,21 +571,6 @@ mod tests {
             t0 + TAG_CACHE_TTL + Duration::from_secs(1),
         );
         assert!(later);
-    }
-
-    #[test]
-    fn tag_cache_with_ttl_short_window_reallows_after_expiry() {
-        let mut c = TagCache::with_ttl(LR_RELAY_DEDUP_TTL);
-        let t0 = Instant::now();
-        assert!(c.try_record([1; ADDRESS_LEN], [2; 16], t0));
-        // Внутри короткого окна — дубль.
-        assert!(!c.try_record([1; ADDRESS_LEN], [2; 16], t0 + Duration::from_millis(100)));
-        // После истечения — снова разрешён (ретрансмит инициатора проходит).
-        assert!(c.try_record(
-            [1; ADDRESS_LEN],
-            [2; 16],
-            t0 + LR_RELAY_DEDUP_TTL + Duration::from_millis(1)
-        ));
     }
 
     // ---- SIM-FIND-10: PacketDedup ----
@@ -891,6 +941,137 @@ mod tests {
             min_packet::compute_link_id(&lr),
             "link_id не должен зависеть от hops"
         );
+    }
+
+    // ---- SIM-FIND-13: relay_link_request ----
+
+    /// Ядро правки: копия, вернувшаяся по петле, глушится и через 3 с, и через
+    /// 25 с — то есть ровно те два случая, которые прежнее окно 500 мс
+    /// пропускало, и которыми набирались измеренные ×1346.
+    #[test]
+    fn relay_lr_kills_loop_copy_beyond_the_old_window() {
+        let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        assert!(matches!(
+            relay_link_request(&fake_link_request(0), &mut d, t0),
+            LinkRequestRelay::Send { .. }
+        ));
+        for (hops, after) in [(2u8, 3u64), (5, 25)] {
+            assert!(
+                matches!(
+                    relay_link_request(
+                        &fake_link_request(hops),
+                        &mut d,
+                        t0 + Duration::from_secs(after)
+                    ),
+                    LinkRequestRelay::Duplicate
+                ),
+                "копия по петле (hops={hops}) через {after}s обязана глохнуть"
+            );
+        }
+    }
+
+    /// Обратная сторона: намеренный ретрансмит инициатора (тот же LR, то же
+    /// расстояние, позже зазора) обязан пройти — иначе релей молча съедает
+    /// SIM-FIND-6 и establishment теряется на дропе одного LR.
+    #[test]
+    fn relay_lr_passes_initiator_retransmit_at_same_hops() {
+        let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        let lr = fake_link_request(1);
+        assert!(matches!(
+            relay_link_request(&lr, &mut d, t0),
+            LinkRequestRelay::Send { .. }
+        ));
+        // Внутри зазора — вспышка флуда от равноудалённых соседей, глушим.
+        assert!(matches!(
+            relay_link_request(&lr, &mut d, t0 + Duration::from_millis(100)),
+            LinkRequestRelay::Duplicate
+        ));
+        // Через RATCHET_LR_RETRANSMIT_BASE (1s) — честный повтор, пропускаем.
+        assert!(matches!(
+            relay_link_request(&lr, &mut d, t0 + Duration::from_secs(1)),
+            LinkRequestRelay::Send { .. }
+        ));
+    }
+
+    /// Более короткий путь до нас обязан пройти: иначе первая же копия,
+    /// пришедшая кружным путём, навсегда закрывает прямой.
+    #[test]
+    fn relay_lr_passes_shorter_path() {
+        let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        assert!(matches!(
+            relay_link_request(&fake_link_request(4), &mut d, t0),
+            LinkRequestRelay::Send { .. }
+        ));
+        assert!(matches!(
+            relay_link_request(
+                &fake_link_request(1),
+                &mut d,
+                t0 + Duration::from_millis(10)
+            ),
+            LinkRequestRelay::Duplicate | LinkRequestRelay::Send { .. }
+        ));
+        match relay_link_request(
+            &fake_link_request(0),
+            &mut d,
+            t0 + Duration::from_millis(20),
+        ) {
+            LinkRequestRelay::Send { lr, .. } => assert_eq!(lr.hops, 1, "релей инкрементит hops"),
+            other => panic!("короткий путь обязан пройти, получено {other:?}"),
+        }
+    }
+
+    /// Ключ — link_id, и он относится к ОДНОЙ попытке: следующая попытка берёт
+    /// новые эфемерные ключи, и подавление её не касается. Если бы ключом был
+    /// один `destination_hash`, вторая попытка к тому же адресату не уехала бы.
+    #[test]
+    fn relay_lr_does_not_suppress_a_new_attempt_to_same_destination() {
+        let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        let first = fake_link_request(0);
+        assert!(matches!(
+            relay_link_request(&first, &mut d, t0),
+            LinkRequestRelay::Send { .. }
+        ));
+        let mut second = fake_link_request(0);
+        second.initiator_x25519_pub = [0xAA; 32]; // новая попытка = новые эфемерные ключи
+        assert_ne!(
+            min_packet::compute_link_id(&first),
+            min_packet::compute_link_id(&second),
+            "разные эфемерные ключи обязаны давать разный link_id"
+        );
+        assert!(matches!(
+            relay_link_request(&second, &mut d, t0 + Duration::from_millis(10)),
+            LinkRequestRelay::Send { .. }
+        ));
+    }
+
+    /// Отданный наружу `link_id` — тот самый, которым адресован LinkProof;
+    /// иначе обратный путь прокладывается не тем ключом и LP не возвращается.
+    #[test]
+    fn relay_lr_returns_the_link_id_used_by_link_proof() {
+        let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
+        let lr = fake_link_request(3);
+        match relay_link_request(&lr, &mut d, Instant::now()) {
+            LinkRequestRelay::Send { link_id, .. } => {
+                assert_eq!(link_id, min_packet::compute_link_id(&lr));
+                // Relay-инвариантность: у отрелеенной копии id тот же.
+                let relayed = prepare_relayed_link_request(&lr).unwrap();
+                assert_eq!(link_id, min_packet::compute_link_id(&relayed));
+            }
+            other => panic!("ожидался Send, получено {other:?}"),
+        }
+    }
+
+    #[test]
+    fn relay_lr_stops_at_hop_limit() {
+        let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
+        assert!(matches!(
+            relay_link_request(&fake_link_request(MAX_HOPS), &mut d, Instant::now()),
+            LinkRequestRelay::HopLimit
+        ));
     }
 
     #[test]
