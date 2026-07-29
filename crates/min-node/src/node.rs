@@ -3612,7 +3612,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         .remove(&outcome.destination_hash)
                                                                         .is_some()
                                                                     {
-                                                                        begin_secure_establish(
+                                                                        let started = begin_secure_establish(
                                                                             outcome.destination_hash,
                                                                             &me,
                                                                             &mut ratchet_registry,
@@ -3625,6 +3625,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             true,
                                                                         )
                                                                         .await;
+                                                                        // BUG-ESTABLISH-LOST-ON-PULL: правило — в
+                                                                        // `keeps_request_pending`; здесь важно, что
+                                                                        // исход больше НЕ отбрасывается.
+                                                                        if started.keeps_request_pending() {
+                                                                            pending_secure_establish.insert(
+                                                                                outcome.destination_hash,
+                                                                                tokio::time::Instant::now(),
+                                                                            );
+                                                                        }
                                                                     }
                                                                     // MSGR-DELIVERY (SIM-FIND-8): peer снова в
                                                                     // сети ⇒ его строки очереди становятся
@@ -5679,6 +5688,25 @@ enum SecureEstablishStart {
     Unknown,
 }
 
+impl SecureEstablishStart {
+    /// Осталась ли просьба «подними сессию» НЕВЫПОЛНЕННОЙ после этой попытки.
+    ///
+    /// `BundlePull` — это вторая фаза той же просьбы, а не её исполнение:
+    /// handshake начнётся только после `PqBundleBound`, а аргументом
+    /// возобновления там служит запись в `pending_secure_establish` (у явной
+    /// команды нет ни сообщения в RAM-очереди, ни строки в outbox'е — судить
+    /// больше не по чему).
+    ///
+    /// Правило живёт методом, а не копией на каждом сайте, ровно потому, что
+    /// расхождение копий им и было: A5 закрыл случай в арме команды, а
+    /// announce-resume молча отбрасывал исход — и явная команда,
+    /// пришедшая ДО первой визитки пира, повисала навсегда
+    /// (`BUG-ESTABLISH-LOST-ON-PULL`).
+    fn keeps_request_pending(self) -> bool {
+        matches!(self, SecureEstablishStart::BundlePull)
+    }
+}
+
 /// ANNOUNCE-A4: единственная воронка «начать secure-сессию с пиром».
 ///
 /// **Гейт:** тело 1-1 шифруется только тому, чья личность ДОКАЗАНА — то есть
@@ -7338,15 +7366,12 @@ async fn handle_command<T: Transport>(
                     );
                 }
                 // ANNOUNCE-A5: подтяжка началась — ЗАПОМИНАЕМ, что handshake
-                // ждут. Без этой строки явная команда «подними сессию»
-                // терялась на подтяжке: возобновление после `PqBundleBound`
-                // судит по ЖДУЩЕЙ ОТПРАВКЕ, а у команды без сообщения её нет.
-                // До слима случай был недостижим — пир приезжал проверенным
-                // в толстой визитке, и подтяжки не случалось вовсе.
-                SecureEstablishStart::BundlePull => {
-                    pending_secure_establish.insert(dest_hash, tokio::time::Instant::now());
+                // ждут (правило и его цена — `keeps_request_pending`).
+                other => {
+                    if other.keeps_request_pending() {
+                        pending_secure_establish.insert(dest_hash, tokio::time::Instant::now());
+                    }
                 }
-                SecureEstablishStart::RatchetLink => {}
             }
         }
         NodeCommand::RequestPqBundle { dest_hash } => {

@@ -357,6 +357,10 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
 /// `SecureSessionEstablished` (HIT-путь покрыт sibling-тестом выше).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn secure_session_2node_miss_then_resume() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
