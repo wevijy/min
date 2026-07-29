@@ -65,14 +65,31 @@ use thiserror::Error;
 
 use crate::events::LinkRole;
 
-/// Сколько живёт одна попытка подтяжки — от отправки `LinkRequest` до сборки
-/// бандла. Одно окно на обе фазы: снаружи это единая операция «получить ключи
-/// пира», и разбивать её на два таймера значило бы врать про два разных отказа
-/// там, где исход один — ключей нет.
+/// Сколько живёт одна попытка подтяжки **без признаков жизни**. Одно окно на
+/// обе фазы: снаружи это единая операция «получить ключи пира», и разбивать её
+/// на два таймера значило бы врать про два разных отказа там, где исход один —
+/// ключей нет.
 ///
 /// 30 с покрывают LP (10 с в [`crate::node`]-таймерах) плюс передачу ~6.9 КБ
 /// Resource'ом с ретраями на медленном линке.
+///
+/// `SIM-FIND-13-S3`: отсчёт идёт от последнего ПРОГРЕССА, не от начала. Прежняя
+/// стена по `created_at` убивала передачу, которая исправно шла: замер той же
+/// сцены дал 60 таких смертей на прогон при средней собранности 34% — и
+/// следующая попытка начинала те же 17 part'ов с нуля. Ждать по молчанию
+/// самоограничивающе: ARQ Resource'а сам сдаётся после `MAX_RETRIES` окон, и
+/// тогда тишина наступает естественным образом.
 pub const PQ_BUNDLE_PULL_TTL: Duration = Duration::from_secs(30);
+
+/// `SIM-FIND-13-S3`: жёсткий потолок жизни одной попытки — на случай, если
+/// «прогресс» идёт, а сборка не сходится (порченые part'ы, злонамеренный пир,
+/// шлющий байты бесконечно). Без потолка попытка по молчанию не истекает
+/// никогда, а слот подтяжки к этому пиру занят (идемпотентность
+/// `initiate_bundle_pull`).
+///
+/// 120 с = 4 окна: пробный подъём TTL до этого значения (A5, до S1/S2) давал
+/// −30..45% кадров, то есть цена такого хвоста уже измерена и приемлема.
+pub const PQ_BUNDLE_PULL_HARD_TTL: Duration = Duration::from_secs(120);
 
 /// Одна идущая подтяжка бандла, keyed по `link_id` в `node_loop`.
 pub struct BundlePull {
@@ -89,6 +106,10 @@ pub struct BundlePull {
     pub lr_wire: Vec<u8>,
     /// Когда `lr_wire` уходил в эфир последний раз.
     pub last_lr_sent: tokio::time::Instant,
+    /// `SIM-FIND-13-S3`: когда по этой подтяжке последний раз пришёл хоть один
+    /// байт ответа (ADV либо part). От него, а не от `created_at`, считается
+    /// [`PQ_BUNDLE_PULL_TTL`].
+    pub last_progress: tokio::time::Instant,
 }
 
 /// Фаза подтяжки. Зеркало `PathPhase` в [`crate::node`]: состояние живёт в
@@ -97,12 +118,29 @@ pub enum BundlePullPhase {
     /// LR отправлен, ждём `LinkProof` с нашим `link_id`.
     AwaitingLinkProof(Box<crate::link_initiator::PendingLink>),
     /// Link установлен, запрос отправлен, ждём Resource с бандлом.
-    AwaitingBundle,
+    ///
+    /// `SIM-FIND-13-S3`: запрос хранится, чтобы повторить его. Он весит 26 Б и
+    /// был ОДНОРАЗОВЫМ: его потеря стоила целого окна [`PQ_BUNDLE_PULL_TTL`]
+    /// молчания, а затем всей подтяжки заново (замер: 23% ушедших запросов не
+    /// доходили). Тот же класс, что SIM-FIND-6 для LR и `kp_req` в A5.
+    AwaitingBundle {
+        req_wire: Vec<u8>,
+        last_req_sent: tokio::time::Instant,
+        attempts: u32,
+    },
 }
 
 impl BundlePull {
+    /// Попытка мертва: либо тишина дольше [`PQ_BUNDLE_PULL_TTL`], либо жизнь
+    /// дольше [`PQ_BUNDLE_PULL_HARD_TTL`] (см. доки констант).
     pub fn expired(&self, now: tokio::time::Instant) -> bool {
-        now.saturating_duration_since(self.created_at) >= PQ_BUNDLE_PULL_TTL
+        now.saturating_duration_since(self.last_progress) >= PQ_BUNDLE_PULL_TTL
+            || now.saturating_duration_since(self.created_at) >= PQ_BUNDLE_PULL_HARD_TTL
+    }
+
+    /// Пришли байты ответа — сдвинуть точку отсчёта тишины.
+    pub fn note_progress(&mut self, now: tokio::time::Instant) {
+        self.last_progress = now;
     }
 }
 
@@ -322,6 +360,54 @@ mod tests {
     use super::*;
     use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
     use min_store::known_dest::KnownDest;
+
+    /// `SIM-FIND-13-S3`: попытка умирает от ТИШИНЫ, а не от возраста.
+    ///
+    /// Прежняя стена по `created_at` рубила передачу, которая исправно шла:
+    /// замер `ble_sparse` r=30 дал 60 таких смертей на прогон при средней
+    /// собранности 34%, и следующая попытка начинала те же 17 part'ов с нуля.
+    /// Обратная сторона тут же: «идёт, но не сходится» обязано кончиться —
+    /// иначе слот подтяжки к пиру занят навсегда.
+    #[test]
+    fn pull_expires_on_silence_but_hard_ceiling_still_ends_it() {
+        let t0 = tokio::time::Instant::now();
+        let mut pull = BundlePull {
+            peer: [0x11; ADDRESS_LEN],
+            created_at: t0,
+            phase: BundlePullPhase::AwaitingBundle {
+                req_wire: vec![0xC2],
+                last_req_sent: t0,
+                attempts: 0,
+            },
+            lr_wire: Vec::new(),
+            last_lr_sent: t0,
+            last_progress: t0,
+        };
+
+        assert!(
+            !pull.expired(t0 + PQ_BUNDLE_PULL_TTL - Duration::from_secs(1)),
+            "до конца окна тишины попытка жива"
+        );
+        assert!(
+            pull.expired(t0 + PQ_BUNDLE_PULL_TTL),
+            "полное окно тишины — мертва"
+        );
+
+        // Байты шли на 25-й секунде ⇒ на 50-й попытка жива, хотя по прежнему
+        // правилу (стена от created_at) она была бы уже мертва.
+        pull.note_progress(t0 + Duration::from_secs(25));
+        assert!(
+            !pull.expired(t0 + Duration::from_secs(50)),
+            "передача с прогрессом переживает прежнюю стену TTL"
+        );
+
+        // …но не вечно: прогресс за 5 с до потолка его не отменяет.
+        pull.note_progress(t0 + PQ_BUNDLE_PULL_HARD_TTL - Duration::from_secs(5));
+        assert!(
+            pull.expired(t0 + PQ_BUNDLE_PULL_HARD_TTL),
+            "жёсткий потолок кончает попытку даже при свежем прогрессе"
+        );
+    }
 
     struct Peer {
         priv_id: PrivateIdentity,

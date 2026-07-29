@@ -147,6 +147,33 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         sum(|s| s.announce_relay_fanout),
     );
     put("node.path_evictions", sum(|s| s.path_evictions));
+    // SIM-FIND-13-S3: исходы подтяжки PQ-бандла. Раздельно по фазе смерти —
+    // «Link не поднялся» и «бандл не доехал» лечатся разными механизмами, и
+    // сумма их скрывала бы, какой из двух в сцене работает.
+    put("node.pq_pull_started", sum(|s| s.pq_bundle_pull_started));
+    put(
+        "node.pq_pull_requested",
+        sum(|s| s.pq_bundle_pull_requested),
+    );
+    put("node.pq_req_rx", sum(|s| s.pq_bundle_request_rx));
+    put("node.pq_req_served", sum(|s| s.pq_bundle_request_served));
+    put("node.pq_pull_bound", sum(|s| s.pq_bundle_pull_bound));
+    put(
+        "node.pq_pull_timeout_handshake",
+        sum(|s| s.pq_bundle_pull_timeout_handshake),
+    );
+    put(
+        "node.pq_pull_timeout_transfer",
+        sum(|s| s.pq_bundle_pull_timeout_transfer),
+    );
+    put(
+        "node.pq_parts_discarded",
+        sum(|s| s.pq_bundle_parts_discarded),
+    );
+    put(
+        "node.pq_parts_expected",
+        sum(|s| s.pq_bundle_parts_expected),
+    );
 
     // Средняя степень узла: для геометрических сценариев это и есть
     // плотность толпы — без неё точки развёртки по площади нечитаемы.

@@ -493,6 +493,16 @@ impl ResourceReceiver {
         }
         (self.received_count as f64 / self.total_parts as f64).min(1.0)
     }
+
+    /// `(принято, всего)` part'ов — сырые числа, не доля.
+    ///
+    /// [`Self::progress`] отвечает на вопрос UI («сколько нарисовать»), а этот
+    /// метод — на вопрос замера: сколько part'ов уже собрано в брошенной
+    /// передаче. Доля там не годится: суммировать доли разных передач нельзя,
+    /// а суммировать part'ы — можно.
+    pub fn parts(&self) -> (usize, usize) {
+        (self.received_count, self.total_parts)
+    }
 }
 
 /// zstd-распаковка с decompression-bomb guard (WIRE-CRYPTO-2 S7;

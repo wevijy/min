@@ -281,10 +281,24 @@ const RATCHET_ESTABLISH_PATH_TTL: Duration = Duration::from_secs(15);
 /// [`SECURE_SEND_ESTABLISH_TTL`] в `Failed` (establish не случился).
 const SECURE_FLUSH_TICK_MS: u64 = 250;
 
-/// PQ-BODY-1 P1b: сколько ждём Established, прежде чем считать secure-send
-/// провалившимся. Покрывает оба пути авто-establish (HIT direct-Link +
-/// MISS path-resolve→Link); > суммы [`RATCHET_ESTABLISH_PATH_TTL`] (path) и
+/// PQ-BODY-1 P1b: сколько ждём Established, прежде чем снять запись из RAM.
+/// Покрывает оба пути авто-establish (HIT direct-Link + MISS
+/// path-resolve→Link); > суммы [`RATCHET_ESTABLISH_PATH_TTL`] (path) и
 /// [`RATCHET_LINK_TTL`] (LP), чтобы не отсечь легитимный медленный handshake.
+///
+/// ⚠️ `SIM-FIND-13-S3`: **эта арифметика НЕ покрывает первый контакт.** С A4/A5
+/// перед handshake встала подтяжка бандла (до
+/// [`crate::pq_bundle_session::PQ_BUNDLE_PULL_TTL`] тишины + LP), поэтому у
+/// нового собеседника окно истекает раньше, чем сессия успевает подняться.
+/// Потерей это НЕ является (MSGR-DELIVERY: строка остаётся в долговременной
+/// очереди, дошлёт delivery-тик) — но это и есть та бимодальность p50, которую
+/// видно в замере: 34 мс, если бандл успел, либо ~30 с, если поехало со второй
+/// попытки. Подъём до 60 с ИЗМЕРЕН и ОТВЕРГНУТ: на 5 seed'ах эффект внутри
+/// разброса (`ble_sparse` r=30 доставка 0.080 → 0.090 при перекрывающихся
+/// диапазонах; в 1-1 сцене двинулся только худший seed, p50 15 с → 1.8 с), а
+/// цена — plaintext-тела в НЕограниченной RAM-карте вдвое дольше. Настоящее
+/// лечение лежит в размере бандла (решение 5, `plans/announce-redesign.md` §10),
+/// а не в этом пороге.
 const SECURE_SEND_ESTABLISH_TTL: Duration = Duration::from_secs(30);
 
 /// Период wakeup-тика для проверки `pending_path` deadline'ов. Точные
@@ -1853,6 +1867,39 @@ pub struct Metrics {
     /// P0-ёмкость: вытеснения из `PathTable` по cap'у
     /// `MAX_KNOWN_DESTINATIONS`. `> 0` ⇒ узел не помещает сеть в память.
     pub path_evictions: AtomicU64,
+    /// `SIM-FIND-13-S3`: начатые подтяжки PQ-бандла (одна = один Link + 6.9 КБ).
+    /// Базис для всех остальных исходов ниже.
+    pub pq_bundle_pull_started: AtomicU64,
+    /// `SIM-FIND-13-S3`: подтяжки, у которых Link поднялся и запрос бандла ушёл.
+    /// Разница со [`Self::pq_bundle_pull_started`] — цена handshake'а.
+    pub pq_bundle_pull_requested: AtomicU64,
+    /// `SIM-FIND-13-S3`: ЧУЖИЕ запросы бандла, дошедшие до нас (до проверки
+    /// адреса и до подавления дублей). Вместе с
+    /// [`Self::pq_bundle_request_served`] отделяет «запрос не дошёл» от
+    /// «дошёл, но мы не ответили» — лечения у этих двух разные.
+    pub pq_bundle_request_rx: AtomicU64,
+    /// `SIM-FIND-13-S3`: ЧУЖИЕ запросы, на которые мы ответили Resource'ом
+    /// (сторона отвечающего). Пара к [`Self::pq_bundle_pull_requested`]: если
+    /// ответов заметно меньше, чем запросов, теряется запрос, а не ответ, — и
+    /// это разные лечения.
+    pub pq_bundle_request_served: AtomicU64,
+    /// `SIM-FIND-13-S3`: подтяжки, доехавшие до проверенной привязки ключей.
+    pub pq_bundle_pull_bound: AtomicU64,
+    /// `SIM-FIND-13-S3`: подтяжки, умершие по `PQ_BUNDLE_PULL_TTL` ДО подъёма
+    /// Link'а (LR или LP не дошли). Резюмировать тут нечего — ни одного байта
+    /// бандла ещё не заказывали.
+    pub pq_bundle_pull_timeout_handshake: AtomicU64,
+    /// `SIM-FIND-13-S3`: подтяжки, умершие по TTL УЖЕ на передаче бандла.
+    /// Только эта половина и может выигрывать от резюма.
+    pub pq_bundle_pull_timeout_transfer: AtomicU64,
+    /// `SIM-FIND-13-S3`: part'ы, собранные к моменту смерти передачи и
+    /// выброшенные вместе с ней. Сырые part'ы, не доли: доли разных передач
+    /// суммировать нельзя.
+    pub pq_bundle_parts_discarded: AtomicU64,
+    /// `SIM-FIND-13-S3`: сколько part'ов эти же передачи должны были собрать.
+    /// Пара к [`Self::pq_bundle_parts_discarded`]: их отношение и есть ответ на
+    /// «почти собранные 7 КБ» — 0.9 подтвердил бы посылку, 0.05 опроверг бы.
+    pub pq_bundle_parts_expected: AtomicU64,
 }
 
 impl Metrics {
@@ -1870,6 +1917,19 @@ impl Metrics {
             announce_relayed: self.announce_relayed.load(Ordering::Relaxed),
             announce_relay_fanout: self.announce_relay_fanout.load(Ordering::Relaxed),
             path_evictions: self.path_evictions.load(Ordering::Relaxed),
+            pq_bundle_pull_started: self.pq_bundle_pull_started.load(Ordering::Relaxed),
+            pq_bundle_pull_requested: self.pq_bundle_pull_requested.load(Ordering::Relaxed),
+            pq_bundle_request_rx: self.pq_bundle_request_rx.load(Ordering::Relaxed),
+            pq_bundle_request_served: self.pq_bundle_request_served.load(Ordering::Relaxed),
+            pq_bundle_pull_bound: self.pq_bundle_pull_bound.load(Ordering::Relaxed),
+            pq_bundle_pull_timeout_handshake: self
+                .pq_bundle_pull_timeout_handshake
+                .load(Ordering::Relaxed),
+            pq_bundle_pull_timeout_transfer: self
+                .pq_bundle_pull_timeout_transfer
+                .load(Ordering::Relaxed),
+            pq_bundle_parts_discarded: self.pq_bundle_parts_discarded.load(Ordering::Relaxed),
+            pq_bundle_parts_expected: self.pq_bundle_parts_expected.load(Ordering::Relaxed),
         }
     }
 }
@@ -1891,6 +1951,16 @@ pub struct MetricsSnapshot {
     pub announce_relayed: u64,
     pub announce_relay_fanout: u64,
     pub path_evictions: u64,
+    /// `SIM-FIND-13-S3` исходы подтяжки бандла (см. одноимённые поля [`Metrics`]).
+    pub pq_bundle_pull_started: u64,
+    pub pq_bundle_pull_requested: u64,
+    pub pq_bundle_request_rx: u64,
+    pub pq_bundle_request_served: u64,
+    pub pq_bundle_pull_bound: u64,
+    pub pq_bundle_pull_timeout_handshake: u64,
+    pub pq_bundle_pull_timeout_transfer: u64,
+    pub pq_bundle_parts_discarded: u64,
+    pub pq_bundle_parts_expected: u64,
 }
 
 #[derive(Clone)]
@@ -1971,6 +2041,67 @@ impl EventSink {
     /// монотонно, поэтому пишем, а не инкрементим).
     pub fn note_path_evictions(&self, total: u64) {
         self.metrics.path_evictions.store(total, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: начата подтяжка бандла.
+    pub fn note_pq_bundle_pull_started(&self) {
+        self.metrics
+            .pq_bundle_pull_started
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: Link под подтяжку поднялся, запрос бандла ушёл.
+    pub fn note_pq_bundle_pull_requested(&self) {
+        self.metrics
+            .pq_bundle_pull_requested
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: до нас дошёл чужой запрос бандла (до всех проверок).
+    pub fn note_pq_bundle_request_rx(&self) {
+        self.metrics
+            .pq_bundle_request_rx
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: мы ответили на чужой запрос бандла (ADV ушёл в эфир).
+    pub fn note_pq_bundle_request_served(&self) {
+        self.metrics
+            .pq_bundle_request_served
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: подтяжка доехала — ключи проверены и привязаны.
+    pub fn note_pq_bundle_pull_bound(&self) {
+        self.metrics
+            .pq_bundle_pull_bound
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: подтяжка умерла по TTL. `parts` = `Some((принято,
+    /// всего))`, если умирала УЖЕ на передаче бандла, и `None`, если Link даже
+    /// не поднялся. Один метод на оба исхода намеренно: снаружи это одна
+    /// смерть, и разводить её по двум вызовам значило бы позволить им
+    /// разъехаться.
+    pub fn note_pq_bundle_pull_timeout(&self, parts: Option<(usize, usize)>) {
+        match parts {
+            Some((received, total)) => {
+                self.metrics
+                    .pq_bundle_pull_timeout_transfer
+                    .fetch_add(1, Ordering::Relaxed);
+                self.metrics
+                    .pq_bundle_parts_discarded
+                    .fetch_add(received as u64, Ordering::Relaxed);
+                self.metrics
+                    .pq_bundle_parts_expected
+                    .fetch_add(total as u64, Ordering::Relaxed);
+            }
+            None => {
+                self.metrics
+                    .pq_bundle_pull_timeout_handshake
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -2618,7 +2749,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         {
                                                             initiate_bundle_pull(
                                                                 peer_hash, core_pub, &transport,
-                                                                &mut bundle_pulls,
+                                                                &mut bundle_pulls, &events_tx,
                                                             )
                                                             .await;
                                                         }
@@ -2650,7 +2781,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         PqReadiness::NeedsBundle(core_pub) => {
                                                             initiate_bundle_pull(
                                                                 peer, core_pub, &transport,
-                                                                &mut bundle_pulls,
+                                                                &mut bundle_pulls, &events_tx,
                                                             )
                                                             .await;
                                                         }
@@ -2706,7 +2837,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     {
                                                         initiate_bundle_pull(
                                                             dest_hash, core_pub, &transport,
-                                                            &mut bundle_pulls,
+                                                            &mut bundle_pulls, &events_tx,
                                                         )
                                                         .await;
                                                     }
@@ -2886,15 +3017,76 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     .collect();
                                                 for link_id in expired_bp {
                                                     if let Some(p) = bundle_pulls.remove(&link_id) {
+                                                        // SIM-FIND-13-S3: чем именно кончилась
+                                                        // смерть — Link не поднялся ЛИБО бандл не
+                                                        // доехал, и во втором случае сколько
+                                                        // part'ов выброшено. Посылка «почти
+                                                        // собранные 7 КБ» проверяема только так.
+                                                        let discarded = match p.phase {
+                                                            BundlePullPhase::AwaitingLinkProof(_) => None,
+                                                            BundlePullPhase::AwaitingBundle { .. } => Some(
+                                                                resource_links
+                                                                    .get(&link_id)
+                                                                    .map(|r| r.incoming_parts())
+                                                                    .unwrap_or((0, 0)),
+                                                            ),
+                                                        };
+                                                        if let Some(sink) = events_tx.as_ref() {
+                                                            sink.note_pq_bundle_pull_timeout(discarded);
+                                                        }
                                                         info!(
                                                             peer = %hex::encode(p.peer),
                                                             link_id = %hex::encode(link_id),
+                                                            discarded_parts = ?discarded,
                                                             "A3b: PQ-bundle pull timeout"
                                                         );
                                                         emit(&events_tx, NodeEvent::PqBundleFailed {
                                                             dest_hash: p.peer,
                                                             reason: "bundle pull timeout".to_string(),
                                                         });
+                                                    }
+                                                }
+                                                // SIM-FIND-13-S3: повтор ЗАПРОСА бандла с тем же
+                                                // backoff'ом, что у LR. Запрос — 26 Б в одном
+                                                // Link-пакете, и он был одноразовым: замер дал
+                                                // 23% ушедших запросов, не дошедших до пира, а
+                                                // цена каждого — целое окно молчания и подтяжка
+                                                // заново. Повтор безопасен по конструкции:
+                                                // отвечающий отдаёт бандл один раз на Link
+                                                // (`bundle_served`), поэтому дубль запроса — no-op
+                                                // (SIM-FIND-4), а не второй Resource на 6.9 КБ.
+                                                // Повторяем ТОЛЬКО пока не пришёл ADV: как только
+                                                // передача началась, дыры лечит ARQ Resource'а.
+                                                for (link_id, bp) in bundle_pulls.iter_mut() {
+                                                    let BundlePullPhase::AwaitingBundle {
+                                                        req_wire,
+                                                        last_req_sent,
+                                                        attempts,
+                                                    } = &mut bp.phase
+                                                    else {
+                                                        continue;
+                                                    };
+                                                    let adv_arrived = resource_links
+                                                        .get(link_id)
+                                                        .map(|r| r.incoming_parts().1 > 0)
+                                                        .unwrap_or(false);
+                                                    if adv_arrived {
+                                                        continue;
+                                                    }
+                                                    if lr_retransmit_due(now, *last_req_sent, *attempts) {
+                                                        let pkt = DataPacket::new_for_link(
+                                                            *link_id,
+                                                            req_wire.clone(),
+                                                            min_packet::CONTEXT_PQ_BUNDLE_REQ,
+                                                        );
+                                                        transport.broadcast(pkt.to_bytes()).await;
+                                                        *attempts += 1;
+                                                        *last_req_sent = now;
+                                                        tracing::debug!(
+                                                            peer = %hex::encode(bp.peer),
+                                                            attempt = *attempts,
+                                                            "SIM-FIND-13-S3: PQ-bundle request retransmit"
+                                                        );
                                                     }
                                                 }
                                                 // SIM-FIND-6: LR-ретрансмит с backoff 1s/2s/4s
@@ -3985,6 +4177,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                         initiate_bundle_pull(
                                                                                             peer, core, &transport,
                                                                                             &mut bundle_pulls,
+                                                                                            &events_tx,
                                                                                         )
                                                                                         .await;
                                                                                         continue;
@@ -4184,6 +4377,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         link_registry.note_inbound(
                                                                             &link_id, clock.now(),
                                                                         );
+                                                                        // SIM-FIND-13-S3: по этой подтяжке приехали
+                                                                        // байты (ADV либо part) ⇒ передача жива, и
+                                                                        // тишину отсчитываем заново. Именно здесь, а
+                                                                        // не в арме собранного бандла: смысл правки —
+                                                                        // не убивать ИДУЩУЮ передачу.
+                                                                        if is_bundle_link {
+                                                                            if let Some(bp) =
+                                                                                bundle_pulls.get_mut(&link_id)
+                                                                            {
+                                                                                bp.note_progress(
+                                                                                    tokio::time::Instant::now(),
+                                                                                );
+                                                                            }
+                                                                        }
                                                                         for (ctx, payload) in r.sends {
                                                                             let pkt = DataPacket::new_for_link(
                                                                                 link_id, payload, ctx,
@@ -4216,6 +4423,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     clock.unix_ms_i64(),
                                                                                 ) {
                                                                                     Ok(()) => {
+                                                                                        if let Some(sink) = events_tx.as_ref() {
+                                                                                            sink.note_pq_bundle_pull_bound();
+                                                                                        }
                                                                                         info!(
                                                                                             peer = %hex::encode(peer),
                                                                                             link_id = %hex::encode(link_id),
@@ -4590,6 +4800,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         if let Some((link_id, wanted)) =
                                                                             ld_outcome.pq_bundle_request
                                                                         {
+                                                                            if let Some(sink) = events_tx.as_ref() {
+                                                                                sink.note_pq_bundle_request_rx();
+                                                                            }
                                                                             if wanted != my_lxmf_dest.hash {
                                                                                 tracing::debug!(
                                                                                     wanted = %hex::encode(wanted),
@@ -4639,6 +4852,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                         transport
                                                                                             .broadcast(pkt.to_bytes())
                                                                                             .await;
+                                                                                        if let Some(sink) = events_tx.as_ref() {
+                                                                                            sink.note_pq_bundle_request_served();
+                                                                                        }
                                                                                         info!(
                                                                                             link_id = %hex::encode(link_id),
                                                                                             bytes = wire.len(),
@@ -4729,7 +4945,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         {
                                                                             initiate_bundle_pull(
                                                                                 src, core_pub, &transport,
-                                                                                &mut bundle_pulls,
+                                                                                &mut bundle_pulls, &events_tx,
                                                                             )
                                                                             .await;
                                                                         }
@@ -5351,20 +5567,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     // прихода бандла.
                                                                     let lr_wire = pull.lr_wire;
                                                                     let last_lr_sent = pull.last_lr_sent;
+                                                                    // S3: LP — это признак жизни: пир на связи,
+                                                                    // и тишину отсчитываем заново.
+                                                                    let last_progress = tokio::time::Instant::now();
                                                                     match pull.phase {
                                                                     // Дубль LP на уже поднятом Link'е (responder
                                                                     // идемпотентен, SIM-FIND-4): запрос уже
                                                                     // отправлен — возвращаем запись и ждём ответ.
-                                                                    BundlePullPhase::AwaitingBundle => {
+                                                                    // Состояние повтора запроса (S3) переносим
+                                                                    // как есть: сбросить его значило бы начать
+                                                                    // backoff заново на каждом дубле LP.
+                                                                    awaiting @ BundlePullPhase::AwaitingBundle { .. } => {
                                                                         bundle_pulls.insert(
                                                                             lp.link_id,
                                                                             BundlePull {
                                                                                 peer,
                                                                                 created_at,
-                                                                                phase:
-                                                                                    BundlePullPhase::AwaitingBundle,
+                                                                                phase: awaiting,
                                                                                 lr_wire,
                                                                                 last_lr_sent,
+                                                                                last_progress,
                                                                             },
                                                                         );
                                                                         tracing::debug!(
@@ -5414,7 +5636,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 &dk,
                                                                             );
                                                                             let pkt = DataPacket::new_for_link(
-                                                                                link_id, payload,
+                                                                                link_id, payload.clone(),
                                                                                 min_packet::CONTEXT_PQ_BUNDLE_REQ,
                                                                             );
                                                                             transport.broadcast(pkt.to_bytes()).await;
@@ -5423,12 +5645,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 BundlePull {
                                                                                     peer,
                                                                                     created_at,
+                                                                                    // S3: запрос храним для повтора
+                                                                                    // (см. `AwaitingBundle`).
                                                                                     phase:
-                                                                                        BundlePullPhase::AwaitingBundle,
+                                                                                        BundlePullPhase::AwaitingBundle {
+                                                                                            req_wire: payload,
+                                                                                            last_req_sent: tokio::time::Instant::now(),
+                                                                                            attempts: 0,
+                                                                                        },
                                                                                     lr_wire,
                                                                                     last_lr_sent,
+                                                                                    last_progress,
                                                                                 },
                                                                             );
+                                                                            if let Some(sink) = events_tx.as_ref() {
+                                                                                sink.note_pq_bundle_pull_requested();
+                                                                            }
                                                                             info!(
                                                                                 peer = %hex::encode(peer),
                                                                                 link_id = %hex::encode(link_id),
@@ -5800,6 +6032,7 @@ async fn initiate_bundle_pull<T: Transport>(
     peer_pub: PublicIdentity,
     transport: &T,
     bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    events_tx: &Option<EventSink>,
 ) {
     // Идемпотентность: вторая команда к тому же пиру, пока первая в работе,
     // подняла бы второй Link и вторую передачу 6.9 КБ.
@@ -5823,8 +6056,12 @@ async fn initiate_bundle_pull<T: Transport>(
             phase: BundlePullPhase::AwaitingLinkProof(Box::new(built.pending)),
             lr_wire,
             last_lr_sent: sent_at,
+            last_progress: sent_at,
         },
     );
+    if let Some(sink) = events_tx.as_ref() {
+        sink.note_pq_bundle_pull_started();
+    }
     info!(
         dest = %hex::encode(dest_hash),
         link_id = %hex::encode(link_id),
@@ -5913,7 +6150,7 @@ async fn begin_secure_establish<T: Transport>(
                 dest = %hex::encode(dest_hash),
                 "A4: личность пира не проверена — сперва PQ-бандл, handshake после"
             );
-            initiate_bundle_pull(dest_hash, core_pub, transport, bundle_pulls).await;
+            initiate_bundle_pull(dest_hash, core_pub, transport, bundle_pulls, events_tx).await;
             SecureEstablishStart::BundlePull
         }
         PqReadiness::Unknown => SecureEstablishStart::Unknown,
@@ -7549,7 +7786,9 @@ async fn handle_command<T: Transport>(
                         .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok())
                 });
             match peer_pub {
-                Some(p) => initiate_bundle_pull(dest_hash, p, transport, bundle_pulls).await,
+                Some(p) => {
+                    initiate_bundle_pull(dest_hash, p, transport, bundle_pulls, events_tx).await
+                }
                 None => {
                     warn!(
                         dest = %hex::encode(dest_hash),

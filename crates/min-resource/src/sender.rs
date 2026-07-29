@@ -22,8 +22,8 @@
 //! (python `:457-460` регенерит random_hash; здесь driver-retry).
 
 use crate::consts::{
-    MAX_EFFICIENT_SIZE, MAX_RETRIES, PART_RTX_TIMEOUT, STATUS_ADVERTISED, STATUS_AWAITING_PROOF,
-    STATUS_COMPLETE, STATUS_FAILED,
+    MAX_ADV_RETRIES, MAX_EFFICIENT_SIZE, MAX_RETRIES, PART_RTX_TIMEOUT, STATUS_ADVERTISED,
+    STATUS_AWAITING_PROOF, STATUS_COMPLETE, STATUS_FAILED,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash, resource_truncated_hash};
 use min_packet::resource::{pack_resource_hmu, ResourceAdvertisement, ResourceReq};
@@ -64,6 +64,15 @@ struct SenderPart {
 pub enum TxTick {
     /// Дедлайн не истёк либо был прогресс — ничего делать не нужно.
     Idle,
+    /// `SIM-FIND-13-S3`: ни одного `REQ` с момента объявления —
+    /// **advertisement потерян**, повторяем его (`MAX_ADV_RETRIES`,
+    /// `Resource.py` `__advertise_job`/watchdog). Драйвер пере-упаковывает
+    /// [`ResourceSender::advertisement`] и шлёт `context=RESOURCE_ADV`.
+    ///
+    /// Без этого одна потеря маленького ADV убивала всю передачу: receiver'а
+    /// не существует (он рождается ИЗ advertisement'а), поэтому пере-просить
+    /// дыру некому — сторона получателя даже не знает, что ей что-то шлют.
+    Readvertise,
     /// `MAX_RETRIES` истекли без активности peer'а (молчит в
     /// `AWAITING_PROOF` — потерян proof/part, receiver мёртв) → отправка
     /// провалена. Драйвер шлёт `RESOURCE_ICL` (hash), эмитит `Failed`,
@@ -105,6 +114,13 @@ pub struct ResourceSender {
     /// Монотонный маркер: +1 на каждый `on_request` (peer жив/просит).
     /// Растёт ⇒ передача активна; замер ⇒ peer молчит.
     progress_marker: u64,
+    /// `SIM-FIND-13-S3`: сколько раз повторяли advertisement (cap
+    /// [`MAX_ADV_RETRIES`]). Счётчик отдельный от `tick_retries`: молчание ДО
+    /// первого `REQ` означает «меня не услышали» и лечится повтором ADV, а
+    /// молчание ПОСЛЕ — «receiver умер» и лечится только отказом.
+    adv_retries: u32,
+    /// Само advertisement — чтобы повторить его, не собирая заново.
+    advertisement: ResourceAdvertisement,
     /// RNS-C2-S3b: part-rtx-таймаут (с). Default [`PART_RTX_TIMEOUT`]
     /// (консервативный ASSUMED_RTT); драйвер переопределяет из измеренного
     /// link-RTT через [`ResourceSender::set_part_rtx_timeout`].
@@ -212,9 +228,19 @@ impl ResourceSender {
                 tick_marker: 0,
                 progress_marker: 0,
                 part_rtx_timeout: PART_RTX_TIMEOUT,
+                adv_retries: 0,
+                advertisement: adv.clone(),
             },
             adv,
         ))
+    }
+
+    /// `SIM-FIND-13-S3`: advertisement этой передачи — для повтора по
+    /// [`TxTick::Readvertise`]. Упаковку оставляем драйверу: сегментный индекс
+    /// (`pack(0)`) — его решение, и дублировать его здесь значило бы иметь два
+    /// места, где он выбирается.
+    pub fn advertisement(&self) -> &ResourceAdvertisement {
+        &self.advertisement
     }
 
     /// RNS-C2-S3b: переопределить part-rtx-таймаут (с) из измеренного link-RTT
@@ -343,6 +369,20 @@ impl ResourceSender {
             self.tick_retries = 0;
             self.tick_deadline = Some(now + self.part_rtx_timeout);
             return TxTick::Idle;
+        }
+        // SIM-FIND-13-S3: ни одного REQ за всё время (`status` так и остался
+        // `ADVERTISED`) ⇒ до получателя не дошло само объявление. Пере-просить
+        // его некому: receiver рождается из advertisement'а, и пока его нет,
+        // ARQ Resource'а не существует. Повторяем ADV, как `Resource.py`.
+        if self.status == STATUS_ADVERTISED {
+            self.adv_retries += 1;
+            if self.adv_retries > MAX_ADV_RETRIES {
+                self.status = STATUS_FAILED;
+                return TxTick::Failed;
+            }
+            self.tick_deadline = Some(now + self.part_rtx_timeout);
+            self.tick_marker = self.progress_marker;
+            return TxTick::Readvertise;
         }
         self.tick_retries += 1;
         if self.tick_retries > MAX_RETRIES {

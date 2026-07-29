@@ -276,6 +276,19 @@ impl ResourceLinkState {
         }
     }
 
+    /// `(принято, всего)` part'ов по всем ВХОДЯЩИМ Resource'ам этого Link'а.
+    ///
+    /// Нужен замеру брошенных передач: снаружи (`node_loop`) виден только
+    /// `link_id`, а состояние приёма живёт здесь. Суммируем, потому что поверх
+    /// одного Link'а Resource'ов может быть несколько (демультиплексор по
+    /// resource-hash); у подтяжки бандла он ровно один.
+    pub fn incoming_parts(&self) -> (usize, usize) {
+        self.incoming
+            .values()
+            .map(|rx| rx.parts())
+            .fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+    }
+
     /// Driver-петля retry/timeout по всем Resource-сессиям Link'а.
     /// node_loop зовёт периодически (`watchdog_tick`, 1 с) с `now`
     /// (абсолют, с). Тикает каждый receiver/sender:
@@ -305,10 +318,21 @@ impl ResourceLinkState {
 
         let mut drop_tx: Vec<Vec<u8>> = Vec::new();
         for (rh, tx) in self.outgoing.iter_mut() {
-            if tx.tick(now) == TxTick::Failed {
-                out.sends.push((RESOURCE_ICL_CONTEXT, rh.clone()));
-                out.failed_outgoing.push(rh.clone());
-                drop_tx.push(rh.clone());
+            match tx.tick(now) {
+                TxTick::Idle => {}
+                // SIM-FIND-13-S3: ADV, похоже, не дошёл — повторяем его.
+                // Сегментный индекс тот же `0`, что и при первой отправке
+                // (scope R3 — один сегмент), иначе получатель принял бы повтор
+                // за другой сегмент.
+                TxTick::Readvertise => {
+                    out.sends
+                        .push((RESOURCE_ADV_CONTEXT, tx.advertisement().pack(0)));
+                }
+                TxTick::Failed => {
+                    out.sends.push((RESOURCE_ICL_CONTEXT, rh.clone()));
+                    out.failed_outgoing.push(rh.clone());
+                    drop_tx.push(rh.clone());
+                }
             }
         }
         for rh in drop_tx {
@@ -538,6 +562,12 @@ impl ResourceLinkContext {
             out.incoming_progress = Some((hex::encode(&rh), p));
         }
         out
+    }
+
+    /// `(принято, всего)` part'ов входящих Resource'ов (см.
+    /// [`ResourceLinkState::incoming_parts`]).
+    pub fn incoming_parts(&self) -> (usize, usize) {
+        self.state.incoming_parts()
     }
 
     /// Слить все привязки исходящих Resource — для lifetime-sync при
@@ -845,6 +875,122 @@ mod tests {
         assert_eq!(
             got, payload,
             "потерянный part восстановлен через tick re-request"
+        );
+    }
+
+    /// `SIM-FIND-13-S3`: транспорт роняет САМО advertisement — и передача всё
+    /// равно сходится, потому что sender-tick повторяет ADV.
+    ///
+    /// Это не вариант `lossy_part_recovered_via_tick`: потерянный part
+    /// восстанавливает receiver своим `REQ`, а потерянный ADV восстанавливать
+    /// НЕКОМУ — получатель ещё не существует, он рождается из этого пакета. До
+    /// правки такая потеря убивала всю передачу целиком (замер `SIM-FIND-13`:
+    /// 29% ответов с бандлом гибли именно так), и повторить её мог только новый
+    /// запрос сверху — то есть заново все 17 part'ов.
+    #[test]
+    fn lost_advertisement_recovered_via_readvertise() {
+        use std::collections::VecDeque;
+        let dk = [0x2Bu8; 64];
+        let mut a = ResourceLinkState::new(dk);
+        let mut b = ResourceLinkState::new(dk);
+        let mut payload = vec![0u8; 6915]; // размер PQ-бандла
+        let mut s: u32 = 0x13571357;
+        for x in payload.iter_mut() {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            *x = (s >> 24) as u8;
+        }
+        let (_h, adv) = a
+            .start_send(&payload, &[4, 4, 4, 4], &[5, 5, 5, 5])
+            .expect("start_send");
+
+        let timeout = min_resource::consts::PART_RTX_TIMEOUT;
+        let mut to_b: VecDeque<OutPacket> = VecDeque::new();
+        let mut to_a: VecDeque<OutPacket> = VecDeque::new();
+        // Первый ADV НЕ доезжает — просто не кладём его в очередь.
+        drop(adv);
+        let mut now = 0.0f64;
+        let mut readvertised = 0usize;
+        let mut got: Option<Vec<u8>> = None;
+        for _ in 0..2_000_000 {
+            if got.is_some() {
+                break;
+            }
+            if let Some((ctx, p)) = to_b.pop_front() {
+                if ctx == RESOURCE_ADV_CONTEXT {
+                    readvertised += 1;
+                }
+                let r = b.route(ctx, &p);
+                if let Some((_h, data)) = r.completed {
+                    got = Some(data);
+                }
+                to_a.extend(r.sends);
+            } else if let Some((ctx, p)) = to_a.pop_front() {
+                let r = a.route(ctx, &p);
+                to_b.extend(r.sends);
+            } else {
+                now += timeout + 0.5;
+                for s in b.tick(now).sends {
+                    to_a.push_back(s);
+                }
+                let ra = a.tick(now);
+                assert!(
+                    ra.failed_outgoing.is_empty(),
+                    "отправка не должна провалиться: повторов ADV ещё не исчерпано (now={now})"
+                );
+                for s in ra.sends {
+                    to_b.push_back(s);
+                }
+                assert!(
+                    now < 600.0,
+                    "повтор ADV не восстановил передачу (readvertised={readvertised})"
+                );
+            }
+        }
+        assert_eq!(
+            got.as_deref(),
+            Some(payload.as_slice()),
+            "передача собралась после потери advertisement'а"
+        );
+        assert_eq!(
+            readvertised, 1,
+            "получатель должен увидеть РОВНО один повтор ADV: \
+             первый потерян, второй завёл передачу"
+        );
+    }
+
+    /// `SIM-FIND-13-S3`, обратная сторона: повторы ADV не бесконечны. Если
+    /// получателя нет вообще, отправка обязана честно провалиться после
+    /// `MAX_ADV_RETRIES`, а не висеть, повторяя 6.9 КБ объявления в пустоту.
+    #[test]
+    fn readvertise_gives_up_after_max_adv_retries() {
+        let dk = [0x3Cu8; 64];
+        let mut a = ResourceLinkState::new(dk);
+        let (_h, _adv) = a
+            .start_send(&[0xAB; 4000], &[6, 6, 6, 6], &[7, 7, 7, 7])
+            .expect("start_send");
+
+        let timeout = min_resource::consts::PART_RTX_TIMEOUT;
+        let mut now = 0.0f64;
+        let mut readvertise_count = 0usize;
+        let mut failed = false;
+        for _ in 0..64 {
+            now += timeout + 0.5;
+            let r = a.tick(now);
+            readvertise_count += r
+                .sends
+                .iter()
+                .filter(|(ctx, _)| *ctx == RESOURCE_ADV_CONTEXT)
+                .count();
+            if !r.failed_outgoing.is_empty() {
+                failed = true;
+                break;
+            }
+        }
+        assert!(failed, "отправка обязана провалиться, а не висеть");
+        assert_eq!(
+            readvertise_count,
+            min_resource::consts::MAX_ADV_RETRIES as usize,
+            "повторов ADV должно быть ровно MAX_ADV_RETRIES до отказа"
         );
     }
 
