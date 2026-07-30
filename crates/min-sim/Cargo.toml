@@ -15,6 +15,9 @@ path = "src/lib.rs"
 min-transport = { path = "../min-transport" }
 min-node = { path = "../min-node" }
 min-identity = { path = "../min-identity" }
+# PKT-F9b: статический ML-KEM пре-ключ узла для «прежнего знакомства» в сцене
+# propagation (тот же вывод, что кладёт в PQ-бандл сам узел).
+min-ratchet = { path = "../min-ratchet" }
 min-store = { path = "../min-store" }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

@@ -1721,6 +1721,7 @@ dependencies = [
  "hex",
  "min-identity",
  "min-node",
+ "min-ratchet",
  "min-store",
  "min-transport",
  "rand 0.8.6",

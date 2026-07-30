@@ -209,6 +209,37 @@ pub enum NetAction {
     NodeOnline { id: NodeId },
 }
 
+/// PKT-F9b: роли LXMF-propagation в сцене.
+///
+/// До неё симулятор propagation-ноды не знал вовсе: харнес ставил всем узлам
+/// `my_propagation_dest = None`, а `propagation.node_dest_hex` не задавал
+/// никто — то есть офлайн-плечо (заливка на ноду, доставка с ноды,
+/// delete-on-proof) не было представлено в сцене ни разу.
+#[derive(Debug, Clone)]
+pub struct PropagationRoles {
+    /// Узел, работающий propagation-нодой: получает
+    /// `my_propagation_dest = lxmf.propagation` и `config.propagation.enabled`.
+    pub node: NodeId,
+    /// Узлы-клиенты: им в конфиг прописывается `propagation.node_dest_hex`
+    /// ноды (адрес известен только харнесу — identity генерируются на месте).
+    pub clients: Vec<NodeId>,
+}
+
+/// PKT-F9b: направленное знакомство «узел `who` знает узел `peer`» — запись
+/// адресной книги, засеиваемая в store ДО старта узла.
+///
+/// Моделирует состояние после **прежнего контакта**: hybrid-identity пира
+/// (проверяемая, S8c) + его статический ML-KEM пре-ключ, как после подтяжки
+/// PQ-бандла (`ANNOUNCE-A5`: в announce пре-ключа больше нет, единственный
+/// источник — бандл, а он требует, чтобы пир был онлайн). Без этого офлайн-
+/// плечо недостижимо по построению: `try_pq_offline_propagation` требует
+/// пре-ключ адресата, а получить его у отсутствующего адресата неоткуда.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownPeer {
+    pub who: NodeId,
+    pub peer: NodeId,
+}
+
 /// Ошибки валидации [`Scenario`].
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioError {
@@ -236,6 +267,14 @@ pub enum ScenarioError {
     InvalidWorkload { reason: String },
     #[error("schedule ссылается на узел {node:?} вне диапазона 0..{nodes}")]
     ScheduleOutOfRange { node: NodeId, nodes: u32 },
+    #[error("propagation ссылается на узел {node:?} вне диапазона 0..{nodes}")]
+    PropagationOutOfRange { node: NodeId, nodes: u32 },
+    #[error("propagation: узел {node:?} одновременно нода и её клиент")]
+    PropagationNodeIsItsOwnClient { node: NodeId },
+    #[error("known_peers ссылается на узел {node:?} вне диапазона 0..{nodes}")]
+    KnownPeerOutOfRange { node: NodeId, nodes: u32 },
+    #[error("known_peers: узел {node:?} «знакомится» сам с собой")]
+    KnownPeerSelf { node: NodeId },
 }
 
 /// Дескриптор одного прогона симулятора.
@@ -264,6 +303,11 @@ pub struct Scenario {
     /// («сколько рядом выдержит», «как падает скорость от плотности»)
     /// осмысленны только при `Some`.
     pub medium: Option<crate::medium::MediumModel>,
+    /// PKT-F9b: роли propagation. `None` — сцена без propagation-ноды
+    /// (поведение до PKT-F9b и контрфакт-рука любой propagation-сцены).
+    pub propagation: Option<PropagationRoles>,
+    /// PKT-F9b: предварительные знакомства (см. [`KnownPeer`]).
+    pub known_peers: Vec<KnownPeer>,
 }
 
 impl Default for Scenario {
@@ -280,6 +324,8 @@ impl Default for Scenario {
             workload: Workload::None,
             schedule: Vec::new(),
             medium: None,
+            propagation: None,
+            known_peers: Vec::new(),
         }
     }
 }
@@ -333,6 +379,40 @@ impl Scenario {
                     }
                 }
                 NetAction::NodeOffline { id } | NetAction::NodeOnline { id } => check(*id)?,
+            }
+        }
+        if let Some(roles) = &self.propagation {
+            let check = |n: NodeId| -> Result<(), ScenarioError> {
+                if n.0 >= self.nodes {
+                    return Err(ScenarioError::PropagationOutOfRange {
+                        node: n,
+                        nodes: self.nodes,
+                    });
+                }
+                Ok(())
+            };
+            check(roles.node)?;
+            for c in &roles.clients {
+                check(*c)?;
+                // Узел не может заливать сам себе: `drive_pending_path` и
+                // secure-flush такой node_dest отфильтровывают (анти-цикл), то
+                // есть сцена молча измеряла бы не то, что описана.
+                if *c == roles.node {
+                    return Err(ScenarioError::PropagationNodeIsItsOwnClient { node: *c });
+                }
+            }
+        }
+        for kp in &self.known_peers {
+            for n in [kp.who, kp.peer] {
+                if n.0 >= self.nodes {
+                    return Err(ScenarioError::KnownPeerOutOfRange {
+                        node: n,
+                        nodes: self.nodes,
+                    });
+                }
+            }
+            if kp.who == kp.peer {
+                return Err(ScenarioError::KnownPeerSelf { node: kp.who });
             }
         }
         match &self.workload {
@@ -484,6 +564,8 @@ mod tests {
             workload: Workload::None,
             schedule: Vec::new(),
             medium: None,
+            propagation: None,
+            known_peers: Vec::new(),
         }
     }
 

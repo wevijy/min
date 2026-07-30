@@ -29,6 +29,13 @@ use crate::report::{LatencyStats, RunReport, WorkloadReport};
 use crate::scenario::{NetAction, PairSelection, Scenario, ScheduledEvent, Workload};
 use crate::trace::{TraceEvent, TraceRecord, TraceSink};
 
+/// LXMF app-name и aspect'ы destination'ов узла — те же строки, что у
+/// прод-caller'ов (`min-cli`, `min-ffi`); держатся константами, чтобы адрес
+/// propagation-ноды в сцене не разъехался с адресом, который узел объявляет.
+const LXMF_APP: &str = "lxmf";
+const DELIVERY_ASPECT: &str = "delivery";
+const PROPAGATION_ASPECT: &str = "propagation";
+
 /// Ёмкость bounded event-канала каждого узла. Дефолтные 256 (как в ручных
 /// тестах) на N узлов с нагрузкой приводят к try_send-drop'ам внутри
 /// `EventSink` и искажают метрики — коллекторы харнеса дренируют жадно,
@@ -61,6 +68,9 @@ pub struct SimNodeHandle {
     pub id: NodeId,
     /// LXMF delivery dest-hash узла (адресат для `SendLxmf`).
     pub dest_hash: [u8; ADDRESS_LEN],
+    /// PKT-F9b: `lxmf.propagation` dest-hash — только у узла, назначенного
+    /// propagation-нодой сценарием. `None` у всех остальных.
+    pub propagation_dest_hash: Option<[u8; ADDRESS_LEN]>,
     pub cmd_tx: mpsc::Sender<NodeCommand>,
     pub cancel: CancellationToken,
     pub join: JoinHandle<anyhow::Result<()>>,
@@ -91,15 +101,41 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     // до спавна (внутри runtime сценария) ⇒ нулевая точка едина.
     let clock = Clock::virtual_paused(SIM_WALL_EPOCH_MS);
 
-    let mut nodes = Vec::with_capacity(ifaces.len());
-    for (i, iface) in ifaces.into_iter().enumerate() {
-        let id = NodeId(i as u32);
+    // PKT-F9b: identity генерируются ДО спавна — адрес propagation-ноды нужен
+    // в конфиге её клиентов, а адресная книга «прежних знакомств» — в store
+    // до старта узла (`warm_up_path_table` читает его на boot'е).
+    let mut secrets: Vec<PrivateIdentity> = Vec::with_capacity(ifaces.len());
+    let mut cards: Vec<NodeCard> = Vec::with_capacity(ifaces.len());
+    for i in 0..ifaces.len() {
         let me = PrivateIdentity::generate();
-        let lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])
+        let lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &[DELIVERY_ASPECT])
             .map_err(|e| anyhow::anyhow!("lxmf destination node {i}: {e:?}"))?;
-        let dest_hash = lxmf_dest.hash;
+        let propagation_dest = match &scenario.propagation {
+            Some(roles) if roles.node == NodeId(i as u32) => Some(
+                Destination::single_input(&me.public(), LXMF_APP, &[PROPAGATION_ASPECT])
+                    .map_err(|e| anyhow::anyhow!("propagation destination node {i}: {e:?}"))?,
+            ),
+            _ => None,
+        };
+        let (_dk, mlkem_ek) =
+            min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
+        cards.push(NodeCard {
+            identity_hybrid: me.public_hybrid_bytes(),
+            mlkem_ek,
+            lxmf_dest,
+            propagation_dest,
+        });
+        secrets.push(me);
+    }
+
+    let mut nodes = Vec::with_capacity(ifaces.len());
+    for (i, (iface, me)) in ifaces.into_iter().zip(secrets).enumerate() {
+        let id = NodeId(i as u32);
+        let dest_hash = cards[i].lxmf_dest.hash;
+        let propagation_dest_hash = cards[i].propagation_dest.as_ref().map(|d| d.hash);
         let store = Store::open_in_memory()
             .map_err(|e| anyhow::anyhow!("in-memory store node {i}: {e:?}"))?;
+        seed_known_peers(&store, &scenario, id, &cards)?;
 
         let cancel = CancellationToken::new();
         let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(EVENT_CHANNEL_CAP);
@@ -110,11 +146,11 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
             clock,
             identity_name: format!("sim-{i}"),
             me,
-            my_lxmf_dest: lxmf_dest,
-            my_propagation_dest: None,
+            my_lxmf_dest: cards[i].lxmf_dest.clone(),
+            my_propagation_dest: cards[i].propagation_dest.clone(),
             store,
             seconds: 0,
-            config: (args.config_fn)(id),
+            config: propagation_wired_config(&scenario, id, (args.config_fn)(id), &cards),
             events_tx: Some(EventSink::test(ev_tx).with_metrics(metrics.clone())),
             shutdown: Some(cancel.clone()),
             commands: Some(cmd_rx),
@@ -137,6 +173,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         nodes.push(SimNodeHandle {
             id,
             dest_hash,
+            propagation_dest_hash,
             cmd_tx,
             cancel,
             join,
@@ -154,6 +191,75 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         e2e: None,
         trace: None,
     })
+}
+
+/// PKT-F9b: публичная «визитка» узла, известная харнесу ДО спавна. Нужна,
+/// потому что и адрес propagation-ноды (в конфиг клиентов), и запись адресной
+/// книги о пире (в его store) — это данные ЧУЖОГО узла, а identity генерируются
+/// внутри харнеса.
+struct NodeCard {
+    /// Hybrid-представление публичной identity (2016B): проверяемая запись
+    /// (`S8c`: адрес пересчитывается из ключей), в отличие от core-only
+    /// визитки слим-announce.
+    identity_hybrid: Vec<u8>,
+    /// Статический ML-KEM-1024 офлайн пре-ключ — тот же, что узел кладёт в
+    /// свой PQ-бандл. Без него офлайн-конверт (ver=3) запечатать не из чего.
+    mlkem_ek: [u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
+    lxmf_dest: Destination,
+    propagation_dest: Option<Destination>,
+}
+
+/// PKT-F9b: доописать конфиг узла propagation-ролями сценария.
+///
+/// Харнес политику не навязывает (см. [`SpawnArgs::config_fn`]) — но адреса
+/// destination'ов знает только он, поэтому именно эти два поля дописываются
+/// здесь: `enabled` у ноды и `node_dest_hex` у её клиентов.
+fn propagation_wired_config(
+    scenario: &Scenario,
+    id: NodeId,
+    mut config: Config,
+    cards: &[NodeCard],
+) -> Config {
+    let Some(roles) = &scenario.propagation else {
+        return config;
+    };
+    if roles.node == id {
+        config.propagation.enabled = true;
+    }
+    if roles.clients.contains(&id) {
+        if let Some(node_dest) = cards[roles.node.0 as usize].propagation_dest.as_ref() {
+            config.propagation.node_dest_hex = Some(hex::encode(node_dest.hash));
+        }
+    }
+    config
+}
+
+/// PKT-F9b: засеять адресную книгу узла `id` записями о пирах, с которыми он
+/// «уже знаком» ([`crate::scenario::KnownPeer`]).
+///
+/// Пишем hybrid-identity + ML-KEM пре-ключ, то есть состояние ПОСЛЕ подтяжки
+/// PQ-бандла. `last_seen_ms` = эпоха виртуальных часов узла ([`SIM_WALL_EPOCH_MS`]):
+/// иначе `warm_up_path_table` посчитал бы запись протухшей и молча пропустил.
+fn seed_known_peers(
+    store: &Store,
+    scenario: &Scenario,
+    id: NodeId,
+    cards: &[NodeCard],
+) -> anyhow::Result<()> {
+    for kp in scenario.known_peers.iter().filter(|kp| kp.who == id) {
+        let peer = &cards[kp.peer.0 as usize];
+        store
+            .known_dest_upsert(&min_store::known_dest::KnownDest {
+                dest_hash: peer.lxmf_dest.hash,
+                identity_pub: peer.identity_hybrid.clone(),
+                next_hop: None,
+                hops: 1,
+                last_seen_ms: SIM_WALL_EPOCH_MS as i64,
+                mlkem_prekey: Some(peer.mlkem_ek.to_vec()),
+            })
+            .map_err(|e| anyhow::anyhow!("known_dest seed {:?}→{:?}: {e:?}", kp.who, kp.peer))?;
+    }
+    Ok(())
 }
 
 /// Исполнитель [`ScheduledEvent`]-расписания: отдельная задача, спит до

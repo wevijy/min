@@ -50,6 +50,8 @@ async fn spawn_pair(seed: u64, link: LinkModel) -> Pair {
         link_overrides: Vec::new(),
         schedule: Vec::new(),
         medium: None,
+        propagation: None,
+        known_peers: Vec::new(),
         duration_ms: 30_000,
         workload: Workload::None,
     };

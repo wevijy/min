@@ -41,6 +41,14 @@
 //! relay_all = false        # все узлы — relay (mesh: иначе многохоповая
 //!                          # доставка в разрежённой толпе невозможна)
 //! self_announce_interval_secs = 1
+//! known_peers = [[0, 2]]   # PKT-F9b: «0 уже знаком с 2» — адресная книга
+//!                          # (hybrid-identity + ML-KEM пре-ключ) засеивается
+//!                          # ДО старта узла
+//!
+//! [propagation]            # PKT-F9b, опционально: роль propagation-ноды
+//! enabled = true           # false = контрфакт «ноды в сцене нет»
+//! node = 1                 # NodeId ноды (my_propagation_dest + enabled)
+//! clients = [0]            # кому прописать propagation.node_dest_hex
 //! ```
 
 use serde::Deserialize;
@@ -50,8 +58,8 @@ use crate::link::{LinkModel, LossModel, MtuPolicy};
 use crate::medium::MediumModel;
 use crate::net::NodeId;
 use crate::scenario::{
-    LinkOverride, NetAction, PairSelection, RateScaling, Scenario, ScenarioError, ScheduledEvent,
-    Topology, Workload,
+    KnownPeer, LinkOverride, NetAction, PairSelection, PropagationRoles, RateScaling, Scenario,
+    ScenarioError, ScheduledEvent, Topology, Workload,
 };
 /// Версия схемы ВХОДНОГО файла сценария (`schema_version` в TOML).
 ///
@@ -113,6 +121,28 @@ struct ScenarioFileRepr {
     medium: Option<MediumRepr>,
     #[serde(default)]
     node_config: NodeConfigRepr,
+    #[serde(default)]
+    propagation: Option<PropagationRepr>,
+}
+
+/// PKT-F9b: секция `[propagation]` — роль LXMF-propagation в сцене.
+///
+/// `enabled = false` — **контрфакт-рука**: сцена та же, ноды нет (ни
+/// `my_propagation_dest`, ни `node_dest_hex` у клиентов). Отдельный булев флаг,
+/// а не «убрать секцию», ровно чтобы рычаг переключался `--set
+/// propagation.enabled=false` и обе руки читались из одного файла.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PropagationRepr {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    node: u32,
+    #[serde(default)]
+    clients: Vec<u32>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// P1: секция `[medium]` — общая среда. Отсутствие секции = модель до P1
@@ -395,6 +425,11 @@ struct NodeConfigRepr {
     #[serde(default)]
     relay_all: bool,
     self_announce_interval_secs: Option<u64>,
+    /// PKT-F9b: направленные пары `[who, peer]` — «who уже знаком с peer».
+    /// Засеивается адресная книга (hybrid-identity + ML-KEM пре-ключ), см.
+    /// [`KnownPeer`].
+    #[serde(default)]
+    known_peers: Vec<[u32; 2]>,
 }
 
 impl NodeConfigRepr {
@@ -617,6 +652,22 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         })
         .collect::<Result<Vec<_>, ScenarioFileError>>()?;
 
+    let propagation = repr.propagation.as_ref().and_then(|p| {
+        p.enabled.then(|| PropagationRoles {
+            node: NodeId(p.node),
+            clients: p.clients.iter().map(|c| NodeId(*c)).collect(),
+        })
+    });
+    let known_peers: Vec<KnownPeer> = repr
+        .node_config
+        .known_peers
+        .iter()
+        .map(|[who, peer]| KnownPeer {
+            who: NodeId(*who),
+            peer: NodeId(*peer),
+        })
+        .collect();
+
     let scenario = Scenario {
         seed: repr.seed,
         nodes: repr.nodes,
@@ -627,6 +678,8 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         workload,
         schedule,
         medium: repr.medium.as_ref().map(|m| m.resolve()).transpose()?,
+        propagation,
+        known_peers,
     };
     scenario.validate()?;
 
@@ -866,6 +919,84 @@ preset = "ble"
         assert!(matches!(
             load_scenario_str(&both),
             Err(ScenarioFileError::Invalid(_))
+        ));
+    }
+
+    const PROP3: &str = r#"
+schema_version = 1
+name = "prop3"
+seed = 1
+nodes = 3
+duration_ms = 1000
+
+[topology]
+kind = "line"
+
+[propagation]
+node = 1
+clients = [0]
+
+[node_config]
+known_peers = [[0, 2], [2, 0]]
+"#;
+
+    /// PKT-F9b: роли и знакомства доезжают из TOML в сценарий. Без этого
+    /// сцена propagation описывалась бы только Rust-литералом, то есть жила бы
+    /// в тесте, а не в наборе сценариев.
+    #[test]
+    fn propagation_section_parses_roles_and_known_peers() {
+        let loaded = load_scenario_str(PROP3).unwrap();
+        let roles = loaded.scenario.propagation.expect("секция задана");
+        assert_eq!(roles.node, NodeId(1));
+        assert_eq!(roles.clients, vec![NodeId(0)]);
+        assert_eq!(
+            loaded.scenario.known_peers,
+            vec![
+                KnownPeer {
+                    who: NodeId(0),
+                    peer: NodeId(2)
+                },
+                KnownPeer {
+                    who: NodeId(2),
+                    peer: NodeId(0)
+                },
+            ]
+        );
+    }
+
+    /// Контрфакт-рука переключается скаляром: `--set propagation.enabled=false`
+    /// обязан снимать роль целиком, оставляя остальную сцену нетронутой.
+    #[test]
+    fn propagation_disabled_removes_the_role_but_keeps_the_scene() {
+        let mut value: toml::Value = toml::from_str(PROP3).unwrap();
+        set_toml_path(&mut value, "propagation.enabled", "false").unwrap();
+        let loaded = load_scenario_value(value).unwrap();
+        assert!(loaded.scenario.propagation.is_none());
+        assert_eq!(loaded.scenario.known_peers.len(), 2);
+    }
+
+    #[test]
+    fn propagation_roles_are_range_checked() {
+        let out_of_range = PROP3.replace("node = 1", "node = 7");
+        assert!(matches!(
+            load_scenario_str(&out_of_range),
+            Err(ScenarioFileError::Scenario(
+                ScenarioError::PropagationOutOfRange { .. }
+            ))
+        ));
+        let self_client = PROP3.replace("clients = [0]", "clients = [1]");
+        assert!(matches!(
+            load_scenario_str(&self_client),
+            Err(ScenarioFileError::Scenario(
+                ScenarioError::PropagationNodeIsItsOwnClient { .. }
+            ))
+        ));
+        let self_peer = PROP3.replace("known_peers = [[0, 2], [2, 0]]", "known_peers = [[0, 0]]");
+        assert!(matches!(
+            load_scenario_str(&self_peer),
+            Err(ScenarioFileError::Scenario(
+                ScenarioError::KnownPeerSelf { .. }
+            ))
         ));
     }
 
