@@ -11,6 +11,15 @@
 //! Cross-тестируется byte-exact против `tests/interop/lxmf_stamp_vectors.json`
 //! (golden из РЕАЛЬНОГО python-LXMF; проектный wire red-line — урок SEC-2:
 //! self-consistent Rust-тесты недостаточны, нужен ground-truth-авторитет).
+//!
+//! **Порт односторонний: валидатор есть, генератора нет** (подтверждено
+//! grep'ом по workspace, 2026-07-31 — ноль реализаций `generate_stamp` /
+//! `get_propagation_stamp`). Следствие, которое надо знать перед планами на
+//! interop: заливка на ЛЮБУЮ стандартную propagation-ноду с ненулевым
+//! `propagation_stamp_cost` получит `ERROR_INVALID_STAMP` + teardown +
+//! троттлинг (`LXMF/LXMRouter.py`), потому что штампа в пачке не будет.
+//! Генератор — это PoW ценой десятков секунд на слабом Android на КАЖДУЮ
+//! заливку, поэтому он не «недоделка», а wire-решение: `PKT-F10b`.
 
 use min_crypto::hkdf_kdf;
 use sha2::{Digest, Sha256};

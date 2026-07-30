@@ -1,0 +1,58 @@
+{
+  "_source": "python-LXMF 0.9.8 + rns 1.2.6 (real installed)",
+  "_note": "Message-stamp lives INSIDE the msgpack payload as element [4]. LXMessage.pack signs the 4-element payload, then appends the stamp and packs 5 elements onto the wire (LXMessage.py:359-383). unpack_from_bytes strips payload[4] and RE-PACKS payload[:4] before hashing (LXMessage.py:743-753). Verifying over raw wire[96:] therefore rejects every stamped LXMF message.",
+  "source_public": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a174553b456dddfc6908ecab1c101fe6ab21e2baa0617795b7d43a63482993fd5",
+  "source_hash": "cf0b2a4a8d2a0b6978b71290da7cc80e",
+  "destination_hash": "d7ee8f59e7fd98d8f636a22680da92a0",
+  "header_len": 96,
+  "vectors": [
+    {
+      "label": "no_stamp_control",
+      "note": "control: 4-element payload, wire[96:] IS the signed payload",
+      "stamped": false,
+      "wire": "d7ee8f59e7fd98d8f636a22680da92a0cf0b2a4a8d2a0b6978b71290da7cc80e7d3d143dfd3be41a00ca93ae3165ef6b9b5d6c9311beda86cc586eabfb18360dd7b598f04317658727d4560c200786597242d9d9f0bfe770fa024ab9aa517a0594cb41da09f460000000c400c417706c61696e20756e7374616d706564206d65737361676580",
+      "signed_payload": "94cb41da09f460000000c400c417706c61696e20756e7374616d706564206d65737361676580",
+      "stamp": null,
+      "message_hash": "81b8b23be8fd1d3e0eeeef2ed3b67a42da02afd4b38a3ba7f6dca9d0238937dd",
+      "content": "706c61696e20756e7374616d706564206d657373616765",
+      "title": "",
+      "lxmf_signature_validated": true
+    },
+    {
+      "label": "ticket_stamp_16",
+      "note": "stamp = truncated_hash(ticket \u2016 message_id), 16 bytes (LXMessage.py:297); signature covers payload[:4] only",
+      "stamped": true,
+      "wire": "d7ee8f59e7fd98d8f636a22680da92a0cf0b2a4a8d2a0b6978b71290da7cc80ea1488c170997a73516eab1430ecf20b4d1f92be09a0cd0cba96855549b3838fe81c702635da33b3d6287d76915f6f481266d80a607b47227d95e9f61f32c550195cb41da09f460000000c400c41a7374616d706564206279206f7574626f756e64207469636b657480c410d3e4257154abc2eaa61d7e446eef0ec1",
+      "signed_payload": "94cb41da09f460000000c400c41a7374616d706564206279206f7574626f756e64207469636b657480",
+      "stamp": "d3e4257154abc2eaa61d7e446eef0ec1",
+      "message_hash": "02778180c12a6ae5c2b18629ccad2c5dd4b6a6dc5edb8d0c386264b705f3594a",
+      "content": "7374616d706564206279206f7574626f756e64207469636b6574",
+      "title": "",
+      "lxmf_signature_validated": true
+    },
+    {
+      "label": "ticket_stamp_with_fields",
+      "note": "non-empty title+fields: element spans are non-trivial, so a naive 'drop last 32 bytes' strip cannot pass",
+      "stamped": true,
+      "wire": "d7ee8f59e7fd98d8f636a22680da92a0cf0b2a4a8d2a0b6978b71290da7cc80eb1ab5d01d738bf124e2941647f621a8b29526f4555dad9dc82fde235c194d32aa24c952131e6ad75a7b78260d50bf17e1b0a28e9a29325f269bf0c04df526d0495cb41da09f460000000c4077375626a656374c4187374616d7065642077697468206d657461206669656c647381ccfd81a96d696e3a74746c5f73cd0e10c4105c0e443ff03810d33f28ca064425ad3d",
+      "signed_payload": "94cb41da09f460000000c4077375626a656374c4187374616d7065642077697468206d657461206669656c647381ccfd81a96d696e3a74746c5f73cd0e10",
+      "stamp": "5c0e443ff03810d33f28ca064425ad3d",
+      "message_hash": "f651df2b21546b23b8e2c4e9976c9eb8be1747bcffeaa1d431c429e0ecb0797f",
+      "content": "7374616d7065642077697468206d657461206669656c6473",
+      "title": "7375626a656374",
+      "lxmf_signature_validated": true
+    },
+    {
+      "label": "pow_stamp_32_cost8",
+      "note": "stamp = LXStamper.generate_stamp(message_id, cost), 32 bytes",
+      "stamped": true,
+      "wire": "d7ee8f59e7fd98d8f636a22680da92a0cf0b2a4a8d2a0b6978b71290da7cc80e318035b02ec48cfe74c9621ee61c2af0796c826b88df53d1c61b4b68f5ce32ab31644312f2c18129de34e71b7049e49820cc3efd132be083f903aae14837b80395cb41da09f460000000c400c41d7374616d706564206279207265616c2070726f6f662d6f662d776f726b80c420bb65b543599648b327796b8f9f1ba1f2c601f96d8d8b0294972a838d53e2765e",
+      "signed_payload": "94cb41da09f460000000c400c41d7374616d706564206279207265616c2070726f6f662d6f662d776f726b80",
+      "stamp": "bb65b543599648b327796b8f9f1ba1f2c601f96d8d8b0294972a838d53e2765e",
+      "message_hash": "6a3d38ac3373488479181d7f522e5be5340bc8405fe67e6e907db94c12026664",
+      "content": "7374616d706564206279207265616c2070726f6f662d6f662d776f726b",
+      "title": "",
+      "lxmf_signature_validated": true
+    }
+  ]
+}

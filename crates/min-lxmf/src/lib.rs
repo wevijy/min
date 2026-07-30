@@ -13,7 +13,18 @@
 //! message_hash = SHA-256(hashed_part)             # 32 bytes
 //! signed_part  = hashed_part || message_hash
 //! ```
+//!
+//! `msgpack_payload` в `hashed_part` — **4-элементный**. Отправитель может
+//! приложить message-stamp пятым элементом уже ПОСЛЕ подписи, поэтому на
+//! проводе payload бывает 5-элементным; перед проверкой подписи stamp
+//! отрезается — см. [`signed_payload`] (PKT-F11).
+//!
+//! Ширина `destination_hash`/`source_hash` у Min — [`DESTINATION_LEN`] (24),
+//! а не 16 как в RNS/LXMF (осознанное расхождение, `plans/announce-redesign.md`
+//! §4/§9). Байтовая семантика payload'а от этого не зависит и сверяется с
+//! реальным python-LXMF (`tests/interop/lxmf_message_stamp_vectors.json`).
 
+use std::borrow::Cow;
 use std::io::Cursor;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
@@ -301,6 +312,12 @@ const MAX_REACT_EMOJI_BYTES: u64 = 32;
 /// (forward-compat decode): превышение ⇒ малформенно ⇒ ttl=None, но
 /// `parse()` НЕ падает (DoS-резист, цель п.8).
 const MAX_SKIP_DEPTH: u32 = 32;
+/// Арность payload'а ПОД ПОДПИСЬЮ: `[timestamp, title, content, fields]`
+/// (`LXMF/LXMessage.py:359`). Ровно эти элементы попадают в `hashed_part`.
+const SIGNED_PAYLOAD_ARITY: u32 = 4;
+/// Арность payload'а НА ПРОВОДЕ, когда отправитель приложил message-stamp:
+/// `payload.append(stamp)` уже ПОСЛЕ подписи (`LXMF/LXMessage.py:368-370`).
+const STAMPED_PAYLOAD_ARITY: u32 = 5;
 /// DoS-резист cap для одного bin/str поля в `read_bin_or_str`.
 /// Bin32/Str32 с untrusted wire-len аллоцируют до 4 GiB без этой защиты.
 /// 512 KiB — разумный верхний предел для любого поля LXMF-payload.
@@ -1422,8 +1439,68 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
     })
 }
 
+/// Байты payload'а, которые были **под подписью**, из payload'а с провода.
+///
+/// LXMF подписывает 4-элементный payload и лишь ПОТОМ дописывает
+/// message-stamp пятым элементом (`LXMF/LXMessage.py:359-383`):
+///
+/// ```text
+/// payload     = [ts, title, content, fields]        # подписывается
+/// signature   = sign(dst‖src‖packb(payload) ‖ SHA256(…))
+/// payload.append(stamp)                             # только теперь
+/// wire        = dst‖src‖signature‖packb(payload)    # 5 элементов
+/// ```
+///
+/// Симметрично `LXMessage.unpack_from_bytes` (`LXMF/LXMessage.py:743-753`)
+/// перед хэшированием отрезает `payload[4]` и **перепаковывает** `payload[:4]`.
+/// Валидатор, который хэширует хвост wire как есть, отвергает любое
+/// штампованное сообщение стандартного клиента (PKT-F11).
+///
+/// Reference перепаковывает через `msgpack.packb(unpacked_payload[:4])`; мы
+/// копируем байтовый **span** элементов `0..4` под fixarray-заголовком — те же
+/// байты (umsgpack эмитит fixarray для len<16, а элементы пришли от него же),
+/// но без ре-энкода: наш декодер толерантен и чужие поля не сохраняет, а
+/// span-копия гарантирует, что верифицируются ровно те байты, которые
+/// [`parse`] и разбирает.
+///
+/// Принимает **msgpack-payload** (хвост wire после заголовка), а не весь wire:
+/// ширина адресов у Min своя (`ADDRESS_LEN=24` против 16 у RNS, см.
+/// `plans/announce-redesign.md` §4), а семантика штампа от неё не зависит —
+/// так функция сверяется с golden'ом реального LXMF напрямую.
+///
+/// Непроштампованный (4-элементный) payload возвращается без копии.
+pub fn signed_payload(wire_payload: &[u8]) -> Result<Cow<'_, [u8]>, LxmfError> {
+    let mut cursor = Cursor::new(wire_payload);
+    let array_len = rmp::decode::read_array_len(&mut cursor)
+        .map_err(|e| LxmfError::MsgpackDecode(format!("{e:?}")))?;
+    if array_len == SIGNED_PAYLOAD_ARITY {
+        return Ok(Cow::Borrowed(wire_payload));
+    }
+    if array_len != STAMPED_PAYLOAD_ARITY {
+        return Err(LxmfError::BadPayloadShape);
+    }
+
+    let body_start = cursor.position() as usize;
+    for _ in 0..SIGNED_PAYLOAD_ARITY {
+        skip_value(&mut cursor, 0).map_err(|()| LxmfError::BadPayloadShape)?;
+    }
+    let body_end = cursor.position() as usize;
+    let body = wire_payload
+        .get(body_start..body_end)
+        .ok_or(LxmfError::BadPayloadShape)?;
+
+    let mut out = Vec::with_capacity(1 + body.len());
+    rmp::encode::write_array_len(&mut out, SIGNED_PAYLOAD_ARITY).expect("write_array_len to Vec");
+    out.extend_from_slice(body);
+    Ok(Cow::Owned(out))
+}
+
 /// Проверить подпись `msg` против `source_public`. `source_public.hash()` должен
 /// совпадать с `msg.source_hash`, иначе подпись отвергается даже если математика сошлась.
+///
+/// Message-stamp (`payload[4]`) в `hashed_part` НЕ входит — см.
+/// [`signed_payload`]. Это означает и то, что stamp подписью не покрыт:
+/// LXMF валидирует его отдельно (`LXMessage.validate_stamp`), по стоимости.
 pub fn verify(
     msg: &LxmfMessage,
     source_public: &PublicIdentity,
@@ -1440,12 +1517,13 @@ pub fn verify(
             min: HEADER_LEN,
         });
     }
-    let payload = &wire[HEADER_LEN..];
+    // PKT-F11: под подписью — payload БЕЗ message-stamp'а, а не сырой хвост wire.
+    let payload = signed_payload(&wire[HEADER_LEN..])?;
 
     let mut hashed_part = Vec::with_capacity(DESTINATION_LEN * 2 + payload.len());
     hashed_part.extend_from_slice(&msg.destination_hash);
     hashed_part.extend_from_slice(&msg.source_hash);
-    hashed_part.extend_from_slice(payload);
+    hashed_part.extend_from_slice(&payload);
 
     let mut hasher = Sha256::new();
     hasher.update(&hashed_part);
@@ -2027,7 +2105,7 @@ fn decode_payload(payload: &[u8]) -> Result<DecodedPayload, LxmfError> {
 
     let array_len = rmp::decode::read_array_len(&mut cursor)
         .map_err(|e| LxmfError::MsgpackDecode(format!("{e:?}")))?;
-    if !(4..=5).contains(&array_len) {
+    if !(SIGNED_PAYLOAD_ARITY..=STAMPED_PAYLOAD_ARITY).contains(&array_len) {
         return Err(LxmfError::BadPayloadShape);
     }
 
