@@ -38,10 +38,11 @@ use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
 };
 use crate::relay::{
-    prepare_relayed_data, prepare_relayed_link_proof, prepare_relayed_path_request,
-    prepare_relayed_proof, relay_announce, relay_link_request, AnnounceRelay, LinkPathTable,
-    LinkRequestRelay, LinkSide, PacketDedup, ReversePathTable, TagCache, ANNOUNCE_RELAY_MEMORY_TTL,
-    DATA_RELAY_MEMORY_TTL, LINK_PATH_TTL, LR_RELAY_MEMORY_TTL, REVERSE_PATH_TTL,
+    prepare_relayed_data, prepare_relayed_path_request, prepare_relayed_proof, relay_announce,
+    relay_link_proof, relay_link_request, AnnounceRelay, LinkPathTable, LinkProofRelay,
+    LinkRequestRelay, LinkSide, LinkTransit, PacketDedup, ReversePathTable, TagCache,
+    ANNOUNCE_RELAY_MEMORY_TTL, DATA_RELAY_MEMORY_TTL, LINK_PATH_TTL, LR_RELAY_MEMORY_TTL,
+    REVERSE_PATH_TTL,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
@@ -2338,7 +2339,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     //   link_table    — link_id пройденного LR → сосед, куда вернуть LinkProof;
     //   reverse_table — packet_hash пройденного Data → сосед, куда вернуть Proof.
     // Раньше оба шли флудом; LinkProof один давал 48% эфира.
-    let mut link_table: ReversePathTable<TransportAddr> = ReversePathTable::new(REVERSE_PATH_TTL);
+    // PKT-F14: в записи не только сосед, но и адрес отвечающего — им проверяется
+    // подпись вернувшегося LinkProof (без проверки транзит правил маршруты по
+    // пакету, который подделывал любой слышавший LR).
+    let mut link_table: ReversePathTable<LinkTransit<TransportAddr>> =
+        ReversePathTable::new(REVERSE_PATH_TTL);
     // SIM-FIND-13 S2: путь Link'а под ВЕСЬ его трафик — отдельная таблица, а не
     // расширение `link_table`. Причина — замер: `Data` = 96% эфира плотной
     // сцены, и 100% этого Data адресовано `link_id` (`DataTarget::Single` —
@@ -3792,7 +3797,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             // link_id'ом, в нём нет
                                                                             // destination_hash, и по
                                                                             // path-table его не отправить.
-                                                                            link_table.record(link_id, from, now);
+                                                                            // PKT-F14: вместе с соседом
+                                                                            // запоминаем адрес отвечающего —
+                                                                            // без него нечем проверить
+                                                                            // подпись вернувшегося LP.
+                                                                            link_table.record(
+                                                                                link_id,
+                                                                                LinkTransit {
+                                                                                    via: from,
+                                                                                    dest_hash: lr.destination_hash,
+                                                                                },
+                                                                                now,
+                                                                            );
                                                                             // S2: та же проходка — половина
                                                                             // пути для всего трафика Link'а.
                                                                             link_paths.record(
@@ -3822,33 +3838,68 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 // дедупа. Нет записи ⇒ дроп: слепой флуд
                                                                 // как фолбэк вернул бы шторм.
                                                                 IncomingPacket::LinkProof(lp) => {
-                                                                    // S2: LP возвращается от отвечающего ⇒
-                                                                    // сосед, от которого он пришёл, и есть
-                                                                    // вторая половина пути этого Link'а.
-                                                                    // Пересылка самого LP при этом НЕ
-                                                                    // меняется: она по-прежнему одноразовая
-                                                                    // (`link_table`), и это его подавление
-                                                                    // дублей.
-                                                                    link_paths.record(
-                                                                        lp.link_id,
-                                                                        LinkSide::Responder,
-                                                                        from,
-                                                                        now,
-                                                                    );
-                                                                    match link_table.take(&lp.link_id, now) {
-                                                                        Some(via) => {
-                                                                            if let Some(r) = prepare_relayed_link_proof(lp) {
-                                                                                match transport.send_to(via, r.to_bytes()).await {
-                                                                                    Ok(()) => tracing::debug!(?from, ?via,
-                                                                                        hops = r.hops, "relayed LinkProof (reverse path)"),
-                                                                                    Err(e) => tracing::debug!(?via, error = %e,
-                                                                                        "LinkProof reverse-path send failed"),
-                                                                                }
+                                                                    // PKT-F14: сперва ПРОВЕРКА, потом всё
+                                                                    // остальное. Раньше здесь безусловно и
+                                                                    // первой стояла запись стороны
+                                                                    // `Responder`, а следом потреблялась
+                                                                    // одноразовая запись `link_table` —
+                                                                    // и то и другое по НЕПРОВЕРЕННОМУ
+                                                                    // пакету. `link_id` вычисляет любой,
+                                                                    // кто слышал широковещательный LR, так
+                                                                    // что один подделанный LP и сжигал
+                                                                    // обратный путь (настоящий уходил в
+                                                                    // «без пути, drop»), и разворачивал
+                                                                    // трафик Link'а на атакующего.
+                                                                    // Ключ отвечающего берём ТОЛЬКО из RAM
+                                                                    // (как A6 для визиток): синхронный
+                                                                    // SQLite на пути релея стоил бы дороже
+                                                                    // самой проверки.
+                                                                    let transit = link_table
+                                                                        .peek(&lp.link_id, now)
+                                                                        .cloned();
+                                                                    let responder = transit.as_ref().and_then(|t| {
+                                                                        path_table
+                                                                            .get(&t.dest_hash)
+                                                                            .map(|e| e.public_identity.clone())
+                                                                    });
+                                                                    match relay_link_proof(
+                                                                        lp,
+                                                                        transit.as_ref(),
+                                                                        responder.as_ref(),
+                                                                    ) {
+                                                                        LinkProofRelay::Send { lp: r, via } => {
+                                                                            // Одноразовость записи — это
+                                                                            // подавление дублей ответа;
+                                                                            // потребляем её ровно теперь,
+                                                                            // когда LP доказан настоящим.
+                                                                            link_table.take(&lp.link_id, now);
+                                                                            // S2: вторая половина пути
+                                                                            // Link'а — сосед, ОТ которого
+                                                                            // пришёл проверенный LP.
+                                                                            link_paths.record(
+                                                                                lp.link_id,
+                                                                                LinkSide::Responder,
+                                                                                from,
+                                                                                now,
+                                                                            );
+                                                                            match transport.send_to(via, r.to_bytes()).await {
+                                                                                Ok(()) => tracing::debug!(?from, ?via,
+                                                                                    hops = r.hops, "relayed LinkProof (reverse path)"),
+                                                                                Err(e) => tracing::debug!(?via, error = %e,
+                                                                                    "LinkProof reverse-path send failed"),
                                                                             }
                                                                         }
-                                                                        None => tracing::trace!(?from,
+                                                                        LinkProofRelay::NoReversePath => tracing::trace!(?from,
                                                                             link_id = %hex::encode(lp.link_id),
                                                                             "LinkProof без обратного пути, drop"),
+                                                                        LinkProofRelay::UnknownResponder => tracing::debug!(?from,
+                                                                            link_id = %hex::encode(lp.link_id),
+                                                                            "F14: ключей отвечающего нет — LP не пересылаем"),
+                                                                        LinkProofRelay::Unverified => tracing::warn!(?from,
+                                                                            link_id = %hex::encode(lp.link_id),
+                                                                            "F14: подпись LinkProof не сошлась — подделка, drop"),
+                                                                        LinkProofRelay::HopLimit => tracing::trace!(?from,
+                                                                            "LinkProof исчерпал счётчик хопов, drop"),
                                                                     }
                                                                 }
                                                                 IncomingPacket::Proof(proof) => {

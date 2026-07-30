@@ -316,6 +316,21 @@ impl<A> ReversePathTable<A> {
         Some(via)
     }
 
+    /// PKT-F14: посмотреть запись, НЕ потребляя её.
+    ///
+    /// Нужен там, где решение «пересылать ли» принимается ПОСЛЕ проверки
+    /// подписи. Потребить запись до проверки — значит отдать право сжечь её
+    /// первому встречному: одноразовость здесь подавляет дубли настоящего
+    /// ответа, а не выдаёт мандат подделке. Тот же порядок, что A6-S1 закрепил
+    /// для визиток («сперва проверка, потом запись в дедуп»).
+    pub fn peek(&self, key: &[u8; TRUNCATED_HASH_LEN], now: Instant) -> Option<&A> {
+        let (via, at) = self.entries.get(key)?;
+        if now.saturating_duration_since(*at) > self.ttl {
+            return None;
+        }
+        Some(via)
+    }
+
     pub fn gc(&mut self, now: Instant) {
         let ttl = self.ttl;
         self.entries
@@ -358,12 +373,14 @@ pub enum LinkSide {
 /// весь Link (тысячи пакетов, [`LINK_PATH_TTL`]), поэтому она обновляется, а не
 /// потребляется.
 ///
-/// **Фолбэк — широковещание, а не дроп.** Если пары нет (LP вернулся не через
-/// нас, запись вытеснена cap'ом или истекла), пакет уходит флудом, как до S2.
-/// Обратное решение — дропать — превратило бы неполное знание пути в потерю
-/// сообщения, то есть обменяло бы эфир на доставку. Для ответов, у которых
-/// повторную попытку делает кто-то другой (LP), выбор противоположный и
-/// сознательный: там дроп, потому что слепой флуд возвращал шторм.
+/// **Фолбэк — ДРОП, и это замеренное решение, а не осторожность.** Если пары
+/// нет (LP вернулся не через нас, запись вытеснена cap'ом или истекла), пакет
+/// дропается. «Безопасный» фолбэк в широковещание выглядел разумнее и был
+/// отвергнут замером: узлы вне цепочки — это ровно те, кто пути не знает, и
+/// фолбэк гнал их флудить, оставляя усиление ≈ N. `ble_sparse` r=30, 5
+/// seed'ов: с фолбэком 406..480 кадров/сообщение и доставка **0.000**, с
+/// дропом 58..117 и **0.263**. Предохранитель против потери сообщений был тем,
+/// что мешал им доходить.
 pub struct LinkPathTable<A> {
     entries: HashMap<[u8; min_packet::LINK_ID_LEN], LinkPath<A>>,
     ttl: Duration,
@@ -658,6 +675,129 @@ pub fn prepare_relayed_link_proof(src: &LinkProof) -> Option<LinkProof> {
     let mut relayed = src.clone();
     relayed.hops = src.hops.saturating_add(1);
     Some(relayed)
+}
+
+/// PKT-F14: что транзитный узел запомнил о прошедшем через него `LinkRequest`.
+///
+/// Раньше запись была одним `via` и отвечала ровно на один вопрос — «куда
+/// вернуть LinkProof». Проверить же, что LP настоящий, одним `via` нечем:
+/// подпись LP делается долговременным ключом ОТВЕЧАЮЩЕГО, а его адрес есть
+/// только в LR. Отсюда второе поле.
+#[derive(Debug, Clone)]
+pub struct LinkTransit<A> {
+    /// Сосед, от которого пришёл LR ⇒ туда возвращать LinkProof.
+    pub via: A,
+    /// Адрес отвечающего из LR: по нему ищется ключ, которым проверяется LP.
+    pub dest_hash: [u8; ADDRESS_LEN],
+}
+
+/// PKT-F14: исход [`relay_link_proof`].
+#[derive(Debug)]
+pub enum LinkProofRelay<A> {
+    /// Переслать эту копию соседу `via` (обратный путь LR).
+    Send { lp: LinkProof, via: A },
+    /// Через нас этот LR не проходил — мы не на цепочке Link'а.
+    NoReversePath,
+    /// LR проходил, но ключей отвечающего у нас нет — проверить подпись нечем.
+    UnknownResponder,
+    /// Подпись не сошлась с ключом отвечающего — подделка.
+    Unverified,
+    /// Счётчик хопов исчерпан.
+    HopLimit,
+}
+
+/// PKT-F14: решение о пересылке `LinkProof` транзитным узлом — **с проверкой
+/// подписи до того, как что-либо изменится в наших таблицах**.
+///
+/// **Что было.** Транзит правил маршрутизацию по НЕПРОВЕРЕННОМУ LP: писал
+/// сторону `Responder` в [`LinkPathTable`] безусловно и первым делом, затем
+/// потреблял одноразовую запись `link_table`. Подделать LP мог любой узел в
+/// радиусе: `link_id` = хеш от полей широковещательного `LinkRequest`
+/// ([`min_packet::compute_link_id`]), то есть вычислим всяким, кто LR слышал, а
+/// подпись не смотрелась вовсе — годилась пустая. Один такой пакет давал два
+/// отказа сразу: сжигал запись обратного пути (настоящий LP уходил в ветку «без
+/// пути, drop», сессия не поднималась) и разворачивал весь трафик Link'а на
+/// атакующего.
+///
+/// **Порядок гейтов** (`RNS/Transport.py:2160-2195` держит на этом же месте
+/// четыре):
+/// 1. запись о прошедшем LR есть (RNS: `destination_hash in link_table`);
+/// 2. подпись LP проверена ключом отвечающего (RNS: `peer_identity.validate`);
+/// 3. только теперь caller потребляет запись и пишет путь.
+///
+/// **Двух гейтов RNS у нас нет, и это осознанно.** `packet.hops ==
+/// link_entry[REM_HOPS]` и «LP пришёл с того интерфейса, куда ушёл LR»
+/// опираются на то, что RNS LR **маршрутизирует** по таблице путей и знает
+/// расстояние до адресата. Мы LR флудим (SIM-FIND-1: иначе multi-hop secure не
+/// устанавливается вовсе), поэтому ни ожидаемого числа хопов, ни единственного
+/// next-hop'а у нас в этот момент не существует. Вес несёт подпись.
+///
+/// **Цена честного отказа.** Не знаем ключей отвечающего — не пересылаем
+/// ([`LinkProofRelay::UnknownResponder`]); RNS в этом месте ведёт себя так же
+/// (`Identity.recall` вернул `None` ⇒ LP не транспортируется). Значит транзит
+/// работает только для тех, чью визитку мы видели. Остаточная цена TOFU
+/// сохраняется: если core-only запись о пире подделана первым announce'ом
+/// (A5-S5), то и LP «того» пира мы проверим не тем ключом — этот размен уже
+/// принят и лечится привязкой бандла, а не здесь.
+pub fn relay_link_proof<A: Clone>(
+    lp: &LinkProof,
+    transit: Option<&LinkTransit<A>>,
+    responder: Option<&min_identity::PublicIdentity>,
+) -> LinkProofRelay<A> {
+    let Some(transit) = transit else {
+        return LinkProofRelay::NoReversePath;
+    };
+    let Some(responder) = responder else {
+        return LinkProofRelay::UnknownResponder;
+    };
+    if !link_proof_authentic(lp, responder) {
+        return LinkProofRelay::Unverified;
+    }
+    let Some(relayed) = prepare_relayed_link_proof(lp) else {
+        return LinkProofRelay::HopLimit;
+    };
+    LinkProofRelay::Send {
+        lp: relayed,
+        via: transit.via.clone(),
+    }
+}
+
+/// PKT-F14: подпись LP сходится с долговременным Ed25519 отвечающего?
+///
+/// Транскрипт собирается ровно как у конечных точек
+/// (`link_initiator::complete_initiated_link` для classic,
+/// `pq_link::finish_pq_link` для PQ), но развилка здесь ДРУГАЯ, и это
+/// намеренно: конечная точка знает, какой Link она затевала, и LP «не того
+/// вида» обязана отвергнуть; транзит не знает и обязан судить по самому
+/// пакету — есть ML-KEM ciphertext, значит транскрипт PQ-шный.
+///
+/// ML-DSA-подпись (S8c-6) здесь НЕ проверяется: классического подделывателя
+/// останавливает Ed25519, а квантовый forge всё равно разбивается у инициатора,
+/// который сверяет ML-DSA с ключом, вшитым в адрес. Платить за неё на каждом
+/// транзитном узле незачем.
+fn link_proof_authentic(lp: &LinkProof, responder: &min_identity::PublicIdentity) -> bool {
+    let Some(signalling) = lp.signalling else {
+        return false;
+    };
+    let long_term = responder.to_bytes();
+    let mut responder_ed25519 = [0u8; 32];
+    responder_ed25519.copy_from_slice(&long_term[32..]);
+    let signed = match &lp.responder_mlkem_ct {
+        Some(ct) => min_packet::link::signed_data_for_proof_pq(
+            &lp.link_id,
+            &lp.responder_x25519_pub,
+            &responder_ed25519,
+            Some(&signalling),
+            ct,
+        ),
+        None => min_packet::signed_data_for_proof(
+            &lp.link_id,
+            &lp.responder_x25519_pub,
+            &responder_ed25519,
+            Some(&signalling),
+        ),
+    };
+    responder.verify(&signed, &lp.signature)
 }
 
 /// SIM-FIND-1: подготовить relayed-копию `ProofPacket`. Возвращает `None` если
@@ -1349,5 +1489,217 @@ mod tests {
         let mut p = min_packet::ProofPacket::build([0xAB; 16], min_packet::ProofKind::Packet, &id);
         p.hops = MAX_HOPS;
         assert!(prepare_relayed_proof(&p).is_none());
+    }
+
+    // ---- PKT-F14: транзит проверяет LinkProof до того, как правит таблицы ----
+
+    const RESPONDER_DEST: [u8; ADDRESS_LEN] = [0x42; ADDRESS_LEN];
+
+    /// Настоящий classic-LP отвечающего. Транскрипт строится не «как в
+    /// relay.rs», а как его строит сам отвечающий (`handlers.rs`); проверка
+    /// на не-цикличность — тест
+    /// [`genuine_proof_is_accepted_by_both_transit_and_initiator`], где ТОТ ЖЕ
+    /// LP скармливается конечной точке.
+    fn genuine_classic_lp(lr: &LinkRequest, responder: &PrivateIdentity) -> LinkProof {
+        let link_id = min_packet::compute_link_id(lr);
+        let ephemeral = PrivateIdentity::generate();
+        let responder_x25519_pub = ephemeral.public().encryption_pub_bytes();
+        let mut responder_ed25519 = [0u8; 32];
+        responder_ed25519.copy_from_slice(&responder.public().to_bytes()[32..]);
+        let signalling =
+            min_packet::signalling_bytes(min_packet::RNS_MTU, min_packet::MODE_AES256_CBC);
+        let signed = min_packet::signed_data_for_proof(
+            &link_id,
+            &responder_x25519_pub,
+            &responder_ed25519,
+            Some(&signalling),
+        );
+        LinkProof {
+            link_id,
+            hops: 0,
+            signature: responder.sign(&signed),
+            responder_x25519_pub,
+            signalling: Some(signalling),
+            responder_mlkem_ct: None,
+            responder_mldsa_sig: None,
+        }
+    }
+
+    /// Сцена транзита: инициатор шлёт LR к `responder`, LR прошёл через нас от
+    /// соседа 7. Возвращает `(lr, responder-identity, запись link_table)`.
+    fn transit_scene() -> (LinkRequest, PrivateIdentity, LinkTransit<u8>) {
+        let responder = PrivateIdentity::generate();
+        let built = crate::link_initiator::build_direct_link_request(
+            RESPONDER_DEST,
+            responder.public().to_bytes(),
+        );
+        let transit = LinkTransit {
+            via: 7u8,
+            dest_hash: RESPONDER_DEST,
+        };
+        (built.lr, responder, transit)
+    }
+
+    /// Ядро F14: подделать LP мог кто угодно в радиусе. `link_id` считается по
+    /// полям широковещательного LR, подпись раньше не смотрелась вовсе — то
+    /// есть годилась пустая. Теперь это `Unverified`.
+    #[test]
+    fn forged_link_proof_is_rejected() {
+        let (lr, responder, transit) = transit_scene();
+        let attacker_lp = LinkProof {
+            // всё, что нужно атакующему, он взял из услышанного LR
+            link_id: min_packet::compute_link_id(&lr),
+            hops: 0,
+            signature: [0u8; 64],
+            responder_x25519_pub: [0xAA; 32],
+            signalling: Some(min_packet::signalling_bytes(
+                min_packet::RNS_MTU,
+                min_packet::MODE_AES256_CBC,
+            )),
+            responder_mlkem_ct: None,
+            responder_mldsa_sig: None,
+        };
+        assert!(matches!(
+            relay_link_proof(&attacker_lp, Some(&transit), Some(&responder.public())),
+            LinkProofRelay::Unverified
+        ));
+    }
+
+    /// Вторая половина цены F14: подделка не должна СЖИГАТЬ одноразовую запись
+    /// обратного пути. Иначе настоящий LP уходит в «без пути, drop», и сессия
+    /// не поднимается вовсе — отказ с одного пакета.
+    #[test]
+    fn forged_proof_does_not_burn_the_reverse_path() {
+        let (lr, responder, transit) = transit_scene();
+        let mut table: ReversePathTable<LinkTransit<u8>> = ReversePathTable::new(REVERSE_PATH_TTL);
+        let link_id = min_packet::compute_link_id(&lr);
+        let now = Instant::now();
+        table.record(link_id, transit, now);
+
+        let forged = LinkProof {
+            link_id,
+            hops: 0,
+            signature: [0u8; 64],
+            responder_x25519_pub: [0xAA; 32],
+            signalling: Some(min_packet::signalling_bytes(
+                min_packet::RNS_MTU,
+                min_packet::MODE_AES256_CBC,
+            )),
+            responder_mlkem_ct: None,
+            responder_mldsa_sig: None,
+        };
+        // Порядок как в узле: peek (не потребляя) → решение → только на Send take.
+        let peeked = table.peek(&link_id, now).cloned();
+        assert!(matches!(
+            relay_link_proof(&forged, peeked.as_ref(), Some(&responder.public())),
+            LinkProofRelay::Unverified
+        ));
+        assert_eq!(table.len(), 1, "подделка не потребляет запись");
+
+        let genuine = genuine_classic_lp(&lr, &responder);
+        let peeked = table.peek(&link_id, now).cloned();
+        assert!(matches!(
+            relay_link_proof(&genuine, peeked.as_ref(), Some(&responder.public())),
+            LinkProofRelay::Send { via: 7, .. }
+        ));
+    }
+
+    /// Не-цикличность: ТОТ ЖЕ байт-в-байт LP обязан приниматься и транзитом, и
+    /// конечной точкой. Если транскрипт транзита разъедется с транскриптом
+    /// инициатора, тест упадёт на одной из половин.
+    #[test]
+    fn genuine_proof_is_accepted_by_both_transit_and_initiator() {
+        let responder = PrivateIdentity::generate();
+        let built = crate::link_initiator::build_direct_link_request(
+            RESPONDER_DEST,
+            responder.public().to_bytes(),
+        );
+        let lp = genuine_classic_lp(&built.lr, &responder);
+        let transit = LinkTransit {
+            via: 7u8,
+            dest_hash: RESPONDER_DEST,
+        };
+        assert!(matches!(
+            relay_link_proof(&lp, Some(&transit), Some(&responder.public())),
+            LinkProofRelay::Send { .. }
+        ));
+        assert!(
+            crate::link_initiator::complete_initiated_link(&built.pending, &lp).is_some(),
+            "конечная точка обязана принять тот же LP"
+        );
+    }
+
+    /// PQ-LP (S6-A4/S8c-6) несёт ML-KEM ciphertext, и подпись сделана над ДРУГИМ
+    /// транскриптом. Транзит выбирает вариант по самому пакету — конечная точка
+    /// по тому, какой Link она затевала.
+    #[test]
+    fn genuine_pq_proof_is_accepted_by_transit() {
+        let responder = PrivateIdentity::generate();
+        let built = crate::pq_link::build_pq_link_request(
+            RESPONDER_DEST,
+            responder.public().to_bytes(),
+            Some(Box::new(responder.mldsa_public_bytes())),
+        );
+        let (lp, _) = crate::pq_link::respond_pq_link(&built.lr, &responder).expect("respond");
+        let transit = LinkTransit {
+            via: 3u8,
+            dest_hash: RESPONDER_DEST,
+        };
+        assert!(matches!(
+            relay_link_proof(&lp, Some(&transit), Some(&responder.public())),
+            LinkProofRelay::Send { via: 3, .. }
+        ));
+    }
+
+    /// Через нас LR не проходил — мы не на цепочке, пересылать нечего и некуда.
+    #[test]
+    fn link_proof_without_transit_entry_is_dropped() {
+        let (lr, responder, _) = transit_scene();
+        let lp = genuine_classic_lp(&lr, &responder);
+        assert!(matches!(
+            relay_link_proof::<u8>(&lp, None, Some(&responder.public())),
+            LinkProofRelay::NoReversePath
+        ));
+    }
+
+    /// Ключей отвечающего нет — проверить нечем. Честный отказ, а не «пропустим
+    /// на всякий случай»: RNS в этом месте (`Identity.recall` → `None`) тоже
+    /// не транспортирует LP.
+    #[test]
+    fn link_proof_from_unknown_responder_is_dropped() {
+        let (lr, responder, transit) = transit_scene();
+        let lp = genuine_classic_lp(&lr, &responder);
+        assert!(matches!(
+            relay_link_proof(&lp, Some(&transit), None),
+            LinkProofRelay::UnknownResponder
+        ));
+    }
+
+    /// Подпись сделана НЕ тем, чей адрес стоял в LR: сосед-самозванец
+    /// подписывает своим настоящим ключом. Проверка идёт против ключа
+    /// адресата, поэтому не проходит.
+    #[test]
+    fn link_proof_signed_by_another_identity_is_rejected() {
+        let (lr, responder, transit) = transit_scene();
+        let impostor = PrivateIdentity::generate();
+        let lp = genuine_classic_lp(&lr, &impostor);
+        assert!(matches!(
+            relay_link_proof(&lp, Some(&transit), Some(&responder.public())),
+            LinkProofRelay::Unverified
+        ));
+    }
+
+    /// `peek` не потребляет, `take` потребляет — иначе проверка «до» была бы
+    /// невозможна, а одноразовость записи перестала бы подавлять дубли ответа.
+    #[test]
+    fn peek_does_not_consume_take_does() {
+        let mut table: ReversePathTable<u8> = ReversePathTable::new(REVERSE_PATH_TTL);
+        let now = Instant::now();
+        table.record([9; TRUNCATED_HASH_LEN], 5u8, now);
+        assert_eq!(table.peek(&[9; TRUNCATED_HASH_LEN], now), Some(&5u8));
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.take(&[9; TRUNCATED_HASH_LEN], now), Some(5u8));
+        assert!(table.is_empty());
+        assert_eq!(table.peek(&[9; TRUNCATED_HASH_LEN], now), None);
     }
 }
