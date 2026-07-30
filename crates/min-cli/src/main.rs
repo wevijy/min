@@ -479,7 +479,6 @@ async fn run_client(
                     &path_table,
                     None,
                     &mut tracker,
-                    false,
                     true, // FT-net4: background_delivery (CLI без locked-store)
                 );
             }

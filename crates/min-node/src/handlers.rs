@@ -267,7 +267,6 @@ pub fn handle_incoming_data(
     table: &PathTable,
     store: Option<&min_store::Store>,
     nonce_tracker: &mut NonceTracker,
-    _enforce_stamps: bool,
     background_delivery: bool,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
@@ -766,7 +765,6 @@ pub fn handle_incoming_link_data(
     store: Option<&min_store::Store>,
     nonce_tracker: &mut NonceTracker,
     now_ms: i64,
-    enforce_stamps: bool,
 ) -> LinkDataOutcome {
     let Some(link_id) = data.target.as_link().copied() else {
         tracing::debug!("DataPacket-over-Link: пакет адресован destination'у, а не линку — игнор");
@@ -971,7 +969,7 @@ pub fn handle_incoming_link_data(
             let kind = registry.get(&link_id).map(|s| s.target_kind);
             match kind {
                 Some(link_state::LinkTargetKind::Propagation) => {
-                    handle_propagation_data(&plain, store, now_ms, enforce_stamps);
+                    handle_propagation_data(&plain, store, now_ms);
                 }
                 _ => {
                     // SEC-7: plaintext payload не в release-логи (≥INFO).
@@ -1035,12 +1033,15 @@ pub fn handle_incoming_link_data(
 ///   CC-1 (production sender больше не строит этот формат; receive-side
 ///   leak path закрыт).
 /// - иначе → неизвестный dispatch, drop.
-fn handle_propagation_data(
-    plain: &[u8],
-    store: Option<&min_store::Store>,
-    now_ms: i64,
-    _enforce_stamps: bool,
-) {
+///
+/// **Stamp-PoW здесь не проверяется и проверен быть не может (PKT-F10).**
+/// `validate_pn_stamp` считает работу над plaintext'ом LXMF, а у ноды на руках
+/// только конверт — это и есть privacy-инвариант SEC-3, а не пробел. Раньше
+/// функция принимала `_enforce_stamps` и молча его роняла, из-за чего
+/// конфиг-флаг обещал защиту, которой нет; флаг стал надгробием
+/// (`config.rs::deny_enforce_stamps`), параметр убран. Механизм-преемник —
+/// PoW над байтами КОНВЕРТА (`PKT-F10b`), а он требует wire-решения.
+fn handle_propagation_data(plain: &[u8], store: Option<&min_store::Store>, now_ms: i64) {
     let Some(store) = store else {
         warn!("propagation link-data без store — drop");
         return;
@@ -1334,7 +1335,6 @@ mod envelope_prefix_collision_tests {
             &PathTable::new(),
             Some(&store),
             &mut tracker,
-            false,
             true,
         );
 
@@ -1417,7 +1417,6 @@ mod channel_post_tests {
             &table,
             Some(&store),
             &mut nonce_tracker,
-            false,
             true, // FT-net4: background_delivery (store не залочен в тесте)
         );
 
@@ -1473,7 +1472,6 @@ mod channel_post_tests {
             &table,
             Some(&store),
             &mut nonce_tracker,
-            false,
             true, // FT-net4: background_delivery (store не залочен в тесте)
         );
         let inbox = store.inbox_list(10).unwrap();
@@ -1510,7 +1508,6 @@ mod channel_post_tests {
             &table,
             Some(&store),
             &mut nonce_tracker,
-            false,
             true, // FT-net4: background_delivery (store не залочен в тесте)
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
@@ -1552,7 +1549,6 @@ mod channel_post_tests {
             &table,
             Some(&store),
             &mut nonce_tracker,
-            false,
             true, // FT-net4: background_delivery (store не залочен в тесте)
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
@@ -1597,7 +1593,6 @@ mod channel_post_tests {
             &table,
             Some(&store),
             &mut nonce_tracker,
-            false,
             true,
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
@@ -1645,7 +1640,6 @@ mod channel_post_tests {
             &table,
             Some(&store),
             &mut nonce_tracker,
-            false,
             true,
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
@@ -1699,7 +1693,6 @@ mod channel_post_tests {
             &table,
             Some(&store),
             &mut nonce_tracker,
-            false,
             true, // background_delivery ON
         );
         assert!(
@@ -1807,7 +1800,6 @@ mod channel_post_tests {
             &table,
             Some(&store),
             &mut nonce_tracker,
-            false,
             false, // background_delivery OFF
         );
         assert_eq!(
@@ -1850,7 +1842,6 @@ mod channel_post_tests {
             &table,
             Some(&store),
             &mut nonce_tracker,
-            false,
             true, // bg ON — но group-meta всё равно не спулится
         );
         assert_eq!(
@@ -1908,7 +1899,6 @@ mod channel_post_tests {
             &table,
             Some(&store),
             &mut nonce_tracker,
-            false,
             true, // bg ON ⇒ вложение спулится
         );
         assert_eq!(
@@ -1977,15 +1967,8 @@ mod link_context_tests {
         let pkt = link_state::build_identify_packet(link_id, &key, &initiator)
             .expect("build_identify_packet");
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
 
         let expected_pub = initiator.public_bytes();
         assert_eq!(outcome.identified, Some((link_id, expected_pub)));
@@ -2026,15 +2009,8 @@ mod link_context_tests {
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
 
         assert_eq!(outcome.identified, None, "tampered sig — нет identified");
         assert_eq!(
@@ -2065,15 +2041,8 @@ mod link_context_tests {
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
 
         assert_eq!(outcome.identified, None);
         assert_eq!(registry.verified_identity(&link_id), None);
@@ -2116,15 +2085,8 @@ mod link_context_tests {
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
         assert_eq!(outcome.pq_bundle_request, Some((link_id, wanted)));
 
         // Битый payload того же контекста — тихий drop, Link жив.
@@ -2135,15 +2097,8 @@ mod link_context_tests {
             min_packet::CONTEXT_PQ_BUNDLE_REQ,
             link_state::LinkRole::Responder,
         );
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &bad,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &bad, &mut registry, None, &mut nonce, 0);
         assert_eq!(outcome.pq_bundle_request, None);
         assert!(registry.get(&link_id).is_some());
     }
@@ -2169,15 +2124,8 @@ mod link_context_tests {
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
 
         assert_eq!(
             outcome.keepalive_reply,
@@ -2211,15 +2159,7 @@ mod link_context_tests {
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
 
         assert_eq!(
             registry.rtt(&link_id).map(f64::to_bits),
@@ -2253,15 +2193,7 @@ mod link_context_tests {
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
 
         assert_eq!(registry.rtt(&link_id), None, "кривой RTT не записан");
         assert!(
@@ -2292,15 +2224,8 @@ mod link_context_tests {
             link_state::LinkRole::Initiator,
         );
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
 
         assert_eq!(outcome, LinkDataOutcome::default(), "без echo на reply");
         assert!(
@@ -2331,15 +2256,8 @@ mod link_context_tests {
             link_state::LinkRole::Initiator,
         );
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
 
         assert_eq!(outcome, LinkDataOutcome::default());
         assert_eq!(
@@ -2372,15 +2290,8 @@ mod link_context_tests {
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
 
         assert_eq!(
             outcome,
@@ -2414,15 +2325,8 @@ mod link_context_tests {
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
 
         assert_eq!(outcome, LinkDataOutcome::default());
         assert_eq!(registry.verified_identity(&link_id), None);
@@ -2444,15 +2348,8 @@ mod link_context_tests {
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        let outcome = handle_incoming_link_data(
-            Clock::real(),
-            &pkt,
-            &mut registry,
-            None,
-            &mut nonce,
-            0,
-            false,
-        );
+        let outcome =
+            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
         assert_eq!(outcome, LinkDataOutcome::default());
     }
 }

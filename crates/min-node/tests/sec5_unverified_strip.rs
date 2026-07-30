@@ -54,7 +54,6 @@ fn unverified_lxmf_strips_content_and_attachments() {
         &PathTable::new(),
         Some(&store),
         &mut tracker,
-        false,
         true, // FT-net4: background_delivery (store не залочен в тесте)
     );
 

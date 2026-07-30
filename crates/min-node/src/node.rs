@@ -4879,7 +4879,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             &data, &mut link_registry,
                                                                             Some(&store), &mut nonce_tracker,
                                                                             clock.unix_ms_i64(),
-                                                                            config.propagation.enforce_stamps,
                                                                         );
                                                                         if let Some((link_id, pubkey64)) =
                                                                             ld_outcome.identified
@@ -5034,7 +5033,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         my_propagation_dest.as_ref().map(|d| &d.hash),
                                                                         &path_table, Some(&store),
                                                                         &mut nonce_tracker,
-                                                                        config.propagation.enforce_stamps,
                                                                         background_delivery,
                                                                     );
                                                                     for p in outcome.proofs {

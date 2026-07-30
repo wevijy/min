@@ -99,7 +99,6 @@ fn propagation_link_envelope_ingests_opaque() {
         Some(&store),
         &mut nonce_tracker,
         1000,
-        false,
     );
 
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
@@ -135,7 +134,6 @@ fn propagation_link_legacy_batch_dropped_under_cc1() {
         Some(&store),
         &mut nonce_tracker,
         1000,
-        false,
     );
 
     assert!(
@@ -166,7 +164,6 @@ fn delivery_link_data_does_not_ingest() {
         Some(&store),
         &mut nonce_tracker,
         1000,
-        false,
     );
 
     assert!(
@@ -225,7 +222,6 @@ fn datapacket_not_our_dest_is_ignored() {
         &PathTable::new(),
         Some(&store),
         &mut tracker,
-        false,
         true, // FT-net4: background_delivery (store не залочен)
     );
 
@@ -276,7 +272,6 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
             &table,
             Some(&store),
             &mut tracker,
-            false,
             true, // FT-net4: background_delivery (store не залочен)
         );
         assert_eq!(out.proofs.len(), 2, "verified → Packet-PROOF + Lxmf-PROOF");
@@ -332,7 +327,6 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         &table,
         Some(&store),
         &mut tracker,
-        false,
         true, // FT-net4: background_delivery (store не залочен)
     );
     let lxmf1 = out1.lxmf.expect("delivery → LxmfReceived");
@@ -352,7 +346,6 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         &table,
         Some(&store),
         &mut tracker,
-        false,
         true, // FT-net4: background_delivery (store не залочен)
     );
     assert_eq!(

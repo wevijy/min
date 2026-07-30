@@ -5,10 +5,14 @@
 //! Phase 2b. Reusable harness `node_loop_stress.rs` (DEBT-4) покроет
 //! propagation-cmd-during-resolve в Phase 2b.
 //!
-//! SEC-2 (закрытие spam-дыры): при `enforce_stamps=true` каждое сообщение
-//! проходит byte-exact LXMF stamp-PoW (`crate::stamp::validate_pn_stamp` @
-//! `MIN_ACCEPTED_COST`, cross-tested vs real python-LXMF). `false` (дефолт)
-//! = accept-all (старое поведение, реверсивно через config-флаг).
+//! **Stamp-PoW (SEC-2) на этом пути НЕ проверяется — и не может (PKT-F10).**
+//! Живой прод-вход ровно один: [`ingest_propagation_envelope`], а конверт для
+//! ноды непрозрачен. `validate_pn_stamp` считает работу над plaintext'ом LXMF,
+//! которого у ноды нет по построению (privacy-инвариант SEC-3). Конфиг-флаг
+//! `propagation.enforce_stamps` до 2026-07-30 молча игнорировался на всём
+//! пути; теперь `true` валит загрузку конфига (`config::deny_enforce_stamps`),
+//! чтобы «включено» не значило «не проверяется ничего».
+//! Механизм-преемник — PoW над байтами КОНВЕРТА (`PKT-F10b`, wire-решение).
 //! Дедуп по `transient_id` (`min_lxmf::transient_id` = full SHA-256).
 
 // Используется только в тестах этого файла (несколько test-модулей).
@@ -21,8 +25,12 @@ use min_store::Store;
 /// дубликаты (captured-replay) дедупятся на propagation-уровне.
 /// Возвращает `true` при insert, `false` при дубле.
 ///
-/// Stamp-валидация **не делается** (нода не видит plaintext, advisor) —
-/// defer to recipient-side enforce_stamps.
+/// Stamp-валидация **не делается**: нода не видит plaintext — это и есть
+/// SEC-3, а не пробел. Прежняя формулировка обещала «defer to recipient-side
+/// enforce_stamps» — обещание было ложным, на recipient-стороне проверки
+/// штампа нет вообще, и появиться ей неоткуда: штампы никто не ставит
+/// (генератора нет — `PKT-F11`), так что гейт у получателя сегодня отверг бы
+/// ВСЕ сообщения. Здесь принимается всё; цена записана в `PKT-F10b`.
 pub fn ingest_propagation_envelope(store: &Store, envelope_bytes: &[u8], now_ms: i64) -> bool {
     use min_crypto::propagation::parse_envelope_outer;
     use sha2::{Digest, Sha256};
@@ -50,6 +58,16 @@ pub fn ingest_propagation_envelope(store: &Store, envelope_bytes: &[u8], now_ms:
 /// Неразбираемые сообщения пропускаются (warn). При `enforce_stamps`
 /// сообщения с невалидным stamp-PoW отбрасываются (SEC-2). Дубликаты
 /// (по `transient_id`) игнорируются. Возвращает число НОВЫХ сохранённых.
+///
+/// ⚠️ **Production-вызовов НЕТ** (проверено grep'ом по всему workspace,
+/// 2026-07-30): единственные caller'ы — `#[cfg(test)]` этого же файла.
+/// Прод-путь plain-батча удалён под CC-1 (`handlers.rs`: «legacy propagation
+/// batch (без envelope) — drop»), а живой конверт сюда не попадает. Функция
+/// оставлена как единственный consumer byte-exact порта `crate::stamp`
+/// (cross-tested против golden из настоящего python-LXMF) — удалять её
+/// вместе с этим покрытием не за что, но **строить на ней планы нельзя**:
+/// посылка `plans/meta-spam-defense-design.md` §M1 («главный готовый рычаг»)
+/// именно поэтому ложна (`PKT-F10`).
 pub fn ingest_propagation_batch(
     store: &Store,
     messages: &[Vec<u8>],

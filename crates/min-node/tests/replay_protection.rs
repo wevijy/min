@@ -74,7 +74,6 @@ fn replay_of_same_packet_is_dropped_before_decrypt() {
         Some(&store),
         &mut tracker,
         1000,
-        false,
     );
     let q1 = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert_eq!(q1.len(), 1, "первый проход — envelope ingested opaque");
@@ -87,7 +86,6 @@ fn replay_of_same_packet_is_dropped_before_decrypt() {
         Some(&store),
         &mut tracker,
         2000,
-        false,
     );
     let q2 = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert_eq!(q2.len(), 1, "replay не должен пройти ко второму ingest");
@@ -119,7 +117,6 @@ fn legitimate_retransmit_with_fresh_iv_passes_both() {
         Some(&store),
         &mut tracker,
         1000,
-        false,
     );
     handle_incoming_link_data(
         min_node::Clock::real(),
@@ -128,7 +125,6 @@ fn legitimate_retransmit_with_fresh_iv_passes_both() {
         Some(&store),
         &mut tracker,
         2000,
-        false,
     );
 
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
@@ -172,7 +168,6 @@ fn boot_replay_from_nonce_journal_blocks_captured_packet() {
         Some(&store),
         &mut tracker,
         2000,
-        false,
     );
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert!(

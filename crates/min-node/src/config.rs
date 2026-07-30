@@ -238,14 +238,46 @@ pub struct PropagationConfig {
     /// Узел работает как propagation-нода (принимает чужой LXMF в очередь
     /// store-and-forward и доставляет получателю при его Announce).
     pub enabled: bool,
-    /// Валидировать LXMF stamp-PoW при ingestion (SEC-2). MVP default
-    /// `false` = accept-all (задокументированная spam-дыра, см.
-    /// `IMPROVEMENTS.md` SEC-2). Enforcement-валидатор — follow-up.
+    /// **Надгробие: включить нельзя, `true` валит загрузку конфига (PKT-F10).**
+    ///
+    /// Задумывалось как LXMF stamp-PoW на ingest'е propagation-ноды (SEC-2).
+    /// После SEC-3 cutover'а нода принимает ТОЛЬКО opaque envelope, а
+    /// `validate_pn_stamp` считает PoW над plaintext'ом LXMF — которого у ноды
+    /// физически нет. Это не пробел, а тот самый privacy-инвариант SEC-3.
+    /// Пока флаг молча игнорировался, `true` означал «спам принимается без
+    /// единой проверки, а владелец считает защиту включённой».
+    ///
+    /// Поле оставлено надгробием, а не удалено, ровно ради сообщения: удали
+    /// его — и оператор получил бы сухое «unknown field» без причины.
+    /// Механизм-преемник (PoW над байтами конверта, wire-решение) — `PKT-F10b`.
+    #[serde(deserialize_with = "deny_enforce_stamps")]
     pub enforce_stamps: bool,
     /// Hex (32 симв = 16 байт) destination-hash propagation-ноды, КУДА
     /// клиент пушит LXMF для оффлайн-получателя (Шаг 4.5 Phase 3 client-side).
     /// `None` = клиент не использует propagation (fail как раньше).
     pub node_dest_hex: Option<String>,
+}
+
+/// Отказ на `propagation.enforce_stamps = true` (PKT-F10).
+///
+/// Гейт стоит в десериализации, а не в [`Config::load_or_default`], намеренно:
+/// `load_or_default` — не единственный вход (тесты и будущие caller'ы зовут
+/// `toml::from_str` напрямую), а флаг обязан быть недостижим по ВСЕМ путям.
+/// Ровно так же `known_dest_forget_unverified` держит своё условие в самом SQL.
+fn deny_enforce_stamps<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    if bool::deserialize(deserializer)? {
+        return Err(D::Error::custom(
+            "propagation.enforce_stamps = true не поддерживается: propagation-нода \
+             принимает только opaque SEC-3 envelope и не видит plaintext LXMF, \
+             над которым считается stamp-PoW. Проверки нет и при `true` не было — \
+             флаг молча игнорировался (PKT-F10). Убери строку из config.toml",
+        ));
+    }
+    Ok(false)
 }
 
 impl PropagationConfig {
@@ -379,6 +411,26 @@ mod tests {
     }
 
     #[test]
+    fn enforce_stamps_true_is_rejected_at_load() {
+        // PKT-F10: до правки это парсилось в `true` и молча ничего не делало —
+        // владелец узла считал анти-спам включённым, а очередь принимала всё.
+        // Проверки нет и быть не может (нода не видит plaintext), поэтому
+        // единственный честный исход — отказ загрузки с объяснением.
+        let err = toml::from_str::<Config>("[propagation]\nenforce_stamps = true")
+            .expect_err("enforce_stamps = true обязан валить парсинг");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("opaque SEC-3 envelope"),
+            "ошибка обязана называть ПРИЧИНУ, а не просто 'invalid value': {msg}"
+        );
+
+        // `false` остаётся валидным: это ровно то, что происходит на деле,
+        // и старые конфиги с явным `false` ломать не за что.
+        let ok: Config = toml::from_str("[propagation]\nenforce_stamps = false").unwrap();
+        assert!(!ok.propagation.enforce_stamps);
+    }
+
+    #[test]
     fn outbox_section_parses() {
         let cfg: Config = toml::from_str(r#"outbox.tick_interval_secs = 1"#).unwrap();
         assert_eq!(cfg.outbox.tick_interval_secs, 1);
@@ -389,9 +441,9 @@ mod tests {
     #[test]
     fn propagation_section_parses() {
         let cfg: Config =
-            toml::from_str("[propagation]\nenabled = true\nenforce_stamps = true").unwrap();
+            toml::from_str("[propagation]\nenabled = true\nenforce_stamps = false").unwrap();
         assert!(cfg.propagation.enabled);
-        assert!(cfg.propagation.enforce_stamps);
+        assert!(!cfg.propagation.enforce_stamps);
         // partial: только enabled → enforce_stamps дефолт false
         let p: Config = toml::from_str(r#"propagation.enabled = true"#).unwrap();
         assert!(p.propagation.enabled);
