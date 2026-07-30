@@ -3038,25 +3038,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     .collect();
                                                 for link_id in expired {
                                                     if let Some(pl) = pending_links.remove(&link_id) {
-                                                        if let Err(e) = store.outbox_mark_dead(
-                                                            pl.outbox_id, "Resource-Link handshake timeout",
-                                                        ) {
-                                                            warn!(error = %e, outbox_id = pl.outbox_id,
-                                                                "outbox_mark_dead (resource-link timeout) failed");
-                                                        }
                                                         info!(
                                                             send_id = %pl.send_id,
                                                             link_id = %hex::encode(link_id),
-                                                            "R4b-integ: LinkProof timeout → Failed"
+                                                            "R4b-integ: LinkProof timeout → отправка не удалась"
                                                         );
-                                                        emit(&events_tx, NodeEvent::SendReceipt {
-                                                            send_id: pl.send_id,
-                                                            status: SendStatus::Failed {
-                                                                reason: "Resource-Link handshake timeout \
-                                                                         (no LinkProof)"
-                                                                    .to_string(),
-                                                            },
-                                                        });
+                                                        // PKT-F9: строку очереди этот исход НЕ хоронит.
+                                                        fail_upload_attempt(
+                                                            &store,
+                                                            &events_tx,
+                                                            pl.outbox_id,
+                                                            pl.send_id,
+                                                            "Resource-Link handshake timeout",
+                                                            "Resource-Link handshake timeout (no LinkProof)",
+                                                        );
                                                     }
                                                 }
                                                 // P2-A.2: pending_delivery_links TTL — получатель не
@@ -3338,20 +3333,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             bundle_served.remove(&link_id);
                                                             if let Some(mut rctx) = resource_links.remove(&link_id) {
                                                                 for (sid, oid) in rctx.drain_outgoing() {
-                                                                    if let Err(e) = store.outbox_mark_dead(
-                                                                        oid, "Resource-Link torn down (STALE)",
-                                                                    ) {
-                                                                        warn!(error = %e, outbox_id = oid,
-                                                                            "outbox_mark_dead (teardown) failed");
-                                                                    }
-                                                                    emit(&events_tx, NodeEvent::SendReceipt {
-                                                                        send_id: sid,
-                                                                        status: SendStatus::Failed {
-                                                                            reason: "Resource-Link torn down \
-                                                                                     before delivery"
-                                                                                .to_string(),
-                                                                        },
-                                                                    });
+                                                                    // PKT-F9: тот же принцип, что у LP-таймаута —
+                                                                    // строка очереди переживает обрыв Link'а.
+                                                                    fail_upload_attempt(
+                                                                        &store,
+                                                                        &events_tx,
+                                                                        oid,
+                                                                        sid,
+                                                                        "Resource-Link torn down (STALE)",
+                                                                        "Resource-Link torn down before delivery",
+                                                                    );
                                                                 }
                                                             }
                                                             // A-S4c2-link-reuse lifetime-sync: secure-сессия
@@ -3384,19 +3375,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         transport.broadcast(pkt.to_bytes()).await;
                                                     }
                                                     for (sid, oid) in rt.failed {
-                                                        if let Err(e) = store.outbox_mark_dead(
-                                                            oid, "Resource retry timeout (peer silent)",
-                                                        ) {
-                                                            warn!(error = %e, outbox_id = oid,
-                                                                "outbox_mark_dead (resource retry timeout) failed");
-                                                        }
-                                                        emit(&events_tx, NodeEvent::SendReceipt {
-                                                            send_id: sid,
-                                                            status: SendStatus::Failed {
-                                                                reason: "Resource transfer timed out (no proof)"
-                                                                    .to_string(),
-                                                            },
-                                                        });
+                                                        // PKT-F9: молчание получателя = провал попытки,
+                                                        // а не приговор строке очереди.
+                                                        fail_upload_attempt(
+                                                            &store,
+                                                            &events_tx,
+                                                            oid,
+                                                            sid,
+                                                            "Resource retry timeout (peer silent)",
+                                                            "Resource transfer timed out (no proof)",
+                                                        );
                                                     }
                                                 }
                                             }
@@ -5593,20 +5581,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     );
                                                                                 }
                                                                                 None => {
-                                                                                    let _ = store.outbox_mark_dead(
+                                                                                    // PKT-F9: строка очереди
+                                                                                    // переживает и это.
+                                                                                    fail_upload_attempt(
+                                                                                        &store,
+                                                                                        &events_tx,
                                                                                         pl.outbox_id,
+                                                                                        pl.send_id,
                                                                                         "resource start_send failed",
+                                                                                        "resource init failed",
                                                                                     );
-                                                                                    emit(&events_tx,
-                                                                                        NodeEvent::SendReceipt {
-                                                                                            send_id: pl.send_id,
-                                                                                            status:
-                                                                                                SendStatus::Failed {
-                                                                                                    reason:
-                                                                                                        "resource init failed"
-                                                                                                            .to_string(),
-                                                                                                },
-                                                                                        });
                                                                                 }
                                                                             }
                                                                         }
@@ -5614,18 +5598,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             warn!(?from,
                                                                                 link_id = %hex::encode(lp.link_id),
                                                                                 "LP verify failed — Resource-Link rejected");
-                                                                            let _ = store.outbox_mark_dead(
-                                                                                pl.outbox_id, "LP rejected",
+                                                                            // PKT-F9: отвергнутый LP хоронит
+                                                                            // попытку, но не строку очереди.
+                                                                            fail_upload_attempt(
+                                                                                &store,
+                                                                                &events_tx,
+                                                                                pl.outbox_id,
+                                                                                pl.send_id,
+                                                                                "LP rejected",
+                                                                                "Link handshake rejected",
                                                                             );
-                                                                            emit(&events_tx,
-                                                                                NodeEvent::SendReceipt {
-                                                                                    send_id: pl.send_id,
-                                                                                    status: SendStatus::Failed {
-                                                                                        reason:
-                                                                                            "Link handshake rejected"
-                                                                                                .to_string(),
-                                                                                    },
-                                                                                });
                                                                         }
                                                                     }
                                                                 } else if let Some(dl) =
@@ -6683,6 +6665,34 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     }
 
     // 3. Не Established → enqueue + (первый item для dest) авто-establish.
+    //
+    // PKT-F9: метку «строка принадлежит secure-очереди» (`msg_hash`) ставим
+    // ЗДЕСЬ, а не при первом успешном шифровании. По этой метке announce
+    // вернувшегося адресата решает, поднимать ли сессию под ждущую отправку
+    // (`outbox_has_unacked`), — а сообщение к пиру, которого в сети ещё ни
+    // разу не было, до шифрования и не доходит: `handle_send_secure` вызовется
+    // только после Established. Такая строка оставалась без метки навсегда:
+    // RAM-запись снимал `SECURE_SEND_ESTABLISH_TTL`, строка честно лежала в
+    // очереди, но возвращение адресата её больше не оживляло — она молча
+    // доживала до TTL очереди. Стоимость метки — одна детерминированная
+    // подпись; хэш совпадёт с посчитанным при отправке, потому что wire там
+    // собирается тем же билдером с тем же `wire_ts`.
+    {
+        let queued_wire = min_lxmf::build_with_attachments(
+            me,
+            recipient_hash,
+            wire_ts,
+            &content,
+            ttl_secs,
+            reply_quote.as_deref(),
+            image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+            &files,
+        );
+        let msg_hash = min_identity::truncated_hash(&queued_wire);
+        if let Err(e) = store.outbox_set_msg_hash(outbox_id, &msg_hash) {
+            warn!(error = %e, outbox_id, "PKT-F9: msg_hash не записан при постановке в очередь");
+        }
+    }
     let queue = pending_secure_send.entry(recipient_hash).or_default();
     let first = queue.is_empty();
     queue.push(PendingSecureSend {
@@ -6992,6 +7002,50 @@ fn delivery_backoff_ms(attempts: u32) -> i64 {
     min_store::retry::next_backoff(attempts)
         .unwrap_or(min_store::retry::MAX)
         .as_millis() as i64
+}
+
+/// PKT-F9: одна попытка передачи не сложилась (LinkProof не пришёл, Link
+/// оборвался, Resource не собрался). Для одноразовой отправки это честный
+/// конец — `dead` + `Failed` в UI. Для строки долговременной очереди 1-1 —
+/// нет: у неё впереди `queue_ttl_secs` и повторы delivery-тика, и прежний
+/// безусловный `mark_dead` их отменял. Ровно поэтому настроенная
+/// propagation-нода СНИЖАЛА надёжность: без неё сообщение ждало возвращения
+/// адресата семь суток, с ней — умирало через 10 с от одного потерянного
+/// `LinkProof`, а на BLE тот доходит в ~77% случаев (замер `SIM-FIND-13`).
+///
+/// Отличать одно от другого — задача [`Store::outbox_mark_dead_unless_queued`]
+/// (условие в SQL), чтобы новый упавший путь не пришлось вспоминать заново.
+/// Строку очереди в UI не трогаем вовсе: она остаётся `Sending`, а «не
+/// доставлено» отдаст delivery-тик по истечении TTL — единственное место,
+/// которое вправе это решать.
+fn fail_upload_attempt(
+    store: &min_store::Store,
+    events_tx: &Option<EventSink>,
+    outbox_id: i64,
+    send_id: String,
+    store_reason: &str,
+    ui_reason: &str,
+) {
+    match store.outbox_mark_dead_unless_queued(outbox_id, store_reason) {
+        Ok(true) => emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: ui_reason.to_string(),
+                },
+            },
+        ),
+        Ok(false) => debug!(
+            outbox_id,
+            reason = store_reason,
+            "PKT-F9: попытка передачи не сложилась — строка остаётся в очереди",
+        ),
+        // Судьба строки неизвестна ⇒ молчим: `Failed` на живой строке очереди
+        // был бы враньём в UI, а «Sending» на мёртвой поправит outbox-тик.
+        Err(e) => warn!(error = %e, outbox_id,
+            "PKT-F9: outbox_mark_dead_unless_queued сорвался"),
+    }
 }
 
 /// MSGR-DELIVERY (SIM-FIND-8): пир объявился — подтянуть его строки очереди
@@ -11329,6 +11383,229 @@ mod tests {
         assert!(
             pending.iter().all(|e| e.id != outbox_id),
             "row ушёл из pending в in_flight (durability до LP)"
+        );
+    }
+
+    /// PKT-F9, половина первая: **отказ upload-плеча не убивает строку
+    /// долговременной очереди.** Точная последовательность прод-пути P3-C.2:
+    /// строка secure-очереди → `try_pq_offline_propagation` (конверт залит на
+    /// propagation-ноду) → `LinkProof` не пришёл за `RESOURCE_LINK_TTL` → GC.
+    /// Раньше GC звал безусловный `outbox_mark_dead`, и сообщение умирало
+    /// через 10 секунд — то есть настроенная нода делала доставку ХУЖЕ, чем
+    /// её отсутствие (там строка ждёт возвращения адресата семь суток).
+    ///
+    /// Контрольная рука в том же тесте — одноразовая отправка (без метки
+    /// очереди): для неё исход обязан остаться прежним, `dead` + `Failed`.
+    /// Без неё правка «никого не хоронить» прошла бы тест и оставила бы UI
+    /// висеть в «отправляется» навсегда.
+    #[tokio::test]
+    async fn upload_failure_spares_queue_row_but_still_kills_one_shot() {
+        use super::{fail_upload_attempt, EventSink};
+        use crate::events::{NodeEvent, SendStatus};
+        use min_identity::{Destination, PrivateIdentity};
+        use min_store::Store;
+        use tokio::sync::mpsc;
+
+        let bob = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+
+        let store = Store::open_in_memory().unwrap();
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(16);
+        let events = Some(EventSink::test(tx));
+
+        // Строка secure-очереди: метка `msg_hash` + in_flight с ACK-дедлайном —
+        // ровно то, что делает `handle_send_lxmf_secure_routed`.
+        let queued = store.outbox_insert(bob_dest, &[], 1_000).unwrap();
+        store.outbox_set_msg_hash(queued, &[0x11; 16]).unwrap();
+        store
+            .outbox_promote_to_in_flight_until(queued, 31_000)
+            .unwrap();
+        // Одноразовая отправка: та же ветка кода, метки нет.
+        let one_shot = store.outbox_insert(bob_dest, b"wire", 1_000).unwrap();
+
+        fail_upload_attempt(
+            &store,
+            &events,
+            queued,
+            "s-queued".to_string(),
+            "Resource-Link handshake timeout",
+            "Resource-Link handshake timeout (no LinkProof)",
+        );
+        fail_upload_attempt(
+            &store,
+            &events,
+            one_shot,
+            "s-oneshot".to_string(),
+            "Resource-Link handshake timeout",
+            "Resource-Link handshake timeout (no LinkProof)",
+        );
+
+        // Строка очереди цела и по-прежнему принадлежит delivery-тику.
+        let row = store.outbox_get(queued).unwrap().unwrap();
+        assert_eq!(
+            row.status,
+            min_store::outbox::Status::InFlight,
+            "строка очереди пережила отказ upload-плеча"
+        );
+        assert_eq!(
+            store.outbox_due_unacked(31_000, 10).unwrap().len(),
+            1,
+            "и осталась ровно одна ждущая ACK — сама очередь"
+        );
+        // Одноразовая — мертва, как и раньше.
+        assert_eq!(
+            store.outbox_get(one_shot).unwrap().unwrap().status,
+            min_store::outbox::Status::Dead,
+            "одноразовая отправка хоронится честно"
+        );
+
+        // В UI ушёл РОВНО один Failed — про одноразовую. Строка очереди
+        // остаётся «отправляется»: «не доставлено» вправе сказать только
+        // delivery-тик по истечении TTL.
+        let mut failed_ids = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed { .. },
+            } = ev
+            {
+                failed_ids.push(send_id);
+            }
+        }
+        assert_eq!(failed_ids, vec!["s-oneshot".to_string()]);
+    }
+
+    /// PKT-F9, половина вторая: **строка, поставленная в очередь до первой
+    /// сессии, обязана быть видна триггеру возвращения адресата.**
+    ///
+    /// Метку принадлежности к очереди (`msg_hash`) ставил только
+    /// `handle_send_secure`, то есть первое УСПЕШНОЕ шифрование. Сообщение к
+    /// пиру, которого в сети ещё ни разу не было, до него не доходит: сессии
+    /// нет, RAM-запись снимает `SECURE_SEND_ESTABLISH_TTL`, а строка остаётся
+    /// без метки — и `outbox_has_unacked` (по нему announce вернувшегося
+    /// адресата решает поднимать сессию) её не видит. Строка честно лежала в
+    /// очереди все семь суток и молча умирала: пережить отказ upload-плеча ей
+    /// было мало, оживить её было некому.
+    ///
+    /// Проверяем не наличие «какого-то» хэша, а то, что это ПРАВИЛЬНЫЙ ключ
+    /// сопоставления: собираем wire тем же билдером и с тем же
+    /// `lxmf_timestamp_f64`, что записан в строке (так его пересобирает
+    /// `reencrypt_and_send_queued`), и ищем строку по хэшу через
+    /// `outbox_by_msg_hash` — путь входящего delivery-ACK'а.
+    #[tokio::test]
+    async fn queued_before_first_session_row_is_visible_to_peer_return() {
+        use super::{handle_send_lxmf_secure_routed, DeliveryPolicy, PendingSecureSend};
+        use crate::clock::Clock;
+        use crate::link_state::LinkRegistry;
+        use crate::ratchet_session::RatchetRegistry;
+        use min_identity::{Destination, PrivateIdentity};
+        use min_path::PathTable;
+        use min_store::Store;
+        use min_transport::{Transport, TransportAddr, TransportEvent};
+        use std::collections::HashMap;
+
+        struct SilentTransport;
+        impl Transport for SilentTransport {
+            async fn broadcast(&self, _b: Vec<u8>) -> usize {
+                1
+            }
+            async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+                1
+            }
+            async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+                Ok(())
+            }
+            async fn recv(&mut self) -> Option<TransportEvent> {
+                None
+            }
+        }
+
+        let me = PrivateIdentity::generate();
+        let alice_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let bob = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+
+        let store = Store::open_in_memory().unwrap();
+        let registry = RatchetRegistry::new(alice_dest);
+        let link_registry = LinkRegistry::new();
+        // Пустая path-table ⇒ путь к B не известен: ветка «enqueue + PathRequest»,
+        // то есть адресата в сети не было ни разу.
+        let path_table = PathTable::new();
+        let mut pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> =
+            HashMap::new();
+        let mut pending_ratchet_links = HashMap::new();
+        let mut bundle_pulls = HashMap::new();
+        let mut pending_secure_establish = HashMap::new();
+        let delivery = DeliveryPolicy::from_config(&crate::config::OutboxConfig::default());
+
+        let content = b"pinned before the first session".to_vec();
+        let (store, _registry) = handle_send_lxmf_secure_routed(
+            Clock::real(),
+            "s-queued".to_string(),
+            bob_dest,
+            Vec::new(),
+            content.clone(),
+            None,
+            None,
+            None,
+            Vec::new(),
+            &me,
+            store,
+            registry,
+            &link_registry,
+            &SilentTransport,
+            &None,
+            &mut pending_secure_send,
+            &mut pending_ratchet_links,
+            &mut bundle_pulls,
+            &mut pending_secure_establish,
+            &path_table,
+            delivery,
+        )
+        .await;
+
+        assert_eq!(
+            pending_secure_send.get(&bob_dest).map(|q| q.len()),
+            Some(1),
+            "сообщение встало в RAM-очередь (сессии нет)"
+        );
+
+        // Главное: announce вернувшегося B поднимет под эту строку сессию.
+        assert!(
+            store.outbox_has_unacked(bob_dest).unwrap(),
+            "строка очереди видна триггеру возвращения адресата"
+        );
+
+        // И метка — тот самый ключ, который приедет во входящем delivery-ACK.
+        let rows = store.outbox_list(10).unwrap();
+        let row = rows.iter().find(|r| r.dest_hash == bob_dest).unwrap();
+        let wire_ts = row
+            .lxmf_timestamp_f64
+            .expect("secure-строка несёт wire-timestamp");
+        let wire = min_lxmf::build_with_attachments(
+            &me,
+            bob_dest,
+            wire_ts,
+            &content,
+            None,
+            None,
+            None,
+            &[],
+        );
+        let msg_hash = min_identity::truncated_hash(&wire);
+        assert_eq!(
+            store
+                .outbox_by_msg_hash(&msg_hash)
+                .unwrap()
+                .map(|(id, _)| id),
+            Some(row.id),
+            "ACK по хэшу подписанного тела находит именно эту строку"
         );
     }
 }

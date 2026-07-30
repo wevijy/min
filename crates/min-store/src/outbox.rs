@@ -482,6 +482,35 @@ impl Store {
         Ok(())
     }
 
+    /// PKT-F9: пометить строку `dead` — но ТОЛЬКО если она не принадлежит
+    /// долговременной очереди 1-1. Возвращает `true`, если строка умерла.
+    ///
+    /// Нужен всем местам, где не сложилась ОДНА попытка передачи (LinkProof не
+    /// пришёл, Resource-Link оборвался, ADV не собрался). Для одноразовой
+    /// отправки такой исход честно терминален, для строки очереди — нет: у неё
+    /// впереди `queue_ttl_secs` и повторы delivery-тика, и `dead` их отменял.
+    /// Именно так включение propagation-ноды СНИЖАЛО надёжность: без ноды
+    /// строка ждала возвращения адресата семь суток, с нодой — умирала через
+    /// `RESOURCE_LINK_TTL` (10 с) от одного потерянного `LinkProof`.
+    ///
+    /// Условие стоит **в самом SQL** (как в `known_dest_forget_unverified`):
+    /// строку очереди метод не убьёт, чей бы код его ни позвал. Собственный
+    /// вердикт очереди — истечение её TTL — по-прежнему делается безусловным
+    /// [`Store::outbox_mark_dead`], и это единственный путь такой строки в
+    /// «не доставлено».
+    ///
+    /// Маркер принадлежности к очереди — `msg_hash IS NOT NULL`
+    /// (см. `0020_delivery_retry.sql`): он ставится сразу, как только тело
+    /// подписано, и до успешного шифрования.
+    pub fn outbox_mark_dead_unless_queued(&self, id: i64, reason: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET status = 'dead', last_error = ?1 \
+             WHERE id = ?2 AND msg_hash IS NULL",
+            params![reason, id],
+        )?;
+        Ok(n > 0)
+    }
+
     /// Resurrect: сбросить `in_flight` строки обратно в `pending`,
     /// выставив `next_attempt_at_ms = now_ms` (готовы к replay'у сразу).
     /// Вызывается на старте `node_loop` — restart нашего процесса
@@ -1889,6 +1918,50 @@ mod tests {
         let e = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(e.status, Status::Dead);
         assert_eq!(e.last_error.as_deref(), Some("NoPath exhausted"));
+    }
+
+    /// PKT-F9: одна неудачная попытка передачи хоронит одноразовую отправку,
+    /// но НЕ строку долговременной очереди — та ждёт своего TTL и повторов.
+    #[test]
+    fn mark_dead_unless_queued_spares_the_delivery_queue() {
+        let store = Store::open_in_memory().unwrap();
+
+        // Одноразовая отправка (msg_hash нет) — умирает, как и раньше.
+        let one_shot = store.outbox_insert([1; ADDRESS_LEN], b"x", 1000).unwrap();
+        assert!(store
+            .outbox_mark_dead_unless_queued(one_shot, "LinkProof timeout")
+            .unwrap());
+        let e = store.outbox_get(one_shot).unwrap().unwrap();
+        assert_eq!(e.status, Status::Dead);
+        assert_eq!(e.last_error.as_deref(), Some("LinkProof timeout"));
+
+        // Строка очереди (msg_hash есть, in_flight с ACK-дедлайном) — цела:
+        // ни статус, ни дедлайн, ни last_error не тронуты.
+        let queued = store.outbox_insert([2; ADDRESS_LEN], b"y", 1000).unwrap();
+        store.outbox_set_msg_hash(queued, &[7u8; 16]).unwrap();
+        store
+            .outbox_promote_to_in_flight_until(queued, 31_000)
+            .unwrap();
+        assert!(!store
+            .outbox_mark_dead_unless_queued(queued, "LinkProof timeout")
+            .unwrap());
+        let e = store.outbox_get(queued).unwrap().unwrap();
+        assert_eq!(e.status, Status::InFlight, "строка очереди пережила отказ");
+        assert_eq!(e.last_error, None);
+        assert_eq!(
+            store.outbox_due_unacked(31_000, 10).unwrap().len(),
+            1,
+            "delivery-тик по-прежнему видит её как ждущую ACK"
+        );
+
+        // Вердикт самой очереди (TTL) остаётся безусловным.
+        store
+            .outbox_mark_dead(queued, "истёк срок ожидания")
+            .unwrap();
+        assert_eq!(
+            store.outbox_get(queued).unwrap().unwrap().status,
+            Status::Dead
+        );
     }
 
     #[test]
