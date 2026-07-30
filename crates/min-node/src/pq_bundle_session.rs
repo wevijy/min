@@ -461,6 +461,7 @@ mod tests {
                 transport_id: Some([0x42; ADDRESS_LEN]),
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
+                announce_wire: None,
             },
         );
     }

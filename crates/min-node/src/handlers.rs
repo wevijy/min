@@ -95,6 +95,9 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
             transport_id: kd.next_hop,
             app_data: Vec::new(),
             last_seen: now_instant,
+            // PKT-F15: снапшот на диске визитку не хранит ⇒ отвечать за этот
+            // путь на чужой path-request мы не сможем, пока не услышим свежую.
+            announce_wire: None,
         };
         table.seed(kd.dest_hash, entry);
         warmed += 1;

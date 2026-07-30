@@ -149,6 +149,122 @@ async fn line3_relay_delivers_end_to_end() {
     );
 }
 
+/// PKT-F15, line-3 `A—B—C`: путь к МОЛЧАЩЕМУ адресату отдаёт транзитный узел
+/// из своей таблицы.
+///
+/// **Почему сцена именно такая.** До F15 на чужой path-request узел отвечал
+/// «not own — relay-only», то есть путь мог отдать только сам адресат. Пока
+/// адресат в эфире, разницы не видно — он и отвечает (в замерах на живых
+/// сценах наш отложенный ответ каждый раз отменялся его собственной визиткой:
+/// 24 плана, 0 отправок на `ble_sparse` r=30). Разница появляется ровно тогда,
+/// когда адресат молчит.
+///
+/// **Контрфакт встроен в конструкцию, а не в прогон:** C отключён от сети, а
+/// A только что забыл о нём всё (`ForgetContact` чистит и path-table, и
+/// `known_destinations`). Значит визитка C, пришедшая к A после этого, может
+/// иметь ровно один источник — таблица B. Другого пути в коде нет.
+#[tokio::test(start_paused = true)]
+async fn path_request_answered_from_relay_table_when_destination_is_silent() {
+    use min_sim::{NetAction, ScheduledEvent};
+    let scenario = Scenario {
+        seed: 17,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: wired_link(),
+        link_overrides: Vec::new(),
+        schedule: vec![ScheduledEvent {
+            at_ms: 10_000,
+            action: NetAction::NodeOffline { id: NodeId(2) },
+        }],
+        medium: None,
+        duration_ms: 60_000,
+        workload: Workload::None,
+    };
+    // C объявляется РЕЖЕ соседей. Причина не косметическая: SEC-10 держит
+    // per-source кап 10 визиток одного автора в минуту, и при секундном
+    // интервале C сам исчерпывает его за фазу 1 — тогда ответ B честно
+    // гасится лимитером у A, и сцена проверяет не то, что задумано. В
+    // продукте интервал 240 с, и этот кап недостижим.
+    let config_fn = |id: NodeId| match id {
+        NodeId(1) => fast_announce_relay(),
+        NodeId(2) => {
+            let mut c = Config::default();
+            c.announce.self_interval_secs = 4;
+            c
+        }
+        _ => fast_announce(),
+    };
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line-3");
+
+    let c_dest = run.nodes[2].dest_hash;
+
+    // Фаза 1: сеть сошлась — визитка C дошла до A транзитом через B, значит и
+    // B её сохранил.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let (node, _, ev) = run.next_event().await.expect("события живы");
+            if node == NodeId(0) {
+                if let NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } = ev
+                {
+                    if destination_hash == c_dest {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("фаза 1: визитка C должна дойти до A через B");
+
+    // Фаза 2: C уходит из сети (расписание, 10 s), а A забывает о нём всё.
+    tokio::time::sleep(Duration::from_millis(11_000)).await;
+    run.nodes[0]
+        .cmd_tx
+        .send(min_node::NodeCommand::ForgetContact { peer_hash: c_dest })
+        .await
+        .expect("ForgetContact принят");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // ОСУШАЕМ очередь событий. За фазу 2 в ней накопились визитки C, пришедшие
+    // ПОКА он был в сети. Без этого фаза 3 «находит» ответ, которого не было:
+    // проверено контрфактом — тест проходил и на коде БЕЗ F15, потому что
+    // читал старое событие.
+    while (tokio::time::timeout(Duration::from_millis(1), run.next_event()).await).is_ok() {}
+
+    // Фаза 3: A шлёт в C ⇒ path MISS ⇒ PathRequest. Ответить может только B.
+    run.nodes[0]
+        .cmd_tx
+        .send(min_sim::plain_send_lxmf("f15", c_dest, b"ping".to_vec()))
+        .await
+        .expect("SendLxmf принят");
+
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let (node, _, ev) = run.next_event().await.expect("события живы");
+            if node == NodeId(0) {
+                if let NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                } = ev
+                {
+                    if destination_hash == c_dest {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("F15: путь к молчащему C обязан прийти из таблицы B");
+
+    run.shutdown().await;
+}
+
 /// Star-4 (hub=0, relay): hub + листья 2/3 шлют sink'у-листу 1 — путь
 /// 2→1 и 3→1 идёт транзитом через hub. Идеальные линки ⇒ ratio == 1.0.
 #[tokio::test(start_paused = true)]

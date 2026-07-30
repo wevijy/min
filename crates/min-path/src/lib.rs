@@ -35,6 +35,21 @@ pub struct PathEntry {
     pub app_data: Vec<u8>,
     /// Момент последнего обновления (запись/refresh после re-announce).
     pub last_seen: Instant,
+    /// PKT-F15: байты визитки, которой эта запись заведена — ровно как они
+    /// пришли с провода.
+    ///
+    /// Нужны, чтобы ответить на чужой path-request: собрать визитку заново мы
+    /// не можем — подпись авторская. RNS держит их отдельным пакет-кешем
+    /// (`Transport.cache`, ключ в `path_table[..][IDX_PT_PACKET]`); у нас они
+    /// лежат прямо в записи, поэтому «путь знаю» и «ответить могу»
+    /// расходиться не умеют.
+    ///
+    /// `None` — запись поднята из disk-snapshot'а ([`PathTable::seed`]), где
+    /// визитки нет. Честная цена: сразу после рестарта узел путь знает, а
+    /// отвечать за него не может, пока не услышит свежую визитку. У RNS кеш
+    /// на диске и рестарт переживает — это осознанная разница, а не забытый
+    /// код (177 Б × 4096 записей в RAM против ещё одной таблицы на диске).
+    pub announce_wire: Option<Vec<u8>>,
 }
 
 impl PathEntry {
@@ -127,6 +142,11 @@ impl PathTable {
             transport_id: packet.transport_id,
             app_data: packet.app_data.clone(),
             last_seen: at,
+            // PKT-F15: сохраняем визитку как она пришла. `to_bytes` здесь —
+            // не пересборка: у `AnnouncePacket` roundtrip байт-точен
+            // (`relayed_announce_wire_format_is_header2_roundtrip`), а подпись
+            // и `random_hash` лежат в самих полях.
+            announce_wire: Some(packet.to_bytes()),
         };
         // SEC-10: cap+LRU-evict ДО insert (только если новый dest;
         // refresh existing — без роста, не триггерим evict).

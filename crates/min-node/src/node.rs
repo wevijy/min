@@ -308,6 +308,14 @@ const SECURE_SEND_ESTABLISH_TTL: Duration = Duration::from_secs(30);
 /// и CPU-overhead'ом холостых wakeup'ов.
 const PATH_RETRY_TICK_MS: u64 = 500;
 
+/// PKT-F15: сколько чужих path-request'ов держим в очереди на ответ.
+///
+/// Ограничитель, а не рабочий размер: в норме их единицы. Потолок нужен от
+/// заваливания запросами про РАЗНЫЕ известные нам адреса — иначе одна серия
+/// запросов превращается в 4096 запланированных визиток. Эфир и без того
+/// стережёт `announce_limiter`, но платить памятью за чужой флуд незачем.
+const PATH_ANSWER_MAX_PENDING: usize = 64;
+
 /// MSGR-EPHEMERAL (E1b-node): период sweep'а истёкших сообщений
 /// (`Store::purge_expired`). 60s — как `proof_gc` (disappearing —
 /// не real-time-критично; сообщение исчезает в пределах минуты после
@@ -2438,7 +2446,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     kp_req_retry_tick.tick().await; // skip immediate
     let mut path_retry_tick = tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
-                                  // PQ-BODY-1 P1b: flush-тик очереди отложенных secure 1-1 сообщений.
+                                  // PKT-F15: чужие path-request'ы, на которые мы собираемся ответить из своей
+                                  // таблицы, — `target_hash → когда отвечать`. Пауза (`PATH_REQUEST_GRACE`)
+                                  // нужна, потому что в меше путь знают ВСЕ соседи разом: без неё они
+                                  // ответили бы одной вспышкой. Запись снимается, как только визитка этого
+                                  // адресата услышана — неважно, ответил ли сосед или объявился сам адресат.
+                                  // Гонять отдельный таймер незачем: тик `path_retry_tick` (500 мс) уже
+                                  // подходящей частоты, а его несинхронность между узлами работает как
+                                  // джиттер и помогает одному ответу выиграть у остальных.
+    let mut pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant> = HashMap::new();
+    // PQ-BODY-1 P1b: flush-тик очереди отложенных secure 1-1 сообщений.
     let mut secure_flush_tick = tokio::time::interval(Duration::from_millis(SECURE_FLUSH_TICK_MS));
     secure_flush_tick.tick().await; // skip immediate fire
 
@@ -2955,6 +2972,58 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     &config.propagation,
                                                     &mut pending_links,
                                                 ).await;
+
+                                                // PKT-F15: подошедшие по grace ответы на чужие
+                                                // path-request'ы. Ответ строится ЗДЕСЬ, а не при
+                                                // приёме запроса: за время паузы таблица могла
+                                                // обновиться, и отдавать надо свежее, что есть.
+                                                // Эфир ограничен тем же `announce_limiter`, что и
+                                                // собственные визитки: ответ — такая же визитка на
+                                                // проводе, и отдельного бюджета у неё быть не должно.
+                                                let now_pa = clock.now();
+                                                let due: Vec<[u8; ADDRESS_LEN]> = pending_path_answers
+                                                    .iter()
+                                                    .filter(|(_, at)| now_pa >= **at)
+                                                    .map(|(t, _)| *t)
+                                                    .collect();
+                                                for target in due {
+                                                    pending_path_answers.remove(&target);
+                                                    let answer = crate::relay::path_answer_from_table(
+                                                        &min_packet::PathRequest {
+                                                            target_hash: target,
+                                                            tag: [0u8; min_packet::TAG_LEN],
+                                                            // Спрашивающего здесь уже нет: гейт
+                                                            // «запросивший = наш next_hop» отработал
+                                                            // при приёме, где `transport_id` был.
+                                                            transport_id: None,
+                                                            hops: 0,
+                                                        },
+                                                        path_table.get(&target),
+                                                        our_transport_id,
+                                                    );
+                                                    let crate::relay::PathAnswer::Send(wire) = answer else {
+                                                        tracing::debug!(
+                                                            target = %hex::encode(target),
+                                                            "F15: за время grace отвечать стало нечем",
+                                                        );
+                                                        continue;
+                                                    };
+                                                    let bytes = wire.len() as u64;
+                                                    if !announce_limiter.can_send(now_pa, bytes) {
+                                                        tracing::debug!(
+                                                            target = %hex::encode(target),
+                                                            "F15: ответ на path-request скушан rate-cap'ом",
+                                                        );
+                                                        continue;
+                                                    }
+                                                    let n = transport.broadcast(wire).await;
+                                                    announce_limiter.record_sent(now_pa, bytes);
+                                                    tracing::debug!(
+                                                        target = %hex::encode(target),
+                                                        receivers = n,
+                                                        "F15: ответили на чужой path-request из своей таблицы",
+                                                    );
+                                                }
 
                                                 // R4b-integ: pending_links TTL — LP не пришёл за
                                                 // RESOURCE_LINK_TTL → honest Failed (НЕ висим вечно;
@@ -3928,6 +3997,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         match *packet {
                                                             IncomingPacket::Announce(announce) => {
                                                                 tracing::debug!(?from, "announce from peer");
+                                                                // PKT-F15: визитка этого адресата уже в эфире —
+                                                                // ответил сосед либо объявился он сам. Наш
+                                                                // отложенный ответ теперь лишний. Снимаем ДО
+                                                                // verify: даже если визитка окажется битой, факт
+                                                                // «в эфире уже летает ответ на этот адрес» верен,
+                                                                // а повторный запрос заведёт запись заново.
+                                                                pending_path_answers.remove(&announce.destination_hash);
                                                                 if let Some(outcome) = handle_incoming_announce(
         clock,
                                                                     &announce, &mut path_table, Some(&store),
@@ -5255,13 +5331,50 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             "PathRequest answer skipped (announce rate-cap)",
                                                                         );
                                                                     }
-                                                                } else {
-                                                                    tracing::debug!(
-                                                                        ?from,
-                                                                        target = %hex::encode(pr.target_hash),
-                                                                        tag = %hex::encode(pr.tag),
-                                                                        "PathRequest received (not own — relay-only)",
-                                                                    );
+                                                } else {
+                                                                    // PKT-F15: чужой адрес — но путь к нему
+                                                                    // можем знать мы. До этого ветка была
+                                                                    // «not own — relay-only», и резолюция
+                                                                    // работала только пока адресат сам в
+                                                                    // эфире; соседи вокруг держали и путь, и
+                                                                    // его identity, и не имели способа это
+                                                                    // сообщить. Отвечаем не сразу: ставим в
+                                                                    // очередь на `PATH_REQUEST_GRACE`, чтобы
+                                                                    // не отвечать всей толпой сразу.
+                                                                    match crate::relay::path_answer_from_table(
+                                                                        &pr,
+                                                                        path_table.get(&pr.target_hash),
+                                                                        our_transport_id,
+                                                                    ) {
+                                                                        crate::relay::PathAnswer::Send(_) => {
+                                                                            if pending_path_answers.len()
+                                                                                < PATH_ANSWER_MAX_PENDING
+                                                                            {
+                                                                                pending_path_answers
+                                                                                    .entry(pr.target_hash)
+                                                                                    .or_insert(
+                                                                                        now_pr + crate::relay::PATH_REQUEST_GRACE,
+                                                                                    );
+                                                                                tracing::debug!(
+                                                                                    ?from,
+                                                                                    target = %hex::encode(pr.target_hash),
+                                                                                    "F15: путь знаем — ответим после grace",
+                                                                                );
+                                                                            } else {
+                                                                                tracing::debug!(
+                                                                                    target = %hex::encode(pr.target_hash),
+                                                                                    "F15: очередь ответов заполнена, пропускаем",
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                        other => tracing::debug!(
+                                                                            ?from,
+                                                                            target = %hex::encode(pr.target_hash),
+                                                                            tag = %hex::encode(pr.tag),
+                                                                            reason = ?other,
+                                                                            "PathRequest received (not own, ответить нечем)",
+                                                                        ),
+                                                                    }
                                                                 }
                                                             }
                                                             IncomingPacket::LinkProof(lp) => {

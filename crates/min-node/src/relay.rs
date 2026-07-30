@@ -597,6 +597,81 @@ pub fn prepare_relayed_path_request(
     Some(relayed)
 }
 
+/// PKT-F15: пауза перед ответом на чужой path-request. RNS
+/// `PATH_REQUEST_GRACE = 0.4` (`Transport.py:81`) — «дать ответить тем, кто
+/// ближе».
+///
+/// Смысл у нас тот же и ещё один сверху: в меше запрошенный путь знают ВСЕ
+/// соседи разом, и без паузы они ответили бы одной вспышкой. Пауза + отмена
+/// по услышанной визитке (`pending_path_answers`) оставляют в эфире, как
+/// правило, один ответ.
+pub const PATH_REQUEST_GRACE: Duration = Duration::from_millis(400);
+
+/// PKT-F15: исход [`path_answer_from_table`].
+#[derive(Debug)]
+pub enum PathAnswer {
+    /// Ответить этими байтами (визитка адресата, `hops` уже увеличен).
+    Send(Vec<u8>),
+    /// Пути к запрошенному адресу мы не знаем — ответить нечем.
+    Unknown,
+    /// Путь знаем, а визитку не сохранили (запись поднята из disk-snapshot'а).
+    /// RNS в этой же ситуации пишет warning и не отвечает (`Transport.py:2939`).
+    NoCachedAnnounce,
+    /// Спрашивающий и есть наш следующий хоп к адресату: отвечать ему нашим же
+    /// путём через него значило бы замкнуть петлю (RNS `Transport.py:2947`).
+    RequestorIsNextHop,
+    /// Визитка в кеше не разбирается либо исчерпала счётчик хопов.
+    Unusable,
+}
+
+/// PKT-F15: ответить на чужой path-request из своей таблицы.
+///
+/// **Зачем.** До этого путь отдавал ТОЛЬКО сам адресат: на чужой адрес узел
+/// логировал «not own — relay-only» и просто ретранслировал запрос, а
+/// `path_table` в обработчике не читалась ни разу. Значит резолюция работала,
+/// только пока адресат сам в эфире и отвечает; спит или вне радиуса — две
+/// попытки по 15 с и `Failed{NoPath}`, хотя соседи вокруг держат и путь к
+/// нему, и его identity. RNS отдаёт путь ПЕРВЫМ встречным узлом, который его
+/// знает (`Transport.py:2933-2994`).
+///
+/// **Почему именно сохранённые байты.** Пересобрать чужую визитку мы не можем
+/// — подпись авторская, а `random_hash` и `app_data` принадлежат автору.
+/// Поэтому ответ — это ре-эмиссия сохранённого пакета, ровно как его
+/// ретранслировал бы релей: `hops + 1` и наш `transport_id`. Запросивший
+/// получает то же расстояние, что получил бы, приди визитка флудом через нас.
+///
+/// **`block_rebroadcasts` RNS получается у нас даром.** RNS специально метит
+/// такой ответ, чтобы соседи не размножили его дальше. У нас это делает
+/// [`PacketDedup`]: ключ визитки relay-инвариантен, а `hops` у ответа БОЛЬШЕ
+/// уже виденного ⇒ соседи опознают её как копию по петле и не ретранслируют.
+/// Принять и записать путь это им не мешает — приём дедуп не смотрит.
+pub fn path_answer_from_table(
+    pr: &PathRequest,
+    entry: Option<&min_path::PathEntry>,
+    our_transport_id: [u8; ADDRESS_LEN],
+) -> PathAnswer {
+    let Some(entry) = entry else {
+        return PathAnswer::Unknown;
+    };
+    // Спрашивающий = наш next_hop к цели: наш путь к ней идёт ЧЕРЕЗ него, и
+    // отвечать ему им же самим бессмысленно.
+    if let (Some(req), Some(next)) = (pr.transport_id, entry.transport_id) {
+        if req == next {
+            return PathAnswer::RequestorIsNextHop;
+        }
+    }
+    let Some(wire) = entry.announce_wire.as_ref() else {
+        return PathAnswer::NoCachedAnnounce;
+    };
+    let Ok(cached) = AnnouncePacket::from_bytes(wire) else {
+        return PathAnswer::Unusable;
+    };
+    match prepare_relayed_announce(&cached, our_transport_id) {
+        Some(relayed) => PathAnswer::Send(relayed.to_bytes()),
+        None => PathAnswer::Unusable,
+    }
+}
+
 /// SIM-FIND-1: подготовить relayed-копию `LinkRequest`. Возвращает `None` если
 /// hops превышен.
 ///
@@ -1701,5 +1776,169 @@ mod tests {
         assert_eq!(table.take(&[9; TRUNCATED_HASH_LEN], now), Some(5u8));
         assert!(table.is_empty());
         assert_eq!(table.peek(&[9; TRUNCATED_HASH_LEN], now), None);
+    }
+
+    // ---- PKT-F15: ответ на чужой path-request из своей таблицы ----
+
+    const US: [u8; ADDRESS_LEN] = [0xEE; ADDRESS_LEN];
+
+    fn path_request_for(
+        target: [u8; ADDRESS_LEN],
+        requestor: Option<[u8; ADDRESS_LEN]>,
+    ) -> PathRequest {
+        PathRequest {
+            target_hash: target,
+            tag: [0x11; TAG_LEN],
+            transport_id: requestor,
+            hops: 0,
+        }
+    }
+
+    /// Таблица с путём к автору визитки, заведённая штатным приёмом announce.
+    fn table_with_path(announce: &AnnouncePacket) -> min_path::PathTable {
+        let mut t = min_path::PathTable::new();
+        let pub_id = announce.verify(None).expect("тестовая визитка валидна");
+        t.record(announce, pub_id);
+        t
+    }
+
+    /// Ядро F15: узел, который сам не адресат, отдаёт путь из своей таблицы.
+    /// Ответ — ре-эмиссия СОХРАНЁННОЙ визитки: `hops + 1`, наш `transport_id`,
+    /// авторская подпись нетронута.
+    #[test]
+    fn path_answer_reemits_the_cached_card() {
+        let card = fake_announce(2);
+        let table = table_with_path(&card);
+        let pr = path_request_for(card.destination_hash, None);
+
+        let PathAnswer::Send(wire) =
+            path_answer_from_table(&pr, table.get(&card.destination_hash), US)
+        else {
+            panic!("путь известен ⇒ обязаны ответить");
+        };
+        let answer = AnnouncePacket::from_bytes(&wire).expect("ответ парсится");
+        assert_eq!(answer.destination_hash, card.destination_hash);
+        assert_eq!(answer.hops, 3, "ре-эмиссия = ещё один хоп");
+        assert_eq!(answer.transport_id, Some(US));
+        assert_eq!(answer.signature, card.signature, "подпись авторская");
+    }
+
+    /// Не-цикличность: ответ обязан оставаться ПРОВЕРЯЕМОЙ визиткой. Если бы
+    /// ре-эмиссия пересобирала пакет, а не переносила авторские байты, verify
+    /// у получателя развалился бы — и узнали бы мы об этом только в сети.
+    #[test]
+    fn path_answer_still_verifies_as_a_genuine_card() {
+        let card = fake_announce(0);
+        let table = table_with_path(&card);
+        let pr = path_request_for(card.destination_hash, None);
+
+        let PathAnswer::Send(wire) =
+            path_answer_from_table(&pr, table.get(&card.destination_hash), US)
+        else {
+            panic!("путь известен ⇒ обязаны ответить");
+        };
+        let answer = AnnouncePacket::from_bytes(&wire).expect("ответ парсится");
+        assert!(
+            answer.verify(None).is_ok(),
+            "ре-эмитированная визитка обязана проходить verify"
+        );
+    }
+
+    /// Пути нет — отвечать нечем. Это не ошибка, а норма для узла, который
+    /// адресата не знает: запрос уходит дальше флудом, как и раньше.
+    #[test]
+    fn path_answer_without_path_is_unknown() {
+        let pr = path_request_for([0x77; ADDRESS_LEN], None);
+        assert!(matches!(
+            path_answer_from_table(&pr, None, US),
+            PathAnswer::Unknown
+        ));
+    }
+
+    /// Путь подняли из disk-snapshot'а — визитки там нет. Честный отказ:
+    /// собрать её заново нельзя, подпись авторская.
+    #[test]
+    fn path_answer_refuses_when_card_was_not_cached() {
+        let card = fake_announce(1);
+        let pub_id = card.verify(None).unwrap();
+        let mut table = min_path::PathTable::new();
+        table.seed(
+            card.destination_hash,
+            min_path::PathEntry {
+                public_identity: pub_id,
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let pr = path_request_for(card.destination_hash, None);
+        assert!(matches!(
+            path_answer_from_table(&pr, table.get(&card.destination_hash), US),
+            PathAnswer::NoCachedAnnounce
+        ));
+    }
+
+    /// Спрашивает тот, ЧЕРЕЗ кого лежит наш путь к цели. Отвечать ему нашим
+    /// путём — рассказывать ему про него самого (RNS `Transport.py:2947`).
+    #[test]
+    fn path_answer_not_returned_to_our_own_next_hop() {
+        let mut card = fake_announce(1);
+        card.transport_id = Some([0xAB; ADDRESS_LEN]);
+        let table = table_with_path(&card);
+        let pr = path_request_for(card.destination_hash, Some([0xAB; ADDRESS_LEN]));
+        assert!(matches!(
+            path_answer_from_table(&pr, table.get(&card.destination_hash), US),
+            PathAnswer::RequestorIsNextHop
+        ));
+    }
+
+    /// Сохранённая визитка на потолке хопов: ре-эмитировать нечего, иначе мы
+    /// сами породили бы пакет за пределом счётчика.
+    #[test]
+    fn path_answer_refuses_at_hop_limit() {
+        let card = fake_announce(MAX_HOPS);
+        let table = table_with_path(&card);
+        let pr = path_request_for(card.destination_hash, None);
+        assert!(matches!(
+            path_answer_from_table(&pr, table.get(&card.destination_hash), US),
+            PathAnswer::Unusable
+        ));
+    }
+
+    /// `block_rebroadcasts` RNS получается у нас даром: ответ несёт БОЛЬШИЙ
+    /// `hops`, чем уже виденная копия, значит для соседского дедупа он —
+    /// петлевая копия и дальше не ретранслируется. Принять и записать путь это
+    /// не мешает: приём дедуп не смотрит.
+    #[test]
+    fn path_answer_is_not_rebroadcast_by_neighbours() {
+        let card = fake_announce(1);
+        let table = table_with_path(&card);
+        let pr = path_request_for(card.destination_hash, None);
+        let PathAnswer::Send(wire) =
+            path_answer_from_table(&pr, table.get(&card.destination_hash), US)
+        else {
+            panic!("путь известен");
+        };
+
+        // Сосед уже видел эту визитку на расстоянии 1 хопа.
+        let mut dedup = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        let seen = prepare_relayed_announce(&card, [0x01; ADDRESS_LEN]).unwrap();
+        assert!(dedup.try_record(
+            min_packet::compute_packet_hash(&seen.to_bytes()).unwrap(),
+            card.hops,
+            t0
+        ));
+
+        let answer = AnnouncePacket::from_bytes(&wire).unwrap();
+        assert!(
+            !matches!(
+                relay_announce(&answer, [0x02; ADDRESS_LEN], None, &mut dedup, t0),
+                AnnounceRelay::Send { .. }
+            ),
+            "ответ из таблицы соседи ретранслировать не должны"
+        );
     }
 }
