@@ -4512,6 +4512,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             );
                                                                             transport.broadcast(pkt.to_bytes()).await;
                                                                         }
+                                                                        // PKT-F8: получатель сдался и прислал
+                                                                        // RESOURCE_RCL. Раньше отправитель молча
+                                                                        // исчезал, и «отправляется» висело до
+                                                                        // смерти Link'а (STALE_TIME, 720 с), а при
+                                                                        // живом keepalive — вовсе бессрочно. Исход
+                                                                        // тот же, что у таймаута (PKT-F9: провал
+                                                                        // попытки, не приговор строке очереди).
+                                                                        if let Some((sid, oid)) = r.rejected {
+                                                                            fail_upload_attempt(
+                                                                                &store,
+                                                                                &events_tx,
+                                                                                oid,
+                                                                                sid,
+                                                                                "Resource rejected by receiver (RCL)",
+                                                                                "Receiver gave up on the transfer",
+                                                                            );
+                                                                        }
                                                                         if let Some(raw) = r.completed_lxmf {
                                                                             // ANNOUNCE-A3b: ответ на наш запрос
                                                                             // PQ-бандла — не LXMF и не конверт.

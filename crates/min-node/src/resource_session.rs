@@ -44,6 +44,11 @@ pub struct RouterOut {
     pub completed: Option<CompletedResource>,
     /// Исходящий Resource подтверждён proof'ом (resource_hash).
     pub delivered: Option<Vec<u8>>,
+    /// PKT-F8: получатель отверг наш исходящий Resource (`RESOURCE_RCL`) —
+    /// его приём сдался по retry-timeout. Зеркало `Resource._rejected()`
+    /// (`Resource.py:1106-1117`), который в RNS немедленно зовёт callback
+    /// приложения. Отдельно от `delivered`: это провал, а не доставка.
+    pub rejected: Option<Vec<u8>>,
     /// MSGR-ATTACH-progress: текущий прогресс sender'а (rhash, [0.0..1.0])
     /// если данная маршрутизация продвинула отправку. None — прогресс
     /// не изменился (ничего не posted).
@@ -140,7 +145,11 @@ impl ResourceLinkState {
             RESOURCE_CONTEXT => self.on_part(plain, &mut out),
             RESOURCE_HMU_CONTEXT => self.on_hmu(plain, &mut out),
             RESOURCE_PRF_CONTEXT => self.on_proof(plain, &mut out),
-            RESOURCE_ICL_CONTEXT | RESOURCE_RCL_CONTEXT => self.on_cancel(plain),
+            // PKT-F8: ICL и RCL — РАЗНЫЕ пути, а не синонимы «отмены»
+            // (`Link.py:1131-1147`): ICL отменяет ВХОДЯЩИЙ Resource,
+            // RCL отвергает ИСХОДЯЩИЙ и обязан быть слышен приложению.
+            RESOURCE_ICL_CONTEXT => self.on_incoming_cancel(plain),
+            RESOURCE_RCL_CONTEXT => self.on_outgoing_rejected(plain, &mut out),
             _ => {}
         }
         out
@@ -268,11 +277,33 @@ impl ResourceLinkState {
         }
     }
 
-    fn on_cancel(&mut self, plain: &[u8]) {
+    /// `RESOURCE_ICL`: отправитель снял СВОЮ передачу ⇒ роняем приёмник.
+    /// Зеркало `Link.py:1131-1138` — цикл там идёт по `incoming_resources`
+    /// и только по ним. Исходящих не касается: у нас для этого RCL.
+    fn on_incoming_cancel(&mut self, plain: &[u8]) {
         if plain.len() >= RESOURCE_HASH_LEN {
             let h = plain[..RESOURCE_HASH_LEN].to_vec();
             self.incoming.remove(&h);
-            self.outgoing.remove(&h);
+        }
+    }
+
+    /// `RESOURCE_RCL`: получатель сдался на НАШЕЙ передаче ⇒ роняем
+    /// отправителя И сообщаем наверх. Зеркало `Link.py:1140-1147` →
+    /// `Resource._rejected()`.
+    ///
+    /// Сигнал наверх — суть правки (PKT-F8). Снятый отправитель больше не
+    /// доживёт до `TxTick::Failed`, поэтому без него единственным путём
+    /// передачи в «не доставлено» оставалась смерть Link'а по `STALE_TIME`
+    /// (720 с), а при живом keepalive — вообще никакого.
+    ///
+    /// Флаг ставим, только если такой отправитель у нас был: RCL на чужой
+    /// hash — это не наш провал, и выдумывать его в UI нечестно.
+    fn on_outgoing_rejected(&mut self, plain: &[u8], out: &mut RouterOut) {
+        if plain.len() >= RESOURCE_HASH_LEN {
+            let h = plain[..RESOURCE_HASH_LEN].to_vec();
+            if self.outgoing.remove(&h).is_some() {
+                out.rejected = Some(h);
+            }
         }
     }
 
@@ -386,6 +417,12 @@ pub struct ResourceRouteOutcome {
     /// Отдельный канал от `delivered` (у delivery нет outbox-строки; удаляем
     /// хранимый конверт, а не помечаем outbox доставленным).
     pub delivered_delivery: Option<Vec<u8>>,
+    /// PKT-F8: получатель отверг исходящий Resource (`RESOURCE_RCL`) —
+    /// `(send_id, outbox_id)` для того же `fail_upload_attempt`, которым
+    /// уже обрабатывается провал по таймауту (`ResourceContextTick::failed`).
+    /// `None` у delivery-передач: у них нет outbox-строки, конверт ждёт
+    /// следующего announce (как и при teardown Link'а).
+    pub rejected: Option<(String, i64)>,
     /// MSGR-ATTACH-progress: `(send_id, progress [0.0..1.0])` если
     /// данный пакет продвинул отправку. None — прогресс не изменился.
     /// Маппинг rhash→send_id через `outgoing_ids` (single source).
@@ -544,6 +581,14 @@ impl ResourceLinkContext {
             // delivery send (карты не пересекаются). Проверяем обе.
             out.delivered = self.outgoing_ids.remove(&rh);
             out.delivered_delivery = self.outgoing_delivery.remove(&rh);
+        }
+        // PKT-F8: тот же маппинг rhash → (send_id, outbox_id), что у
+        // `delivered`/`failed`, только исход обратный. Привязку delivery-
+        // передачи тоже снимаем: отправителя уже нет, proof по ней не
+        // придёт, а хранимый конверт трогать не за что — он остаётся.
+        if let Some(rh) = r.rejected {
+            out.rejected = self.outgoing_ids.remove(&rh);
+            self.outgoing_delivery.remove(&rh);
         }
         // MSGR-ATTACH-progress: маппим rhash → send_id (single source —
         // outgoing_ids, тот же словарь что для delivered). Если delivered
@@ -991,6 +1036,111 @@ mod tests {
             readvertise_count,
             min_resource::consts::MAX_ADV_RETRIES as usize,
             "повторов ADV должно быть ровно MAX_ADV_RETRIES до отказа"
+        );
+    }
+
+    /// `PKT-F8`: получатель сдался и прислал `RESOURCE_RCL` — отправитель
+    /// обязан УЗНАТЬ об этом сразу, а не выяснить по смерти Link'а.
+    ///
+    /// Сцена как в проде: A начинает отслеживаемую передачу, ADV доезжает, а
+    /// дальше между сторонами глухо. Приёмник B исчерпывает повторы и шлёт
+    /// RCL. До правки этот пакет попадал в общую с ICL ветку `on_cancel`,
+    /// которая молча выбрасывала отправителя: `outgoing_ids` держал строку,
+    /// `Failed` не эмитился, а `TxTick::Failed` для уже снятого отправителя
+    /// не приходил никогда. Единственным выходом оставался teardown Link'а
+    /// по `STALE_TIME` (720 с) — при живом keepalive не наступающий вовсе.
+    #[test]
+    fn receiver_rcl_fails_the_tracked_send() {
+        let dk = [0x6Eu8; 64];
+        let link_id = [0xA1u8; 16];
+        let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+
+        let (ctx, adv) = a
+            .start_send_tracked(
+                &[0x5Au8; 4000],
+                &[1, 2, 3, 4],
+                &[9, 8, 7, 6],
+                "snd-r".into(),
+                42,
+            )
+            .expect("start_send_tracked");
+        // ADV доехал — B завёл приёмник и попросил первое окно.
+        let _ = b.on_link_packet(ctx, &adv);
+
+        // Дальше тишина: part'ы до B не доходят, его REQ до A не доходят.
+        // B тикает, пока не исчерпает повторы и не отвергнет передачу.
+        let timeout = min_resource::consts::PART_RTX_TIMEOUT;
+        let mut now = 0.0f64;
+        let mut rcl: Option<Vec<u8>> = None;
+        for _ in 0..(min_resource::consts::MAX_RETRIES as usize + 8) {
+            now += timeout + 0.5;
+            for (c, payload) in b.tick(now).sends {
+                if c == RESOURCE_RCL_CONTEXT {
+                    rcl = Some(payload);
+                }
+            }
+            if rcl.is_some() {
+                break;
+            }
+        }
+        let rcl = rcl.expect("приёмник обязан отвергнуть передачу через RESOURCE_RCL");
+
+        // RCL на чужой hash — не наш провал: выдумывать его в UI нечестно.
+        let bogus = b.outer_seal(&[0xEEu8; RESOURCE_HASH_LEN]);
+        assert!(
+            a.on_link_packet(RESOURCE_RCL_CONTEXT, &bogus)
+                .rejected
+                .is_none(),
+            "RCL на неизвестный resource-hash не должен ронять чужую отправку"
+        );
+
+        let out = a.on_link_packet(RESOURCE_RCL_CONTEXT, &rcl);
+        assert_eq!(
+            out.rejected,
+            Some(("snd-r".to_string(), 42)),
+            "RCL обязан вернуть (send_id, outbox_id) для emit'а Failed"
+        );
+        // Привязка снята ⇒ teardown того же Link'а не сообщит о провале
+        // ВТОРОЙ раз (двойной Failed на одно сообщение).
+        assert!(
+            a.drain_outgoing().is_empty(),
+            "отвергнутая передача не должна оставаться в outgoing_ids"
+        );
+    }
+
+    /// `PKT-F8`, вторая половина расщепления: `RESOURCE_ICL` — про ВХОДЯЩИЙ
+    /// Resource и не смеет трогать наш исходящий (`Link.py:1131-1138` идёт
+    /// только по `incoming_resources`). До правки общая ветка снимала
+    /// отправителя и по ICL — а значит и честный провал по таймауту после
+    /// этого уже не наступал: передача просто переставала существовать.
+    #[test]
+    fn icl_does_not_touch_our_outgoing_send() {
+        let mut a = ResourceLinkState::new([0x1Du8; 64]);
+        let (rhash, _adv) = a
+            .start_send(&[0x11u8; 4000], &[1, 1, 1, 1], &[2, 2, 2, 2])
+            .expect("start_send");
+
+        let out = a.route(RESOURCE_ICL_CONTEXT, &rhash);
+        assert!(out.rejected.is_none(), "ICL — не отказ по нашей отправке");
+
+        // Отправитель жив ⇒ дожимает повторы ADV и проваливается ЧЕСТНО,
+        // сообщив свой rhash наверх. Общая ветка снимала его молча, и
+        // `failed_outgoing` не приходил уже никогда.
+        let timeout = min_resource::consts::PART_RTX_TIMEOUT;
+        let mut now = 0.0f64;
+        let mut failed: Vec<Vec<u8>> = Vec::new();
+        for _ in 0..(min_resource::consts::MAX_ADV_RETRIES as usize + 8) {
+            now += timeout + 0.5;
+            failed = a.tick(now).failed_outgoing;
+            if !failed.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(
+            failed,
+            vec![rhash],
+            "ICL не должен был убить отправителя — провал приходит по таймауту"
         );
     }
 
