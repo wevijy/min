@@ -308,6 +308,20 @@ const SECURE_SEND_ESTABLISH_TTL: Duration = Duration::from_secs(30);
 /// и CPU-overhead'ом холостых wakeup'ов.
 const PATH_RETRY_TICK_MS: u64 = 500;
 
+/// PKT-F7: период watchdog'а Resource'а — `Resource.WATCHDOG_MAX_SLEEP = 1`
+/// (`Resource.py:137`), а НЕ `Link.WATCHDOG_MAX_SLEEP = 5` (`Link.py:108`).
+///
+/// В RNS это два РАЗНЫХ таймера, и разница не косметическая: watchdog не
+/// «слегка запаздывает», если тикает реже таймаута, — он округляет каждое окно
+/// ВВЕРХ до кратного своему периоду. Под 5-секундным тиком 6-секундный
+/// [`min_resource::consts::PART_RTX_TIMEOUT`] превращается в 10 с, а
+/// адаптивный (нижний клэмп [`min_resource::consts::MIN_PART_RTX_TIMEOUT`] = 1 с
+/// при известном RTT) — в 5 с, то есть ARQ едет впятеро медленнее собственных
+/// констант. Инвариант, который держит эту цену нулевой, закреплён
+/// `resource_watchdog_period_resolves_the_shortest_part_timeout` ниже.
+const RESOURCE_WATCHDOG_PERIOD: Duration =
+    Duration::from_millis((min_resource::consts::WATCHDOG_MAX_SLEEP * 1_000.0) as u64);
+
 /// PKT-F15: сколько чужих path-request'ов держим в очереди на ответ.
 ///
 /// Ограничитель, а не рабочий размер: в норме их единицы. Потолок нужен от
@@ -2297,6 +2311,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
     let mut watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
 
+    // PKT-F7: watchdog Resource'а — ОТДЕЛЬНЫЙ таймер (см. доки
+    // [`RESOURCE_WATCHDOG_PERIOD`]). Обе константы RNS были транскрибированы,
+    // но цикл заводился один — на Link'овые 5 с.
+    let mut resource_watchdog_tick = tokio::time::interval(RESOURCE_WATCHDOG_PERIOD);
+
     let mut path_gc_tick = tokio::time::interval(Duration::from_secs(PATH_GC_INTERVAL_SECS));
     path_gc_tick.tick().await; // skip immediate tick
 
@@ -3354,10 +3373,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         }
                                                     }
                                                 }
+                                            }
+
+                                            _ = resource_watchdog_tick.tick() => {
                                                 // RESOURCE-RETRY (roadmap §2.2): tick всех Resource-Link
                                                 // сессий — пере-REQ потерянных part'ов + fail зависших
-                                                // transfer'ов (faithful-bounded watchdog port). Зеркало
-                                                // link_registry.tick выше; на том же 1-с watchdog'е.
+                                                // transfer'ов (faithful-bounded watchdog port).
+                                                //
+                                                // PKT-F7: СВОЙ таймер, не `watchdog_tick`. У RNS два
+                                                // watchdog'а с разными периодами (`Resource.py:137` = 1 с,
+                                                // `Link.py:108` = 5 с), и деления таймаутов Resource'а на
+                                                // окна по 6 с (`PART_RTX_TIMEOUT`) хватает только при
+                                                // опросе раз в секунду: тик реже периода лишь округляет
+                                                // дедлайн ВВЕРХ до кратного себе.
                                                 let res_now = clock.unix_secs_f64();
                                                 for (link_id, rctx) in resource_links.iter_mut() {
                                                     // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
@@ -11951,6 +11979,41 @@ mod outbox_replay_resource_tests {
             sent.lock().unwrap().len(),
             1,
             "DataPacket-строка должна replay'нуться одним broadcast'ом"
+        );
+    }
+}
+
+#[cfg(test)]
+mod resource_watchdog_period_tests {
+    use super::RESOURCE_WATCHDOG_PERIOD;
+    use crate::link_state;
+
+    /// PKT-F7: watchdog Resource'а обязан опрашивать `tick` не грубее самого
+    /// КОРОТКОГО part-таймаута, который ему предстоит разрешить. Иначе окно
+    /// округляется вверх до кратного периоду, и ARQ едет медленнее собственных
+    /// констант (цена измерена в `min-resource`,
+    /// `driver_period_coarser_than_timeout_inflates_the_retry_window`).
+    #[test]
+    fn resource_watchdog_period_resolves_the_shortest_part_timeout() {
+        let period = RESOURCE_WATCHDOG_PERIOD.as_secs_f64();
+        assert!(
+            period > 0.0 && period <= min_resource::consts::MIN_PART_RTX_TIMEOUT,
+            "период {period} с грубее самого короткого part-таймаута {} с — \
+             окна ARQ округлятся вверх",
+            min_resource::consts::MIN_PART_RTX_TIMEOUT
+        );
+    }
+
+    /// PKT-F7: два watchdog'а RNS — это два РАЗНЫХ периода, а не один.
+    /// Регрессия, которую тест ловит: Resource-цикл снова сажают на Link'овый
+    /// таймер (так и было — одна `tokio::time::interval` на всё).
+    #[test]
+    fn resource_watchdog_is_finer_than_the_link_watchdog() {
+        assert!(
+            RESOURCE_WATCHDOG_PERIOD < link_state::WATCHDOG_MAX_SLEEP,
+            "Resource.WATCHDOG_MAX_SLEEP ({RESOURCE_WATCHDOG_PERIOD:?}) обязан быть \
+             строго меньше Link.WATCHDOG_MAX_SLEEP ({:?})",
+            link_state::WATCHDOG_MAX_SLEEP
         );
     }
 }

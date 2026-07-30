@@ -147,6 +147,11 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         sum(|s| s.announce_relay_fanout),
     );
     put("node.path_evictions", sum(|s| s.path_evictions));
+    // PKT-F7: пакеты, порождённые watchdog'ом Resource'а (пере-REQ приёмника +
+    // повтор ADV отправителя). Счётчик в `MetricsSnapshot` был с S1b, но в
+    // кампанию не выводился — а именно он отвечает на вопрос «сработал ли
+    // механизм», отдельно от вопроса «помогло ли это доставке».
+    put("node.resource_retransmits", sum(|s| s.resource_retransmits));
     // SIM-FIND-13-S3: исходы подтяжки PQ-бандла. Раздельно по фазе смерти —
     // «Link не поднялся» и «бандл не доехал» лечатся разными механизмами, и
     // сумма их скрывала бы, какой из двух в сцене работает.

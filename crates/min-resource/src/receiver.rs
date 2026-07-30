@@ -712,6 +712,61 @@ mod tests {
         }
     }
 
+    /// PKT-F7: цена грубого драйвера.
+    ///
+    /// Тесты вокруг двигают часы РОВНО на таймаут и поэтому видят идеальный
+    /// watchdog. Настоящий драйвер (`min_node::node_loop`) зовёт `tick` с
+    /// фиксированным периодом, и период РЕЖЕ таймаута не «немного
+    /// запаздывает» — он округляет окно ВВЕРХ до кратного себе. Именно на
+    /// этом 5-секундный `Link.WATCHDOG_MAX_SLEEP` прожил под 6-секундным
+    /// [`PART_RTX_TIMEOUT`], хотя `Resource.py:137` требует 1 с.
+    #[test]
+    fn driver_period_coarser_than_timeout_inflates_the_retry_window() {
+        /// `Link.py::WATCHDOG_MAX_SLEEP = 5` — период, на котором узловой цикл
+        /// тикал ВСЁ до PKT-F7. Литералом: `min-resource` не может зависеть от
+        /// `min-node`, где живёт оригинал константы.
+        const LINK_WATCHDOG_MAX_SLEEP: f64 = 5.0;
+        /// Потолок обхода: окна заведомо больше, чем нужно обоим периодам.
+        const MAX_DRIVER_STEPS: usize = 64;
+
+        /// Секунда, на которой приёмник впервые пере-запросит потерянный part,
+        /// если драйвер зовёт `tick` каждые `period` секунд.
+        fn first_rerequest_at(period: f64) -> f64 {
+            let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+            let sdu = 128;
+            let (adv, parts) = make_plain(&payload, sdu);
+            let mut rx = ResourceReceiver::accept(&adv, sdu).expect("accept");
+            rx.take_request();
+            // Первый part дошёл, остальные «потеряны» — дальше тишина.
+            assert_eq!(rx.on_part(&parts[0]), PartOutcome::InFlight);
+            for step in 0..MAX_DRIVER_STEPS {
+                let now = step as f64 * period;
+                if let RxTick::Request(_) = rx.tick(now) {
+                    return now;
+                }
+            }
+            panic!("пере-запрос не случился за {MAX_DRIVER_STEPS} тиков по {period} с");
+        }
+
+        // Тик из `Resource.py` разрешает окно точь-в-точь: цена нулевая.
+        assert_eq!(
+            first_rerequest_at(crate::consts::WATCHDOG_MAX_SLEEP),
+            PART_RTX_TIMEOUT,
+            "тик 1 с обязан пере-запросить ровно на PART_RTX_TIMEOUT"
+        );
+        // Тик из `Link.py` округляет то же окно вверх до 10 с.
+        let coarse = first_rerequest_at(LINK_WATCHDOG_MAX_SLEEP);
+        assert!(
+            coarse > PART_RTX_TIMEOUT,
+            "5-секундный тик обязан раздуть 6-секундное окно, получено {coarse}"
+        );
+        assert_eq!(
+            coarse,
+            (PART_RTX_TIMEOUT / LINK_WATCHDOG_MAX_SLEEP).ceil() * LINK_WATCHDOG_MAX_SLEEP,
+            "раздутие = округление вверх до кратного периоду драйвера"
+        );
+    }
+
     /// RESOURCE-RETRY: при полной тишине peer'а `tick` исчерпывает
     /// `MAX_RETRIES` и помечает приём проваленным (`RxTick::Failed`) —
     /// UI не виснет вечно.
