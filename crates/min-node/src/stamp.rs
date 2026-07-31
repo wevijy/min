@@ -40,11 +40,16 @@ pub const PN_ROUNDS: u32 = 1000;
 /// HKDF-чанк на раунд (`LXStamper.stamp_workblock` `length=256`).
 const WB_CHUNK: usize = 256;
 
-/// Минимально принимаемая propagation-нодой стоимость stamp'а.
+/// Минимально принимаемая стоимость **message-штампа LXMF** — величина
+/// референса, а не наша политика.
 /// `LXMF/LXMRouter.py:2121` (PN-ingest): `max(0, propagation_stamp_cost
 /// minus flexibility)`; reference-дефолты `PROPAGATION_COST=16` (:54),
 /// `PROPAGATION_COST_FLEX=3` (:53) ⇒ `13` (= `PROPAGATION_COST_MIN` :52).
 /// Кастомный cost/flex из конфига = carry (MVP: reference-дефолт).
+///
+/// **Не путать с `propagation.stamp_cost`** (`PKT-F10b`, дефолт **10**): это
+/// стоимость НАШЕГО envelope-штампа, и она сознательно ниже референсной —
+/// у LXMF её платит десктопный демон, у нас телефон.
 pub const MIN_ACCEPTED_COST: u32 = 13;
 
 fn full_hash(data: &[u8]) -> [u8; 32] {
