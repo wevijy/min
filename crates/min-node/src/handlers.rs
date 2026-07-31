@@ -267,6 +267,7 @@ pub fn handle_incoming_data(
     table: &PathTable,
     store: Option<&min_store::Store>,
     background_delivery: bool,
+    gate: &crate::propagation::PropagationGate,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
     // Link-адресованные пакеты сюда не относятся — их разбирает
@@ -313,10 +314,13 @@ pub fn handle_incoming_data(
             warn!("propagation envelope без store — drop");
             return out;
         };
+        // Link'а нет ⇒ `LINKIDENTIFY` быть не могло ⇒ загружающий анонимен
+        // и платит по общему правилу.
         crate::propagation::ingest_propagation_envelope(
             s,
             &data.encrypted_token,
             clock.unix_ms_i64(),
+            gate.anonymous(),
         );
         return out;
     } else {
@@ -729,6 +733,7 @@ pub fn handle_incoming_link_data(
     store: Option<&min_store::Store>,
     nonce_tracker: &mut NonceTracker,
     now_ms: i64,
+    gate: &crate::propagation::PropagationGate,
 ) -> LinkDataOutcome {
     let Some(link_id) = data.target.as_link().copied() else {
         tracing::debug!("DataPacket-over-Link: пакет адресован destination'у, а не линку — игнор");
@@ -933,7 +938,10 @@ pub fn handle_incoming_link_data(
             let kind = registry.get(&link_id).map(|s| s.target_kind);
             match kind {
                 Some(link_state::LinkTargetKind::Propagation) => {
-                    handle_propagation_data(&plain, store, now_ms);
+                    // Кто заливает — знает только реестр сессий: `LINKIDENTIFY`
+                    // по этому же Link'у мог назвать ключ загружающего.
+                    let policy = gate.for_uploader(registry.verified_identity(&link_id));
+                    handle_propagation_data(&plain, store, now_ms, policy);
                 }
                 _ => {
                     // SEC-7: plaintext payload не в release-логи (≥INFO).
@@ -990,22 +998,22 @@ pub fn handle_incoming_link_data(
 }
 
 /// Link-propagation push после link-layer decrypt'а. **C-S2 SEC-3:**
-/// peek первые два байта plaintext'а:
-/// - `0xC0 || ver=1` → SEC-3 envelope, ingest opaque БЕЗ parse'а LXMF
-///   (нода не должна видеть content даже через Link-путь).
-/// - `0xC0 || любой другой ver` → legacy plain `0xC0`-batch, drop под
-///   CC-1 (production sender больше не строит этот формат; receive-side
-///   leak path закрыт).
+/// plaintext разбирается как outer-заголовок конверта:
+/// - разобрался (`0xC0 || ver=3|4`) → ingest opaque БЕЗ parse'а LXMF
+///   (нода не должна видеть content даже через Link-путь);
+/// - `0xC0`, но не конверт → legacy plain-batch либо сожжённая версия, drop;
 /// - иначе → неизвестный dispatch, drop.
 ///
-/// **Stamp-PoW здесь не проверяется и проверен быть не может (PKT-F10).**
-/// `validate_pn_stamp` считает работу над plaintext'ом LXMF, а у ноды на руках
-/// только конверт — это и есть privacy-инвариант SEC-3, а не пробел. Раньше
-/// функция принимала `_enforce_stamps` и молча его роняла, из-за чего
-/// конфиг-флаг обещал защиту, которой нет; флаг стал надгробием
-/// (`config.rs::deny_enforce_stamps`), параметр убран. Механизм-преемник —
-/// PoW над байтами КОНВЕРТА (`PKT-F10b`), а он требует wire-решения.
-fn handle_propagation_data(plain: &[u8], store: Option<&min_store::Store>, now_ms: i64) {
+/// **Оплата (`PKT-F10b`) проверяется внутри `ingest_propagation_envelope`** —
+/// по байтам конверта, без расшифровки. `policy` приносит сюда решение
+/// «этот загружающий уже впущен оператором», потому что знает его только
+/// вызывающий: имя доказывается `LINKIDENTIFY` по тому же Link'у.
+fn handle_propagation_data(
+    plain: &[u8],
+    store: Option<&min_store::Store>,
+    now_ms: i64,
+    policy: crate::propagation::IngestPolicy,
+) {
     let Some(store) = store else {
         warn!("propagation link-data без store — drop");
         return;
@@ -1015,7 +1023,7 @@ fn handle_propagation_data(plain: &[u8], store: Option<&min_store::Store>, now_m
         Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
     );
     if min_crypto::propagation::parse_envelope_outer(plain).is_ok() {
-        let stored = crate::propagation::ingest_propagation_envelope(store, plain, now_ms);
+        let stored = crate::propagation::ingest_propagation_envelope(store, plain, now_ms, policy);
         tracing::debug!(stored, "Link-propagation envelope ingested (opaque)");
     } else if prefix_match {
         warn!("Link-propagation: 0xC0 не разобрался как конверт (legacy batch / сожжённый ver) — drop");
@@ -1237,6 +1245,18 @@ pub fn handle_incoming_proof(
     }
 }
 
+/// Гейт для тестов, которые про диспетчеризацию, а не про оплату входа:
+/// нода БЕЗ анти-спама (`enforce_stamps = false`) — валидная прод-конфигурация,
+/// а не тестовая лазейка. Сам `PKT-F10b` проверяется отдельно
+/// (`crate::propagation::ingest_policy_tests`, `tests/propagation_stamp.rs`).
+#[cfg(test)]
+pub(crate) fn no_stamp_gate() -> crate::propagation::PropagationGate {
+    crate::propagation::PropagationGate::from_config(&crate::config::PropagationConfig {
+        enforce_stamps: false,
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod envelope_prefix_collision_tests {
     //! Метка конверта (`0xC0`) — подсказка, а не дискриминатор.
@@ -1293,6 +1313,7 @@ mod envelope_prefix_collision_tests {
             &PathTable::new(),
             Some(&store),
             true,
+            &no_stamp_gate(),
         );
 
         let lxmf = out
@@ -1373,6 +1394,7 @@ mod channel_post_tests {
             &table,
             Some(&store),
             true, // FT-net4: background_delivery (store не залочен в тесте)
+            &no_stamp_gate(),
         );
 
         // outcome.lxmf.channel_id == Some — это channel-post.
@@ -1426,6 +1448,7 @@ mod channel_post_tests {
             &table,
             Some(&store),
             true, // FT-net4: background_delivery (store не залочен в тесте)
+            &no_stamp_gate(),
         );
         let inbox = store.inbox_list(10).unwrap();
         assert_eq!(inbox.len(), 1, "обычный DM попадает в inbox");
@@ -1460,6 +1483,7 @@ mod channel_post_tests {
             &table,
             Some(&store),
             true, // FT-net4: background_delivery (store не залочен в тесте)
+            &no_stamp_gate(),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
@@ -1499,6 +1523,7 @@ mod channel_post_tests {
             &table,
             Some(&store),
             true, // FT-net4: background_delivery (store не залочен в тесте)
+            &no_stamp_gate(),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified && lxmf.ss_taken, "verified + ss_taken флаг");
@@ -1541,6 +1566,7 @@ mod channel_post_tests {
             &table,
             Some(&store),
             true,
+            &no_stamp_gate(),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
@@ -1586,6 +1612,7 @@ mod channel_post_tests {
             &table,
             Some(&store),
             true,
+            &no_stamp_gate(),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
@@ -1637,6 +1664,7 @@ mod channel_post_tests {
             &table,
             Some(&store),
             true, // background_delivery ON
+            &no_stamp_gate(),
         );
         assert!(
             outcome.lxmf.is_none(),
@@ -1742,6 +1770,7 @@ mod channel_post_tests {
             &table,
             Some(&store),
             false, // background_delivery OFF
+            &no_stamp_gate(),
         );
         assert_eq!(
             store.spool_count().unwrap(),
@@ -1782,6 +1811,7 @@ mod channel_post_tests {
             &table,
             Some(&store),
             true, // bg ON — но group-meta всё равно не спулится
+            &no_stamp_gate(),
         );
         assert_eq!(
             store.spool_count().unwrap(),
@@ -1837,6 +1867,7 @@ mod channel_post_tests {
             &table,
             Some(&store),
             true, // bg ON ⇒ вложение спулится
+            &no_stamp_gate(),
         );
         assert_eq!(
             store.spool_count().unwrap(),
@@ -1904,8 +1935,15 @@ mod link_context_tests {
         let pkt = link_state::build_identify_packet(link_id, &key, &initiator)
             .expect("build_identify_packet");
         let mut nonce = NonceTracker::new();
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
 
         let expected_pub = initiator.public_bytes();
         assert_eq!(outcome.identified, Some((link_id, expected_pub)));
@@ -1946,8 +1984,15 @@ mod link_context_tests {
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
 
         assert_eq!(outcome.identified, None, "tampered sig — нет identified");
         assert_eq!(
@@ -1978,8 +2023,15 @@ mod link_context_tests {
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
 
         assert_eq!(outcome.identified, None);
         assert_eq!(registry.verified_identity(&link_id), None);
@@ -2022,8 +2074,15 @@ mod link_context_tests {
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
         assert_eq!(outcome.pq_bundle_request, Some((link_id, wanted)));
 
         // Битый payload того же контекста — тихий drop, Link жив.
@@ -2034,8 +2093,15 @@ mod link_context_tests {
             min_packet::CONTEXT_PQ_BUNDLE_REQ,
             link_state::LinkRole::Responder,
         );
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &bad, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &bad,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
         assert_eq!(outcome.pq_bundle_request, None);
         assert!(registry.get(&link_id).is_some());
     }
@@ -2061,8 +2127,15 @@ mod link_context_tests {
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
 
         assert_eq!(
             outcome.keepalive_reply,
@@ -2096,7 +2169,15 @@ mod link_context_tests {
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
 
         assert_eq!(
             registry.rtt(&link_id).map(f64::to_bits),
@@ -2130,7 +2211,15 @@ mod link_context_tests {
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
 
         assert_eq!(registry.rtt(&link_id), None, "кривой RTT не записан");
         assert!(
@@ -2161,8 +2250,15 @@ mod link_context_tests {
             link_state::LinkRole::Initiator,
         );
         let mut nonce = NonceTracker::new();
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
 
         assert_eq!(outcome, LinkDataOutcome::default(), "без echo на reply");
         assert!(
@@ -2193,8 +2289,15 @@ mod link_context_tests {
             link_state::LinkRole::Initiator,
         );
         let mut nonce = NonceTracker::new();
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
 
         assert_eq!(outcome, LinkDataOutcome::default());
         assert_eq!(
@@ -2227,8 +2330,15 @@ mod link_context_tests {
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
 
         assert_eq!(
             outcome,
@@ -2262,8 +2372,15 @@ mod link_context_tests {
         );
 
         let mut nonce = NonceTracker::new();
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
 
         assert_eq!(outcome, LinkDataOutcome::default());
         assert_eq!(registry.verified_identity(&link_id), None);
@@ -2285,8 +2402,15 @@ mod link_context_tests {
             link_state::LinkRole::Responder,
         );
         let mut nonce = NonceTracker::new();
-        let outcome =
-            handle_incoming_link_data(Clock::real(), &pkt, &mut registry, None, &mut nonce, 0);
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut nonce,
+            0,
+            &no_stamp_gate(),
+        );
         assert_eq!(outcome, LinkDataOutcome::default());
     }
 }

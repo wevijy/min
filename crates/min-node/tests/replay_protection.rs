@@ -12,12 +12,24 @@ use std::time::Instant;
 
 use min_crypto::link_nonce_of;
 use min_identity::PrivateIdentity;
+use min_node::config::PropagationConfig;
 use min_node::handlers::handle_incoming_link_data;
 use min_node::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
 use min_node::nonce_cache::NonceTracker;
+use min_node::propagation::PropagationGate;
 use min_packet::{DataPacket, CONTEXT_NONE};
 use min_store::Store;
 use zeroize::Zeroizing;
+
+/// Нода БЕЗ анти-спама (`enforce_stamps = false`) — валидная прод-конфигурация,
+/// а не тестовая лазейка: эти тесты про диспетчеризацию и replay, не про оплату
+/// входа. Сам `PKT-F10b` проверяется в `propagation_stamp.rs`.
+fn no_stamp_gate() -> PropagationGate {
+    PropagationGate::from_config(&PropagationConfig {
+        enforce_stamps: false,
+        ..Default::default()
+    })
+}
 
 const LINK_ID: [u8; 16] = [0x77; 16];
 const KEY: [u8; 64] = [0xCD; 64];
@@ -82,6 +94,7 @@ fn replay_of_same_packet_is_dropped_before_decrypt() {
         Some(&store),
         &mut tracker,
         1000,
+        &no_stamp_gate(),
     );
     let q1 = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert_eq!(q1.len(), 1, "первый проход — envelope ingested opaque");
@@ -94,6 +107,7 @@ fn replay_of_same_packet_is_dropped_before_decrypt() {
         Some(&store),
         &mut tracker,
         2000,
+        &no_stamp_gate(),
     );
     let q2 = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert_eq!(q2.len(), 1, "replay не должен пройти ко второму ingest");
@@ -125,6 +139,7 @@ fn legitimate_retransmit_with_fresh_iv_passes_both() {
         Some(&store),
         &mut tracker,
         1000,
+        &no_stamp_gate(),
     );
     handle_incoming_link_data(
         min_node::Clock::real(),
@@ -133,6 +148,7 @@ fn legitimate_retransmit_with_fresh_iv_passes_both() {
         Some(&store),
         &mut tracker,
         2000,
+        &no_stamp_gate(),
     );
 
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
@@ -176,6 +192,7 @@ fn boot_replay_from_nonce_journal_blocks_captured_packet() {
         Some(&store),
         &mut tracker,
         2000,
+        &no_stamp_gate(),
     );
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert!(

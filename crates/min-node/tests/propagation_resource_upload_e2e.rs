@@ -28,6 +28,11 @@ use min_store::Store;
 use min_transport::{Iface, IncomingPacket, MultiTransport, TcpAnnounceClient};
 use tokio_util::sync::CancellationToken;
 
+/// Стоимость PoW для этого прогона: и у отправителя, и у ноды. Продуктовые
+/// 13 бит стоят секунды (`stamp_cost_price_measured`) — в e2e это был бы налог,
+/// а не проверка.
+const UPLOAD_STAMP_COST: u32 = 4;
+
 fn tmp_db(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "min-p2a-upload-{tag}-{}-{}",
@@ -55,13 +60,21 @@ async fn propagation_upload_resource_multipart_opaque() {
     let big_content = vec![0x5Au8; 3000];
     let lxmf_raw = min_lxmf::build(&sender, bob_dest, 1_700.0, &big_content);
     let (_dk, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
-    let envelope = min_ratchet::offline_envelope::seal_offline_envelope(
+    // `PKT-F10b`: заливаем то, что заливает production по дефолту — оплаченный
+    // `ver=4`. Стоимость тестовая (перебор обязан быть мгновенным), нода ниже
+    // сконфигурирована на неё же: разойдись эти два числа — заливку отвергнут.
+    let mut envelope = min_ratchet::offline_envelope::seal_offline_envelope_stamped_body(
         &bob_dest,
         &bob.public().encryption_pub_bytes(),
         &ek,
         &lxmf_raw,
     )
-    .expect("seal ver=3 envelope");
+    .expect("seal ver=4 envelope body");
+    let material = min_node::stamp::envelope_stamp_material(&envelope);
+    envelope.extend_from_slice(&min_node::stamp::generate_envelope_stamp(
+        &material,
+        UPLOAD_STAMP_COST,
+    ));
     assert_eq!(envelope[0], 0xC0, "seal_offline_envelope → 0xC0 prefix");
     assert!(
         envelope.len() > 1500,
@@ -78,6 +91,9 @@ async fn propagation_upload_resource_multipart_opaque() {
     let cancel_c = CancellationToken::new();
     let mut config = Config::default();
     config.propagation.enabled = true;
+    // Анти-спам остаётся ВКЛЮЧЁННЫМ (прод-дефолт) — снижена только цена
+    // перебора: тест про транспорт конверта, а не про стоимость работы.
+    config.propagation.stamp_cost = UPLOAD_STAMP_COST;
     let c_lxmf =
         Destination::single_input(&PrivateIdentity::generate().public(), "lxmf", &["delivery"])
             .unwrap();

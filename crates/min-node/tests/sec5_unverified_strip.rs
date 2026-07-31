@@ -11,10 +11,22 @@
 use min_crypto::encrypt as identity_encrypt;
 use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
+use min_node::config::PropagationConfig;
 use min_node::handlers::handle_incoming_data;
+use min_node::propagation::PropagationGate;
 use min_packet::{DataPacket, CONTEXT_NONE};
 use min_path::PathTable;
 use min_store::Store;
+
+/// Нода БЕЗ анти-спама (`enforce_stamps = false`) — валидная прод-конфигурация,
+/// а не тестовая лазейка: эти тесты про диспетчеризацию и replay, не про оплату
+/// входа. Сам `PKT-F10b` проверяется в `propagation_stamp.rs`.
+fn no_stamp_gate() -> PropagationGate {
+    PropagationGate::from_config(&PropagationConfig {
+        enforce_stamps: false,
+        ..Default::default()
+    })
+}
 
 fn prop_datapacket(
     node: &PrivateIdentity,
@@ -53,6 +65,7 @@ fn unverified_lxmf_strips_content_and_attachments() {
         &PathTable::new(),
         Some(&store),
         true, // FT-net4: background_delivery (store не залочен в тесте)
+        &no_stamp_gate(),
     );
 
     let lxmf = out.lxmf.expect("LxmfOutcome эмитится и для unverified");

@@ -21,7 +21,10 @@
 //! `mlkem_ct` и `eph_pub` вплетены в AEAD-AAD ⇒ подмена любого ломает тег.
 
 use min_crypto::aead::{self, AeadError, AEAD_MIN_WIRE_LEN};
-use min_crypto::propagation::{PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ};
+use min_crypto::propagation::{
+    ENVELOPE_STAMP_LEN, PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ,
+    PROPAGATION_ENVELOPE_VER_PQ_STAMPED,
+};
 use min_crypto::suite::CryptoSuite;
 use min_identity::PrivateIdentity;
 
@@ -34,6 +37,16 @@ use crate::RatchetError;
 /// Версия офлайн PQ-конверта = версия propagation-конверта на wire
 /// (single-source `min_crypto::propagation`, чтобы номер жил в одном месте).
 pub const OFFLINE_ENVELOPE_VER: u8 = PROPAGATION_ENVELOPE_VER_PQ;
+/// То же тело + 32-байтный штамп-PoW в хвосте (`PKT-F10b`).
+pub const OFFLINE_ENVELOPE_VER_STAMPED: u8 = PROPAGATION_ENVELOPE_VER_PQ_STAMPED;
+
+/// Байт версии принадлежит живому офлайн-конверту (`3` без штампа либо `4`
+/// со штампом). Дешёвая проверка ДО [`open_offline_envelope`] — держится
+/// здесь, чтобы «какие версии живы» не размножалось по call-сайтам: ровно
+/// на этом сломался `PKT-F18` (сожжённые `1`/`2` жили в трёх местах).
+pub fn is_offline_envelope_version(ver: u8) -> bool {
+    ver == OFFLINE_ENVELOPE_VER || ver == OFFLINE_ENVELOPE_VER_STAMPED
+}
 
 /// Ширина `dest_hash` в offline-конверте = ширина адреса
 /// ([`min_identity::ADDRESS_LEN`]).
@@ -69,6 +82,43 @@ pub fn seal_offline_envelope(
     recipient_mlkem_ek: &[u8; MLKEM1024_EK_LEN],
     body: &[u8],
 ) -> Result<Vec<u8>, RatchetError> {
+    seal_with_version(
+        OFFLINE_ENVELOPE_VER,
+        recipient_dest_hash,
+        recipient_x25519_pub,
+        recipient_mlkem_ek,
+        body,
+    )
+}
+
+/// `PKT-F10b`: **тело** штампованного конверта (`ver=4`) — всё, кроме
+/// 32-байтного штампа. Собирается отдельным вызовом, потому что штамп
+/// считается ПО ЭТИМ байтам (`material = SHA-256(тело)`, см.
+/// `min_node::stamp::envelope_stamp_material`): сначала тело, потом работа,
+/// потом дописать хвост. Версия внутри тела уже `4` ⇒ штамп коммитит и к ней,
+/// и его нельзя переставить на неоплаченный `ver=3`.
+pub fn seal_offline_envelope_stamped_body(
+    recipient_dest_hash: &[u8; DEST_HASH_LEN],
+    recipient_x25519_pub: &[u8; EPH_PUB_LEN],
+    recipient_mlkem_ek: &[u8; MLKEM1024_EK_LEN],
+    body: &[u8],
+) -> Result<Vec<u8>, RatchetError> {
+    seal_with_version(
+        OFFLINE_ENVELOPE_VER_STAMPED,
+        recipient_dest_hash,
+        recipient_x25519_pub,
+        recipient_mlkem_ek,
+        body,
+    )
+}
+
+fn seal_with_version(
+    version: u8,
+    recipient_dest_hash: &[u8; DEST_HASH_LEN],
+    recipient_x25519_pub: &[u8; EPH_PUB_LEN],
+    recipient_mlkem_ek: &[u8; MLKEM1024_EK_LEN],
+    body: &[u8],
+) -> Result<Vec<u8>, RatchetError> {
     // context = dest_hash (привязка к адресату; domain-tag "min-offline-seal-v1"
     // добавляется внутри offline_seal_derive).
     let ctx = offline_seal_context(recipient_dest_hash);
@@ -80,7 +130,7 @@ pub fn seal_offline_envelope(
     let mut out =
         Vec::with_capacity(OFFLINE_ENVELOPE_HEADER_LEN + MLKEM1024_CT_LEN + aead_wire.len());
     out.push(PROPAGATION_ENVELOPE_PREFIX);
-    out.push(OFFLINE_ENVELOPE_VER);
+    out.push(version);
     out.extend_from_slice(recipient_dest_hash);
     out.extend_from_slice(&sender.eph_x25519_pub);
     out.extend_from_slice(&sender.mlkem_ct);
@@ -99,12 +149,18 @@ pub struct OfflineEnvelopeOuter<'a> {
 
 /// Разобрать конверт БЕЗ криптографии (валидация prefix/ver/длины + нарезка
 /// полей). Fail-closed: неизвестный prefix/version или короткий буфер ⇒ Err.
+///
+/// `ver=4` разбирается так же, как `ver=3`, только `aead_wire` НЕ включает
+/// хвостовые 32 байта штампа: получателю штамп не нужен (его проверила нода),
+/// но съесть его в AEAD-хвост нельзя — тег не сойдётся.
 pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, RatchetError> {
-    if bytes.len() < OFFLINE_ENVELOPE_MIN_LEN {
+    let stamped = bytes.get(1) == Some(&OFFLINE_ENVELOPE_VER_STAMPED);
+    let stamp_tail = if stamped { ENVELOPE_STAMP_LEN } else { 0 };
+    if bytes.len() < OFFLINE_ENVELOPE_MIN_LEN + stamp_tail {
         return Err(RatchetError::OfflineEnvelope(format!(
             "слишком короткий: {} < {}",
             bytes.len(),
-            OFFLINE_ENVELOPE_MIN_LEN
+            OFFLINE_ENVELOPE_MIN_LEN + stamp_tail
         )));
     }
     if bytes[0] != PROPAGATION_ENVELOPE_PREFIX {
@@ -113,10 +169,10 @@ pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, 
             bytes[0]
         )));
     }
-    if bytes[1] != OFFLINE_ENVELOPE_VER {
+    if bytes[1] != OFFLINE_ENVELOPE_VER && !stamped {
         return Err(RatchetError::OfflineEnvelope(format!(
-            "неподдерживаемая version {} (ожидаем {})",
-            bytes[1], OFFLINE_ENVELOPE_VER
+            "неподдерживаемая version {} (ожидаем {} или {})",
+            bytes[1], OFFLINE_ENVELOPE_VER, OFFLINE_ENVELOPE_VER_STAMPED
         )));
     }
     let mut dest_hash = [0u8; DEST_HASH_LEN];
@@ -127,7 +183,7 @@ pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, 
     let ct_off = eph_off + EPH_PUB_LEN;
     let mut mlkem_ct = [0u8; MLKEM1024_CT_LEN];
     mlkem_ct.copy_from_slice(&bytes[ct_off..ct_off + MLKEM1024_CT_LEN]);
-    let aead_wire = &bytes[ct_off + MLKEM1024_CT_LEN..];
+    let aead_wire = &bytes[ct_off + MLKEM1024_CT_LEN..bytes.len() - stamp_tail];
     Ok(OfflineEnvelopeOuter {
         dest_hash,
         eph_x25519_pub,

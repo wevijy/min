@@ -13,9 +13,11 @@ use std::time::{Duration, Instant};
 use min_crypto::encrypt as identity_encrypt;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
+use min_node::config::PropagationConfig;
 use min_node::handlers::{build_self_announce, handle_incoming_data, handle_incoming_link_data};
 use min_node::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
 use min_node::nonce_cache::NonceTracker;
+use min_node::propagation::PropagationGate;
 use min_node::{node_loop, NodeContext};
 use min_packet::{AnnouncePacket, DataPacket, CONTEXT_NONE};
 use min_path::PathTable;
@@ -24,6 +26,16 @@ use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
+
+/// Нода БЕЗ анти-спама (`enforce_stamps = false`) — валидная прод-конфигурация,
+/// а не тестовая лазейка: эти тесты про диспетчеризацию и replay, не про оплату
+/// входа. Сам `PKT-F10b` проверяется в `propagation_stamp.rs`.
+fn no_stamp_gate() -> PropagationGate {
+    PropagationGate::from_config(&PropagationConfig {
+        enforce_stamps: false,
+        ..Default::default()
+    })
+}
 
 const LINK_ID: [u8; 16] = [0x77; 16];
 const KEY: [u8; 64] = [0xCD; 64];
@@ -114,6 +126,7 @@ fn propagation_link_envelope_ingests_opaque() {
         Some(&store),
         &mut nonce_tracker,
         1000,
+        &no_stamp_gate(),
     );
 
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
@@ -157,6 +170,7 @@ fn propagation_link_legacy_batch_dropped_under_cc1() {
         Some(&store),
         &mut nonce_tracker,
         1000,
+        &no_stamp_gate(),
     );
 
     assert!(
@@ -187,6 +201,7 @@ fn delivery_link_data_does_not_ingest() {
         Some(&store),
         &mut nonce_tracker,
         1000,
+        &no_stamp_gate(),
     );
 
     assert!(
@@ -244,6 +259,7 @@ fn datapacket_not_our_dest_is_ignored() {
         &PathTable::new(),
         Some(&store),
         true, // FT-net4: background_delivery (store не залочен)
+        &no_stamp_gate(),
     );
 
     assert!(out.proofs.is_empty(), "не наш dest → ноль PROOF");
@@ -292,6 +308,7 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
             &table,
             Some(&store),
             true, // FT-net4: background_delivery (store не залочен)
+            &no_stamp_gate(),
         );
         assert_eq!(out.proofs.len(), 2, "verified → Packet-PROOF + Lxmf-PROOF");
         assert!(out.lxmf.is_some(), "delivery → LxmfReceived");
@@ -345,6 +362,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         &table,
         Some(&store),
         true, // FT-net4: background_delivery (store не залочен)
+        &no_stamp_gate(),
     );
     let lxmf1 = out1.lxmf.expect("delivery → LxmfReceived");
     assert_eq!(
@@ -363,6 +381,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         &table,
         Some(&store),
         true, // FT-net4: background_delivery (store не залочен)
+        &no_stamp_gate(),
     );
     assert_eq!(
         out2.lxmf.expect("delivery").reply_quote,

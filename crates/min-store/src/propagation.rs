@@ -181,6 +181,143 @@ impl Store {
         )?;
         Ok(n)
     }
+
+    /// Суммарный размер очереди в байтах (по открытым `msg_size`, не по
+    /// sealed-блобам — потолок оператор задаёт в терминах сообщений).
+    pub fn propagation_total_bytes(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT COALESCE(SUM(msg_size), 0) FROM propagation_queue",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0))
+    }
+
+    /// Вытеснить очередь под потолки. Порт `LXMRouter.clean_message_store`
+    /// (`LXMF/LXMRouter.py:1130-1170`): при превышении лимита строки сортируются
+    /// по **весу** `max(1, возраст_в_четвертьнеделях) × размер` и удаляются
+    /// самые тяжёлые, пока не влезем. Старое и крупное уходит первым.
+    ///
+    /// Два отличия от референса, оба намеренные:
+    /// 1. **Потолок на получателя** (`max_per_dest_bytes`) у LXMF отсутствует.
+    ///    Без него флуд в ОДИН адрес вытесняет чужие сообщения по всей очереди;
+    ///    с ним вытеснение остаётся внутри переполненного адреса.
+    /// 2. `priority_weight` (LXMF `prioritised_list`) не портирован: списка
+    ///    приоритетных адресов у нас нет. Появится список — множитель вернётся
+    ///    сюда, место для него в формуле оставлено.
+    ///
+    /// Возвращает число удалённых строк. `max_*_bytes <= 0` = потолок выключен.
+    pub fn propagation_evict_to_fit(
+        &self,
+        now_ms: i64,
+        max_total_bytes: i64,
+        max_per_dest_bytes: i64,
+    ) -> Result<usize> {
+        let mut removed = 0usize;
+
+        // (1) Потолок на получателя — вытесняем ВНУТРИ переполненного адреса.
+        if max_per_dest_bytes > 0 {
+            let over: Vec<Vec<u8>> = {
+                let mut stmt = self.conn.prepare(
+                    "SELECT dest_hash FROM propagation_queue \
+                     GROUP BY dest_hash HAVING SUM(msg_size) > ?1",
+                )?;
+                let rows = stmt.query_map([max_per_dest_bytes], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for dest in over {
+                removed += self.evict_heaviest(now_ms, max_per_dest_bytes, Some(&dest))?;
+            }
+        }
+
+        // (2) Общий потолок — вытесняем по всей очереди.
+        if max_total_bytes > 0 {
+            removed += self.evict_heaviest(now_ms, max_total_bytes, None)?;
+        }
+        Ok(removed)
+    }
+
+    /// Удалять самые тяжёлые строки (опционально — только одного получателя),
+    /// пока сумма `msg_size` не станет `<= budget_bytes`.
+    fn evict_heaviest(
+        &self,
+        now_ms: i64,
+        budget_bytes: i64,
+        only_dest: Option<&[u8]>,
+    ) -> Result<usize> {
+        /// Четверть недели в мс — единица возраста в весе LXMF
+        /// (`(now - lxm_rcvd)/60/60/24/4`, секунды → дни → четверти).
+        const AGE_UNIT_MS: f64 = 4.0 * 24.0 * 60.0 * 60.0 * 1000.0 / 4.0;
+
+        struct Row {
+            tid: Vec<u8>,
+            size: i64,
+            weight: f64,
+        }
+        let mut rows: Vec<Row> = {
+            let (sql, dest_param): (&str, Option<&[u8]>) = match only_dest {
+                Some(d) => (
+                    "SELECT transient_id, msg_size, received_at_ms FROM propagation_queue \
+                     WHERE dest_hash = ?1",
+                    Some(d),
+                ),
+                None => (
+                    "SELECT transient_id, msg_size, received_at_ms FROM propagation_queue",
+                    None,
+                ),
+            };
+            let mut stmt = self.conn.prepare(sql)?;
+            let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
+                let size: i64 = r.get(1)?;
+                let rcvd: i64 = r.get(2)?;
+                let age_units = ((now_ms - rcvd) as f64 / AGE_UNIT_MS).max(1.0);
+                Ok(Row {
+                    tid: r.get(0)?,
+                    size,
+                    weight: age_units * size as f64,
+                })
+            };
+            match dest_param {
+                Some(d) => stmt
+                    .query_map([d], map)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+                None => stmt
+                    .query_map([], map)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+            }
+        };
+
+        let mut total: i64 = rows.iter().map(|r| r.size).sum();
+        if total <= budget_bytes {
+            return Ok(0);
+        }
+        // Тяжёлые первыми; при равном весе — по transient_id, иначе порядок
+        // удаления зависел бы от порядка выдачи SQLite (недетерминированно).
+        rows.sort_by(|a, b| {
+            b.weight
+                .partial_cmp(&a.weight)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.tid.cmp(&b.tid))
+        });
+
+        let mut removed = 0usize;
+        for row in rows {
+            if total <= budget_bytes {
+                break;
+            }
+            let n = self.conn.execute(
+                "DELETE FROM propagation_queue WHERE transient_id = ?1",
+                [&row.tid],
+            )?;
+            if n > 0 {
+                total -= row.size;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
 }
 
 #[cfg(test)]
@@ -330,5 +467,93 @@ mod tests {
         let list = s.propagation_list_for_dest(D1).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].payload, b"fresh");
+    }
+
+    #[test]
+    fn caps_disabled_by_zero_keep_everything() {
+        let s = Store::open_in_memory().unwrap();
+        for i in 0..5u8 {
+            s.propagation_store(&tid(i), D1, &vec![i; 1000], 1000 + i as i64, None)
+                .unwrap();
+        }
+        assert_eq!(s.propagation_total_bytes().unwrap(), 5000);
+        assert_eq!(s.propagation_evict_to_fit(2000, 0, 0).unwrap(), 0);
+        assert_eq!(s.propagation_list_for_dest(D1).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn total_cap_evicts_heaviest_first() {
+        // Одинаковый размер ⇒ вес решает возраст: старейшее уходит первым
+        // (порт `LXMRouter.get_weight` — age × size).
+        let s = Store::open_in_memory().unwrap();
+        let day = 24 * 60 * 60 * 1000i64;
+        let now = 100 * day;
+        s.propagation_store(&tid(1), D1, &vec![1; 1000], now - 40 * day, None)
+            .unwrap(); // старейшее
+        s.propagation_store(&tid(2), D1, &vec![2; 1000], now - 20 * day, None)
+            .unwrap();
+        s.propagation_store(&tid(3), D1, &vec![3; 1000], now - day, None)
+            .unwrap(); // свежайшее
+
+        let removed = s.propagation_evict_to_fit(now, 2000, 0).unwrap();
+        assert_eq!(removed, 1, "хватило одной строки, чтобы влезть в потолок");
+        let left: Vec<_> = s
+            .propagation_list_for_dest(D1)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.transient_id)
+            .collect();
+        assert!(!left.contains(&tid(1)), "старейшее вытеснено");
+        assert!(left.contains(&tid(2)) && left.contains(&tid(3)));
+        assert!(s.propagation_total_bytes().unwrap() <= 2000);
+    }
+
+    #[test]
+    fn size_outweighs_age_at_equal_age() {
+        // При равном возрасте вес = размер ⇒ уходит крупное.
+        let s = Store::open_in_memory().unwrap();
+        let now = 10_000_000i64;
+        s.propagation_store(&tid(1), D1, &vec![1; 5000], now - 1000, None)
+            .unwrap();
+        s.propagation_store(&tid(2), D1, &vec![2; 500], now - 1000, None)
+            .unwrap();
+
+        assert_eq!(s.propagation_evict_to_fit(now, 1000, 0).unwrap(), 1);
+        let left = s.propagation_list_for_dest(D1).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            left[0].transient_id,
+            tid(2),
+            "крупное вытеснено, мелкое живо"
+        );
+    }
+
+    #[test]
+    fn per_dest_cap_does_not_touch_other_recipients() {
+        // Флуд в ОДИН адрес не должен вытеснять чужую очередь — ровно то,
+        // чего нет в LXMF (там только глобальный потолок).
+        let s = Store::open_in_memory().unwrap();
+        let now = 10_000_000i64;
+        for i in 0..4u8 {
+            s.propagation_store(
+                &tid(i),
+                D1,
+                &vec![i; 1000],
+                now - 1000 * (i as i64 + 1),
+                None,
+            )
+            .unwrap();
+        }
+        s.propagation_store(&tid(200), D2, b"victim", now - 500, None)
+            .unwrap();
+
+        let removed = s.propagation_evict_to_fit(now, 0, 2000).unwrap();
+        assert_eq!(removed, 2, "переполненный адрес ужат до потолка");
+        assert_eq!(s.propagation_list_for_dest(D1).unwrap().len(), 2);
+        assert_eq!(
+            s.propagation_list_for_dest(D2).unwrap().len(),
+            1,
+            "чужая очередь не тронута"
+        );
     }
 }

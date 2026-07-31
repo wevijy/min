@@ -230,64 +230,135 @@ impl Default for OutboxConfig {
     }
 }
 
-/// LXMF Propagation Node (Шаг 4.5). Оба поля default `false` —
-/// узел НЕ propagation-нода и не enforce'ит stamps пока явно не включено.
-#[derive(Debug, Deserialize, Clone, Default)]
+/// Чем клиент платит за право залить конверт на propagation-ноду (`PKT-F10b`).
+/// Выбор — размен «работа против метаданных», и он осознанный.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UploadAuth {
+    /// Платить PoW (конверт `ver=4`) и остаться для ноды **анонимным**.
+    /// Дефолт: незнакомая нода — обычный случай.
+    #[default]
+    Stamp,
+    /// Назваться по `LINKIDENTIFY` и залить без работы (конверт `ver=3`).
+    /// Работает, только если нода держит нас в `allow_unstamped_from`.
+    /// **Цена — метаданные:** нода узнаёт, что заливал именно этот ключ
+    /// (содержимое по-прежнему закрыто, SEC-3).
+    Identify,
+}
+
+/// LXMF Propagation Node (Шаг 4.5) + анти-спам `PKT-F10b`.
+#[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields, default)]
 pub struct PropagationConfig {
     /// Узел работает как propagation-нода (принимает чужой LXMF в очередь
     /// store-and-forward и доставляет получателю при его Announce).
     pub enabled: bool,
-    /// **Надгробие: включить нельзя, `true` валит загрузку конфига (PKT-F10).**
+    /// **Нода:** требовать оплаченный конверт (`ver=4` + валидный PoW) от
+    /// всех, кроме перечисленных в [`Self::allow_unstamped_from`].
     ///
-    /// Задумывалось как LXMF stamp-PoW на ingest'е propagation-ноды (SEC-2).
-    /// После SEC-3 cutover'а нода принимает ТОЛЬКО opaque envelope, а
-    /// `validate_pn_stamp` считает PoW над plaintext'ом LXMF — которого у ноды
-    /// физически нет. Это не пробел, а тот самый privacy-инвариант SEC-3.
-    /// Пока флаг молча игнорировался, `true` означал «спам принимается без
-    /// единой проверки, а владелец считает защиту включённой».
-    ///
-    /// Поле оставлено надгробием, а не удалено, ровно ради сообщения: удали
-    /// его — и оператор получил бы сухое «unknown field» без причины.
-    /// Механизм-преемник (PoW над байтами конверта, wire-решение) — `PKT-F10b`.
-    #[serde(deserialize_with = "deny_enforce_stamps")]
+    /// До `PKT-F10b` флаг был надгробием: он обещал LXMF-штамп над plaintext'ом,
+    /// которого нода не видит (SEC-3), поэтому `true` валил загрузку конфига
+    /// (`PKT-F10`). Теперь работа считается над байтами КОНВЕРТА, нода
+    /// проверяет её не расшифровывая — и флаг снова означает ровно то, что
+    /// написано. Дефолт `true`: незащищённая очередь заполняется бесплатно.
     pub enforce_stamps: bool,
+    /// Стоимость PoW в битах: отправитель перебирает ≈`2^cost` кандидатов,
+    /// нода проверяет один хеш. Дефолт [`DEFAULT_STAMP_COST`] = 13 (LXMF
+    /// `max(0, PROPAGATION_COST(16) - FLEX(3))`, `LXMRouter.py:2121`).
+    ///
+    /// **Цена замерена, а не оценена** (`stamp_cost_price_measured`, release,
+    /// одно ядро десктопа): `10` → 0.33 с, `13` → **2.65 с**, `16` → 22.4 с.
+    /// На слабом Android ждать ×5–10 от этих чисел, и платится это на КАЖДУЮ
+    /// заливку в офлайн — то есть прямо в UX первого офлайн-сообщения.
+    ///
+    /// **Клиент берёт стоимость отсюда же, а не от ноды:** сообщать её в
+    /// announce мы не умеем (у LXMF это поле есть). Поэтому нода со стоимостью
+    /// выше клиентской молча отвергает заливку — как и `node_dest_hex`, число
+    /// вводится оператором вручную и обе стороны обязаны сойтись.
+    ///
+    /// `0` = работа не требуется (сцены симулятора; в проде = выключить
+    /// анти-спам, лучше уж `enforce_stamps = false` честно).
+    pub stamp_cost: u32,
+    /// **Нода:** кому можно заливать без оплаты. Элемент — hex-хеш ЯДРА
+    /// ключей загружающего (`SHA-256(X25519_pub ‖ Ed25519_pub)`, 48 симв),
+    /// то есть ровно то, что доказывает `LINKIDENTIFY`. Это НЕ адрес
+    /// назначения: адрес PQ-привязанной identity считается с ML-DSA-ключом,
+    /// которого в LINKIDENTIFY нет (см. `PublicIdentity::hash`).
+    pub allow_unstamped_from: Vec<String>,
+    /// **Клиент:** чем платим за заливку — работой или именем.
+    pub upload_auth: UploadAuth,
+    /// **Нода:** потолок очереди в байтах (сумма размеров сообщений).
+    /// Переполнение вытесняет самые тяжёлые (`возраст × размер`, порт
+    /// `LXMRouter.clean_message_store`). `0` = без потолка (было до
+    /// `PKT-F10b`, и это означало «растём до диска»).
+    pub max_queue_bytes: i64,
+    /// **Нода:** потолок на ОДНОГО получателя. Флуд в один адрес вытесняет
+    /// только его собственную очередь, а не чужие. У LXMF такого нет.
+    pub max_queue_bytes_per_dest: i64,
     /// Hex (32 симв = 16 байт) destination-hash propagation-ноды, КУДА
     /// клиент пушит LXMF для оффлайн-получателя (Шаг 4.5 Phase 3 client-side).
     /// `None` = клиент не использует propagation (fail как раньше).
     pub node_dest_hex: Option<String>,
 }
 
-/// Отказ на `propagation.enforce_stamps = true` (PKT-F10).
-///
-/// Гейт стоит в десериализации, а не в [`Config::load_or_default`], намеренно:
-/// `load_or_default` — не единственный вход (тесты и будущие caller'ы зовут
-/// `toml::from_str` напрямую), а флаг обязан быть недостижим по ВСЕМ путям.
-/// Ровно так же `known_dest_forget_unverified` держит своё условие в самом SQL.
-fn deny_enforce_stamps<'de, D>(deserializer: D) -> Result<bool, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error as _;
-    if bool::deserialize(deserializer)? {
-        return Err(D::Error::custom(
-            "propagation.enforce_stamps = true не поддерживается: propagation-нода \
-             принимает только opaque SEC-3 envelope и не видит plaintext LXMF, \
-             над которым считается stamp-PoW. Проверки нет и при `true` не было — \
-             флаг молча игнорировался (PKT-F10). Убери строку из config.toml",
-        ));
+/// Стоимость PoW по умолчанию — reference-минимум LXMF (`LXMRouter.py:2121`).
+pub const DEFAULT_STAMP_COST: u32 = 13;
+/// Потолок очереди по умолчанию: 64 МиБ.
+pub const DEFAULT_MAX_QUEUE_BYTES: i64 = 64 * 1024 * 1024;
+/// Потолок на получателя по умолчанию: 4 МиБ.
+pub const DEFAULT_MAX_QUEUE_BYTES_PER_DEST: i64 = 4 * 1024 * 1024;
+
+impl Default for PropagationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            enforce_stamps: true,
+            stamp_cost: DEFAULT_STAMP_COST,
+            allow_unstamped_from: Vec::new(),
+            upload_auth: UploadAuth::default(),
+            max_queue_bytes: DEFAULT_MAX_QUEUE_BYTES,
+            max_queue_bytes_per_dest: DEFAULT_MAX_QUEUE_BYTES_PER_DEST,
+            node_dest_hex: None,
+        }
     }
-    Ok(false)
 }
 
 impl PropagationConfig {
-    /// Распарсить `node_dest_hex` в 16-байтный destination-hash.
-    /// `None` если поле не задано / некорректный hex / не 16 байт.
+    /// Распарсить `node_dest_hex` в destination-hash ноды.
+    /// `None` если поле не задано / некорректный hex / не та ширина.
     pub fn node_dest(&self) -> Option<[u8; ADDRESS_LEN]> {
         let h = self.node_dest_hex.as_ref()?;
         let bytes = hex::decode(h).ok()?;
         let arr: [u8; ADDRESS_LEN] = bytes.try_into().ok()?;
         Some(arr)
+    }
+
+    /// Разобранный `allow_unstamped_from`. Нечитаемые элементы отбрасываются
+    /// с warn'ом: молча принять «список из нуля адресов» значило бы
+    /// требовать оплату с того, кого оператор считал впущенным.
+    pub fn allow_unstamped_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
+        self.allow_unstamped_from
+            .iter()
+            .filter_map(|h| match hex::decode(h) {
+                Ok(b) => match <[u8; ADDRESS_LEN]>::try_from(b) {
+                    Ok(arr) => Some(arr),
+                    Err(b) => {
+                        tracing::warn!(
+                            entry = %h,
+                            got = b.len(),
+                            want = ADDRESS_LEN,
+                            "propagation.allow_unstamped_from: не та ширина хеша — запись игнорируется"
+                        );
+                        None
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(entry = %h, error = %e,
+                        "propagation.allow_unstamped_from: не hex — запись игнорируется");
+                    None
+                }
+            })
+            .collect()
     }
 }
 
@@ -404,30 +475,57 @@ mod tests {
             DEFAULT_OUTBOX_TICK_INTERVAL_SECS
         );
         assert!(!cfg.propagation.enabled);
-        assert!(!cfg.propagation.enforce_stamps);
+        // PKT-F10b: дефолт `true` — незащищённая очередь заполняется бесплатно.
+        assert!(cfg.propagation.enforce_stamps);
+        assert_eq!(cfg.propagation.stamp_cost, DEFAULT_STAMP_COST);
+        assert_eq!(cfg.propagation.upload_auth, UploadAuth::Stamp);
+        assert_eq!(cfg.propagation.max_queue_bytes, DEFAULT_MAX_QUEUE_BYTES);
+        assert!(cfg.propagation.allow_unstamped_from.is_empty());
         assert!(cfg.propagation.node_dest_hex.is_none());
         assert!(cfg.propagation.node_dest().is_none());
         assert!(cfg.interface.is_empty());
     }
 
+    /// `PKT-F10b` снял надгробие, поставленное `PKT-F10`: тогда `true` валил
+    /// загрузку, потому что обещал проверку, которой не существовало. Теперь
+    /// проверка есть (PoW над байтами конверта) — и флаг обязан включаться.
     #[test]
-    fn enforce_stamps_true_is_rejected_at_load() {
-        // PKT-F10: до правки это парсилось в `true` и молча ничего не делало —
-        // владелец узла считал анти-спам включённым, а очередь принимала всё.
-        // Проверки нет и быть не может (нода не видит plaintext), поэтому
-        // единственный честный исход — отказ загрузки с объяснением.
-        let err = toml::from_str::<Config>("[propagation]\nenforce_stamps = true")
-            .expect_err("enforce_stamps = true обязан валить парсинг");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("opaque SEC-3 envelope"),
-            "ошибка обязана называть ПРИЧИНУ, а не просто 'invalid value': {msg}"
-        );
+    fn enforce_stamps_true_is_accepted_again() {
+        let cfg: Config =
+            toml::from_str("[propagation]\nenforce_stamps = true\nstamp_cost = 9").unwrap();
+        assert!(cfg.propagation.enforce_stamps);
+        assert_eq!(cfg.propagation.stamp_cost, 9);
 
-        // `false` остаётся валидным: это ровно то, что происходит на деле,
-        // и старые конфиги с явным `false` ломать не за что.
+        // `false` остаётся валидным: нода без анти-спама — осознанный выбор
+        // оператора, а не забытая настройка.
         let ok: Config = toml::from_str("[propagation]\nenforce_stamps = false").unwrap();
         assert!(!ok.propagation.enforce_stamps);
+    }
+
+    /// Клиентская половина: чем платим за заливку. Значение читается строчным
+    /// (`serde(rename_all = "lowercase")`), мусор валит загрузку — тихо
+    /// откатиться к дефолту значило бы сменить модель приватности молча.
+    #[test]
+    fn upload_auth_parses_both_arms_and_rejects_garbage() {
+        let s: Config = toml::from_str(r#"propagation.upload_auth = "stamp""#).unwrap();
+        assert_eq!(s.propagation.upload_auth, UploadAuth::Stamp);
+        let i: Config = toml::from_str(r#"propagation.upload_auth = "identify""#).unwrap();
+        assert_eq!(i.propagation.upload_auth, UploadAuth::Identify);
+        assert!(toml::from_str::<Config>(r#"propagation.upload_auth = "none""#).is_err());
+    }
+
+    /// Список впущенных разбирается в хеши ядра ключей; нечитаемая запись
+    /// выбрасывается, а не роняет конфиг — но и не превращается в «пустой
+    /// список = пускаем всех».
+    #[test]
+    fn allow_unstamped_from_drops_unreadable_entries() {
+        let good = hex::encode([0xAB; ADDRESS_LEN]);
+        let cfg: Config = toml::from_str(&format!(
+            "propagation.allow_unstamped_from = [\"{good}\", \"zz\", \"0123\"]"
+        ))
+        .unwrap();
+        let parsed = cfg.propagation.allow_unstamped_hashes();
+        assert_eq!(parsed, vec![[0xAB; ADDRESS_LEN]]);
     }
 
     #[test]
@@ -444,10 +542,10 @@ mod tests {
             toml::from_str("[propagation]\nenabled = true\nenforce_stamps = false").unwrap();
         assert!(cfg.propagation.enabled);
         assert!(!cfg.propagation.enforce_stamps);
-        // partial: только enabled → enforce_stamps дефолт false
+        // partial: только enabled → enforce_stamps дефолт true (PKT-F10b)
         let p: Config = toml::from_str(r#"propagation.enabled = true"#).unwrap();
         assert!(p.propagation.enabled);
-        assert!(!p.propagation.enforce_stamps);
+        assert!(p.propagation.enforce_stamps);
 
         // node_dest_hex: валидный hex → Some(адрес).
         let nd: Config = toml::from_str(

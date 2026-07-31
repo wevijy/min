@@ -439,6 +439,10 @@ async fn run_client(
     );
 
     let mut path_table = PathTable::new();
+    // `PKT-F10b`: политика приёма в propagation-очередь. У `run_client` нет
+    // store'а ⇒ конверт дропается раньше самой проверки, но гейт строится из
+    // того же конфига, что у узла: политика не должна расходиться по путям.
+    let gate = min_node::propagation::PropagationGate::from_config(&cfg.propagation);
     let deadline = if seconds == 0 {
         None
     } else {
@@ -479,6 +483,7 @@ async fn run_client(
                     &path_table,
                     None,
                     true, // FT-net4: background_delivery (CLI без locked-store)
+                    &gate,
                 );
             }
             Ok(Some(IncomingPacket::LinkRequest(_))) => {

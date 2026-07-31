@@ -214,12 +214,19 @@ struct NodeCard {
 /// Харнес политику не навязывает (см. [`SpawnArgs::config_fn`]) — но адреса
 /// destination'ов знает только он, поэтому именно эти два поля дописываются
 /// здесь: `enabled` у ноды и `node_dest_hex` у её клиентов.
+///
+/// **`PKT-F10b`: стоимость PoW в симуляторе принудительно `0`.** Штамп —
+/// работа процессора в РЕАЛЬНОМ времени, а сцена живёт по виртуальным часам:
+/// продуктовые `cost=13` (≈0.9 с ядра на конверт) мерили бы машину, а не сеть.
+/// Механизм при этом исполняется целиком — конверт всё равно `ver=4`, нода всё
+/// равно зовёт `validate_envelope_stamp`; бесплатным становится только перебор.
 fn propagation_wired_config(
     scenario: &Scenario,
     id: NodeId,
     mut config: Config,
     cards: &[NodeCard],
 ) -> Config {
+    config.propagation.stamp_cost = 0;
     let Some(roles) = &scenario.propagation else {
         return config;
     };

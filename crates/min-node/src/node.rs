@@ -128,6 +128,13 @@ struct PendingResourceLink {
     send_id: String,
     outbox_id: i64,
     created_at: tokio::time::Instant,
+    /// `PKT-F10b`: назваться по `LINKIDENTIFY`, как только Link поднимется.
+    /// Ставится ТОЛЬКО для заливки на propagation-ноду при
+    /// `propagation.upload_auth = "identify"` — то есть когда мы сознательно
+    /// меняем анонимность на право не платить PoW. На доставке вложений
+    /// получателю флаг всегда `false`: там имя ничего не покупает, а
+    /// метаданные стоили бы столько же.
+    identify_on_up: bool,
 }
 
 /// PQ-BODY-1 **P2-A.2**: propagation-нода инициировала direct-Link к получателю
@@ -2293,6 +2300,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut nonce_persist_tick = tokio::time::interval(Duration::from_millis(500));
     nonce_persist_tick.tick().await; // skip immediate
 
+    // `PKT-F10b`: политика приёма в propagation-очередь (оплата + потолки)
+    // + разобранный allow-список. Считается один раз на старте: конфиг за
+    // время жизни цикла не меняется, а hex-разбор на каждый конверт был бы
+    // работой на входящем пакете — ровно то, чего анти-спам избегает.
+    let propagation_gate = crate::propagation::PropagationGate::from_config(&config.propagation);
+
     let deadline =
         (seconds > 0).then(|| tokio::time::Instant::now() + Duration::from_secs(seconds));
 
@@ -3587,6 +3600,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     &transport,
                                                                     &events_tx,
                                                                     &mut pending_links,
+                                                                    &config.propagation,
                                                                 )
                                                                 .await;
                                                                 if pushed {
@@ -4758,24 +4772,30 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     .map(|s| s.target_kind)
                                                                                     == Some(link_state::LinkTargetKind::Propagation)
                                                                             {
+                                                                                let policy = propagation_gate
+                                                                                    .for_uploader(link_registry.verified_identity(&link_id));
                                                                                 let stored = crate::propagation::ingest_propagation_envelope(
-                                                                                    &store, &raw, clock.unix_ms_i64(),
+                                                                                    &store, &raw, clock.unix_ms_i64(), policy,
                                                                                 );
                                                                                 tracing::info!(
                                                                                     stored,
                                                                                     "P2-A: propagation envelope via Resource ingested (opaque)"
                                                                                 );
                                                                             } else {
-                                                                            // P3-D: ver=3 PQ офлайн-конверт (0xC0),
+                                                                            // P3-D: PQ офлайн-конверт (0xC0),
                                                                             // доставленный delivery-леном (P2-A.2), —
                                                                             // адресован НАМ. Открываем статич. ML-KEM
                                                                             // dk + долговременным X25519 → LXMF-wire.
+                                                                            // `ver=4` (PKT-F10b) открывается тем же
+                                                                            // кодом: штамп оплачивал вход на ноду, а
+                                                                            // получателю он не нужен и в AEAD не входит.
                                                                             // Иначе это обычный LXMF-Resource (as-is).
                                                                             let lxmf_owned: Option<Vec<u8>> = if raw
                                                                                 .first()
                                                                                 == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
-                                                                                && raw.get(1)
-                                                                                    == Some(&min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER)
+                                                                                && raw.get(1).is_some_and(|v| {
+                                                                                    min_ratchet::offline_envelope::is_offline_envelope_version(*v)
+                                                                                })
                                                                             {
                                                                                 match min_ratchet::offline_envelope::open_offline_envelope(
                                                                                     &me, &offline_dk, &raw,
@@ -4919,6 +4939,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             &data, &mut link_registry,
                                                                             Some(&store), &mut nonce_tracker,
                                                                             clock.unix_ms_i64(),
+                                                                            &propagation_gate,
                                                                         );
                                                                         if let Some((link_id, pubkey64)) =
                                                                             ld_outcome.identified
@@ -5073,6 +5094,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         my_propagation_dest.as_ref().map(|d| &d.hash),
                                                                         &path_table, Some(&store),
                                                                         background_delivery,
+                                                                        &propagation_gate,
                                                                     );
                                                                     for p in outcome.proofs {
                                                                         if let Err(e) = transport.send_to(from, p).await {
@@ -5571,6 +5593,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     link_id,
                                                                                     role: crate::events::LinkRole::Initiator,
                                                                                 });
+                                                                            // `PKT-F10b`: заливка без PoW разрешена только
+                                                                            // тому, кого нода знает по имени, — называемся
+                                                                            // ДО Resource ADV, иначе конверт приедет
+                                                                            // раньше доказательства и будет отвергнут.
+                                                                            if pl.identify_on_up {
+                                                                                match crate::link_state::build_identify_packet(
+                                                                                    link_id, &dk, &me,
+                                                                                ) {
+                                                                                    Ok(pkt) => {
+                                                                                        transport.broadcast(pkt.to_bytes()).await;
+                                                                                        info!(
+                                                                                            link_id = %hex::encode(link_id),
+                                                                                            "PKT-F10b: LINKIDENTIFY отправлен (upload_auth=identify)"
+                                                                                        );
+                                                                                    }
+                                                                                    Err(e) => warn!(error = %e,
+                                                                                        "PKT-F10b: build_identify_packet failed — нода потребует штамп"),
+                                                                                }
+                                                                            }
                                                                             // S4: этот узел — initiator данного Link.
                                                                             let mut rctx = ResourceLinkContext::new(
                                                                                 dk, link_id, crate::events::LinkRole::Initiator,
@@ -7644,6 +7685,7 @@ async fn handle_command<T: Transport>(
                                 send_id: send_id.clone(),
                                 outbox_id,
                                 created_at: tokio::time::Instant::now(),
+                                identify_on_up: false,
                             },
                         );
                         info!(
@@ -9320,6 +9362,7 @@ async fn try_pq_offline_propagation<T: Transport>(
     transport: &T,
     events_tx: &Option<EventSink>,
     pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
+    propagation_cfg: &crate::config::PropagationConfig,
 ) -> bool {
     let ts = clock.unix_secs_f64();
     // Полный 1-1 wire (ttl/reply/вложения) — байт-симметрично secure-single-
@@ -9336,21 +9379,61 @@ async fn try_pq_offline_propagation<T: Transport>(
         &item.files,
     );
 
-    // PQ офлайн-конверт ver=3: hybrid X25519∧ML-KEM к статич. пре-ключу
-    // получателя. Нода видит только dest_hash (routing), token opaque.
+    // PQ офлайн-конверт: hybrid X25519∧ML-KEM к статич. пре-ключу получателя.
+    // Нода видит только dest_hash (routing), token opaque.
+    //
+    // `PKT-F10b`: чем платим за право заливки — работой или именем.
+    // `stamp` (дефолт) — конверт `ver=4` + PoW, мы для ноды анонимны;
+    // `identify` — `ver=3` даром, но нода узнаёт наш ключ (`LINKIDENTIFY`
+    // уходит по установленному Link'у, LP-ветка).
     let recipient_x25519_pub = recipient_pub.encryption_pub_bytes();
-    let envelope = match min_ratchet::offline_envelope::seal_offline_envelope(
-        &recipient,
-        &recipient_x25519_pub,
-        recipient_mlkem_ek,
-        &lxmf_wire,
-    ) {
+    let stamped_upload = propagation_cfg.upload_auth == crate::config::UploadAuth::Stamp;
+    let sealed = if stamped_upload {
+        min_ratchet::offline_envelope::seal_offline_envelope_stamped_body(
+            &recipient,
+            &recipient_x25519_pub,
+            recipient_mlkem_ek,
+            &lxmf_wire,
+        )
+    } else {
+        min_ratchet::offline_envelope::seal_offline_envelope(
+            &recipient,
+            &recipient_x25519_pub,
+            recipient_mlkem_ek,
+            &lxmf_wire,
+        )
+    };
+    let envelope = match sealed {
         Ok(e) => e,
         Err(e) => {
             warn!(send_id = %item.send_id, error = %e,
                 "P3-C.2: seal_offline_envelope failed — honest Failed");
             return false;
         }
+    };
+    // PoW считается секундами и обязан уйти с рантайма: это ровно тот случай,
+    // ради которого существует `spawn_blocking`. Конверт уже собран, поэтому
+    // работа считается по его финальным байтам и хвост дописывается к ним.
+    let envelope = if stamped_upload {
+        let cost = propagation_cfg.stamp_cost;
+        let material = crate::stamp::envelope_stamp_material(&envelope);
+        let stamp = match tokio::task::spawn_blocking(move || {
+            crate::stamp::generate_envelope_stamp(&material, cost)
+        })
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                warn!(send_id = %item.send_id, error = %e,
+                        "P3-C.2: stamp generation join failed — honest Failed");
+                return false;
+            }
+        };
+        let mut stamped = envelope;
+        stamped.extend_from_slice(&stamp);
+        stamped
+    } else {
+        envelope
     };
     if envelope.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
         warn!(send_id = %item.send_id, len = envelope.len(),
@@ -9379,6 +9462,8 @@ async fn try_pq_offline_propagation<T: Transport>(
             send_id: item.send_id.clone(),
             outbox_id: item.outbox_id,
             created_at: tokio::time::Instant::now(),
+            // Не платили работой ⇒ платим именем, иначе нода нас отвергнет.
+            identify_on_up: !stamped_upload,
         },
     );
     info!(
@@ -9529,6 +9614,7 @@ async fn resume_pending_send<T: Transport>(
                     send_id: waiter.send_id.clone(),
                     outbox_id: waiter.outbox_id,
                     created_at: tokio::time::Instant::now(),
+                    identify_on_up: false,
                 },
             );
             info!(
@@ -11170,18 +11256,77 @@ mod tests {
     }
 
     // PQ-BODY-1 P3-C.2: secure establish тайм-аут + известный статич. ML-KEM
-    // пре-ключ получателя → `try_pq_offline_propagation` запечатывает PQ ver=3
+    // пре-ключ получателя → `try_pq_offline_propagation` запечатывает PQ
     // офлайн-конверт и инициирует upload-Link к propagation-ноде. Проверяем:
-    // (1) конверт = ver=3 к получателю B (нода прочитать НЕ может, red-line);
+    // (1) конверт адресован B и нода прочитать его НЕ может (red-line);
     // (2) B со своим статич. dk расшифровывает тело байт-в-байт;
     // (3) выставлен pending_links + broadcast LinkRequest + outbox promoted
     //     (row жив, НЕ mark_dead — fail-closed PQ, а не classic opportunistic).
+    //
+    // `PKT-F10b` добавил вторую ось — чем платим за заливку. Обе руки гоняются
+    // одним телом (`run_pq_offline_propagation`), потому что расходятся они
+    // ровно в двух местах: версия конверта и `identify_on_up`.
     #[tokio::test]
-    async fn pq_offline_propagation_seals_ver3_and_uploads() {
+    async fn pq_offline_propagation_seals_stamped_ver4_by_default() {
+        let (envelope, identify_on_up, broadcasts) =
+            run_pq_offline_propagation(crate::config::PropagationConfig {
+                // Дешёвая работа: тест про механизм, а не про цену перебора.
+                stamp_cost: 4,
+                ..Default::default()
+            })
+            .await;
+
+        assert_eq!(envelope[0], 0xC0, "0xC0 propagation prefix");
+        assert_eq!(
+            envelope[1],
+            min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_STAMPED,
+            "дефолт = платим работой ⇒ ver=4"
+        );
+        assert!(
+            crate::stamp::validate_envelope_stamp(&envelope, 4),
+            "штамп сходится на той стоимости, за которую заплатили"
+        );
+        assert!(
+            !identify_on_up,
+            "заплатили работой ⇒ называться незачем (в этом вся анонимность)"
+        );
+        assert_eq!(broadcasts, 1, "один LinkRequest broadcast");
+    }
+
+    /// `PKT-F10b`, вторая рука: `upload_auth = "identify"` — конверт `ver=3`
+    /// даром, но по поднявшемуся Link'у уйдёт `LINKIDENTIFY`. Флаг ставится
+    /// здесь; отправка самого пакета живёт в LP-ветке `node_loop`.
+    #[tokio::test]
+    async fn pq_offline_propagation_identify_arm_seals_unstamped_ver3() {
+        let (envelope, identify_on_up, _broadcasts) =
+            run_pq_offline_propagation(crate::config::PropagationConfig {
+                upload_auth: crate::config::UploadAuth::Identify,
+                ..Default::default()
+            })
+            .await;
+
+        assert_eq!(
+            envelope[1],
+            min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER,
+            "имя вместо работы ⇒ конверт без штампа"
+        );
+        assert!(
+            identify_on_up,
+            "не платили работой ⇒ обязаны назваться, иначе нода отвергнет"
+        );
+    }
+
+    /// Общее тело обеих рук: возвращает конверт, поставленный pending-Link и
+    /// число broadcast'ов. Проверки, не зависящие от способа оплаты (адресат,
+    /// расшифровка получателем, судьба outbox-строки), сделаны здесь — иначе
+    /// они разъехались бы между руками.
+    async fn run_pq_offline_propagation(
+        propagation_cfg: crate::config::PropagationConfig,
+    ) -> (Vec<u8>, bool, usize) {
         use super::{try_pq_offline_propagation, PendingResourceLink, PendingSecureSend};
         use crate::clock::Clock;
         use min_identity::{Destination, PrivateIdentity};
-        use min_ratchet::offline_envelope::{open_offline_envelope, OFFLINE_ENVELOPE_VER};
+        use min_ratchet::offline_envelope::open_offline_envelope;
         use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
         use min_store::Store;
         use min_transport::{Transport, TransportAddr, TransportEvent};
@@ -11259,27 +11404,24 @@ mod tests {
             &transport,
             &None,
             &mut pending_links,
+            &propagation_cfg,
         )
         .await;
         assert!(pushed, "helper вернул true (пре-ключ известен → PQ upload)");
 
         // Ровно один pending Resource-Link под upload.
         assert_eq!(pending_links.len(), 1, "один pending upload-Link");
-        let envelope = pending_links.values().next().unwrap().lxmf_wire.clone();
-
-        // Конверт = ver=3 PQ офлайн (0xC0 prefix), маршрут = B.
-        assert_eq!(envelope[0], 0xC0, "0xC0 propagation prefix");
-        assert_eq!(envelope[1], OFFLINE_ENVELOPE_VER, "ver=3 PQ офлайн-конверт");
+        let pending_link = pending_links.values().next().unwrap();
+        let envelope = pending_link.lxmf_wire.clone();
+        let identify_on_up = pending_link.identify_on_up;
 
         // Нода C прочитать НЕ может (нет B's dk) — структурно; B может.
+        // Открывается и `ver=3`, и `ver=4`: штамп в AEAD-хвост не входит.
         let (got_dest, body) =
             open_offline_envelope(&bob, &bob_dk, &envelope).expect("B расшифровывает конверт");
         assert_eq!(got_dest, bob_dest, "конверт адресован B");
         let parsed = min_lxmf::parse(&body).expect("тело = валидный подписанный LXMF");
         assert_eq!(parsed.content, b"offline PQ body", "контент байт-в-байт");
-
-        // Транспорт получил ровно один broadcast = LinkRequest к prop-ноде.
-        assert_eq!(sent.lock().unwrap().len(), 1, "один LinkRequest broadcast");
 
         // Outbox-row промоутнут в in_flight (жив, НЕ mark_dead).
         let pending = store.outbox_list_pending(2_000_000_000_000, 10).unwrap();
@@ -11287,6 +11429,9 @@ mod tests {
             pending.iter().all(|e| e.id != outbox_id),
             "row ушёл из pending в in_flight (durability до LP)"
         );
+
+        let broadcasts = sent.lock().unwrap().len();
+        (envelope, identify_on_up, broadcasts)
     }
 
     /// PKT-F9, половина первая: **отказ upload-плеча не убивает строку
