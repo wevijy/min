@@ -100,8 +100,15 @@ pub const SAME_HOPS_RELAY_GAP: Duration = Duration::from_millis(500);
 pub const ANNOUNCE_RELAY_MEMORY_TTL: Duration = Duration::from_secs(60);
 
 /// SIM-FIND-10: TTL записи обратного пути. Покрывает окно ожидания LP
-/// инициатором (`RATCHET_LINK_TTL` = 10s) и окно ожидания delivery-proof
-/// отправителем (30s) с запасом на очереди.
+/// инициатором и окно ожидания delivery-proof отправителем (30s).
+///
+/// `PKT-F16`: окно ожидания LP перестало быть одним числом — оно растёт по
+/// расстоянию до адресата, — и эта константа стала его ПОТОЛКОМ
+/// (`link_budget::LINK_PROOF_WAIT_MAX`), а не величиной «с запасом». Иначе и
+/// быть не может: LP, вернувшийся к релею с истёкшей записью, дропается, то
+/// есть ждать его дольше здешнего TTL значит ждать пакет, которому уже некуда
+/// приехать. Инвариант сторожит
+/// `node::lr_retransmit_tests::reverse_path_ttl_outlives_answer_windows`.
 pub const REVERSE_PATH_TTL: Duration = Duration::from_secs(30);
 
 /// SIM-FIND-10: предел записей обратной таблицы. Flood LR/Data от чужого узла

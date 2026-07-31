@@ -120,7 +120,8 @@ enum PathPhase {
 /// R4b-integ: исходящий direct-Link инициирован под крупное вложение,
 /// ждём `LinkProof` с нашим `expected_link_id`. По LP →
 /// `complete_initiated_link` → `start_send` Resource. TTL
-/// [`RESOURCE_LINK_TTL`]: LP не пришёл → honest `Failed` (НЕ висим).
+/// [`RESOURCE_LINK_TTL_BASE`] и дальше по хопам: LP не пришёл → honest
+/// `Failed` (НЕ висим).
 struct PendingResourceLink {
     pending: crate::link_initiator::PendingLink,
     /// Raw signed-LXMF (`build_with_attachments`) — тело Resource.
@@ -128,6 +129,11 @@ struct PendingResourceLink {
     send_id: String,
     outbox_id: i64,
     created_at: tokio::time::Instant,
+    /// `PKT-F16`: сколько ждём LP именно этому адресату —
+    /// [`crate::link_budget::link_proof_wait`] от его расстояния в хопах.
+    /// Поле, а не константа: у соседа и у пира через десять ретрансляторов
+    /// бюджеты разные, а карта одна.
+    lp_wait: Duration,
     /// `PKT-F10b`: назваться по `LINKIDENTIFY`, как только Link поднимется.
     /// Ставится ТОЛЬКО для заливки на propagation-ноду при
     /// `propagation.upload_auth = "identify"` — то есть когда мы сознательно
@@ -153,12 +159,18 @@ struct PendingDeliveryLink {
     transient_id: Vec<u8>,
     dest_hash: [u8; ADDRESS_LEN],
     created_at: tokio::time::Instant,
+    /// `PKT-F16`: см. [`PendingResourceLink::lp_wait`].
+    lp_wait: Duration,
 }
 
-/// R4b-integ: TTL ожидания `LinkProof` для инициированного Resource-
+/// R4b-integ: **пол** окна ожидания `LinkProof` для инициированного Resource-
 /// Link. Урок G1/G2 live_links — без GC `pending_links` копился бы
 /// при недостижимом пире. Config-вынос = YAGNI (advisor).
-const RESOURCE_LINK_TTL: Duration = Duration::from_secs(10);
+///
+/// `PKT-F16`: это больше не весь бюджет, а его нижняя граница. Фактическое
+/// окно считает [`crate::link_budget::link_proof_wait`] по расстоянию до
+/// адресата и кладёт в `PendingResourceLink::lp_wait`.
+const RESOURCE_LINK_TTL_BASE: Duration = Duration::from_secs(10);
 
 /// A-S4c2: исходящий direct-Link инициирован под PQXDH→MLS handshake
 /// (отдельная map от `pending_links`, потому что post-LP-action разный —
@@ -182,6 +194,8 @@ struct PendingRatchetLink {
     /// SIM-FIND-6: сколько backoff-ретрансмитов уже сделано (см.
     /// [`lr_retransmit_due`]). Announce-ре-send (SIM-FIND-9) НЕ инкрементит.
     attempts: u32,
+    /// `PKT-F16`: см. [`PendingResourceLink::lp_wait`].
+    lp_wait: Duration,
 }
 
 /// A-S1 S3c: snapshot+version persisted-сессии, захваченные на send-side при
@@ -193,8 +207,10 @@ struct RatchetRestorePending {
     version: u64,
 }
 
-/// A-S4c2: TTL ожидания LP для ratchet-Link. Симметрично [`RESOURCE_LINK_TTL`].
-const RATCHET_LINK_TTL: Duration = Duration::from_secs(10);
+/// A-S4c2: **пол** окна ожидания LP для ratchet-Link. Симметрично
+/// [`RESOURCE_LINK_TTL_BASE`], и по той же причине пол, а не весь бюджет
+/// (`PKT-F16`): фактическое окно — [`crate::link_budget::link_proof_wait`].
+const RATCHET_LINK_TTL_BASE: Duration = Duration::from_secs(10);
 
 /// SIM-FIND-9: минимальный зазор между announce-триггерными ре-send'ами
 /// одного in-flight LR (одна волна announce прилетает копиями через
@@ -226,11 +242,19 @@ const MAX_BLOCKED_SENDS_PER_PEER: usize = 8;
 const KP_REQ_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// SIM-FIND-6: база backoff'а LR-ретрансмита (1s/2s/4s, сумма 7s <
-/// [`RATCHET_LINK_TTL`]=10s — все попытки внутри LP-окна). Establishment-
+/// [`RATCHET_LINK_TTL_BASE`]=10s — все попытки внутри LP-окна). Establishment-
 /// цепочка без ретрансмита теряла сессию на 10-30s от одного дропа LR/LP
 /// (LP лечится тем же ре-LR: responder идемпотентен, SIM-FIND-4). ИНВАРИАНТ:
 /// строго БОЛЬШЕ `relay::SAME_HOPS_RELAY_GAP` (500ms) — см. там же.
-const RATCHET_LR_RETRANSMIT_BASE: Duration = Duration::from_secs(1);
+///
+/// `PKT-F16`: расписание НЕ масштабируется по хопам, только окно. У RNS
+/// ретрансмита LR нет вовсе, взять величину неоткуда, а лишние пакеты на
+/// забитой сцене — измеренный вред (`SIM-FIND-13-S3`: «умереть рано и дёшево»
+/// против «умереть поздно и дорого»). Дальний пир получает больше ВРЕМЕНИ, а
+/// не больше передач. Инвариант «backoff помещается в окно при любом
+/// расстоянии» сторожит
+/// `link_budget::tests::lr_retransmit_budget_fits_any_distance`.
+pub(crate) const RATCHET_LR_RETRANSMIT_BASE: Duration = Duration::from_secs(1);
 /// SIM-FIND-6: максимум LR-ретрансмитов на один pending-Link.
 const RATCHET_LR_MAX_ATTEMPTS: u32 = 3;
 
@@ -292,7 +316,19 @@ const SECURE_FLUSH_TICK_MS: u64 = 250;
 /// PQ-BODY-1 P1b: сколько ждём Established, прежде чем снять запись из RAM.
 /// Покрывает оба пути авто-establish (HIT direct-Link + MISS
 /// path-resolve→Link); > суммы [`RATCHET_ESTABLISH_PATH_TTL`] (path) и
-/// [`RATCHET_LINK_TTL`] (LP), чтобы не отсечь легитимный медленный handshake.
+/// [`RATCHET_LINK_TTL_BASE`] (LP), чтобы не отсечь легитимный медленный
+/// handshake.
+///
+/// ⚠️ `PKT-F16`: **для дальнего пира эта арифметика больше не сходится, и это
+/// осознанно.** Окно ожидания LP теперь растёт по хопам (до
+/// [`crate::link_budget::LINK_PROOF_WAIT_MAX`] = 30 с), поэтому
+/// 15 с (path) + 30 с (LP) > 30 с (это окно) — у пира дальше четырёх хопов,
+/// путь к которому пришлось резолвить, запись снимется раньше, чем истечёт
+/// его собственное окно LP. Потерей это не является по той же причине, что
+/// и абзацем ниже: строка остаётся в долговременной очереди `MSGR-DELIVERY` и
+/// уходит следующим тиком. Поднимать порог здесь НЕЛЬЗЯ без нового замера —
+/// плоский подъём до 60 с уже мерили и отвергли (см. там же), а плата за него
+/// — plaintext-тела в НЕограниченной RAM-карте.
 ///
 /// ⚠️ `SIM-FIND-13-S3`: **эта арифметика НЕ покрывает первый контакт.** С A4/A5
 /// перед handshake встала подтяжка бандла (до
@@ -1930,6 +1966,15 @@ pub struct Metrics {
     /// Пара к [`Self::pq_bundle_parts_discarded`]: их отношение и есть ответ на
     /// «почти собранные 7 КБ» — 0.9 подтвердил бы посылку, 0.05 опроверг бы.
     pub pq_bundle_parts_expected: AtomicU64,
+    /// `PKT-F16`: окна ожидания `LinkProof`, истёкшие впустую (все три карты
+    /// инициированных Link'ов — ratchet, Resource-заливка, доставка с ноды).
+    ///
+    /// Счётчик отвечает на вопрос «сработал ли механизм», отдельно от вопроса
+    /// «помогло ли это доставке» — тот же приём, что `resource_retransmits` у
+    /// `PKT-F7` и `pq_*` у `SIM-FIND-13`. Без него масштабирование окна по
+    /// хопам нечем ни подтвердить, ни опровергнуть: наружу истёкшее окно
+    /// выглядит как «сообщение не дошло», ровно как потеря.
+    pub link_proof_timeout: AtomicU64,
 }
 
 impl Metrics {
@@ -1960,6 +2005,7 @@ impl Metrics {
                 .load(Ordering::Relaxed),
             pq_bundle_parts_discarded: self.pq_bundle_parts_discarded.load(Ordering::Relaxed),
             pq_bundle_parts_expected: self.pq_bundle_parts_expected.load(Ordering::Relaxed),
+            link_proof_timeout: self.link_proof_timeout.load(Ordering::Relaxed),
         }
     }
 }
@@ -1991,6 +2037,8 @@ pub struct MetricsSnapshot {
     pub pq_bundle_pull_timeout_transfer: u64,
     pub pq_bundle_parts_discarded: u64,
     pub pq_bundle_parts_expected: u64,
+    /// `PKT-F16` (см. одноимённое поле [`Metrics`]).
+    pub link_proof_timeout: u64,
 }
 
 #[derive(Clone)]
@@ -2132,6 +2180,13 @@ impl EventSink {
                     .fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+
+    /// `PKT-F16`: окно ожидания `LinkProof` истекло впустую.
+    pub fn note_link_proof_timeout(&self) {
+        self.metrics
+            .link_proof_timeout
+            .fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -3053,21 +3108,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 }
 
                                                 // R4b-integ: pending_links TTL — LP не пришёл за
-                                                // RESOURCE_LINK_TTL → honest Failed (НЕ висим вечно;
-                                                // урок G1/G2 live_links).
+                                                // `lp_wait` → honest Failed (НЕ висим вечно;
+                                                // урок G1/G2 live_links). PKT-F16: окно своё у
+                                                // каждой записи, по расстоянию до адресата.
                                                 let now = tokio::time::Instant::now();
                                                 let expired: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_links
                                                     .iter()
                                                     .filter(|(_, pl)| {
-                                                        now.duration_since(pl.created_at) > RESOURCE_LINK_TTL
+                                                        now.duration_since(pl.created_at) > pl.lp_wait
                                                     })
                                                     .map(|(k, _)| *k)
                                                     .collect();
                                                 for link_id in expired {
                                                     if let Some(pl) = pending_links.remove(&link_id) {
+                                                        if let Some(sink) = events_tx.as_ref() {
+                                                            sink.note_link_proof_timeout();
+                                                        }
                                                         info!(
                                                             send_id = %pl.send_id,
                                                             link_id = %hex::encode(link_id),
+                                                            waited_s = pl.lp_wait.as_secs(),
                                                             "R4b-integ: LinkProof timeout → отправка не удалась"
                                                         );
                                                         // PKT-F9: строку очереди этот исход НЕ хоронит.
@@ -3082,21 +3142,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     }
                                                 }
                                                 // P2-A.2: pending_delivery_links TTL — получатель не
-                                                // прислал LP за RESOURCE_LINK_TTL → дропаем Link. Конверт
+                                                // прислал LP за `lp_wait` → дропаем Link. Конверт
                                                 // ОСТАЁТСЯ в propagation-store (ретрай на след. announce);
                                                 // нет outbox — нет Failed-эмита (мы relay, не sender).
                                                 let expired_dl: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_delivery_links
                                                     .iter()
                                                     .filter(|(_, dl)| {
-                                                        now.duration_since(dl.created_at) > RESOURCE_LINK_TTL
+                                                        now.duration_since(dl.created_at) > dl.lp_wait
                                                     })
                                                     .map(|(k, _)| *k)
                                                     .collect();
                                                 for link_id in expired_dl {
                                                     if let Some(dl) = pending_delivery_links.remove(&link_id) {
+                                                        if let Some(sink) = events_tx.as_ref() {
+                                                            sink.note_link_proof_timeout();
+                                                        }
                                                         info!(
                                                             tid = %hex::encode(&dl.transient_id),
                                                             link_id = %hex::encode(link_id),
+                                                            waited_s = dl.lp_wait.as_secs(),
                                                             "P2-A.2: delivery LinkProof timeout → drop Link (envelope retained)"
                                                         );
                                                     }
@@ -3235,12 +3299,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 let expired_rl: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_ratchet_links
                                                     .iter()
                                                     .filter(|(_, prl)| {
-                                                        now.duration_since(prl.created_at) > RATCHET_LINK_TTL
+                                                        now.duration_since(prl.created_at) > prl.lp_wait
                                                     })
                                                     .map(|(k, _)| *k)
                                                     .collect();
                                                 for link_id in expired_rl {
                                                     if let Some(prl) = pending_ratchet_links.remove(&link_id) {
+                                                        if let Some(sink) = events_tx.as_ref() {
+                                                            sink.note_link_proof_timeout();
+                                                        }
+                                                        tracing::debug!(
+                                                            dest = %hex::encode(prl.peer_dest_hash),
+                                                            waited_s = prl.lp_wait.as_secs(),
+                                                            restore = prl.restore.is_some(),
+                                                            "PKT-F16: окно ожидания LinkProof истекло"
+                                                        );
                                                         if prl.restore.is_some() {
                                                             // A-S1 S3c: restore-LR не получил LP — у responder'а нет
                                                             // matching persisted state (wiped / vanilla peer) и он
@@ -3255,6 +3328,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         dest = %hex::encode(prl.peer_dest_hash),
                                                                         "A-S1 S3c: restore-LR timeout → vanilla BUNDLE fallback"
                                                                     );
+                                                                    let hops = crate::link_budget::hops_to(
+                                                                        &prl.peer_dest_hash,
+                                                                        Some(&path_table),
+                                                                        Some(&store),
+                                                                    );
                                                                     initiate_ratchet_link(
                                                                         prl.peer_dest_hash,
                                                                         recipient_pub,
@@ -3265,6 +3343,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         &events_tx,
                                                                         &mut store,
                                                                         false,
+                                                                        hops,
                                                                     )
                                                                     .await;
                                                                 }
@@ -3484,8 +3563,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // SendLxmfSecure). (2) записи старше SECURE_SEND_ESTABLISH_TTL и
                                                 // всё ещё не Established → Failed + outbox mark_dead (establish не
                                                 // случился за окно; fail-closed, НЕТ opportunistic-fallback для
-                                                // тела 1-1). TTL(30s) > path(15s)+LP(10s), поэтому покрывает и
-                                                // restore→vanilla fallback-ретрай (даём handshake'у дозреть).
+                                                // тела 1-1). TTL(30s) > path(15s)+LP(10s у СОСЕДА), поэтому
+                                                // покрывает и restore→vanilla fallback-ретрай (даём handshake'у
+                                                // дозреть). PKT-F16: у дальнего пира окно LP растёт по хопам и
+                                                // сумма перестаёт помещаться — см. док SECURE_SEND_ESTABLISH_TTL.
                                                 if !pending_secure_send.is_empty() {
                                                     let ready: Vec<[u8; ADDRESS_LEN]> = pending_secure_send
                                                         .keys()
@@ -6131,7 +6212,12 @@ async fn initiate_ratchet_link<T: Transport>(
     // при await внутри node_loop. `&mut Store` Send (Store: Send).
     store: &mut min_store::Store,
     allow_restore: bool,
+    // `PKT-F16`: расстояние до адресата в хопах (`link_budget::hops_to`).
+    // Считает вызывающий: у него на руках свежая RAM-таблица путей, сюда же
+    // приезжает только store.
+    hops: Option<u8>,
 ) {
+    let lp_wait = crate::link_budget::link_proof_wait(RATCHET_LINK_TTL_BASE, hops);
     // A-S1 S3c: если есть persisted MLS-session с пиром — пробуем resume без
     // BUNDLE через restore-LR (epoch+fingerprint marker). Responder через
     // `resolve_restore_marker` ищет match; нет match'а → silent-drop → нет LP
@@ -6169,12 +6255,15 @@ async fn initiate_ratchet_link<T: Transport>(
                         lr_wire,
                         last_lr_sent: sent_at,
                         attempts: 0,
+                        lp_wait,
                     },
                 );
                 info!(
                     dest = %hex::encode(dest_hash),
                     link_id = %hex::encode(expected_link_id),
                     epoch = fp.epoch,
+                    hops = ?hops,
+                    lp_wait_s = lp_wait.as_secs(),
                     "A-S1 S3c: secure session → restore-Link initiated (resume on match)"
                 );
                 return;
@@ -6232,11 +6321,14 @@ async fn initiate_ratchet_link<T: Transport>(
             lr_wire,
             last_lr_sent: sent_at,
             attempts: 0,
+            lp_wait,
         },
     );
     info!(
         dest = %hex::encode(dest_hash),
         link_id = %hex::encode(expected_link_id),
+        hops = ?hops,
+        lp_wait_s = lp_wait.as_secs(),
         "A-S4c2: secure session → direct-Link initiated"
     );
 }
@@ -6355,6 +6447,8 @@ async fn begin_secure_establish<T: Transport>(
 ) -> SecureEstablishStart {
     match pq_readiness(&dest_hash, path_table, store) {
         PqReadiness::Bound(recipient_pub) => {
+            // `PKT-F16`: расстояние читается здесь, где RAM-таблица под рукой.
+            let hops = crate::link_budget::hops_to(&dest_hash, Some(path_table), Some(store));
             initiate_ratchet_link(
                 dest_hash,
                 recipient_pub,
@@ -6365,6 +6459,7 @@ async fn begin_secure_establish<T: Transport>(
                 events_tx,
                 store,
                 allow_restore,
+                hops,
             )
             .await;
             SecureEstablishStart::RatchetLink
@@ -7695,6 +7790,14 @@ async fn handle_command<T: Transport>(
                                 send_id: send_id.clone(),
                                 outbox_id,
                                 created_at: tokio::time::Instant::now(),
+                                lp_wait: crate::link_budget::link_proof_wait(
+                                    RESOURCE_LINK_TTL_BASE,
+                                    crate::link_budget::hops_to(
+                                        &recipient_hash,
+                                        Some(path_table),
+                                        Some(store),
+                                    ),
+                                ),
                                 identify_on_up: false,
                             },
                         );
@@ -9472,6 +9575,13 @@ async fn try_pq_offline_propagation<T: Transport>(
             send_id: item.send_id.clone(),
             outbox_id: item.outbox_id,
             created_at: tokio::time::Instant::now(),
+            // `PKT-F16`: Link идёт к propagation-НОДЕ, поэтому и расстояние
+            // берём до неё, а не до получателя. RAM-таблицы тут нет — только
+            // строка на диске, которую пишет тот же приём announce.
+            lp_wait: crate::link_budget::link_proof_wait(
+                RESOURCE_LINK_TTL_BASE,
+                crate::link_budget::hops_to(&node_dest, None, Some(store)),
+            ),
             // Не платили работой ⇒ платим именем, иначе нода нас отвергнет.
             identify_on_up: !stamped_upload,
         },
@@ -9624,6 +9734,12 @@ async fn resume_pending_send<T: Transport>(
                     send_id: waiter.send_id.clone(),
                     outbox_id: waiter.outbox_id,
                     created_at: tokio::time::Instant::now(),
+                    // `PKT-F16`: путь только что резолвился path-request'ом —
+                    // значит визитка адресата уже легла на диск вместе с `hops`.
+                    lp_wait: crate::link_budget::link_proof_wait(
+                        RESOURCE_LINK_TTL_BASE,
+                        crate::link_budget::hops_to(&dest_hash, None, Some(store)),
+                    ),
                     identify_on_up: false,
                 },
             );
@@ -9768,6 +9884,12 @@ async fn deliver_propagation_queue<T: Transport>(
                 transient_id: entry.transient_id.clone(),
                 dest_hash,
                 created_at: tokio::time::Instant::now(),
+                // `PKT-F16`: доставка идёт с ноды получателю — расстояние до
+                // него нода знает из его же announce, который её и разбудил.
+                lp_wait: crate::link_budget::link_proof_wait(
+                    RESOURCE_LINK_TTL_BASE,
+                    crate::link_budget::hops_to(&dest_hash, None, Some(store)),
+                ),
             },
         );
         info!(
@@ -11798,9 +11920,16 @@ mod lr_retransmit_tests {
     /// SIM-FIND-10: обратный путь должен переживать окно ожидания ответа —
     /// иначе LP/Proof придут к релею с уже истёкшей записью и будут
     /// дропнуты вместо доставки.
+    ///
+    /// `PKT-F16`: сторожим не базис, а **максимум** окна — с масштабированием
+    /// по хопам оно больше не одно число. Это же и есть вторая причина, по
+    /// которой потолок [`crate::link_budget::LINK_PROOF_WAIT_MAX`] существует:
+    /// ждать LP дольше, чем у релея живёт запись обратного пути, значит ждать
+    /// пакет, который уже некуда вернуть.
     #[test]
     fn reverse_path_ttl_outlives_answer_windows() {
-        assert!(crate::relay::REVERSE_PATH_TTL >= RATCHET_LINK_TTL);
+        assert!(crate::relay::REVERSE_PATH_TTL >= crate::link_budget::LINK_PROOF_WAIT_MAX);
+        assert!(crate::relay::REVERSE_PATH_TTL >= RATCHET_LINK_TTL_BASE);
         assert!(
             crate::relay::REVERSE_PATH_TTL
                 >= Duration::from_secs(crate::config::DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS)

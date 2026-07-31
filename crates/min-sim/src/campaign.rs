@@ -179,6 +179,10 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         "node.pq_parts_expected",
         sum(|s| s.pq_bundle_parts_expected),
     );
+    // PKT-F16: окна ожидания LinkProof, истёкшие впустую. Отделяет «дальний
+    // handshake отвалился по дедлайну» от «пакет потерялся» — снаружи оба
+    // выглядят одинаково, а лечатся по-разному.
+    put("node.lp_timeout", sum(|s| s.link_proof_timeout));
 
     // Средняя степень узла: для геометрических сценариев это и есть
     // плотность толпы — без неё точки развёртки по площади нечитаемы.
