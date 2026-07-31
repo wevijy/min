@@ -181,3 +181,39 @@ pub const STATUS_FAILED: u8 = 0x07;
 pub const STATUS_CORRUPT: u8 = 0x08;
 /// `REJECTED` — псевдоним `NONE` (`Resource.py:152`).
 pub const STATUS_REJECTED: u8 = STATUS_NONE;
+
+#[cfg(test)]
+mod tests {
+    use min_packet::mtu;
+
+    /// `PKT-F12`. Деривация [`super::SDU`] выше — RNS-овская: 16-байтовый
+    /// адрес (`HEADER_MINSIZE = 19`), `TOKEN_OVERHEAD = 48` (AES-CBC
+    /// iv+hmac) и выравнивание по блоку AES-128. Ни одно из трёх у нас не
+    /// действует: адрес 24 байта, на проводе XChaCha20-Poly1305 без
+    /// выравнивания. Свой бюджет — `min_packet::mtu::LINK_MDU`.
+    ///
+    /// Тест НЕ чинит `SDU` (нарезка живого PQ-бандла — чужая работа), он
+    /// переводит расхождение из прозы в число: part'а хватает ровно до
+    /// первого релея, после которого он выходит за MTU.
+    #[test]
+    fn sdu_is_wider_than_our_own_link_budget() {
+        assert_eq!(super::SDU, 431);
+        assert_eq!(mtu::LINK_MDU, 414);
+
+        // Своим (HEADER_1) part влезает — с запасом в 8 байт.
+        let own = mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD + super::SDU;
+        assert_eq!(own, 492);
+        assert!(own <= mtu::MTU - mtu::IFAC_MIN_SIZE);
+
+        // Транзитный узел дописывает transport_id — и выводит за MTU.
+        let relayed = own + mtu::RELAY_GROWTH;
+        assert_eq!(relayed, 516);
+        assert!(relayed > mtu::MTU);
+
+        // Условие, при котором находка закрыта.
+        assert_eq!(
+            mtu::LINK_MDU + mtu::HEADER_MAXSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD,
+            mtu::MTU - mtu::IFAC_MIN_SIZE
+        );
+    }
+}

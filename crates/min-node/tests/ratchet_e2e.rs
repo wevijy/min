@@ -304,7 +304,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     // честный `Failed` (Resource-over-secure-Link carry), НЕ тихий
     // opportunistic-fallback. encrypt_app НЕ зовётся ⇒ ratchet не advance'ится
     // (шаг 7 уже прошёл; если бы гейт был ПОСЛЕ encrypt — здесь был бы desync).
-    let big_image = vec![0xABu8; 1024]; // wire >> OPPORTUNISTIC_LXMF_MAX (440)
+    let big_image = vec![0xABu8; 1024]; // wire >> SECURE_BODY_LXMF_MAX (440)
     cmd_tx
         .send(NodeCommand::SendLxmfSecure {
             send_id: "secure-big".to_string(),

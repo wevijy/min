@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// ~200 KB детерминированное псевдослучайное «изображение» —
-/// заведомо > `OPPORTUNISTIC_LXMF_MAX` (440) ⇒ не влезает в secure single-
+/// заведомо > `SECURE_BODY_LXMF_MAX` (440) ⇒ не влезает в secure single-
 /// packet ⇒ P1b early size-gate → fail-closed carry (Resource-over-secure-Link).
 fn make_image(seed: u32, len: usize) -> Vec<u8> {
     let mut v = vec![0u8; len];

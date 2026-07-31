@@ -18,6 +18,7 @@ use thiserror::Error;
 
 use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
 use crate::link::LINK_ID_LEN;
+use crate::mtu;
 
 pub const CONTEXT_NONE: u8 = 0x00;
 /// A-S4c2 (Min-extension, НЕ RNS): DataPacket-over-Link с этим context
@@ -192,6 +193,27 @@ impl DataPacket {
         out
     }
 
+    /// [`Self::to_bytes`] с проверкой размерного бюджета — аналог
+    /// `RNS.Packet.pack()`, который заканчивается `raise IOError` при
+    /// `len(raw) > MTU` (`Packet.py:235`).
+    ///
+    /// Бюджет разный по роли пакета, и это не придирка: свой (HEADER_1) пакет
+    /// обязан влезть ПОСЛЕ того, как транзитный узел допишет в него
+    /// `transport_id` — иначе за MTU его выведем не мы, а первый же релей.
+    /// Отрелеенный (HEADER_2) меряется прямо по [`mtu::MTU`].
+    ///
+    /// Вызывать вместо [`Self::to_bytes`] стоит там, где превышение — ошибка
+    /// отправителя, а не факт для лога; кто как поступает, решает вызывающий
+    /// (`min_node::sender`).
+    pub fn to_bytes_checked(&self) -> Result<Vec<u8>, mtu::OversizeError> {
+        let wire = self.to_bytes();
+        match self.transport_id {
+            None => mtu::ensure_relayable(&wire)?,
+            Some(_) => mtu::ensure_within_mtu(&wire)?,
+        }
+        Ok(wire)
+    }
+
     /// Парсить wire-байты. Принимаются HEADER_1 и HEADER_2 (без ratchet).
     ///
     /// Ширина адресного поля берётся из `destination_type` во flags — он
@@ -329,6 +351,44 @@ mod tests {
         assert_eq!(bytes[0], 0x00);
         assert_eq!(bytes[1], 0); // hops
         assert_eq!(bytes[PRE_TARGET_LEN + ADDRESS_LEN], CONTEXT_NONE);
+    }
+
+    /// Граница `to_bytes_checked` у originator'а — та, за которой релей
+    /// выводит пакет из MTU, а не сам MTU.
+    #[test]
+    fn to_bytes_checked_stops_at_the_relay_safe_budget() {
+        let fits = mtu::ORIGINATOR_WIRE_MAX - mtu::HEADER_MINSIZE_SINGLE;
+        let pkt = DataPacket::new([0x11; ADDRESS_LEN], dummy_token(fits), CONTEXT_NONE);
+        assert_eq!(
+            pkt.to_bytes_checked().unwrap().len(),
+            mtu::ORIGINATOR_WIRE_MAX
+        );
+
+        let over = DataPacket::new([0x11; ADDRESS_LEN], dummy_token(fits + 1), CONTEXT_NONE);
+        assert_eq!(
+            over.to_bytes_checked(),
+            Err(mtu::OversizeError {
+                len: mtu::ORIGINATOR_WIRE_MAX + 1,
+                max: mtu::ORIGINATOR_WIRE_MAX,
+            })
+        );
+        // to_bytes остаётся без проверки намеренно: релей и тесты собирают
+        // буфер, не спрашивая разрешения.
+        assert_eq!(over.to_bytes().len(), mtu::ORIGINATOR_WIRE_MAX + 1);
+    }
+
+    /// Отрелеенный пакет меряется по MTU: тот же payload, что прошёл у
+    /// originator'а, у транзитного узла уже на границе.
+    #[test]
+    fn relayed_packet_is_measured_against_mtu_not_the_relay_budget() {
+        let payload = mtu::ORIGINATOR_WIRE_MAX - mtu::HEADER_MINSIZE_SINGLE;
+        let mut pkt = DataPacket::new([0x11; ADDRESS_LEN], dummy_token(payload), CONTEXT_NONE);
+        pkt.transport_id = Some([0x22; ADDRESS_LEN]);
+        assert_eq!(pkt.to_bytes_checked().unwrap().len(), mtu::MTU - 1);
+
+        let mut over = DataPacket::new([0x11; ADDRESS_LEN], dummy_token(payload + 1), CONTEXT_NONE);
+        over.transport_id = Some([0x22; ADDRESS_LEN]);
+        assert!(over.to_bytes_checked().is_err());
     }
 
     #[test]

@@ -6,8 +6,9 @@
 
 use min_crypto::encrypt as identity_encrypt;
 use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN, TRUNCATED_HASH_LEN};
-use min_packet::{compute_packet_hash, DataPacket, CONTEXT_NONE};
+use min_packet::{compute_packet_hash, mtu, DataPacket, CONTEXT_NONE};
 use thiserror::Error;
+use tracing::warn;
 
 #[derive(Debug, Error)]
 pub enum SenderError {
@@ -15,6 +16,58 @@ pub enum SenderError {
     /// `compute_packet_hash` — индикатор внутреннего бага кодировщика.
     #[error("compute_packet_hash failed: wire-buffer too short")]
     ShortBuffer,
+    /// Пакет не влезает в размерный бюджет (`min_packet::mtu`). До `PKT-F12`
+    /// этот исход возвращался как [`SenderError::ShortBuffer`] — единственная
+    /// ошибка, которая у сборщика была; лог утверждал ровно противоположное
+    /// тому, что случилось.
+    #[error("packet {len} B exceeds MTU budget {max} B")]
+    Oversize { len: usize, max: usize },
+}
+
+impl From<mtu::OversizeError> for SenderError {
+    fn from(e: mtu::OversizeError) -> Self {
+        SenderError::Oversize {
+            len: e.len,
+            max: e.max,
+        }
+    }
+}
+
+/// Собрать wire + packet_hash, **уронив** отправку при превышении бюджета.
+/// Для путей, у которых превышение уже есть штатный исход (крупное вложение →
+/// Resource-over-Link).
+fn pack_checked(packet: &DataPacket) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
+    let wire = packet.to_bytes_checked()?;
+    let hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
+    Ok((wire, hash))
+}
+
+/// Собрать wire + packet_hash, **зафиксировав** превышение бюджета в логе.
+///
+/// Почему не ошибка. Бюджет замерен, а не выведен: под SINGLE-конвертом на
+/// текст остаётся ≈248 байт (`opportunistic_text_budget_is_measured`), под
+/// MLS-over-Link — ≈141 (`ratchet_session::secure_path_overhead_is_measured`).
+/// Уронить отправку на этой границе значит отказать пользователю в обычном
+/// сообщении на пару абзацев — цена заведомо выше, чем у лишнего BLE-фрагмента
+/// (на TCP/UDP её нет вовсе: там пакет крупнее 500 Б проходит целиком).
+/// Поэтому здесь превышение становится ВИДИМЫМ, а решение «резать текст
+/// Resource'ом либо поднять MTU» остаётся за протоколом, не за сборщиком.
+fn pack_observed(
+    packet: &DataPacket,
+    path: &'static str,
+) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
+    let wire = packet.to_bytes();
+    if let Err(e) = mtu::ensure_relayable(&wire) {
+        warn!(
+            path,
+            len = e.len,
+            budget = e.max,
+            "PKT-F12: исходящий пакет за размерным бюджетом — переживёт TCP/UDP, \
+             но на BLE стоит лишних фрагментов"
+        );
+    }
+    let hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
+    Ok((wire, hash))
 }
 
 /// Собрать зашифрованный LXMF DataPacket. Возвращает `(wire_bytes, packet_hash)`:
@@ -44,25 +97,33 @@ pub fn build_lxmf_datapacket(
         min_lxmf::build_with_fields(me, dest_hash, timestamp, content, ttl_secs, reply_quote);
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
-    let wire = packet.to_bytes();
-    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
-    Ok((wire, packet_hash))
+    pack_observed(&packet, "lxmf-1-1")
 }
 
-/// Консервативный потолок opportunistic single-packet LXMF wire
-/// (RNS `Reticulum.MTU=500` − HDLC/header запас). Сообщение с
-/// вложением больше этого НЕ влезает в один DataPacket ⇒ требует
-/// Resource-over-Link (R4a доказан e2e; production-driving в
-/// node_loop = carry [RNS-RES-R4b-integ]). Малые миниатюры/короткие
-/// файлы ≤ лимита проходят полностью через proven opportunistic-путь.
-pub const OPPORTUNISTIC_LXMF_MAX: usize = 440;
+/// Потолок ТЕЛА LXMF на secure-пути (MLS-over-Link), при котором отправка
+/// падает честным `Failed` вместо тихого opportunistic-фолбэка.
+///
+/// Это гейт **вложения**, а не MTU, и имя теперь это говорит. Прежнее
+/// (`OPPORTUNISTIC_LXMF_MAX`) врало дважды: путь не opportunistic, а secure, и
+/// сравнивалось с ним не то же, что на третьем call-сайте — там литерал мерил
+/// весь wire, здесь открытый LXMF, а это разные величины (на opportunistic-пути
+/// они расходятся на 100 Б, на secure — на 206). Константа переименована, а не
+/// «обновлена», чтобы компилятор привёл ко всем сайтам: старое имя пережило
+/// миграцию `ADDRESS_LEN` 16 → 24 именно потому, что бампалось на месте.
+///
+/// Число оставлено прежним намеренно. По MTU здесь влезает 268 Б тела
+/// (`mtu::LINK_MDU` − замеренные 146 Б MLS), то есть ≈141 байт текста —
+/// опустить гейт до этой границы значит отказывать в обычных сообщениях. Что
+/// именно чинить — Resource-over-secure-Link или сам MTU — решение протокола;
+/// расхождение зафиксировано тестом `secure_path_overhead_is_measured`.
+pub const SECURE_BODY_LXMF_MAX: usize = 440;
 
 /// Как [`build_lxmf_datapacket`], но с LXMF reserved attach-полями
 /// (`min_lxmf::build_with_attachments`: `image`→`fields[0x06]`,
-/// `files`→`fields[0x05]`). `Err(SenderError::ShortBuffer)` если
-/// результирующий wire > [`OPPORTUNISTIC_LXMF_MAX`] (caller обязан
-/// эмитить честный Failed — Resource-путь = R4b-integ carry; НЕ
-/// молча шлём битый/обрезанный пакет).
+/// `files`→`fields[0x05]`). `Err(SenderError::Oversize)` если результирующий
+/// wire не переживёт релей (`min_packet::mtu::ORIGINATOR_WIRE_MAX`): caller
+/// обязан эмитить честный Failed либо уйти на Resource — НЕ молча слать
+/// битый/обрезанный пакет.
 #[allow(clippy::too_many_arguments)]
 pub fn build_lxmf_datapacket_with_attachments(
     me: &PrivateIdentity,
@@ -87,14 +148,11 @@ pub fn build_lxmf_datapacket_with_attachments(
     );
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
-    let wire = packet.to_bytes();
-    if wire.len() > OPPORTUNISTIC_LXMF_MAX {
-        // Честная граница: большое вложение требует Resource-over-Link
-        // (протокол доказан 2-node e2e; node_loop-wiring = carry).
-        return Err(SenderError::ShortBuffer);
-    }
-    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
-    Ok((wire, packet_hash))
+    // Честная граница: большое вложение требует Resource-over-Link
+    // (протокол доказан 2-node e2e; node_loop-wiring = carry). Порог теперь
+    // выведен (475 = MTU − IFAC − transport_id), а не литерал 440: прежнее
+    // число было на 35 Б консервативнее нужного и не пересчитывалось с 16→24.
+    pack_checked(&packet)
 }
 
 /// MSGR-CHANNEL C-S1: построить один fan-out channel-post DataPacket.
@@ -115,9 +173,7 @@ pub fn build_lxmf_channel_datapacket(
     let lxmf_bytes = min_lxmf::build_channel_post(me, dest_hash, timestamp, content, roster_id_hex);
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
-    let wire = packet.to_bytes();
-    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
-    Ok((wire, packet_hash))
+    pack_observed(&packet, "lxmf-channel-post")
 }
 
 /// MSGR-EDITDEL B4: построить edit-meta-msg DataPacket к получателю.
@@ -133,9 +189,7 @@ pub fn build_lxmf_edit_datapacket(
     let lxmf_bytes = min_lxmf::build_edit_message(me, dest_hash, timestamp, target_ts, new_content);
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
-    let wire = packet.to_bytes();
-    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
-    Ok((wire, packet_hash))
+    pack_observed(&packet, "lxmf-edit")
 }
 
 /// MSGR-EDITDEL B4: построить delete-meta-msg DataPacket к получателю.
@@ -149,9 +203,7 @@ pub fn build_lxmf_delete_datapacket(
     let lxmf_bytes = min_lxmf::build_delete_message(me, dest_hash, timestamp, target_ts);
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
-    let wire = packet.to_bytes();
-    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
-    Ok((wire, packet_hash))
+    pack_observed(&packet, "lxmf-delete")
 }
 
 /// GROUP-leave-wire S2: построить roster-leave meta-msg к owner'у roster'а R.
@@ -166,9 +218,7 @@ pub fn build_lxmf_roster_leave_datapacket(
     let lxmf_bytes = min_lxmf::build_roster_leave(me, owner_hash, timestamp, roster_id_hex);
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(owner_hash, envelope, CONTEXT_NONE);
-    let wire = packet.to_bytes();
-    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
-    Ok((wire, packet_hash))
+    pack_observed(&packet, "lxmf-roster-leave")
 }
 
 /// GROUP-remove-wire S2: построить roster-remove meta-msg к исключённому
@@ -190,9 +240,7 @@ pub fn build_lxmf_roster_remove_datapacket(
     );
     let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
     let packet = DataPacket::new(member_hash, envelope, CONTEXT_NONE);
-    let wire = packet.to_bytes();
-    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
-    Ok((wire, packet_hash))
+    pack_observed(&packet, "lxmf-roster-remove")
 }
 
 /// Обернуть УЖЕ готовые LXMF wire-байты (оригинальная подпись отправителя
@@ -207,9 +255,36 @@ pub fn build_datapacket_from_raw_lxmf(
 ) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
     let envelope = identity_encrypt(recipient_pub, lxmf_wire);
     let packet = DataPacket::new(dest_hash, envelope, CONTEXT_NONE);
+    pack_observed(&packet, "lxmf-propagation-delivery")
+}
+
+/// Собрать wire ratchet-пакета (MLS-over-Link): `seal_link` → `DataPacket`
+/// к `link_id` → байты.
+///
+/// Три call-сайта в `node_loop` повторяли эти две строки дословно; сведены в
+/// одну функцию не ради краткости, а чтобы у secure-пути — сегодня основного —
+/// была ОДНА точка, где размер пакета вообще кто-то смотрит. До `PKT-F12` её
+/// не было ни одной, и накладные в 206 Б (Link-заголовок 19 + seal 42 + MLS
+/// ≈145) не попадались на глаза нигде.
+pub fn build_ratchet_datapacket(
+    plain: &[u8],
+    link_id: &[u8; 16],
+    dir: u8,
+    wrapper_flags: u8,
+    link_key: &[u8; 64],
+) -> Vec<u8> {
+    let wrapped = min_crypto::seal_link(link_key, link_id, dir, wrapper_flags, plain);
+    let packet = DataPacket::new_for_link(*link_id, wrapped, min_packet::CONTEXT_RATCHET);
     let wire = packet.to_bytes();
-    let packet_hash = compute_packet_hash(&wire).ok_or(SenderError::ShortBuffer)?;
-    Ok((wire, packet_hash))
+    if let Err(e) = mtu::ensure_relayable(&wire) {
+        warn!(
+            body = plain.len(),
+            len = e.len,
+            budget = e.max,
+            "PKT-F12: secure-пакет за размерным бюджетом (накладные MLS-over-Link ≈206 Б)"
+        );
+    }
+    wire
 }
 
 #[cfg(test)]
@@ -252,6 +327,99 @@ mod tests {
                 .hash,
         );
         min_lxmf::verify(&lxmf, &alice.public(), &plaintext).unwrap();
+    }
+
+    /// `PKT-F12`. Бюджет opportunistic-пути, замеренный сборщиком, а не
+    /// выведенный формулой: накладные пакета ровно 100 Б
+    /// ([`mtu::HEADER_MINSIZE_SINGLE`] плюс [`mtu::SINGLE_ENVELOPE_OVERHEAD`]),
+    /// пустое тело LXMF — 127 Б, значит на текст остаётся 248 байт.
+    ///
+    /// Это и есть цена, из-за которой [`pack_observed`] логирует, а не роняет:
+    /// мессенджер, отказывающий в сообщении на 250 символов, сломан заметнее,
+    /// чем сеть, шлющая лишний BLE-фрагмент.
+    #[test]
+    fn opportunistic_text_budget_is_measured() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let build = |text: &[u8]| {
+            build_lxmf_datapacket(
+                &alice,
+                &bob.public(),
+                bob_dest.hash,
+                b"",
+                text,
+                1.0,
+                None,
+                None,
+            )
+            .unwrap()
+            .0
+        };
+
+        // Накладные пакета не зависят от длины текста.
+        let empty_lxmf = min_lxmf::build_with_fields(&alice, bob_dest.hash, 1.0, b"", None, None);
+        assert_eq!(empty_lxmf.len(), 127, "пустое LXMF-тело");
+        assert_eq!(
+            build(b"").len() - empty_lxmf.len(),
+            mtu::HEADER_MINSIZE_SINGLE + mtu::SINGLE_ENVELOPE_OVERHEAD,
+        );
+
+        // Граница по тексту — там, где wire упирается в relay-safe бюджет.
+        let text_max = mtu::ENCRYPTED_MDU - empty_lxmf.len();
+        assert_eq!(text_max, 248);
+        assert_eq!(build(&vec![b'x'; text_max]).len(), mtu::ORIGINATOR_WIRE_MAX);
+        assert!(mtu::ensure_relayable(&build(&vec![b'x'; text_max])).is_ok());
+        assert!(mtu::ensure_relayable(&build(&vec![b'x'; text_max + 1])).is_err());
+
+        // Но сборщик всё равно отдаёт пакет: превышение — запись в логе.
+        assert!(!build(&vec![b'x'; 1000]).is_empty());
+    }
+
+    /// Тот же бюджет на пути вложений — там превышение УРОНИТЬ можно, потому
+    /// что у caller'а есть куда уйти (Resource-over-Link), и он этим уже
+    /// пользуется. Заодно фиксируется, что теперь это `Oversize`, а не
+    /// `ShortBuffer`: прежняя ошибка называла длинный пакет коротким.
+    #[test]
+    fn attachment_builder_fails_honestly_at_the_relay_safe_budget() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let build = |img_len: usize| {
+            build_lxmf_datapacket_with_attachments(
+                &alice,
+                &bob.public(),
+                bob_dest.hash,
+                b"",
+                1.0,
+                None,
+                None,
+                Some(("png", &vec![0xABu8; img_len])),
+                &[],
+            )
+        };
+
+        // Подбираем последнюю длину вложения, укладывающуюся в бюджет:
+        // msgpack даёт негладкий шаг, поэтому граница ищется, а не считается.
+        let mut last_ok = None;
+        for n in 200..360 {
+            match build(n) {
+                Ok((wire, _)) => {
+                    assert!(wire.len() <= mtu::ORIGINATOR_WIRE_MAX);
+                    last_ok = Some(n);
+                }
+                Err(SenderError::Oversize { len, max }) => {
+                    assert_eq!(max, mtu::ORIGINATOR_WIRE_MAX);
+                    assert!(len > max);
+                    assert!(last_ok.is_some(), "граница не найдена в диапазоне");
+                    return;
+                }
+                Err(e) => panic!("неожиданная ошибка: {e}"),
+            }
+        }
+        panic!("вложение 360 Б всё ещё влезает — бюджет разъехался");
     }
 
     #[test]

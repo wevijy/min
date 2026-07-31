@@ -16,6 +16,7 @@ pub mod header;
 pub mod identify;
 pub mod link;
 pub mod lrrtt;
+pub mod mtu;
 pub mod path;
 pub mod proof;
 pub mod request;
@@ -46,6 +47,10 @@ pub use link::{
     RNS_MTU, SIGNALLING_LEN,
 };
 pub use lrrtt::{decode_rtt, encode_rtt, LrrttError, LRRTT_CONTEXT};
+pub use mtu::{
+    ensure_relayable, ensure_within_mtu, OversizeError, ENCRYPTED_MDU, LINK_MDU, MDU, MTU,
+    ORIGINATOR_WIRE_MAX,
+};
 pub use path::{
     path_request_destination_hash, PathParseError, PathRequest, PATH_REQUEST_CONTEXT,
     PATH_REQUEST_FULL_NAME, TAG_LEN,

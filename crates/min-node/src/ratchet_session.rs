@@ -3008,6 +3008,65 @@ mod tests {
         );
     }
 
+    /// `PKT-F12`, замер вместо вывода. Накладные secure-пакета фиксированы и
+    /// НЕ помещаются в бюджет `min_packet::mtu`: даже пустое тело даёт 206 Б,
+    /// а гейт `sender::SECURE_BODY_LXMF_MAX` (440 Б тела) — 647 Б своего wire
+    /// и 671 Б отрелеенного при MTU 500.
+    ///
+    /// Тест не «проверяет формулу», он держит число: пока оно тут, утверждение
+    /// «MTU-guard'а нет, потому что стек в MTU не влезает» проверяемо, а не
+    /// является отговоркой. Сдвинется MLS-версия или Link-сюита — тест упадёт
+    /// и заставит пересчитать вывод, а не унаследовать его.
+    #[test]
+    fn secure_path_overhead_is_measured() {
+        use min_packet::mtu;
+
+        let mut a = side();
+        let mut b = side();
+        let (link1, key1) = ([0x01u8; 16], [0x11u8; 64]);
+        run_handshake(&mut a, &mut b, link1, key1);
+
+        let mut overheads = Vec::new();
+        for body in [0usize, 1, 100, crate::sender::SECURE_BODY_LXMF_MAX] {
+            let msg = vec![0x5Au8; body];
+            let RatchetAction::SendOnLink { plain: ct, .. } = a
+                .reg
+                .encrypt_app(&b.dest, &msg, &mut a.store)
+                .expect("encrypt")
+            else {
+                panic!()
+            };
+            let wire = crate::sender::build_ratchet_datapacket(
+                &ct,
+                &link1,
+                min_crypto::LINK_DIR_INITIATOR,
+                F_MLS_APP_MESSAGE,
+                &key1,
+            );
+            overheads.push(wire.len() - body);
+        }
+        // Накладные не зависят от размера тела (±1 Б — varint длины в MLS).
+        let min_ovh = *overheads.iter().min().unwrap();
+        let max_ovh = *overheads.iter().max().unwrap();
+        assert_eq!((min_ovh, max_ovh), (206, 207), "накладные secure-пути");
+
+        // Из чего они складываются — не гадаем, а раскладываем.
+        let non_mls = mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD;
+        assert_eq!((min_ovh - non_mls, max_ovh - non_mls), (145, 146), "MLS");
+
+        // Приговор: гейт тела в 440 Б выводит отрелеенный пакет за MTU.
+        let relayed_at_gate = crate::sender::SECURE_BODY_LXMF_MAX + max_ovh + mtu::RELAY_GROWTH;
+        assert_eq!(relayed_at_gate, 671);
+        assert!(relayed_at_gate > mtu::MTU);
+
+        // Сколько тела реально влезает по MTU — то, чем гейт СТАЛ БЫ, если бы
+        // размер решался бюджетом, а не удобством. 268 Б тела при 127-байтовом
+        // пустом LXMF — это ≈141 байт пользовательского текста.
+        let honest_body_max = mtu::LINK_MDU - (max_ovh - non_mls);
+        assert_eq!(honest_body_max, 268);
+        assert!(honest_body_max < crate::sender::SECURE_BODY_LXMF_MAX);
+    }
+
     /// Rotate happy-path: B теряет state (reinstall, тот же identity) и
     /// ре-инициирует; A (Established) открывает rekey-слот, rotate
     /// завершается — обе стороны на новой сессии, version-цепочка A

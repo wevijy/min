@@ -6646,7 +6646,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
             &files,
         );
-        if probe.len() > crate::sender::OPPORTUNISTIC_LXMF_MAX {
+        if probe.len() > crate::sender::SECURE_BODY_LXMF_MAX {
             warn!(
                 len = probe.len(),
                 "P1b: 1-1 attachment exceeds secure single-packet — Failed (Resource-over-secure-Link carry)"
@@ -6963,9 +6963,14 @@ async fn delivery_tick<T: Transport>(
             None
         };
         if let Some(r) = resend {
-            let wrapped = wrap_for_ratchet(&r.frame, &r.link_id, r.my_dir, r.flags, &r.link_key);
-            let pkt = DataPacket::new_for_link(r.link_id, wrapped, min_packet::CONTEXT_RATCHET);
-            transport.broadcast(pkt.to_bytes()).await;
+            let wire = crate::sender::build_ratchet_datapacket(
+                &r.frame,
+                &r.link_id,
+                r.my_dir,
+                r.flags,
+                &r.link_key,
+            );
+            transport.broadcast(wire).await;
             debug!(
                 outbox_id = row.id,
                 peer = %hex::encode(row.dest_hash),
@@ -7205,9 +7210,14 @@ async fn send_delivery_acks<T: Transport>(
             );
             continue;
         };
-        let wrapped = wrap_for_ratchet(&plain, &link_id, my_dir, wrapper_flags, &link_key);
-        let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
-        transport.broadcast(pkt.to_bytes()).await;
+        let wire = crate::sender::build_ratchet_datapacket(
+            &plain,
+            &link_id,
+            my_dir,
+            wrapper_flags,
+            &link_key,
+        );
+        transport.broadcast(wire).await;
         debug!(
             peer = %hex::encode(peer_dest),
             msg_hash = %hex::encode(msg_hash),
@@ -7228,7 +7238,7 @@ async fn send_delivery_acks<T: Transport>(
 /// (ttl/reply/малое вложение через `build_with_attachments`). `title` НЕ
 /// едет на wire — так же, как opportunistic (`build_lxmf_datapacket`
 /// игнорит `_title`; title = локальное поле outbox). Size-gate: raw
-/// `lxmf_wire` > [`crate::sender::OPPORTUNISTIC_LXMF_MAX`] ⇒ честный
+/// `lxmf_wire` > [`crate::sender::SECURE_BODY_LXMF_MAX`] ⇒ честный
 /// `Failed` (крупное вложение = Resource-over-secure-Link carry), НЕ тихий
 /// opportunistic-fallback (fail-closed). Strict-explicit: требует
 /// Established, NoSession → Failed (carry [A-S4c2-auto-route] → P1b flip).
@@ -7296,7 +7306,7 @@ async fn handle_send_secure<T: Transport>(
     // вложение → честный Failed (Resource-over-secure-Link = carry), НЕ
     // тихий opportunistic-fallback и НЕ обрезка. encrypt_app НЕ зовём до
     // проверки — иначе ratchet advance'нулся бы на неотправленное.
-    if lxmf_wire.len() > crate::sender::OPPORTUNISTIC_LXMF_MAX {
+    if lxmf_wire.len() > crate::sender::SECURE_BODY_LXMF_MAX {
         warn!(
             len = lxmf_wire.len(),
             has_attach = image.is_some() || !files.is_empty(),
@@ -7440,9 +7450,9 @@ async fn handle_send_secure<T: Transport>(
         emit(events_tx, NodeEvent::SendReceipt { send_id, status });
         return (store, registry);
     };
-    let wrapped = wrap_for_ratchet(&plain, &link_id, my_dir, wrapper_flags, &link_key);
-    let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
-    transport.broadcast(pkt.to_bytes()).await;
+    let wire =
+        crate::sender::build_ratchet_datapacket(&plain, &link_id, my_dir, wrapper_flags, &link_key);
+    transport.broadcast(wire).await;
     emit(
         events_tx,
         NodeEvent::SendReceipt {
@@ -7509,7 +7519,7 @@ async fn handle_command<T: Transport>(
                 let timestamp = clock.unix_secs_f64();
 
                 // MSGR-ATTACH/FILE R4b: вложение → build_with_attachments.
-                // Малое (≤ OPPORTUNISTIC_LXMF_MAX) едет через proven
+                // Малое (≤ SECURE_BODY_LXMF_MAX) едет через proven
                 // opportunistic single-packet; большое → честный Failed
                 // (Resource-over-Link протокол доказан 2-node e2e,
                 // production node_loop-driving = carry R4b-integ; НЕ
