@@ -752,6 +752,34 @@ impl Store {
         Ok(n)
     }
 
+    /// PKT-F19: то же, но ТОЛЬКО для строк, уже проваливших хотя бы один
+    /// дедлайн — тех, что стоят на backoff'е (30 с → 60 с → … → час).
+    ///
+    /// Отличие от [`Store::outbox_redrive_unacked`] держит инвариант «ACK-окно
+    /// неприкосновенно». Зовётся в момент появления сессии, а он бывает и
+    /// возобновлением (`restore_established`) сессии с пиром, которому мы
+    /// только что отправляли: у таких строк дедлайн ACK'а ещё не истёк, и
+    /// безусловный перенос на «сейчас» отправил бы их вторым экземпляром.
+    /// Замер: на mesh-4 из `topology_sim::same_seed_same_counts` это давало
+    /// 27 приёмов на 20 доставок.
+    ///
+    /// `attempts` = 1 сразу после promote (первая отправка), ≥ 2 — после
+    /// первого пропущенного дедлайна ([`Store::outbox_reschedule_unacked`]).
+    /// Отсюда строгое `> 1`.
+    pub fn outbox_redrive_retried(
+        &self,
+        dest_hash: [u8; ADDRESS_LEN],
+        now_ms: i64,
+    ) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET next_attempt_at_ms = ?2 \
+             WHERE dest_hash = ?1 AND status = 'in_flight' AND next_attempt_at_ms > ?2 \
+               AND attempts > 1",
+            params![&dest_hash[..], now_ms],
+        )?;
+        Ok(n)
+    }
+
     /// MSGR-DELIVERY: `in_flight`-строки, чей ACK-дедлайн истёк. Lite-выборка
     /// (только plain-колонки) ⇒ работает при locked-Store, в отличие от
     /// [`Store::outbox_claim_due`]. Caller решает: повтор с backoff'ом или

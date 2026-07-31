@@ -2547,6 +2547,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // (перехват только при channel_id_hex==None).
     let mut pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> =
         HashMap::new();
+    // PKT-F19: сессия только что поднялась ⇒ прогнать delivery-тик, не дожидаясь
+    // его периода. `pending_secure_send` — быстрый путь только для сообщений
+    // МОЛОЖЕ `SECURE_SEND_ESTABLISH_TTL`; всё, что этот TTL уже выселил в
+    // durable-очередь, до этого ждало 10-секундного `outbox_tick`, а с ростом
+    // `attempts` — и вовсе backoff'а до часа. Первый контакт по длинному пути
+    // как раз выходит за 30 с (две последовательные подтяжки PQ-бандла), то
+    // есть выселяются ВСЕ сообщения первого контакта.
+    let mut delivery_kick = false;
     // GROUP-FS F4 + [F-group-restart-restore]: MLS-группы registry создан и
     // восстановлен (sealed mls_groups → active GroupEntry) в boot-spawn_blocking
     // выше — без этой проводки группы не переживают рестарт узла. Skip-
@@ -3581,7 +3589,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // MSGR-DELIVERY (SIM-FIND-8): очередь secure 1-1 живёт в
                                                 // `in_flight` (её строки opportunistic-путь трогать не
                                                 // должен) ⇒ отдельный проход по неподтверждённым.
-                                                let (st, reg) = delivery_tick(
+                                                let (st, reg, needs_establish) = delivery_tick(
                                                     clock, delivery_policy, background_resend, &me,
                                                     store, ratchet_registry, &link_registry,
                                                     &transport, &events_tx,
@@ -3589,6 +3597,38 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 .await;
                                                 store = st;
                                                 ratchet_registry = reg;
+                                                // PKT-F19: строка ждёт, сессии нет — поднять её ЗДЕСЬ.
+                                                // Раньше повторный establish запускал только входящий
+                                                // announce адресата, и он пропадал впустую, если
+                                                // заставал в реестре ещё не собранный gc-тиком мёртвый
+                                                // `Pending*` (`start_initiator` → `AlreadyInFlight`).
+                                                // Условие — то же, что на announce-пути, чтобы не
+                                                // заводить второй handshake к тому же пиру.
+                                                for dest in needs_establish {
+                                                    let in_flight = pending_secure_establish
+                                                        .contains_key(&dest)
+                                                        || pending_ratchet_links.values().any(|p| {
+                                                            p.peer_dest_hash == dest
+                                                        });
+                                                    if in_flight
+                                                        || ratchet_registry.is_established(&dest)
+                                                    {
+                                                        continue;
+                                                    }
+                                                    begin_secure_establish(
+                                                        dest,
+                                                        &me,
+                                                        &mut ratchet_registry,
+                                                        &transport,
+                                                        &mut pending_ratchet_links,
+                                                        &mut bundle_pulls,
+                                                        &events_tx,
+                                                        &mut store,
+                                                        &path_table,
+                                                        true,
+                                                    )
+                                                    .await;
+                                                }
                                             }
 
                                             _ = secure_flush_tick.tick() => {
@@ -3741,6 +3781,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             );
                                                         }
                                                     }
+                                                }
+                                                // PKT-F19: сессия поднялась ⇒ дожать durable-очередь
+                                                // здесь, а не через период `outbox_tick`. Флаг, а не
+                                                // безусловный прогон: SELECT'ы по outbox четыре раза
+                                                // в секунду на телефоне — цена без повода.
+                                                if delivery_kick {
+                                                    delivery_kick = false;
+                                                    let (st, reg, _needs) = delivery_tick(
+                                                        clock, delivery_policy, background_resend, &me,
+                                                        store, ratchet_registry, &link_registry,
+                                                        &transport, &events_tx,
+                                                    )
+                                                    .await;
+                                                    store = st;
+                                                    ratchet_registry = reg;
                                                 }
                                             }
 
@@ -4503,6 +4558,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                                     warn!(error = %e,
                                                                                                         "MSGR-DELIVERY: сброс кадров после establish не удался");
                                                                                                 }
+                                                                                                // PKT-F19: строки этого пира
+                                                                                                // снова отправляемы — снять
+                                                                                                // backoff и дожать ближайшим
+                                                                                                // flush-тиком.
+                                                                                                redrive_after_session_up(
+                                                                                                    &store, dest_hash,
+                                                                                                    clock.unix_ms_i64(),
+                                                                                                );
+                                                                                                delivery_kick = true;
                                                                                                 emit(&events_tx,
                                                                                                     NodeEvent::SecureSessionEstablished {
                                                                                                         dest_hash, role,
@@ -5513,6 +5577,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                             )
                                                                                         {
                                                                                             Ok(()) => {
+                                                                                                // PKT-F19: см. Established
+                                                                                                // на пути инициатора.
+                                                                                                redrive_after_session_up(
+                                                                                                    &store, peer_dest,
+                                                                                                    clock.unix_ms_i64(),
+                                                                                                );
+                                                                                                delivery_kick = true;
                                                                                                 emit(&events_tx,
                                                                                                     NodeEvent::
                                                                                                     SecureSessionEstablished {
@@ -5712,6 +5783,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     )
                                                                                 {
                                                                                     Ok(()) => {
+                                                                                        // PKT-F19: см. Established на
+                                                                                        // пути инициатора.
+                                                                                        redrive_after_session_up(
+                                                                                            &store, prl.peer_dest_hash,
+                                                                                            clock.unix_ms_i64(),
+                                                                                        );
+                                                                                        delivery_kick = true;
                                                                                         emit(&events_tx,
                                                                                             NodeEvent::SecureSessionEstablished {
                                                                                                 dest_hash:
@@ -7109,14 +7187,23 @@ const DELIVERY_TICK_BATCH: usize = 32;
 /// Разбирает `in_flight`-строки, по которым не пришёл ACK к дедлайну, и решает
 /// судьбу каждой:
 /// 1. истёк TTL очереди → `dead` + честный `Failed` (в UI «не доставлено»);
-/// 2. сессии с пиром нет (он офлайн) → отложить с backoff'ом; вернётся раньше
-///    по его announce (`redrive_delivery_queue`);
+/// 2. сессии с пиром нет (он офлайн) → отложить с backoff'ом и назвать пира в
+///    возвращаемом списке — сессию поднимает вызывающий (`PKT-F19`);
 /// 3. есть сессия и сохранённый кадр → переслать кадр и отложить дедлайн.
 ///
 /// Пересылается именно сохранённый MLS-шифротекст, а не свежее шифрование:
 /// тело лежит в sealed-колонке и при запертом DEK недоступно, а «Досылка в
 /// фоне» должна работать со свёрнутым приложением. Link-обёртка при этом
 /// пересобирается на АКТУАЛЬНОМ Link'е — старый умер вместе с уходом пира.
+///
+/// `PKT-F19`: третий элемент результата — пиры, у которых есть подошедшая по
+/// дедлайну строка и НЕТ сессии. До этого тик умел только переслать по готовой
+/// сессии либо отложиться, а поднять сессию заново было некому: единственным
+/// триггером повторного establish'а был входящий announce адресата, и тот
+/// молча пропадал, если натыкался на ещё не собранный gc-тиком мёртвый
+/// `Pending*` (окно между истечением `RATCHET_PENDING_TTL` и ближайшим
+/// `PATH_RETRY_TICK_MS`-тиком). Следующего шанса приходилось ждать целый
+/// `self_announce_interval_secs` (по умолчанию 240 с) — либо не дождаться.
 #[allow(clippy::too_many_arguments)]
 async fn delivery_tick<T: Transport>(
     clock: Clock,
@@ -7128,23 +7215,24 @@ async fn delivery_tick<T: Transport>(
     link_registry: &LinkRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
-) -> (min_store::Store, RatchetRegistry) {
+) -> (min_store::Store, RatchetRegistry, Vec<[u8; ADDRESS_LEN]>) {
+    let mut needs_establish: Vec<[u8; ADDRESS_LEN]> = Vec::new();
     let now_ms = clock.unix_ms_i64();
     let due = match store.outbox_due_unacked(now_ms, DELIVERY_TICK_BATCH) {
         Ok(rows) => rows,
         Err(e) => {
             warn!(error = %e, "MSGR-DELIVERY: выборка неподтверждённых сорвалась");
-            return (store, registry);
+            return (store, registry, needs_establish);
         }
     };
     if due.is_empty() {
-        return (store, registry);
+        return (store, registry, needs_establish);
     }
     // Приложение свёрнуто (DEK заперт) и пользователь выключил досылку в фоне —
     // тик молчит целиком. Истечение TTL тоже ждёт: пометить «не доставлено», не
     // сделав последней попытки, было бы враньём в пользу пессимизма.
     if store.is_locked() && !background_resend {
-        return (store, registry);
+        return (store, registry, needs_establish);
     }
     for row in due {
         if delivery.queue_expired(row.created_at_ms, now_ms) {
@@ -7235,6 +7323,14 @@ async fn delivery_tick<T: Transport>(
                 attempts = row.attempts,
                 "MSGR-DELIVERY: повтор отправки",
             );
+        } else if !registry.is_established(&row.dest_hash)
+            && !needs_establish.contains(&row.dest_hash)
+        {
+            // PKT-F19: строка дошла до дедлайна, а сессии нет — это и есть
+            // заявка на новый establish. Backoff строки (`attempts`) уже
+            // ограничивает частоту, поэтому «пир офлайн неделю» не даёт
+            // LR-шторма: 30 с → 60 с → 120 с … до часа.
+            needs_establish.push(row.dest_hash);
         }
         // Откладываем в любом случае: и после пересылки (ждём ACK), и когда
         // переслать нечем (пир офлайн / кадр сброшен ре-ключом). Backoff растёт
@@ -7245,7 +7341,7 @@ async fn delivery_tick<T: Transport>(
             warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: reschedule сорвался");
         }
     }
-    (store, registry)
+    (store, registry, needs_establish)
 }
 
 /// MSGR-DELIVERY (SIM-FIND-8): собрать сообщение из строки очереди заново и
@@ -7405,6 +7501,25 @@ fn redrive_delivery_queue(store: &min_store::Store, peer_dest: [u8; ADDRESS_LEN]
             "MSGR-DELIVERY: пир вернулся — очередь подтянута",
         ),
         Err(e) => warn!(error = %e, "MSGR-DELIVERY: re-drive очереди сорвался"),
+    }
+}
+
+/// PKT-F19: сессия с пиром появилась ⇒ снять backoff с его строк, чтобы
+/// ближайший flush-тик их дожал, а не ждал следующего окна (30 с → … → час).
+///
+/// Отличие от [`redrive_delivery_queue`] — ACK-окно не трогаем: момент
+/// появления сессии бывает и возобновлением сессии с пиром, которому мы только
+/// что отправляли, и безусловный перенос дал бы дубли на wire
+/// ([`min_store::Store::outbox_redrive_retried`]).
+fn redrive_after_session_up(store: &min_store::Store, peer_dest: [u8; ADDRESS_LEN], now_ms: i64) {
+    match store.outbox_redrive_retried(peer_dest, now_ms) {
+        Ok(0) => {}
+        Ok(n) => debug!(
+            peer = %hex::encode(peer_dest),
+            rows = n,
+            "PKT-F19: сессия поднялась — очередь снята с backoff'а",
+        ),
+        Err(e) => warn!(error = %e, "PKT-F19: re-drive после establish сорвался"),
     }
 }
 
@@ -12329,6 +12444,98 @@ mod resource_watchdog_period_tests {
             "Resource.WATCHDOG_MAX_SLEEP ({RESOURCE_WATCHDOG_PERIOD:?}) обязан быть \
              строго меньше Link.WATCHDOG_MAX_SLEEP ({:?})",
             link_state::WATCHDOG_MAX_SLEEP
+        );
+    }
+}
+
+/// PKT-F19: `delivery_tick` обязан НАЗЫВАТЬ пира, у которого строка дошла до
+/// дедлайна, а сессии нет. Пока он этого не делал, повторный establish зависел
+/// от входящего announce адресата — и тот пропадал впустую, если заставал в
+/// реестре мёртвый `Pending*`, ещё не собранный gc-тиком. В `line_conv_L8` при
+/// 237 мс/хоп промах был 341 мс и стоил 11 сообщений из 12.
+#[cfg(test)]
+mod delivery_tick_establish_tests {
+    use super::{delivery_tick, DeliveryPolicy, EventSink};
+    use crate::clock::Clock;
+    use crate::events::NodeEvent;
+    use crate::link_state::LinkRegistry;
+    use crate::ratchet_session::RatchetRegistry;
+    use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+    use min_transport::{Transport, TransportAddr, TransportEvent};
+    use tokio::sync::mpsc;
+
+    struct SilentTransport;
+    impl Transport for SilentTransport {
+        async fn broadcast(&self, _bytes: Vec<u8>) -> usize {
+            0
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, _bytes: Vec<u8>) -> usize {
+            0
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    fn delivery_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+        Destination::single_input(&id.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash
+    }
+
+    /// `due` = дедлайн ACK'а в прошлом; `!due` = подтверждения ещё ждём.
+    /// Сессии с пиром нет ни в том, ни в другом случае.
+    async fn needs_establish_for(due: bool) -> Vec<[u8; ADDRESS_LEN]> {
+        let me = PrivateIdentity::generate();
+        let peer = PrivateIdentity::generate();
+        let peer_dest = delivery_dest(&peer);
+        let my_dest = delivery_dest(&me);
+
+        let clock = Clock::real();
+        let now_ms = clock.unix_ms_i64();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let outbox_id = store.outbox_insert(peer_dest, b"body", now_ms).unwrap();
+        let deadline = if due { now_ms - 1_000 } else { now_ms + 60_000 };
+        assert!(store
+            .outbox_promote_to_in_flight_until(outbox_id, deadline)
+            .unwrap());
+
+        let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
+        let (_store, _registry, needs) = delivery_tick(
+            clock,
+            DeliveryPolicy::from_config(&crate::config::OutboxConfig::default()),
+            true,
+            &me,
+            store,
+            RatchetRegistry::new(my_dest),
+            &LinkRegistry::new(),
+            &SilentTransport,
+            &Some(EventSink::test(etx)),
+        )
+        .await;
+        needs
+    }
+
+    #[tokio::test]
+    async fn due_row_without_session_asks_for_establish() {
+        assert_eq!(
+            needs_establish_for(true).await.len(),
+            1,
+            "строка без сессии на дедлайне — заявка на establish, а не молчание"
+        );
+    }
+
+    /// Анти-шторм: пока дедлайн строки не наступил, тик о ней не заявляет —
+    /// иначе «пир офлайн неделю» превратился бы в LR каждые 10 с. Частоту
+    /// повторов задаёт backoff строки (30 с → 60 с → … → час), а не тик.
+    #[tokio::test]
+    async fn row_not_yet_due_asks_for_nothing() {
+        assert!(
+            needs_establish_for(false).await.is_empty(),
+            "строка до дедлайна не должна поднимать сессию"
         );
     }
 }
