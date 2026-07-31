@@ -147,6 +147,29 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
     .expect("Алиса должна привязать PQ-бандл Боба");
     assert_eq!(bound, bob_dest_hash);
 
+    // S4: знакомство двухступенчатое. `PqBundleBound` = часть А (адрес стал
+    // проверяемым, сессию поднимать можно), а офлайновый пре-ключ приезжает
+    // частью Б следом — её и ждём, иначе проверка ниже гонялась бы с фоновой
+    // подтяжкой и падала бы «иногда».
+    let prekey_bound = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::PqPrekeyBound { dest_hash }) => break dest_hash,
+                Some(NodeEvent::PqBundleFailed { dest_hash, reason }) => {
+                    panic!(
+                        "подтяжка части Б провалилась для {}: {reason}",
+                        hex::encode(dest_hash)
+                    )
+                }
+                Some(_) => continue,
+                None => panic!("события node-A закрылись до PqPrekeyBound"),
+            }
+        }
+    })
+    .await
+    .expect("Алиса должна привязать офлайновый пре-ключ Боба (часть Б)");
+    assert_eq!(prekey_bound, bob_dest_hash);
+
     cancel_a.cancel();
     cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(10), join_a).await;

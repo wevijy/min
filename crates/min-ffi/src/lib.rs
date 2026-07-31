@@ -1401,7 +1401,9 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         // ключи), поэтому это первые варианты БЕЗ FFI-зеркала — ровно тот
         // случай, под который `None` здесь и зарезервирован. Потребитель —
         // A4 (ленивая подтяжка) внутри `node_loop`.
-        CoreEvent::PqBundleBound { .. } | CoreEvent::PqBundleFailed { .. } => return None,
+        CoreEvent::PqBundleBound { .. }
+        | CoreEvent::PqPrekeyBound { .. }
+        | CoreEvent::PqBundleFailed { .. } => return None,
         CoreEvent::AnnounceReceived {
             destination_hash,
             identity_hash,

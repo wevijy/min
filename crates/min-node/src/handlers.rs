@@ -718,11 +718,16 @@ pub struct LinkDataOutcome {
     /// сессия уже выселена из LinkRegistry; caller синхронизирует
     /// зависимые state'ы (`RatchetRegistry::on_link_closed`).
     pub closed_link_id: Option<[u8; 16]>,
-    /// ANNOUNCE-A3b: пир просит PQ-бандл адреса — `(link_id, запрошенный
-    /// адрес)`. Адрес НЕ проверен на «наш» намеренно: узел держит несколько
-    /// destination'ов, и решать, чей бандл он вправе выдать, должен слой,
-    /// который эти destination'ы знает (node_loop), а не декодер пакета.
-    pub pq_bundle_request: Option<([u8; 16], [u8; ADDRESS_LEN])>,
+    /// ANNOUNCE-A3b + `SIM-FIND-13-S4`: пир просит часть PQ-бандла —
+    /// `(link_id, запрошенный адрес, какую часть)`. Адрес НЕ проверен на «наш»
+    /// намеренно: узел держит несколько destination'ов, и решать, чей бандл он
+    /// вправе выдать, должен слой, который эти destination'ы знает (node_loop),
+    /// а не декодер пакета.
+    pub pq_bundle_request: Option<(
+        [u8; 16],
+        [u8; ADDRESS_LEN],
+        min_ratchet::pq_bundle::PqBundleWant,
+    )>,
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
@@ -883,14 +888,15 @@ pub fn handle_incoming_link_data(
             // node_loop (нужны identity + destination'ы узла + Resource поверх
             // этого же Link'а) — здесь только разбор.
             registry.note_inbound(&link_id, now);
-            match min_ratchet::pq_bundle::decode_bundle_request(&plain) {
-                Ok(wanted) => {
+            match min_ratchet::pq_bundle::decode_split_bundle_request(&plain) {
+                Ok((wanted, want)) => {
                     tracing::debug!(
                         link_id = %hex::encode(link_id),
                         wanted = %hex::encode(wanted),
+                        part = ?want,
                         "A3b: PQ-bundle request received"
                     );
-                    outcome.pq_bundle_request = Some((link_id, wanted));
+                    outcome.pq_bundle_request = Some((link_id, wanted, want));
                 }
                 Err(e) => {
                     warn!(
@@ -2069,7 +2075,10 @@ mod link_context_tests {
         let pkt = encrypt_link_packet(
             link_id,
             &key,
-            &min_ratchet::pq_bundle::encode_bundle_request(&wanted),
+            &min_ratchet::pq_bundle::encode_split_bundle_request(
+                &wanted,
+                min_ratchet::pq_bundle::PqBundleWant::Verify,
+            ),
             min_packet::CONTEXT_PQ_BUNDLE_REQ,
             link_state::LinkRole::Responder,
         );
@@ -2083,7 +2092,14 @@ mod link_context_tests {
             0,
             &no_stamp_gate(),
         );
-        assert_eq!(outcome.pq_bundle_request, Some((link_id, wanted)));
+        assert_eq!(
+            outcome.pq_bundle_request,
+            Some((
+                link_id,
+                wanted,
+                min_ratchet::pq_bundle::PqBundleWant::Verify
+            ))
+        );
 
         // Битый payload того же контекста — тихий drop, Link жив.
         let bad = encrypt_link_packet(

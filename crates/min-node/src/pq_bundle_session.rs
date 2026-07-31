@@ -57,8 +57,9 @@ use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_packet::CONTEXT_PQ_BUNDLE_REQ;
 use min_path::{PathEntry, PathTable};
 use min_ratchet::pq_bundle::{
-    encode_bundle_request, PqBundle, PqBundleError, FRESHNESS_LEN, PQ_BUNDLE_PREFIX,
-    PQ_BUNDLE_WIRE_LEN,
+    encode_bundle_request, encode_split_bundle_request, PqBundle, PqBundleError, PqBundlePartA,
+    PqBundlePartB, PqBundleWant, FRESHNESS_LEN, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN,
+    PQ_BUNDLE_PART_B_PREFIX, PQ_BUNDLE_PART_B_WIRE_LEN, PQ_BUNDLE_PREFIX, PQ_BUNDLE_WIRE_LEN,
 };
 use min_ratchet::pqxdh::MLKEM1024_EK_LEN;
 use thiserror::Error;
@@ -269,6 +270,166 @@ pub fn build_own_bundle(
     freshness: [u8; FRESHNESS_LEN],
 ) -> Vec<u8> {
     PqBundle::build(me, my_dest, mlkem_prekey, freshness).to_bytes()
+}
+
+// ─────────── SIM-FIND-13 S4: тот же шов, но по частям ───────────
+//
+// Кодек и мотивация — `min_ratchet::pq_bundle`. Здесь только узловая половина:
+// чем опознать часть на приёме, как её попросить и куда положить.
+//
+// Порядок задан не удобством, а тем, КОГДА нужна каждая половина: часть А
+// делает адрес проверяемым и нужна ПРЯМО СЕЙЧАС (без неё не поднять сессию),
+// часть Б нужна только при уходе адресата в офлайн — но тянуть её можно
+// исключительно у ПРИСУТСТВУЮЩЕГО пира. Отсюда «А сразу, Б в фоне, пока Link
+// ещё жив», а не «Б по требованию».
+
+/// Это payload собранного Resource'а с частью А? Тег **плюс** точная длина —
+/// по тем же соображениям, что и [`is_pq_bundle_payload`].
+pub fn is_pq_bundle_part_a_payload(raw: &[u8]) -> bool {
+    raw.len() == PQ_BUNDLE_PART_A_WIRE_LEN && raw.first() == Some(&PQ_BUNDLE_PART_A_PREFIX)
+}
+
+/// Это payload собранного Resource'а с частью Б?
+pub fn is_pq_bundle_part_b_payload(raw: &[u8]) -> bool {
+    raw.len() == PQ_BUNDLE_PART_B_WIRE_LEN && raw.first() == Some(&PQ_BUNDLE_PART_B_PREFIX)
+}
+
+/// Запечатать запрос части бандла. Отличается от [`seal_request`] тем, что
+/// называет, КАКУЮ часть просим.
+pub fn seal_split_request(
+    wanted: &[u8; ADDRESS_LEN],
+    want: PqBundleWant,
+    link_id: &[u8; 16],
+    role: LinkRole,
+    link_key: &[u8; 64],
+) -> Vec<u8> {
+    min_crypto::seal_link(
+        link_key,
+        link_id,
+        role.tx_dir(),
+        0,
+        &encode_split_bundle_request(wanted, want),
+    )
+}
+
+/// Собрать часть А О СЕБЕ. Подписей у неё нет — ни RNG, ни часов не нужно.
+pub fn build_own_part_a(me: &PrivateIdentity, my_dest: &Destination) -> Vec<u8> {
+    PqBundlePartA::build(me, my_dest).to_bytes()
+}
+
+/// Собрать часть Б О СЕБЕ. `freshness` даёт вызывающий — как и у монолита.
+pub fn build_own_part_b(
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+    mlkem_prekey: &[u8; MLKEM1024_EK_LEN],
+    freshness: [u8; FRESHNESS_LEN],
+) -> Vec<u8> {
+    PqBundlePartB::build(me, my_dest, mlkem_prekey, freshness).to_bytes()
+}
+
+/// Проверить часть А и привязать ML-DSA-ключ к записи о пире.
+///
+/// **Пре-ключ существующей строки сохраняется.** Это не осторожность, а урок
+/// `ANNOUNCE-A2`: upsert перезаписывает строку целиком, и «привязали личность»
+/// не имеет права стереть уже полученный офлайновый пре-ключ — иначе часть Б,
+/// пришедшая раньше повторной части А, молча пропадала бы.
+pub fn bind_verified_part_a(
+    raw: &[u8],
+    peer: [u8; ADDRESS_LEN],
+    path_table: &mut PathTable,
+    store: &min_store::Store,
+    now_ms: i64,
+) -> Result<(), BundleBindError> {
+    let part_a = PqBundlePartA::from_bytes(raw).map_err(BundleBindError::Parse)?;
+
+    let row = store
+        .known_dest_get(peer)
+        .map_err(|e| BundleBindError::Store(e.to_string()))?;
+    let path_entry = path_table.get(&peer).cloned();
+    let core = path_entry
+        .as_ref()
+        .map(|e| e.public_identity.clone())
+        .or_else(|| {
+            row.as_ref()
+                .and_then(|r| PublicIdentity::from_stored_bytes(&r.identity_pub).ok())
+        })
+        .ok_or_else(|| BundleBindError::UnknownPeer {
+            peer: hex::encode(peer),
+        })?;
+
+    let bound = part_a
+        .verify(&peer, &core)
+        .map_err(BundleBindError::Verify)?;
+
+    let (next_hop, hops) = match (&row, &path_entry) {
+        (Some(r), _) => (r.next_hop, r.hops),
+        (None, Some(e)) => (e.transport_id, e.hops),
+        (None, None) => (None, 0),
+    };
+    store
+        .known_dest_upsert(&min_store::known_dest::KnownDest {
+            dest_hash: peer,
+            identity_pub: bound.stored_bytes(),
+            next_hop,
+            hops,
+            last_seen_ms: now_ms,
+            // Часть А про пре-ключ ничего не знает — переносим, а не обнуляем.
+            mlkem_prekey: row.as_ref().and_then(|r| r.mlkem_prekey.clone()),
+        })
+        .map_err(|e| BundleBindError::Store(e.to_string()))?;
+
+    if let Some(entry) = path_entry {
+        path_table.seed(
+            peer,
+            PathEntry {
+                public_identity: bound,
+                ..entry
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Проверить часть Б и положить офлайновый пре-ключ.
+///
+/// Требует уже привязанной личности (часть А): подпись коммитит к ML-DSA-ключу,
+/// и брать его неоткуда, кроме как из `known_destinations`. Если пир ещё
+/// core-only — это [`PqBundleError::PeerNotBound`], отдельный отказ, а не
+/// «плохая подпись».
+pub fn bind_verified_part_b(
+    raw: &[u8],
+    peer: [u8; ADDRESS_LEN],
+    path_table: &PathTable,
+    store: &min_store::Store,
+    now_ms: i64,
+) -> Result<(), BundleBindError> {
+    let part_b = PqBundlePartB::from_bytes(raw).map_err(BundleBindError::Parse)?;
+
+    let row = store
+        .known_dest_get(peer)
+        .map_err(|e| BundleBindError::Store(e.to_string()))?;
+    let bound = bound_identity(&peer, path_table, Some(store))
+        .ok_or(BundleBindError::Verify(PqBundleError::PeerNotBound))?;
+
+    let prekey = part_b
+        .verify(&peer, &bound)
+        .map_err(BundleBindError::Verify)?;
+
+    let (next_hop, hops) = match &row {
+        Some(r) => (r.next_hop, r.hops),
+        None => (None, 0),
+    };
+    store
+        .known_dest_upsert(&min_store::known_dest::KnownDest {
+            dest_hash: peer,
+            identity_pub: bound.stored_bytes(),
+            next_hop,
+            hops,
+            last_seen_ms: now_ms,
+            mlkem_prekey: Some(prekey.to_vec()),
+        })
+        .map_err(|e| BundleBindError::Store(e.to_string()))?;
+    Ok(())
 }
 
 #[derive(Debug, Error)]
