@@ -11,13 +11,15 @@
 //! Alice                                            Bob
 //!   │  LinkRequest ──────────────────────────────────▶   классический Link
 //!   │  ◀──────────────────────────────────── LinkProof   (X25519+Ed25519)
-//!   │  запрос 26 Б, ctx = CONTEXT_PQ_BUNDLE_REQ ────▶   «дай бандл адреса X»
-//!   │  ◀───────────────── бандл 6915 Б Resource'ом      (чанки + ARQ)
+//!   │  запрос 27 Б, ctx = CONTEXT_PQ_BUNDLE_REQ ────▶   «дай часть А адреса X»
+//!   │  ◀──────────────── часть А 1964 Б Resource'ом     (чанки + ARQ)
 //!   │  verify против адреса X (S8c) → persist
+//!   │  запрос 27 Б «дай часть Б» ──────────────────▶   S4: сразу, пока Link жив
+//!   │  ◀──────────────── часть Б 4963 Б Resource'ом     офлайновый пре-ключ
 //! ```
 //!
-//! Запрос и ответ едут РАЗНЫМИ путями намеренно: 26 Б влезают в один
-//! Link-пакет, 6915 Б — нет (на BLE это 39 фрагментов, и потеря любого убила бы
+//! Запрос и ответ едут РАЗНЫМИ путями намеренно: 27 Б влезают в один
+//! Link-пакет, тысячи байт ключевого материала — нет (на BLE это 39 фрагментов, и потеря любого убила бы
 //! всю передачу; ровно эту болезнь A3 и лечит). `min-resource` (R0..R4d) уже
 //! даёт чанки с ретраями поверх Link'а, поэтому новой транспортной подсистемы
 //! не заводим.
@@ -57,9 +59,9 @@ use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_packet::CONTEXT_PQ_BUNDLE_REQ;
 use min_path::{PathEntry, PathTable};
 use min_ratchet::pq_bundle::{
-    encode_bundle_request, encode_split_bundle_request, PqBundle, PqBundleError, PqBundlePartA,
-    PqBundlePartB, PqBundleWant, FRESHNESS_LEN, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN,
-    PQ_BUNDLE_PART_B_PREFIX, PQ_BUNDLE_PART_B_WIRE_LEN, PQ_BUNDLE_PREFIX, PQ_BUNDLE_WIRE_LEN,
+    encode_split_bundle_request, PqBundleError, PqBundlePartA, PqBundlePartB, PqBundleWant,
+    FRESHNESS_LEN, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN, PQ_BUNDLE_PART_B_PREFIX,
+    PQ_BUNDLE_PART_B_WIRE_LEN,
 };
 use min_ratchet::pqxdh::MLKEM1024_EK_LEN;
 use thiserror::Error;
@@ -230,48 +232,6 @@ pub fn is_pq_bundle_request_context(ctx: u8) -> bool {
     ctx == CONTEXT_PQ_BUNDLE_REQ
 }
 
-/// Это payload собранного Resource'а с PQ-бандлом?
-///
-/// Тег формата (`0xC1`) **плюс точная длина**. Одного тега мало: по тому же
-/// Link'у ездит подписанный LXMF-wire, который начинается с `destination_hash`,
-/// то есть с равномерно случайного байта — каждое 256-е сообщение выглядело бы
-/// «бандлом» и было бы проглочено. Тег здесь опознаёт СВОЁ, а не классифицирует
-/// чужое; окончательно чужое отсекает вызывающий, проверяя, что бандл на этом
-/// Link'е вообще запрашивали.
-pub fn is_pq_bundle_payload(raw: &[u8]) -> bool {
-    raw.len() == PQ_BUNDLE_WIRE_LEN && raw.first() == Some(&PQ_BUNDLE_PREFIX)
-}
-
-/// Запечатать запрос бандла для отправки `DataPacket::new_for_link(link_id,
-/// payload, CONTEXT_PQ_BUNDLE_REQ)`. `role` — НАША роль в Link'е (`tx_dir`
-/// анти-отражение, как у ratchet-обёртки).
-pub fn seal_request(
-    wanted: &[u8; ADDRESS_LEN],
-    link_id: &[u8; 16],
-    role: LinkRole,
-    link_key: &[u8; 64],
-) -> Vec<u8> {
-    min_crypto::seal_link(
-        link_key,
-        link_id,
-        role.tx_dir(),
-        0,
-        &encode_bundle_request(wanted),
-    )
-}
-
-/// Собрать бандл О СЕБЕ для отправки в ответ. `freshness` даёт вызывающий
-/// (node_loop: `generate_random_hash()`) — как и у announce, RNG живёт на слое
-/// узла, а не в кодеке.
-pub fn build_own_bundle(
-    me: &PrivateIdentity,
-    my_dest: &Destination,
-    mlkem_prekey: &[u8; MLKEM1024_EK_LEN],
-    freshness: [u8; FRESHNESS_LEN],
-) -> Vec<u8> {
-    PqBundle::build(me, my_dest, mlkem_prekey, freshness).to_bytes()
-}
-
 // ─────────── SIM-FIND-13 S4: тот же шов, но по частям ───────────
 //
 // Кодек и мотивация — `min_ratchet::pq_bundle`. Здесь только узловая половина:
@@ -284,7 +244,7 @@ pub fn build_own_bundle(
 // ещё жив», а не «Б по требованию».
 
 /// Это payload собранного Resource'а с частью А? Тег **плюс** точная длина —
-/// по тем же соображениям, что и [`is_pq_bundle_payload`].
+/// по тем же соображениям, что и [`is_pq_bundle_part_a_payload`].
 pub fn is_pq_bundle_part_a_payload(raw: &[u8]) -> bool {
     raw.len() == PQ_BUNDLE_PART_A_WIRE_LEN && raw.first() == Some(&PQ_BUNDLE_PART_A_PREFIX)
 }
@@ -446,76 +406,6 @@ pub enum BundleBindError {
     Store(String),
 }
 
-/// Проверить пришедший бандл против адреса, ради которого он запрашивался, и —
-/// только при успехе — привязать PQ-ключи к записи о пире.
-///
-/// Порядок «сначала verify, потом запись» тут не стилистический: непроверенный
-/// бандл нельзя пускать в `known_destinations` даже временно, иначе
-/// `is_pq_bound` начнёт врать, а hybrid-upsert (A2) как раз имеет право
-/// перезаписать строку целиком.
-///
-/// Пишем в оба места, где живёт identity пира: строку на диске (переживает
-/// рестарт, warm-up поднимет её уже bound) и in-RAM `PathTable` (иначе текущий
-/// процесс до перезапуска считал бы пира core-only и дёргал подтяжку снова).
-/// Путевые поля (`next_hop`/`hops`) берём из существующей записи — бандл про
-/// маршрут ничего не знает и не должен его затирать.
-pub fn bind_verified_bundle(
-    raw: &[u8],
-    peer: [u8; ADDRESS_LEN],
-    path_table: &mut PathTable,
-    store: &min_store::Store,
-    now_ms: i64,
-) -> Result<(), BundleBindError> {
-    let bundle = PqBundle::from_bytes(raw).map_err(BundleBindError::Parse)?;
-
-    let row = store
-        .known_dest_get(peer)
-        .map_err(|e| BundleBindError::Store(e.to_string()))?;
-    let path_entry = path_table.get(&peer).cloned();
-    let core = path_entry
-        .as_ref()
-        .map(|e| e.public_identity.clone())
-        .or_else(|| {
-            row.as_ref()
-                .and_then(|r| PublicIdentity::from_stored_bytes(&r.identity_pub).ok())
-        })
-        .ok_or_else(|| BundleBindError::UnknownPeer {
-            peer: hex::encode(peer),
-        })?;
-
-    let bound = bundle
-        .verify(&peer, &core)
-        .map_err(BundleBindError::Verify)?;
-
-    let (next_hop, hops) = match (&row, &path_entry) {
-        (Some(r), _) => (r.next_hop, r.hops),
-        (None, Some(e)) => (e.transport_id, e.hops),
-        (None, None) => (None, 0),
-    };
-    store
-        .known_dest_upsert(&min_store::known_dest::KnownDest {
-            dest_hash: peer,
-            identity_pub: bound.stored_bytes(),
-            next_hop,
-            hops,
-            // Бандл приехал по живому Link'у — пир только что был на связи.
-            last_seen_ms: now_ms,
-            mlkem_prekey: Some(bundle.mlkem_prekey.to_vec()),
-        })
-        .map_err(|e| BundleBindError::Store(e.to_string()))?;
-
-    if let Some(entry) = path_entry {
-        path_table.seed(
-            peer,
-            PathEntry {
-                public_identity: bound,
-                ..entry
-            },
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,8 +478,11 @@ mod tests {
     }
 
     impl Peer {
-        fn bundle_wire(&self) -> Vec<u8> {
-            build_own_bundle(
+        fn part_a_wire(&self) -> Vec<u8> {
+            build_own_part_a(&self.priv_id, &self.dest)
+        }
+        fn part_b_wire(&self) -> Vec<u8> {
+            build_own_part_b(
                 &self.priv_id,
                 &self.dest,
                 &self.prekey,
@@ -635,7 +528,8 @@ mod tests {
         seed_core_only(&store, &mut table, &p, 3);
         assert!(!table.get(&p.dest.hash).unwrap().is_pq_bound());
 
-        bind_verified_bundle(&p.bundle_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
+        bind_verified_part_a(&p.part_a_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
+        bind_verified_part_b(&p.part_b_wire(), p.dest.hash, &table, &store, 9_000).unwrap();
 
         // Диск: строка стала bound, пре-ключ появился, путь НЕ затёрт.
         let row = store.known_dest_get(p.dest.hash).unwrap().unwrap();
@@ -663,8 +557,8 @@ mod tests {
         let attacker = peer();
         seed_core_only(&store, &mut table, &victim, 1);
 
-        let err = bind_verified_bundle(
-            &attacker.bundle_wire(),
+        let err = bind_verified_part_a(
+            &attacker.part_a_wire(),
             victim.dest.hash,
             &mut table,
             &store,
@@ -692,7 +586,7 @@ mod tests {
         let store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
         let p = peer();
-        let err = bind_verified_bundle(&p.bundle_wire(), p.dest.hash, &mut table, &store, 9_000)
+        let err = bind_verified_part_a(&p.part_a_wire(), p.dest.hash, &mut table, &store, 9_000)
             .expect_err("без core-ключей проверка невозможна");
         assert!(matches!(err, BundleBindError::UnknownPeer { .. }));
         assert!(store.known_dest_get(p.dest.hash).unwrap().is_none());
@@ -723,7 +617,8 @@ mod tests {
         let mut table = PathTable::new();
         let p = peer();
         seed_core_only(&store, &mut table, &p, 2);
-        bind_verified_bundle(&p.bundle_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
+        bind_verified_part_a(&p.part_a_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
+        bind_verified_part_b(&p.part_b_wire(), p.dest.hash, &table, &store, 9_000).unwrap();
 
         match pq_readiness(&p.dest.hash, &table, &store) {
             PqReadiness::Bound(id) => assert_eq!(id.hash(), p.dest.identity_hash),
@@ -739,7 +634,8 @@ mod tests {
         let mut table = PathTable::new();
         let p = peer();
         seed_core_only(&store, &mut table, &p, 2);
-        bind_verified_bundle(&p.bundle_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
+        bind_verified_part_a(&p.part_a_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
+        bind_verified_part_b(&p.part_b_wire(), p.dest.hash, &table, &store, 9_000).unwrap();
 
         let empty = PathTable::new();
         assert!(matches!(
@@ -766,18 +662,18 @@ mod tests {
     #[test]
     fn payload_demux_needs_tag_and_exact_length() {
         let p = peer();
-        let wire = p.bundle_wire();
-        assert!(is_pq_bundle_payload(&wire));
+        let wire = p.part_a_wire();
+        assert!(is_pq_bundle_part_a_payload(&wire));
 
         // Чужой payload, случайно начавшийся с 0xC1, бандлом не считается.
         let mut lxmf_like = vec![0u8; 512];
-        lxmf_like[0] = PQ_BUNDLE_PREFIX;
-        assert!(!is_pq_bundle_payload(&lxmf_like));
+        lxmf_like[0] = PQ_BUNDLE_PART_A_PREFIX;
+        assert!(!is_pq_bundle_part_a_payload(&lxmf_like));
         // …и наоборот: правильная длина с чужим тегом — тоже не бандл.
         let mut wrong_tag = wire.clone();
         wrong_tag[0] = min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX;
-        assert!(!is_pq_bundle_payload(&wrong_tag));
+        assert!(!is_pq_bundle_part_a_payload(&wrong_tag));
 
-        assert!(!is_pq_bundle_payload(&[]));
+        assert!(!is_pq_bundle_part_a_payload(&[]));
     }
 }
