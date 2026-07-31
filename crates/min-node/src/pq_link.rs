@@ -17,6 +17,22 @@
 //!
 //! Async-проводка (фрагментация A1 + guard A2 + cookie round-trip + dispatch
 //! + suite-tag cutover) = A4c; здесь — только crypto-compute.
+//!
+//! # ⚠️ Этот модуль НЕ на автопути (`PKT-F4`, решение 2026-07-31)
+//!
+//! Единственный отправитель [`crate::events::NodeCommand::InitiatePqLink`] —
+//! тест; автоматический путь (secure-establish, подтяжка бандла) строит
+//! классический [`crate::link_initiator::build_direct_link_request`]. Значит
+//! **живой handshake сегодня аутентифицируется классикой** (Ed25519-подпись
+//! LP + Ed25519 в MLS identity-binding), а ML-DSA-65 проверяется только на
+//! СТАТИКЕ — визитка и PQ-бандл. Код здесь реализован, покрыт тестами и
+//! сохранён намеренно; см. `docs/memo-pq-link-unwired.md` (цена проводки:
+//! handshake ×33 по байтам, изменение wire-формата pre-auth фрагментов).
+//!
+//! Оговорка, без которой формулировка снова станет ложью: opt-in PQ-Link —
+//! **не режим безопасности**. Пока классический путь включён, активный
+//! противник просто ведёт обмен по нему; ценность появляется только когда
+//! PQ-Link станет обязательным и fail-closed.
 
 use min_crypto::suite::SUITE_TAG_XCHACHA_PQ_HYBRID;
 use min_identity::ADDRESS_LEN;
@@ -42,11 +58,17 @@ pub struct PqPendingLink {
     /// Long-term 64B pub пира (x25519‖ed25519) для verify Ed25519 LP-подписи.
     pub responder_long_term_pub: [u8; 64],
     /// S8c-6: bound ML-DSA-65 pub пира (1952B) — вшит в его dest_hash через
-    /// S8c-биндинг, резолвится инициатором из path-table/announce (НЕ из LP).
+    /// S8c-биндинг; берётся инициатором из ЛОКАЛЬНЫХ данных, не из LP.
     /// `Some(_)` ⇒ `finish_pq_link` ОБЯЗАН проверить ML-DSA подпись LP против
     /// этого ключа (fail-closed: нет валидной PQ-подписи ⇒ нет сессии); `None`
     /// ⇒ classical-only verify (pre-bind/тест-режим, downgrade невозможен —
     /// решение локальное на доверенных данных, не атакуемо с wire).
+    ///
+    /// **Резолва из path-table сегодня НЕТ** (`PKT-F4`): единственный, кто
+    /// заполняет это поле, — тест, поэтому в реальных прогонах оно всегда
+    /// `None`, а ветка ML-DSA-verify в `finish_pq_link` не исполняется. Прежний
+    /// текст «резолвится инициатором из path-table/announce» описывал
+    /// намерение, а не код.
     pub responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
     /// Кому инициируем.
     pub dest_hash: [u8; ADDRESS_LEN],

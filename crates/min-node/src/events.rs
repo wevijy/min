@@ -564,6 +564,16 @@ pub enum NodeCommand {
     /// `responder_mldsa_pub` (S8c-6) = bound ML-DSA-65 pub пира (1952B), вшитый
     /// в его dest_hash через S8c; `Some(_)` ⇒ инициатор verify'ит ML-DSA подпись
     /// LP против него (anti-PQ-театр). На успехе обе стороны эмитят `LinkEstablished`.
+    ///
+    /// **`PKT-F4` (решение 2026-07-31): production-вызовов у этой команды нет
+    /// и не планируется в v1.** Единственный отправитель — `tests/
+    /// pq_link_2node_e2e.rs`; в FFI и Android команды нет, автопуть строит
+    /// классический Link. Оставлена как opt-in путь для измерений и как
+    /// единственный производитель поля `responder_mldsa_sig` в wire-формате
+    /// LinkProof. Прежде чем звать её из продукта, прочитать
+    /// `docs/memo-pq-link-unwired.md` §3(а): нужен ещё релей pre-auth
+    /// фрагментов (смена wire-формата), обратный путь по `hs_id`, связка с
+    /// `ratchet_registry` и политика деградации.
     InitiatePqLink {
         dest_hash: [u8; ADDRESS_LEN],
         responder_pub64: [u8; 64],
