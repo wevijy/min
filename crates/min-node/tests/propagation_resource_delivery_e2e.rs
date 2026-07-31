@@ -55,9 +55,16 @@ async fn propagation_delivery_resource_deletes_on_proof() {
     // (моделирует размер PQ-конверта ver=3; delivery envelope-agnostic).
     let big = vec![0x5Au8; 3000];
     let lxmf_raw = min_lxmf::build(&alice, bob_dest, 1_700.0, &big);
-    let envelope = min_crypto::propagation::seal_envelope(&bob.public(), bob_dest, &lxmf_raw);
+    let (_dk, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+    let envelope = min_ratchet::offline_envelope::seal_offline_envelope(
+        &bob_dest,
+        &bob.public().encryption_pub_bytes(),
+        &ek,
+        &lxmf_raw,
+    )
+    .expect("seal ver=3 envelope");
     let tid = min_lxmf::transient_id(&lxmf_raw);
-    assert_eq!(envelope[0], 0xC0, "seal_envelope → 0xC0 prefix");
+    assert_eq!(envelope[0], 0xC0, "seal_offline_envelope → 0xC0 prefix");
     assert!(
         envelope.len() > 1500,
         "конверт multi-part: {}",

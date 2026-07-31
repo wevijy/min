@@ -28,6 +28,21 @@ use zeroize::Zeroizing;
 const LINK_ID: [u8; 16] = [0x77; 16];
 const KEY: [u8; 64] = [0xCD; 64];
 
+/// `PKT-F18`: живой офлайн-конверт ровно один — PQ `ver=3`. Тесты строят его,
+/// а не снятый `ver=2`: иначе они доказывали бы транспорт для формата, которого
+/// production не отправляет.
+fn pq_envelope_for(recipient: &PrivateIdentity, dest: [u8; ADDRESS_LEN], body: &[u8]) -> Vec<u8> {
+    let (_dk, ek) =
+        min_ratchet::pqxdh::derive_static_mlkem_from_seed(&recipient.mlkem_derivation_seed());
+    min_ratchet::offline_envelope::seal_offline_envelope(
+        &dest,
+        &recipient.public().encryption_pub_bytes(),
+        &ek,
+        body,
+    )
+    .expect("seal ver=3 envelope")
+}
+
 fn session(kind: LinkTargetKind) -> LinkSession {
     let now = Instant::now();
     LinkSession {
@@ -66,8 +81,8 @@ fn two_msgs_for(bob: &PrivateIdentity) -> ([u8; ADDRESS_LEN], Vec<Vec<u8>>) {
     (bob_dest, vec![m1, m2])
 }
 
-/// **C-S2 SEC-3:** Link-propagation теперь должна приехать как envelope
-/// (`0xC0||ver=1||...`) — нода ingest'ит opaque без parse'а. Legacy
+/// **C-S2 SEC-3:** Link-propagation приезжает конвертом (после `PKT-F18` —
+/// только PQ `0xC0||ver=3||…`), нода ingest'ит opaque без parse'а. Legacy
 /// `0xC0`-batch отбрасывается под CC-1 (отдельный тест ниже).
 fn envelope_link_datapacket(envelope: &[u8]) -> DataPacket {
     // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
@@ -86,7 +101,7 @@ fn propagation_link_envelope_ingests_opaque() {
         .hash;
     let alice = PrivateIdentity::generate();
     let lxmf_raw = min_lxmf::build(&alice, bob_dest, 1.0, b"via-link-prop");
-    let envelope = min_crypto::propagation::seal_envelope(&bob.public(), bob_dest, &lxmf_raw);
+    let envelope = pq_envelope_for(&bob, bob_dest, &lxmf_raw);
 
     let mut reg = LinkRegistry::new();
     reg.insert(session(LinkTargetKind::Propagation));
@@ -107,10 +122,18 @@ fn propagation_link_envelope_ingests_opaque() {
         q[0].payload, envelope,
         "stored payload = byte-identical envelope"
     );
-    // Privacy инвариант: нода держит opaque, без recipient_priv decrypt fail'ит.
+    // Privacy инвариант: нода держит opaque — ни X25519-priv получателя, ни его
+    // ML-KEM-dk у неё нет, поэтому своими ключами она конверт не открывает.
     let node_pretend = PrivateIdentity::generate();
+    let (node_dk, _ek) =
+        min_ratchet::pqxdh::derive_static_mlkem_from_seed(&node_pretend.mlkem_derivation_seed());
     assert!(
-        min_crypto::propagation::open_envelope(&node_pretend, &q[0].payload, None).is_err(),
+        min_ratchet::offline_envelope::open_offline_envelope(
+            &node_pretend,
+            &node_dk,
+            &q[0].payload
+        )
+        .is_err(),
         "случайная нода не может открыть envelope"
     );
 }
@@ -212,7 +235,6 @@ fn datapacket_not_our_dest_is_ignored() {
     let (bob_dest, msgs) = two_msgs_for(&bob);
 
     let pkt = prop_datapacket(&node, node_prop.hash, &batch_plain(&msgs));
-    let mut tracker = NonceTracker::new();
     let out = handle_incoming_data(
         min_node::Clock::real(),
         &pkt,
@@ -221,7 +243,6 @@ fn datapacket_not_our_dest_is_ignored() {
         None, // propagation отключена
         &PathTable::new(),
         Some(&store),
-        &mut tracker,
         true, // FT-net4: background_delivery (store не залочен)
     );
 
@@ -260,7 +281,6 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
     let keep = min_lxmf::build_with_ttl(&alice, node_lxmf.hash, 2.0, b"keep-hi", None);
 
     let t0 = min_store::now_ms();
-    let mut tracker = NonceTracker::new();
     for raw in [&eph, &keep] {
         let pkt = prop_datapacket(&node, node_lxmf.hash, raw);
         let out = handle_incoming_data(
@@ -271,7 +291,6 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
             None, // delivery-dest (не propagation)
             &table,
             Some(&store),
-            &mut tracker,
             true, // FT-net4: background_delivery (store не залочен)
         );
         assert_eq!(out.proofs.len(), 2, "verified → Packet-PROOF + Lxmf-PROOF");
@@ -317,7 +336,6 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     );
     let plain = min_lxmf::build_with_fields(&alice, node_lxmf.hash, 2.0, b"hi", None, None);
 
-    let mut tracker = NonceTracker::new();
     let out1 = handle_incoming_data(
         min_node::Clock::real(),
         &prop_datapacket(&node, node_lxmf.hash, &with_reply),
@@ -326,7 +344,6 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         None,
         &table,
         Some(&store),
-        &mut tracker,
         true, // FT-net4: background_delivery (store не залочен)
     );
     let lxmf1 = out1.lxmf.expect("delivery → LxmfReceived");
@@ -345,7 +362,6 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         None,
         &table,
         Some(&store),
-        &mut tracker,
         true, // FT-net4: background_delivery (store не залочен)
     );
     assert_eq!(
@@ -380,7 +396,7 @@ async fn announce_initiates_delivery_link_and_retains_until_proof() {
 
     // Pre-seed: оффлайн-конверт alice→bob в очереди (opaque `0xC0`).
     let raw = min_lxmf::build(&alice, bob_lxmf.hash, 1.0, b"offline-msg");
-    let envelope = min_crypto::propagation::seal_envelope(&bob.public(), bob_lxmf.hash, &raw);
+    let envelope = pq_envelope_for(&bob, bob_lxmf.hash, &raw);
     let tid = min_lxmf::transient_id(&raw);
     {
         let s = Store::open(&db, None).unwrap();

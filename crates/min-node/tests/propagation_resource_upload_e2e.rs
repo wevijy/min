@@ -9,7 +9,7 @@
 //! сервер = ПОЛНЫЙ `node_loop` prop-нода):
 //!   node-C = TCP-server `node_loop`, `my_propagation_dest = Some(C.prop)`.
 //!   A      = inline `TcpAnnounceClient` — сам гонит LR→LP→Resource ADV/parts,
-//!            имитируя `try_propagation_fallback`'s upload-плечо с точным
+//!            имитируя upload-плечо `try_pq_offline_propagation` с точным
 //!            контролем над байтами (envelope-agnostic transport).
 //!
 //! Приёмная ветка (Edit D) — генуинно новый код: Resource поверх
@@ -54,8 +54,15 @@ async fn propagation_upload_resource_multipart_opaque() {
     // Тело ~3 KB моделирует размер PQ-конверта (ML-KEM CT 1568B + LXMF).
     let big_content = vec![0x5Au8; 3000];
     let lxmf_raw = min_lxmf::build(&sender, bob_dest, 1_700.0, &big_content);
-    let envelope = min_crypto::propagation::seal_envelope(&bob.public(), bob_dest, &lxmf_raw);
-    assert_eq!(envelope[0], 0xC0, "seal_envelope → 0xC0 prefix");
+    let (_dk, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+    let envelope = min_ratchet::offline_envelope::seal_offline_envelope(
+        &bob_dest,
+        &bob.public().encryption_pub_bytes(),
+        &ek,
+        &lxmf_raw,
+    )
+    .expect("seal ver=3 envelope");
+    assert_eq!(envelope[0], 0xC0, "seal_offline_envelope → 0xC0 prefix");
     assert!(
         envelope.len() > 1500,
         "envelope должен быть multi-part (>single-packet MDU): {}",

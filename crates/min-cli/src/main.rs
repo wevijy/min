@@ -469,7 +469,7 @@ async fn run_client(
             }
             Ok(Some(IncomingPacket::Data(data))) => {
                 // run_client не открывает Store — без inbox-write и без PROOF emit.
-                let mut tracker = min_node::nonce_cache::NonceTracker::new();
+
                 let _ = handle_incoming_data(
                     min_node::Clock::real(),
                     &data,
@@ -478,7 +478,6 @@ async fn run_client(
                     None,
                     &path_table,
                     None,
-                    &mut tracker,
                     true, // FT-net4: background_delivery (CLI без locked-store)
                 );
             }

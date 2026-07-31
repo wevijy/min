@@ -3,25 +3,25 @@
 //!
 //! Строится поверх P3-A one-shot offline-seal (гибрид X25519∧ML-KEM-1024,
 //! [`crate::pqxdh::offline_seal_derive`]) + wire-AEAD (XChaCha20-Poly1305,
-//! `min_crypto::aead`). В отличие от ver=2 propagation-конверта
-//! (`min_crypto::propagation`, чистый X25519) — **anti-harvest-now-decrypt-later**:
-//! атакующему нужно сломать И X25519, И ML-KEM-1024, чтобы восстановить ключ.
+//! `min_crypto::aead`). **Anti-harvest-now-decrypt-later**: атакующему нужно
+//! сломать И X25519, И ML-KEM-1024, чтобы восстановить ключ. Это единственный
+//! живой офлайн-конверт — классический X25519-only `ver=2` удалён (`PKT-F18`).
 //!
 //! Wire-формат:
 //! ```text
-//! 0xC0 || ver=3 || dest_hash(16) || eph_x25519_pub(32) || mlkem_ct(1568) || aead_wire
+//! 0xC0 || ver=3 || dest_hash(ADDRESS_LEN) || eph_x25519_pub(32) || mlkem_ct(1568) || aead_wire
 //! ```
 //! где `aead_wire = aead::seal(XChaChaPqHybrid, key32, aad = eph_pub ‖ mlkem_ct, body)`
 //! (`suite_tag(1) ‖ nonce(24) ‖ ct ‖ poly1305_tag(16)`), а
 //! `key32 = HKDF(X25519(eph, static_x) ‖ ML-KEM.decap, info = dest_hash ‖ "min-offline-seal-v1")`.
 //!
-//! **Prefix `0xC0` единый** с ver=2 (single-source `min_crypto::propagation`):
-//! propagation-нода роутит по `dest_hash@bytes[2..18]` (одинаково в ver 2/3),
-//! конверт остаётся для неё непрозрачным (нет ни X25519-priv, ни ML-KEM-dk).
+//! **Prefix и версия — single-source `min_crypto::propagation`**: propagation-
+//! нода роутит по outer-заголовку (`parse_envelope_outer`), конверт остаётся
+//! для неё непрозрачным (нет ни X25519-priv, ни ML-KEM-dk).
 //! `mlkem_ct` и `eph_pub` вплетены в AEAD-AAD ⇒ подмена любого ломает тег.
 
 use min_crypto::aead::{self, AeadError, AEAD_MIN_WIRE_LEN};
-use min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX;
+use min_crypto::propagation::{PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ};
 use min_crypto::suite::CryptoSuite;
 use min_identity::PrivateIdentity;
 
@@ -31,8 +31,9 @@ use crate::pqxdh::{
 };
 use crate::RatchetError;
 
-/// Версия офлайн PQ-конверта. Отделена от ver=2 (X25519-only propagation).
-pub const OFFLINE_ENVELOPE_VER: u8 = 3;
+/// Версия офлайн PQ-конверта = версия propagation-конверта на wire
+/// (single-source `min_crypto::propagation`, чтобы номер жил в одном месте).
+pub const OFFLINE_ENVELOPE_VER: u8 = PROPAGATION_ENVELOPE_VER_PQ;
 
 /// Ширина `dest_hash` в offline-конверте = ширина адреса
 /// ([`min_identity::ADDRESS_LEN`]).
@@ -137,7 +138,7 @@ pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, 
 
 /// Recipient-side: восстановить ключ и расшифровать. X25519-half берётся из
 /// долговременного enc-ключа `me` (`PrivateIdentity::diffie_hellman`, тот же
-/// ключ, что published в announce `public_key` и используется ver=2 propagation);
+/// ключ, что published в announce `public_key`);
 /// ML-KEM-half — из статического `recipient_mlkem_dk`
 /// ([`crate::pqxdh::derive_static_mlkem_from_seed`] над `me.mlkem_derivation_seed()`).
 /// Возвращает `(dest_hash, body)`. AEAD-tag не сошёлся (tamper / чужой ключ /
@@ -266,7 +267,7 @@ mod tests {
             parse_offline_envelope(&bad_prefix),
             Err(RatchetError::OfflineEnvelope(_))
         ));
-        env[1] = 2; // ver=2 (X25519-only) не принимаем этим парсером
+        env[1] = 2; // сожжённый ver=2 (`PKT-F18`) — не принимаем
         assert!(matches!(
             parse_offline_envelope(&env),
             Err(RatchetError::OfflineEnvelope(_))

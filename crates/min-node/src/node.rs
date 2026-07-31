@@ -2980,16 +2980,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
                                             _ = path_retry_tick.tick() => {
                                                 drive_pending_path(
-                        clock,
                                                     &mut pending_path,
                                                     &pathfinder_cfg,
                                                     &mut store,
                                                     &transport,
                                                     &events_tx,
-                                                    &me,
-                                                    &path_table,
-                                                    &config.propagation,
-                                                    &mut pending_links,
                                                 ).await;
 
                                                 // PKT-F15: подошедшие по grace ответы на чужие
@@ -5077,7 +5072,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         &data, &me, &my_lxmf_dest.hash,
                                                                         my_propagation_dest.as_ref().map(|d| &d.hash),
                                                                         &path_table, Some(&store),
-                                                                        &mut nonce_tracker,
                                                                         background_delivery,
                                                                     );
                                                                     for p in outcome.proofs {
@@ -9219,18 +9213,12 @@ async fn broadcast_path_request<T: Transport>(dest_hash: [u8; ADDRESS_LEN], tran
 /// Прокрутить state-machine pending_path по тиковому пробуждению.
 /// AwaitingResponse истёк → Grace (если remained retries) или удаление с Failed.
 /// Grace истёк → следующая попытка PR, AwaitingResponse.
-#[allow(clippy::too_many_arguments)]
 async fn drive_pending_path<T: Transport>(
-    clock: Clock,
     pending_path: &mut HashMap<[u8; ADDRESS_LEN], PendingResolve>,
     pathfinder_cfg: &PathfinderConfig,
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    me: &PrivateIdentity,
-    path_table: &PathTable,
-    propagation_cfg: &crate::config::PropagationConfig,
-    pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
 ) {
     if pending_path.is_empty() {
         return;
@@ -9276,67 +9264,15 @@ async fn drive_pending_path<T: Transport>(
     for dest in to_fail {
         if let Some(resolve) = pending_path.remove(&dest) {
             let attempt = resolve.attempt;
-            // [ARCH-2] Phase 3: путь к получателю не разрешён, но если
-            // настроена propagation-нода с известным path — пушим туда
-            // (нода доставит при Announce получателя) вместо Failed{NoPath}.
-            // Анти-цикл: не пушим, если сам недостижимый dest = нода.
-            let node_dest = propagation_cfg.node_dest();
-            let node_pub = node_dest
-                .filter(|h| *h != dest)
-                .and_then(|h| path_table.get(&h).map(|e| (h, e.public_identity.clone())));
-            // C-S2 SEC-3: envelope шифруется к recipient_pub, не к ноде.
-            // Lookup: сначала path_table (быстрый), потом persistent known_dest
-            // (recipient мог announce'нуться раньше и path GC'нуться). Без
-            // recipient_pub → honest Failed{NoRecipientPub} вместо silent leak к ноде.
-            let recipient_pub = path_table
-                .get(&dest)
-                .map(|e| e.public_identity.clone())
-                .or_else(|| {
-                    store.known_dest_load_all().ok().and_then(|entries| {
-                        entries
-                            .into_iter()
-                            .find(|kd| kd.dest_hash == dest)
-                            .and_then(|kd| {
-                                // ANNOUNCE-A2: identity_pub персистится как
-                                // hybrid (2016B) ЛИБО core-only (64B) ⇒
-                                // from_stored_bytes, симметрично
-                                // warm_up_path_table. Узкий парсер дал бы тихий
-                                // NoRecipientPub на половине записей.
-                                min_identity::PublicIdentity::from_stored_bytes(&kd.identity_pub)
-                                    .ok()
-                            })
-                    })
-                });
-
+            // `PKT-F18`: здесь стоял classic-фолбэк на propagation-ноду
+            // (конверт `ver=2`). Он снят, а не заменён: 1-1 сюда не доходит
+            // вовсе (перехват в secure-MLS до pathfinder'а), а всё, что
+            // доходило, было недоставляемо по построению — получатель
+            // открывает только `ver=3` (delivery-Resource, P3-D), и он же
+            // единственный, кого умеет запечатать живой офлайн-путь
+            // `try_pq_offline_propagation`. Пути в офлайн отсюда больше нет —
+            // и раньше его не было, только он об этом не говорил.
             for waiter in resolve.waiters {
-                if let (Some((node_hash, node_identity)), Some(rp)) = (
-                    node_pub.as_ref().map(|(h, id)| (*h, id)),
-                    recipient_pub.as_ref(),
-                ) {
-                    let pushed = try_propagation_fallback(
-                        clock,
-                        &waiter,
-                        dest,
-                        node_hash,
-                        node_identity,
-                        rp,
-                        me,
-                        &mut *store,
-                        transport,
-                        events_tx,
-                        pending_links,
-                    )
-                    .await;
-                    if pushed {
-                        info!(
-                            send_id = %waiter.send_id,
-                            dest = %hex::encode(dest),
-                            node = %hex::encode(node_hash),
-                            "pathfinder exhausted — propagation fallback к ноде"
-                        );
-                        continue;
-                    }
-                }
                 if let Err(e) = store.outbox_mark_dead(waiter.outbox_id, "NoPath exhausted") {
                     warn!(error = %e, outbox_id = waiter.outbox_id,
                         "outbox_mark_dead failed on pathfinder exhaustion");
@@ -9361,89 +9297,13 @@ async fn drive_pending_path<T: Transport>(
     }
 }
 
-/// [ARCH-2] + **C-S2 SEC-3**: получатель `recipient` недостижим, есть
-/// configured propagation-нода. Sender шифрует LXMF в SEC-3 envelope
-/// **к recipient_pub** (не к pubkey ноды!) — нода видит только dest_hash
-/// для роутинга, opaque payload пересылает как есть. `send_lxmf_now`
-/// эмитит `Sending` + пишет proof_index (Packet-PROOF от ноды = ack).
-/// Возвращает `true` если попытка сделана.
-#[allow(clippy::too_many_arguments)]
-async fn try_propagation_fallback<T: Transport>(
-    clock: Clock,
-    waiter: &PathWaiter,
-    recipient: [u8; ADDRESS_LEN],
-    node_dest: [u8; ADDRESS_LEN],
-    node_pub: &PublicIdentity,
-    recipient_pub: &PublicIdentity,
-    me: &PrivateIdentity,
-    store: &mut min_store::Store,
-    transport: &T,
-    events_tx: &Option<EventSink>,
-    pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
-) -> bool {
-    let ts = clock.unix_secs_f64();
-    let lxmf_raw = min_lxmf::build_with_fields(
-        me,
-        recipient,
-        ts,
-        &waiter.content,
-        waiter.ttl_secs,
-        waiter.reply_quote.as_deref(),
-    );
-
-    // C-S2 envelope: encrypted_token = `0xC0||ver||dest_hash||eph_pub||Token`
-    // под per-recipient ephemeral X25519. Нода физически не может decrypt.
-    let envelope = min_crypto::propagation::seal_envelope(recipient_pub, recipient, &lxmf_raw);
-
-    // P2-A: заливаем конверт на propagation-ноду через Link+Resource, НЕ
-    // одним пакетом. PQ-конверт (ver=3, ML-KEM CT 1568B) не влезает в
-    // single-packet MDU; Resource нарезает сам. Инициируем direct-Link к
-    // node_dest — по LinkProof handler (`pending_links`, LP-ветка) шлёт
-    // Resource ADV с envelope как payload. TTL RESOURCE_LINK_TTL: нет LP →
-    // honest Failed (GC-tick node_loop), НЕ classic-opportunistic leak.
-    if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &envelope) {
-        warn!(error = %e, outbox_id = waiter.outbox_id,
-            "propagation fallback: outbox_update_payload failed");
-    }
-    let _ = store.outbox_promote_to_in_flight(waiter.outbox_id);
-
-    let built_lr = crate::link_initiator::build_direct_link_request(node_dest, node_pub.to_bytes());
-    let expected_link_id = built_lr.pending.expected_link_id;
-    transport.broadcast(built_lr.lr.to_bytes()).await;
-    pending_links.insert(
-        expected_link_id,
-        PendingResourceLink {
-            pending: built_lr.pending,
-            lxmf_wire: envelope,
-            send_id: waiter.send_id.clone(),
-            outbox_id: waiter.outbox_id,
-            created_at: tokio::time::Instant::now(),
-        },
-    );
-    info!(
-        send_id = %waiter.send_id,
-        dest = %hex::encode(recipient),
-        node = %hex::encode(node_dest),
-        link_id = %hex::encode(expected_link_id),
-        "P2-A: propagation fallback → direct-Link initiated (Resource upload)"
-    );
-    emit(
-        events_tx,
-        NodeEvent::SendReceipt {
-            send_id: waiter.send_id.clone(),
-            status: SendStatus::Sending,
-        },
-    );
-    true
-}
-
 /// PQ-BODY-1 **P3-C.2**: secure-MLS establish тайм-аутнул (получатель офлайн),
 /// но известен его статический ML-KEM пре-ключ (announce v2 → persisted P3-C.1)
 /// и настроена propagation-нода. Вместо classic-opportunistic-leak (red-line)
 /// или голого `Failed` — запечатываем 1-1 тело в **пост-квантовый** офлайн-
 /// конверт (ver=3, hybrid X25519∧ML-KEM к статич. пре-ключу; нода прочитать НЕ
 /// может) и заливаем на ноду через Link+Resource (тот же upload-транспорт, что
-/// P2-A.1 `try_propagation_fallback`). Fail-closed сохранён: PQ-seal, НЕ classic.
+/// P2-A.1). Fail-closed сохранён: PQ-seal, classic-плеча больше нет (`PKT-F18`).
 /// Возвращает `true` если конверт залит (outbox жив + `Sending`); `false` —
 /// собрать не удалось (caller → honest `Failed` + `mark_dead`).
 #[allow(clippy::too_many_arguments)]
@@ -10165,7 +10025,7 @@ async fn process_outbox_row<T: Transport>(
     // mark_dead + честный Failed (зеркало empty-payload MISS-строк).
     let is_raw_lxmf_row = entry.payload.get(..entry.dest_hash.len()) == Some(&entry.dest_hash[..]);
     // R4b-replay-gate-envelope: propagation-конверт (`0xC0||ver||dest_hash||…`
-    // из `try_propagation_fallback` / `try_pq_offline_propagation`) тоже живёт
+    // из `try_pq_offline_propagation`) тоже живёт
     // in_flight во время Resource-upload'а и точно так же не replay'ится
     // broadcast'ом. Дискриминатор by construction: header парсится И dest
     // совпадает со строкой (никаких магических смещений — parse_envelope_outer).
@@ -11889,10 +11749,10 @@ mod outbox_replay_resource_tests {
         );
     }
 
-    /// R4b-replay-gate-envelope: envelope-строка (`0xC0||ver||dest_hash||…`,
-    /// как её кладёт `try_propagation_fallback` / `try_pq_offline_propagation`
-    /// через `outbox_update_payload` + promote-to-in_flight) после рестарта
-    /// так же mark_dead + Failed, НЕ broadcast мусорным пакетом.
+    /// R4b-replay-gate-envelope: envelope-строка (`0xC0||ver=3||dest_hash||…`,
+    /// как её кладёт `try_pq_offline_propagation` через `outbox_update_payload`
+    /// + promote-to-in_flight) после рестарта так же mark_dead + Failed,
+    /// НЕ broadcast мусорным пакетом.
     #[tokio::test]
     async fn replay_marks_envelope_row_dead_without_broadcast() {
         let me = PrivateIdentity::generate();
@@ -11902,7 +11762,15 @@ mod outbox_replay_resource_tests {
             .hash;
         let lxmf_raw =
             min_lxmf::build_with_fields(&me, dest, 1_700_000_000.0, b"offline body", None, None);
-        let envelope = min_crypto::propagation::seal_envelope(&peer.public(), dest, &lxmf_raw);
+        let (_dk, peer_mlkem_ek) =
+            min_ratchet::pqxdh::derive_static_mlkem_from_seed(&peer.mlkem_derivation_seed());
+        let envelope = min_ratchet::offline_envelope::seal_offline_envelope(
+            &dest,
+            &peer.public().encryption_pub_bytes(),
+            &peer_mlkem_ek,
+            &lxmf_raw,
+        )
+        .expect("seal ver=3 envelope");
         assert_eq!(
             envelope[0],
             min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX,

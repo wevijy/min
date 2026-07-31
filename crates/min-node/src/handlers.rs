@@ -266,7 +266,6 @@ pub fn handle_incoming_data(
     my_propagation_dest_hash: Option<&[u8; ADDRESS_LEN]>,
     table: &PathTable,
     store: Option<&min_store::Store>,
-    nonce_tracker: &mut NonceTracker,
     background_delivery: bool,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
@@ -290,71 +289,36 @@ pub fn handle_incoming_data(
         }
     };
 
-    // C-S2 SEC-3: первый байт `encrypted_token` == 0xC0 → похоже на SEC-3
-    // envelope. Нода НЕ decrypt'ит (privacy инвариант), recipient open'ит
-    // envelope + replay-check по HMAC-tag (mirror C-S3d).
+    // C-S2 SEC-3: одиночный пакет к propagation-destination может нести
+    // конверт — нода кладёт его в очередь opaque (decrypt'ить ей нечем, это и
+    // есть инвариант). Опознаём разбором outer-заголовка (prefix + версия +
+    // длина), а НЕ первым байтом.
     //
-    // Это ПОДСКАЗКА, а не дискриминатор. У классического конверта на первом
-    // месте лежит первый байт эфемерного X25519-ключа
-    // (`min_crypto::encrypt` = `eph_pub(32) ‖ aead`), то есть равномерно
-    // случайный: ровно один пакет из 256 выглядит propagation-конвертом.
-    // Решает AEAD-тег — открыть пакет способен только один из двух путей,
-    // поэтому неудача одного означает «попробуй второй», а не «выбрось».
-    // Класс `OUTBOX-PAYLOAD-KIND`: опознавать чужое по содержимому — значит
-    // однажды опознать неверно.
-    let looks_like_envelope = data
-        .encrypted_token
-        .first()
-        .map(|&b| b == min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
-        .unwrap_or(false);
+    // Прежняя однобайтовая подсказка ошибалась на каждом 256-м классическом
+    // пакете (эфемерный X25519 равномерно случаен и начинался с 0xC0), и ради
+    // этого держалась ветка «не открылось конвертом — пробуй классически».
+    // Вместе с `ver=2` (`PKT-F18`) исчезла и она: открывать конверт этому пути
+    // больше нечем — живой `ver=3` открывает delivery-Resource по статическому
+    // ML-KEM-ключу (`node.rs`, P3-D), которого здесь нет. К delivery-
+    // destination конверт поэтому и не адресуют.
+    let looks_like_envelope = dest_is_propagation
+        && min_crypto::propagation::parse_envelope_outer(&data.encrypted_token).is_ok();
 
     let plaintext = if looks_like_envelope {
         out.proofs.push(
             min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
                 .to_bytes(),
         );
-        if dest_is_propagation {
-            let Some(s) = store else {
-                warn!("propagation envelope без store — drop");
-                return out;
-            };
-            crate::propagation::ingest_propagation_envelope(
-                s,
-                &data.encrypted_token,
-                clock.unix_ms_i64(),
-            );
+        let Some(s) = store else {
+            warn!("propagation envelope без store — drop");
             return out;
-        }
-        // dest_is_delivery: recipient путь
-        let mut nonce_id = [0u8; 32];
-        match min_crypto::propagation::open_envelope(me, &data.encrypted_token, Some(&mut nonce_id))
-        {
-            Ok((_dh, pt)) => {
-                if !nonce_tracker.check(nonce_id, clock.unix_ms_i64()) {
-                    warn!("replay detected on envelope-delivery, drop");
-                    return out;
-                }
-                pt
-            }
-            // Каждый 256-й классический пакет попадает сюда: его эфемерный
-            // ключ начался с метки конверта. Раньше это была ТИХАЯ потеря
-            // сообщения (proof уже ушёл, отправитель считал доставленным), и
-            // ловилась она только как «перемежающийся» падающий тест.
-            Err(e) => match min_crypto::decrypt(me, &data.encrypted_token) {
-                Ok(pt) => {
-                    tracing::debug!("0xC0-коллизия эфемерного ключа — классический путь");
-                    pt
-                }
-                Err(classic_err) => {
-                    warn!(
-                        envelope_error = %e,
-                        classic_error = %classic_err,
-                        "пакет не открылся ни конвертом, ни классически — drop"
-                    );
-                    return out;
-                }
-            },
-        }
+        };
+        crate::propagation::ingest_propagation_envelope(
+            s,
+            &data.encrypted_token,
+            clock.unix_ms_i64(),
+        );
+        return out;
     } else {
         let pt = match min_crypto::decrypt(me, &data.encrypted_token) {
             Ok(p) => p,
@@ -1050,16 +1014,11 @@ fn handle_propagation_data(plain: &[u8], store: Option<&min_store::Store>, now_m
         plain.first(),
         Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
     );
-    let ver_match = plain
-        .get(1)
-        .copied()
-        .map(|v| v == min_crypto::propagation::PROPAGATION_ENVELOPE_VER)
-        .unwrap_or(false);
-    if prefix_match && ver_match {
+    if min_crypto::propagation::parse_envelope_outer(plain).is_ok() {
         let stored = crate::propagation::ingest_propagation_envelope(store, plain, now_ms);
         tracing::debug!(stored, "Link-propagation envelope ingested (opaque)");
     } else if prefix_match {
-        warn!("legacy Link-propagation batch (без envelope) — drop под CC-1");
+        warn!("Link-propagation: 0xC0 не разобрался как конверт (legacy batch / сожжённый ver) — drop");
     } else {
         warn!("Link-propagation: неизвестный dispatch-префикс, drop");
     }
@@ -1325,7 +1284,6 @@ mod envelope_prefix_collision_tests {
             "заготовка теста: пакет обязан выглядеть конвертом"
         );
 
-        let mut tracker = NonceTracker::new();
         let out = handle_incoming_data(
             Clock::real(),
             &data,
@@ -1334,7 +1292,6 @@ mod envelope_prefix_collision_tests {
             None,
             &PathTable::new(),
             Some(&store),
-            &mut tracker,
             true,
         );
 
@@ -1407,7 +1364,6 @@ mod channel_post_tests {
         .unwrap();
         let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
 
-        let mut nonce_tracker = NonceTracker::new();
         let outcome = handle_incoming_data(
             Clock::real(),
             &data,
@@ -1416,7 +1372,6 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            &mut nonce_tracker,
             true, // FT-net4: background_delivery (store не залочен в тесте)
         );
 
@@ -1462,7 +1417,6 @@ mod channel_post_tests {
         )
         .unwrap();
         let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
-        let mut nonce_tracker = NonceTracker::new();
         handle_incoming_data(
             Clock::real(),
             &data,
@@ -1471,7 +1425,6 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            &mut nonce_tracker,
             true, // FT-net4: background_delivery (store не залочен в тесте)
         );
         let inbox = store.inbox_list(10).unwrap();
@@ -1498,7 +1451,6 @@ mod channel_post_tests {
                 .unwrap();
         let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
 
-        let mut nonce_tracker = NonceTracker::new();
         let outcome = handle_incoming_data(
             Clock::real(),
             &data,
@@ -1507,7 +1459,6 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            &mut nonce_tracker,
             true, // FT-net4: background_delivery (store не залочен в тесте)
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
@@ -1539,7 +1490,6 @@ mod channel_post_tests {
                 .unwrap();
         let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
 
-        let mut nonce_tracker = NonceTracker::new();
         let outcome = handle_incoming_data(
             Clock::real(),
             &data,
@@ -1548,7 +1498,6 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            &mut nonce_tracker,
             true, // FT-net4: background_delivery (store не залочен в тесте)
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
@@ -1583,7 +1532,6 @@ mod channel_post_tests {
                 .unwrap();
         let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
 
-        let mut nonce_tracker = NonceTracker::new();
         let outcome = handle_incoming_data(
             Clock::real(),
             &data,
@@ -1592,7 +1540,6 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            &mut nonce_tracker,
             true,
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
@@ -1630,7 +1577,6 @@ mod channel_post_tests {
                 .unwrap();
         let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
 
-        let mut nonce_tracker = NonceTracker::new();
         let outcome = handle_incoming_data(
             Clock::real(),
             &data,
@@ -1639,7 +1585,6 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            &mut nonce_tracker,
             true,
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
@@ -1683,7 +1628,6 @@ mod channel_post_tests {
         let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
 
         store.lock(); // фон: DEK обнулён → inbox_insert вернёт Locked
-        let mut nonce_tracker = NonceTracker::new();
         let outcome = handle_incoming_data(
             Clock::real(),
             &data,
@@ -1692,7 +1636,6 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            &mut nonce_tracker,
             true, // background_delivery ON
         );
         assert!(
@@ -1790,7 +1733,6 @@ mod channel_post_tests {
         let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
 
         store.lock();
-        let mut nonce_tracker = NonceTracker::new();
         let _ = handle_incoming_data(
             Clock::real(),
             &data,
@@ -1799,7 +1741,6 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            &mut nonce_tracker,
             false, // background_delivery OFF
         );
         assert_eq!(
@@ -1832,7 +1773,6 @@ mod channel_post_tests {
         let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
 
         store.lock();
-        let mut nonce_tracker = NonceTracker::new();
         let outcome = handle_incoming_data(
             Clock::real(),
             &data,
@@ -1841,7 +1781,6 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            &mut nonce_tracker,
             true, // bg ON — но group-meta всё равно не спулится
         );
         assert_eq!(
@@ -1889,7 +1828,6 @@ mod channel_post_tests {
         let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
 
         store.lock();
-        let mut nonce_tracker = NonceTracker::new();
         let outcome = handle_incoming_data(
             Clock::real(),
             &data,
@@ -1898,7 +1836,6 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            &mut nonce_tracker,
             true, // bg ON ⇒ вложение спулится
         );
         assert_eq!(

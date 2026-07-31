@@ -401,7 +401,7 @@ pub fn offline_seal_recover(
 /// приватный X25519 живёт внутри `min_identity::PrivateIdentity` и доступен
 /// только через `diffie_hellman()` (долговременный enc-ключ получателя), а не
 /// как сырой `StaticSecret` — так офлайн-конверт переиспользует ту же X25519-
-/// identity, что и ver=2 propagation (`min_crypto::propagation::open_envelope`).
+/// identity, что и офлайн-конверт (`crate::offline_envelope`).
 pub fn offline_seal_recover_from_dh(
     recipient_mlkem_dk: &OfflineDecapKey,
     x_ss: &[u8; 32],

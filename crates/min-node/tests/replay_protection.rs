@@ -3,8 +3,9 @@
 //! Captured-replay = byte-identical DataPacket посылается дважды. Первый
 //! проход разрешён, второй блокируется ДО decrypt (по HMAC-tag nonce).
 //!
-//! Под C-S2 SEC-3 (`498af31`) Link-propagation arm принимает только
-//! envelope (`0xC0||ver=1||...`); legacy plain `0xC0`-batch drop'ается.
+//! Под C-S2 SEC-3 (`498af31`) Link-propagation arm принимает только конверт,
+//! а после `PKT-F18` — единственный живой: PQ `0xC0||ver=3||…`. Всё прочее
+//! под этим префиксом (legacy plain-batch, сожжённый `ver=2`) drop'ается.
 
 use min_identity::ADDRESS_LEN;
 use std::time::Instant;
@@ -52,7 +53,14 @@ fn envelope_for(bob: &PrivateIdentity) -> (Vec<u8>, [u8; ADDRESS_LEN]) {
         .hash;
     let alice = PrivateIdentity::generate();
     let lxmf_raw = min_lxmf::build(&alice, bob_dest, 1.0, b"payload");
-    let envelope = min_crypto::propagation::seal_envelope(&bob.public(), bob_dest, &lxmf_raw);
+    let (_dk, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+    let envelope = min_ratchet::offline_envelope::seal_offline_envelope(
+        &bob_dest,
+        &bob.public().encryption_pub_bytes(),
+        &ek,
+        &lxmf_raw,
+    )
+    .expect("seal ver=3 envelope");
     (envelope, bob_dest)
 }
 
