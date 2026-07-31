@@ -1918,6 +1918,14 @@ pub struct Metrics {
     /// событиях, ни на trace-уровне sim'а как «повтор» — единственная точка
     /// счёта здесь. Потребитель — `min-sim` RunReport (retransmit-метрика).
     pub resource_retransmits: AtomicU64,
+    /// `PKT-F1`: стуки по молчащему `RESOURCE_PRF` (сторона отправителя).
+    /// Растёт ровно там, где proof потерялся, — то есть это и есть частота
+    /// клетки «одноразовый контрольный пакет» на данной сцене.
+    pub resource_proof_knocks: AtomicU64,
+    /// `PKT-F1`: повторные `RESOURCE_PRF`, отданные из TIME_WAIT-следа
+    /// (сторона получателя). Пара к [`Self::resource_proof_knocks`]: стуки без
+    /// эха = стучали в пустоту (приёмник уже истёк либо его и не было).
+    pub resource_proof_echoes: AtomicU64,
     /// P0-ёмкость: announce, принятые с wire (до rate-лимитера и до
     /// Ed25519-verify). Базис для доли служебного трафика.
     pub announce_rx: AtomicU64,
@@ -1987,6 +1995,8 @@ impl Metrics {
             dropped: self.dropped.load(Ordering::Relaxed),
             spooled: self.spooled.load(Ordering::Relaxed),
             resource_retransmits: self.resource_retransmits.load(Ordering::Relaxed),
+            resource_proof_knocks: self.resource_proof_knocks.load(Ordering::Relaxed),
+            resource_proof_echoes: self.resource_proof_echoes.load(Ordering::Relaxed),
             announce_rx: self.announce_rx.load(Ordering::Relaxed),
             announce_suppressed: self.announce_suppressed.load(Ordering::Relaxed),
             announce_relayed: self.announce_relayed.load(Ordering::Relaxed),
@@ -2021,6 +2031,9 @@ pub struct MetricsSnapshot {
     pub dropped: u64,
     pub spooled: u64,
     pub resource_retransmits: u64,
+    /// `PKT-F1` (см. одноимённые поля [`Metrics`]).
+    pub resource_proof_knocks: u64,
+    pub resource_proof_echoes: u64,
     /// P0-ёмкость (см. одноимённые поля [`Metrics`]).
     pub announce_rx: u64,
     pub announce_suppressed: u64,
@@ -2090,6 +2103,22 @@ impl EventSink {
                 .resource_retransmits
                 .fetch_add(n, Ordering::Relaxed);
         }
+    }
+
+    /// `PKT-F1`: учёт стуков по молчащему proof'у (сторона отправителя).
+    pub fn note_resource_proof_knocks(&self, n: u64) {
+        if n > 0 {
+            self.metrics
+                .resource_proof_knocks
+                .fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// `PKT-F1`: учёт повторных proof'ов из TIME_WAIT (сторона получателя).
+    pub fn note_resource_proof_echo(&self) {
+        self.metrics
+            .resource_proof_echoes
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     /// P0: announce принят с wire (до rate-лимитера и до verify).
@@ -3479,11 +3508,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
                                                     // part-rtx-таймаут вместо консервативного ASSUMED_RTT.
                                                     rctx.set_rtt(link_registry.rtt(link_id));
+                                                    // PKT-F1: политика стуков по proof'у — из конфига узла
+                                                    // (тем же путём, что RTT: единственные две точки, где
+                                                    // драйвер вообще говорит с Resource-сессией).
+                                                    rctx.set_proof_knocks(config.resource.proof_knocks);
                                                     let rt = rctx.tick(res_now);
                                                     // S1b: всё, что tick шлёт — timeout-повтор (re-REQ /
                                                     // re-send), считаем в retransmit-метрику.
                                                     if let Some(sink) = &events_tx {
                                                         sink.note_resource_retransmits(rt.sends.len() as u64);
+                                                        sink.note_resource_proof_knocks(rt.proof_knocks);
                                                     }
                                                     for (ctx, payload) in rt.sends {
                                                         let pkt = DataPacket::new_for_link(*link_id, payload, ctx);
@@ -4604,9 +4638,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         // входящий ADV создаёт receiver с адаптивным
                                                                         // part-rtx-таймаутом (если LRRTT уже пришёл).
                                                                         rctx.set_rtt(link_registry.rtt(&link_id));
+                                                                        // PKT-F1: та же политика стуков, что в tick'е —
+                                                                        // здесь она решает, оставлять ли TIME_WAIT-след
+                                                                        // после сборки.
+                                                                        rctx.set_proof_knocks(
+                                                                            config.resource.proof_knocks,
+                                                                        );
                                                                         let r = rctx.on_link_packet(
                                                                             data.context, &data.encrypted_token,
                                                                         );
+                                                                        if r.proof_echo {
+                                                                            if let Some(sink) = &events_tx {
+                                                                                sink.note_resource_proof_echo();
+                                                                            }
+                                                                        }
                                                                         link_registry.note_inbound(
                                                                             &link_id, clock.now(),
                                                                         );

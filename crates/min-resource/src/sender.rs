@@ -22,8 +22,8 @@
 //! (python `:457-460` регенерит random_hash; здесь driver-retry).
 
 use crate::consts::{
-    MAX_ADV_RETRIES, MAX_EFFICIENT_SIZE, MAX_RETRIES, PART_RTX_TIMEOUT, STATUS_ADVERTISED,
-    STATUS_AWAITING_PROOF, STATUS_COMPLETE, STATUS_FAILED,
+    MAX_ADV_RETRIES, MAX_EFFICIENT_SIZE, MAX_PROOF_KNOCKS, MAX_RETRIES, PART_RTX_TIMEOUT,
+    STATUS_ADVERTISED, STATUS_AWAITING_PROOF, STATUS_COMPLETE, STATUS_FAILED,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash, resource_truncated_hash};
 use min_packet::resource::{pack_resource_hmu, ResourceAdvertisement, ResourceReq};
@@ -73,6 +73,17 @@ pub enum TxTick {
     /// не существует (он рождается ИЗ advertisement'а), поэтому пере-просить
     /// дыру некому — сторона получателя даже не знает, что ей что-то шлют.
     Readvertise,
+    /// `PKT-F1`: все part'ы отправлены, proof молчит — **стучим** повтором
+    /// последнего part'а (`context=RESOURCE`). Приёмник, доживший в TIME_WAIT
+    /// ([`crate::consts::PROOF_ECHO_TIME_WAIT`]), ответит повторным
+    /// `RESOURCE_PRF`.
+    ///
+    /// Почему именно part, а не пере-объявление: стук обязан быть **инертен**
+    /// для того, кого уже нет. Повтор ADV поднял бы у получателя нового
+    /// приёмника и заново прогнал ВЕСЬ ресурс; лишний part не совпадает ни с
+    /// чьим `map_hash` и умирает молча. Цена промаха — один part, а не
+    /// передача целиком.
+    KnockProof(Vec<u8>),
     /// `MAX_RETRIES` истекли без активности peer'а (молчит в
     /// `AWAITING_PROOF` — потерян proof/part, receiver мёртв) → отправка
     /// провалена. Драйвер шлёт `RESOURCE_ICL` (hash), эмитит `Failed`,
@@ -121,6 +132,14 @@ pub struct ResourceSender {
     adv_retries: u32,
     /// Само advertisement — чтобы повторить его, не собирая заново.
     advertisement: ResourceAdvertisement,
+    /// `PKT-F1`: сколько раз уже постучали в `AWAITING_PROOF` (cap
+    /// [`Self::proof_knock_cap`]). Счётчик отдельный от `tick_retries`, потому
+    /// что стук НЕ меняет момент отказа: он ездит внутри тех же окон тишины.
+    proof_knocks: u32,
+    /// `PKT-F1`: потолок стуков. Default [`MAX_PROOF_KNOCKS`]; `0` полностью
+    /// выключает механизм (контрфакт-рука замера и аварийный тумблер для
+    /// сцен, ограниченных эфиром).
+    proof_knock_cap: u32,
     /// RNS-C2-S3b: part-rtx-таймаут (с). Default [`PART_RTX_TIMEOUT`]
     /// (консервативный ASSUMED_RTT); драйвер переопределяет из измеренного
     /// link-RTT через [`ResourceSender::set_part_rtx_timeout`].
@@ -230,6 +249,8 @@ impl ResourceSender {
                 part_rtx_timeout: PART_RTX_TIMEOUT,
                 adv_retries: 0,
                 advertisement: adv.clone(),
+                proof_knocks: 0,
+                proof_knock_cap: MAX_PROOF_KNOCKS,
             },
             adv,
         ))
@@ -248,6 +269,12 @@ impl ResourceSender {
     /// part_rtx_timeout_for_rtt`]). Без вызова — консервативный default.
     pub fn set_part_rtx_timeout(&mut self, timeout: f64) {
         self.part_rtx_timeout = timeout;
+    }
+
+    /// `PKT-F1`: переопределить потолок стуков (см. [`Self::proof_knock_cap`]).
+    /// `0` — механизм выключен целиком.
+    pub fn set_proof_knock_cap(&mut self, cap: u32) {
+        self.proof_knock_cap = cap;
     }
 
     /// `request(request_data)` (`:982-1074`): отдать запрошенные
@@ -351,6 +378,13 @@ impl ResourceSender {
     /// sender-tick'а — НЕ висеть вечно: если peer перестал слать REQ
     /// (потерян финальный proof и receiver мёртв, либо receiver сдался),
     /// `progress_marker` замирает → после `MAX_RETRIES` окон fail.
+    ///
+    /// `PKT-F1`: молчание в `AWAITING_PROOF` имеет ДВЕ причины, и раньше обе
+    /// лечились одним отказом через 96 с. Первые [`MAX_PROOF_KNOCKS`] окон
+    /// теперь дают [`TxTick::KnockProof`] — дешёвую проверку гипотезы «данные
+    /// дошли, потерян только proof». Момент отказа при этом НЕ сдвинут: стук
+    /// ездит внутри тех же окон `tick_retries`, поэтому единственная дельта
+    /// механизма — сами стуки (чистый контрфакт).
     pub fn tick(&mut self, now: f64) -> TxTick {
         if self.status == STATUS_COMPLETE || self.status == STATUS_FAILED {
             return TxTick::Idle;
@@ -391,6 +425,14 @@ impl ResourceSender {
         }
         self.tick_deadline = Some(now + self.part_rtx_timeout);
         self.tick_marker = self.progress_marker;
+        // PKT-F1: part'ы отданы целиком, а подтверждения нет. Стучим последним
+        // part'ом — приёмник в TIME_WAIT пере-шлёт proof, мёртвый промолчит.
+        if self.status == STATUS_AWAITING_PROOF && self.proof_knocks < self.proof_knock_cap {
+            if let Some(last) = self.parts.last() {
+                self.proof_knocks += 1;
+                return TxTick::KnockProof(last.data.clone());
+            }
+        }
         TxTick::Idle
     }
 
@@ -545,5 +587,104 @@ mod tests {
         assert!(sender.is_failed());
         // Идемпотентность: дальнейший tick остаётся Idle (не повторный Failed).
         assert_eq!(sender.tick(now + 100.0), TxTick::Idle);
+    }
+
+    /// Отправитель, отдавший ВСЕ part'ы (`AWAITING_PROOF`), с потолком стуков
+    /// `cap`. Один part (payload < SDU) — коллизия `map_hash` невозможна,
+    /// поэтому `resource_random` фиксирован.
+    fn sender_awaiting_proof(cap: u32) -> ResourceSender {
+        use min_packet::resource::ResourceAdvertisement;
+        let payload: Vec<u8> = (0..300u32).map(|x| (x % 251) as u8).collect();
+        let (mut sender, adv) = ResourceSender::new(
+            &payload,
+            &payload,
+            false,
+            &[0xA1, 0xA2, 0xA3, 0xA4],
+            &[0x11, 0x5A, 0xC3, 0x0F],
+            crate::consts::SDU,
+            None,
+            identity,
+        )
+        .expect("sender::new");
+        sender.set_proof_knock_cap(cap);
+        let wire = ResourceAdvertisement::unpack(&adv.pack(0)).expect("unpack adv");
+        let mut rx = ResourceReceiver::accept(&wire, crate::consts::SDU).expect("accept");
+        let req = unpack_resource_req(&rx.take_request().expect("first REQ")).expect("decode REQ");
+        let act = sender.on_request(&req);
+        assert!(act.awaiting_proof, "один part ⇒ сразу AWAITING_PROOF");
+        sender
+    }
+
+    /// `PKT-F1`: цена потерянного `RESOURCE_PRF` — и то, что стук её не меняет.
+    ///
+    /// Пин на ЧИСЛО, а не на «долго»: при драйвере с периодом
+    /// `Resource.WATCHDOG_MAX_SLEEP` (1 с) отправитель, отдавший все part'ы,
+    /// объявляет провал на `(MAX_RETRIES+1) * PART_RTX_TIMEOUT` = **102 с**
+    /// (ледж говорил «≈96 с» = `MAX_RETRIES * PART_RTX_TIMEOUT`, без первого
+    /// окна). Всё это время у получателя данные УЖЕ лежат.
+    ///
+    /// Вторая половина теста — инвариант контрфакта: стуки ездят ВНУТРИ тех же
+    /// окон тишины, поэтому момент отказа обязан совпасть с рукой `cap = 0`.
+    /// Если он разъедется, замер «включено vs выключено» будет мерить два
+    /// изменения сразу.
+    #[test]
+    fn knocks_ride_inside_the_same_silence_windows() {
+        /// Секунда отказа и число стуков по пути, при тике раз в секунду.
+        fn death_at(cap: u32) -> (f64, usize) {
+            let mut sender = sender_awaiting_proof(cap);
+            let mut knocks = 0usize;
+            let mut now = 0.0f64;
+            for _ in 0..1000 {
+                match sender.tick(now) {
+                    TxTick::Failed => return (now, knocks),
+                    TxTick::KnockProof(part) => {
+                        assert!(!part.is_empty(), "стук — это part, а не пустышка");
+                        knocks += 1;
+                    }
+                    TxTick::Readvertise => panic!("в AWAITING_PROOF повтор ADV бессмыслен"),
+                    TxTick::Idle => {}
+                }
+                now += crate::consts::WATCHDOG_MAX_SLEEP;
+            }
+            panic!("отправитель не провалился за 1000 тиков");
+        }
+
+        let (off_at, off_knocks) = death_at(0);
+        let (on_at, on_knocks) = death_at(crate::consts::MAX_PROOF_KNOCKS);
+
+        assert_eq!(off_knocks, 0, "cap=0 — механизма нет вовсе (контрфакт)");
+        assert_eq!(
+            on_knocks,
+            crate::consts::MAX_PROOF_KNOCKS as usize,
+            "стуков ровно по потолку"
+        );
+        assert_eq!(
+            on_at, off_at,
+            "стук не имеет права сдвигать момент отказа — иначе замер мерит две правки"
+        );
+        assert_eq!(
+            off_at,
+            crate::consts::PART_RTX_TIMEOUT * (MAX_RETRIES + 1) as f64,
+            "цена одноразового proof'а = (MAX_RETRIES+1) окон тишины"
+        );
+    }
+
+    /// `PKT-F1`: стук — это ПОСЛЕДНИЙ part, и он один и тот же от стука к
+    /// стуку. Именно на этом стоит сторона получателя: она хранит `map_hash`
+    /// ровно одного part'а, а не всю карту.
+    #[test]
+    fn knock_is_always_the_last_part() {
+        let mut sender = sender_awaiting_proof(crate::consts::MAX_PROOF_KNOCKS);
+        let expected = sender.parts.last().expect("part есть").data.clone();
+        let mut now = 0.0f64;
+        let mut seen = 0usize;
+        while seen < crate::consts::MAX_PROOF_KNOCKS as usize {
+            if let TxTick::KnockProof(part) = sender.tick(now) {
+                assert_eq!(part, expected, "стучим последним part'ом");
+                seen += 1;
+            }
+            now += crate::consts::WATCHDOG_MAX_SLEEP;
+            assert!(now < 1000.0, "стуки не пришли");
+        }
     }
 }

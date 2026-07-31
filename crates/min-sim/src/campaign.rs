@@ -152,6 +152,16 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
     // кампанию не выводился — а именно он отвечает на вопрос «сработал ли
     // механизм», отдельно от вопроса «помогло ли это доставке».
     put("node.resource_retransmits", sum(|s| s.resource_retransmits));
+    // PKT-F1: сработал ли механизм починки одноразового proof'а, и сколько раз
+    // стук нашёл живой TIME_WAIT-след. Стуки без эха = стучали в пустоту.
+    put(
+        "node.resource_proof_knocks",
+        sum(|s| s.resource_proof_knocks),
+    );
+    put(
+        "node.resource_proof_echoes",
+        sum(|s| s.resource_proof_echoes),
+    );
     // SIM-FIND-13-S3: исходы подтяжки PQ-бандла. Раздельно по фазе смерти —
     // «Link не поднялся» и «бандл не доехал» лечатся разными механизмами, и
     // сумма их скрывала бы, какой из двух в сцене работает.

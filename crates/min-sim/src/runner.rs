@@ -68,6 +68,11 @@ pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     if loaded.relays.contains(&id.0) {
         config.transport.mode = TransportMode::On;
     }
+    // PKT-F1: контрфакт-рука — `--set node_config.resource_proof_knocks=0`
+    // выключает починку одноразового `RESOURCE_PRF` тем же бинарём.
+    if let Some(knocks) = loaded.resource_proof_knocks {
+        config.resource.proof_knocks = knocks;
+    }
     config
 }
 

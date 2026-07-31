@@ -94,6 +94,9 @@ pub struct LoadedScenario {
     pub relays: Vec<u32>,
     /// Интервал self-announce для всех узлов (сек), если задан.
     pub announce_interval_secs: Option<u64>,
+    /// PKT-F1: потолок стуков по молчащему `RESOURCE_PRF`, если задан
+    /// (`0` = механизма в сцене нет).
+    pub resource_proof_knocks: Option<u32>,
     /// Позиции узлов (для `summary.json`), если сценарий геометрический.
     pub positions: Option<Vec<Position>>,
 }
@@ -430,6 +433,9 @@ struct NodeConfigRepr {
     /// [`KnownPeer`].
     #[serde(default)]
     known_peers: Vec<[u32; 2]>,
+    /// PKT-F1: `[resource] proof_knocks` узла. `0` — контрфакт-рука
+    /// «механизма починки одноразового proof'а в сцене нет».
+    resource_proof_knocks: Option<u32>,
 }
 
 impl NodeConfigRepr {
@@ -688,6 +694,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         scenario,
         relays: repr.node_config.relays(repr.nodes)?,
         announce_interval_secs: repr.node_config.self_announce_interval_secs,
+        resource_proof_knocks: repr.node_config.resource_proof_knocks,
         positions: positions_out,
     })
 }

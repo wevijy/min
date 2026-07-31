@@ -64,10 +64,17 @@ pub const DEFAULT_PATHFINDER_RETRY_JITTER_MS: u64 = 500;
 /// `pathfinder::PATHFINDER_R`.
 pub const DEFAULT_PATHFINDER_RETRIES: u32 = 1;
 
+/// `PKT-F1`: default `[resource] proof_knocks` — потолок стуков по молчащему
+/// `RESOURCE_PRF`. Значение живёт в `min-resource` (там же, где сам механизм и
+/// его деривация), здесь только зеркалится, чтобы не появилось второго числа.
+pub const DEFAULT_RESOURCE_PROOF_KNOCKS: u32 = min_resource::consts::MAX_PROOF_KNOCKS;
+
 /// Top-level config. Все секции опциональные.
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    pub resource: ResourceConfig,
     #[serde(default)]
     pub transport: TransportConfig,
     #[serde(default)]
@@ -135,6 +142,28 @@ pub enum TransportMode {
 #[serde(deny_unknown_fields, default)]
 pub struct TransportConfig {
     pub mode: TransportMode,
+}
+
+/// `PKT-F1`: политика починки одноразового `RESOURCE_PRF`.
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields, default)]
+pub struct ResourceConfig {
+    /// Сколько раз отправитель, отдавший все part'ы, «стучит» повтором
+    /// последнего part'а, не дождавшись proof'а. `0` — механизм выключен
+    /// целиком (ни стуков, ни TIME_WAIT-следов у приёмника).
+    ///
+    /// Конфигурируемо не «на будущее»: правка ДОБАВЛЯЕТ пакеты, а сцена может
+    /// быть ограничена эфиром — тумблер это и рука замера (контрфакт), и
+    /// способ отключить механизм там, где он вредит.
+    pub proof_knocks: u32,
+}
+
+impl Default for ResourceConfig {
+    fn default() -> Self {
+        Self {
+            proof_knocks: DEFAULT_RESOURCE_PROOF_KNOCKS,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, Copy)]

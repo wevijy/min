@@ -104,6 +104,24 @@ pub const HMU_WAIT_FACTOR: f64 = 3.5;
 pub const MAX_RETRIES: u32 = 16;
 /// `MAX_ADV_RETRIES`.
 pub const MAX_ADV_RETRIES: u32 = 4;
+
+/// `PKT-F1`: сколько раз отправитель в `AWAITING_PROOF` «стучит» повтором
+/// последнего part'а, если proof не пришёл.
+///
+/// Столько же, сколько повторов объявления (`MAX_ADV_RETRIES`), и по той же
+/// причине: это цена ОДНОГО потерянного контрольного пакета, а не ARQ данных.
+/// Больше — это уже не починка одноразового proof'а, а платный шум в сцене,
+/// ограниченной эфиром (урок `SIM-FIND-13-S3`).
+pub const MAX_PROOF_KNOCKS: u32 = MAX_ADV_RETRIES;
+
+/// `PKT-F1`: сколько приёмник живёт ПОСЛЕ сборки, чтобы ответить повторным
+/// proof'ом на «стук» отправителя (TIME_WAIT), с.
+///
+/// Выведено из стука, а не выбрано: последний стук приходит на
+/// `MAX_PROOF_KNOCKS`-м окне тишины, то есть не позже
+/// `MAX_PROOF_KNOCKS * PART_RTX_TIMEOUT`; плюс одно окно запаса на грубость
+/// драйверного тика (`PKT-F7`: период тика округляет дедлайн ВВЕРХ).
+pub const PROOF_ECHO_TIME_WAIT: f64 = PART_RTX_TIMEOUT * (MAX_PROOF_KNOCKS as f64 + 1.0);
 /// `SENDER_GRACE_TIME`, с.
 pub const SENDER_GRACE_TIME: f64 = 10.0;
 /// `PROCESSING_GRACE`, с.

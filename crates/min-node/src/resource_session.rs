@@ -22,8 +22,8 @@ use min_packet::resource::{
     RESOURCE_CONTEXT, RESOURCE_HASH_LEN, RESOURCE_HMU_CONTEXT, RESOURCE_ICL_CONTEXT,
     RESOURCE_PRF_CONTEXT, RESOURCE_RCL_CONTEXT, RESOURCE_REQ_CONTEXT,
 };
-use min_resource::consts::SDU;
-use min_resource::receiver::{AssembleOutcome, PartOutcome, ResourceReceiver, RxTick};
+use min_resource::consts::{MAX_PROOF_KNOCKS, SDU};
+use min_resource::receiver::{AssembleOutcome, PartOutcome, ProofEcho, ResourceReceiver, RxTick};
 use min_resource::sender::{ResourceSender, SenderError, TxTick};
 use std::collections::HashMap;
 use zeroize::Zeroizing;
@@ -53,6 +53,10 @@ pub struct RouterOut {
     /// если данная маршрутизация продвинула отправку. None — прогресс
     /// не изменился (ничего не posted).
     pub outgoing_progress: Option<(Vec<u8>, f32)>,
+    /// PKT-F1: на входящий part ответили ПОВТОРНЫМ `RESOURCE_PRF` из
+    /// TIME_WAIT-следа — то есть механизм починки одноразового proof'а реально
+    /// сработал (а не просто был включён). Метрика, не действие.
+    pub proof_echo: bool,
     /// MSGR-ATTACH-progress-rx: текущий прогресс receiver'а (rhash, [0.0..1.0])
     /// если данный пакет продвинул приём. None — ничего не продвинулось
     /// (чужой part / уже Complete / corrupt). Ключ = rhash, потому что
@@ -69,6 +73,14 @@ pub struct ResourceLinkState {
     derived_key: Zeroizing<[u8; 64]>,
     outgoing: HashMap<Vec<u8>, ResourceSender>,
     incoming: HashMap<Vec<u8>, ResourceReceiver>,
+    /// PKT-F1: следы уже собранных входящих Resource'ов (TIME_WAIT). Ключ тот
+    /// же resource-hash, что у `incoming`, — приёмник ПЕРЕЕЗЖАЕТ сюда при
+    /// сборке, поэтому одновременно в двух картах не живёт.
+    echoes: HashMap<Vec<u8>, ProofEcho>,
+    /// PKT-F1: потолок стуков отправителя (`0` — механизм выключен целиком:
+    /// ни стуков, ни TIME_WAIT-следов). Драйвер обновляет из конфига узла,
+    /// как и `rtt`.
+    proof_knocks: u32,
     /// RNS-C2-S3b: измеренный link-RTT (сек), если известен (LRRTT). Применяется
     /// к part-rtx-таймауту КАЖДОГО нового sender/receiver. `None` → консервативный
     /// ASSUMED_RTT-default (нулевая регрессия для линков без RTT).
@@ -82,8 +94,16 @@ impl ResourceLinkState {
             derived_key: Zeroizing::new(derived_key),
             outgoing: HashMap::new(),
             incoming: HashMap::new(),
+            echoes: HashMap::new(),
+            proof_knocks: MAX_PROOF_KNOCKS,
             rtt: None,
         }
+    }
+
+    /// PKT-F1: потолок стуков по proof'у (см. [`Self::proof_knocks`]).
+    /// `0` выключает механизм целиком — это и есть контрфакт-рука замера.
+    pub fn set_proof_knocks(&mut self, knocks: u32) {
+        self.proof_knocks = knocks;
     }
 
     /// RNS-C2-S3b: обновить измеренный link-RTT (драйвер зовёт из
@@ -129,6 +149,8 @@ impl ResourceLinkState {
         .map_err(|e: SenderError| e.to_string())?;
         // RNS-C2-S3b: part-rtx-таймаут из измеренного link-RTT (fallback default).
         sender.set_part_rtx_timeout(min_resource::consts::part_rtx_timeout_for_rtt(self.rtt));
+        // PKT-F1: политика стуков по proof'у — из конфига узла.
+        sender.set_proof_knock_cap(self.proof_knocks);
         let rhash = adv.h.clone();
         let adv_payload = adv.pack(0);
         self.outgoing.insert(rhash.clone(), sender);
@@ -218,7 +240,18 @@ impl ResourceLinkState {
                 break;
             }
         }
-        let Some((rh, outcome)) = owner else { return };
+        let Some((rh, outcome)) = owner else {
+            // PKT-F1: живого приёмника нет — но это может быть «стук» по уже
+            // собранному ресурсу (отправитель не увидел нашего proof'а).
+            // Отвечаем повтором proof'а из TIME_WAIT-следа. Промах по чужому
+            // part'у остаётся тем же no-op, что и раньше.
+            if let Some(echo) = self.echoes.values().find(|e| e.matches(part)) {
+                out.sends
+                    .push((RESOURCE_PRF_CONTEXT, echo.proof_payload().to_vec()));
+                out.proof_echo = true;
+            }
+            return;
+        };
         match outcome {
             PartOutcome::ReadyToAssemble => {
                 let dk = self.derived_key.clone();
@@ -230,9 +263,17 @@ impl ResourceLinkState {
                 });
                 match res {
                     Ok(AssembleOutcome::Complete(a)) => {
-                        out.sends.push((RESOURCE_PRF_CONTEXT, a.proof_payload));
+                        out.sends
+                            .push((RESOURCE_PRF_CONTEXT, a.proof_payload.clone()));
                         out.completed = Some((rh.clone(), a.data));
-                        self.incoming.remove(&rh);
+                        // PKT-F1: приёмник переезжает в TIME_WAIT-след. Буфер
+                        // part'ов при этом уходит — след стоит десятки байт.
+                        let rx = self.incoming.remove(&rh).expect("owner just matched");
+                        if self.proof_knocks > 0 {
+                            if let Some(echo) = rx.into_proof_echo(a.proof_payload) {
+                                self.echoes.insert(rh.clone(), echo);
+                            }
+                        }
                     }
                     Ok(AssembleOutcome::Corrupt) | Err(_) => {
                         self.incoming.remove(&rh);
@@ -347,10 +388,27 @@ impl ResourceLinkState {
             self.incoming.remove(&rh);
         }
 
+        // PKT-F1: TIME_WAIT следов собранных Resource'ов. Истёк — стучать уже
+        // некому и незачем: отправитель к этому моменту либо получил proof,
+        // либо исчерпал стуки.
+        self.echoes.retain(|_, echo| !echo.tick(now));
+
         let mut drop_tx: Vec<Vec<u8>> = Vec::new();
+        // PKT-F1: политику перечитываем на КАЖДОМ тике, а не только при
+        // `start_send`. Отправитель рождается раньше, чем драйвер успевает
+        // сказать конфиг (контекст создаётся и тут же шлёт ADV), и захваченный
+        // при рождении потолок оказался бы дефолтным — контрфакт-рука тогда
+        // течёт: замер «выключено» ловил стуки.
+        let knock_cap = self.proof_knocks;
         for (rh, tx) in self.outgoing.iter_mut() {
+            tx.set_proof_knock_cap(knock_cap);
             match tx.tick(now) {
                 TxTick::Idle => {}
+                // PKT-F1: стук по молчащему proof'у — повтор последнего part'а.
+                TxTick::KnockProof(part) => {
+                    out.sends.push((RESOURCE_CONTEXT, part));
+                    out.proof_knocks += 1;
+                }
                 // SIM-FIND-13-S3: ADV, похоже, не дошёл — повторяем его.
                 // Сегментный индекс тот же `0`, что и при первой отправке
                 // (scope R3 — один сегмент), иначе получатель принял бы повтор
@@ -381,6 +439,9 @@ pub struct ResourceTick {
     pub sends: Vec<OutPacket>,
     /// resource-hash'и исходящих Resource, провалившихся по retry-timeout.
     pub failed_outgoing: Vec<Vec<u8>>,
+    /// PKT-F1: сколько стуков по молчащему proof'у ушло этим тиком (метрика:
+    /// ровно столько раз потерялся `RESOURCE_PRF`).
+    pub proof_knocks: u64,
 }
 
 /// R4b-integ: является ли `context` одним из RESOURCE-контекстов
@@ -431,6 +492,8 @@ pub struct ResourceRouteOutcome {
     /// этот пакет продвинул приём. У receiver'а нет send_id (его присвоил
     /// отправитель); UI использует rhash_hex как ключ placeholder'а.
     pub incoming_progress: Option<(String, f32)>,
+    /// PKT-F1: ответили повторным proof'ом из TIME_WAIT-следа (метрика).
+    pub proof_echo: bool,
 }
 
 /// R4b-integ production-обёртка над proven [`ResourceLinkState`]:
@@ -470,6 +533,13 @@ impl ResourceLinkContext {
     /// `link_registry.rtt(link_id)`). Влияет на таймауты новых sender/receiver.
     pub fn set_rtt(&mut self, rtt: Option<f64>) {
         self.state.set_rtt(rtt);
+    }
+
+    /// PKT-F1: политика стуков по proof'у из конфига узла
+    /// ([`ResourceLinkState::set_proof_knocks`]). Прокидывается там же, где
+    /// `set_rtt`, — драйвер зовёт оба перед tick'ом и перед маршрутизацией.
+    pub fn set_proof_knocks(&mut self, knocks: u32) {
+        self.state.set_proof_knocks(knocks);
     }
 
     /// S4 внешний Link-слой: XChaCha20-Poly1305 seal исходящего resource-payload
@@ -606,6 +676,7 @@ impl ResourceLinkContext {
         if let Some((rh, p)) = r.incoming_progress {
             out.incoming_progress = Some((hex::encode(&rh), p));
         }
+        out.proof_echo = r.proof_echo;
         out
     }
 
@@ -639,6 +710,7 @@ impl ResourceLinkContext {
                 out.failed.push(ids);
             }
         }
+        out.proof_knocks = r.proof_knocks;
         out
     }
 }
@@ -652,6 +724,8 @@ pub struct ResourceContextTick {
     /// Провалившиеся по timeout исходящие `(send_id, outbox_id)`:
     /// caller `outbox_mark_dead` + emit `SendStatus::Failed`.
     pub failed: Vec<(String, i64)>,
+    /// PKT-F1: стуки по молчащему proof'у, ушедшие этим тиком (метрика).
+    pub proof_knocks: u64,
 }
 
 #[cfg(test)]
@@ -1036,6 +1110,172 @@ mod tests {
             readvertise_count,
             min_resource::consts::MAX_ADV_RETRIES as usize,
             "повторов ADV должно быть ровно MAX_ADV_RETRIES до отказа"
+        );
+    }
+
+    /// Прокачать передачу A→B до сборки у B, **потеряв по пути каждый
+    /// `RESOURCE_PRF`**. Возвращает число выброшенных proof'ов.
+    ///
+    /// Это и есть сцена `PKT-F1` в чистом виде: у получателя данные лежат,
+    /// отправитель об этом не знает.
+    fn pump_dropping_proof(
+        a: &mut ResourceLinkState,
+        b: &mut ResourceLinkState,
+        first: OutPacket,
+    ) -> (usize, Option<Vec<u8>>) {
+        use std::collections::VecDeque;
+        let mut to_b: VecDeque<OutPacket> = VecDeque::from([first]);
+        let mut to_a: VecDeque<OutPacket> = VecDeque::new();
+        let mut dropped = 0usize;
+        let mut got: Option<Vec<u8>> = None;
+        for _ in 0..2_000_000 {
+            if let Some((ctx, p)) = to_b.pop_front() {
+                let r = b.route(ctx, &p);
+                if let Some((_h, data)) = r.completed {
+                    got = Some(data);
+                }
+                for (c, pl) in r.sends {
+                    if c == RESOURCE_PRF_CONTEXT {
+                        dropped += 1;
+                        continue;
+                    }
+                    to_a.push_back((c, pl));
+                }
+            } else if let Some((ctx, p)) = to_a.pop_front() {
+                to_b.extend(a.route(ctx, &p).sends);
+            } else {
+                return (dropped, got);
+            }
+        }
+        panic!("петля исчерпана");
+    }
+
+    /// `PKT-F1`: единственный потерянный `RESOURCE_PRF` больше не хоронит
+    /// доставленную передачу.
+    ///
+    /// До правки клетка была тупиковой: приёмник формировал proof ровно один
+    /// раз при сборке и тут же удалялся, отправитель в `AWAITING_PROOF` только
+    /// считал окна молчания. Здесь проверяется весь путь починки: стук
+    /// последним part'ом → TIME_WAIT-след → повторный proof → отправитель
+    /// COMPLETE. Плюс граница: след не вечен.
+    #[test]
+    fn lost_proof_is_repaired_by_a_knock() {
+        let dk = [0x4Bu8; 64];
+        let mut a = ResourceLinkState::new(dk);
+        let mut b = ResourceLinkState::new(dk);
+        let payload: Vec<u8> = (0..4000u32).map(|x| (x % 251) as u8).collect();
+        let (rhash, adv) = a
+            .start_send(&payload, &[1, 2, 3, 4], &[9, 8, 7, 6])
+            .expect("start_send");
+
+        let (dropped, got) = pump_dropping_proof(&mut a, &mut b, adv);
+        assert_eq!(dropped, 1, "ровно один proof — и он потерян");
+        assert_eq!(
+            got.as_deref(),
+            Some(payload.as_slice()),
+            "данные У ПОЛУЧАТЕЛЯ"
+        );
+
+        // Отправитель молчания не понимает: тикаем до первого стука.
+        let mut now = 0.0f64;
+        let knock = loop {
+            now += min_resource::consts::WATCHDOG_MAX_SLEEP;
+            assert!(now < 1000.0, "стук так и не случился");
+            let t = a.tick(now);
+            assert!(
+                t.failed_outgoing.is_empty(),
+                "отказ не должен опережать стук"
+            );
+            if t.proof_knocks > 0 {
+                assert_eq!(t.proof_knocks, 1, "один стук на окно");
+                break t
+                    .sends
+                    .into_iter()
+                    .find(|(c, _)| *c == RESOURCE_CONTEXT)
+                    .expect("стук едет как обычный part");
+            }
+        };
+
+        let echoed = b.route(knock.0, &knock.1);
+        assert!(echoed.proof_echo, "приёмник в TIME_WAIT обязан ответить");
+        let (pctx, proof) = echoed
+            .sends
+            .into_iter()
+            .find(|(c, _)| *c == RESOURCE_PRF_CONTEXT)
+            .expect("повторный proof");
+        assert_eq!(
+            a.route(pctx, &proof).delivered,
+            Some(rhash),
+            "повторный proof обязан завершить ту же передачу"
+        );
+
+        // Граница: след живёт TIME_WAIT, не дольше. Иначе состояние узла росло
+        // бы с каждым принятым Resource'ом.
+        b.tick(now);
+        b.tick(now + min_resource::consts::PROOF_ECHO_TIME_WAIT + 1.0);
+        assert!(
+            !b.route(knock.0, &knock.1).proof_echo,
+            "истёкший след отвечать не должен"
+        );
+    }
+
+    /// `PKT-F1` контрфакт: **тот же бинарь** с `proof_knocks = 0` на той же
+    /// сцене. Ни стука, ни следа — передача, лежащая у получателя целиком,
+    /// объявляется провалом, и наверх уходит `Failed` (то есть сообщение
+    /// поедет заново).
+    ///
+    /// Этот тест — не дубль предыдущего: он фиксирует, что рука замера
+    /// действительно ВЫКЛЮЧАЕТ механизм, а не ослабляет его.
+    #[test]
+    fn without_knocks_the_delivered_transfer_is_declared_failed() {
+        let dk = [0x4Bu8; 64];
+        let link_id = [0x33u8; 16];
+        let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+        a.set_proof_knocks(0);
+        b.set_proof_knocks(0);
+
+        let payload: Vec<u8> = (0..4000u32).map(|x| (x % 251) as u8).collect();
+        let first = a
+            .start_send_tracked(&payload, &[1, 2, 3, 4], &[9, 8, 7, 6], "snd-f1".into(), 11)
+            .expect("start_send_tracked");
+
+        use std::collections::VecDeque;
+        let mut to_b: VecDeque<OutPacket> = VecDeque::from([first]);
+        let mut to_a: VecDeque<OutPacket> = VecDeque::new();
+        let mut completed = false;
+        for _ in 0..2_000_000 {
+            if let Some((ctx, p)) = to_b.pop_front() {
+                let r = b.on_link_packet(ctx, &p);
+                completed |= r.completed_lxmf.is_some();
+                for (c, pl) in r.sends {
+                    if c == RESOURCE_PRF_CONTEXT {
+                        continue; // потеря того самого одного пакета
+                    }
+                    to_a.push_back((c, pl));
+                }
+            } else if let Some((ctx, p)) = to_a.pop_front() {
+                to_b.extend(a.on_link_packet(ctx, &p).sends);
+            } else {
+                break;
+            }
+        }
+        assert!(completed, "получатель собрал ресурс");
+
+        let mut now = 0.0f64;
+        let mut failed: Vec<(String, i64)> = Vec::new();
+        let mut knocks = 0u64;
+        while now < 1000.0 && failed.is_empty() {
+            now += min_resource::consts::WATCHDOG_MAX_SLEEP;
+            let t = a.tick(now);
+            knocks += t.proof_knocks;
+            failed = t.failed;
+        }
+        assert_eq!(knocks, 0, "рука ВЫКЛ не имеет права стучать");
+        assert_eq!(
+            failed,
+            vec![("snd-f1".to_string(), 11)],
+            "доставленная передача объявляется провалом — это и есть цена PKT-F1"
         );
     }
 

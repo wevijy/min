@@ -17,8 +17,8 @@
 //! (как S2c adaptive). Wire уже залочен R1 byte-exact.
 
 use crate::consts::{
-    AUTO_COMPRESS_MAX_SIZE, MAX_PARTS, MAX_RETRIES, PART_RTX_TIMEOUT, WINDOW, WINDOW_FLEXIBILITY,
-    WINDOW_MIN,
+    AUTO_COMPRESS_MAX_SIZE, MAX_PARTS, MAX_RETRIES, PART_RTX_TIMEOUT, PROOF_ECHO_TIME_WAIT, WINDOW,
+    WINDOW_FLEXIBILITY, WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -98,6 +98,64 @@ pub enum AssembleOutcome {
     Complete(Assembled),
     /// `calculated_hash != hash` (`Resource.py:715`) — CORRUPT.
     Corrupt,
+}
+
+/// `PKT-F1`: след собранного ресурса, живущий после смерти приёмника.
+///
+/// **Зачем.** `RESOURCE_PRF` был одноразовым: приёмник формировал proof в
+/// [`ResourceReceiver::assemble`], драйвер его удалял, и потеря ЭТОГО пакета
+/// обходилась отправителю в полный retry-цикл — при том, что данные у
+/// получателя уже лежали. python-rns лечит клетку иначе (`Resource.py:639-658`:
+/// `Transport.cache_request(proof_hash)` — попросить сеть переиграть пакет по
+/// хешу), но пакетного кеша у нас нет вовсе (`PKT-F2`), и городить его ради
+/// одного контрольного пакета дороже, чем пережить его потерю здесь.
+///
+/// **Осознанная девиация vs RNS:** там приёмник по `resource_concluded`
+/// удаляется сразу (`Link.py:1281-1287`), у нас — переживает сборку на
+/// [`PROOF_ECHO_TIME_WAIT`] в этом урезанном виде.
+///
+/// **Что храним и почему именно это.** part не несёт resource-hash, поэтому
+/// «чей стук» решается только пересчётом `map_hash(part, random_hash)`. Отсюда
+/// три поля вместо целого приёмника: `random_hash` (соль), `map_hash`
+/// ПОСЛЕДНЕГО part'а (сторона отправителя стучит именно им) и готовый
+/// `proof_payload`. Буфер part'ов (до 1 MiB) при этом уходит вместе с
+/// приёмником — TIME_WAIT не должен стоить памяти.
+#[derive(Debug, Clone)]
+pub struct ProofEcho {
+    random_hash: Vec<u8>,
+    knock_map_hash: [u8; MAPHASH_LEN],
+    proof_payload: Vec<u8>,
+    /// Дедлайн TIME_WAIT (абсолют, с). `None` до первого [`Self::tick`] —
+    /// тот же ленивый паттерн, что у `tick_deadline` приёмника: sans-io ядро
+    /// узнаёт время только от драйвера.
+    deadline: Option<f64>,
+}
+
+impl ProofEcho {
+    /// Тот ли это стук: `map_hash` совпал с последним part'ом ресурса.
+    ///
+    /// Сверяем ровно ОДИН part, а не весь hashmap, намеренно: сопоставление с
+    /// любым part'ом превратило бы каждый запоздавший дубль (reorder/повтор
+    /// окна) в лишний `RESOURCE_PRF` — плату эфиром без причины.
+    pub fn matches(&self, part_data: &[u8]) -> bool {
+        map_hash(part_data, &self.random_hash) == self.knock_map_hash
+    }
+
+    /// `RESOURCE_PRF` payload для повторной отправки.
+    pub fn proof_payload(&self) -> &[u8] {
+        &self.proof_payload
+    }
+
+    /// Тик TIME_WAIT: `true` ⇒ след истёк, драйвер обязан его удалить.
+    pub fn tick(&mut self, now: f64) -> bool {
+        match self.deadline {
+            None => {
+                self.deadline = Some(now + PROOF_ECHO_TIME_WAIT);
+                false
+            }
+            Some(d) => now >= d,
+        }
+    }
 }
 
 /// Sans-io приёмник одного Resource-сегмента.
@@ -434,6 +492,24 @@ impl ResourceReceiver {
     /// Получено `RESOURCE_RCL`/ошибка → пометить failed (`cancel`).
     pub fn cancel(&mut self) {
         self.failed = true;
+    }
+
+    /// `PKT-F1`: превратить собранный приёмник в [`ProofEcho`] (TIME_WAIT).
+    ///
+    /// Потребляет приёмник — драйвер всё равно удаляет его сразу после
+    /// [`Self::assemble`], и потребление делает невозможным состояние «жив и
+    /// эхо одновременно» (двойной ответ на один part).
+    ///
+    /// `None` — сборки не было (ресурс без part'ов либо неизвестный
+    /// `map_hash` последнего): стучать тогда не по чему, и след бесполезен.
+    pub fn into_proof_echo(self, proof_payload: Vec<u8>) -> Option<ProofEcho> {
+        let knock_map_hash = (*self.hashmap.last()?)?;
+        Some(ProofEcho {
+            random_hash: self.random_hash,
+            knock_map_hash,
+            proof_payload,
+            deadline: None,
+        })
     }
 
     /// Driver-петля retry/timeout (faithful-bounded port watchdog
@@ -788,6 +864,61 @@ mod tests {
             now += PART_RTX_TIMEOUT + 0.5;
         }
         assert!(failed, "приёмник обязан провалиться после MAX_RETRIES");
+    }
+
+    /// `PKT-F1`: TIME_WAIT-след отвечает на СТУК и только на него.
+    ///
+    /// Три свойства, на которых стоит механизм: (1) стук — последний part —
+    /// узнаётся; (2) любой другой part, включая свой же первый, следом НЕ
+    /// считается (иначе каждый запоздавший дубль оплачивался бы лишним
+    /// `RESOURCE_PRF`); (3) след ограничен по времени, то есть память узла не
+    /// растёт с числом принятых Resource'ов.
+    #[test]
+    fn proof_echo_answers_only_the_knock_and_expires() {
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, parts) = make_plain(&payload, sdu);
+        assert!(parts.len() > 1, "нужен многочастевой ресурс");
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        for p in &parts {
+            rx.on_part(p);
+        }
+        let AssembleOutcome::Complete(a) = rx.assemble(|s| Some(s.to_vec())).unwrap() else {
+            panic!("ресурс обязан собраться");
+        };
+
+        let mut echo = rx.into_proof_echo(a.proof_payload.clone()).expect("след");
+        assert_eq!(echo.proof_payload(), a.proof_payload.as_slice());
+        assert!(
+            echo.matches(parts.last().expect("last")),
+            "стук последним part'ом обязан быть узнан"
+        );
+        assert!(
+            !echo.matches(&parts[0]),
+            "не-последний part стуком не считается"
+        );
+        assert!(!echo.matches(b"chunk from another resource entirely"));
+
+        // TIME_WAIT: первый tick задаёт точку отсчёта (как у приёмника).
+        assert!(!echo.tick(100.0), "первый tick только ставит дедлайн");
+        assert!(!echo.tick(100.0 + PROOF_ECHO_TIME_WAIT - 0.1), "ещё живой");
+        assert!(
+            echo.tick(100.0 + PROOF_ECHO_TIME_WAIT),
+            "след обязан истечь"
+        );
+    }
+
+    /// `PKT-F1`: TIME_WAIT обязан перекрывать расписание стуков — иначе
+    /// приёмник умирает раньше последнего стука, и механизм чинит только
+    /// первые потери. Деривация в `consts.rs`, тест держит её от дрейфа.
+    #[test]
+    fn time_wait_outlives_the_knock_schedule() {
+        let last_knock_at =
+            crate::consts::MAX_PROOF_KNOCKS as f64 * crate::consts::PART_RTX_TIMEOUT;
+        assert!(
+            PROOF_ECHO_TIME_WAIT > last_knock_at,
+            "TIME_WAIT {PROOF_ECHO_TIME_WAIT} не покрывает последний стук на {last_knock_at}"
+        );
     }
 
     /// C6: демультиплексор (min-node) примеряет каждый входящий part на
