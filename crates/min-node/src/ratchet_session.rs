@@ -143,6 +143,44 @@ pub fn is_ratchet_context(ctx: u8) -> bool {
     ctx == CONTEXT_RATCHET
 }
 
+/// `PKT-F12-mtu-policy`: префикс payload'а Resource'а, который несёт
+/// MLS-шифротекст 1-1. Соседи по неймспейсу: `0xC0` — офлайн-конверт
+/// (`min_crypto::propagation`), `0xC3`/`0xC4` — части PQ-бандла
+/// (`min_ratchet::pq_bundle`).
+///
+/// Зачем вообще тег: по одному Link'у Resource'ом ездит больше одного вида
+/// груза, а собранный ресурс — просто байты. Но **тега мало, и это уже
+/// стоило бага**: подписанный LXMF начинается со случайного байта
+/// `destination_hash`, поэтому «сниффинг по первому байту» уводил бы каждое
+/// 256-е сообщение не в ту ветку (`BUG-ENVELOPE-PREFIX-COLLISION`). Поэтому
+/// демукс на приёме решает КОНТЕКСТ — Link, на котором стоит established
+/// MLS-сессия с этим пиром, — а тег лишь подтверждает форму.
+pub const SECURE_RESOURCE_PREFIX: u8 = 0xC5;
+
+/// Версия обёртки [`SECURE_RESOURCE_PREFIX`]. Версия, а не флаг: сменится
+/// раскладка — сменится и она, и старый приёмник честно не опознает груз
+/// вместо того, чтобы разобрать его наполовину.
+pub const SECURE_RESOURCE_VER: u8 = 1;
+
+/// Завернуть MLS-шифротекст для отправки Resource'ом поверх secure-Link'а.
+pub fn wrap_secure_resource(mls_ct: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + mls_ct.len());
+    out.push(SECURE_RESOURCE_PREFIX);
+    out.push(SECURE_RESOURCE_VER);
+    out.extend_from_slice(mls_ct);
+    out
+}
+
+/// Обратное [`wrap_secure_resource`]: `Some(mls_ct)`, если payload собранного
+/// Resource'а — наша обёртка. Пустое тело отвергается: MLS-шифротекст пустым
+/// не бывает, а `Some(&[])` увёл бы дальше по пути заведомо дохлый груз.
+pub fn unwrap_secure_resource(raw: &[u8]) -> Option<&[u8]> {
+    match raw {
+        [SECURE_RESOURCE_PREFIX, SECURE_RESOURCE_VER, ct @ ..] if !ct.is_empty() => Some(ct),
+        _ => None,
+    }
+}
+
 /// WIRE-CRYPTO-2 S4: XChaCha20-Poly1305 AEAD-обёртка байтов для отправки
 /// `RatchetAction::SendOnLink`. `dir` = `tx_dir` НАШЕЙ роли в Link (anti-
 /// reflection); `wrapper_flags` (F_MLS_*) едут cleartext-байтом, аутентифицированы
@@ -477,6 +515,28 @@ impl RatchetRegistry {
                 flags
             )))
         }
+    }
+
+    /// `PKT-F12-mtu-policy`: то же app-сообщение, но приехавшее **Resource'ом**,
+    /// а не одним пакетом. Внешний Link-слой и обёртку
+    /// [`unwrap_secure_resource`] снял вызывающий, поэтому здесь — сразу
+    /// MLS-шифротекст, и дальше он идёт в ТОТ ЖЕ `dispatch_app`, что и
+    /// single-packet путь: одно место, где ratchet продвигается и persist'ится.
+    ///
+    /// Здесь же и живёт контекстная половина демукса: сессию ищет `dispatch_app`
+    /// по `link_id`, и если на этом Link'е MLS-сессии нет, расшифровать нечем —
+    /// то есть «случайно совпавший тег» дальше этой точки не проходит
+    /// (`tag_alone_is_not_a_discriminator_context_is`).
+    pub fn on_resource_app_message(
+        &mut self,
+        link_id: [u8; 16],
+        mls_ct: &[u8],
+        store: &mut min_store::Store,
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+        if mls_ct.is_empty() {
+            return Err(RatchetSessionError::Wrap("resource-app ct пуст".into()));
+        }
+        self.dispatch_app(link_id, mls_ct, store)
     }
 
     /// A-S1-persist S3: snapshot Established-сессии в store. CAS-save с
@@ -1270,6 +1330,65 @@ mod tests {
             .hash;
         let pub32 = pid.public().sign_pub_bytes();
         (pid, dest, pub32)
+    }
+
+    /// `PKT-F12-mtu-policy`: обёртка переживает round-trip и не путается с
+    /// соседями по байтовому неймспейсу.
+    #[test]
+    fn secure_resource_wrapper_roundtrips_and_rejects_neighbours() {
+        let ct = vec![0x5Au8; 700];
+        let wrapped = wrap_secure_resource(&ct);
+        assert_eq!(wrapped.len(), ct.len() + 2);
+        assert_eq!(unwrap_secure_resource(&wrapped), Some(&ct[..]));
+
+        // Соседи по неймспейсу и вырожденные случаи.
+        assert_eq!(unwrap_secure_resource(&[]), None);
+        assert_eq!(unwrap_secure_resource(&[SECURE_RESOURCE_PREFIX]), None);
+        // Пустое тело: MLS-шифротекст пустым не бывает.
+        assert_eq!(
+            unwrap_secure_resource(&[SECURE_RESOURCE_PREFIX, SECURE_RESOURCE_VER]),
+            None
+        );
+        // Чужая версия — не «разобрать наполовину», а не опознать.
+        assert_eq!(
+            unwrap_secure_resource(&[SECURE_RESOURCE_PREFIX, SECURE_RESOURCE_VER + 1, 0xAA]),
+            None
+        );
+        // 0xC0 — офлайн-конверт, 0xC3/0xC4 — части PQ-бандла.
+        for foreign in [0xC0u8, 0xC3, 0xC4] {
+            assert_eq!(
+                unwrap_secure_resource(&[foreign, SECURE_RESOURCE_VER, 0xAA]),
+                None,
+                "префикс {foreign:#04X} принадлежит другому грузу"
+            );
+        }
+    }
+
+    /// Фиксирует ГРАНИЦУ обёртки, а не её силу: тега мало, различает контекст.
+    ///
+    /// Подписанный LXMF начинается со случайного байта `destination_hash`,
+    /// поэтому раз в 65536 сообщений его первые два байта совпадут с нашими
+    /// `0xC5 0x01` — и `unwrap_secure_resource` честно скажет `Some`. Это не
+    /// баг обёртки, а причина, по которой демукс на приёме ОБЯЗАН сперва
+    /// смотреть контекст (established MLS-сессия на этом Link'е) и только
+    /// потом форму. Ровно на сниффинге по первому байту прогорел
+    /// `BUG-ENVELOPE-PREFIX-COLLISION` (1/256).
+    #[test]
+    fn tag_alone_is_not_a_discriminator_context_is() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest =
+            Destination::single_input(&PrivateIdentity::generate().public(), "lxmf", &["delivery"])
+                .expect("dest")
+                .hash;
+        let mut lxmf = min_lxmf::build(&alice, bob_dest, 1.0, b"an ordinary message");
+        // Тот самый случай «повезло с байтами»: подменяем ровно два первых.
+        lxmf[0] = SECURE_RESOURCE_PREFIX;
+        lxmf[1] = SECURE_RESOURCE_VER;
+        assert!(
+            unwrap_secure_resource(&lxmf).is_some(),
+            "тег сам по себе не отличает открытый LXMF от MLS-груза — \
+             демукс держится на контексте Link'а"
+        );
     }
 
     /// ANNOUNCE-A4 (сторона отвечающего): снятие `PendingResponder` не ломает

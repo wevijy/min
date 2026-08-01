@@ -1,12 +1,18 @@
-//! PQ-BODY-1 P1b fail-closed gate (было: RES-R4b-integ): после флипа дефолта
-//! крупное 1-1 вложение больше НЕ уходит opportunistic Resource-over-Link —
-//! тело 1-1 роутится через secure-MLS, а крупное вложение по secure =
-//! Resource-over-secure-Link = carry (не реализован). Два ПОЛНЫХ `node_loop`
-//! поверх РЕАЛЬНЫХ loopback-TCP сокетов: `NodeCommand::SendLxmf` с большим
-//! image (channel None) → secure-роутинг → early size-gate → node-A честный
-//! `SendStatus::Failed`, node-B НИЧЕГО (НЕ тихий opportunistic-fallback).
-//! Сам протокол Resource-over-Link по-прежнему доказан в `resource_e2e.rs`.
+//! `PKT-F12-mtu-policy` (было: PQ-BODY-1 P1b fail-closed gate): крупное 1-1
+//! вложение **доезжает** — Resource'ом поверх secure-Link'а. Прежде этот файл
+//! фиксировал ровно обратное: `Resource-over-secure-Link = carry`, и крупное
+//! вложение получало честный `Failed`. Проводка приёмного плеча этот приговор
+//! сняла.
 //!
+//! Что осталось red-line'ом и проверяется здесь: **тихого opportunistic-
+//! fallback'а нет**. Вложение едет по MLS-сессии (обе стороны видят
+//! `SecureSessionEstablished` до доставки) и приходит `resource_rhash_hex =
+//! Some`, то есть Resource'ом, а не переросшим single-packet'ом.
+//!
+//! Граница не исчезла, а переехала: тело больше `MAX_EFFICIENT_SIZE` по-
+//! прежнему даёт честный `Failed` — шаг 6.
+//!
+//! Два ПОЛНЫХ `node_loop` поверх РЕАЛЬНЫХ loopback-TCP сокетов.
 //! node-B = `serve()` (responder), node-A = `connect_persistent()`
 //! (initiator). node-B анонсит delivery-dest → node-A path HIT;
 //! взаимный announce → source-verify.
@@ -22,8 +28,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// ~200 KB детерминированное псевдослучайное «изображение» —
-/// заведомо > `SECURE_BODY_LXMF_MAX` (440) ⇒ не влезает в secure single-
-/// packet ⇒ P1b early size-gate → fail-closed carry (Resource-over-secure-Link).
+/// заведомо > `SECURE_BODY_LXMF_MAX` (440) ⇒ в secure single-packet не лезет
+/// ⇒ `PKT-F12-mtu-policy` выбирает Resource поверх secure-Link'а.
 fn make_image(seed: u32, len: usize) -> Vec<u8> {
     let mut v = vec![0u8; len];
     let mut s = seed;
@@ -53,20 +59,21 @@ fn fast_announce_config() -> Config {
 /// Что node-B-коллектор поднимает наверх из своего `events_tx`.
 enum BMsg {
     AliceAnnounced,
-    /// P1b: получателя интересует лишь ФАКТ доставки тела 1-1 (её быть НЕ
-    /// должно — fail-closed carry), поэтому payload не носим.
-    Lxmf,
+    /// `PKT-F12-mtu-policy`: теперь доставка ДОЛЖНА случиться, поэтому носим
+    /// и payload (byte-equal), и `rhash` (различитель транспорта).
+    Lxmf {
+        image: Option<(String, Vec<u8>)>,
+        rhash: Option<String>,
+    },
+    SecureEstablished,
 }
 
-/// PQ-BODY-1 P1b fail-closed gate: после флипа дефолта **крупное 1-1
-/// вложение больше НЕ уходит opportunistic Resource-over-Link** — тело 1-1
-/// роутится через secure-MLS, а крупное вложение по secure =
-/// Resource-over-secure-Link = carry (не реализован). Ожидаем честный
-/// `Failed` у отправителя и НИЧЕГО у получателя (НЕ тихий opportunistic-
-/// fallback — red-line PQ-BODY-1). Сам протокол Resource-over-Link по-прежнему
-/// доказан в `resource_e2e.rs`; здесь — граница флипа.
+/// `PKT-F12-mtu-policy`: крупное 1-1 вложение доезжает Resource'ом поверх
+/// secure-Link'а — byte-equal и по MLS-сессии. Red-line PQ-BODY-1 держится:
+/// тихого opportunistic-fallback'а нет. Граница переехала на
+/// `MAX_EFFICIENT_SIZE` (шаг 6), а не исчезла.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn large_1to1_attachment_fail_closed_carry() {
+async fn large_1to1_attachment_rides_secure_resource() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
@@ -104,8 +111,22 @@ async fn large_1to1_attachment_fail_closed_carry() {
                 } if destination_hash == alice_dest_hash => {
                     let _ = b_tx.send(BMsg::AliceAnnounced).await;
                 }
-                NodeEvent::LxmfReceived { .. } => {
-                    let _ = b_tx.send(BMsg::Lxmf).await;
+                NodeEvent::LxmfReceived {
+                    image,
+                    resource_rhash_hex,
+                    ..
+                } => {
+                    let _ = b_tx
+                        .send(BMsg::Lxmf {
+                            image,
+                            rhash: resource_rhash_hex,
+                        })
+                        .await;
+                }
+                NodeEvent::SecureSessionEstablished { dest_hash, .. }
+                    if dest_hash == alice_dest_hash =>
+                {
+                    let _ = b_tx.send(BMsg::SecureEstablished).await;
                 }
                 _ => {}
             }
@@ -152,9 +173,11 @@ async fn large_1to1_attachment_fail_closed_carry() {
 
     // 2. Ждём, пока node-B узнает alice (source-verify предусловие).
     let saw_alice = async {
+        // Никаких loop'ов — первым сообщением обязан быть announce.
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
-            Some(BMsg::Lxmf) => panic!("LXMF до отправки команды?!"),
+            Some(BMsg::Lxmf { .. }) => panic!("LXMF до отправки команды?!"),
+            Some(BMsg::SecureEstablished) => panic!("secure-сессия до команды?!"),
             None => panic!("node-B коллектор закрылся до alice-announce"),
         }
     };
@@ -182,51 +205,106 @@ async fn large_1to1_attachment_fail_closed_carry() {
         .await
         .unwrap();
 
-    // 4. node-A обязан увидеть честный `Failed` (carry: крупное вложение по
-    //    secure = Resource-over-secure-Link, не реализован) — БЕЗ тихого
-    //    opportunistic-fallback. Early size-gate ⇒ Fail быстрый (до establish).
-    let failed_reason = async {
+    // 4. node-B получает вложение — и получает его ПО MLS-СЕССИИ. Порядок
+    //    событий у получателя load-bearing: `SecureSessionEstablished` обязан
+    //    прийти РАНЬШЕ тела. Тихий opportunistic-fallback (red-line
+    //    PQ-BODY-1) сессии не поднимал бы вовсе — он бы просто шёл в обход.
+    let got = async {
+        let mut secure_seen = false;
+        loop {
+            match b_rx.recv().await {
+                Some(BMsg::SecureEstablished) => secure_seen = true,
+                Some(BMsg::Lxmf { image, rhash }) => break (image, rhash, secure_seen),
+                Some(BMsg::AliceAnnounced) => continue,
+                None => panic!("node-B коллектор закрылся до доставки"),
+            }
+        }
+    };
+    let (got_image, got_rhash, secure_seen) = tokio::time::timeout(Duration::from_secs(30), got)
+        .await
+        .expect("node-B должен получить крупное вложение через Resource поверх secure-Link'а");
+    assert!(
+        secure_seen,
+        "PQ-BODY-1 red-line: тело пришло БЕЗ поднятой MLS-сессии — \
+         это тихий opportunistic-fallback"
+    );
+    let (kind, bytes) = got_image.expect("вложение должно быть в LxmfReceived.image");
+    assert_eq!(kind, "png");
+    assert_eq!(
+        bytes, img,
+        "PKT-F12-mtu-policy: крупное вложение byte-equal через MLS+Resource"
+    );
+    assert!(
+        got_rhash.is_some(),
+        "PKT-F12-mtu-policy: вложение обязано ехать Resource'ом"
+    );
+
+    // 5. Отправитель не должен видеть отказа — прежний carry-`Failed` снят.
+    let receipt = async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::SendReceipt {
+                    send_id: ref s,
+                    ref status,
+                }) if s == &send_id => break status.clone(),
+                Some(_) => continue,
+                None => panic!("node-A events закрылся до SendReceipt"),
+            }
+        }
+    };
+    let status = tokio::time::timeout(Duration::from_secs(15), receipt)
+        .await
+        .expect("node-A должен увидеть SendReceipt");
+    assert!(
+        !matches!(status, SendStatus::Failed { .. }),
+        "PKT-F12-mtu-policy: крупное вложение больше не Failed, got {status:?}"
+    );
+
+    // 6. Граница не исчезла, а переехала: тело больше `MAX_EFFICIENT_SIZE`
+    //    Resource собрать не может ⇒ честный `Failed` ДО handshake и ДО
+    //    encrypt'а (иначе `ResourceSender::new` упал бы internal'ом, а ratchet
+    //    успел бы продвинуться на неотправленное).
+    let huge = make_image(0x0BADF00D, min_resource::consts::MAX_EFFICIENT_SIZE + 4096);
+    let huge_id = "attach-huge".to_string();
+    cmd_tx
+        .send(NodeCommand::SendLxmf {
+            send_id: huge_id.clone(),
+            recipient_hash: bob_dest_hash,
+            title: Vec::new(),
+            content: b"too big even for Resource".to_vec(),
+            ttl_secs: None,
+            reply_quote: None,
+            image: Some(("png".to_string(), huge)),
+            files: Vec::new(),
+            channel_id_hex: None,
+            rel_from_hex: None,
+        })
+        .await
+        .unwrap();
+    let huge_reason = async {
         loop {
             match eva_rx.recv().await {
                 Some(NodeEvent::SendReceipt {
                     send_id: ref s,
                     status: SendStatus::Failed { ref reason },
-                }) if s == &send_id => break reason.clone(),
+                }) if s == &huge_id => break reason.clone(),
                 Some(NodeEvent::SendReceipt {
                     send_id: ref s,
                     status: SendStatus::Delivered { .. },
-                }) if s == &send_id => {
-                    panic!("P1b fail-closed нарушён: крупное 1-1 вложение Delivered (opportunistic-fallback?)")
+                }) if s == &huge_id => {
+                    panic!("тело сверх MAX_EFFICIENT_SIZE не может быть Delivered")
                 }
                 Some(_) => continue,
-                None => panic!("node-A events закрылся до Failed"),
+                None => panic!("node-A events закрылся до Failed (huge)"),
             }
         }
     };
-    let reason = tokio::time::timeout(Duration::from_secs(15), failed_reason)
+    let reason = tokio::time::timeout(Duration::from_secs(20), huge_reason)
         .await
-        .expect("node-A должен увидеть fail-closed Failed для крупного 1-1 вложения");
+        .expect("node-A должен увидеть честный Failed для тела сверх Resource-потолка");
     assert!(
-        reason.contains("too large") || reason.contains("Resource-over-secure-Link"),
-        "ожидался carry-Failed (Resource-over-secure-Link), got: {reason}"
-    );
-
-    // 5. node-B НЕ должен получить вложение (fail-closed: ничего не ушло на
-    //    wire — early-gate вернул до persist/establish). Короткое окно + drain
-    //    периодических alice-announce; любой Lxmf = утечка в opportunistic.
-    let leaked = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            match b_rx.recv().await {
-                Some(BMsg::Lxmf) => break true,
-                Some(BMsg::AliceAnnounced) => continue,
-                None => break false,
-            }
-        }
-    })
-    .await;
-    assert!(
-        leaked.is_err(),
-        "P1b fail-closed нарушён: node-B получил тело 1-1 (opportunistic-fallback?)"
+        reason.contains("MAX_EFFICIENT_SIZE"),
+        "ожидался отказ по потолку Resource'а, got: {reason}"
     );
 
     cancel_a.cancel();

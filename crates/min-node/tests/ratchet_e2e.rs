@@ -52,6 +52,11 @@ enum BMsg {
     Lxmf {
         content: Vec<u8>,
         verified: bool,
+        /// `PKT-F12-mtu-policy`: `Some` ⇒ тело приехало Resource'ом. Это
+        /// единственный различитель транспорта, видимый снаружи: по одному
+        /// факту доставки на loopback-TCP пути не отличить (TCP несёт и
+        /// переросший пакет целиком).
+        rhash: Option<String>,
     },
 }
 
@@ -70,6 +75,10 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     let store_b = Store::open(tmp_db("b"), None).unwrap();
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    // `PKT-F12-mtu-policy` шаг 9: Bob тоже должен уметь ОТПРАВИТЬ длинное
+    // тело — обратное направление проверяет другую половину проводки
+    // (Resource-контекст на стороне инициатора Link'а).
+    let (cmd_b_tx, cmd_b_rx) = mpsc::channel::<NodeCommand>(16);
     let ctx_b = NodeContext {
         clock: Default::default(),
         identity_name: "bob".to_string(),
@@ -81,7 +90,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         config: fast_announce_config(),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
-        commands: None,
+        commands: Some(cmd_b_rx),
     };
     let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
 
@@ -111,9 +120,18 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
                         .await;
                 }
                 NodeEvent::LxmfReceived {
-                    content, verified, ..
+                    content,
+                    verified,
+                    resource_rhash_hex,
+                    ..
                 } => {
-                    let _ = b_tx.send(BMsg::Lxmf { content, verified }).await;
+                    let _ = b_tx
+                        .send(BMsg::Lxmf {
+                            content,
+                            verified,
+                            rhash: resource_rhash_hex,
+                        })
+                        .await;
                 }
                 _ => {}
             }
@@ -247,7 +265,11 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     let bob_lxmf = async {
         loop {
             match b_rx.recv().await {
-                Some(BMsg::Lxmf { content, verified }) => break (content, verified),
+                Some(BMsg::Lxmf {
+                    content,
+                    verified,
+                    rhash,
+                }) => break (content, verified, rhash),
                 Some(BMsg::AliceAnnounced) => continue,
                 Some(BMsg::SecureEstablished { .. }) => continue,
                 Some(BMsg::SecureFailed { reason, .. }) => {
@@ -257,7 +279,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
             }
         }
     };
-    let (content, verified) = tokio::time::timeout(Duration::from_secs(15), bob_lxmf)
+    let (content, verified, rhash) = tokio::time::timeout(Duration::from_secs(15), bob_lxmf)
         .await
         .expect("bob LxmfReceived (secure path)");
     assert_eq!(
@@ -267,6 +289,12 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     assert!(
         verified,
         "secure LXMF подпись verified (source в path_table)"
+    );
+    // `PKT-F12-mtu-policy`: короткое тело обязано остаться на single-packet —
+    // иначе шаг 8 ниже доказывал бы не выбор транспорта, а «всё через Resource».
+    assert!(
+        rhash.is_none(),
+        "короткое тело идёт single-packet, не Resource'ом"
     );
 
     // 7. PQ-BODY-1 P1a parity: ttl+reply secure-сообщение доходит byte-equal —
@@ -300,47 +328,126 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         .expect("bob LxmfReceived (parity ttl+reply)");
     assert_eq!(pc, parity_content, "P1a: ttl+reply secure body byte-equal");
 
-    // 8. PQ-BODY-1 P1a size-gate (fail-closed): вложение > single-packet →
-    // честный `Failed` (Resource-over-secure-Link carry), НЕ тихий
-    // opportunistic-fallback. encrypt_app НЕ зовётся ⇒ ratchet не advance'ится
-    // (шаг 7 уже прошёл; если бы гейт был ПОСЛЕ encrypt — здесь был бы desync).
-    let big_image = vec![0xABu8; 1024]; // wire >> SECURE_BODY_LXMF_MAX (440)
-    cmd_tx
+    // 8. `PKT-F12-mtu-policy`, ОБРАТНОЕ направление — **идёт первым намеренно.**
+    // Bob (responder Link'а) шлёт длинное тело Alice (инициатору). Принимающей
+    // стороне нужен Resource-контекст, а у инициатора ratchet-Link'а его не
+    // заводили вовсе: симметрия «пир вправе прислать Resource» стояла у
+    // responder'а и у PQ-Link'а, но не здесь — входящий ADV отбрасывался бы
+    // молча.
+    //
+    // Порядок load-bearing: если сперва отправить длинное тело от Alice, она
+    // заведёт себе контекст САМА (отправитель делает это по дороге), и
+    // недостающая симметрия перестанет быть видна — контрфакт проверен, при
+    // обратном порядке шагов правку можно снять, и тест всё равно проходит.
+    let back_content = vec![b'R'; 4096];
+    cmd_b_tx
         .send(NodeCommand::SendLxmfSecure {
-            send_id: "secure-big".to_string(),
-            recipient_hash: bob_dest_hash,
+            send_id: "secure-long-back".to_string(),
+            recipient_hash: alice_dest_hash,
             title: Vec::new(),
-            content: Vec::new(),
+            content: back_content.clone(),
             ttl_secs: None,
             reply_quote: None,
-            image: Some(("png".to_string(), big_image)),
+            image: None,
             files: Vec::new(),
         })
         .await
         .unwrap();
-    let big_failed = async {
+    let back_got = async {
         loop {
             match eva_rx.recv().await {
-                Some(NodeEvent::SendReceipt { send_id, status }) if send_id == "secure-big" => {
-                    break status
-                }
+                Some(NodeEvent::LxmfReceived {
+                    content,
+                    resource_rhash_hex,
+                    ..
+                }) => break (content, resource_rhash_hex),
                 Some(_) => continue,
-                None => panic!("alice events closed (size-gate)"),
+                None => panic!("alice events closed (обратное длинное тело)"),
             }
         }
     };
-    let status = tokio::time::timeout(Duration::from_secs(15), big_failed)
+    let (back_rx, back_rhash) = tokio::time::timeout(Duration::from_secs(30), back_got)
         .await
-        .expect("alice SendReceipt для secure-big");
-    match status {
-        SendStatus::Failed { reason } => {
-            assert!(
-                reason.contains("too large"),
-                "P1a size-gate: ожидался carry-Failed, got reason: {reason}"
-            );
+        .expect("alice LxmfReceived (длинное тело от responder'а)");
+    assert_eq!(
+        back_rx, back_content,
+        "PKT-F12-mtu-policy: обратное длинное тело byte-equal"
+    );
+    assert!(
+        back_rhash.is_some(),
+        "PKT-F12-mtu-policy: обратное длинное тело тоже едет Resource'ом"
+    );
+
+    // 9. Прямое направление: **длинное тело больше НЕ приговор.** Прежде этот
+    // шаг фиксировал `Failed{too large}` — гейт `SECURE_BODY_LXMF_MAX` был
+    // отказом. Теперь он выбирает ТРАНСПОРТ: тело едет Resource'ом поверх того
+    // же secure-Link'а.
+    //
+    // Криптокласс проверяется не на слово: Bob получает тело только если
+    // расшифровал MLS-шифротекст своей сессией (Resource везёт `0xC5||ver||ct`,
+    // а не открытый LXMF). Дошло byte-equal ⇒ длинный текст едет НЕ слабее
+    // короткого.
+    //
+    // `resource_rhash_hex = Some` — единственный внешний различитель
+    // транспорта: на loopback-TCP переросший single-packet тоже дошёл бы,
+    // так что сам факт доставки ничего не доказывает.
+    let long_content = vec![b'L'; 4096]; // >> SECURE_BODY_LXMF_MAX (440)
+    cmd_tx
+        .send(NodeCommand::SendLxmfSecure {
+            send_id: "secure-long".to_string(),
+            recipient_hash: bob_dest_hash,
+            title: Vec::new(),
+            content: long_content.clone(),
+            ttl_secs: None,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let long_got = async {
+        loop {
+            match b_rx.recv().await {
+                Some(BMsg::Lxmf { content, rhash, .. }) => break (content, rhash),
+                Some(BMsg::SecureFailed { reason, .. }) => {
+                    panic!("late SecureFailed: {reason}")
+                }
+                Some(_) => continue,
+                None => panic!("bob coll closed (long body)"),
+            }
         }
-        other => panic!("P1a size-gate: ожидался Failed, got {other:?}"),
-    }
+    };
+    let (long_rx, long_rhash) = tokio::time::timeout(Duration::from_secs(30), long_got)
+        .await
+        .expect("bob LxmfReceived (длинное тело через Resource поверх secure-Link)");
+    assert_eq!(
+        long_rx, long_content,
+        "PKT-F12-mtu-policy: длинное тело byte-equal через MLS+Resource"
+    );
+    assert!(
+        long_rhash.is_some(),
+        "PKT-F12-mtu-policy: длинное тело обязано ехать Resource'ом, \
+         а не переросшим single-packet"
+    );
+    // Отправитель не должен видеть отказа — старый `Failed{too large}` снят.
+    let long_receipt = async {
+        loop {
+            match eva_rx.recv().await {
+                Some(NodeEvent::SendReceipt { send_id, status }) if send_id == "secure-long" => {
+                    break status
+                }
+                Some(_) => continue,
+                None => panic!("alice events closed (long body)"),
+            }
+        }
+    };
+    let status = tokio::time::timeout(Duration::from_secs(15), long_receipt)
+        .await
+        .expect("alice SendReceipt для secure-long");
+    assert!(
+        !matches!(status, SendStatus::Failed { .. }),
+        "PKT-F12-mtu-policy: длинное тело больше не Failed, got {status:?}"
+    );
 
     cancel_a.cancel();
     cancel_b.cancel();
@@ -552,9 +659,18 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
                         .await;
                 }
                 NodeEvent::LxmfReceived {
-                    content, verified, ..
+                    content,
+                    verified,
+                    resource_rhash_hex,
+                    ..
                 } => {
-                    let _ = b_tx.send(BMsg::Lxmf { content, verified }).await;
+                    let _ = b_tx
+                        .send(BMsg::Lxmf {
+                            content,
+                            verified,
+                            rhash: resource_rhash_hex,
+                        })
+                        .await;
                 }
                 _ => {}
             }
@@ -657,7 +773,9 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
     let got = async {
         loop {
             match b_rx.recv().await {
-                Some(BMsg::Lxmf { content, verified }) => break (content, verified),
+                Some(BMsg::Lxmf {
+                    content, verified, ..
+                }) => break (content, verified),
                 Some(_) => continue,
                 None => panic!("bob coll closed"),
             }

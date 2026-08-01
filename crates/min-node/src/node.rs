@@ -347,6 +347,13 @@ const SECURE_FLUSH_TICK_MS: u64 = 250;
 /// а не в этом пороге.
 const SECURE_SEND_ESTABLISH_TTL: Duration = Duration::from_secs(30);
 
+/// `PKT-F12-mtu-policy`: единственная формулировка отказа «тело не влезет и в
+/// Resource». Одна константа на два сайта (ранний гейт `SendLxmf`-роутинга и
+/// backstop в `handle_send_secure`) — иначе один и тот же отказ приходил бы к
+/// пользователю двумя разными текстами в зависимости от того, какой путь его
+/// поймал первым.
+const SECURE_BODY_OVER_RESOURCE_CAP: &str = "body exceeds Resource MAX_EFFICIENT_SIZE (1 MiB-1)";
+
 /// Период wakeup-тика для проверки `pending_path` deadline'ов. Точные
 /// deadlines хранятся в `PathPhase` — тик лишь периодически просыпается
 /// и зачищает expired-записи. 500ms — компромисс между latency реакции
@@ -2776,6 +2783,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             None,
                                                             None,
                                                             delivery_policy,
+                                                            &mut resource_links,
                                                         )
                                                         .await;
                                                         store = st;
@@ -2839,6 +2847,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             &mut pending_secure_establish,
                                                             &path_table,
                                                             delivery_policy,
+                                                            &mut resource_links,
                                                         )
                                                         .await;
                                                         store = st;
@@ -3592,7 +3601,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 let (st, reg, needs_establish) = delivery_tick(
                                                     clock, delivery_policy, background_resend, &me,
                                                     store, ratchet_registry, &link_registry,
-                                                    &transport, &events_tx,
+                                                    &transport, &events_tx, &mut resource_links,
                                                 )
                                                 .await;
                                                 store = st;
@@ -3673,6 +3682,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 Some(item.outbox_id),
                                                                 Some(item.wire_ts),
                                                                 delivery_policy,
+                                                                &mut resource_links,
                                                             )
                                                             .await;
                                                             store = st;
@@ -3791,7 +3801,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     let (st, reg, _needs) = delivery_tick(
                                                         clock, delivery_policy, background_resend, &me,
                                                         store, ratchet_registry, &link_registry,
-                                                        &transport, &events_tx,
+                                                        &transport, &events_tx, &mut resource_links,
                                                     )
                                                     .await;
                                                     store = st;
@@ -4583,82 +4593,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                             RatchetAction::DecryptedApp {
                                                                                                 dest_hash: peer_dest, plaintext,
                                                                                             } => {
-                                                                                                // MSGR-DELIVERY: хэш ровно того
-                                                                                                // подписанного wire'а, который
-                                                                                                // хэшировал отправитель.
-                                                                                                let msg_hash = min_identity::truncated_hash(&plaintext);
-                                                                                                if let Some(lxmf) =
-                                                                                                    crate::handlers::ingest_link_lxmf(
-        clock,
-                                                                                                        &plaintext, &path_table,
-                                                                                                        Some(&store),
-                                                                                                        &me,
-                                                                                                        background_delivery,
-                                                                                                        // Secure-session app-path
-                                                                                                        // (не Resource) — rhash None.
-                                                                                                        None,
-                                                                                                    )
-                                                                                                {
-                                                                                                    // MSGR-DELIVERY (SIM-FIND-8):
-                                                                                                    // сообщение легло на диск
-                                                                                                    // (inbox либо sealed-спул при
-                                                                                                    // запертом DEK) ⇒ подтверждаем.
-                                                                                                    // Условия: тело непустое (meta —
-                                                                                                    // read/react/typing — в очереди
-                                                                                                    // отправителя не лежат), подпись
-                                                                                                    // проверена, и это не сам ACK
-                                                                                                    // (иначе петля подтверждений).
-                                                                                                    let is_body = !(lxmf.content.is_empty()
-                                                                                                        && lxmf.title.is_empty());
-                                                                                                    if is_body
-                                                                                                        && lxmf.verified
-                                                                                                        && lxmf.delivery_ack.is_none()
-                                                                                                    {
-                                                                                                        pending_acks.push((peer_dest, msg_hash));
-                                                                                                    }
-                                                                                                    let relay_pkts =
-                                                                                                        prepare_relay_packets(
-                                clock,
-                                                                                                            &lxmf, &store, &me,
-                                                                                                        );
-                                                                                                    let consumed =
-                                                                                                        handle_incoming_group_meta(
-                                clock,
-                                                                                                            &events_tx,
-                                                                                                            &mut store,
-                                                                                                            &me,
-                                                                                                            &transport,
-                                                                                                            &path_table,
-                                                                                                            &mut group_registry,
-                                                                                                            &lxmf,
-                                                                                                            &mut blocked_sends,
-                                                                                                        )
-                                                                                                        .await;
-                                                                                                    if !consumed {
-                                                                                                        // FT-net4 bug-2/7: спулилось
-                                                                                                        // (locked-DEK, фон) ⇒ нотиф
-                                                                                                        // вместо LxmfReceived (drain
-                                                                                                        // эмитит на unlock).
-                                                                                                        if let Some(src) =
-                                                                                                            lxmf.spooled_sender
-                                                                                                        {
-                                                                                                            emit(&events_tx,
-                                                                                                                NodeEvent::BackgroundMessageSpooled {
-                                                                                                                    source_hash: src,
-                                                                                                                });
-                                                                                                        } else {
-                                                                                                            emit_lxmf_or_apply_receipt(
-                clock,
-                                                                                                                &events_tx, &store, &me,
-                                                                                                                lxmf,
-                                                                                                            );
-                                                                                                        }
-                                                                                                    }
-                                                                                                    broadcast_relay_packets(
-                                                                                                        relay_pkts, &transport,
-                                                                                                    )
-                                                                                                    .await;
-                                                                                                }
+                                                                                                // `PKT-F12-mtu-policy`: общий хвост
+                                                                                                // с Resource-плечом. `rhash` = None:
+                                                                                                // это single-packet, прогресс-бара
+                                                                                                // приёма у него нет.
+                                                                                                ingest_secure_app_body(
+                                                                                                    clock,
+                                                                                                    &plaintext,
+                                                                                                    peer_dest,
+                                                                                                    None,
+                                                                                                    &me,
+                                                                                                    &path_table,
+                                                                                                    &mut store,
+                                                                                                    &transport,
+                                                                                                    &events_tx,
+                                                                                                    &mut group_registry,
+                                                                                                    &mut blocked_sends,
+                                                                                                    background_delivery,
+                                                                                                    &mut pending_acks,
+                                                                                                )
+                                                                                                .await;
                                                                                             }
                                                                                         }
                                                                                     }
@@ -5068,6 +5022,95 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     stored,
                                                                                     "P2-A: propagation envelope via Resource ingested (opaque)"
                                                                                 );
+                                                                            }
+                                                                            // `PKT-F12-mtu-policy`: длинное 1-1 тело,
+                                                                            // приехавшее Resource'ом поверх ЭТОГО же
+                                                                            // secure-Link'а. Внутри — MLS-шифротекст,
+                                                                            // то есть криптокласс тот же, что у
+                                                                            // single-packet: длинный текст НЕ едет
+                                                                            // слабее короткого (`PQ-BODY-1 P1b`).
+                                                                            //
+                                                                            // Демукс решает КОНТЕКСТ — на этом Link'е
+                                                                            // стоит MLS-сессия, — а тег `0xC5` лишь
+                                                                            // подтверждает форму. Наоборот было бы
+                                                                            // повторением `BUG-ENVELOPE-PREFIX-
+                                                                            // COLLISION`: подписанный LXMF начинается
+                                                                            // со случайного байта, и «сниффинг по
+                                                                            // первому байту» уводил бы часть
+                                                                            // сообщений не в ту ветку.
+                                                                            else if ratchet_registry
+                                                                                .dest_for_link(&link_id)
+                                                                                .is_some()
+                                                                                && crate::ratchet_session::unwrap_secure_resource(&raw)
+                                                                                    .is_some()
+                                                                            {
+                                                                                let ct = crate::ratchet_session::unwrap_secure_resource(&raw)
+                                                                                    .expect("проверено условием ветки");
+                                                                                let rhash_hex =
+                                                                                    r.completed_rhash_hex.clone();
+                                                                                let res = ratchet_registry
+                                                                                    .on_resource_app_message(
+                                                                                        link_id, ct, &mut store,
+                                                                                    );
+                                                                                match res {
+                                                                                    Ok(actions) => {
+                                                                                        let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> = Vec::new();
+                                                                                        for a in actions {
+                                                                                            // `dispatch_app` отдаёт
+                                                                                            // ровно `DecryptedApp`;
+                                                                                            // остальное — не наш арм.
+                                                                                            if let RatchetAction::DecryptedApp {
+                                                                                                dest_hash: peer_dest,
+                                                                                                plaintext,
+                                                                                            } = a
+                                                                                            {
+                                                                                                ingest_secure_app_body(
+                                                                                                    clock,
+                                                                                                    &plaintext,
+                                                                                                    peer_dest,
+                                                                                                    rhash_hex.clone(),
+                                                                                                    &me,
+                                                                                                    &path_table,
+                                                                                                    &mut store,
+                                                                                                    &transport,
+                                                                                                    &events_tx,
+                                                                                                    &mut group_registry,
+                                                                                                    &mut blocked_sends,
+                                                                                                    background_delivery,
+                                                                                                    &mut pending_acks,
+                                                                                                )
+                                                                                                .await;
+                                                                                            }
+                                                                                        }
+                                                                                        if !pending_acks.is_empty() {
+                                                                                            let (st, reg) =
+                                                                                                send_delivery_acks(
+                                                                                                    pending_acks,
+                                                                                                    clock,
+                                                                                                    &me,
+                                                                                                    store,
+                                                                                                    ratchet_registry,
+                                                                                                    &link_registry,
+                                                                                                    &transport,
+                                                                                                )
+                                                                                                .await;
+                                                                                            store = st;
+                                                                                            ratchet_registry = reg;
+                                                                                        }
+                                                                                    }
+                                                                                    Err(e) => {
+                                                                                        // Байты доехали, а открыть их
+                                                                                        // нечем (чужая эпоха MLS,
+                                                                                        // сессия пересоздана). Молчать
+                                                                                        // нельзя: отправитель уже
+                                                                                        // получил Resource-proof.
+                                                                                        warn!(
+                                                                                            error = %e,
+                                                                                            link_id = %hex::encode(link_id),
+                                                                                            "PKT-F12-mtu-policy: secure-resource decrypt failed"
+                                                                                        );
+                                                                                    }
+                                                                                }
                                                                             } else {
                                                                             // P3-D: PQ офлайн-конверт (0xC0),
                                                                             // доставленный delivery-леном (P2-A.2), —
@@ -5763,6 +5806,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     responder_lp_wire: None,
                                                                                 },
                                                                             );
+                                                                            // `PKT-F12-mtu-policy`: та же
+                                                                            // R4b-integ-симметрия, что у
+                                                                            // responder'а и у PQ-Link'а, — здесь
+                                                                            // её не было. Пир на том конце
+                                                                            // secure-Link'а вправе прислать
+                                                                            // длинное тело Resource'ом, а без
+                                                                            // контекста его ADV молча падал бы:
+                                                                            // приёмный арм требует записи в
+                                                                            // `resource_links`.
+                                                                            resource_links.entry(link_id)
+                                                                                .or_insert_with(|| {
+                                                                                    ResourceLinkContext::new(
+                                                                                        dk, link_id,
+                                                                                        crate::events::LinkRole::Initiator,
+                                                                                    )
+                                                                                });
                                                                             emit(&events_tx, NodeEvent::LinkEstablished {
                                                                                 link_id,
                                                                                 role: crate::events::LinkRole::Initiator,
@@ -6959,17 +7018,23 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     pending_secure_establish: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     path_table: &PathTable,
     delivery: DeliveryPolicy,
+    // `PKT-F12-mtu-policy`: проброс до `handle_send_secure` — длинное тело
+    // уезжает Resource'ом, его состояние живёт в этой карте.
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
 ) -> (min_store::Store, RatchetRegistry) {
     let now_ms = clock.unix_ms_i64();
     // MSGR-DELIVERY: wire-timestamp фиксируется ОДИН раз на сообщение и
     // переживает все попытки — см. `PendingSecureSend::wire_ts`.
     let wire_ts = clock.unix_secs_f64();
-    // 0. Early fail-closed size-gate для вложений: крупное 1-1 вложение по
-    //    secure = Resource-over-secure-Link = carry (не реализовано) → честный
-    //    Failed СРАЗУ, НЕ поднимая напрасно Link/ratchet и не оставляя outbox-
-    //    строку. Текст всегда < MDU ⇒ гейтим только при наличии вложения (не
-    //    строим wire дважды на общем текстовом пути). handle_send_secure держит
-    //    тот же гейт backstop'ом на flush-пути.
+    // 0. Early fail-closed size-gate для вложений. `PKT-F12-mtu-policy`
+    //    сдвинул ПОРОГ, но не смысл: превышение single-packet теперь выбирает
+    //    Resource, а отказывать надо там, где не справится и Resource. Сам
+    //    ранний отказ остался ценным — он не поднимает напрасно Link/ratchet
+    //    и не оставляет outbox-строку. Текст всегда < потолка ⇒ гейтим только
+    //    при наличии вложения (не строим wire дважды на общем текстовом пути).
+    //    `handle_send_secure` держит тот же гейт backstop'ом на flush-пути, и
+    //    формулировка отказа там ТА ЖЕ — расхождение текста читалось бы как
+    //    две разные причины.
     if image.is_some() || !files.is_empty() {
         let ts = clock.unix_secs_f64();
         let probe = min_lxmf::build_with_attachments(
@@ -6982,19 +7047,17 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
             &files,
         );
-        if probe.len() > crate::sender::SECURE_BODY_LXMF_MAX {
+        if probe.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
             warn!(
                 len = probe.len(),
-                "P1b: 1-1 attachment exceeds secure single-packet — Failed (Resource-over-secure-Link carry)"
+                "PKT-F12-mtu-policy: 1-1 вложение больше Resource MAX_EFFICIENT_SIZE"
             );
             emit(
                 events_tx,
                 NodeEvent::SendReceipt {
                     send_id,
                     status: SendStatus::Failed {
-                        reason: "attachment too large for secure single-packet \
-                                 (Resource-over-secure-Link не реализован)"
-                            .into(),
+                        reason: SECURE_BODY_OVER_RESOURCE_CAP.into(),
                     },
                 },
             );
@@ -7074,6 +7137,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             Some(outbox_id),
             Some(wire_ts),
             delivery,
+            resource_links,
         )
         .await;
     }
@@ -7215,6 +7279,9 @@ async fn delivery_tick<T: Transport>(
     link_registry: &LinkRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
+    // `PKT-F12-mtu-policy`: проброс до `handle_send_secure` (длинное тело
+    // повторяется тем же Resource-путём).
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
 ) -> (min_store::Store, RatchetRegistry, Vec<[u8; ADDRESS_LEN]>) {
     let mut needs_establish: Vec<[u8; ADDRESS_LEN]> = Vec::new();
     let now_ms = clock.unix_ms_i64();
@@ -7281,6 +7348,7 @@ async fn delivery_tick<T: Transport>(
                 link_registry,
                 transport,
                 events_tx,
+                resource_links,
             )
             .await;
             store = st;
@@ -7365,6 +7433,9 @@ async fn reencrypt_and_send_queued<T: Transport>(
     link_registry: &LinkRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
+    // `PKT-F12-mtu-policy`: повтор длинного тела уезжает тем же Resource-путём,
+    // что и первая попытка — перешифровав, а не переслав сохранённый кадр.
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
 ) -> (min_store::Store, RatchetRegistry) {
     let row = match store.outbox_get(outbox_id) {
         Ok(Some(r)) => r,
@@ -7422,6 +7493,7 @@ async fn reencrypt_and_send_queued<T: Transport>(
         Some(outbox_id),
         Some(wire_ts),
         delivery,
+        resource_links,
     )
     .await
 }
@@ -7610,10 +7682,12 @@ async fn send_delivery_acks<T: Transport>(
 /// PQ-BODY-1 P1a: полный wire-паритет 1-1 тела с opportunistic `SendLxmf`
 /// (ttl/reply/малое вложение через `build_with_attachments`). `title` НЕ
 /// едет на wire — так же, как opportunistic (`build_lxmf_datapacket`
-/// игнорит `_title`; title = локальное поле outbox). Size-gate: raw
-/// `lxmf_wire` > [`crate::sender::SECURE_BODY_LXMF_MAX`] ⇒ честный
-/// `Failed` (крупное вложение = Resource-over-secure-Link carry), НЕ тихий
-/// opportunistic-fallback (fail-closed). Strict-explicit: требует
+/// игнорит `_title`; title = локальное поле outbox).
+/// **`PKT-F12-mtu-policy`:** raw `lxmf_wire` >
+/// [`crate::sender::SECURE_BODY_LXMF_MAX`] выбирает ТРАНСПОРТ — тело едет
+/// Resource'ом поверх того же secure-Link'а, тем же MLS-шифротекстом; тихого
+/// opportunistic-fallback'а по-прежнему нет (fail-closed цел), а честный
+/// `Failed` остался за потолком `MAX_EFFICIENT_SIZE`. Strict-explicit: требует
 /// Established, NoSession → Failed (carry [A-S4c2-auto-route] → P1b flip).
 ///
 /// P1a scope-fence: БЕЗ outbox-persist/receipts — персист secure-тела
@@ -7645,6 +7719,10 @@ async fn handle_send_secure<T: Transport>(
     // `None` ⇒ взять текущее время (explicit-путь без очереди).
     wire_ts: Option<f64>,
     delivery: DeliveryPolicy,
+    // `PKT-F12-mtu-policy`: Resource-контексты живого node_loop'а. Нужны,
+    // когда тело не влезло в single-packet: длинное сообщение едет Resource'ом
+    // поверх того же secure-Link'а, а его состояние живёт здесь.
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
 ) -> (min_store::Store, RatchetRegistry) {
     if !registry.is_established(&recipient_hash) {
         emit(
@@ -7674,25 +7752,32 @@ async fn handle_send_secure<T: Transport>(
         image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
         &files,
     );
-    // Size-gate (fail-closed): секретное single-packet-over-Link держим в
-    // том же размерном классе, что opportunistic single-packet. Крупное
-    // вложение → честный Failed (Resource-over-secure-Link = carry), НЕ
-    // тихий opportunistic-fallback и НЕ обрезка. encrypt_app НЕ зовём до
-    // проверки — иначе ratchet advance'нулся бы на неотправленное.
-    if lxmf_wire.len() > crate::sender::SECURE_BODY_LXMF_MAX {
+    // `PKT-F12-mtu-policy` (решение автора 2026-07-31): размер выбирает
+    // ТРАНСПОРТ, а не приговор. Не влезло в single-packet — едем Resource'ом
+    // поверх ТОГО ЖЕ secure-Link'а: у Resource ARQ по частям, и потеря чинится
+    // ретрансмитом одной части, тогда как крупный пакет на BLE рассыпается на
+    // фрагменты, где потеря любого убивает целое (замер `SIM-FIND-11`).
+    //
+    // Криптокласс при этом НЕ понижается — и это главное требование к правке:
+    // Resource везёт тот же MLS-шифротекст (`encrypt_app` ниже), а не открытое
+    // тело. Иначе длинный текст ехал бы слабее короткого, что прямо
+    // противоречит `PQ-BODY-1 P1b` (1-1 тело fail-closed secure-MLS).
+    let via_resource = lxmf_wire.len() > crate::sender::SECURE_BODY_LXMF_MAX;
+    // Потолок Resource'а проверяем ДО handshake и ДО encrypt'а — иначе
+    // `ResourceSender::new` упал бы internal'ом не на красивой границе
+    // (тот же чекпоинт, что на opportunistic-пути R4b).
+    if via_resource && lxmf_wire.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
         warn!(
             len = lxmf_wire.len(),
             has_attach = image.is_some() || !files.is_empty(),
-            "PQ-BODY-1 P1a: secure body exceeds single-packet — Failed (Resource-over-secure-Link carry)"
+            "PKT-F12-mtu-policy: тело больше Resource MAX_EFFICIENT_SIZE"
         );
         emit(
             events_tx,
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: "attachment too large for secure single-packet \
-                             (Resource-over-secure-Link не реализован)"
-                        .into(),
+                    reason: SECURE_BODY_OVER_RESOURCE_CAP.into(),
                 },
             },
         );
@@ -7737,6 +7822,9 @@ async fn handle_send_secure<T: Transport>(
         );
         return (store, registry);
     }
+    // Длина подписанного тела — для лога после того, как `lxmf_wire` уедет
+    // в blocking-задачу по значению.
+    let lxmf_len = lxmf_wire.len();
     let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
         let r = registry.encrypt_app(&recipient_hash, &lxmf_wire, &mut store);
         (r, store, registry)
@@ -7806,10 +7894,27 @@ async fn handle_send_secure<T: Transport>(
     // кадр сохранён, delivery-тик поднимет сессию по announce адресата и
     // дошлёт. Честный `Failed` остаётся только для explicit-пути без строки —
     // там повторять действительно нечего.
-    let link_alive = link_registry
-        .derived_key(&link_id)
-        .zip(link_registry.get(&link_id).map(|s| s.role.tx_dir()));
-    let Some((link_key, my_dir)) = link_alive else {
+    //
+    // `PKT-F12-mtu-policy`: отсюда же берётся и роль в Link'е для Resource-
+    // контекста — одним lookup'ом, а не вторым. AAD внешнего слоя направленный
+    // (anti-reflection), угаданная роль означала бы, что пир не откроет ни
+    // одной части; отдельная проверка «а есть ли сессия» была бы недостижимой
+    // веткой — её уже сделал этот guard. В крейте два одноимённых `LinkRole`
+    // (`link_state` — транспортный, `events` — тот, что принимает
+    // Resource-контекст) без конверсии между ними; мэппим по месту.
+    let link_alive = link_registry.derived_key(&link_id).zip(
+        link_registry
+            .get(&link_id)
+            .map(|s| (s.role.tx_dir(), s.role))
+            .map(|(dir, role)| {
+                let ev_role = match role {
+                    crate::link_state::LinkRole::Initiator => crate::events::LinkRole::Initiator,
+                    crate::link_state::LinkRole::Responder => crate::events::LinkRole::Responder,
+                };
+                (dir, ev_role)
+            }),
+    );
+    let Some((link_key, (my_dir, link_role))) = link_alive else {
         let status = if outbox_id.is_some() {
             SendStatus::Sending
         } else {
@@ -7823,6 +7928,81 @@ async fn handle_send_secure<T: Transport>(
         emit(events_tx, NodeEvent::SendReceipt { send_id, status });
         return (store, registry);
     };
+    if via_resource {
+        // `PKT-F12-mtu-policy`: тот же шифротекст, другой транспорт.
+        let payload = crate::ratchet_session::wrap_secure_resource(&plain);
+        let rctx = resource_links
+            .entry(link_id)
+            .or_insert_with(|| ResourceLinkContext::new(link_key, link_id, link_role));
+        rctx.set_rtt(link_registry.rtt(&link_id));
+        // Collision-retry ≤2 с новым `resource_random` — тот же инвариант, что
+        // на opportunistic Resource-пути (advisor R4a).
+        let mut adv: Option<(u8, Vec<u8>)> = None;
+        for attempt in 0..3 {
+            // Строка очереди есть ⇒ tracked: её судьбу решают proof и таймаут.
+            // Explicit-путь (`SendLxmfSecure` без очереди) — untracked: там
+            // нечего помечать доставленным и нечего повторять, а sentinel-id
+            // в карте `outgoing_ids` означал бы `fail_upload_attempt` по
+            // несуществующей строке.
+            let started = match outbox_id {
+                Some(id) => {
+                    rctx.start_send_tracked(&payload, &random4(), &random4(), send_id.clone(), id)
+                }
+                None => rctx.start_send_untracked(&payload, &random4(), &random4()),
+            };
+            match started {
+                Ok(a) => {
+                    adv = Some(a);
+                    break;
+                }
+                Err(e) if attempt < 2 => {
+                    warn!(error = %e, attempt, "PKT-F12-mtu-policy: start_send collision, retry")
+                }
+                Err(e) => warn!(error = %e, "PKT-F12-mtu-policy: start_send failed"),
+            }
+        }
+        let Some((ctx, adv_payload)) = adv else {
+            // `PKT-F9`: провал попытки — не приговор строке очереди.
+            if let Some(id) = outbox_id {
+                fail_upload_attempt(
+                    &store,
+                    events_tx,
+                    id,
+                    send_id,
+                    "secure resource start_send failed",
+                    "resource init failed",
+                );
+            } else {
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: "secure resource start_send failed".into(),
+                        },
+                    },
+                );
+            }
+            return (store, registry);
+        };
+        let pkt = DataPacket::new_for_link(link_id, adv_payload, ctx);
+        transport.broadcast(pkt.to_bytes()).await;
+        info!(
+            send_id = %send_id,
+            link_id = %hex::encode(link_id),
+            body = lxmf_len,
+            ct = plain.len(),
+            "PKT-F12-mtu-policy: длинное тело → Resource поверх secure-Link"
+        );
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Sending,
+            },
+        );
+        return (store, registry);
+    }
     let wire =
         crate::sender::build_ratchet_datapacket(&plain, &link_id, my_dir, wrapper_flags, &link_key);
     transport.broadcast(wire).await;
@@ -10213,6 +10393,86 @@ async fn send_lxmf_now<T: Transport>(
     );
 }
 
+/// `PKT-F12-mtu-policy`: общий хвост приёма расшифрованного 1-1 тела —
+/// один и тот же для ОБОИХ secure-путей: single-packet (`DecryptedApp` на
+/// `CONTEXT_RATCHET`) и Resource поверх того же secure-Link'а.
+///
+/// Вынесено не ради красоты. Пути различаются ровно транспортом; всё, что
+/// идёт после расшифровки — подтверждение доставки, relay канала, групповая
+/// мета, спул при запертом DEK — обязано совпадать. Вторая инлайн-копия
+/// разошлась бы с первой на ближайшей правке, и разошлась бы молча.
+///
+/// `rhash_hex` = `Some` только у Resource-плеча (UI матчит прогресс-бар
+/// приёма против `ResourceReceiveProgress`); у single-packet его нет.
+///
+/// ACK не шлётся здесь, а копится в `pending_acks`: `encrypt_app` требует
+/// owned `store`/`registry`, а на обоих сайтах они заняты обходом actions.
+#[allow(clippy::too_many_arguments)]
+async fn ingest_secure_app_body<T: Transport>(
+    clock: Clock,
+    plaintext: &[u8],
+    peer_dest: [u8; ADDRESS_LEN],
+    rhash_hex: Option<String>,
+    me: &PrivateIdentity,
+    path_table: &PathTable,
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    background_delivery: bool,
+    pending_acks: &mut Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
+) {
+    // MSGR-DELIVERY: хэш ровно того подписанного wire'а, который хэшировал
+    // отправитель.
+    let msg_hash = min_identity::truncated_hash(plaintext);
+    let Some(lxmf) = crate::handlers::ingest_link_lxmf(
+        clock,
+        plaintext,
+        path_table,
+        Some(store),
+        me,
+        background_delivery,
+        rhash_hex,
+    ) else {
+        return;
+    };
+    // MSGR-DELIVERY (SIM-FIND-8): сообщение легло на диск (inbox либо
+    // sealed-спул при запертом DEK) ⇒ подтверждаем. Условия: тело непустое
+    // (meta — read/react/typing — в очереди отправителя не лежат), подпись
+    // проверена, и это не сам ACK (иначе петля подтверждений).
+    let is_body = !(lxmf.content.is_empty() && lxmf.title.is_empty());
+    if is_body && lxmf.verified && lxmf.delivery_ack.is_none() {
+        pending_acks.push((peer_dest, msg_hash));
+    }
+    let relay_pkts = prepare_relay_packets(clock, &lxmf, store, me);
+    let consumed = handle_incoming_group_meta(
+        clock,
+        events_tx,
+        store,
+        me,
+        transport,
+        path_table,
+        group_registry,
+        &lxmf,
+        blocked_sends,
+    )
+    .await;
+    if !consumed {
+        // FT-net4 bug-2/7: спулилось (locked-DEK, фон) ⇒ нотиф вместо
+        // LxmfReceived (drain эмитит на unlock).
+        if let Some(src) = lxmf.spooled_sender {
+            emit(
+                events_tx,
+                NodeEvent::BackgroundMessageSpooled { source_hash: src },
+            );
+        } else {
+            emit_lxmf_or_apply_receipt(clock, events_tx, store, me, lxmf);
+        }
+    }
+    broadcast_relay_packets(relay_pkts, transport).await;
+}
+
 /// MSGR-GROUP G-S1: если incoming channel-post содержит `rel_from`, и
 /// мы — owner соответствующего roster'а — re-fan'им post на остальных
 /// member'ов (кроме self и rel_from). Sender-verify уже сделан на стороне
@@ -12025,6 +12285,7 @@ mod tests {
             &mut pending_secure_establish,
             &path_table,
             delivery,
+            &mut HashMap::new(),
         )
         .await;
 
@@ -12514,6 +12775,7 @@ mod delivery_tick_establish_tests {
             &LinkRegistry::new(),
             &SilentTransport,
             &Some(EventSink::test(etx)),
+            &mut std::collections::HashMap::new(),
         )
         .await;
         needs

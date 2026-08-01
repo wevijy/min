@@ -622,9 +622,11 @@ pub enum NodeCommand {
     /// auto-route = carry `[A-S4c2-auto-route]`).
     /// **PQ-BODY-1 P1a:** полный паритет 1-1 тела с `SendLxmf` (title/ttl/
     /// reply/image/files) — secure-путь строит тот же LXMF-wire и шлёт
-    /// `encrypt_app` поверх Link. Крупное вложение (не влезает в single
-    /// Link-packet) → честный `Failed` (Resource-over-secure-Link = carry),
-    /// НЕ тихий opportunistic-fallback (fail-closed). `channel_id_hex`/
+    /// `encrypt_app` поверх Link. **`PKT-F12-mtu-policy`:** тело, не влезшее
+    /// в single Link-packet, уезжает Resource'ом поверх ТОГО ЖЕ
+    /// secure-Link'а — тем же MLS-шифротекстом, без понижения криптокласса и
+    /// БЕЗ тихого opportunistic-fallback'а (fail-closed цел). Честный `Failed`
+    /// остался за потолком Resource'а (`MAX_EFFICIENT_SIZE`). `channel_id_hex`/
     /// `rel_from_hex` НЕ поддерживаются здесь — каналы = отдельный namespace,
     /// остаются opportunistic (`SendLxmf`).
     SendLxmfSecure {

@@ -3646,8 +3646,9 @@ impl NodeApi {
     /// Strict-explicit: нет session ⇒ caller получит SendStatus::Failed
     /// через `NodeEvent::SendReceipt` (НЕ молчаливый fallback).
     /// PQ-BODY-1 P1a: полный паритет 1-1 тела с `send_lxmf`
-    /// (ttl/reply/image/files). Крупное вложение → `Failed`
-    /// (Resource-over-secure-Link carry), НЕ opportunistic-fallback.
+    /// (ttl/reply/image/files). `PKT-F12-mtu-policy`: крупное вложение едет
+    /// Resource'ом поверх secure-Link'а (тем же MLS-шифротекстом), НЕ
+    /// opportunistic-fallback'ом; `Failed` остался за потолком Resource'а.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_lxmf_secure(
         &self,
