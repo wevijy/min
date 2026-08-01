@@ -198,6 +198,7 @@ pub fn handle_incoming_announce(
 /// ≤ нескольких КБ ⇒ суммарно ~единицы МБ). Переполнение = drop как до spool.
 const MAX_SPOOL_ROWS: i64 = 500;
 
+#[allow(clippy::too_many_arguments)]
 fn spool_locked_inbound(
     store: &min_store::Store,
     insert_err: &min_store::StoreError,
@@ -205,6 +206,10 @@ fn spool_locked_inbound(
     background_delivery: bool,
     lxmf: &min_lxmf::LxmfMessage,
     received_at: i64,
+    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: хэш едет в spool вместе с телом.
+    // Считать его на drain'е было бы не из чего — подписанного wire'а там уже
+    // нет, а восстановить его из полей записи нельзя байт-в-байт.
+    msg_hash: [u8; min_identity::TRUNCATED_HASH_LEN],
 ) -> bool {
     if !matches!(insert_err, min_store::StoreError::Locked) {
         warn!(error = %insert_err, "inbox_insert failed");
@@ -246,6 +251,7 @@ fn spool_locked_inbound(
         // inbox персистит лишь первый файл ⇒ спулим первый (паритет drain).
         image: lxmf.image.clone(),
         file: lxmf.files.first().cloned(),
+        msg_hash: Some(msg_hash),
     };
     let sealed = crate::spool::seal_to_self(&me.public(), &rec);
     match store.spool_append(&sealed, received_at) {
@@ -405,6 +411,11 @@ pub fn handle_incoming_data(
     // будет на `drain_inbound_spool` после unlock — иначе двойной LxmfReceived
     // (live сейчас + drain на foreground).
     let mut spooled = false;
+    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: ключ дедупа входящих — тот же
+    // `truncated_hash` подписанного wire'а, которым отправитель метит строку
+    // очереди и который получатель возвращает в delivery-ACK'е.
+    let msg_hash = min_identity::truncated_hash(&plaintext);
+    let mut duplicate = false;
     if verified {
         out.proofs.push(
             min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me).to_bytes(),
@@ -471,8 +482,19 @@ pub fn handle_incoming_data(
                     image_type: img.map(|(t, _)| t.as_str()),
                     file_name: f0.map(|(n, _)| n.as_bytes()),
                     file_bytes: f0.map(|(_, b)| b.as_slice()),
+                    msg_hash: Some(&msg_hash),
                 }) {
-                    Ok(_inbox_id) => {}
+                    Ok(Some(_inbox_id)) => {}
+                    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: копия уже лежит в
+                    // inbox'е. PROOF выше уже отправлен — и это правильно:
+                    // молчание на дубль означало бы для отправителя потерю.
+                    Ok(None) => {
+                        duplicate = true;
+                        tracing::debug!(
+                            msg_hash = %hex::encode(msg_hash),
+                            "дубль входящего 1-1 — строки не добавляем",
+                        );
+                    }
                     // FT-net4 bug-2/7: Err(Locked) (фон, DEK свёрнут) + toggle ON
                     // ⇒ в sealed spool вместо drop; иначе warn+drop (внутри хелпера).
                     // Спулим text-DM И inline-вложения — opportunistic image/files
@@ -506,6 +528,7 @@ pub fn handle_incoming_data(
                                 background_delivery,
                                 &lxmf,
                                 received_at,
+                                msg_hash,
                             );
                         }
                     }
@@ -521,6 +544,7 @@ pub fn handle_incoming_data(
     // verified=false (это metadata пути, не plaintext-content; SEC-5
     // НЕ нарушаем).
     outcome.via_relay = data.hops > 0;
+    outcome.duplicate = duplicate;
     // FT-net4 bug-2/7: если ушло в spool (locked) — НЕ отдаём live-outcome,
     // чтобы node.rs не эмитил LxmfReceived сейчас (drain эмитит на unlock).
     // PROOF'ы (out.proofs) уже отправлены — sender видит доставку, retransmit
@@ -569,6 +593,10 @@ pub fn ingest_link_lxmf(
     // эмитит на unlock), node.rs шлёт `BackgroundMessageSpooled`. Зеркало
     // `handle_incoming_data` для Resource-over-Link крупных вложений.
     let mut spooled = false;
+    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: см. `handle_incoming_data` — ключ
+    // дедупа один и тот же на обоих путях приёма.
+    let msg_hash = min_identity::truncated_hash(raw_signed_lxmf);
+    let mut duplicate = false;
 
     // source_hash = delivery-dest отправителя → прямой lookup в path_table.
     let source_pub: Option<PublicIdentity> = table
@@ -610,41 +638,41 @@ pub fn ingest_link_lxmf(
                     Some(lxmf.title.as_slice())
                 };
                 let received_at = clock.unix_ms_i64();
-                match s.inbox_insert(lxmf.source_hash, title, &lxmf.content, received_at) {
-                    Ok(inbox_id) => {
-                        if let Some(exp) = ttl_deadline(received_at, lxmf.ttl_secs) {
-                            if let Err(e) = s.inbox_set_expires(inbox_id, Some(exp)) {
-                                warn!(error = %e, inbox_id, "resource-lxmf set_expires failed");
-                            }
-                        }
-                        // MSGR-REPLY-persist: snapshot цитаты переживает рестарт.
-                        if let Some(q) = lxmf.reply_quote.as_deref() {
-                            if let Err(e) = s.inbox_set_reply_quote(inbox_id, Some(q.as_bytes())) {
-                                warn!(error = %e, inbox_id,
-                                    "resource-lxmf inbox set_reply_quote failed");
-                            }
-                        }
-                        // MSGR-READ: sender-set wire-timestamp.
-                        if let Err(e) = s.inbox_set_lxmf_timestamp(inbox_id, lxmf.timestamp) {
-                            warn!(error = %e, inbox_id,
-                                "resource-lxmf inbox set_lxmf_timestamp failed");
-                        }
-                        // MSGR-ATTACH/FILE persist (v17, bug-2): крупное
-                        // вложение (Resource-over-Link) тоже переживает рестарт.
-                        let img = lxmf.image.as_ref();
-                        let f0 = lxmf.files.first();
-                        if img.is_some() || f0.is_some() {
-                            if let Err(e) = s.inbox_set_attachment(
-                                inbox_id,
-                                img.map(|(_, b)| b.as_slice()),
-                                img.map(|(t, _)| t.as_str()),
-                                f0.map(|(n, _)| n.as_bytes()),
-                                f0.map(|(_, b)| b.as_slice()),
-                            ) {
-                                warn!(error = %e, inbox_id,
-                                    "resource-lxmf inbox set_attachment failed");
-                            }
-                        }
+                // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: путь переведён с
+                // `inbox_insert` + четыре сеттера на тот же атомарный
+                // `inbox_insert_full`, что и opportunistic-ветка. Причина не в
+                // красоте: дедуп решает UNIQUE-индекс НА ВСТАВКЕ, и при
+                // ignored-INSERT'е сеттерам некуда было бы писать — они
+                // молча уехали бы в чужую строку по `last_insert_rowid()`.
+                // Заодно снимается класс «краш между insert и сеттером
+                // оставил частичную строку» (PROD-STORE-TX), который в этой
+                // ветке оставался единственным в проекте.
+                let img = lxmf.image.as_ref();
+                let f0 = lxmf.files.first();
+                match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
+                    from_hash: lxmf.source_hash,
+                    title,
+                    content: &lxmf.content,
+                    received_at_ms: received_at,
+                    expires_at_ms: ttl_deadline(received_at, lxmf.ttl_secs),
+                    reply_quote: lxmf.reply_quote.as_deref().map(|q| q.as_bytes()),
+                    lxmf_timestamp_f64: Some(lxmf.timestamp),
+                    image_bytes: img.map(|(_, b)| b.as_slice()),
+                    image_type: img.map(|(t, _)| t.as_str()),
+                    file_name: f0.map(|(n, _)| n.as_bytes()),
+                    file_bytes: f0.map(|(_, b)| b.as_slice()),
+                    msg_hash: Some(&msg_hash),
+                }) {
+                    Ok(Some(_inbox_id)) => {}
+                    // Копия уже в inbox'е (прямая доставка + офлайн-конверт с
+                    // ноды поверх неё). Подтверждение приёма всё равно уходит
+                    // выше по стеку — см. `ingest_secure_app_body`.
+                    Ok(None) => {
+                        duplicate = true;
+                        tracing::debug!(
+                            msg_hash = %hex::encode(msg_hash),
+                            "дубль входящего 1-1 (link/resource) — строки не добавляем",
+                        );
                     }
                     // FT-net4 bug-2/7 (Resource-over-Link follow-up): Err(Locked)
                     // (фон, DEK свёрнут) + toggle ON ⇒ в sealed spool вместо
@@ -676,6 +704,7 @@ pub fn ingest_link_lxmf(
                                 background_delivery,
                                 &lxmf,
                                 received_at,
+                                msg_hash,
                             );
                         }
                     }
@@ -690,6 +719,7 @@ pub fn ingest_link_lxmf(
     // НЕ обнуляем при verified=false (она нужна и unverified UI'у для
     // удаления placeholder'а прогресс-бара).
     outcome.resource_rhash_hex = resource_rhash_hex;
+    outcome.duplicate = duplicate;
     // FT-net4 bug-2/7: ушло в spool (locked, фон) ⇒ сигналим node.rs НЕ эмитить
     // LxmfReceived сейчас (drain эмитит на unlock), а отправить контент-less
     // `BackgroundMessageSpooled`. spool возможен только в verified-ветке ⇒
@@ -1689,6 +1719,94 @@ mod channel_post_tests {
             Some(alice_lxmf.hash),
             "spooled ⇒ spooled_sender = source_hash для нотификации"
         );
+    }
+
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: то же сообщение, доехавшее
+    /// дважды (прямая доставка + офлайн-конверт с propagation-ноды поверх
+    /// неё), даёт РОВНО ОДНУ строку в inbox'е — и второй раз честно
+    /// сообщает об этом флагом `duplicate`.
+    ///
+    /// **Вторая половина важнее первой:** дубль всё равно возвращается как
+    /// `Some(outcome)` с `verified = true`. Ровно на этом стоит подтверждение
+    /// приёма (`ingest_secure_app_body` кладёт `pending_acks` по
+    /// `is_body && verified`), а без ACK'а отправитель не отличил бы дубль от
+    /// потери и слал бы повтор до самого TTL очереди — то есть «дедуп»
+    /// превратился бы в вечный шторм.
+    #[test]
+    fn duplicate_inbound_inserts_once_but_still_acks() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        // Байт-идентичная копия — ровно то, что делает повтор delivery-тика и
+        // офлайн-конверт: тот же билдер, тот же зафиксированный wire-ts,
+        // Ed25519 детерминирован.
+        let raw = min_lxmf::build_with_attachments(
+            &alice,
+            bob_lxmf.hash,
+            1750000000.5,
+            b"one and only",
+            None,
+            None,
+            None,
+            &[],
+        );
+
+        let first = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
+            .expect("первая копия разобрана");
+        assert!(!first.duplicate, "первая доставка — не дубль");
+        assert_eq!(store.inbox_list(10).unwrap().len(), 1);
+
+        let second = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
+            .expect("дубль тоже разобран — иначе подтверждать приём было бы нечем");
+        assert!(second.duplicate, "вторая копия помечена дублем");
+        assert!(
+            second.verified,
+            "дубль остаётся verified ⇒ ACK уходит и повторы отправителя прекращаются"
+        );
+        assert_eq!(
+            store.inbox_list(10).unwrap().len(),
+            1,
+            "второй строки в чате не появилось"
+        );
+    }
+
+    /// Контрфакт к тесту выше: РАЗНЫЕ сообщения от того же пира дедуп не
+    /// трогает. Без него «дедуп» мог бы схлопывать переписку целиком, и
+    /// первый тест это бы не заметил.
+    #[test]
+    fn distinct_messages_from_same_peer_both_land() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+
+        for (ts, body) in [
+            (1750000000.5f64, &b"first"[..]),
+            (1750000001.5, &b"second"[..]),
+        ] {
+            let raw = min_lxmf::build_with_attachments(
+                &alice,
+                bob_lxmf.hash,
+                ts,
+                body,
+                None,
+                None,
+                None,
+                &[],
+            );
+            let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
+                .expect("разобрано");
+            assert!(!out.duplicate);
+        }
+        assert_eq!(store.inbox_list(10).unwrap().len(), 2);
     }
 
     /// FT-net4 bug-2/7 (Resource-over-Link follow-up): крупное вложение,

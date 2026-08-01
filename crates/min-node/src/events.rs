@@ -1059,6 +1059,16 @@ pub struct LxmfOutcome {
     /// `BackgroundMessageSpooled`. `None` ⇒ не спулилось (зеркало
     /// `DataOutcome::spooled_sender` для opportunistic-пути).
     pub spooled_sender: Option<[u8; ADDRESS_LEN]>,
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: это сообщение УЖЕ лежит в
+    /// inbox'е — доехала вторая копия (пересылка delivery-тика при потерянном
+    /// ACK либо офлайн-конверт через propagation-ноду поверх уже доставленной
+    /// прямой). Строки не добавилось (`inbox_insert_full` → `Ok(None)` по
+    /// UNIQUE-индексу на `msg_hash`), и `LxmfReceived` node.rs не эмитит —
+    /// иначе пользователь увидел бы сообщение дважды.
+    ///
+    /// **Подтверждение приёма при этом обязано уйти:** отправитель молчания не
+    /// отличит от потери и будет повторять до самого TTL очереди.
+    pub duplicate: bool,
 }
 
 impl LxmfOutcome {
@@ -1107,6 +1117,7 @@ impl LxmfOutcome {
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,
+                duplicate: false,
             }
         } else {
             Self {
@@ -1146,6 +1157,7 @@ impl LxmfOutcome {
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,
+                duplicate: false,
             }
         }
     }

@@ -149,9 +149,20 @@ pub struct InboxInsertFull<'a> {
     pub image_type: Option<&'a str>,
     pub file_name: Option<&'a [u8]>,
     pub file_bytes: Option<&'a [u8]>,
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: ключ дедупа —
+    /// `truncated_hash(подписанный LXMF-wire)`, тот же, что отправитель кладёт
+    /// в `outbox.msg_hash` и ждёт обратно в delivery-ACK'е. `Some` ⇒ повторная
+    /// доставка того же сообщения (пересылка при потерянном ACK; прямая
+    /// доставка + офлайн-конверт через propagation-ноду) молча схлопывается в
+    /// одну строку. `None` ⇒ строка вне дедупа (частичный индекс не сводит
+    /// NULL'ы вместе).
+    pub msg_hash: Option<&'a [u8; min_identity::TRUNCATED_HASH_LEN]>,
 }
 
 impl Store {
+    /// Вставка без дедупа — тестовый/legacy-хелпер. **Путь приёма обязан звать
+    /// [`Store::inbox_insert_full`]**: только он несёт `msg_hash`, а без него
+    /// повторная доставка того же сообщения даёт вторую строку в чате.
     pub fn inbox_insert(
         &self,
         from_hash: [u8; ADDRESS_LEN],
@@ -187,7 +198,15 @@ impl Store {
     /// (> `MAX_ATTACH_BYTES`) молча отбрасывается (обе blob-колонки → NULL),
     /// сообщение сохраняется — зеркало прежнего `inbox_set_attachment` warn+keep
     /// (наблюдаемость потери = PROD-OBS-CRASH).
-    pub fn inbox_insert_full(&self, a: InboxInsertFull) -> Result<i64> {
+    ///
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `INSERT OR IGNORE` по частичному
+    /// UNIQUE-индексу на `msg_hash` ⇒ `Ok(None)` = это сообщение уже лежит в
+    /// inbox'е, второй строки не появилось. Тип `Option`, а не «id = 0» как у
+    /// `roster_post_insert`: у sentinel-нуля слишком легко забыть проверку и
+    /// уехать сеттером в несуществующую строку. **`Ok(None)` не значит
+    /// «потеря»** — caller обязан всё равно подтвердить приём (иначе
+    /// отправитель будет слать повтор до самого TTL очереди).
+    pub fn inbox_insert_full(&self, a: InboxInsertFull) -> Result<Option<i64>> {
         let sealed_content = self.seal_col(a.content)?;
         let sealed_title: Option<Vec<u8>> = match a.title {
             Some(t) => Some(self.seal_col(t)?),
@@ -218,11 +237,11 @@ impl Store {
             Some(b) => Some(self.seal_col(b)?),
             None => None,
         };
-        self.conn.execute(
-            "INSERT INTO inbox (from_hash, title, content, received_at_ms, read, \
+        let changes = self.conn.execute(
+            "INSERT OR IGNORE INTO inbox (from_hash, title, content, received_at_ms, read, \
              expires_at_ms, reply_quote, lxmf_timestamp_f64, \
-             image_bytes, image_type, file_name, file_bytes) \
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             image_bytes, image_type, file_name, file_bytes, msg_hash) \
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 &a.from_hash[..],
                 sealed_title,
@@ -235,9 +254,15 @@ impl Store {
                 img_t,
                 sealed_fname,
                 sealed_fbytes,
+                a.msg_hash.map(|h| &h[..]),
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        // `last_insert_rowid()` при ignored-INSERT'е вернул бы id ПРЕДЫДУЩЕЙ
+        // вставки — то есть чужую строку. Решает только счётчик изменений.
+        if changes == 0 {
+            return Ok(None);
+        }
+        Ok(Some(self.conn.last_insert_rowid()))
     }
 
     /// Возвращает последние `limit` сообщений (сначала свежие). Расшифровывает
@@ -648,8 +673,10 @@ mod tests {
                 image_type: Some("png"),
                 file_name: Some(b"doc.pdf"),
                 file_bytes: Some(b"%PDF-1.4"),
+                msg_hash: None,
             })
-            .unwrap();
+            .unwrap()
+            .expect("свежая строка — не дубль");
         let e = &store.inbox_list(10).unwrap()[0];
         assert_eq!(e.id, id);
         assert_eq!(e.from_hash, [7; ADDRESS_LEN]);
@@ -674,6 +701,81 @@ mod tests {
         assert_eq!(exp, Some(9000));
     }
 
+    // ── PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: дедуп по msg_hash ──────────
+
+    fn dedup_row(
+        content: &'static [u8],
+        hash: Option<&'static [u8; 16]>,
+    ) -> InboxInsertFull<'static> {
+        InboxInsertFull {
+            from_hash: [3; ADDRESS_LEN],
+            title: None,
+            content,
+            received_at_ms: 1000,
+            expires_at_ms: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: Some(1.0),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+            msg_hash: hash,
+        }
+    }
+
+    /// Повторная доставка того же сообщения (тот же `msg_hash`) не плодит
+    /// вторую строку, и второй вызов честно говорит об этом `Ok(None)`.
+    #[test]
+    fn same_msg_hash_inserts_once() {
+        let store = Store::open_in_memory().unwrap();
+        let h = &[0xAB; 16];
+        let first = store
+            .inbox_insert_full(dedup_row(b"hello", Some(h)))
+            .unwrap();
+        assert!(first.is_some(), "первая доставка кладёт строку");
+        // Байт-идентичный повтор: тот же wire ⇒ тот же хэш. Содержимое
+        // повторяем ДРУГОЕ намеренно — арбитр дедупа ровно один, индекс.
+        let second = store
+            .inbox_insert_full(dedup_row(b"hello-again", Some(h)))
+            .unwrap();
+        assert_eq!(second, None, "дубль схлопнут");
+        assert_eq!(store.inbox_list(10).unwrap().len(), 1);
+        assert_eq!(store.inbox_list(10).unwrap()[0].content, b"hello");
+    }
+
+    /// Разные сообщения (разный хэш) — две строки. Контрфакт к тесту выше:
+    /// без него «дедуп» мог бы схлопывать вообще всё от одного пира.
+    #[test]
+    fn different_msg_hash_inserts_twice() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(store
+            .inbox_insert_full(dedup_row(b"one", Some(&[1; 16])))
+            .unwrap()
+            .is_some());
+        assert!(store
+            .inbox_insert_full(dedup_row(b"two", Some(&[2; 16])))
+            .unwrap()
+            .is_some());
+        assert_eq!(store.inbox_list(10).unwrap().len(), 2);
+    }
+
+    /// `msg_hash = NULL` (строки до миграции 0022 и пути без хэша) остаются
+    /// ВНЕ дедупа: частичный индекс не сводит NULL'ы вместе. Иначе первое же
+    /// сообщение без хэша заблокировало бы все последующие.
+    #[test]
+    fn null_msg_hash_rows_are_not_deduped() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(store
+            .inbox_insert_full(dedup_row(b"a", None))
+            .unwrap()
+            .is_some());
+        assert!(store
+            .inbox_insert_full(dedup_row(b"b", None))
+            .unwrap()
+            .is_some());
+        assert_eq!(store.inbox_list(10).unwrap().len(), 2);
+    }
+
     /// SEC-9: locked-Store ⇒ `inbox_insert_full` возвращает Err(Locked) ДО
     /// какой-либо записи (атомарность: ни частичной, ни полной строки).
     #[test]
@@ -694,6 +796,7 @@ mod tests {
                 image_type: None,
                 file_name: None,
                 file_bytes: None,
+                msg_hash: None,
             });
             assert!(matches!(r, Err(StoreError::Locked)));
             let n: i64 = store
@@ -930,6 +1033,7 @@ mod tests {
                 image_type: Some("png"),
                 file_name: Some(b"doc.pdf"),
                 file_bytes: Some(b"%PDF-data!"), // 10 байт
+                msg_hash: None,
             })
             .unwrap();
 
@@ -970,6 +1074,7 @@ mod tests {
                 image_type: Some("jpg"),
                 file_name: Some(b"a.bin"),
                 file_bytes: Some(b"file-bytes"),
+                msg_hash: None,
             })
             .unwrap();
 

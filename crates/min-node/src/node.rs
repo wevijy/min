@@ -282,6 +282,9 @@ pub(crate) struct DeliveryPolicy {
     unacked_deadline_ms: i64,
     /// Сколько сообщение живёт в очереди до честного «не доставлено».
     queue_ttl_ms: i64,
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: после скольких безответных
+    /// повторов сообщение дополнительно уезжает на propagation-ноду.
+    offline_handoff_after_attempts: u32,
 }
 
 impl DeliveryPolicy {
@@ -289,6 +292,7 @@ impl DeliveryPolicy {
         Self {
             unacked_deadline_ms: (c.unacked_deadline_secs as i64).saturating_mul(1000),
             queue_ttl_ms: (c.queue_ttl_secs as i64).saturating_mul(1000),
+            offline_handoff_after_attempts: c.offline_handoff_after_attempts,
         }
     }
 
@@ -1607,6 +1611,16 @@ fn emit_lxmf_or_apply_receipt(
         // Невалидный roster_id_hex (encode-side фильтр обычно гонит, но
         // forward-compat: drop вместо emit-as-DM).
         warn!(roster = %roster_id_hex, "channel_id invalid hex — drop");
+        return;
+    }
+    // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: вторая копия уже доставленного
+    // сообщения. Гейт стоит ЗДЕСЬ, в единственной точке эмита `LxmfReceived`,
+    // а не у каждого из четырёх путей приёма: разойдясь, они дали бы «дубль
+    // виден только по Resource» — ровно тот класс, из-за которого хвост приёма
+    // сводили в `ingest_secure_app_body` (`PKT-F12-mtu-policy`). Meta-сообщения
+    // сюда не доходят (ветки выше все с `return`), поэтому флаг относится
+    // только к телам — а их дедуплицирует `inbox_insert_full`.
+    if lxmf.duplicate {
         return;
     }
     emit(
@@ -3602,6 +3616,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     clock, delivery_policy, background_resend, &me,
                                                     store, ratchet_registry, &link_registry,
                                                     &transport, &events_tx, &mut resource_links,
+                                                    &path_table, &config.propagation, &mut pending_links,
                                                 )
                                                 .await;
                                                 store = st;
@@ -3708,60 +3723,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         // P3-C.2: получатель офлайн (secure establish timeout).
                                                         // Известен статич. ML-KEM пре-ключ + настроена propagation-
                                                         // нода? → PQ офлайн-конверт на ноду (fail-closed PQ, НЕ
-                                                        // classic opportunistic). Пререквизиты — на уровне dest
-                                                        // (mirror `drive_pending_path` lookup): node_pub из
-                                                        // path_table, recipient_pub из path_table||known_dest
-                                                        // (hybrid), пре-ключ из `known_dest_prekey` (P3-C.1).
-                                                        let node_dest = config.propagation.node_dest();
-                                                        let node_pub = node_dest
-                                                            .filter(|h| *h != dest)
-                                                            .and_then(|h| {
-                                                                path_table.get(&h).map(|e| (h, e.public_identity.clone()))
-                                                            });
-                                                        let recipient_pub = path_table
-                                                            .get(&dest)
-                                                            .map(|e| e.public_identity.clone())
-                                                            .or_else(|| {
-                                                                store.known_dest_load_all().ok().and_then(|entries| {
-                                                                    entries
-                                                                        .into_iter()
-                                                                        .find(|kd| kd.dest_hash == dest)
-                                                                        .and_then(|kd| {
-                                                                            // ANNOUNCE-A2: hybrid ЛИБО core-only —
-                                                                            // classic-seal нужен лишь X25519 pub.
-                                                                            min_identity::PublicIdentity::from_stored_bytes(
-                                                                                &kd.identity_pub,
-                                                                            )
-                                                                            .ok()
-                                                                        })
-                                                                })
-                                                            });
-                                                        let recipient_ek: Option<
-                                                            [u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
-                                                        > = store
-                                                            .known_dest_prekey(dest)
-                                                            .ok()
-                                                            .flatten()
-                                                            .and_then(|v| {
-                                                                <[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN]>::try_from(
-                                                                    v.as_slice(),
-                                                                )
-                                                                .ok()
-                                                            });
+                                                        // classic opportunistic).
+                                                        let target = offline_target(dest, &path_table, &store, &config.propagation);
                                                         for item in queue {
-                                                            if let (Some((node_hash, node_identity)), Some(rp), Some(ek)) = (
-                                                                node_pub.as_ref().map(|(h, id)| (*h, id)),
-                                                                recipient_pub.as_ref(),
-                                                                recipient_ek.as_ref(),
-                                                            ) {
+                                                            if let Some(t) = target.as_ref() {
                                                                 let pushed = try_pq_offline_propagation(
-                                                                    clock,
-                                                                    &item,
+                                                                    item.offline_body(),
                                                                     dest,
-                                                                    node_hash,
-                                                                    node_identity,
-                                                                    rp,
-                                                                    ek,
+                                                                    t.node_hash,
+                                                                    &t.node_identity,
+                                                                    &t.recipient_pub,
+                                                                    &t.recipient_ek,
                                                                     &me,
                                                                     &mut store,
                                                                     &transport,
@@ -3802,6 +3774,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         clock, delivery_policy, background_resend, &me,
                                                         store, ratchet_registry, &link_registry,
                                                         &transport, &events_tx, &mut resource_links,
+                                                        &path_table, &config.propagation,
+                                                        &mut pending_links,
                                                     )
                                                     .await;
                                                     store = st;
@@ -6904,8 +6878,22 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
             image_type: rec.image.as_ref().map(|(t, _)| t.as_str()),
             file_name: rec.file.as_ref().map(|(n, _)| n.as_bytes()),
             file_bytes: rec.file.as_ref().map(|(_, b)| b.as_slice()),
+            msg_hash: rec.msg_hash.as_ref(),
         }) {
-            Ok(_inbox_id) => {
+            // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `Ok(None)` — эту копию
+            // мы уже положили (обе доехали, пока приложение было свёрнуто).
+            // Строку spool'а всё равно удаляем и события НЕ эмитим: она
+            // отработана, а повтор drain'а иначе крутил бы её вечно.
+            Ok(None) => {
+                debug!(
+                    spool_id = id,
+                    "drain: дубль входящего — строка снята без emit'а"
+                );
+                if let Err(e) = store.spool_delete(id) {
+                    warn!(error = %e, spool_id = id, "spool_delete (дубль) failed");
+                }
+            }
+            Ok(Some(_inbox_id)) => {
                 // insert→delete→emit (idempotency, см. doc выше).
                 if let Err(e) = store.spool_delete(id) {
                     warn!(error = %e, spool_id = id,
@@ -7282,6 +7270,13 @@ async fn delivery_tick<T: Transport>(
     // `PKT-F12-mtu-policy`: проброс до `handle_send_secure` (длинное тело
     // повторяется тем же Resource-путём).
     resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: всё, что нужно офлайн-плечу.
+    // `pending_uploads` тут не только приёмник новой заливки, но и признак
+    // «заливка по этой строке уже в полёте» — отдельного флага заводить не
+    // пришлось, состояние и так живёт ровно в этой карте.
+    path_table: &PathTable,
+    propagation_cfg: &crate::config::PropagationConfig,
+    pending_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
 ) -> (min_store::Store, RatchetRegistry, Vec<[u8; ADDRESS_LEN]>) {
     let mut needs_establish: Vec<[u8; ADDRESS_LEN]> = Vec::new();
     let now_ms = clock.unix_ms_i64();
@@ -7327,6 +7322,61 @@ async fn delivery_tick<T: Transport>(
             continue;
         }
 
+        // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: ACK не пришёл за отведённое
+        // число повторов ⇒ отдаём сообщение ещё и офлайн-плечу.
+        //
+        // Ветка стоит ПЕРЕД повтором по сессии намеренно: у пира, с которым
+        // сессия уже была, прямой путь выглядит рабочим сколь угодно долго —
+        // `is_established` держится до teardown'а Link'а, а тот наступает лишь
+        // через `STALE_TIME + STALE_GRACE` = 725 с тишины. Единственная улика
+        // «его там нет» — молчание, и другого триггера тут быть не может.
+        //
+        // Дальше по циклу сообщение всё равно уйдёт прямым повтором: два пути
+        // не исключают друг друга, а страхуют. Ровно поэтому дедуп у
+        // получателя (`inbox_insert_full` по `msg_hash`) — не украшение к этой
+        // правке, а её предусловие.
+        //
+        // `is_locked` в условии — не осторожность, а необходимость: тело лежит
+        // в sealed-колонке, и запечатать конверт при запертом DEK нечем. Без
+        // проверки каждый тик делал бы обречённый `outbox_get` и писал warn.
+        // Сообщение при этом не теряется — уедет прямым повтором сохранённого
+        // кадра, а плечо получит его после разблокировки.
+        let upload_in_flight = pending_uploads.values().any(|p| p.outbox_id == row.id);
+        if row.attempts >= delivery.offline_handoff_after_attempts
+            && !upload_in_flight
+            && !store.is_locked()
+        {
+            // Читаем всё до `.await` (Store не `Sync`); обе функции отдают
+            // owned-данные.
+            let handoff = offline_target(row.dest_hash, path_table, &store, propagation_cfg)
+                .zip(load_queued_message(&store, row.id));
+            if let Some((target, msg)) = handoff {
+                let pushed = try_pq_offline_propagation(
+                    msg.offline_body(),
+                    row.dest_hash,
+                    target.node_hash,
+                    &target.node_identity,
+                    &target.recipient_pub,
+                    &target.recipient_ek,
+                    me,
+                    &mut store,
+                    transport,
+                    events_tx,
+                    pending_uploads,
+                    propagation_cfg,
+                )
+                .await;
+                if pushed {
+                    info!(
+                        outbox_id = row.id,
+                        peer = %hex::encode(row.dest_hash),
+                        attempts = row.attempts,
+                        "PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: молчание ⇒ конверт на propagation-ноду",
+                    );
+                }
+            }
+        }
+
         // Повтор ПЕРЕШИФРОВЫВАЕТ, а не пересылает сохранённый кадр, когда ключ
         // доступен. Причина не в удобстве: сохранённый шифротекст занимает
         // фиксированное поколение ratchet'а, а пока сообщение лежит в очереди,
@@ -7353,52 +7403,63 @@ async fn delivery_tick<T: Transport>(
             .await;
             store = st;
             registry = reg;
-            continue;
-        }
-        // Всё чтение состояния — до `.await`: `&Store`/`&RatchetRegistry` не
-        // `Sync`, и удержание ссылки через await сделало бы future узлового
-        // цикла не-`Send` (он уходит в `tokio::spawn`).
-        let resend: Option<QueuedResend> = if row.has_retry_frame {
-            registry
-                .established_link_id(&row.dest_hash)
-                .and_then(|link_id| {
-                    let (frame, flags) = store.outbox_retry_frame(row.id).ok().flatten()?;
-                    let key = link_registry.derived_key(&link_id)?;
-                    let dir = link_registry.get(&link_id).map(|s| s.role.tx_dir())?;
-                    Some(QueuedResend {
-                        frame,
-                        flags,
-                        link_id,
-                        link_key: key,
-                        my_dir: dir,
-                    })
-                })
+            // Здесь стоял `continue`, и он уносил строку МИМО reschedule внизу
+            // (`f1e1932`, SIM-FIND-8). Последствие — не косметика: единственное
+            // место, которое двигает `next_attempt_at_ms` и `attempts` у
+            // `in_flight`-строки, — это `outbox_reschedule_unacked`, поэтому
+            // строка на пути перешифровки оставалась «просроченной» навсегда:
+            // её брал КАЖДЫЙ delivery-тик (10 с), каждый раз проворачивая
+            // ratchet на отправке в никуда, а `attempts` не рос вовсе — то есть
+            // backoff «30 с → 1 ч», описанный тут же в комментарии, к этому
+            // пути не применялся ни разу. Намерение было записано в коде
+            // («Откладываем в любом случае: и после пересылки, и когда переслать
+            // нечем») — расходился с ним ровно `continue`.
         } else {
-            None
-        };
-        if let Some(r) = resend {
-            let wire = crate::sender::build_ratchet_datapacket(
-                &r.frame,
-                &r.link_id,
-                r.my_dir,
-                r.flags,
-                &r.link_key,
-            );
-            transport.broadcast(wire).await;
-            debug!(
-                outbox_id = row.id,
-                peer = %hex::encode(row.dest_hash),
-                attempts = row.attempts,
-                "MSGR-DELIVERY: повтор отправки",
-            );
-        } else if !registry.is_established(&row.dest_hash)
-            && !needs_establish.contains(&row.dest_hash)
-        {
-            // PKT-F19: строка дошла до дедлайна, а сессии нет — это и есть
-            // заявка на новый establish. Backoff строки (`attempts`) уже
-            // ограничивает частоту, поэтому «пир офлайн неделю» не даёт
-            // LR-шторма: 30 с → 60 с → 120 с … до часа.
-            needs_establish.push(row.dest_hash);
+            // Всё чтение состояния — до `.await`: `&Store`/`&RatchetRegistry` не
+            // `Sync`, и удержание ссылки через await сделало бы future узлового
+            // цикла не-`Send` (он уходит в `tokio::spawn`).
+            let resend: Option<QueuedResend> = if row.has_retry_frame {
+                registry
+                    .established_link_id(&row.dest_hash)
+                    .and_then(|link_id| {
+                        let (frame, flags) = store.outbox_retry_frame(row.id).ok().flatten()?;
+                        let key = link_registry.derived_key(&link_id)?;
+                        let dir = link_registry.get(&link_id).map(|s| s.role.tx_dir())?;
+                        Some(QueuedResend {
+                            frame,
+                            flags,
+                            link_id,
+                            link_key: key,
+                            my_dir: dir,
+                        })
+                    })
+            } else {
+                None
+            };
+            if let Some(r) = resend {
+                let wire = crate::sender::build_ratchet_datapacket(
+                    &r.frame,
+                    &r.link_id,
+                    r.my_dir,
+                    r.flags,
+                    &r.link_key,
+                );
+                transport.broadcast(wire).await;
+                debug!(
+                    outbox_id = row.id,
+                    peer = %hex::encode(row.dest_hash),
+                    attempts = row.attempts,
+                    "MSGR-DELIVERY: повтор отправки",
+                );
+            } else if !registry.is_established(&row.dest_hash)
+                && !needs_establish.contains(&row.dest_hash)
+            {
+                // PKT-F19: строка дошла до дедлайна, а сессии нет — это и есть
+                // заявка на новый establish. Backoff строки (`attempts`) уже
+                // ограничивает частоту, поэтому «пир офлайн неделю» не даёт
+                // LR-шторма: 30 с → 60 с → 120 с … до часа.
+                needs_establish.push(row.dest_hash);
+            }
         }
         // Откладываем в любом случае: и после пересылки (ждём ACK), и когда
         // переслать нечем (пир офлайн / кадр сброшен ре-ключом). Backoff растёт
@@ -7437,28 +7498,80 @@ async fn reencrypt_and_send_queued<T: Transport>(
     // что и первая попытка — перешифровав, а не переслав сохранённый кадр.
     resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
 ) -> (min_store::Store, RatchetRegistry) {
+    let Some(msg) = load_queued_message(&store, outbox_id) else {
+        return (store, registry);
+    };
+    handle_send_secure(
+        clock,
+        msg.send_id,
+        msg.dest_hash,
+        msg.title,
+        msg.content,
+        msg.ttl_secs,
+        msg.reply_quote,
+        msg.image,
+        msg.files,
+        me,
+        store,
+        registry,
+        link_registry,
+        transport,
+        events_tx,
+        Some(outbox_id),
+        Some(msg.wire_ts),
+        delivery,
+        resource_links,
+    )
+    .await
+}
+
+/// MSGR-DELIVERY: сообщение, восстановленное из строки долговременной очереди —
+/// ровно те поля, из которых собирается подписанный LXMF-wire.
+///
+/// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: восстановление живёт в ОДНОМ месте,
+/// потому что его читателей стало два — повтор по живой сессии
+/// ([`reencrypt_and_send_queued`]) и передача в офлайн-плечо
+/// ([`handoff_row_to_propagation`]). Две инлайн-копии разошлись бы молча, и
+/// разошлись бы именно в мелочах (ttl обратной операцией из `expires_at`,
+/// `title` по умолчанию пустой, файл склеивается из двух колонок) — а цена
+/// расхождения здесь не косметическая: другой набор полей даёт другой wire,
+/// другой `msg_hash`, и ACK перестаёт находить строку.
+struct QueuedMessage {
+    send_id: String,
+    outbox_id: i64,
+    dest_hash: [u8; ADDRESS_LEN],
+    /// Зафиксированный на сообщение wire-timestamp: пересборка обязана быть
+    /// байт-идентичной первой попытке.
+    wire_ts: f64,
+    title: Vec<u8>,
+    content: Vec<u8>,
+    ttl_secs: Option<u32>,
+    reply_quote: Option<String>,
+    image: Option<(String, Vec<u8>)>,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+/// Прочитать строку очереди и восстановить из неё сообщение. `None` — строки
+/// нет, тело недоступно (запертый DEK) либо у неё нет исходного wire-timestamp'а
+/// (legacy до v20): без него пересборка дала бы другой хэш и ACK уже не нашёл
+/// бы строку, поэтому такие доживают до TTL, а не отправляются наугад.
+fn load_queued_message(store: &min_store::Store, outbox_id: i64) -> Option<QueuedMessage> {
     let row = match store.outbox_get(outbox_id) {
         Ok(Some(r)) => r,
-        Ok(None) => return (store, registry),
+        Ok(None) => return None,
         Err(e) => {
             warn!(error = %e, outbox_id, "MSGR-DELIVERY: строка очереди не читается");
-            return (store, registry);
+            return None;
         }
     };
-    // Без исходного timestamp'а пересборка дала бы другой wire (и другой хэш),
-    // так что ACK уже не нашёл бы строку. Такие строки (legacy, до v20) просто
-    // доживут до TTL — молча ломать сопоставление хуже, чем честно не доставить.
     let Some(wire_ts) = row.lxmf_timestamp_f64 else {
         debug!(
             outbox_id,
             "MSGR-DELIVERY: строка без wire-timestamp — пропуск"
         );
-        return (store, registry);
+        return None;
     };
-    let Some(content) = row.content.clone() else {
-        return (store, registry);
-    };
-    let send_id = row.send_id.clone().unwrap_or_else(generate_replay_send_id);
+    let content = row.content.clone()?;
     let files = match (row.file_name.clone(), row.file_bytes.clone()) {
         (Some(n), Some(b)) => vec![(String::from_utf8_lossy(&n).into_owned(), b)],
         _ => Vec::new(),
@@ -7472,30 +7585,21 @@ async fn reencrypt_and_send_queued<T: Transport>(
         .expires_at_ms
         .map(|exp| ((exp - row.created_at_ms).max(0) / 1000) as u32)
         .filter(|t| *t > 0);
-    handle_send_secure(
-        clock,
-        send_id,
-        row.dest_hash,
-        row.title.clone().unwrap_or_default(),
+    Some(QueuedMessage {
+        send_id: row.send_id.clone().unwrap_or_else(generate_replay_send_id),
+        outbox_id,
+        dest_hash: row.dest_hash,
+        wire_ts,
+        title: row.title.clone().unwrap_or_default(),
         content,
         ttl_secs,
-        row.reply_quote
+        reply_quote: row
+            .reply_quote
             .as_deref()
             .map(|q| String::from_utf8_lossy(q).into_owned()),
         image,
         files,
-        me,
-        store,
-        registry,
-        link_registry,
-        transport,
-        events_tx,
-        Some(outbox_id),
-        Some(wire_ts),
-        delivery,
-        resource_links,
-    )
-    .await
+    })
 }
 
 /// MSGR-DELIVERY: причина в `last_error` и в `Failed`-событии по истечении TTL.
@@ -9910,6 +10014,109 @@ async fn drive_pending_path<T: Transport>(
     }
 }
 
+/// Пререквизиты офлайн-плеча на уровне АДРЕСАТА (в отличие от [`OfflineBody`],
+/// который про конкретное сообщение): куда заливать и чем запечатывать.
+///
+/// Собирается в одном месте, потому что вызывающих двое — истечение
+/// `SECURE_SEND_ESTABLISH_TTL` у пира, с которым сессии не было, и delivery-тик
+/// у пира, с которым сессия есть (`PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`).
+/// Разойдясь, две копии дали бы «офлайн-плечо работает только с одной стороны»,
+/// и различие пряталось бы в порядке фолбэков lookup'а.
+struct OfflineTarget {
+    node_hash: [u8; ADDRESS_LEN],
+    node_identity: PublicIdentity,
+    recipient_pub: PublicIdentity,
+    recipient_ek: [u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
+}
+
+/// Собрать пререквизиты (mirror `drive_pending_path` lookup): `node_pub` из
+/// `path_table`, `recipient_pub` из `path_table` ЛИБО `known_destinations`
+/// (hybrid или core-only — classic-seal'у нужен лишь X25519 pub), пре-ключ из
+/// `known_dest_prekey` (P3-C.1). `None` = запечатать нечем либо заливать
+/// некуда: caller обязан оставить сообщение на прямом пути, а не терять.
+fn offline_target(
+    dest: [u8; ADDRESS_LEN],
+    path_table: &PathTable,
+    store: &min_store::Store,
+    propagation_cfg: &crate::config::PropagationConfig,
+) -> Option<OfflineTarget> {
+    // Нода, совпавшая с адресатом, — не нода: сообщение уехало бы само себе.
+    let node_hash = propagation_cfg.node_dest().filter(|h| *h != dest)?;
+    let node_identity = path_table.get(&node_hash)?.public_identity.clone();
+    let recipient_pub = path_table
+        .get(&dest)
+        .map(|e| e.public_identity.clone())
+        .or_else(|| {
+            store.known_dest_load_all().ok().and_then(|entries| {
+                entries
+                    .into_iter()
+                    .find(|kd| kd.dest_hash == dest)
+                    .and_then(|kd| {
+                        min_identity::PublicIdentity::from_stored_bytes(&kd.identity_pub).ok()
+                    })
+            })
+        })?;
+    let recipient_ek =
+        store.known_dest_prekey(dest).ok().flatten().and_then(|v| {
+            <[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN]>::try_from(v.as_slice()).ok()
+        })?;
+    Some(OfflineTarget {
+        node_hash,
+        node_identity,
+        recipient_pub,
+        recipient_ek,
+    })
+}
+
+/// Что офлайн-плечу нужно от сообщения — **независимо от того, откуда оно
+/// пришло**: из RAM-очереди `pending_secure_send` (пир, с которым сессии не
+/// было) или из строки долговременной очереди (пир, с которым сессия есть, но
+/// он ушёл — `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`). Заимствующее view, а не
+/// копия: тело бывает под мегабайт, а `try_pq_offline_propagation` его только
+/// читает.
+struct OfflineBody<'a> {
+    send_id: &'a str,
+    outbox_id: i64,
+    /// Зафиксированный на сообщение wire-timestamp — см. `build_with_attachments`
+    /// ниже: именно он делает офлайн-копию байт-идентичной прямой.
+    wire_ts: f64,
+    content: &'a [u8],
+    ttl_secs: Option<u32>,
+    reply_quote: Option<&'a str>,
+    image: Option<&'a (String, Vec<u8>)>,
+    files: &'a [(String, Vec<u8>)],
+}
+
+impl PendingSecureSend {
+    fn offline_body(&self) -> OfflineBody<'_> {
+        OfflineBody {
+            send_id: &self.send_id,
+            outbox_id: self.outbox_id,
+            wire_ts: self.wire_ts,
+            content: &self.content,
+            ttl_secs: self.ttl_secs,
+            reply_quote: self.reply_quote.as_deref(),
+            image: self.image.as_ref(),
+            files: &self.files,
+        }
+    }
+}
+
+impl QueuedMessage {
+    fn offline_body(&self) -> OfflineBody<'_> {
+        OfflineBody {
+            send_id: &self.send_id,
+            outbox_id: self.outbox_id,
+            wire_ts: self.wire_ts,
+            content: &self.content,
+            ttl_secs: self.ttl_secs,
+            reply_quote: self.reply_quote.as_deref(),
+            image: self.image.as_ref(),
+            files: &self.files,
+        }
+    }
+}
+
 /// PQ-BODY-1 **P3-C.2**: secure-MLS establish тайм-аутнул (получатель офлайн),
 /// но известен его статический ML-KEM пре-ключ (announce v2 → persisted P3-C.1)
 /// и настроена propagation-нода. Вместо classic-opportunistic-leak (red-line)
@@ -9921,8 +10128,7 @@ async fn drive_pending_path<T: Transport>(
 /// собрать не удалось (caller → honest `Failed` + `mark_dead`).
 #[allow(clippy::too_many_arguments)]
 async fn try_pq_offline_propagation<T: Transport>(
-    clock: Clock,
-    item: &PendingSecureSend,
+    item: OfflineBody<'_>,
     recipient: [u8; ADDRESS_LEN],
     node_dest: [u8; ADDRESS_LEN],
     node_pub: &PublicIdentity,
@@ -9935,19 +10141,27 @@ async fn try_pq_offline_propagation<T: Transport>(
     pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
     propagation_cfg: &crate::config::PropagationConfig,
 ) -> bool {
-    let ts = clock.unix_secs_f64();
     // Полный 1-1 wire (ttl/reply/вложения) — байт-симметрично secure-single-
     // packet (`handle_send_secure` строит тем же билдером). Подпись отправителя
     // внутри тела (sender-auth = не задача offline-seal слоя).
+    //
+    // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: timestamp берётся ЗАФИКСИРОВАННЫЙ
+    // на сообщение, а не свежий. Здесь стоял `clock.unix_secs_f64()`, и из-за
+    // этого офлайн-копия отличалась от прямой каждым байтом подписи: другой
+    // `msg_hash` ⇒ дедуп у получателя её не узнаёт, а в чате она встаёт по
+    // времени запечатывания вместо времени отправки. Пока офлайн-плечо
+    // обслуживало только незнакомых пиров, разойтись было не с чем — теперь
+    // обе копии одного сообщения могут доехать, и совпадение байтов и есть то,
+    // на чём держится «покажем один раз».
     let lxmf_wire = min_lxmf::build_with_attachments(
         me,
         recipient,
-        ts,
-        &item.content,
+        item.wire_ts,
+        item.content,
         item.ttl_secs,
-        item.reply_quote.as_deref(),
-        item.image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
-        &item.files,
+        item.reply_quote,
+        item.image.map(|(t, b)| (t.as_str(), b.as_slice())),
+        item.files,
     );
 
     // PQ офлайн-конверт: hybrid X25519∧ML-KEM к статич. пре-ключу получателя.
@@ -10030,7 +10244,7 @@ async fn try_pq_offline_propagation<T: Transport>(
         PendingResourceLink {
             pending: built_lr.pending,
             lxmf_wire: envelope,
-            send_id: item.send_id.clone(),
+            send_id: item.send_id.to_string(),
             outbox_id: item.outbox_id,
             created_at: tokio::time::Instant::now(),
             // `PKT-F16`: Link идёт к propagation-НОДЕ, поэтому и расстояние
@@ -10054,7 +10268,7 @@ async fn try_pq_offline_propagation<T: Transport>(
     emit(
         events_tx,
         NodeEvent::SendReceipt {
-            send_id: item.send_id.clone(),
+            send_id: item.send_id.to_string(),
             status: SendStatus::Sending,
         },
     );
@@ -11081,6 +11295,7 @@ mod tests {
             // FT-net4 follow-up: запись с inline-картинкой дренится без ошибки.
             image: Some(("image/png".to_string(), vec![1, 2, 3])),
             file: None,
+            msg_hash: Some([0xD1; 16]),
         };
         let sealed = crate::spool::seal_to_self(&me.public(), &rec);
         store.spool_append(&sealed, rec.received_at).unwrap();
@@ -11116,6 +11331,7 @@ mod tests {
             lxmf_timestamp: 2.0,
             image: None,
             file: None,
+            msg_hash: Some([0xD2; 16]),
         };
         let sealed = crate::spool::seal_to_self(&me.public(), &rec);
         store.spool_append(&sealed, rec.received_at).unwrap();
@@ -11154,6 +11370,8 @@ mod tests {
                 lxmf_timestamp: i as f64,
                 image: None,
                 file: None,
+                // Разный хэш на строку — иначе дедуп схлопнул бы их в одну.
+                msg_hash: Some([i as u8; 16]),
             };
             let sealed = crate::spool::seal_to_self(&me.public(), &rec);
             store.spool_append(&sealed, rec.received_at).unwrap();
@@ -11246,6 +11464,7 @@ mod tests {
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
+            duplicate: false,
         }
     }
 
@@ -11431,6 +11650,7 @@ mod tests {
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
+            duplicate: false,
         }
     }
 
@@ -11480,6 +11700,7 @@ mod tests {
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
+            duplicate: false,
         }
     }
 
@@ -11552,6 +11773,7 @@ mod tests {
             tick_interval_secs: 10,
             unacked_deadline_secs: 30,
             queue_ttl_secs: 60,
+            offline_handoff_after_attempts: 1,
         });
         assert_eq!(p.ack_deadline_at(1_000), 31_000);
         assert!(!p.queue_expired(0, 59_999));
@@ -11994,7 +12216,6 @@ mod tests {
         propagation_cfg: crate::config::PropagationConfig,
     ) -> (Vec<u8>, bool, usize) {
         use super::{try_pq_offline_propagation, PendingResourceLink, PendingSecureSend};
-        use crate::clock::Clock;
         use min_identity::{Destination, PrivateIdentity};
         use min_ratchet::offline_envelope::open_offline_envelope;
         use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
@@ -12062,8 +12283,7 @@ mod tests {
             HashMap::new();
 
         let pushed = try_pq_offline_propagation(
-            Clock::real(),
-            &item,
+            item.offline_body(),
             bob_dest,
             node_prop,
             &node.public(),
@@ -12776,6 +12996,9 @@ mod delivery_tick_establish_tests {
             &SilentTransport,
             &Some(EventSink::test(etx)),
             &mut std::collections::HashMap::new(),
+            &min_path::PathTable::new(),
+            &crate::config::PropagationConfig::default(),
+            &mut std::collections::HashMap::new(),
         )
         .await;
         needs
@@ -12798,6 +13021,144 @@ mod delivery_tick_establish_tests {
         assert!(
             needs_establish_for(false).await.is_empty(),
             "строка до дедлайна не должна поднимать сессию"
+        );
+    }
+
+    // ── PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER ────────────────────────────
+
+    /// Прогнать delivery-тик над одной просроченной строкой, за которой ровно
+    /// ОДНА безответная попытка, при заданном пороге передачи; вернуть число
+    /// заведённых upload-Link'ов к propagation-ноде.
+    ///
+    /// Варьируется порог, а не число попыток: `attempts` у строки двигает
+    /// только store (`promote` ставит 1, `reschedule` инкрементит), и
+    /// подгонять его из теста значило бы дублировать эту арифметику здесь.
+    async fn uploads_after_tick(handoff_after: u32) -> usize {
+        let me = PrivateIdentity::generate();
+        let peer = PrivateIdentity::generate();
+        let node = PrivateIdentity::generate();
+        let peer_dest = delivery_dest(&peer);
+        let my_dest = delivery_dest(&me);
+        let node_dest = Destination::single_input(&node.public(), "lxmf", &["propagation"])
+            .unwrap()
+            .hash;
+
+        let clock = Clock::real();
+        let now_ms = clock.unix_ms_i64();
+        let store = min_store::Store::open_in_memory().unwrap();
+        // Строка секьюрной очереди: тело в `content`, зафиксированный wire-ts,
+        // метка принадлежности очереди (`msg_hash`) — как её кладёт
+        // `handle_send_lxmf_secure_routed`.
+        let outbox_id = store
+            .outbox_insert_full(min_store::outbox::OutboxInsertFull {
+                send_id: "s-handoff",
+                dest_hash: peer_dest,
+                payload: &[],
+                title: None,
+                content: b"written while you were away",
+                now_ms,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: Some(1_750_000_000.5),
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
+            })
+            .unwrap();
+        store.outbox_set_msg_hash(outbox_id, &[0xA7; 16]).unwrap();
+        // `promote` засчитывает первую попытку ⇒ у строки `attempts = 1`.
+        assert!(store
+            .outbox_promote_to_in_flight_until(outbox_id, now_ms - 1_000)
+            .unwrap());
+
+        // Пререквизиты офлайн-плеча: нода в path_table, пре-ключ адресата
+        // в known_destinations.
+        let mut path_table = min_path::PathTable::new();
+        path_table.record(
+            &min_packet::AnnouncePacket {
+                destination_hash: node_dest,
+                public_key: node.public().to_bytes(),
+                name_hash: [0u8; 10],
+                random_hash: [0u8; 10],
+                signature: [0u8; 64],
+                app_data: Vec::new(),
+                hops: 0,
+                transport_id: None,
+                is_path_response: false,
+            },
+            node.public(),
+        );
+        let (_peer_dk, peer_ek) =
+            min_ratchet::pqxdh::derive_static_mlkem_from_seed(&peer.mlkem_derivation_seed());
+        store
+            .known_dest_upsert(&min_store::known_dest::KnownDest {
+                dest_hash: peer_dest,
+                identity_pub: peer.public().stored_bytes(),
+                next_hop: None,
+                hops: 1,
+                last_seen_ms: now_ms,
+                mlkem_prekey: Some(peer_ek.to_vec()),
+            })
+            .unwrap();
+
+        let propagation_cfg = crate::config::PropagationConfig {
+            node_dest_hex: Some(hex::encode(node_dest)),
+            // Штамп в тесте не считаем: `stamp_cost` перебирает 2^cost хешей
+            // в РЕАЛЬНОМ времени, а меряем мы здесь не процессор.
+            stamp_cost: 0,
+            ..Default::default()
+        };
+
+        let mut uploads: std::collections::HashMap<
+            [u8; min_packet::LINK_ID_LEN],
+            super::PendingResourceLink,
+        > = std::collections::HashMap::new();
+        let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
+        let (_store, _registry, _needs) = delivery_tick(
+            clock,
+            DeliveryPolicy::from_config(&crate::config::OutboxConfig {
+                offline_handoff_after_attempts: handoff_after,
+                ..Default::default()
+            }),
+            true,
+            &me,
+            store,
+            RatchetRegistry::new(my_dest),
+            &LinkRegistry::new(),
+            &SilentTransport,
+            &Some(EventSink::test(etx)),
+            &mut std::collections::HashMap::new(),
+            &path_table,
+            &propagation_cfg,
+            &mut uploads,
+        )
+        .await;
+        uploads.len()
+    }
+
+    /// Молчание длиной в порог ⇒ сообщение дополнительно уезжает конвертом на
+    /// propagation-ноду. Раньше этой ветки не было вовсе: единственный вызов
+    /// `try_pq_offline_propagation` стоял на выселении из `pending_secure_send`,
+    /// куда сообщение к УЖЕ знакомому пиру не попадает никогда.
+    #[tokio::test]
+    async fn silent_row_is_handed_to_propagation_node() {
+        assert_eq!(
+            uploads_after_tick(1).await,
+            1,
+            "порог достигнут ⇒ строка обязана уехать на ноду"
+        );
+    }
+
+    /// Контрфакт: до порога плечо молчит. Без него тест выше проходил бы и при
+    /// «отдаём ноде всё подряд с первой же секунды» — то есть не проверял бы
+    /// ничего, кроме того, что код компилируется.
+    #[tokio::test]
+    async fn row_below_threshold_is_not_handed_off() {
+        assert_eq!(
+            uploads_after_tick(2).await,
+            0,
+            "порог не достигнут — рано платить эфиром за ноду"
         );
     }
 }

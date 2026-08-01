@@ -56,6 +56,32 @@ pub const DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS: u64 = 30;
 /// Конфигурируемо не «на будущее», а чтобы симуляция могла проверить
 /// истечение TTL за 300s прогона.
 pub const DEFAULT_OUTBOX_QUEUE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: default
+/// `[outbox] offline_handoff_after_attempts` — **1**, то есть после ОДНОГО
+/// безответного повтора delivery-тика (≈60 с от отправки: окно ACK'а 30 с +
+/// первый backoff 30 с) сообщение дополнительно уезжает офлайн-конвертом на
+/// propagation-ноду.
+///
+/// **Почему вообще по числу попыток, а не по состоянию сессии.** Признака
+/// «пир ушёл» у отправителя нет: MLS-сессия остаётся `is_established`, а Link
+/// живёт в реестре ещё `STALE_TIME + STALE_GRACE` = 725 с после того, как
+/// собеседник пропал. Единственная улика — молчание, то есть неприход ACK'а.
+///
+/// **Почему 1, и почему это гипотеза, а не вывод.** Симметрия с уже принятым
+/// решением: незнакомому пиру офлайн-плечо достаётся через
+/// `SECURE_SEND_ESTABLISH_TTL` = 30 с, а здесь к тем же 30 с добавляется одно
+/// окно ожидания ACK'а, которого в том случае не было. Цена ошибки в меньшую
+/// сторону — лишний штамп + Link + Resource на ноду для сообщения, которое
+/// доехало бы следующим прямым повтором; в большую — сообщение не попадает на
+/// ноду вовсе, если отправитель уйдёт из сети раньше. Значение — ручка ровно
+/// затем, чтобы его мерили кампанией, а не выбирали на вкус.
+///
+/// `0` = передавать на первом же безответном тике. Порог выше любого
+/// достижимого за `queue_ttl_secs` числа попыток фактически выключает плечо —
+/// именно этим и пользуется контрфакт-рука симулятора
+/// (`--set node_config.offline_handoff_after_attempts=1000`).
+pub const DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS: u32 = 1;
 /// Default `[pathfinder] retry_grace_secs` — 5s. Зеркалит `pathfinder::PATHFINDER_G`.
 pub const DEFAULT_PATHFINDER_RETRY_GRACE_SECS: u64 = 5;
 /// Default `[pathfinder] retry_jitter_ms` — 500ms. Зеркалит `pathfinder::PATHFINDER_RW_MS`.
@@ -247,6 +273,10 @@ pub struct OutboxConfig {
     /// становится `dead` → UI показывает «не доставлено».
     /// См. [`DEFAULT_OUTBOX_QUEUE_TTL_SECS`].
     pub queue_ttl_secs: u64,
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: сколько безответных повторов
+    /// стерпеть, прежде чем дополнительно отдать сообщение propagation-ноде.
+    /// См. [`DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS`].
+    pub offline_handoff_after_attempts: u32,
 }
 
 impl Default for OutboxConfig {
@@ -255,6 +285,7 @@ impl Default for OutboxConfig {
             tick_interval_secs: DEFAULT_OUTBOX_TICK_INTERVAL_SECS,
             unacked_deadline_secs: DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS,
             queue_ttl_secs: DEFAULT_OUTBOX_QUEUE_TTL_SECS,
+            offline_handoff_after_attempts: DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS,
         }
     }
 }

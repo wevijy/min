@@ -212,7 +212,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 21;
+pub const LATEST_SCHEMA_VERSION: i64 = 22;
 
 impl Store {
     /// Открыть/создать БД по пути, прогнать миграции. `dek=Some` →
@@ -355,6 +355,7 @@ impl Store {
                 21,
                 include_str!("migrations/0021_address_width_cutover.sql"),
             ),
+            (22, include_str!("migrations/0022_inbox_msg_hash.sql")),
         ];
         for &(version, sql) in MIGRATIONS {
             if current < version {

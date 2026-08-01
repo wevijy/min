@@ -73,6 +73,13 @@ pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     if let Some(knocks) = loaded.resource_proof_knocks {
         config.resource.proof_knocks = knocks;
     }
+    // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: контрфакт-рука —
+    // `--set node_config.offline_handoff_after_attempts=1000` поднимает порог
+    // выше любого достижимого в сцене числа попыток, то есть выключает
+    // передачу молчащей строки на propagation-ноду тем же бинарём.
+    if let Some(after) = loaded.offline_handoff_after_attempts {
+        config.outbox.offline_handoff_after_attempts = after;
+    }
     config
 }
 

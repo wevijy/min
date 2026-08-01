@@ -16,6 +16,7 @@
 //!   | reply_quote: opt_blob
 //!   | [ver≥2] image: opt_attach   (type:String + bytes)
 //!   | [ver≥2] file:  opt_attach   (name:String + bytes)
+//!   | [ver≥3] msg_hash: opt_blob   (16 байт)
 //!   | content: u32 BE len + bytes   (always last)
 //! ```
 //! `opt_blob` = flag(1) [+ u32 BE len + bytes]; `opt_attach` = flag(1)
@@ -23,17 +24,25 @@
 //!
 //! **Версии:** v1 (legacy) = без attachment-полей — старые spool-строки,
 //! записанные до attachment-follow-up, остаются drainable (decode читает их
-//! как `image=None`/`file=None`). v2 (текущий encode) несёт inline-вложение,
-//! чтобы фото/файл, пришедшие при залоченном DEK, не терялись на drain.
+//! как `image=None`/`file=None`). v2 несёт inline-вложение, чтобы фото/файл,
+//! пришедшие при залоченном DEK, не терялись на drain. v3 (текущий encode)
+//! добавляет `msg_hash` — без него дедуп входящих
+//! (`PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`) имел бы дыру ровно в самом частом
+//! на телефоне случае: обе копии сообщения приезжают, пока приложение
+//! свёрнуто, обе спулятся, и на unlock'е в чат легли бы две строки. Записи
+//! v1/v2 драйнятся с `msg_hash = None`, то есть остаются вне дедупа — как и
+//! любая строка inbox'а, записанная до миграции 0022.
 
 use min_crypto::identity_crypto::{self, IdentityCryptoError};
 use min_identity::ADDRESS_LEN;
 use min_identity::{PrivateIdentity, PublicIdentity};
 use thiserror::Error;
 
-/// Текущая версия записи (encode пишет её). v1 принимается на decode для
-/// обратной совместимости со строками, записанными до attachment-follow-up.
-const SPOOL_VER: u8 = 2;
+/// Текущая версия записи (encode пишет её). v1/v2 принимаются на decode для
+/// обратной совместимости со строками, записанными до attachment-follow-up
+/// и до дедупа входящих.
+const SPOOL_VER: u8 = 3;
+const SPOOL_VER_ATTACH: u8 = 2;
 const SPOOL_VER_LEGACY: u8 = 1;
 
 #[derive(Debug, Error)]
@@ -63,6 +72,9 @@ pub struct SpoolRecord {
     /// Первый inline-файл `(name, bytes)` (`lxmf.files.first()`), v2+.
     /// inbox персистит только один файл ⇒ спулим только первый (паритет).
     pub file: Option<(String, Vec<u8>)>,
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER` (v3+): ключ дедупа входящих —
+    /// `truncated_hash` подписанного LXMF-wire'а. `None` у записей v1/v2.
+    pub msg_hash: Option<[u8; min_identity::TRUNCATED_HASH_LEN]>,
 }
 
 impl SpoolRecord {
@@ -84,6 +96,7 @@ impl SpoolRecord {
         put_opt_blob(&mut out, self.reply_quote.as_deref());
         put_opt_attach(&mut out, self.image.as_ref());
         put_opt_attach(&mut out, self.file.as_ref());
+        put_opt_blob(&mut out, self.msg_hash.as_ref().map(|h| &h[..]));
         // content — всегда, последним.
         out.extend_from_slice(&(self.content.len() as u32).to_be_bytes());
         out.extend_from_slice(&self.content);
@@ -95,7 +108,7 @@ impl SpoolRecord {
     pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
         let mut c = Cursor { buf, pos: 0 };
         let ver = c.u8()?;
-        if ver != SPOOL_VER && ver != SPOOL_VER_LEGACY {
+        if ver != SPOOL_VER && ver != SPOOL_VER_ATTACH && ver != SPOOL_VER_LEGACY {
             return Err(SpoolError::BadVersion(ver));
         }
         let source_hash = c.address()?;
@@ -109,10 +122,22 @@ impl SpoolRecord {
         let title = c.opt_blob()?;
         let reply_quote = c.opt_blob()?;
         // v1-строки не несут attachment-полей — content идёт сразу.
-        let (image, file) = if ver == SPOOL_VER {
+        let (image, file) = if ver >= SPOOL_VER_ATTACH {
             (c.opt_attach()?, c.opt_attach()?)
         } else {
             (None, None)
+        };
+        // v1/v2 не несут msg_hash — такие записи остаются вне дедупа.
+        let msg_hash = if ver >= SPOOL_VER {
+            match c.opt_blob()? {
+                Some(b) => Some(
+                    <[u8; min_identity::TRUNCATED_HASH_LEN]>::try_from(b.as_slice())
+                        .map_err(|_| SpoolError::BadRecord("msg_hash wrong width"))?,
+                ),
+                None => None,
+            }
+        } else {
+            None
         };
         let clen = u32::from_be_bytes(c.take(4)?.try_into().unwrap()) as usize;
         let content = c.take(clen)?.to_vec();
@@ -126,6 +151,7 @@ impl SpoolRecord {
             lxmf_timestamp,
             image,
             file,
+            msg_hash,
         })
     }
 }
@@ -241,6 +267,7 @@ mod tests {
             lxmf_timestamp: 1_700_000_000.5,
             image: None,
             file: None,
+            msg_hash: None,
         }
     }
 

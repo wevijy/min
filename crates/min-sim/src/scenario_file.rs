@@ -97,6 +97,10 @@ pub struct LoadedScenario {
     /// PKT-F1: потолок стуков по молчащему `RESOURCE_PRF`, если задан
     /// (`0` = механизма в сцене нет).
     pub resource_proof_knocks: Option<u32>,
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `[outbox]
+    /// offline_handoff_after_attempts` узла. Контрфакт-рука «офлайн-плечо для
+    /// уже знакомого пира выключено» = порог заведомо недостижимый в сцене.
+    pub offline_handoff_after_attempts: Option<u32>,
     /// Позиции узлов (для `summary.json`), если сценарий геометрический.
     pub positions: Option<Vec<Position>>,
 }
@@ -438,6 +442,9 @@ struct NodeConfigRepr {
     /// PKT-F1: `[resource] proof_knocks` узла. `0` — контрфакт-рука
     /// «механизма починки одноразового proof'а в сцене нет».
     resource_proof_knocks: Option<u32>,
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: после скольких безответных
+    /// повторов сообщение дополнительно уезжает на propagation-ноду.
+    offline_handoff_after_attempts: Option<u32>,
 }
 
 impl NodeConfigRepr {
@@ -704,6 +711,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         relays: repr.node_config.relays(repr.nodes)?,
         announce_interval_secs: repr.node_config.self_announce_interval_secs,
         resource_proof_knocks: repr.node_config.resource_proof_knocks,
+        offline_handoff_after_attempts: repr.node_config.offline_handoff_after_attempts,
         positions: positions_out,
     })
 }
