@@ -58,8 +58,8 @@ use crate::link::{LinkModel, LossModel, MtuPolicy};
 use crate::medium::MediumModel;
 use crate::net::NodeId;
 use crate::scenario::{
-    KnownPeer, LinkOverride, NetAction, PairSelection, PropagationRoles, RateScaling, Scenario,
-    ScenarioError, ScheduledEvent, Topology, Workload,
+    KnownPeer, LinkOverride, PairSelection, PropagationRoles, RateScaling, Scenario, ScenarioError,
+    ScheduledAction, ScheduledEvent, Topology, Workload,
 };
 /// Версия схемы ВХОДНОГО файла сценария (`schema_version` в TOML).
 ///
@@ -336,6 +336,8 @@ struct ScheduleRepr {
     a: Option<u32>,
     b: Option<u32>,
     node: Option<u32>,
+    /// `SIM-MEET-OVER-AIR`: второй участник знакомства (`meet_over_air`).
+    peer: Option<u32>,
     link: Option<LinkRepr>,
 }
 
@@ -631,7 +633,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                 })
             };
             let action = match s.action.as_str() {
-                "link_up" => NetAction::LinkUp {
+                "link_up" => ScheduledAction::LinkUp {
                     a: NodeId(need(s.a, "a")?),
                     b: NodeId(need(s.b, "b")?),
                     link: match &s.link {
@@ -639,15 +641,22 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                         None => default_link,
                     },
                 },
-                "link_down" => NetAction::LinkDown {
+                "link_down" => ScheduledAction::LinkDown {
                     a: NodeId(need(s.a, "a")?),
                     b: NodeId(need(s.b, "b")?),
                 },
-                "node_offline" => NetAction::NodeOffline {
+                "node_offline" => ScheduledAction::NodeOffline {
                     id: NodeId(need(s.node, "node")?),
                 },
-                "node_online" => NetAction::NodeOnline {
+                "node_online" => ScheduledAction::NodeOnline {
                     id: NodeId(need(s.node, "node")?),
+                },
+                // `SIM-MEET-OVER-AIR`: `node` знакомится с `peer` по эфиру.
+                // Поля переиспользованы намеренно — `node` уже значит «узел,
+                // над которым действие», а `peer` заводится ровно под это.
+                "meet_over_air" => ScheduledAction::MeetOverAir {
+                    who: NodeId(need(s.node, "node")?),
+                    peer: NodeId(need(s.peer, "peer")?),
                 },
                 other => return Err(ScenarioFileError::UnknownKind(format!("schedule: {other}"))),
             };
@@ -1004,6 +1013,48 @@ known_peers = [[0, 2], [2, 0]]
             Err(ScenarioFileError::Scenario(
                 ScenarioError::KnownPeerSelf { .. }
             ))
+        ));
+    }
+
+    /// `SIM-MEET-OVER-AIR`: новое действие расписания разбирается, а его
+    /// обязательное поле спрашивается. `peer` необязателен на уровне схемы
+    /// (у остальных действий его нет), поэтому забыть его должно быть ошибкой
+    /// РАЗБОРА — иначе получился бы молчаливый дефолт «узел 0», и знакомство
+    /// ушло бы не с тем пиром.
+    #[test]
+    fn meet_over_air_parses_and_requires_its_peer() {
+        let ok = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 8000\naction = \"meet_over_air\"\nnode = 0\npeer = 2\n\n[workload]",
+        );
+        let loaded = load_scenario_str(&ok).expect("meet_over_air разбирается");
+        assert!(matches!(
+            loaded.scenario.schedule.as_slice(),
+            [ScheduledEvent {
+                at_ms: 8000,
+                action: ScheduledAction::MeetOverAir {
+                    who: NodeId(0),
+                    peer: NodeId(2)
+                },
+            }]
+        ));
+
+        let no_peer = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 8000\naction = \"meet_over_air\"\nnode = 0\n\n[workload]",
+        );
+        assert!(matches!(
+            load_scenario_str(&no_peer),
+            Err(ScenarioFileError::Invalid(msg)) if msg.contains("peer")
+        ));
+
+        let self_meet = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 8000\naction = \"meet_over_air\"\nnode = 0\npeer = 0\n\n[workload]",
+        );
+        assert!(matches!(
+            load_scenario_str(&self_meet),
+            Err(ScenarioFileError::Scenario(ScenarioError::SelfLoop { .. }))
         ));
     }
 

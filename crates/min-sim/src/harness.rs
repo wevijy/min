@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use crate::link::LinkModel;
 use crate::net::{NodeId, SimNet};
 use crate::report::{LatencyStats, RunReport, WorkloadReport};
-use crate::scenario::{NetAction, PairSelection, Scenario, ScheduledEvent, Workload};
+use crate::scenario::{PairSelection, Scenario, ScheduledAction, ScheduledEvent, Workload};
 use crate::trace::{TraceEvent, TraceRecord, TraceSink};
 
 /// LXMF app-name и aspect'ы destination'ов узла — те же строки, что у
@@ -181,7 +181,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         });
     }
 
-    spawn_schedule_executor(&net, &scenario)?;
+    spawn_schedule_executor(&net, &scenario, &nodes)?;
 
     Ok(SimRun {
         net,
@@ -273,7 +273,18 @@ fn seed_known_peers(
 /// `at_ms` (виртуально) и дёргает `SimNet::connect/disconnect`. NodeOffline
 /// рвёт все топологические рёбра узла; NodeOnline восстанавливает их, кроме
 /// рёбер к узлам, которые сами в офлайне.
-fn spawn_schedule_executor(net: &SimNet, scenario: &Scenario) -> anyhow::Result<()> {
+///
+/// **`NodeOnline` восстанавливает только ТОПОЛОГИЧЕСКИЕ рёбра.** Ребро,
+/// поднятое `LinkUp`, в `resolved_edges` не входит и обратно не вернётся —
+/// на этом свойстве держится `SIM-MEET-OVER-AIR`: временное «мы рядом»
+/// исчезает навсегда, и возвращение адресата не воскрешает прямой путь.
+///
+/// `nodes` нужен из-за `MeetOverAir`: это команда узлу, а не правка сети.
+fn spawn_schedule_executor(
+    net: &SimNet,
+    scenario: &Scenario,
+    nodes: &[SimNodeHandle],
+) -> anyhow::Result<()> {
     if scenario.schedule.is_empty() {
         return Ok(());
     }
@@ -281,15 +292,19 @@ fn spawn_schedule_executor(net: &SimNet, scenario: &Scenario) -> anyhow::Result<
     let mut schedule: Vec<ScheduledEvent> = scenario.schedule.clone();
     schedule.sort_by_key(|ev| ev.at_ms);
     let net = net.clone();
+    // Снимок «кому слать команду» и «чей адрес», чтобы задача не держала
+    // ссылку на `nodes` (те переезжают в `SimRun`).
+    let cmd: Vec<mpsc::Sender<NodeCommand>> = nodes.iter().map(|n| n.cmd_tx.clone()).collect();
+    let dest: Vec<[u8; ADDRESS_LEN]> = nodes.iter().map(|n| n.dest_hash).collect();
     tokio::spawn(async move {
         let start = tokio::time::Instant::now();
         let mut offline: HashSet<NodeId> = HashSet::new();
         for ev in schedule {
             tokio::time::sleep_until(start + Duration::from_millis(ev.at_ms)).await;
             match ev.action {
-                NetAction::LinkUp { a, b, link } => net.connect(a, b, link),
-                NetAction::LinkDown { a, b } => net.disconnect(a, b),
-                NetAction::NodeOffline { id } => {
+                ScheduledAction::LinkUp { a, b, link } => net.connect(a, b, link),
+                ScheduledAction::LinkDown { a, b } => net.disconnect(a, b),
+                ScheduledAction::NodeOffline { id } => {
                     offline.insert(id);
                     for (a, b, _) in &topo_edges {
                         if *a == id || *b == id {
@@ -297,13 +312,21 @@ fn spawn_schedule_executor(net: &SimNet, scenario: &Scenario) -> anyhow::Result<
                         }
                     }
                 }
-                NetAction::NodeOnline { id } => {
+                ScheduledAction::NodeOnline { id } => {
                     offline.remove(&id);
                     for (a, b, link) in &topo_edges {
                         if (*a == id || *b == id) && !offline.contains(a) && !offline.contains(b) {
                             net.connect(*a, *b, *link);
                         }
                     }
+                }
+                ScheduledAction::MeetOverAir { who, peer } => {
+                    // Диапазон уже проверен `Scenario::validate`.
+                    let _ = cmd[who.0 as usize]
+                        .send(NodeCommand::RequestPqBundle {
+                            dest_hash: dest[peer.0 as usize],
+                        })
+                        .await;
                 }
             }
         }

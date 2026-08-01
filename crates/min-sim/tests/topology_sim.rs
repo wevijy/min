@@ -169,7 +169,7 @@ async fn line3_relay_delivers_end_to_end() {
 /// иметь ровно один источник — таблица B. Другого пути в коде нет.
 #[tokio::test(start_paused = true)]
 async fn path_request_answered_from_relay_table_when_destination_is_silent() {
-    use min_sim::{NetAction, ScheduledEvent};
+    use min_sim::{ScheduledAction, ScheduledEvent};
     let scenario = Scenario {
         seed: 17,
         nodes: 3,
@@ -178,7 +178,7 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
         link_overrides: Vec::new(),
         schedule: vec![ScheduledEvent {
             at_ms: 10_000,
-            action: NetAction::NodeOffline { id: NodeId(2) },
+            action: ScheduledAction::NodeOffline { id: NodeId(2) },
         }],
         medium: None,
         propagation: None,
@@ -436,7 +436,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
 /// можно вернуть длинные окна).
 #[tokio::test(start_paused = true)]
 async fn schedule_offline_online_cycles_announce_flow() {
-    use min_sim::{NetAction, ScheduledEvent};
+    use min_sim::{ScheduledAction, ScheduledEvent};
     let scenario = Scenario {
         seed: 13,
         nodes: 2,
@@ -446,11 +446,11 @@ async fn schedule_offline_online_cycles_announce_flow() {
         schedule: vec![
             ScheduledEvent {
                 at_ms: 6_000,
-                action: NetAction::NodeOffline { id: NodeId(1) },
+                action: ScheduledAction::NodeOffline { id: NodeId(1) },
             },
             ScheduledEvent {
                 at_ms: 18_000,
-                action: NetAction::NodeOnline { id: NodeId(1) },
+                action: ScheduledAction::NodeOnline { id: NodeId(1) },
             },
         ],
         duration_ms: 60_000,

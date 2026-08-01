@@ -183,17 +183,24 @@ pub enum Workload {
     },
 }
 
-/// Событие расписания сети (S3): исполняется харнесом в виртуальное время
+/// Событие расписания (S3): исполняется харнесом в виртуальное время
 /// `at_ms` от старта прогона. Ключ к сценариям offline/store-and-forward.
 #[derive(Debug, Clone)]
 pub struct ScheduledEvent {
     pub at_ms: u64,
-    pub action: NetAction,
+    pub action: ScheduledAction,
 }
 
-/// Действие над сетью в момент [`ScheduledEvent::at_ms`].
+/// Действие в момент [`ScheduledEvent::at_ms`].
+///
+/// Прежде звалось `NetAction` и было только про сеть. `MeetOverAir` вывел
+/// расписание за эти рамки — это команда УЗЛУ, а не правка топологии; имя
+/// переименовано, чтобы не врало, а компилятор перечислил сайты.
+/// Список один и сортируется целиком: порядок «подняли ребро → познакомились
+/// → развели» существует только внутри одной шкалы, и разносить его по двум
+/// расписаниям значило бы гадать о чередовании.
 #[derive(Debug, Clone)]
-pub enum NetAction {
+pub enum ScheduledAction {
     /// Поднять ребро с данным линком (может отсутствовать в топологии).
     LinkUp {
         a: NodeId,
@@ -207,6 +214,16 @@ pub enum NetAction {
     /// Узел возвращается: топологические рёбра восстанавливаются (кроме
     /// рёбер к узлам, которые сами в офлайне).
     NodeOnline { id: NodeId },
+    /// `SIM-MEET-OVER-AIR`: узел `who` знакомится с `peer` **по эфиру** —
+    /// `NodeCommand::RequestPqBundle`, то есть подтяжка PQ-бандла Link'ом у
+    /// присутствующего пира (часть А, следом часть Б с пре-ключом).
+    ///
+    /// Это единственный способ дать узлу пре-ключ пира БЕЗ засева
+    /// `known_peers` и БЕЗ поднятия MLS-сессии: `resume_send_after_bundle`
+    /// поднимает сессию только под ждущую отправку, а её здесь нет. Разница
+    /// принципиальна для офлайн-плеча — конверт заваривается лишь тогда, когда
+    /// адресат `!is_established` в момент истечения `SECURE_SEND_ESTABLISH_TTL`.
+    MeetOverAir { who: NodeId, peer: NodeId },
 }
 
 /// PKT-F9b: роли LXMF-propagation в сцене.
@@ -371,14 +388,27 @@ impl Scenario {
                 Ok(())
             };
             match &ev.action {
-                NetAction::LinkUp { a, b, .. } | NetAction::LinkDown { a, b } => {
+                ScheduledAction::LinkUp { a, b, .. } | ScheduledAction::LinkDown { a, b } => {
                     check(*a)?;
                     check(*b)?;
                     if a == b {
                         return Err(ScenarioError::SelfLoop { node: *a });
                     }
                 }
-                NetAction::NodeOffline { id } | NetAction::NodeOnline { id } => check(*id)?,
+                ScheduledAction::NodeOffline { id } | ScheduledAction::NodeOnline { id } => {
+                    check(*id)?
+                }
+                // Знакомство с самим собой — та же ошибка формы, что петля
+                // ребра: узел уже знает себя, а подтяжка ушла бы по своему же
+                // адресу. Ловим здесь, а не в узле: сцена не должна доходить
+                // до прогона, чтобы это выяснилось.
+                ScheduledAction::MeetOverAir { who, peer } => {
+                    check(*who)?;
+                    check(*peer)?;
+                    if who == peer {
+                        return Err(ScenarioError::SelfLoop { node: *who });
+                    }
+                }
             }
         }
         if let Some(roles) = &self.propagation {
