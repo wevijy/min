@@ -272,6 +272,55 @@ fn lr_retransmit_due(
             >= RATCHET_LR_RETRANSMIT_BASE * (1u32 << attempts)
 }
 
+/// `PKT-F6b`: RTT handshake'а инициатора = сколько прошло с ухода нашего LR.
+///
+/// Ось — `tokio::time::Instant`, та же, на которой стоят метки
+/// `last_lr_sent` / `created_at` у pending-записей (под симулятором это
+/// виртуальные часы paused-runtime'а, в проде — системные монотонные).
+/// Смешивать её с `clock.now()` нельзя: под `Clock::Virtual` значения
+/// совпадают, но под `Real` это разные вызовы одних и тех же часов, и
+/// вычитать одно из другого — приглашение к ошибке при следующей правке.
+fn handshake_rtt_secs(lr_sent: tokio::time::Instant) -> f64 {
+    tokio::time::Instant::now()
+        .saturating_duration_since(lr_sent)
+        .as_secs_f64()
+}
+
+/// `PKT-F6b`: закрыть establish инициатора — записать измеренный RTT в сессию
+/// и отдать его пиру пакетом LRRTT (`Link.py:440`).
+///
+/// **Почему функция, а не четыре инлайна:** до этой правки LRRTT существовал
+/// ровно в одном месте — на ветке PQ-Link'а (`PqDispatch::FinishAndEstablish`),
+/// у которой нет production-входа (`PKT-F4`). То есть механизм был написан,
+/// покрыт доками и НЕ РАБОТАЛ: `lrrtt` = 0 передач во всех 27 сценах
+/// симулятора (`SIM-COVERAGE-MATRIX`), а RTT линка оставался неизвестен
+/// ВСЕГДА, из-за чего Resource-ARQ всюду брал консервативную
+/// `ASSUMED_RTT`-константу вместо `2·RTT`. Инициаторских сайтов establish'а
+/// пять; четвёртая копия инлайна разошлась бы с остальными молча.
+///
+/// Responder сюда не заходит намеренно: он получает RTT из входящего LRRTT
+/// (`handlers.rs`, арм `LRRTT_CONTEXT`), измерить его сам он не может.
+async fn note_and_send_link_rtt<T: Transport>(
+    link_registry: &mut link_state::LinkRegistry,
+    transport: &T,
+    link_id: [u8; 16],
+    rtt_secs: f64,
+) {
+    if !link_registry.note_rtt(&link_id, rtt_secs) {
+        return;
+    }
+    let Some(dk) = link_registry.derived_key(&link_id) else {
+        return;
+    };
+    let pkt = link_state::build_lrrtt_packet(link_id, &dk, rtt_secs);
+    let _ = transport.broadcast(pkt.to_bytes()).await;
+    tracing::debug!(
+        link_id = %hex::encode(link_id),
+        rtt_s = rtt_secs,
+        "LRRTT sent (initiator → responder)"
+    );
+}
+
 /// MSGR-DELIVERY (SIM-FIND-8): политика надёжной доставки 1-1, собранная один
 /// раз из `[outbox]`-секции конфига и протянутая по send-пути. Отдельный тип
 /// вместо двух `i64`-параметров в и без того длинных сигнатурах — и чтобы
@@ -5315,6 +5364,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                         )
                                                                                     }
                                                                                 };
+                                                                                // `PKT-F6b`: освежить RTT ДО
+                                                                                // создания sender'а. LRRTT приезжает
+                                                                                // сразу за LP, а `set_rtt` иначе
+                                                                                // случится только на следующем
+                                                                                // resource-watchdog-тике (1 с) —
+                                                                                // то есть уже после того, как
+                                                                                // передача бандла заведена с
+                                                                                // консервативным ASSUMED_RTT.
+                                                                                rctx.set_rtt(
+                                                                                    link_registry.rtt(&link_id),
+                                                                                );
                                                                                 // Collision-retry ≤2 с новым
                                                                                 // resource_random — как у остальных
                                                                                 // start_send-сайтов.
@@ -5780,6 +5840,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     responder_lp_wire: None,
                                                                                 },
                                                                             );
+                                                                            // `PKT-F6b`: RTT меряем от ПОСЛЕДНЕГО
+                                                                            // ушедшего LR, а не от `created_at`:
+                                                                            // у ratchet-Link'а есть backoff-
+                                                                            // ретрансмит (SIM-FIND-6), и от
+                                                                            // создания записи вышло бы окно
+                                                                            // ожидания, а не RTT.
+                                                                            note_and_send_link_rtt(
+                                                                                &mut link_registry,
+                                                                                &transport,
+                                                                                link_id,
+                                                                                handshake_rtt_secs(prl.last_lr_sent),
+                                                                            )
+                                                                            .await;
                                                                             // `PKT-F12-mtu-policy`: та же
                                                                             // R4b-integ-симметрия, что у
                                                                             // responder'а и у PQ-Link'а, — здесь
@@ -5941,6 +6014,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     responder_lp_wire: None,
                                                                                 },
                                                                             );
+                                                                            // `PKT-F6b`: у Resource-Link'а
+                                                                            // LR-ретрансмита нет, поэтому
+                                                                            // `created_at` (момент постановки
+                                                                            // записи, он же момент отправки LR)
+                                                                            // и есть начало handshake'а.
+                                                                            note_and_send_link_rtt(
+                                                                                &mut link_registry,
+                                                                                &transport,
+                                                                                link_id,
+                                                                                handshake_rtt_secs(pl.created_at),
+                                                                            )
+                                                                            .await;
                                                                             emit(&events_tx,
                                                                                 NodeEvent::LinkEstablished {
                                                                                     link_id,
@@ -5969,6 +6054,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             let mut rctx = ResourceLinkContext::new(
                                                                                 dk, link_id, crate::events::LinkRole::Initiator,
                                                                             );
+                                                                            // `PKT-F6b`: RTT мы только что измерили
+                                                                            // сами (строкой выше); без этой строки
+                                                                            // он дошёл бы до передачи лишь на
+                                                                            // следующем watchdog-тике.
+                                                                            rctx.set_rtt(link_registry.rtt(&link_id));
                                                                             // Collision-retry ≤2 с новым
                                                                             // resource_random (advisor R4a-инв.).
                                                                             let mut adv: Option<(u8, Vec<u8>)> = None;
@@ -6072,6 +6162,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     responder_lp_wire: None,
                                                                                 },
                                                                             );
+                                                                            // `PKT-F6b`: delivery-Link ноды —
+                                                                            // ретрансмита LR нет, начало
+                                                                            // handshake'а = `created_at`.
+                                                                            note_and_send_link_rtt(
+                                                                                &mut link_registry,
+                                                                                &transport,
+                                                                                link_id,
+                                                                                handshake_rtt_secs(dl.created_at),
+                                                                            )
+                                                                            .await;
                                                                             emit(&events_tx,
                                                                                 NodeEvent::LinkEstablished {
                                                                                     link_id,
@@ -6080,6 +6180,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             let mut rctx = ResourceLinkContext::new(
                                                                                 dk, link_id, crate::events::LinkRole::Initiator,
                                                                             );
+                                                                            // `PKT-F6b`: см. выше — RTT в передачу
+                                                                            // должен попасть в момент её создания,
+                                                                            // а не тиком позже.
+                                                                            rctx.set_rtt(link_registry.rtt(&link_id));
                                                                             let mut adv: Option<(u8, Vec<u8>)> = None;
                                                                             for attempt in 0..3 {
                                                                                 match rctx.start_send_delivery(
@@ -6194,6 +6298,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     responder_lp_wire: None,
                                                                                 },
                                                                             );
+                                                                            // `PKT-F6b`: у подтяжки бандла LR
+                                                                            // ре-шлётся по announce пира (A5),
+                                                                            // поэтому от `created_at` вышло бы
+                                                                            // время ожидания, а не RTT.
+                                                                            note_and_send_link_rtt(
+                                                                                &mut link_registry,
+                                                                                &transport,
+                                                                                link_id,
+                                                                                handshake_rtt_secs(last_lr_sent),
+                                                                            )
+                                                                            .await;
                                                                             emit(&events_tx,
                                                                                 NodeEvent::LinkEstablished {
                                                                                     link_id,
@@ -6374,20 +6489,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         // знает handshake-RTT ⇒ шлёт его responder'у
                                                                         // (питает его Resource-ретрансмиссию). rtt
                                                                         // уже в нашей сессии (поле выше).
-                                                                        if let (Some(rtt), Some(dk)) =
-                                                                            (rtt, link_registry.derived_key(&link_id))
-                                                                        {
-                                                                            let pkt = link_state::build_lrrtt_packet(
-                                                                                link_id, &dk, rtt,
-                                                                            );
-                                                                            let _ = transport
-                                                                                .broadcast(pkt.to_bytes())
-                                                                                .await;
-                                                                            tracing::debug!(
-                                                                                link_id = %hex::encode(link_id),
-                                                                                rtt_s = rtt,
-                                                                                "LRRTT sent (initiator → responder)"
-                                                                            );
+                                                                        // `PKT-F6b`: тот же хелпер, что у четырёх
+                                                                        // классических сайтов — здесь он был
+                                                                        // инлайном и оставался единственной живой
+                                                                        // копией механизма на мёртвой ветке.
+                                                                        if let Some(rtt) = rtt {
+                                                                            note_and_send_link_rtt(
+                                                                                &mut link_registry,
+                                                                                &transport,
+                                                                                link_id,
+                                                                                rtt,
+                                                                            )
+                                                                            .await;
                                                                         }
                                                                         if let Some(dk) =
                                                                             link_registry.derived_key(&link_id)

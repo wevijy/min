@@ -108,6 +108,6 @@ pub use scenario_file::{
     SCENARIO_SCHEMA_VERSION,
 };
 pub use trace::{
-    PktClass, PktOutcome, SummaryJson, TraceEvent, TraceRecord, TraceSink, TransportSummary,
-    SCHEMA_VERSION,
+    PktClass, PktCtx, PktOutcome, SummaryJson, TraceEvent, TraceRecord, TraceSink,
+    TransportSummary, SCHEMA_VERSION,
 };
