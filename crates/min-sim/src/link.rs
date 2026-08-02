@@ -93,6 +93,22 @@ impl LinkModel {
     pub(crate) fn base_delay_ms(&self, len: usize) -> u64 {
         self.latency_ms.saturating_add(self.serialization_ms(len))
     }
+
+    /// `SIM-RADIO-WITHOUT-MEDIUM`: канал ли это, где эфир общий, а значит
+    /// цифры ёмкости без [`crate::MediumModel`] недостоверны.
+    ///
+    /// Признак — фрагментация (радио-MTU) **или** узкая полоса: у BLE 700
+    /// кбит/с, у LoRa 5 кбит/с, у Wi-Fi adhoc фрагментация. Проводные пресеты
+    /// (`tcp_lan`/`tcp_wan`) не проходят ни по одному.
+    ///
+    /// Метод, а не выражение на месте: до 2026-08-02 предикат жил инлайном в
+    /// `examples/run_scenario.rs` и печатал предупреждение в stderr. Оно было
+    /// верным и никем не читалось — четыре радио-сцены прогонялись без модели
+    /// среды, включая ту, на которой снята headline-цифра `SIM-FIND-13-S4`.
+    /// Теперь тот же предикат сторожит гейт `scenarios_gate`.
+    pub fn is_radio(&self) -> bool {
+        self.mtu_policy == MtuPolicy::Fragment || self.bandwidth_bps <= 1_000_000
+    }
 }
 
 #[cfg(test)]

@@ -187,13 +187,7 @@ fn main() -> anyhow::Result<()> {
             // Молчаливая недостоверность — худший исход: цифры выглядят так
             // же, как честные. Предупреждаем ровно там, где это важно —
             // на радио-пресете без модели среды.
-            let radio = loaded
-                .scenario
-                .default_link
-                .mtu_policy
-                .eq(&min_sim::MtuPolicy::Fragment)
-                || loaded.scenario.default_link.bandwidth_bps <= 1_000_000;
-            if radio {
+            if loaded.scenario.default_link.is_radio() {
                 eprintln!(
                     "ВНИМАНИЕ: радио-пресет без секции [medium] — эфир в модели \
                      бесконечен (нет airtime/CSMA/коллизий/очереди). Задержки и \
