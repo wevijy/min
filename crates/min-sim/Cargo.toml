@@ -14,6 +14,9 @@ path = "src/lib.rs"
 [dependencies]
 min-transport = { path = "../min-transport" }
 min-node = { path = "../min-node" }
+# SIM-COVERAGE-MATRIX: открытые context-байты заголовка — по ним трейс
+# различает механизмы внутри класса `Data` (см. `trace::PktCtx`).
+min-packet = { path = "../min-packet" }
 min-identity = { path = "../min-identity" }
 # PKT-F9b: статический ML-KEM пре-ключ узла для «прежнего знакомства» в сцене
 # propagation (тот же вывод, что кладёт в PQ-бандл сам узел).

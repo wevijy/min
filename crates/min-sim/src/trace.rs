@@ -14,6 +14,8 @@
 //! константа, из-за чего расширение артефакта потребовало бы правки всех
 //! файлов сценариев.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use crate::link::LinkModel;
@@ -27,7 +29,12 @@ use crate::report::{LatencyStats, SimReport, WorkloadReport};
 /// - `4` — SIM-FIND-10: `pkt.class` `link` РАЗДЕЛЁН на `link_request` и
 ///   `link_proof`. Форма не расширилась, но значение переименовано — а это
 ///   ровно то, из-за чего внешний потребитель молча перестаёт узнавать класс.
-pub const SCHEMA_VERSION: u32 = 4;
+/// - `5` — `SIM-COVERAGE-MATRIX`: у `pkt` появилось поле `ctx` ([`PktCtx`]),
+///   а у `transport` — счётчики `tx_by_ctx`/`tx_relayed_by_ctx`. Расширение
+///   аддитивное (старые поля целы), но без него весь внутрилинковый трафик
+///   лежал в одном классе `data` и «механизм сценой не исполняется» было
+///   неотличимо от «инструмента нет».
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Канал доставки trace-событий (unbounded: писатель — файл/буфер, поток
 /// событий не должен упираться в backpressure симуляции).
@@ -89,6 +96,105 @@ pub enum PktClass {
     Unparsed,
 }
 
+/// `SIM-COVERAGE-MATRIX`: назначение пакета внутри своего класса.
+///
+/// Класс [`PktClass`] отвечает на «какого типа пакет», `PktCtx` — «какой
+/// механизм его послал». Разница существенна ровно для `Data`: в этом классе
+/// лежит ВЕСЬ внутрилинковый трафик (Resource-ARQ, MLS-handshake, keepalive,
+/// LRRTT, LINKIDENTIFY, запрос PQ-бандла, Channel), и без разделения строки
+/// `docs/packet-reliability-matrix.md` §2 неотличимы друг от друга на трейсе.
+///
+/// Источник — **открытый байт `context` в заголовке пакета**
+/// ([`min_packet::DataPacket::context`]); расшифровка не нужна, wire не
+/// меняется. Для announce тот же байт различает периодический анонс и ответ
+/// на path-request, для PROOF — подтверждение пакета и подтверждение LXMF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PktCtx {
+    /// Announce: периодический / вынужденный анонс (`context = 0x00`).
+    Announce,
+    /// Announce: ответ на path-request (`context = 0x0B`).
+    PathResponse,
+    /// PROOF пакета (`context = 0xFF`).
+    ProofPacket,
+    /// PROOF доставки LXMF (`context = 0x00`).
+    ProofLxmf,
+    /// Data `0x00`: LXMF — opportunistic к destination либо тело по Link'у.
+    Lxmf,
+    /// Data `0x01`: часть Resource'а.
+    ResourcePart,
+    /// Data `0x02`: advertisement Resource'а.
+    ResourceAdv,
+    /// Data `0x03`: запрос частей (ARQ).
+    ResourceReq,
+    /// Data `0x04`: hashmap update.
+    ResourceHmu,
+    /// Data `0x05`: proof собранного Resource'а.
+    ResourceProof,
+    /// Data `0x06`: отмена приёмником.
+    ResourceIcl,
+    /// Data `0x07`: отмена отправителем.
+    ResourceRcl,
+    /// Data `0x0E`: Channel (сегодня не подключён — см. `PKT-F13`).
+    Channel,
+    /// Data `0x10`: PQXDH→MLS handshake либо app-сообщение в MLS.
+    Ratchet,
+    /// Data `0x11`: запрос PQ-бандла пира.
+    PqBundleReq,
+    /// Data `0xFA`: keepalive Link'а.
+    Keepalive,
+    /// Data `0xFB`: LINKIDENTIFY.
+    LinkIdentify,
+    /// Data `0xFC`: LINKCLOSE.
+    LinkClose,
+    /// Data `0xFE`: LRRTT (замер RTT линка).
+    Lrrtt,
+    /// Data с контекстом вне перечисленных — сюда попадает всё, чего в
+    /// матрице ещё нет. Клетка «неизвестный механизм в эфире» намеренно
+    /// видима: молчаливое отнесение к `Lxmf` скрыло бы новый тип пакета.
+    DataOther,
+    /// PathRequest (собственного контекста у класса нет).
+    PathRequest,
+    /// LinkRequest.
+    LinkRequest,
+    /// LinkProof.
+    LinkProof,
+    /// Фрагмент pre-Link PQ-handshake'а.
+    Preauth,
+    /// Не разобрался известным парсером.
+    Unparsed,
+}
+
+impl PktCtx {
+    /// Контекст data-пакета по открытому байту заголовка.
+    pub fn from_data_context(context: u8) -> Self {
+        use min_packet::{
+            CHANNEL_CONTEXT, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
+            CONTEXT_PQ_BUNDLE_REQ, CONTEXT_RATCHET, LINKIDENTIFY_CONTEXT, LRRTT_CONTEXT,
+            RESOURCE_ADV_CONTEXT, RESOURCE_CONTEXT, RESOURCE_HMU_CONTEXT, RESOURCE_ICL_CONTEXT,
+            RESOURCE_PRF_CONTEXT, RESOURCE_RCL_CONTEXT, RESOURCE_REQ_CONTEXT,
+        };
+        match context {
+            CONTEXT_NONE => Self::Lxmf,
+            RESOURCE_CONTEXT => Self::ResourcePart,
+            RESOURCE_ADV_CONTEXT => Self::ResourceAdv,
+            RESOURCE_REQ_CONTEXT => Self::ResourceReq,
+            RESOURCE_HMU_CONTEXT => Self::ResourceHmu,
+            RESOURCE_PRF_CONTEXT => Self::ResourceProof,
+            RESOURCE_ICL_CONTEXT => Self::ResourceIcl,
+            RESOURCE_RCL_CONTEXT => Self::ResourceRcl,
+            CHANNEL_CONTEXT => Self::Channel,
+            CONTEXT_RATCHET => Self::Ratchet,
+            CONTEXT_PQ_BUNDLE_REQ => Self::PqBundleReq,
+            CONTEXT_KEEPALIVE => Self::Keepalive,
+            LINKIDENTIFY_CONTEXT => Self::LinkIdentify,
+            CONTEXT_LINKCLOSE => Self::LinkClose,
+            LRRTT_CONTEXT => Self::Lrrtt,
+            _ => Self::DataOther,
+        }
+    }
+}
+
 /// Типизированные события трейса. `serde`-теги стабильны (контракт!).
 ///
 /// NB: рёбра НАЧАЛЬНОЙ топологии поднимаются до подключения trace-sink'а
@@ -112,6 +218,11 @@ pub enum TraceEvent {
         delay_ms: u64,
         /// P0 (schema 2): класс передачи — доля служебного трафика в эфире.
         class: PktClass,
+        /// schema 5: механизм внутри класса (см. [`PktCtx`]). `None` —
+        /// пакет, который не удалось отнести ни к чему (не должен встречаться:
+        /// у всех классов сегодня есть свой `PktCtx`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ctx: Option<PktCtx>,
         /// P0 (schema 2): счётчик хопов из заголовка. Растёт при релее ⇒
         /// отличает исходную передачу от ретрансляции флуда.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -201,6 +312,13 @@ pub struct TransportSummary {
     pub bytes_on_wire: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency: Option<LatencyStats>,
+    /// schema 5: сколько ПЕРЕДАЧ каждого механизма ушло в эфир. Считается
+    /// один раз на передачу (не на адресата), поэтому широковещание = 1.
+    pub tx_by_ctx: BTreeMap<PktCtx, u64>,
+    /// schema 5: из них ретрансляций (`hops > 0`). Отделяет «сцена исполняет
+    /// механизм» от «сцена исполняет его РЕЛЕЙ» — это разные клетки матрицы
+    /// (§1 против §2 в `docs/packet-reliability-matrix.md`).
+    pub tx_relayed_by_ctx: BTreeMap<PktCtx, u64>,
 }
 
 impl TransportSummary {
@@ -210,6 +328,8 @@ impl TransportSummary {
             lost: report.lost,
             bytes_on_wire: report.bytes_on_wire,
             latency: report.latency_stats(),
+            tx_by_ctx: report.tx_by_ctx.clone(),
+            tx_relayed_by_ctx: report.tx_relayed_by_ctx.clone(),
         }
     }
 }
@@ -230,12 +350,13 @@ mod tests {
                 delay_ms: 0,
                 class: PktClass::Announce,
                 hops: Some(3),
+                ctx: Some(PktCtx::Announce),
             },
         };
         let line = serde_json::to_string(&record).unwrap();
         assert_eq!(
             line,
-            r#"{"t":1500,"ev":"pkt","from":0,"to":1,"bytes":42,"outcome":"loss","delay_ms":0,"class":"announce","hops":3}"#
+            r#"{"t":1500,"ev":"pkt","from":0,"to":1,"bytes":42,"outcome":"loss","delay_ms":0,"class":"announce","ctx":"announce","hops":3}"#
         );
     }
 
@@ -253,11 +374,48 @@ mod tests {
                 delay_ms: 0,
                 class: PktClass::Unparsed,
                 hops: None,
+                ctx: Some(PktCtx::Unparsed),
             },
         };
         let line = serde_json::to_string(&record).unwrap();
-        assert!(!line.contains("hops"), "{line}");
+        assert!(!line.contains(r#""hops""#), "{line}");
         assert!(line.contains(r#""class":"unparsed""#), "{line}");
+    }
+
+    /// Не-круговая сверка: байты записаны литералами, а не через те же
+    /// константы, которыми пользуется сам маппинг. Иначе тест подтверждал бы
+    /// только «функция равна самой себе», и переименование контекста в
+    /// `min-packet` уехало бы в трейс молча.
+    #[test]
+    fn data_context_bytes_map_to_mechanisms() {
+        let cases: &[(u8, PktCtx)] = &[
+            (0x00, PktCtx::Lxmf),
+            (0x01, PktCtx::ResourcePart),
+            (0x02, PktCtx::ResourceAdv),
+            (0x03, PktCtx::ResourceReq),
+            (0x04, PktCtx::ResourceHmu),
+            (0x05, PktCtx::ResourceProof),
+            (0x06, PktCtx::ResourceIcl),
+            (0x07, PktCtx::ResourceRcl),
+            (0x0E, PktCtx::Channel),
+            (0x10, PktCtx::Ratchet),
+            (0x11, PktCtx::PqBundleReq),
+            (0xFA, PktCtx::Keepalive),
+            (0xFB, PktCtx::LinkIdentify),
+            (0xFC, PktCtx::LinkClose),
+            (0xFE, PktCtx::Lrrtt),
+        ];
+        for (byte, expected) in cases {
+            assert_eq!(
+                PktCtx::from_data_context(*byte),
+                *expected,
+                "context 0x{byte:02x}"
+            );
+        }
+        // Неизвестный контекст обязан быть ВИДИМ отдельной клеткой, а не
+        // молча слиться с LXMF: иначе новый тип пакета не появится в
+        // таблице покрытия вовсе.
+        assert_eq!(PktCtx::from_data_context(0x42), PktCtx::DataOther);
     }
 
     #[test]
@@ -279,13 +437,15 @@ mod tests {
                 lost: 0,
                 bytes_on_wire: 0,
                 latency: None,
+                tx_by_ctx: Default::default(),
+                tx_relayed_by_ctx: Default::default(),
             },
             e2e: None,
             node_metrics: vec![],
             medium: None,
         };
         let json = serde_json::to_string(&summary).unwrap();
-        assert!(json.contains(r#""schema_version":4"#));
+        assert!(json.contains(r#""schema_version":5"#));
         assert!(!json.contains("pos"), "pos скрыт когда None");
         assert!(
             !json.contains("medium"),
@@ -310,6 +470,8 @@ mod tests {
                 lost: 0,
                 bytes_on_wire: 0,
                 latency: None,
+                tx_by_ctx: Default::default(),
+                tx_relayed_by_ctx: Default::default(),
             },
             e2e: None,
             node_metrics: vec![min_node::MetricsSnapshot {
@@ -340,6 +502,8 @@ mod tests {
                 lost: 0,
                 bytes_on_wire: 0,
                 latency: None,
+                tx_by_ctx: Default::default(),
+                tx_relayed_by_ctx: Default::default(),
             },
             e2e: None,
             node_metrics: vec![],

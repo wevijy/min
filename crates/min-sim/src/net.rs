@@ -17,7 +17,7 @@ use crate::interface::SimInterface;
 use crate::link::{LinkModel, MtuPolicy};
 use crate::medium::{Frame, MediumModel, MediumReport, RadioState};
 use crate::report::{LatencyStats, SimReport};
-use crate::trace::{PktClass, PktOutcome, TraceEvent, TraceRecord, TraceSink};
+use crate::trace::{PktClass, PktCtx, PktOutcome, TraceEvent, TraceRecord, TraceSink};
 
 /// P0: класс и hop-счётчик одной передачи — то, чего трейсу не хватало,
 /// чтобы отделить служебный трафик от полезного и ретрансляцию флуда от
@@ -30,22 +30,51 @@ use crate::trace::{PktClass, PktOutcome, TraceEvent, TraceRecord, TraceSink};
 pub(crate) struct PktMeta {
     pub(crate) class: PktClass,
     pub(crate) hops: Option<u8>,
+    /// `SIM-COVERAGE-MATRIX`: механизм внутри класса, из открытого
+    /// context-байта заголовка. `None` — класс без контекста.
+    pub(crate) ctx: Option<PktCtx>,
 }
 
 impl PktMeta {
     fn classify(bytes: &[u8]) -> Self {
+        use min_packet::ProofKind;
         use min_transport::tcp_client::IncomingPacket as P;
-        let (class, hops) = match min_transport::tcp_client::try_parse_packet(bytes) {
-            Some(P::Announce(p)) => (PktClass::Announce, Some(p.hops)),
-            Some(P::Data(p)) => (PktClass::Data, Some(p.hops)),
-            Some(P::PathRequest(p)) => (PktClass::PathRequest, Some(p.hops)),
-            Some(P::LinkRequest(p)) => (PktClass::LinkRequest, Some(p.hops)),
-            Some(P::LinkProof(p)) => (PktClass::LinkProof, Some(p.hops)),
-            Some(P::Proof(p)) => (PktClass::Proof, Some(p.hops)),
-            Some(P::PreauthFragment(_)) => (PktClass::Preauth, None),
-            None => (PktClass::Unparsed, None),
+        let (class, hops, ctx) = match min_transport::tcp_client::try_parse_packet(bytes) {
+            Some(P::Announce(p)) => {
+                let ctx = if p.is_path_response {
+                    PktCtx::PathResponse
+                } else {
+                    PktCtx::Announce
+                };
+                (PktClass::Announce, Some(p.hops), Some(ctx))
+            }
+            Some(P::Data(p)) => (
+                PktClass::Data,
+                Some(p.hops),
+                Some(PktCtx::from_data_context(p.context)),
+            ),
+            Some(P::PathRequest(p)) => (
+                PktClass::PathRequest,
+                Some(p.hops),
+                Some(PktCtx::PathRequest),
+            ),
+            Some(P::LinkRequest(p)) => (
+                PktClass::LinkRequest,
+                Some(p.hops),
+                Some(PktCtx::LinkRequest),
+            ),
+            Some(P::LinkProof(p)) => (PktClass::LinkProof, Some(p.hops), Some(PktCtx::LinkProof)),
+            Some(P::Proof(p)) => {
+                let ctx = match p.kind {
+                    ProofKind::Packet => PktCtx::ProofPacket,
+                    ProofKind::Lxmf => PktCtx::ProofLxmf,
+                };
+                (PktClass::Proof, Some(p.hops), Some(ctx))
+            }
+            Some(P::PreauthFragment(_)) => (PktClass::Preauth, None, Some(PktCtx::Preauth)),
+            None => (PktClass::Unparsed, None, Some(PktCtx::Unparsed)),
         };
-        Self { class, hops }
+        Self { class, hops, ctx }
     }
 }
 
@@ -337,6 +366,9 @@ impl SimNet {
         };
         // P0: классифицируем один раз на широковещание, а не на адресата.
         let meta = PktMeta::classify(&bytes);
+        if !targets.is_empty() {
+            self.note_tx(meta);
+        }
         // P1: со средой широковещание — ОДНА передача, сколько бы соседей ни
         // слушало. Без неё (модель до P1) — k независимых доставок, каждая со
         // своей полосой; отсюда и брались ложно-оптимистичные цифры ёмкости.
@@ -377,6 +409,7 @@ impl SimNet {
             ));
         }
         let meta = PktMeta::classify(&bytes);
+        self.note_tx(meta);
         if self.medium_enabled() {
             // Адресная отправка на радио — та же занятость эфира, что и
             // широковещание: соседи всё равно слышат, просто адресат один.
@@ -392,6 +425,21 @@ impl SimNet {
         }
         self.schedule_delivery(from, target, bytes, meta);
         Ok(())
+    }
+
+    /// `SIM-COVERAGE-MATRIX`: учесть ПЕРЕДАЧУ (не приём) в разрезе механизма.
+    ///
+    /// Зовётся один раз на передачу, до розыгрыша потерь и до очереди
+    /// передатчика: вопрос таблицы покрытия — «исполняет ли сцена механизм»,
+    /// а не «доехал ли пакет». Иначе клетка гасла бы на сцене с потерями и
+    /// читалась бы как «механизма нет».
+    fn note_tx(&self, meta: PktMeta) {
+        let Some(ctx) = meta.ctx else { return };
+        let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+        *inner.report.tx_by_ctx.entry(ctx).or_insert(0) += 1;
+        if meta.hops.is_some_and(|h| h > 0) {
+            *inner.report.tx_relayed_by_ctx.entry(ctx).or_insert(0) += 1;
+        }
     }
 
     fn medium_enabled(&self) -> bool {
@@ -431,6 +479,7 @@ impl SimNet {
                     delay_ms: 0,
                     class: meta.class,
                     hops: meta.hops,
+                    ctx: meta.ctx,
                 });
             }
             return 0;
@@ -605,6 +654,7 @@ impl SimNet {
                 delay_ms: 0,
                 class: meta.class,
                 hops: meta.hops,
+                ctx: meta.ctx,
             });
         };
 
@@ -676,6 +726,7 @@ impl SimNet {
             delay_ms,
             class: meta.class,
             hops: meta.hops,
+            ctx: meta.ctx,
         });
     }
 
@@ -705,6 +756,7 @@ impl SimNet {
                     delay_ms: 0,
                     class: meta.class,
                     hops: meta.hops,
+                    ctx: meta.ctx,
                 });
                 return;
             }
@@ -720,6 +772,7 @@ impl SimNet {
                     delay_ms: 0,
                     class: meta.class,
                     hops: meta.hops,
+                    ctx: meta.ctx,
                 });
                 (true, 0, 0)
             } else {
@@ -779,6 +832,7 @@ impl SimNet {
                 delay_ms: latency_ms,
                 class: meta.class,
                 hops: meta.hops,
+                ctx: meta.ctx,
             });
             return;
         };
@@ -804,6 +858,7 @@ impl SimNet {
                     delay_ms: latency_ms,
                     class: meta.class,
                     hops: meta.hops,
+                    ctx: meta.ctx,
                 });
             }
         }

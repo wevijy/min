@@ -349,6 +349,8 @@ mod tests {
                 lost: 2,
                 bytes_on_wire: 100,
                 latency: None,
+                tx_by_ctx: Default::default(),
+                tx_relayed_by_ctx: Default::default(),
             },
             e2e: Some(crate::WorkloadReport {
                 sent: 100,

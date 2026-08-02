@@ -17,6 +17,14 @@ pub struct SimReport {
     /// уровне и не может отличить resend от нового пакета. Источник данных —
     /// `NodeEvent::TelemetrySnapshot` (node.rs-слайс, после мержа PQ-BODY-1).
     pub retransmits: u64,
+    /// `SIM-COVERAGE-MATRIX`: число ПЕРЕДАЧ по механизмам
+    /// ([`crate::trace::PktCtx`]). Считается один раз на передачу, а не на
+    /// адресата — широковещание на `k` соседей это 1, а не `k` (та же
+    /// семантика, что у `airtime_by_class`).
+    pub tx_by_ctx: std::collections::BTreeMap<crate::trace::PktCtx, u64>,
+    /// Из них ретрансляций (`hops > 0`): клетка «релеится» таблицы §1
+    /// `docs/packet-reliability-matrix.md`.
+    pub tx_relayed_by_ctx: std::collections::BTreeMap<crate::trace::PktCtx, u64>,
 }
 
 impl SimReport {
