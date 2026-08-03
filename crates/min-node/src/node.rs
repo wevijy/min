@@ -3815,9 +3815,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // handle_send_secure (size-gate + MLS encrypt + Link-broadcast,
                                                 // owned Store/registry move-return — тот же путь, что opt-in
                                                 // SendLxmfSecure). (2) записи старше SECURE_SEND_ESTABLISH_TTL и
-                                                // всё ещё не Established → Failed + outbox mark_dead (establish не
-                                                // случился за окно; fail-closed, НЕТ opportunistic-fallback для
-                                                // тела 1-1). TTL(30s) > path(15s)+LP(10s у СОСЕДА), поэтому
+                                                // всё ещё не Established → из RAM-карты выбрасываются, а строка
+                                                // очереди ОСТАЁТСЯ (`MSGR-DELIVERY`/`SIM-FIND-8`, см. код ветки
+                                                // ниже): «не доставлено» решает только TTL очереди. Прежний
+                                                // `Failed` + `mark_dead` здесь и давал «45/45 потеряно» в
+                                                // churn-сценариях. Fail-closed остаётся в силе — opportunistic-
+                                                // fallback'а для тела 1-1 нет.
+                                                // TTL(30s) > path(15s)+LP(10s у СОСЕДА), поэтому
                                                 // покрывает и restore→vanilla fallback-ретрай (даём handshake'у
                                                 // дозреть). PKT-F16: у дальнего пира окно LP растёт по хопам и
                                                 // сумма перестаёт помещаться — см. док SECURE_SEND_ESTABLISH_TTL.
