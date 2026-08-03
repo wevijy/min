@@ -119,6 +119,22 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         summary.transport.bytes_on_wire as f64,
     );
 
+    // `SIM-COVERAGE-MATRIX` дал классификатор передач по механизму
+    // (plaintext-байт `context`), но в кампанию он не выводился — медиану по
+    // «сколько ADV/RCL/ICL ушло» брать было нечем, и разбор `PKT-F20` держался
+    // на одиночных прогонах. Ключи динамические: печатаем только те механизмы,
+    // которые сцена реально исполняет, — пустая клетка остаётся отсутствием
+    // ключа, а не нулём (ноль читался бы как «механизма не было»).
+    //
+    // Имя ключа берётся из serde-представления `PktCtx`, а не из своей
+    // таблицы: у имён механизмов уже есть единственный источник (он же
+    // пинится тестом ndjson-формы), и вторая таблица разошлась бы с ним молча.
+    for (ctx, n) in &summary.transport.tx_by_ctx {
+        if let Ok(serde_json::Value::String(name)) = serde_json::to_value(ctx) {
+            put(&format!("ctx.{name}"), *n as f64);
+        }
+    }
+
     if let Some(md) = &summary.medium {
         put("medium.busy_mean", md.busy_fraction_mean);
         put("medium.busy_max", md.busy_fraction_max);
@@ -161,6 +177,30 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
     put(
         "node.resource_proof_echoes",
         sum(|s| s.resource_proof_echoes),
+    );
+    // PKT-F20: разложение `RESOURCE_REQ` по причине. На проводе оба — контекст
+    // 0x03, и `PktCtx::ResourceReq` их складывает; разделение отличает «дорого
+    // из-за ретрансмитов» от «дорого из-за простоя целыми окнами».
+    put(
+        "node.res_req_timeout",
+        sum(|s| s.resource_rx_timeout_requests),
+    );
+    put(
+        "node.res_req_window",
+        sum(|s| s.resource_rx_window_requests),
+    );
+    // PKT-F20: отказы приёма и убитые ими наши передачи. Resume нет, поэтому
+    // каждый отказ = тело едет заново с нуля. Расхождение пары = RCL потерялся
+    // (он «выстрелил и забыл»).
+    put("node.res_rx_gave_up", sum(|s| s.resource_rx_gave_up));
+    put("node.res_tx_rejected", sum(|s| s.resource_tx_rejected));
+    // PKT-F20: разложение `ctx.resource_adv` без остатка — «начали передачу»
+    // против «повторили объявление». ADV = 10 на одно сообщение читается
+    // двояко, и различаются эти два случая разными дефектами.
+    put("node.res_tx_started", sum(|s| s.resource_tx_started));
+    put(
+        "node.res_tx_readvertised",
+        sum(|s| s.resource_tx_readvertised),
     );
     // SIM-FIND-13-S3: исходы подтяжки PQ-бандла. Раздельно по фазе смерти —
     // «Link не поднялся» и «бандл не доехал» лечатся разными механизмами, и

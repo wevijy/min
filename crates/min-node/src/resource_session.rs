@@ -63,6 +63,17 @@ pub struct RouterOut {
     /// у receiver'а нет send_id (его присвоил отправитель); UI рисует
     /// placeholder per-rhash и удаляет на LxmfReceived completion.
     pub incoming_progress: Option<(Vec<u8>, f32)>,
+    /// `PKT-F20`: REQ, порождённые ХОДОМ ПРИЁМА — окно закрылось
+    /// (`PartOutcome::NeedRequest`) либо пришёл HMU-continuation. Пара к
+    /// [`ResourceTick::timeout_requests`], который считает REQ по молчанию.
+    ///
+    /// Зачем разделять. На проводе оба — один и тот же `RESOURCE_REQ` (0x03),
+    /// и `PktCtx::ResourceReq` в min-sim их складывает. Но означают они
+    /// противоположное: оконный REQ = передача идёт, таймаутный = она
+    /// простояла целое окно `part_rtx_timeout`. Без различителя «дорого,
+    /// потому что много ретрансмитов» неотличимо от «дорого, потому что
+    /// простаиваем», а лечения у них разные.
+    pub window_requests: u64,
 }
 
 /// Per-Link Resource-состояние. `outgoing`/`incoming` keyed by
@@ -283,6 +294,7 @@ impl ResourceLinkState {
             PartOutcome::NeedRequest => {
                 if let Some(req) = self.incoming.get_mut(&rh).unwrap().take_request() {
                     out.sends.push((RESOURCE_REQ_CONTEXT, req));
+                    out.window_requests += 1;
                 }
             }
             PartOutcome::InFlight => {}
@@ -302,6 +314,9 @@ impl ResourceLinkState {
         rx.on_hashmap_update(seg, &hm);
         if let Some(req) = rx.take_request() {
             out.sends.push((RESOURCE_REQ_CONTEXT, req));
+            // `PKT-F20`: continuation после HMU — тоже ход приёма, а не
+            // простой: карта хешей продвинулась, значит передача жива.
+            out.window_requests += 1;
         }
     }
 
@@ -377,9 +392,13 @@ impl ResourceLinkState {
         for (rh, rx) in self.incoming.iter_mut() {
             match rx.tick(now) {
                 RxTick::Idle => {}
-                RxTick::Request(req) => out.sends.push((RESOURCE_REQ_CONTEXT, req)),
+                RxTick::Request(req) => {
+                    out.sends.push((RESOURCE_REQ_CONTEXT, req));
+                    out.timeout_requests += 1;
+                }
                 RxTick::Failed => {
                     out.sends.push((RESOURCE_RCL_CONTEXT, rh.clone()));
+                    out.gave_up += 1;
                     drop_rx.push(rh.clone());
                 }
             }
@@ -416,6 +435,7 @@ impl ResourceLinkState {
                 TxTick::Readvertise => {
                     out.sends
                         .push((RESOURCE_ADV_CONTEXT, tx.advertisement().pack(0)));
+                    out.readvertised += 1;
                 }
                 TxTick::Failed => {
                     out.sends.push((RESOURCE_ICL_CONTEXT, rh.clone()));
@@ -442,6 +462,18 @@ pub struct ResourceTick {
     /// PKT-F1: сколько стуков по молчащему proof'у ушло этим тиком (метрика:
     /// ровно столько раз потерялся `RESOURCE_PRF`).
     pub proof_knocks: u64,
+    /// `PKT-F20`: REQ, отправленные ПО ТАЙМАУТУ — приём простоял целое окно
+    /// `part_rtx_timeout` без единой новой части. Пара к
+    /// [`RouterOut::window_requests`]; см. там разбор, зачем разделять.
+    pub timeout_requests: u64,
+    /// `PKT-F20`: сколько ВХОДЯЩИХ Resource'ов сдалось этим тиком
+    /// (`MAX_RETRIES` окон молчания ⇒ `RESOURCE_RCL` + сброс всех принятых
+    /// частей). Каждый такой отказ на той стороне убивает отправителя, и тело
+    /// поедет заново новым Resource'ом — resume нет ни у нас, ни в RNS.
+    pub gave_up: u64,
+    /// `PKT-F20`: повторы ADV (`TxTick::Readvertise`). Вместе со счётчиком
+    /// начатых передач раскладывает `resource_adv` на проводе без остатка.
+    pub readvertised: u64,
 }
 
 /// R4b-integ: является ли `context` одним из RESOURCE-контекстов
@@ -494,6 +526,16 @@ pub struct ResourceRouteOutcome {
     pub incoming_progress: Option<(String, f32)>,
     /// PKT-F1: ответили повторным proof'ом из TIME_WAIT-следа (метрика).
     pub proof_echo: bool,
+    /// `PKT-F20`: REQ по ходу приёма (см. [`RouterOut::window_requests`]).
+    pub window_requests: u64,
+    /// `PKT-F20`: пришедший `RESOURCE_RCL` убил НАШ исходящий Resource.
+    ///
+    /// Отдельно от [`Self::rejected`], который несёт `(send_id, outbox_id)` и
+    /// потому пуст у delivery- и untracked-передач (у них нет outbox-строки).
+    /// Для метрики перезапусков важен сам факт смерти передачи, а не то,
+    /// нашлась ли к ней строка очереди, — иначе счётчик показывал бы ноль там,
+    /// где передача всё-таки поедет заново.
+    pub rejected_any: bool,
 }
 
 /// R4b-integ production-обёртка над proven [`ResourceLinkState`]:
@@ -657,6 +699,7 @@ impl ResourceLinkContext {
         // передачи тоже снимаем: отправителя уже нет, proof по ней не
         // придёт, а хранимый конверт трогать не за что — он остаётся.
         if let Some(rh) = r.rejected {
+            out.rejected_any = true;
             out.rejected = self.outgoing_ids.remove(&rh);
             self.outgoing_delivery.remove(&rh);
         }
@@ -677,6 +720,7 @@ impl ResourceLinkContext {
             out.incoming_progress = Some((hex::encode(&rh), p));
         }
         out.proof_echo = r.proof_echo;
+        out.window_requests = r.window_requests;
         out
     }
 
@@ -684,6 +728,37 @@ impl ResourceLinkContext {
     /// [`ResourceLinkState::incoming_parts`]).
     pub fn incoming_parts(&self) -> (usize, usize) {
         self.state.incoming_parts()
+    }
+
+    /// `PKT-F20`: ДВИЖЕТСЯ ли прямо сейчас исходящая Resource-передача под эту
+    /// строку очереди (отдана хотя бы одна часть).
+    ///
+    /// Нужен delivery-тику: повтор строки перешифровывает тело и стартует
+    /// **новый** Resource, прежнего при этом никто не снимает. На теле 128 КБ
+    /// (передача ~87 с при тике очереди 10 с) это давало **девять** параллельных
+    /// передач одного тела и ×4.3 лишнего эфира.
+    ///
+    /// Условие именно «движется», а не «существует», и это не осторожность.
+    /// Замер показал, что рестарты **маскировали залипание**: в `attachment_e2e`
+    /// первый Resource за 240 с не отдал ни одной части (`progress` = 0.0), и
+    /// доезжал ровно повтор. Гейт по «существует» превратил бы эту сцену из
+    /// дорогой в бесконечную. Застрявшую на нуле передачу повтор обязан
+    /// обгонять; уже качающую — не имеет смысла дублировать, обе делят один
+    /// эфир и обе замедляются.
+    ///
+    /// Остаточный случай — передача, вставшая ПОСЛЕ первой части, — ограничен
+    /// собственным watchdog'ом отправителя (`MAX_RETRIES` окон
+    /// `part_rtx_timeout`), а не этим гейтом.
+    pub fn has_progressing_outgoing_for_outbox(&self, outbox_id: i64) -> bool {
+        self.outgoing_ids
+            .iter()
+            .filter(|(_, (_, id))| *id == outbox_id)
+            .any(|(rh, _)| {
+                self.state
+                    .outgoing
+                    .get(rh)
+                    .is_some_and(|tx| tx.progress() > 0.0)
+            })
     }
 
     /// Слить все привязки исходящих Resource — для lifetime-sync при
@@ -711,6 +786,9 @@ impl ResourceLinkContext {
             }
         }
         out.proof_knocks = r.proof_knocks;
+        out.timeout_requests = r.timeout_requests;
+        out.gave_up = r.gave_up;
+        out.readvertised = r.readvertised;
         out
     }
 }
@@ -726,6 +804,13 @@ pub struct ResourceContextTick {
     pub failed: Vec<(String, i64)>,
     /// PKT-F1: стуки по молчащему proof'у, ушедшие этим тиком (метрика).
     pub proof_knocks: u64,
+    /// `PKT-F20`: REQ по таймауту (см. [`ResourceTick::timeout_requests`]).
+    pub timeout_requests: u64,
+    /// `PKT-F20`: входящие Resource'ы, сдавшиеся этим тиком (см.
+    /// [`ResourceTick::gave_up`]).
+    pub gave_up: u64,
+    /// `PKT-F20`: повторы ADV (см. [`ResourceTick::readvertised`]).
+    pub readvertised: u64,
 }
 
 #[cfg(test)]
@@ -1401,5 +1486,52 @@ mod tests {
             .expect("start_send");
         let got = pump(&mut a, &mut b, adv);
         assert_eq!(got, payload, "сжатый Resource собрался байт-в-байт");
+    }
+
+    /// `PKT-F20`: гейт delivery-тика различает «передача идёт» и «передача
+    /// объявлена, но стоит».
+    ///
+    /// Оба состояния снаружи выглядят одинаково — строка `in_flight`,
+    /// отправитель в карте, — но лечение у них противоположное. Идущую
+    /// дублировать вредно (обе копии делят один эфир, замер: девять копий и
+    /// ×4.3 эфира на теле 128 КБ). Стоящую дублировать НЕОБХОДИМО: замер
+    /// `attachment_e2e` показал первый Resource, за 240 с не отдавший ни одной
+    /// части, — там доезжал ровно повтор, и гейт по «существует» превратил бы
+    /// дорогую доставку в отсутствующую.
+    ///
+    /// Тест держит именно этот контраст: ДО первого REQ гейт обязан молчать,
+    /// ПОСЛЕ — держать.
+    #[test]
+    fn the_gate_holds_a_moving_transfer_and_lets_a_stalled_one_be_retried() {
+        let dk = [0x5Au8; 64];
+        let link_id = [0xC7u8; 16];
+        let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+
+        let payload: Vec<u8> = (0..4000u32).map(|x| (x % 251) as u8).collect();
+        let adv = a
+            .start_send_tracked(&payload, &[3, 1, 4, 1], &[5, 9, 2, 6], "snd-g1".into(), 77)
+            .expect("start_send_tracked");
+
+        assert!(
+            !a.has_progressing_outgoing_for_outbox(77),
+            "ADV отправлен, но ни одна часть не ушла — это НЕ движение, и \
+             delivery-тик обязан иметь право начать заново"
+        );
+
+        // Приёмник принимает объявление и просит первое окно ⇒ части поехали.
+        let r = b.on_link_packet(adv.0, &adv.1);
+        for (ctx, pl) in r.sends {
+            a.on_link_packet(ctx, &pl);
+        }
+
+        assert!(
+            a.has_progressing_outgoing_for_outbox(77),
+            "части пошли ⇒ вторая копия того же тела только поделила бы эфир"
+        );
+        assert!(
+            !a.has_progressing_outgoing_for_outbox(78),
+            "гейт обязан отвечать про СВОЮ строку очереди, а не про любую"
+        );
     }
 }

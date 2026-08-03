@@ -2055,6 +2055,41 @@ pub struct Metrics {
     /// хопам нечем ни подтвердить, ни опровергнуть: наружу истёкшее окно
     /// выглядит как «сообщение не дошло», ровно как потеря.
     pub link_proof_timeout: AtomicU64,
+    /// `PKT-F20`: `RESOURCE_REQ`, отправленные ПО ТАЙМАУТУ приёма — окно
+    /// `part_rtx_timeout` истекло без единой новой части.
+    ///
+    /// Зачем отдельно от [`Self::resource_rx_window_requests`]. На проводе оба
+    /// — один и тот же контекст 0x03, и классификатор `PktCtx` в min-sim их
+    /// складывает. Разделение отвечает на вопрос, который иначе не задать:
+    /// крупная передача дорога потому, что много ретрансмитов (тогда растёт
+    /// оконный счётчик), или потому, что она простаивает целыми окнами (тогда
+    /// растёт этот). Лечения у двух случаев разные.
+    pub resource_rx_timeout_requests: AtomicU64,
+    /// `PKT-F20`: `RESOURCE_REQ` по ХОДУ приёма — окно закрылось или пришёл
+    /// HMU-continuation. Это «здоровый» REQ: передача движется.
+    pub resource_rx_window_requests: AtomicU64,
+    /// `PKT-F20`: входящие Resource'ы, сдавшиеся по `MAX_RETRIES` (мы послали
+    /// `RESOURCE_RCL` и выбросили все принятые части). Сторона получателя.
+    pub resource_rx_gave_up: AtomicU64,
+    /// `PKT-F20`: сколько РАЗ мы начинали исходящий Resource под строку
+    /// очереди (`start_send_tracked`). Вместе с
+    /// [`Self::resource_tx_readvertised`] точно раскладывает `resource_adv` на
+    /// проводе: `adv = started + readvertised`. Без этого разложения ADV = 10
+    /// на одно сообщение читается двояко — то ли объявление повторяли, то ли
+    /// тело десять раз отправляли заново, а это разные дефекты.
+    pub resource_tx_started: AtomicU64,
+    /// `PKT-F20`: повторы ADV из `TxTick::Readvertise` (объявление не дошло,
+    /// передача ещё не начиналась). Вторая половина разложения выше.
+    pub resource_tx_readvertised: AtomicU64,
+    /// `PKT-F20`: НАШИ исходящие Resource'ы, убитые пришедшим `RESOURCE_RCL`.
+    /// Сторона отправителя, зеркало [`Self::resource_rx_gave_up`].
+    ///
+    /// Это и есть счётчик перезапусков: resume не существует, поэтому каждый
+    /// такой отказ означает, что тело поедет заново — новый `resource_random`,
+    /// новый resource-hash, новая карта map-хешей, все части с нуля.
+    /// Расхождение с парным счётчиком = RCL потерялся по дороге (он
+    /// «выстрелил и забыл», ретраев у него нет).
+    pub resource_tx_rejected: AtomicU64,
 }
 
 impl Metrics {
@@ -2088,6 +2123,12 @@ impl Metrics {
             pq_bundle_parts_discarded: self.pq_bundle_parts_discarded.load(Ordering::Relaxed),
             pq_bundle_parts_expected: self.pq_bundle_parts_expected.load(Ordering::Relaxed),
             link_proof_timeout: self.link_proof_timeout.load(Ordering::Relaxed),
+            resource_rx_timeout_requests: self.resource_rx_timeout_requests.load(Ordering::Relaxed),
+            resource_rx_window_requests: self.resource_rx_window_requests.load(Ordering::Relaxed),
+            resource_rx_gave_up: self.resource_rx_gave_up.load(Ordering::Relaxed),
+            resource_tx_rejected: self.resource_tx_rejected.load(Ordering::Relaxed),
+            resource_tx_started: self.resource_tx_started.load(Ordering::Relaxed),
+            resource_tx_readvertised: self.resource_tx_readvertised.load(Ordering::Relaxed),
         }
     }
 }
@@ -2124,6 +2165,14 @@ pub struct MetricsSnapshot {
     pub pq_bundle_parts_expected: u64,
     /// `PKT-F16` (см. одноимённое поле [`Metrics`]).
     pub link_proof_timeout: u64,
+    /// `PKT-F20` разложение Resource-REQ и перезапусков (см. одноимённые поля
+    /// [`Metrics`]).
+    pub resource_rx_timeout_requests: u64,
+    pub resource_rx_window_requests: u64,
+    pub resource_rx_gave_up: u64,
+    pub resource_tx_rejected: u64,
+    pub resource_tx_started: u64,
+    pub resource_tx_readvertised: u64,
 }
 
 #[derive(Clone)]
@@ -2182,6 +2231,52 @@ impl EventSink {
         if n > 0 {
             self.metrics
                 .resource_proof_knocks
+                .fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// `PKT-F20`: разложение Resource-REQ на «по таймауту» и «по ходу приёма»
+    /// плюс отказы обеих сторон. Один метод на весь набор: счётчики
+    /// снимаются в одних и тех же точках (tick драйвера и маршрутизация), и
+    /// раздельные вызовы только плодили бы шум на call-сайтах.
+    pub fn note_resource_arq(&self, timeout_requests: u64, window_requests: u64, gave_up: u64) {
+        if timeout_requests > 0 {
+            self.metrics
+                .resource_rx_timeout_requests
+                .fetch_add(timeout_requests, Ordering::Relaxed);
+        }
+        if window_requests > 0 {
+            self.metrics
+                .resource_rx_window_requests
+                .fetch_add(window_requests, Ordering::Relaxed);
+        }
+        if gave_up > 0 {
+            self.metrics
+                .resource_rx_gave_up
+                .fetch_add(gave_up, Ordering::Relaxed);
+        }
+    }
+
+    /// `PKT-F20`: наш исходящий Resource убит пришедшим `RESOURCE_RCL` ⇒
+    /// тело поедет заново целиком (resume нет).
+    pub fn note_resource_tx_rejected(&self) {
+        self.metrics
+            .resource_tx_rejected
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `PKT-F20`: начат исходящий Resource под строку очереди.
+    pub fn note_resource_tx_started(&self) {
+        self.metrics
+            .resource_tx_started
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `PKT-F20`: повторено объявление (`TxTick::Readvertise`).
+    pub fn note_resource_tx_readvertised(&self, n: u64) {
+        if n > 0 {
+            self.metrics
+                .resource_tx_readvertised
                 .fetch_add(n, Ordering::Relaxed);
         }
     }
@@ -3600,6 +3695,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     if let Some(sink) = &events_tx {
                                                         sink.note_resource_retransmits(rt.sends.len() as u64);
                                                         sink.note_resource_proof_knocks(rt.proof_knocks);
+                                                        // PKT-F20: из чего именно состоит этот повтор —
+                                                        // REQ по молчанию и отказы приёма. Оконные REQ
+                                                        // сюда не попадают по построению: их порождает
+                                                        // маршрутизация, а не тик.
+                                                        sink.note_resource_arq(
+                                                            rt.timeout_requests, 0, rt.gave_up,
+                                                        );
+                                                        sink.note_resource_tx_readvertised(
+                                                            rt.readvertised,
+                                                        );
                                                     }
                                                     for (ctx, payload) in rt.sends {
                                                         let pkt = DataPacket::new_for_link(*link_id, payload, ctx);
@@ -4693,6 +4798,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         if r.proof_echo {
                                                                             if let Some(sink) = &events_tx {
                                                                                 sink.note_resource_proof_echo();
+                                                                            }
+                                                                        }
+                                                                        // PKT-F20: оконные REQ рождаются здесь
+                                                                        // (ход приёма), таймаутные — в тике.
+                                                                        if let Some(sink) = &events_tx {
+                                                                            sink.note_resource_arq(
+                                                                                0, r.window_requests, 0,
+                                                                            );
+                                                                            if r.rejected_any {
+                                                                                sink.note_resource_tx_rejected();
                                                                             }
                                                                         }
                                                                         link_registry.note_inbound(
@@ -7454,7 +7569,21 @@ async fn delivery_tick<T: Transport>(
         // проверки каждый тик делал бы обречённый `outbox_get` и писал warn.
         // Сообщение при этом не теряется — уедет прямым повтором сохранённого
         // кадра, а плечо получит его после разблокировки.
-        let upload_in_flight = pending_uploads.values().any(|p| p.outbox_id == row.id);
+        // `PKT-F20`: «передача уже идёт» — это ДВА состояния, а не одно.
+        // `pending_uploads` покрывает только ожидание `LinkProof` (Link ещё не
+        // поднялся). Как только Link поднялся и Resource поехал, строка
+        // остаётся `in_flight`, но прежний гейт её уже не видит — и повтор ниже
+        // стартует ВТОРУЮ передачу того же тела поверх первой, не сняв первую.
+        //
+        // Замер (`long_body`, 128 КБ, одиночная отправка, 5 seed'ов): при
+        // передаче ~87 с и тике очереди 10 с счётчик начатых Resource'ов
+        // показывал **9 стартов на одно сообщение** при одном повторе
+        // объявления — то есть тело уезжало заново девять раз.
+        let resource_in_flight = resource_links
+            .values()
+            .any(|rctx| rctx.has_progressing_outgoing_for_outbox(row.id));
+        let upload_in_flight =
+            resource_in_flight || pending_uploads.values().any(|p| p.outbox_id == row.id);
         if row.attempts >= delivery.offline_handoff_after_attempts
             && !upload_in_flight
             && !store.is_locked()
@@ -7499,7 +7628,15 @@ async fn delivery_tick<T: Transport>(
         // 282 пересылки кадров давали ~6 доставок. Свежее шифрование всегда
         // попадает в голову ratchet'а. Кадр остаётся запасным путём для
         // запертого ключа — там перешифровать нечем.
-        let can_reencrypt = !store.is_locked() && registry.is_established(&row.dest_hash);
+        //
+        // `PKT-F20`: но не поверх уже идущей передачи. Перешифровать имеет
+        // смысл, когда прежняя попытка кончилась; пока Resource качает части,
+        // вторая копия не ускоряет доставку, а делит с первой один и тот же
+        // эфир — и обе замедляются. Строку при этом НЕ трогаем: она остаётся
+        // `in_flight`, и как только передача завершится или провалится, этот
+        // же тик отработает её обычным порядком.
+        let can_reencrypt =
+            !store.is_locked() && registry.is_established(&row.dest_hash) && !resource_in_flight;
         if can_reencrypt {
             let (st, reg) = reencrypt_and_send_queued(
                 clock,
@@ -8169,6 +8306,15 @@ async fn handle_send_secure<T: Transport>(
             };
             match started {
                 Ok(a) => {
+                    // PKT-F20: считаем только успешный старт — тогда
+                    // `resource_adv` на проводе раскладывается без остатка на
+                    // «начали передачу» + «повторили объявление». Неудачные
+                    // collision-заходы ADV не порождают и в разложение не идут.
+                    if outbox_id.is_some() {
+                        if let Some(sink) = events_tx {
+                            sink.note_resource_tx_started();
+                        }
+                    }
                     adv = Some(a);
                     break;
                 }
