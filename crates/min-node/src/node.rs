@@ -7583,9 +7583,15 @@ async fn delivery_tick<T: Transport>(
         // передаче ~87 с и тике очереди 10 с счётчик начатых Resource'ов
         // показывал **9 стартов на одно сообщение** при одном повторе
         // объявления — то есть тело уезжало заново девять раз.
+        //
+        // `PKT-F21`: предикат — «передача существует», а не «движется». Вторая
+        // формулировка была компенсацией за дефект в ветке прямого повтора ниже
+        // (кадр в 200 КБ уходил одним Link-пакетом и рвал соединение) и стоила
+        // лишней полной копии тела на КАЖДОЕ сообщение — окно между ADV и первым
+        // REQ ненулевое всегда, и тик, попавший в него, начинал вторую передачу.
         let resource_in_flight = resource_links
             .values()
-            .any(|rctx| rctx.has_progressing_outgoing_for_outbox(row.id));
+            .any(|rctx| rctx.has_outgoing_for_outbox(row.id));
         let upload_in_flight =
             resource_in_flight || pending_uploads.values().any(|p| p.outbox_id == row.id);
         if row.attempts >= delivery.offline_handoff_after_attempts
@@ -7690,21 +7696,49 @@ async fn delivery_tick<T: Transport>(
             } else {
                 None
             };
+            // `PKT-F21`: повтор обязан выбирать транспорт по тем же правилам,
+            // что первая отправка. Сохранённый кадр — это MLS-шифротекст ЦЕЛОГО
+            // тела, и у длинного тела первая попытка уже увела его в Resource
+            // (`PKT-F12-mtu-policy`). Здесь эта развилки нет, поэтому до правки
+            // повтор слал те же сотни килобайт ОДНИМ Link-пакетом.
+            //
+            // Замер, которым это вскрылось (`attachment_e2e`, 200 КБ, гейт
+            // `PKT-F20` в варианте «передача существует»): кадр 200 358 Б при
+            // бюджете 475 уходил в `broadcast`, и через 4 мс ОБА loopback-TCP
+            // соединения рвались — вместе с ними умирала идущая Resource-
+            // передача, которую этот же гейт и оберегал. Наружу это выглядело
+            // как «первая передача встала на нуле» (заведено как `PKT-F21`), а
+            // на деле её убивал повтор из этой ветки.
+            //
+            // Отказ здесь ничего не теряет: строка остаётся в очереди, и её
+            // возьмёт `reencrypt_and_send_queued`, как только освободится
+            // Resource-плечо (либо DEK разблокируется). Пересылать нечем — не то
+            // же самое, что «не доставлено»; приговор по-прежнему выносит TTL.
             if let Some(r) = resend {
-                let wire = crate::sender::build_ratchet_datapacket(
+                match crate::sender::build_ratchet_datapacket_checked(
                     &r.frame,
                     &r.link_id,
                     r.my_dir,
                     r.flags,
                     &r.link_key,
-                );
-                transport.broadcast(wire).await;
-                debug!(
-                    outbox_id = row.id,
-                    peer = %hex::encode(row.dest_hash),
-                    attempts = row.attempts,
-                    "MSGR-DELIVERY: повтор отправки",
-                );
+                ) {
+                    Ok(wire) => {
+                        transport.broadcast(wire).await;
+                        debug!(
+                            outbox_id = row.id,
+                            peer = %hex::encode(row.dest_hash),
+                            attempts = row.attempts,
+                            "MSGR-DELIVERY: повтор отправки",
+                        );
+                    }
+                    Err(e) => debug!(
+                        error = %e,
+                        outbox_id = row.id,
+                        peer = %hex::encode(row.dest_hash),
+                        "PKT-F21: сохранённый кадр принадлежит Resource-пути — \
+                         повтор одним пакетом отменён",
+                    ),
+                }
             } else if !registry.is_established(&row.dest_hash)
                 && !needs_establish.contains(&row.dest_hash)
             {

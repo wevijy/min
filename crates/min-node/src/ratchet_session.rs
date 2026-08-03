@@ -155,6 +155,20 @@ pub fn is_ratchet_context(ctx: u8) -> bool {
 /// 256-е сообщение не в ту ветку (`BUG-ENVELOPE-PREFIX-COLLISION`). Поэтому
 /// демукс на приёме решает КОНТЕКСТ — Link, на котором стоит established
 /// MLS-сессия с этим пиром, — а тег лишь подтверждает форму.
+/// `PKT-F21`: замеренный ПОТОЛОК накладных MLS-app-сообщения (`encrypt_app`)
+/// над открытым LXMF-wire — то есть насколько шифротекст длиннее тела.
+///
+/// Число замерено, а не выведено, и держится тестом
+/// `secure_path_overhead_is_measured` (там же раскладка на 206 Б всего
+/// secure-пакета: Link-заголовок + конверт + эти 145..146 Б MLS). Берётся
+/// верхняя граница диапазона: колеблется он на 1 Б от varint'а длины, и
+/// занижение превратило бы точную границу в редкий ложный отказ.
+///
+/// Единственный читатель — [`crate::sender::SECURE_RETRY_FRAME_MAX`]: повтору
+/// из delivery-тика достаётся уже шифротекст, а решение «одним пакетом или
+/// Resource'ом» первая отправка принимала по открытому телу.
+pub const MLS_APP_OVERHEAD_MAX: usize = 146;
+
 pub const SECURE_RESOURCE_PREFIX: u8 = 0xC5;
 
 /// Версия обёртки [`SECURE_RESOURCE_PREFIX`]. Версия, а не флаг: сменится
@@ -3172,6 +3186,10 @@ mod tests {
         // Из чего они складываются — не гадаем, а раскладываем.
         let non_mls = mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD;
         assert_eq!((min_ovh - non_mls, max_ovh - non_mls), (145, 146), "MLS");
+        // `PKT-F21`: константа, по которой повтор отличает «кадр ещё мог уехать
+        // одним пакетом» от «этот кадр везли Resource'ом», — это ВЕРХНЯЯ граница
+        // того же замера, а не отдельное число.
+        assert_eq!(max_ovh - non_mls, MLS_APP_OVERHEAD_MAX);
 
         // Приговор: гейт тела в 440 Б выводит отрелеенный пакет за MTU.
         let relayed_at_gate = crate::sender::SECURE_BODY_LXMF_MAX + max_ovh + mtu::RELAY_GROWTH;
