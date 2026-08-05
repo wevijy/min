@@ -29,6 +29,7 @@ import org.min.android.ui.applock.AppLockSettingsScreen
 import org.min.android.ui.backup.BackupSettingsScreen
 import org.min.android.ui.backup.RecoveryBackupSettingsScreen
 import org.min.android.ui.blocked.BlockedContactsScreen
+import org.min.android.ui.nfc.NfcExchangeScreen
 import org.min.android.ui.privacy.PrivacySettingsScreen
 import org.min.android.ui.recovery.RecoverySettingsScreen
 import org.min.android.ui.rosters.RosterViewScreen
@@ -57,6 +58,7 @@ object Routes {
     const val VERIFY = "verify" // verify/{hash}/{name}
     const val GROUPS = "groups" // GROUP-FS F11: MLS-группы (отдельно от ROSTERS)
     const val GROUP_CHAT = "group_chat" // F11-S5: group_chat/{gid}/{name}
+    const val NFC = "nfc" // ONBOARD-1-NFC: обмен визитками по касанию
 }
 
 /**
@@ -148,7 +150,18 @@ fun MinNavGraph(
             }
         }
         composable(Routes.IDENTITY) {
-            IdentityScreen(onBack = { navController.popBackStack() })
+            IdentityScreen(
+                onBack = { navController.popBackStack() },
+                onOpenNfc = { navController.navigate(Routes.NFC) },
+            )
+        }
+        composable(Routes.NFC) {
+            NfcExchangeScreen(
+                onBack = { navController.popBackStack() },
+                onOpenChat = { hash, name ->
+                    navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}")
+                },
+            )
         }
         composable(Routes.APPLOCK) {
             AppLockSettingsScreen(onBack = { navController.popBackStack() })

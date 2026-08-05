@@ -67,6 +67,7 @@ import org.min.android.ui.theme.minColors
 @Composable
 fun IdentityScreen(
     onBack: () -> Unit,
+    onOpenNfc: () -> Unit,
     vm: IdentityViewModel = viewModel(),
 ) {
     val ui by vm.state.collectAsState()
@@ -97,6 +98,7 @@ fun IdentityScreen(
                     renameState = renameState,
                     onRename = { vm.renameProfile(it) },
                     onDismissRename = { vm.dismissRename() },
+                    onOpenNfc = onOpenNfc,
                 )
             }
         }
@@ -110,6 +112,7 @@ private fun IdentityBody(
     renameState: RenameUi,
     onRename: (String) -> Unit,
     onDismissRename: () -> Unit,
+    onOpenNfc: () -> Unit,
 ) {
     // FT-2(a): scan-QR уводит в внешнюю CaptureActivity → MainActivity может
     // быть пересоздан («Don't keep activities»/memory-pressure), и обычный
@@ -318,8 +321,30 @@ private fun IdentityBody(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+            // ONBOARD-1-NFC: отдельный composable, а не ещё один блок здесь —
+            // `IdentityBody` и без того близко к dex-лимиту в 256 регистров.
+            NfcEntryButton(onClick = onOpenNfc)
         }
         Spacer(Modifier.height(20.dp))
+    }
+}
+
+/**
+ * ONBOARD-1-NFC: вход в обмен по касанию. Рядом с QR намеренно — это тот же
+ * жест знакомства, только несущий визитку целиком (QR потолок ёмкости не
+ * пускает: полный бандл 6915 Б против 2953 Б у QR v40).
+ */
+@Composable
+private fun NfcEntryButton(onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+    ) {
+        Text(
+            stringResource(R.string.nfc_title),
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 

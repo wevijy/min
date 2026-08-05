@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ONBOARD-1-NFC: AID нашей «карты-визитки».
+
+  F0 4D 49 4E 43 41 52 44 = 'F0' + "MINCARD". Первый ниббл F — proprietary-
+  диапазон ISO 7816-5, регистрации RID не требует.
+
+  category="other": визитка не платёжный инструмент, в payment-категорию ей
+  нельзя (там AID выбирается «картой по умолчанию» и конкурирует с кошельками).
+-->
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/nfc_service_description"
+    android:requireDeviceUnlock="true">
+    <aid-group
+        android:category="other"
+        android:description="@string/nfc_aid_group_description">
+        <aid-filter android:name="F04D494E43415244" />
+    </aid-group>
+</host-apdu-service>

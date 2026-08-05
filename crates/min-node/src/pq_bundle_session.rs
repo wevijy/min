@@ -406,6 +406,189 @@ pub enum BundleBindError {
     Store(String),
 }
 
+// ---------------------------------------------------------------------------
+// ONBOARD-1-NFC: визитка «в один носитель»
+// ---------------------------------------------------------------------------
+
+/// Магический байт визитки. Продолжает ряд `0xC2` (запрос) / `0xC3` (часть А) /
+/// `0xC4` (часть Б), но НА ПРОВОД НЕ ВЫХОДИТ: это контейнер для носителя
+/// (NFC, файл, ссылка), а не пакет Reticulum.
+pub const INTRO_CARD_MAGIC: u8 = 0xC5;
+
+/// Версия контейнера визитки.
+pub const INTRO_CARD_VER: u8 = 1;
+
+/// Потолок display-имени в визитке. Имя НЕ входит в проверяемый материал
+/// (`name_hash` частей А/Б — это хеш аспектов destination, а не имени
+/// пользователя) ⇒ оно ровно так же непроверяемо, как `name=` в контакт-QR.
+/// Потолок нужен, чтобы размер визитки был ограничен сверху.
+pub const INTRO_CARD_NAME_MAX: usize = 64;
+
+/// Длина визитки без хвоста имени: magic ‖ ver ‖ адрес ‖ core ‖ А ‖ Б ‖ name_len.
+pub const INTRO_CARD_FIXED_LEN: usize = 1
+    + 1
+    + ADDRESS_LEN
+    + min_identity::CORE_PUBLIC_LEN
+    + PQ_BUNDLE_PART_A_WIRE_LEN
+    + PQ_BUNDLE_PART_B_WIRE_LEN
+    + 1;
+
+/// Результат приёма визитки.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntroCardBound {
+    /// Адрес пира — тот, что визитка сама и доказывает.
+    pub dest_hash: [u8; ADDRESS_LEN],
+    /// Непроверяемая UI-метка из визитки (может быть пустой).
+    pub display_name: String,
+}
+
+#[derive(Debug, Error)]
+pub enum IntroCardError {
+    #[error("визитка не разобрана: {0}")]
+    Malformed(String),
+    /// Core-ключи в визитке не сходятся с её же адресом. Единственное, что
+    /// делает визитку самопроверяемой: подменить ключи, сохранив адрес, нельзя.
+    #[error("визитка отвергнута: {0}")]
+    Verify(PqBundleError),
+    #[error("persist не удался: {0}")]
+    Store(String),
+}
+
+/// Собрать СВОЮ визитку целиком: адрес, core-ключи, часть А и часть Б.
+///
+/// Зачем всё в одном: части А/Б самопроверяемы только против адреса И
+/// core-ключей, а у того, кто видит нас впервые, ни того ни другого нет. По
+/// эфиру core-ключи приезжают отдельным announce (187 Б), и разделение там
+/// оправдано — экономит эфир. У носителя вроде NFC потолка ёмкости нет, и
+/// разделение превратилось бы в требование «сначала дождись announce».
+///
+/// Пре-ключ и freshness берутся здесь же, а не приходят аргументами: у
+/// носителя нет фазы «пока Link жив», отдать неверный чужой пре-ключ было бы
+/// нечем поймать, а деривация детерминирована из seed'а identity.
+pub fn build_own_intro_card(
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+    display_name: &str,
+) -> Vec<u8> {
+    let (_dk, mlkem_prekey) =
+        min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
+    let freshness = crate::handlers::generate_random_hash();
+
+    // Имя режется по ГРАНИЦЕ СИМВОЛА, а не по байту: обрыв внутри UTF-8
+    // последовательности сделал бы визитку неразбираемой на приёме.
+    let mut name = String::new();
+    for ch in display_name.chars() {
+        if name.len() + ch.len_utf8() > INTRO_CARD_NAME_MAX {
+            break;
+        }
+        name.push(ch);
+    }
+
+    let mut out = Vec::with_capacity(INTRO_CARD_FIXED_LEN + name.len());
+    out.push(INTRO_CARD_MAGIC);
+    out.push(INTRO_CARD_VER);
+    out.extend_from_slice(&my_dest.hash);
+    out.extend_from_slice(&me.public().to_bytes());
+    out.extend_from_slice(&build_own_part_a(me, my_dest));
+    out.extend_from_slice(&build_own_part_b(me, my_dest, &mlkem_prekey, freshness));
+    out.push(name.len() as u8);
+    out.extend_from_slice(name.as_bytes());
+    out
+}
+
+/// Проверить визитку и положить пира в `known_destinations` — вместе с
+/// офлайновым пре-ключом.
+///
+/// Проверка ровно та же, что на проводе, и в том же порядке: часть А сверяется
+/// с адресом визитки, часть Б — с уже привязанной личностью. Разница лишь в
+/// том, что core-ключи берутся из самой визитки, а не из `path_table` —
+/// подставить их нельзя, адрес пересчитывается из них же.
+pub fn bind_verified_intro_card(
+    raw: &[u8],
+    store: &min_store::Store,
+    now_ms: i64,
+) -> Result<IntroCardBound, IntroCardError> {
+    if raw.len() < INTRO_CARD_FIXED_LEN {
+        return Err(IntroCardError::Malformed(format!(
+            "визитка короче {INTRO_CARD_FIXED_LEN} Б (получено {})",
+            raw.len()
+        )));
+    }
+    if raw[0] != INTRO_CARD_MAGIC {
+        return Err(IntroCardError::Malformed(format!(
+            "чужой magic 0x{:02x}",
+            raw[0]
+        )));
+    }
+    if raw[1] != INTRO_CARD_VER {
+        return Err(IntroCardError::Malformed(format!(
+            "версия {} не поддерживается",
+            raw[1]
+        )));
+    }
+
+    let mut cur = 2;
+    let mut dest_hash = [0u8; ADDRESS_LEN];
+    dest_hash.copy_from_slice(&raw[cur..cur + ADDRESS_LEN]);
+    cur += ADDRESS_LEN;
+
+    let core = PublicIdentity::from_bytes(&raw[cur..cur + min_identity::CORE_PUBLIC_LEN])
+        .map_err(|e| IntroCardError::Malformed(format!("core-ключи: {e}")))?;
+    cur += min_identity::CORE_PUBLIC_LEN;
+
+    let part_a_raw = &raw[cur..cur + PQ_BUNDLE_PART_A_WIRE_LEN];
+    cur += PQ_BUNDLE_PART_A_WIRE_LEN;
+    let part_b_raw = &raw[cur..cur + PQ_BUNDLE_PART_B_WIRE_LEN];
+    cur += PQ_BUNDLE_PART_B_WIRE_LEN;
+
+    let name_len = raw[cur] as usize;
+    cur += 1;
+    if raw.len() != cur + name_len {
+        return Err(IntroCardError::Malformed(format!(
+            "хвост имени {name_len} Б не сходится с длиной визитки {}",
+            raw.len()
+        )));
+    }
+    let display_name = String::from_utf8(raw[cur..cur + name_len].to_vec())
+        .map_err(|e| IntroCardError::Malformed(format!("имя не UTF-8: {e}")))?;
+
+    let part_a = PqBundlePartA::from_bytes(part_a_raw).map_err(IntroCardError::Verify)?;
+    let bound = part_a
+        .verify(&dest_hash, &core)
+        .map_err(IntroCardError::Verify)?;
+
+    let part_b = PqBundlePartB::from_bytes(part_b_raw).map_err(IntroCardError::Verify)?;
+    let prekey = part_b
+        .verify(&dest_hash, &bound)
+        .map_err(IntroCardError::Verify)?;
+
+    // Одна запись, а не две: обе части проверены до записи, поэтому
+    // промежуточного состояния «личность есть, пре-ключа нет» тут не бывает.
+    // Существующие next_hop/hops сохраняются — визитка про маршрут не знает.
+    let row = store
+        .known_dest_get(dest_hash)
+        .map_err(|e| IntroCardError::Store(e.to_string()))?;
+    let (next_hop, hops) = match &row {
+        Some(r) => (r.next_hop, r.hops),
+        None => (None, 0),
+    };
+    store
+        .known_dest_upsert(&min_store::known_dest::KnownDest {
+            dest_hash,
+            identity_pub: bound.stored_bytes(),
+            next_hop,
+            hops,
+            last_seen_ms: now_ms,
+            mlkem_prekey: Some(prekey.to_vec()),
+        })
+        .map_err(|e| IntroCardError::Store(e.to_string()))?;
+
+    Ok(IntroCardBound {
+        dest_hash,
+        display_name,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,5 +858,155 @@ mod tests {
         assert!(!is_pq_bundle_part_a_payload(&wrong_tag));
 
         assert!(!is_pq_bundle_part_a_payload(&[]));
+    }
+
+    // -- ONBOARD-1-NFC ------------------------------------------------------
+
+    impl Peer {
+        fn card(&self, name: &str) -> Vec<u8> {
+            build_own_intro_card(&self.priv_id, &self.dest, name)
+        }
+    }
+
+    /// Визитка знакомит с НУЛЯ: пира нет ни в сторе, ни в path-table, а после
+    /// приёма он сразу и проверяемый (часть А), и офлайн-адресуемый (часть Б).
+    /// По эфиру такого не бывает — там сперва нужен announce с core-ключами.
+    #[test]
+    fn intro_card_binds_a_stranger_in_one_step() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let p = peer();
+        assert!(store.known_dest_get(p.dest.hash).unwrap().is_none());
+
+        let bound = bind_verified_intro_card(&p.card("Аня"), &store, 9_000).unwrap();
+        assert_eq!(bound.dest_hash, p.dest.hash);
+        assert_eq!(bound.display_name, "Аня");
+
+        let row = store.known_dest_get(p.dest.hash).unwrap().unwrap();
+        assert!(row.is_pq_bound());
+        assert_eq!(row.mlkem_prekey.as_deref(), Some(&p.prekey[..]));
+        assert_eq!(row.last_seen_ms, 9_000);
+    }
+
+    /// Уже известный маршрут визитка не затирает — она про маршрут не знает.
+    #[test]
+    fn intro_card_keeps_known_route() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let p = peer();
+        seed_core_only(&store, &mut table, &p, 3);
+
+        bind_verified_intro_card(&p.card(""), &store, 9_000).unwrap();
+
+        let row = store.known_dest_get(p.dest.hash).unwrap().unwrap();
+        assert_eq!(row.next_hop, Some([0x42; ADDRESS_LEN]));
+        assert_eq!(row.hops, 3);
+    }
+
+    /// Единственное, на чём держится самопроверяемость визитки: подменить
+    /// core-ключи, сохранив адрес, нельзя — адрес пересчитывается из них.
+    #[test]
+    fn intro_card_with_swapped_core_keys_is_rejected() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let victim = peer();
+        let attacker = peer();
+
+        let mut forged = victim.card("Аня");
+        let core_at = 2 + ADDRESS_LEN;
+        forged[core_at..core_at + min_identity::CORE_PUBLIC_LEN]
+            .copy_from_slice(&attacker.priv_id.public().to_bytes());
+
+        assert!(matches!(
+            bind_verified_intro_card(&forged, &store, 9_000),
+            Err(IntroCardError::Verify(PqBundleError::AddressMismatch))
+        ));
+        assert!(store.known_dest_get(victim.dest.hash).unwrap().is_none());
+    }
+
+    /// Часть Б от ДРУГОГО пира не проходит: подпись коммитит к адресу.
+    #[test]
+    fn intro_card_with_foreign_prekey_is_rejected() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let victim = peer();
+        let attacker = peer();
+
+        let mut forged = victim.card("Аня");
+        let b_at = 2 + ADDRESS_LEN + min_identity::CORE_PUBLIC_LEN + PQ_BUNDLE_PART_A_WIRE_LEN;
+        forged[b_at..b_at + PQ_BUNDLE_PART_B_WIRE_LEN].copy_from_slice(&attacker.part_b_wire());
+
+        assert!(matches!(
+            bind_verified_intro_card(&forged, &store, 9_000),
+            Err(IntroCardError::Verify(_))
+        ));
+        assert!(store.known_dest_get(victim.dest.hash).unwrap().is_none());
+    }
+
+    /// Обрыв носителя не должен выглядеть как валидная визитка. Проверяем
+    /// КАЖДЫЙ префикс, а не только «на байт короче»: у NFC ровно так и рвётся —
+    /// на произвольном чанке.
+    #[test]
+    fn every_truncation_of_a_card_is_rejected() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let p = peer();
+        let card = p.card("Аня");
+
+        for cut in 0..card.len() {
+            assert!(
+                bind_verified_intro_card(&card[..cut], &store, 9_000).is_err(),
+                "префикс длины {cut} принят как целая визитка"
+            );
+        }
+        assert!(bind_verified_intro_card(&card, &store, 9_000).is_ok());
+    }
+
+    /// Лишний хвост — тоже отказ: длина визитки задана её же полями.
+    #[test]
+    fn trailing_garbage_is_rejected() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let p = peer();
+        let mut card = p.card("Аня");
+        card.push(0xFF);
+
+        assert!(matches!(
+            bind_verified_intro_card(&card, &store, 9_000),
+            Err(IntroCardError::Malformed(_))
+        ));
+    }
+
+    /// Имя режется по границе символа: обрыв внутри UTF-8 сделал бы визитку
+    /// неразбираемой на приёме, а не просто уродливой.
+    #[test]
+    fn long_name_is_cut_on_a_char_boundary() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let p = peer();
+        // Кириллица = 2 байта на символ ⇒ 40 символов = 80 Б > потолка 64.
+        let long: String = "я".repeat(40);
+
+        let card = p.card(&long);
+        assert_eq!(card.len(), INTRO_CARD_FIXED_LEN + 64);
+
+        let bound = bind_verified_intro_card(&card, &store, 9_000).unwrap();
+        assert_eq!(bound.display_name, "я".repeat(32));
+    }
+
+    /// Чужой контейнер не принимается по magic/версии — визитка не должна
+    /// молча съедать, например, голую часть А.
+    #[test]
+    fn foreign_container_is_rejected_by_magic_and_version() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let p = peer();
+
+        let mut wrong_magic = p.card("");
+        wrong_magic[0] = PQ_BUNDLE_PART_A_PREFIX;
+        assert!(matches!(
+            bind_verified_intro_card(&wrong_magic, &store, 9_000),
+            Err(IntroCardError::Malformed(_))
+        ));
+
+        let mut wrong_ver = p.card("");
+        wrong_ver[1] = INTRO_CARD_VER + 1;
+        assert!(matches!(
+            bind_verified_intro_card(&wrong_ver, &store, 9_000),
+            Err(IntroCardError::Malformed(_))
+        ));
     }
 }

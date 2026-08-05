@@ -495,4 +495,26 @@
     <string name="new_conv_group_sub">Приватная группа: пишут все, сквозное шифрование</string>
     <string name="new_conv_channel_title">Новый канал</string>
     <string name="new_conv_channel_sub">Канал: пишет владелец — подписчики читают</string>
+
+    <!-- ONBOARD-1-NFC: обмен визитками по касанию -->
+    <string name="nfc_service_description">Визитка Min</string>
+    <string name="nfc_aid_group_description">Обмен визиткой Min по касанию</string>
+    <string name="nfc_title">Обмен по касанию</string>
+    <string name="nfc_intro">Касание передаёт визитку целиком: адрес, ключи и офлайновый пре-ключ. После этого можно писать, даже когда разошлись. QR передаёт меньше — по нему ключи дотягиваются, только пока вы рядом.</string>
+    <string name="nfc_role_hint">Один показывает, другой считывает — как с QR. Оба экрана должны быть включены и разблокированы.</string>
+    <string name="nfc_show">Показать</string>
+    <string name="nfc_read">Считать</string>
+    <string name="nfc_showing">Приложите телефон друга к своему.</string>
+    <string name="nfc_reading">Приложите свой телефон к телефону друга.</string>
+    <string name="nfc_stop">Остановить</string>
+    <string name="nfc_reading_progress">Считано %1$d из %2$d</string>
+    <string name="nfc_no_hardware">На этом устройстве нет NFC. Знакомьтесь через QR-код.</string>
+    <string name="nfc_disabled">NFC выключен. Включите его в настройках системы.</string>
+    <string name="nfc_open_settings">Настройки NFC</string>
+    <string name="nfc_added">Контакт добавлен: %1$s</string>
+    <string name="nfc_err_not_armed">Друг ещё не нажал «Показать».</string>
+    <string name="nfc_err_not_ours">Это не визитка Min.</string>
+    <string name="nfc_err_interrupted">Касание прервалось. Приложите ещё раз и подержите.</string>
+    <string name="nfc_err_rejected">Визитка не прошла проверку — ключи не сходятся с адресом.</string>
+    <string name="nfc_err_export">Не удалось собрать визитку.</string>
 </resources>

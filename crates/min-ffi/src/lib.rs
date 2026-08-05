@@ -659,6 +659,19 @@ pub struct IdentityPublicKeys {
     pub x25519_pub: Vec<u8>,
 }
 
+/// ONBOARD-1-NFC: что дала принятая визитка. Пир к этому моменту уже лежит в
+/// `known_destinations` — проверенным и с офлайновым пре-ключом.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct IntroCardPeer {
+    /// LXMF-адрес пира: 48 hex-символов (24 байта, `ADDRESS_LEN`).
+    /// Визитка его не «сообщает», а ДОКАЗЫВАЕТ — ключи в ней пересчитываются
+    /// в этот адрес, иначе приём отвергается.
+    pub dest_hash_hex: String,
+    /// Непроверяемая UI-метка из визитки (может быть пустой) — ровно того же
+    /// сорта, что `name=` в контакт-QR. Именем адрес не подтверждается.
+    pub display_name: String,
+}
+
 /// SEC-BLE: domain-separator для challenge-response подписи.
 /// Bind sig к min/BLE/v1 контексту — чтобы подпись с этого канала нельзя
 /// было воспроизвести как валидную в любом другом протоколе, где Ed25519
@@ -2037,6 +2050,64 @@ impl NodeApi {
         Ok(IdentityPublicKeys {
             ed25519_pub: pub_id.sign_pub_bytes().to_vec(),
             x25519_pub: pub_id.encryption_pub_bytes().to_vec(),
+        })
+    }
+
+    /// ONBOARD-1-NFC: собрать СВОЮ визитку для носителя «из рук в руки».
+    ///
+    /// В ней всё, чем знакомство и является: адрес, core-ключи, часть А
+    /// (адрес становится проверяемым) и часть Б (офлайновый пре-ключ). По
+    /// эфиру это едет тремя разными путями и в разное время — часть Б только
+    /// от ЖИВОГО пира; у носителя без потолка ёмкости делить нечего.
+    ///
+    /// `display_name` — непроверяемая UI-метка (как `name=` в контакт-QR),
+    /// режется до 64 Б по границе символа. Байты визитки НЕ секретны: это
+    /// публичный материал, тот же, что уходит по запросу бандла.
+    ///
+    /// Узел для вызова не нужен — читается только identity-файл.
+    pub fn intro_card_export(
+        &self,
+        identity: String,
+        display_name: String,
+    ) -> Result<Vec<u8>, FfiError> {
+        let path = self.identity_path(&identity)?;
+        if !path.exists() {
+            return Err(FfiError::NotFound(identity));
+        }
+        let id = self.read_identity(&path)?;
+        let dest = Destination::single_input(&id.public(), LXMF_APP, LXMF_ASPECTS)
+            .map_err(|e| FfiError::Identity(format!("lxmf destination: {e}")))?;
+        Ok(min_node::pq_bundle_session::build_own_intro_card(
+            &id,
+            &dest,
+            &display_name,
+        ))
+    }
+
+    /// ONBOARD-1-NFC: принять визитку пира — проверить и положить в
+    /// `known_destinations` вместе с офлайновым пре-ключом.
+    ///
+    /// Отказ (`InvalidArgument`) означает «эти байты не визитка ЭТОГО адреса»
+    /// и ничего не пишет: и часть А, и часть Б сверяются с адресом ДО записи.
+    /// Запись видна живому узлу сразу — `known_destinations` он читает по
+    /// требованию, а не кеширует на старте.
+    ///
+    /// Возвращает адрес пира (48 hex-символов) и его непроверяемую метку.
+    pub fn intro_card_import(
+        &self,
+        identity: String,
+        card: Vec<u8>,
+    ) -> Result<IntroCardPeer, FfiError> {
+        let store = self.open_store(&identity)?;
+        let bound = min_node::pq_bundle_session::bind_verified_intro_card(
+            &card,
+            &store,
+            current_time_ms(),
+        )
+        .map_err(|e| FfiError::InvalidArgument(e.to_string()))?;
+        Ok(IntroCardPeer {
+            dest_hash_hex: hex::encode(bound.dest_hash),
+            display_name: bound.display_name,
         })
     }
 

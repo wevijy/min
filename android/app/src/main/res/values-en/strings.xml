@@ -490,4 +490,26 @@
     <string name="new_conv_group_sub">Private group: everyone posts, end-to-end encrypted</string>
     <string name="new_conv_channel_title">New channel</string>
     <string name="new_conv_channel_sub">Channel: owner posts, subscribers read</string>
+
+    <!-- ONBOARD-1-NFC: tap-to-exchange contact cards -->
+    <string name="nfc_service_description">Min contact card</string>
+    <string name="nfc_aid_group_description">Exchange a Min contact card by tapping</string>
+    <string name="nfc_title">Tap to exchange</string>
+    <string name="nfc_intro">A tap carries the whole card: address, keys and the offline pre-key. After that you can write even once you part. QR carries less — over QR the keys are only pulled while you are still nearby.</string>
+    <string name="nfc_role_hint">One shows, the other reads — same as with QR. Both screens must be on and unlocked.</string>
+    <string name="nfc_show">Show</string>
+    <string name="nfc_read">Read</string>
+    <string name="nfc_showing">Hold your friend\'s phone against yours.</string>
+    <string name="nfc_reading">Hold your phone against your friend\'s.</string>
+    <string name="nfc_stop">Stop</string>
+    <string name="nfc_reading_progress">Read %1$d of %2$d</string>
+    <string name="nfc_no_hardware">This device has no NFC. Use a QR code instead.</string>
+    <string name="nfc_disabled">NFC is off. Turn it on in system settings.</string>
+    <string name="nfc_open_settings">NFC settings</string>
+    <string name="nfc_added">Contact added: %1$s</string>
+    <string name="nfc_err_not_armed">Your friend has not tapped “Show” yet.</string>
+    <string name="nfc_err_not_ours">That is not a Min card.</string>
+    <string name="nfc_err_interrupted">The tap was interrupted. Tap again and hold.</string>
+    <string name="nfc_err_rejected">The card failed verification — its keys do not match its address.</string>
+    <string name="nfc_err_export">Could not build your card.</string>
 </resources>
