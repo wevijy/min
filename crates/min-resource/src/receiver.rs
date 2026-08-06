@@ -551,7 +551,7 @@ impl ResourceReceiver {
             self.failed = true;
             return RxTick::Failed;
         }
-        self.tick_deadline = Some(now + PART_RTX_TIMEOUT);
+        self.tick_deadline = Some(now + self.part_rtx_timeout);
         self.tick_marker = self.progress_marker;
         // карта могла быть исчерпана с потерянным HMU — снять флаг,
         // чтобы re-request заново попросил continuation/недостающее.
@@ -841,6 +841,61 @@ mod tests {
             (PART_RTX_TIMEOUT / LINK_WATCHDOG_MAX_SLEEP).ceil() * LINK_WATCHDOG_MAX_SLEEP,
             "раздутие = округление вверх до кратного периоду драйвера"
         );
+    }
+
+    /// `PKT-F17` G3: измеренный RTT обязан держаться и на retry-пути.
+    ///
+    /// Дефект, который тест закрывает: продление дедлайна ПОСЛЕ тишины брало
+    /// константу [`PART_RTX_TIMEOUT`] (6 с), тогда как первичная установка и
+    /// продление-по-прогрессу брали адаптивный `self.part_rtx_timeout`. То
+    /// есть RTT-адаптация (`RNS-C2-S3b`) жила ровно одно окно и молча
+    /// испарялась там, где она нужнее всего — в ARQ по потере.
+    ///
+    /// Меряем интервалы между пере-запросами, а не «Request пришёл»: наличие
+    /// пере-запроса дефект не различает (он был и до фикса), различает его
+    /// только ПЕРИОД.
+    #[test]
+    fn measured_rtt_survives_the_retry_path() {
+        /// Заведомо не равен [`PART_RTX_TIMEOUT`] и делится на шаг часов.
+        const FAST_RTX: f64 = 1.0;
+        /// Мелкий шаг драйвера, чтобы дедлайн не округлялся вверх (`PKT-F7`).
+        const STEP: f64 = 0.05;
+
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        rx.set_part_rtx_timeout(FAST_RTX);
+        rx.take_request();
+        // Один part дошёл, дальше тишина — дыру пере-просят по таймауту.
+        assert_eq!(rx.on_part(&parts[0]), PartOutcome::InFlight);
+
+        // Собираем моменты первых трёх пере-запросов.
+        let mut at: Vec<f64> = Vec::new();
+        let mut now = 0.0f64;
+        while at.len() < 3 && now < 100.0 {
+            if let RxTick::Request(_) = rx.tick(now) {
+                at.push(now);
+            }
+            now += STEP;
+        }
+        assert_eq!(at.len(), 3, "ожидались три пере-запроса, получено {at:?}");
+
+        // Первый — от адаптивного окна (эта половина работала и до фикса).
+        assert!(
+            (at[0] - FAST_RTX).abs() < STEP * 1.5,
+            "первый пере-запрос обязан прийти по измеренному RTT, а не по {PART_RTX_TIMEOUT}: {at:?}"
+        );
+        // Второй и третий — тот самый retry-путь. ДО фикса интервал здесь
+        // прыгал на константные 6 с.
+        for w in at.windows(2) {
+            let gap = w[1] - w[0];
+            assert!(
+                (gap - FAST_RTX).abs() < STEP * 1.5,
+                "интервал retry {gap} обязан остаться измеренным {FAST_RTX}, \
+                 а не откатиться к константе {PART_RTX_TIMEOUT}: {at:?}"
+            );
+        }
     }
 
     /// RESOURCE-RETRY: при полной тишине peer'а `tick` исчерпывает
