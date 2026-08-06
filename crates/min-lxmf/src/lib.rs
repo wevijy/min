@@ -2,7 +2,7 @@
 //!
 //! Wire bytes:
 //! ```text
-//! destination_hash (16) | source_hash (16) | signature (64) | msgpack_payload
+//! destination_hash (24) | source_hash (24) | signature (64) | msgpack_payload
 //! ```
 //!
 //! `msgpack_payload = msgpack.packb([timestamp_f64, title_bin, content_bin, fields_map])`.
@@ -33,7 +33,7 @@ use thiserror::Error;
 
 pub const DESTINATION_LEN: usize = ADDRESS_LEN;
 pub const SIGNATURE_LEN: usize = 64;
-const HEADER_LEN: usize = DESTINATION_LEN + DESTINATION_LEN + SIGNATURE_LEN; // 96
+const HEADER_LEN: usize = DESTINATION_LEN + DESTINATION_LEN + SIGNATURE_LEN; // 112
 const MESSAGE_HASH_LEN: usize = 32;
 
 /// LXMF `FIELD_CUSTOM_META` (`LXMF/LXMF.py:36`, python-LXMF 0.9.8) —
@@ -118,7 +118,7 @@ pub const MAX_EDIT_CONTENT_BYTES: u64 = 8192;
 const MIN_REL_FROM_KEY: &str = "min:rel_from";
 /// 32 байта Ed25519 pubkey × 2 hex = 64 char. Hard cap при decode.
 pub const REL_FROM_HEX_LEN: usize = 64;
-/// MSGR-TYPING (meta-LXMF carry): boolean-marker «отправитель сейчас
+/// MSGR-TYPING (transient meta-LXMF): boolean-marker «отправитель сейчас
 /// печатает». Receiver видит → emit `TypingReceived` event, НЕ
 /// inbox-insert (transient meta-msg, как read_to/react/edit/delete).
 /// Send-side throttled (Android: ≥5s между отправками); receive-side
@@ -171,34 +171,48 @@ pub const MAX_KP_RESP_BYTES: u64 = 3072;
 /// Welcome к новому члену едет ОДИН раз; existing-members получают
 /// Commit (F6). Encode в `fields[0xFD]["min:mls_welcome"]`.
 const MIN_MLS_WELCOME_KEY: &str = "min:mls_welcome";
-/// DoS-резист cap для `min:mls_welcome`. 8 KiB headroom над фактическими
-/// 1.5–2.5 KiB под N≤4 + extensions. Большие группы (N≥5) или большие
-/// extension-blob'ы могут потребовать Resource-over-Link (carry).
+/// DoS-резист cap для `min:mls_welcome`. Замер 2026-08-06 (`09bd54b`,
+/// пинится тестом `welcome_and_commit_headroom_is_measured`): 847 Б на
+/// 2 членах, +≈230 Б на члена, 1803 Б на 6 членах ⇒ cap упирается
+/// примерно на 32 членах, а НЕ на N≥5, как здесь стояло раньше.
+/// Нарезка крупных Welcome — carry `GROUP-WIRE-RESOURCE-CUT`.
 pub const MAX_WELCOME_BYTES: u64 = 8192;
 /// SEC-1 P1 (welcome-relay owner-proxy): опциональный override для
 /// `owner_dest_hash` при handle_welcome'е на receiver-стороне. Заполняется
 /// relayer'ом (member той же группы) при rewrap'е welcome'а в
 /// `mls_welcome_relay` handler'е — содержит реальный `owner_dest_hash`
-/// группы, известный relayer'у из его GroupEntry. Receiver предпочитает
-/// этот override перед `lxmf.source_hash` (relayer'ом). При отсутствии
-/// поля (старые узлы / direct-welcome от owner'а) — fallback на
-/// `source_hash` (исторический путь). Wire bin, ровно `DESTINATION_LEN`
-/// байт; любая другая длина ⇒ `None` (forward-compat).
+/// группы, известный relayer'у из его GroupEntry. Wire bin, ровно
+/// `DESTINATION_LEN` байт; любая другая длина ⇒ `None` (forward-compat).
 ///
-/// v1 = proxy без cryptographic signature; TODO P1: подпись owner'а над
-/// `(group_id || welcome_bytes_hash)` для полного SEC-1 closure.
+/// **Receive-путь это поле НЕ читает** (SEC-1-P1b): `owner_dest` деривится
+/// из pubkey проверенного `min:welcome_owner_sig`, а Welcome без anchor'а
+/// дропается целиком. Поле остаётся unsigned-подсказкой и мёртвым
+/// wire-байтом на пути доверия — подменяемо любым relayer'ом, поэтому
+/// доверять ему нельзя; парсится ради forward-compat.
+///
+/// Подпись owner'а, которой здесь не хватало, СДЕЛАНА в
+/// [`MIN_WELCOME_OWNER_SIG_KEY`]: `DOMAIN ‖ sha256(welcome_bytes)` без
+/// `group_id` — тот зашифрован внутри Welcome и получателю до decrypt'а
+/// недоступен, а привязка к хешу конкретного Welcome и так исключает
+/// cross-group replay (обоснование — min-node `welcome_owner_anchor_msg`).
 const MIN_MLS_WELCOME_OWNER_KEY: &str = "min:mls_welcome_owner";
 /// GROUP-ROLES S5 (welcome-owner anchor): self-certifying owner-stamp для
 /// relay-пути. `fields[0xFD]["min:welcome_owner_sig"]` = msgpack
-/// `array[bin owner_pubkey(64), bin owner_sig(64)]`. Owner подписывает
+/// `array[bin owner_pubkey(2016), bin owner_sig(64)]`. Owner подписывает
 /// `DOMAIN ‖ sha256(welcome_bytes)` (см. min-node `welcome_owner_anchor_msg`)
 /// при построении welcome-relay; подпись+pubkey едут через relayer'а
 /// НЕИЗМЕННЫМИ. Receiver: `verify(sig)` под embedded pubkey → деривит
-/// owner_dest = `lxmf_dest_hash_of(pubkey)` как ДОВЕРЕННЫЙ anchor (relayer
-/// без owner-ключа подделать не может ⇒ закрывает `owner-sig-welcome-relay`).
-/// Каждая половина ровно 64 байта; иначе ⇒ `None` (forward-compat). min-lxmf
-/// несёт байты непрозрачно (семантику подписи проверяет min-node — mirror
-/// `role_change` `new_role` сырым u8).
+/// owner_dest = `lxmf_dest_hash_of(pubkey)`.
+///
+/// **Подписи самой по себе НЕ достаточно** (`f6a5e2a`): `welcome_bytes` лежат
+/// у relayer'а в открытую, поэтому он подписывает их СВОИМ ключом и кладёт
+/// свой pubkey — подпись валидна, owner_dest выводится из ключа атакующего.
+/// Поэтому min-node дополнительно сверяет embedded pubkey с СОЗДАТЕЛЕМ группы
+/// из MLS-состояния (leaf 0), а Welcome без anchor'а дропает fail-closed.
+///
+/// `owner_pubkey` ровно [`HYBRID_IDENTITY_LEN`], подпись ровно 64; иначе ⇒
+/// `None` (forward-compat). min-lxmf несёт байты непрозрачно (семантику
+/// проверяет min-node — mirror `role_change` `new_role` сырым u8).
 const MIN_WELCOME_OWNER_SIG_KEY: &str = "min:welcome_owner_sig";
 /// GROUP-FS F6: MLS Commit — `bin` сериализованного `MlsMessageOut`
 /// (`Session::add_member().commit` / `Session::remove_member_by_identity().commit`
@@ -210,8 +224,10 @@ const MIN_MLS_COMMIT_KEY: &str = "min:mls_commit";
 /// GROUP-FS F8 S2 (Min-extension): hint от leaving-member'а оставшимся, что
 /// он добровольно покинул группу. Body — raw `group_id` bytes (cap
 /// [`MAX_GROUP_ID_BYTES`]). Это **UI-hint** (forge-возможен; SEC-5 strip
-/// при !verified), НЕ MLS-Commit (нативный SelfRemove проп. = `pub(crate)`
-/// в openmls 0.8 — см. carry `[F8-mls-self-remove-propose]`). Получатель
+/// при !verified), НЕ MLS-Commit. Блокер нативного SelfRemove — не openmls:
+/// `leave_group` и `leave_group_via_self_remove` там публичные (0.8.1,
+/// `mls_group/membership.rs:228,273`); в `min-ratchet` нет обработки
+/// Proposal'ов вообще, см. `GROUP-SELF-REMOVE-NO-PROPOSAL`. Получатель
 /// (owner) НЕ авто-Commit'ит remove; вместо этого UI показывает «X
 /// покинул(а) группу» и owner может вручную удалить через
 /// `NodeCommand::RemoveGroupMember` (F8 S1).
@@ -227,7 +243,7 @@ const MIN_MLS_LEFT_KEY: &str = "min:mls_left";
 const MIN_MLS_KICKED_KEY: &str = "min:mls_kicked";
 /// GROUP-ROLES S2 (Min-extension): signed admin-действие смены роли участника.
 /// Носитель Path 2 (`plans/group-roles-permissions.md` §4-5). Форма —
-/// msgpack `array[bin group_id, bin target_dest_hash(16), uint new_role]`
+/// msgpack `array[bin group_id, bin target_dest_hash(24), uint new_role]`
 /// (зеркало `min:mls_welcome_relay` array-pair). `new_role` едет СЫРЫМ
 /// `u8` (wire-байт `Role::to_u8`: Owner=0/Admin=1/Member=2); этот слой не
 /// знает `Role` (нет dep на min-node) — конверсия + fail-closed на
@@ -238,9 +254,9 @@ const MIN_MLS_KICKED_KEY: &str = "min:mls_kicked";
 /// «wire = RNS/LXMF compat» цел).
 const MIN_ROLE_CHANGE_KEY: &str = "min:role_change";
 /// GROUP-ROLES S6c (Min-extension): signed admin-action блокировки участника
-/// группы (`[F10-admin-block-sync]`). Синхронизирует admin-block между узлами
+/// группы — этим ключом закрыт F10-admin-block-sync. Синхронизирует блок между узлами
 /// поверх той же signed-meta машины, что `min:role_change`. Форма — msgpack
-/// `array[bin group_id, bin target_dest_hash(16), bool blocked]` (`true`=block,
+/// `array[bin group_id, bin target_dest_hash(24), bool blocked]` (`true`=block,
 /// `false`=unblock). LWW-ordering = подписанный LXMF-timestamp (как S6a
 /// role-конвергенция) ⇒ wire несёт только состояние, не ts. Authz (актор
 /// owner/admin) + конвергенция = receive-handler (`node.rs`,
@@ -260,9 +276,11 @@ const MIN_QR_INVITE_KEY: &str = "min:qr_invite";
 /// в `GroupRegistry::generate_invite_token`). Не путать с MLS init-key —
 /// биндинг к KP происходит через token consumption + standard kp_req flow.
 pub const QR_INVITE_TOKEN_LEN: usize = 32;
-/// DoS-резист cap для `min:mls_commit`. 8 KiB headroom над фактическими
-/// 0.5–2 KiB под N≤4 + extensions. Большие группы (N≥5) — carry
-/// [F6-commit-resource] (Resource-over-Link, mirror Welcome).
+/// DoS-резист cap для `min:mls_commit`. Замер 2026-08-06 (`09bd54b`,
+/// пинится тестом `welcome_and_commit_headroom_is_measured`): 743 Б на
+/// 2 членах, +≈85 Б на члена, 1143 Б на 6 членах ⇒ cap упирается примерно
+/// на 88 членах, а НЕ на N≥5, как здесь стояло раньше. Нарезка крупных
+/// Commit'ов — carry `GROUP-WIRE-RESOURCE-CUT` (mirror Welcome).
 pub const MAX_COMMIT_BYTES: u64 = 8192;
 /// GROUP-FS F6 S4: Welcome-relay — owner шлёт существующим членам пары
 /// `[target_dest_hash, welcome_bytes]`. Получатель (current-epoch member
@@ -282,11 +300,12 @@ const MIN_MLS_WELCOME_RELAY_KEY: &str = "min:mls_welcome_relay";
 /// `GroupRegistry`; transport-destination = LXMF dest конкретного
 /// получателя (fan-out per-member).
 const MIN_MLS_APP_MSG_KEY: &str = "min:mls_app_msg";
-/// DoS-резист cap для `min:mls_app_msg.ciphertext`. MLS PrivateMessage
-/// framing добавляет ~40 байт к plaintext'у; 64 KiB headroom покрывает
-/// крупные текстовые сообщения и оставляет запас под future-proof
-/// расширения. Большие application-payloads (вложения и т.п.) —
-/// carry [F5-app-msg-resource] (Resource-over-Link, как R4b).
+/// DoS-резист cap для `min:mls_app_msg.ciphertext` — защита ДЕКОДЕРА, не
+/// бюджет отправителя. Реальный потолок задаёт MTU: групповой app-msg на
+/// проводе = `plaintext + 412` Б при `ORIGINATOR_WIRE_MAX` = 475, то есть
+/// текст длиннее ≈63 байт уже уезжает oversized-пакетом (замер `09bd54b`).
+/// По TCP/BLE такой пакет проходит, на RNS-интерфейсе с MTU 500 теряется.
+/// Нарезка Resource'ом — carry `GROUP-WIRE-RESOURCE-CUT`.
 pub const MAX_GROUP_MSG_BYTES: u64 = 65_536;
 /// GROUP-FS F5: cap длины `group_id_bytes` в `min:mls_app_msg`. OpenMLS
 /// генерирует 32-байтные `group_id` в текущем ciphersuite; ходит запас
@@ -470,19 +489,22 @@ pub struct LxmfMessage {
     /// от `MlsMessageOut` после `Session::add_member`. Cap
     /// [`MAX_WELCOME_BYTES`]; превышение ⇒ `None` (forward-compat).
     pub mls_welcome: Option<Vec<u8>>,
-    /// SEC-1 P1: `Some([u8; DESTINATION_LEN])` ⇒ override для `owner_dest_hash` группы,
-    /// записываемого `handle_welcome`'ом на receiver-стороне. Заполняется
-    /// relayer'ом (см. `mls_welcome_relay` handler в node.rs) — это
-    /// owner-хеш, известный relayer'у локально. Receiver выбирает
-    /// `mls_welcome_owner_override.unwrap_or(lxmf.source_hash)`.
-    /// `None` для direct-welcome'а от owner'а (legacy path). Wire-cap:
+    /// SEC-1 P1: `Some([u8; DESTINATION_LEN])` ⇒ unsigned-hint об
+    /// `owner_dest_hash` группы. Заполняется relayer'ом (см.
+    /// `mls_welcome_relay` handler в node.rs) — это owner-хеш, известный
+    /// relayer'у локально. `None` для direct-welcome'а от owner'а. Wire-cap:
     /// ровно [`DESTINATION_LEN`] байт; иная длина ⇒ `None` (forward-compat).
+    ///
+    /// **Receive-путь его не читает** (SEC-1-P1b): owner берётся из
+    /// проверенного `welcome_owner_sig`. Подменяемо relayer'ом ⇒ доверять
+    /// нельзя.
     pub mls_welcome_owner_override: Option<[u8; DESTINATION_LEN]>,
-    /// GROUP-ROLES S5: self-certifying owner-anchor (`min:welcome_owner_sig`).
-    /// `Some(WelcomeOwnerAnchor)` ⇒ relay-welcome несёт owner-pubkey(64) +
-    /// owner-подпись над `DOMAIN ‖ sha256(welcome_bytes)`. min-node верифицирует
-    /// и при успехе деривит ДОВЕРЕННЫЙ owner_dest из pubkey (override-поле выше
-    /// становится unsigned-hint). `None` для direct-welcome / legacy.
+    /// GROUP-ROLES S5 / S8c: self-certifying owner-anchor
+    /// (`min:welcome_owner_sig`). `Some(WelcomeOwnerAnchor)` ⇒ welcome несёт
+    /// owner-pubkey (hybrid [`HYBRID_IDENTITY_LEN`]) + owner-подпись над
+    /// `DOMAIN ‖ sha256(welcome_bytes)`. min-node верифицирует подпись, сверяет
+    /// pubkey с создателем группы (leaf 0) и деривит из него `owner_dest`.
+    /// `None` ⇒ min-node дропает Welcome fail-closed.
     pub welcome_owner_sig: Option<WelcomeOwnerAnchor>,
     /// GROUP-FS F6: `Some(commit_bytes)` ⇒ MLS Commit для existing-
     /// members (fan-out от owner/admin). Empty content/title.
@@ -536,7 +558,7 @@ pub struct LxmfMessage {
     /// сообщений / не-Min / малформ (forward-compat: parse не падает).
     pub role_change: Option<RoleChangeRef>,
     /// GROUP-ROLES S6c: `Some(MemberBlockRef)` ⇒ signed admin-block-действие
-    /// (`min:member_block`, `[F10-admin-block-sync]`). Empty content/title.
+    /// (`min:member_block`). Empty content/title.
     /// Authz + LWW по подписанному ts применяет receive-handler (`node.rs`);
     /// verified-only strip в `from_parsed`. `None` для обычных / не-Min /
     /// малформ.
@@ -576,8 +598,8 @@ pub struct RoleChangeRef {
 }
 
 /// GROUP-ROLES S6c: тройка `(group_id, target_dest_hash, blocked)` из
-/// `fields[0xFD]["min:member_block"]`. Носитель signed admin-block-действия
-/// (`[F10-admin-block-sync]`). `blocked`: `true`=заблокировать, `false`=снять.
+/// `fields[0xFD]["min:member_block"]`. Носитель signed admin-block-действия.
+/// `blocked`: `true`=заблокировать, `false`=снять.
 /// Authz (актор owner/admin, иерархия Kick) + LWW-конвергенция по подписанному
 /// LXMF-ts — receive-handler (`node.rs`); codec семантику не знает. Cap'ы by
 /// construction parse: `group_id` непустой ≤ [`MAX_GROUP_ID_BYTES`], `target`
@@ -866,7 +888,7 @@ pub fn build_reaction(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
-/// MSGR-TYPING (meta-LXMF carry): «пустой» LXMF с marker'ом
+/// MSGR-TYPING (transient meta-LXMF): «пустой» LXMF с marker'ом
 /// `fields[0xFD]={"min:typing": true}`. Title/content пустые. Send-side
 /// throttled (UI debounce — ≥5s между отправками); receive-side
 /// indicator visible 8s после последнего typing event.
@@ -979,8 +1001,9 @@ pub fn build_kp_request(
 /// после успешного `Session::add_member`. `fields[0xFD]={"min:mls_welcome":
 /// <welcome_bytes>}`. `welcome_bytes` = `tls_serialize_detached` от
 /// `MlsMessageOut` (Welcome). Title/content пустые. Cap
-/// [`MAX_WELCOME_BYTES`]: больший Welcome молча НЕ выписывается (carry —
-/// Resource-over-Link для крупных групп).
+/// [`MAX_WELCOME_BYTES`]: больший Welcome тут не выписывается — но молчания
+/// уже нет, caller в min-node сверяет длину до отправки и отчитывается
+/// `GroupMemberInviteFailed` (`09bd54b`).
 pub fn build_mls_welcome(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
@@ -1027,16 +1050,12 @@ pub fn build_mls_welcome_anchored(
 
 /// SEC-1 P1 (welcome-relay owner-proxy v1): как [`build_mls_welcome`], но
 /// с явным `owner_dest_hash_override` — это owner-хеш группы, известный
-/// relayer'у локально (через `group_owner_dest_hash`). Receiver
-/// (`handle_welcome` в node.rs) выбирает `override.unwrap_or(source_hash)`,
-/// поэтому welcomed-member записывает РЕАЛЬНОГО owner'а группы, а не
-/// relayer'а.
+/// relayer'у локально (через `group_owner_dest_hash`).
 ///
-/// v1 = proxy без cryptographic signature; TODO P1: подпись owner'а над
-/// `(group_id || welcome_bytes_hash)` для полного SEC-1 closure (без
-/// подписи compromised-relayer может подменить owner'а на любой 16-байт
-/// hex, но это та же доверительная модель что и до этого фикса — relayer
-/// уже был «trusted neighbor» через am_member_of).
+/// **Продакшн этот путь не использует** (SEC-1-P1b): receiver дропает
+/// Welcome без owner-anchor'а, поэтому релей строится
+/// [`build_mls_welcome_owner_proxy_anchored`], а override едет лишь
+/// unsigned-подсказкой. Функция оставлена для wire-тестов «anchor снят».
 pub fn build_mls_welcome_with_owner_override(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
@@ -1177,8 +1196,9 @@ fn build_mls_welcome_relay_inner(
 /// per-member (HIT-only по path_table). `fields[0xFD]={"min:mls_commit":
 /// <commit_bytes>}`. `commit_bytes` = `tls_serialize_detached` от
 /// `MlsMessageOut` (Commit). Title/content пустые. Cap
-/// [`MAX_COMMIT_BYTES`]: больший Commit молча НЕ выписывается (carry —
-/// Resource-over-Link для крупных групп).
+/// [`MAX_COMMIT_BYTES`]: больший Commit тут не выписывается — но молчания
+/// уже нет, caller в min-node сверяет длину до отправки и пишет `warn!`
+/// вместо тихого пропуска (`09bd54b`).
 pub fn build_mls_commit(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
@@ -1199,9 +1219,10 @@ pub fn build_mls_commit(
 /// `Session::encrypt(plaintext)` → `tls_serialize_detached` от MLS
 /// `PrivateMessage` (`MlsMessageOut`). Title/content пустые — plaintext
 /// едет ВНУТРИ ciphertext'а. Caps [`MAX_GROUP_ID_BYTES`]/
-/// [`MAX_GROUP_MSG_BYTES`]: невалидная пара ⇒ молча НЕ выписывается
-/// (для F5 plaintext'ы укладываются с запасом; крупные application-
-/// payload'ы — carry F5-app-msg-resource).
+/// [`MAX_GROUP_MSG_BYTES`]: невалидная пара тут не выписывается — но
+/// молчания уже нет, caller в min-node сверяет длину до отправки и отдаёт
+/// честный `Failed` (`09bd54b`). Нарезка крупных payload'ов —
+/// carry `GROUP-WIRE-RESOURCE-CUT`.
 pub fn build_mls_app_msg(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
@@ -2536,7 +2557,7 @@ fn parse_mls_kicked_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     parse_capped_bin(bytes, MAX_GROUP_ID_BYTES, true)
 }
 
-/// GROUP-ROLES S2: `[bin group_id, bin target_dest_hash(16), uint new_role]`
+/// GROUP-ROLES S2: `[bin group_id, bin target_dest_hash(24), uint new_role]`
 /// → [`RoleChangeRef`]. Любой структурный сбой ⇒ `None` (forward-compat,
 /// parse не падает). Cap'ы: `group_id` непустой ≤ [`MAX_GROUP_ID_BYTES`];
 /// `target` ровно [`DESTINATION_LEN`] байт; `new_role` влезает в `u8`
@@ -2571,7 +2592,7 @@ fn parse_role_change_slice(bytes: &[u8]) -> Option<RoleChangeRef> {
     })
 }
 
-/// GROUP-ROLES S6c: `[bin group_id, bin target_dest_hash(16), bool blocked]`
+/// GROUP-ROLES S6c: `[bin group_id, bin target_dest_hash(24), bool blocked]`
 /// → [`MemberBlockRef`]. Любой структурный сбой ⇒ `None` (forward-compat,
 /// parse не падает). Cap'ы: `group_id` непустой ≤ [`MAX_GROUP_ID_BYTES`];
 /// `target` ровно [`DESTINATION_LEN`] байт; `blocked` — строго msgpack bool
@@ -2603,10 +2624,11 @@ fn parse_member_block_slice(bytes: &[u8]) -> Option<MemberBlockRef> {
     })
 }
 
-/// GROUP-ROLES S5: msgpack-array[bin owner_pubkey(64), bin owner_sig(64)] →
-/// [`WelcomeOwnerAnchor`]. Обе половины ровно 64 байта; любое отклонение
-/// (не array / неверная длина / переразмер) ⇒ `None` (forward-compat).
-/// Семантику подписи (verify под pubkey) проверяет min-node.
+/// GROUP-ROLES S5 / S8c: msgpack-array[bin owner_pubkey(2016), bin
+/// owner_sig(64)] → [`WelcomeOwnerAnchor`]. `owner_pubkey` ровно
+/// [`HYBRID_IDENTITY_LEN`] (core 64 + ML-DSA-65 pub 1952), подпись ровно 64;
+/// любое отклонение (не array / неверная длина / переразмер) ⇒ `None`
+/// (forward-compat). Семантику подписи (verify под pubkey) проверяет min-node.
 fn parse_welcome_owner_sig_slice(bytes: &[u8]) -> Option<WelcomeOwnerAnchor> {
     // S8c declared-span gate: HYBRID pubkey + 64 sig + msgpack headers (array
     // + bin16 + bin8). owner_pubkey теперь 2016B.
@@ -2675,10 +2697,10 @@ fn parse_group_msg_slice(bytes: &[u8]) -> Option<GroupMessageRef> {
     })
 }
 
-/// GROUP-FS F6 S4: `[target_dest_hash bin 16, welcome_bytes bin ≤cap,
+/// GROUP-FS F6 S4: `[target_dest_hash bin 24, welcome_bytes bin ≤cap,
 /// group_id bin ≤cap]`. Любой структурный сбой ⇒ `None` (forward-compat).
-/// Размерные cap'ы: target ровно 16 байт; welcome ≤ `MAX_WELCOME_BYTES`;
-/// group_id ≤ `MAX_GROUP_ID_BYTES`.
+/// Размерные cap'ы: target ровно [`DESTINATION_LEN`] байт; welcome ≤
+/// `MAX_WELCOME_BYTES`; group_id ≤ `MAX_GROUP_ID_BYTES`.
 fn parse_welcome_relay_slice(bytes: &[u8]) -> Option<WelcomeRelayRef> {
     if bytes.len() as u64 > MAX_WELCOME_BYTES + DESTINATION_LEN as u64 + MAX_GROUP_ID_BYTES + 32 {
         return None;

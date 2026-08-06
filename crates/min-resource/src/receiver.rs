@@ -17,8 +17,9 @@
 //! (как S2c adaptive). Wire уже залочен R1 byte-exact.
 
 use crate::consts::{
-    AUTO_COMPRESS_MAX_SIZE, MAX_PARTS, MAX_RETRIES, PART_RTX_TIMEOUT, PROOF_ECHO_TIME_WAIT, WINDOW,
-    WINDOW_FLEXIBILITY, WINDOW_MIN,
+    AUTO_COMPRESS_MAX_SIZE, FAST_RATE_THRESHOLD, MAX_PARTS, MAX_RETRIES, PART_RTX_TIMEOUT,
+    PROOF_ECHO_TIME_WAIT, RATE_FAST, RATE_VERY_SLOW, VERY_SLOW_RATE_THRESHOLD, WINDOW,
+    WINDOW_FLEXIBILITY, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -198,6 +199,20 @@ pub struct ResourceReceiver {
     /// драйвер переопределяет из измеренного link-RTT через
     /// [`ResourceReceiver::set_part_rtx_timeout`].
     part_rtx_timeout: f64,
+    /// `req_sent` (`:971`) — когда драйвер забрал последний REQ, с. `None`
+    /// пока часы не поданы (см. [`ResourceReceiver::take_request_at`]).
+    req_sent: Option<f64>,
+    /// `rtt_rxd_bytes` (`:871`) — сколько байт part'ов принято всего.
+    rtt_rxd_bytes: usize,
+    /// `rtt_rxd_bytes_at_part_req` (`:973`) — снимок на момент REQ; разница
+    /// с текущим = объём, доставленный за раунд окна.
+    rtt_rxd_bytes_at_part_req: usize,
+    /// `fast_rate_rounds` (`:914-918`) — раунды окна со скоростью выше
+    /// [`RATE_FAST`]; на [`FAST_RATE_THRESHOLD`] потолок → [`WINDOW_MAX_FAST`].
+    fast_rate_rounds: usize,
+    /// `very_slow_rate_rounds` (`:920-924`) — раунды ниже [`RATE_VERY_SLOW`];
+    /// на [`VERY_SLOW_RATE_THRESHOLD`] потолок → [`WINDOW_MAX_VERY_SLOW`].
+    very_slow_rate_rounds: usize,
 }
 
 impl ResourceReceiver {
@@ -244,6 +259,11 @@ impl ResourceReceiver {
             tick_marker: 0,
             progress_marker: 0,
             part_rtx_timeout: PART_RTX_TIMEOUT,
+            req_sent: None,
+            rtt_rxd_bytes: 0,
+            rtt_rxd_bytes_at_part_req: 0,
+            fast_rate_rounds: 0,
+            very_slow_rate_rounds: 0,
         };
         // accept → resource.hashmap_update(0, resource.hashmap_raw)
         r.absorb_hashmap(0, &adv.m);
@@ -295,10 +315,27 @@ impl ResourceReceiver {
     /// `request_next` (`:931-979`) — payload для `context=RESOURCE_REQ`
     /// (`[exhausted](+last_map_hash[4])+hash[32]+requested_hashes`).
     /// `None` если failed либо `waiting_for_hmu` (нечего просить).
+    ///
+    /// Без часов: скорость раунда не меряется, потолок окна остаётся
+    /// стартовым. Часы подаёт [`Self::take_request_at`].
     pub fn take_request(&mut self) -> Option<Vec<u8>> {
+        self.request_inner(None)
+    }
+
+    /// `request_next` с часами драйвера (`:971-973`: `req_sent`,
+    /// `rtt_rxd_bytes_at_part_req`) — открывает раунд окна, скорость
+    /// которого замерит [`Self::on_part_at`]. `now` — абсолютное время, с.
+    pub fn take_request_at(&mut self, now: f64) -> Option<Vec<u8>> {
+        self.request_inner(Some(now))
+    }
+
+    fn request_inner(&mut self, now: Option<f64>) -> Option<Vec<u8>> {
         if self.failed || self.waiting_for_hmu {
             return None;
         }
+        // :971-973 — точка отсчёта раунда окна.
+        self.req_sent = now;
+        self.rtt_rxd_bytes_at_part_req = self.rtt_rxd_bytes;
         self.outstanding_parts = 0;
         let mut exhausted = HASHMAP_IS_NOT_EXHAUSTED;
         let mut requested_hashes: Vec<u8> = Vec::new();
@@ -345,8 +382,30 @@ impl ResourceReceiver {
 
     /// `receive_part(packet)` (`:828-928`, функциональное ядро):
     /// dedup в `parts[]`, продвижение `consecutive_completed_height`,
-    /// рост окна при `outstanding_parts==0`. (RTT/rate/EIFR — carry.)
+    /// рост окна при `outstanding_parts==0`.
+    ///
+    /// Без часов: раунд окна не тарифицируется, потолок остаётся стартовым
+    /// (в точности прежнее поведение). Часы подаёт [`Self::on_part_at`].
     pub fn on_part(&mut self, part_data: &[u8]) -> PartOutcome {
+        self.part_inner(part_data, None)
+    }
+
+    /// `receive_part` с часами драйвера — включает тарификацию раунда окна
+    /// (`:905-924`) и, с ней, подъём/опускание ПОТОЛКА окна. `now` —
+    /// абсолютное время, с.
+    ///
+    /// **Почему часы отдельным входом.** Скорость раунда у RNS —
+    /// байты/секунду (`req_transferred/rtt`), то есть время здесь настоящий
+    /// вход операции, а не окружение. Sans-io ядро своих часов не имеет, а
+    /// брать их из `tick` (период драйвера — 1 с) нельзя: раунд окна на
+    /// быстром линке короче тика, и такой замер округлял бы скорость до
+    /// мусора. Поэтому не «неявный clock в состоянии», а явный аргумент —
+    /// и старая пара методов остаётся ровно с прежним поведением.
+    pub fn on_part_at(&mut self, part_data: &[u8], now: f64) -> PartOutcome {
+        self.part_inner(part_data, Some(now))
+    }
+
+    fn part_inner(&mut self, part_data: &[u8], now: Option<f64>) -> PartOutcome {
         if self.failed {
             // Failed-приёмник part'ы не принимает ⇒ для демукса это «не мой»
             // (иначе outcome-based владелец ложно указал бы на него).
@@ -368,6 +427,7 @@ impl ResourceReceiver {
             if self.hashmap[idx] == Some(part_hash) && self.parts[idx].is_none() {
                 matched = true;
                 self.parts[idx] = Some(part_data.to_vec());
+                self.rtt_rxd_bytes += part_data.len(); // :871
                 self.received_count += 1;
                 self.progress_marker += 1;
                 self.outstanding_parts -= 1;
@@ -397,10 +457,65 @@ impl ResourceReceiver {
                     self.window_min += 1;
                 }
             }
+            self.rate_adapt_window_max(now); // :905-924
             PartOutcome::NeedRequest
         } else {
             PartOutcome::InFlight
         }
+    }
+
+    /// Тарификация закрытого раунда окна и тиринг ПОТОЛКА окна
+    /// (`Resource.py:905-924`). Зовётся ровно там же, где у RNS — сразу
+    /// после шага `window += 1`, когда `outstanding_parts` дошёл до нуля.
+    ///
+    /// `PKT-F3`. До этого `window_max` ставился в [`Self::accept`] равным
+    /// [`WINDOW_MAX_SLOW`] и не менялся НИКОГДА — ни вверх, ни вниз, — из-за
+    /// чего [`WINDOW_MAX_FAST`], [`WINDOW_MAX_VERY_SLOW`],
+    /// [`FAST_RATE_THRESHOLD`], [`VERY_SLOW_RATE_THRESHOLD`], [`RATE_FAST`] и
+    /// [`RATE_VERY_SLOW`] лежали в `consts.rs` неиспользованными.
+    ///
+    /// Обе ветки RNS сохранены дословно, включая условие `fast_rate_rounds
+    /// == 0` у медленной: линк, хоть раз показавший быструю скорость, вниз
+    /// уже не тирится. Это и есть предохранитель — окно опускается только на
+    /// линке, который БЫЛ медленным всё время.
+    fn rate_adapt_window_max(&mut self, now: Option<f64>) {
+        // :905 `if self.req_sent != 0` — часов нет ⇒ раунд не тарифицируем.
+        let (Some(now), Some(req_sent)) = (now, self.req_sent) else {
+            return;
+        };
+        let elapsed = now - req_sent;
+        if elapsed <= 0.0 {
+            return; // :909 `if rtt != 0` (отрицательное время — не время).
+        }
+        let transferred = self.rtt_rxd_bytes - self.rtt_rxd_bytes_at_part_req;
+        let rate = transferred as f64 / elapsed; // :910
+        self.rtt_rxd_bytes_at_part_req = self.rtt_rxd_bytes; // :912
+
+        if rate > RATE_FAST && self.fast_rate_rounds < FAST_RATE_THRESHOLD {
+            self.fast_rate_rounds += 1; // :915
+            if self.fast_rate_rounds == FAST_RATE_THRESHOLD {
+                self.window_max = WINDOW_MAX_FAST; // :918
+            }
+        }
+        if self.fast_rate_rounds == 0
+            && rate < RATE_VERY_SLOW
+            && self.very_slow_rate_rounds < VERY_SLOW_RATE_THRESHOLD
+        {
+            self.very_slow_rate_rounds += 1; // :921
+            if self.very_slow_rate_rounds == VERY_SLOW_RATE_THRESHOLD {
+                self.window_max = WINDOW_MAX_VERY_SLOW; // :924
+                                                        // Окно уже могло уйти выше нового потолка — подтянуть, иначе
+                                                        // «опускание» осталось бы записью в поле без последствий.
+                self.window = self.window.min(self.window_max);
+                self.window_min = self.window_min.min(self.window_max);
+            }
+        }
+    }
+
+    /// Текущее окно и его потолок — для замера и драйверной телеметрии.
+    /// Число, а не доля: раунды складываются, доли нет.
+    pub fn window(&self) -> (usize, usize) {
+        (self.window, self.window_max)
     }
 
     /// `assemble` (`:672-723`) + `prove` (`:752-757`). `decrypt` —
