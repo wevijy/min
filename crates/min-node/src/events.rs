@@ -431,6 +431,34 @@ pub enum NodeEvent {
         group_id: Vec<u8>,
         scanner_dest_hash: [u8; ADDRESS_LEN],
     },
+    /// `PKT-F10d` **G1**: ход подтяжки почты с propagation-ноды
+    /// (`NodeCommand::SyncPropagation`). Порт `propagation_transfer_state`
+    /// (`LXMRouter.PR_*`) в объёме, который у нас реально наблюдаем.
+    PropagationSyncState { status: PropagationSyncStatus },
+}
+
+/// `PKT-F10d` **G1**: состояние клиентского синка с propagation-нодой.
+///
+/// **Терминального «синк завершён» здесь нет намеренно.** Тела конвертов едут
+/// отдельными Resource'ами и появляются у пользователя обычными
+/// [`NodeEvent::LxmfReceived`]; «всё приехало» узла-клиента никто не сообщает,
+/// и выдумывать такое событие значило бы обещать точность, которой нет.
+/// Наблюдаемо ровно то, что перечислено.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PropagationSyncStatus {
+    /// Забирать неоткуда: нода не настроена (`propagation.node_dest_hex`),
+    /// либо путь к ней неизвестен, либо она объявила, что почту не хранит.
+    NoNode { reason: String },
+    /// Поднимаем Link к ноде.
+    Linking,
+    /// Список запрошен (`/get`, LXMF `PR_REQUEST_SENT`).
+    Requested,
+    /// Нода ответила: сколько лежит и сколько мы попросили прислать.
+    /// `available > wanted` ⇒ остаток заберёт следующий синк (потолок
+    /// [`crate::propagation_sync::MAX_SYNC_IDS`] на одну передачу).
+    Offered { available: u32, wanted: u32 },
+    /// Нода отказала или Link не поднялся.
+    Failed { reason: String },
 }
 
 /// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
@@ -821,6 +849,17 @@ pub enum NodeCommand {
         group_id: Vec<u8>,
         dests: Vec<[u8; ADDRESS_LEN]>,
     },
+    /// `PKT-F10d` **G1**: «забери мою почту» — команда, которой у клиента не
+    /// было вовсе. До неё хранимое на ноде уезжало **только пушем** по
+    /// announce получателя, то есть доставка требовала, чтобы нода САМА
+    /// дотянулась до него, — ровно того совпадения, ради снятия которого
+    /// нода и нужна.
+    ///
+    /// Аргументов нет: куда идти, знает `propagation.node_dest_hex`, а чью
+    /// почту забирать — собственный `my_lxmf_dest`. Ход синка приходит
+    /// [`NodeEvent::PropagationSyncState`], тела — обычными
+    /// [`NodeEvent::LxmfReceived`].
+    SyncPropagation,
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был

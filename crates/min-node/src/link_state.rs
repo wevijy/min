@@ -361,6 +361,56 @@ pub fn build_lrrtt_packet(link_id: [u8; 16], derived_key: &[u8; 64], rtt: f64) -
     DataPacket::new_for_link(link_id, cipher, LRRTT_CONTEXT)
 }
 
+/// `PKT-F10d` G1: построить REQUEST-пакет поверх живого Link.
+///
+/// Mirror `RNS.Link.request` (`Link.py:489-497`): payload = umsgpack
+/// `[time, path_hash16, data]`, контекст `0x09`. Возвращает `(пакет,
+/// request_id)`; `request_id = truncated_hash(packed)` — тот же хеш, который
+/// посчитает по этим байтам отвечающий, поэтому сверка ответа не требует
+/// договорённостей сверх формата.
+///
+/// `dir` — `tx_dir` отправителя: запрос шлёт кто угодно из двух сторон
+/// (клиент — ноде), поэтому роль здесь параметр, а не константа как у
+/// keepalive-probe.
+pub fn build_request_packet(
+    link_id: [u8; 16],
+    derived_key: &[u8; 64],
+    dir: u8,
+    time_s: f64,
+    path_hash: [u8; min_packet::request::TRUNCATED_HASH_LEN],
+    data: Option<Vec<u8>>,
+) -> (DataPacket, [u8; min_packet::request::TRUNCATED_HASH_LEN]) {
+    let packed = min_packet::request::Request {
+        time_s,
+        path_hash,
+        data,
+    }
+    .pack();
+    let request_id = min_packet::request::truncated_hash(&packed);
+    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &packed);
+    (
+        DataPacket::new_for_link(link_id, cipher, min_packet::request::REQUEST_CONTEXT),
+        request_id,
+    )
+}
+
+/// `PKT-F10d` G1: построить RESPONSE-пакет (`Link.py:897-899`, контекст `0x0A`).
+pub fn build_response_packet(
+    link_id: [u8; 16],
+    derived_key: &[u8; 64],
+    dir: u8,
+    request_id: [u8; min_packet::request::TRUNCATED_HASH_LEN],
+    response: Option<Vec<u8>>,
+) -> DataPacket {
+    let packed = min_packet::request::Response {
+        request_id,
+        response,
+    }
+    .pack();
+    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &packed);
+    DataPacket::new_for_link(link_id, cipher, min_packet::request::RESPONSE_CONTEXT)
+}
+
 /// G7 initiator-side helper: построить LINKIDENTIFY-пакет.
 ///
 /// Mirror python-rns `Link.identify()` (`Link.py:459-475`):

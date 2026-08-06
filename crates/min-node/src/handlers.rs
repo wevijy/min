@@ -734,7 +734,10 @@ pub fn ingest_link_lxmf(
 /// «наверх» причина — успешный LINK_IDENTIFY (caller emit'ит
 /// `NodeEvent::LinkIdentified`). Остальные context-arms тихие (только меняют
 /// registry-состояние через `note_inbound`/`close`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+// `Eq` снят вместе с появлением `request`: у REQUEST'а есть `time` (f64
+// отправителя, `Link.py:490`), а `f64` не `Eq` — сравнивать исходы по-прежнему
+// можно, но только через `PartialEq`.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LinkDataOutcome {
     /// G7: initiator успешно идентифицировался по LINK_IDENTIFY proof'у
     /// (signature над `link_id ‖ pubkey64` валидна). pubkey64 = X25519_pub(32)
@@ -758,6 +761,27 @@ pub struct LinkDataOutcome {
         [u8; ADDRESS_LEN],
         min_ratchet::pq_bundle::PqBundleWant,
     )>,
+    /// `PKT-F10d` **G1**: пришёл REQUEST по установленному Link'у —
+    /// `(link_id, request_id, запрос)`. Carry `[G8-request-handler-registry]`
+    /// снят: caller появился, и им стал propagation-синк.
+    ///
+    /// `request_id` считается ЗДЕСЬ, по расшифрованным байтам
+    /// (`truncated_hash(plain)`), — ровно так же, как его посчитал
+    /// отправитель над теми же байтами (`Link.py:492-497`). Считать его у
+    /// вызывающего значило бы отдать наружу plaintext лишь ради хеша.
+    ///
+    /// Путь (`path_hash`) НЕ проверен намеренно: какие пути обслуживает узел,
+    /// знает `node_loop` (у него destination'ы и конфиг), а не декодер пакета —
+    /// та же граница, что у [`Self::pq_bundle_request`].
+    pub request: Option<(
+        [u8; 16],
+        [u8; min_packet::request::TRUNCATED_HASH_LEN],
+        min_packet::request::Request,
+    )>,
+    /// `PKT-F10d` **G1**: пришёл RESPONSE — `(link_id, ответ)`. Сверять
+    /// `request_id` с ожидаемым обязан `node_loop`: реестр незакрытых запросов
+    /// живёт у него (carry `[G8-outstanding-requests]`).
+    pub response: Option<([u8; 16], min_packet::request::Response)>,
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
@@ -863,13 +887,10 @@ pub fn handle_incoming_link_data(
             info!(link_id = %hex::encode(link_id), "Link torn down by peer (LINKCLOSE)");
         }
         min_packet::request::REQUEST_CONTEXT => {
-            // G8 v1 SCOPE-CUT: ноль in-repo consumer'ов RESPONSE-callback'а
-            // или request_handlers-registry (verify-first 2026-05-28). Wire-
-            // протокол complete (Sideband/Columba отправляющий REQUEST не
-            // ловит crash + nonce-replay покрыт), но registry-архитектура
-            // отложена до появления реального caller'а. Carry:
-            // `[G8-request-handler-registry]` (когда понадобится — driven
-            // by use-case, не speculatively).
+            // `PKT-F10d` G1: carry `[G8-request-handler-registry]` закрыт —
+            // caller появился (propagation-синк). Реестр путей не заводится:
+            // обслуживаемый путь ровно один, и решает про него `node_loop`,
+            // который знает destination'ы узла и его конфиг.
             registry.note_inbound(&link_id, now);
             match min_packet::request::Request::unpack(&plain) {
                 Ok(req) => {
@@ -878,22 +899,24 @@ pub fn handle_incoming_link_data(
                         path_hash = %hex::encode(req.path_hash),
                         data_len = req.data.as_ref().map_or(0, |d| d.len()),
                         time_s = req.time_s,
-                        "G8 REQUEST received, no handler registered — drop"
+                        "REQUEST received → node_loop"
                     );
+                    outcome.request =
+                        Some((link_id, min_packet::request::truncated_hash(&plain), req));
                 }
                 Err(e) => {
                     warn!(
                         link_id = %hex::encode(link_id),
                         error = %e,
-                        "G8 REQUEST payload malformed, drop"
+                        "REQUEST payload malformed, drop"
                     );
                 }
             }
         }
         min_packet::request::RESPONSE_CONTEXT => {
-            // G8 v1 SCOPE-CUT: см. REQUEST arm выше — outstanding_requests
-            // state machine отсутствует, нет caller'а. Carry:
-            // `[G8-outstanding-requests]`.
+            // `PKT-F10d` G1: carry `[G8-outstanding-requests]` закрыт в
+            // минимальном виде — реестр незакрытых запросов держит `node_loop`
+            // (по одному на sync-Link), здесь только разбор.
             registry.note_inbound(&link_id, now);
             match min_packet::request::Response::unpack(&plain) {
                 Ok(resp) => {
@@ -901,14 +924,15 @@ pub fn handle_incoming_link_data(
                         link_id = %hex::encode(link_id),
                         request_id = %hex::encode(resp.request_id),
                         response_len = resp.response.as_ref().map_or(0, |r| r.len()),
-                        "G8 RESPONSE received, no outstanding request — drop"
+                        "RESPONSE received → node_loop"
                     );
+                    outcome.response = Some((link_id, resp));
                 }
                 Err(e) => {
                     warn!(
                         link_id = %hex::encode(link_id),
                         error = %e,
-                        "G8 RESPONSE payload malformed, drop"
+                        "RESPONSE payload malformed, drop"
                     );
                 }
             }
@@ -2474,10 +2498,18 @@ mod link_context_tests {
             &no_stamp_gate(),
         );
 
+        // `PKT-F10d` G1: раньше здесь стояло `outcome == default` («G8 v1 не
+        // мутирует исход, потребителя нет»). Потребитель появился —
+        // propagation-синк, — и REQUEST обязан доехать до `node_loop`.
+        let (out_link, request_id, out_req) = outcome
+            .request
+            .expect("REQUEST должен доехать до node_loop");
+        assert_eq!(out_link, link_id);
+        assert_eq!(out_req, req);
         assert_eq!(
-            outcome,
-            LinkDataOutcome::default(),
-            "G8 v1 не мутирует outcome (no consumer)"
+            request_id,
+            min_packet::request::truncated_hash(&req.pack()),
+            "request_id считается по тем же байтам, что у отправителя"
         );
         assert_eq!(
             registry.verified_identity(&link_id),
@@ -2516,7 +2548,9 @@ mod link_context_tests {
             &no_stamp_gate(),
         );
 
-        assert_eq!(outcome, LinkDataOutcome::default());
+        let (out_link, out_resp) = outcome.response.expect("RESPONSE доезжает до node_loop");
+        assert_eq!(out_link, link_id);
+        assert_eq!(out_resp, resp);
         assert_eq!(registry.verified_identity(&link_id), None);
     }
 

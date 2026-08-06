@@ -9,6 +9,8 @@
 //!   store (ingestion от клиента) → list_for_dest (pull получателем) →
 //!   delete (ack после подтверждённой доставки) | gc (истёк TTL).
 
+use rusqlite::OptionalExtension;
+
 use crate::{Result, Store, StoreError};
 
 /// SEC-14 HKDF domain-separation для propagation_queue.payload — отличается
@@ -32,6 +34,19 @@ pub struct PropagationEntry {
     pub msg_size: i64,
     /// Значение stamp-PoW; `None` если stamp отсутствует (SEC-2: храним всегда).
     pub stamp_value: Option<i64>,
+}
+
+/// `PKT-F10d` G1: результат [`Store::propagation_index_for_dest`].
+///
+/// Пропущенные строки возвращаются числом, а не проглатываются: у `min-store`
+/// нет логгера, и молчаливый ноль в списке читался бы как «очередь пуста»
+/// вместо «этих строк синк не адресует».
+#[derive(Debug, Clone, Default)]
+pub struct PropagationIndex {
+    /// `(transient_id, msg_size)`, мелкое первым.
+    pub entries: Vec<(Vec<u8>, i64)>,
+    /// Сколько строк отброшено из-за чужой ширины `transient_id`.
+    pub skipped_foreign_width: usize,
 }
 
 impl Store {
@@ -158,6 +173,81 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    /// `PKT-F10d` G1: индекс очереди получателя — `(transient_id, msg_size)`
+    /// **без расшифровки тел**. Это и есть ответ на клиентский `/get`-список:
+    /// [`Self::propagation_list_for_dest`] пришлось бы распечатать всю очередь
+    /// ради двух чисел на запись.
+    ///
+    /// Порядок — по размеру **по возрастанию** (порт `LXMRouter.py:1444`,
+    /// `available_messages.sort(key=lambda e: e[1])`): мелкое уезжает первым,
+    /// поэтому одна тяжёлая передача не блокирует весь синк. При равном
+    /// размере — по `transient_id`, иначе порядок задавал бы SQLite.
+    ///
+    /// `limit = 0` ⇒ без ограничения. Строки, чей `transient_id` не той
+    /// ширины, что кладёт живой ingest (16 байт, первые байты
+    /// `SHA-256(конверт)`), **пропускаются**: синк-протокол кодирует id
+    /// фиксированной шириной, и отдать такую строку он всё равно не смог бы.
+    /// Появиться она может только из мёртвого батч-пути
+    /// (`min_lxmf::transient_id`, 32 байта) или из БД до `PKT-F10b`.
+    pub fn propagation_index_for_dest(
+        &self,
+        dest_hash: &[u8],
+        transient_id_len: usize,
+        limit: usize,
+    ) -> Result<PropagationIndex> {
+        let mut stmt = self.conn.prepare(
+            "SELECT transient_id, msg_size FROM propagation_queue \
+             WHERE dest_hash = ?1 ORDER BY msg_size ASC, transient_id ASC",
+        )?;
+        let rows = stmt.query_map([dest_hash], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let mut out = PropagationIndex::default();
+        for row in rows {
+            let (tid, size) = row?;
+            if tid.len() != transient_id_len {
+                out.skipped_foreign_width += 1;
+                continue;
+            }
+            out.entries.push((tid, size));
+            if limit > 0 && out.entries.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `PKT-F10d` G1: достать ОДИН конверт, но только если он действительно
+    /// адресован `dest_hash`.
+    ///
+    /// Проверка получателя стоит **в самом SQL** (тот же приём, что
+    /// `known_dest_forget_unverified` и `outbox_mark_dead_unless_queued`):
+    /// иначе клиент, назвавший чужой `transient_id`, вытянул бы чужой конверт,
+    /// а забыть про сверку было бы можно в любом из вызывающих.
+    /// `Ok(None)` — записи нет либо она чужая (разницу наружу не выдаём).
+    pub fn propagation_get_for_dest(
+        &self,
+        transient_id: &[u8],
+        dest_hash: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        let stored: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT payload FROM propagation_queue \
+                 WHERE transient_id = ?1 AND dest_hash = ?2",
+                rusqlite::params![transient_id, dest_hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match stored {
+            None => Ok(None),
+            Some(blob) => {
+                let (plain, _was_legacy) = self.open_propagation_payload(&blob)?;
+                Ok(Some(plain))
+            }
+        }
     }
 
     /// Удалить запись по `transient_id` (ack после подтверждённой доставки
@@ -331,6 +421,12 @@ mod tests {
         vec![byte; 32]
     }
 
+    /// Ширина живого ingest'а (`ingest_propagation_envelope` — первые 16 байт
+    /// `SHA-256(конверт)`); её и адресует синк-протокол.
+    fn tid16(byte: u8) -> Vec<u8> {
+        vec![byte; 16]
+    }
+
     #[test]
     fn store_is_idempotent_by_transient_id() {
         let s = Store::open_in_memory().unwrap();
@@ -364,6 +460,105 @@ mod tests {
         assert_eq!(list[1].payload, b"second");
         // D2 не протёк в выборку D1.
         assert_eq!(s.propagation_list_for_dest(D2).unwrap().len(), 1);
+    }
+
+    /// G1: индекс отдаёт мелкое первым (порт сортировки LXMF) и режется
+    /// лимитом. Тела при этом не читаются — иначе список одной очереди стоил
+    /// бы расшифровки всей очереди.
+    #[test]
+    fn index_is_size_ascending_and_capped() {
+        let s = Store::open_in_memory().unwrap();
+        let big = vec![0u8; 3000];
+        let mid = vec![0u8; 900];
+        let small = vec![0u8; 50];
+        s.propagation_store(&tid16(1), D1, &big, 1000, None)
+            .unwrap();
+        s.propagation_store(&tid16(2), D1, &small, 1001, None)
+            .unwrap();
+        s.propagation_store(&tid16(3), D1, &mid, 1002, None)
+            .unwrap();
+        s.propagation_store(&tid16(9), D2, &small, 1003, None)
+            .unwrap();
+
+        let idx = s.propagation_index_for_dest(D1, 16, 0).unwrap();
+        assert_eq!(
+            idx.entries.iter().map(|(_, sz)| *sz).collect::<Vec<_>>(),
+            vec![50, 900, 3000],
+            "мелкое первым"
+        );
+        assert_eq!(idx.entries[0].0, tid16(2));
+        assert_eq!(idx.skipped_foreign_width, 0);
+        // Чужая очередь не протекла.
+        assert!(idx.entries.iter().all(|(t, _)| *t != tid16(9)));
+
+        let capped = s.propagation_index_for_dest(D1, 16, 2).unwrap();
+        assert_eq!(capped.entries.len(), 2);
+        assert_eq!(capped.entries[0].0, tid16(2));
+    }
+
+    /// Строка с чужой шириной `transient_id` (мёртвый батч-путь клал 32 байта)
+    /// в синк не попадает: протокол кодирует id фиксированной шириной.
+    #[test]
+    fn index_skips_foreign_transient_id_width() {
+        let s = Store::open_in_memory().unwrap();
+        s.propagation_store(&tid(1), D1, b"legacy-32b-id", 1000, None)
+            .unwrap();
+        s.propagation_store(&tid16(2), D1, b"live-16b-id", 1001, None)
+            .unwrap();
+        let idx = s.propagation_index_for_dest(D1, 16, 0).unwrap();
+        assert_eq!(idx.entries.len(), 1);
+        assert_eq!(idx.entries[0].0, tid16(2));
+        assert_eq!(
+            idx.skipped_foreign_width, 1,
+            "пропуск виден числом, а не молчанием"
+        );
+    }
+
+    /// Достать конверт можно только по СВОЕМУ адресу: назвать чужой
+    /// `transient_id` недостаточно (проверка стоит в SQL).
+    #[test]
+    fn get_for_dest_refuses_someone_elses_envelope() {
+        let s = Store::open_in_memory().unwrap();
+        s.propagation_store(&tid16(1), D1, b"for-d1", 1000, None)
+            .unwrap();
+        assert_eq!(
+            s.propagation_get_for_dest(&tid16(1), D1)
+                .unwrap()
+                .as_deref(),
+            Some(&b"for-d1"[..])
+        );
+        assert!(
+            s.propagation_get_for_dest(&tid16(1), D2).unwrap().is_none(),
+            "чужой адрес не открывает конверт"
+        );
+        assert!(s.propagation_get_for_dest(&tid16(7), D1).unwrap().is_none());
+    }
+
+    /// SEC-14: одиночная выборка расшифровывает так же, как списочная —
+    /// иначе синк отдавал бы получателю sealed-блоб вместо конверта.
+    #[test]
+    fn get_for_dest_opens_sealed_payload() {
+        let path = {
+            let mut p = std::env::temp_dir();
+            p.push(format!(
+                "min-store-propget-{}-{}.db",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            p
+        };
+        let store = Store::open(&path, Some([0x5A; 32])).unwrap();
+        store
+            .propagation_store(&tid16(1), D1, b"sealed-envelope", 1000, None)
+            .unwrap();
+        assert_eq!(
+            store
+                .propagation_get_for_dest(&tid16(1), D1)
+                .unwrap()
+                .as_deref(),
+            Some(&b"sealed-envelope"[..])
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

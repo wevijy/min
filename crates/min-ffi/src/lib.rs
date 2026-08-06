@@ -1402,6 +1402,29 @@ pub enum NodeEvent {
         group_id_hex: String,
         scanner_dest_hash_hex: String,
     },
+    /// `PKT-F10d` **G1**: ход подтяжки почты с propagation-ноды
+    /// ([`NodeApi::sync_propagation`]).
+    ///
+    /// Плоский вид core-энума `PropagationSyncStatus` — UniFFI не носит
+    /// вложенные enum'ы с данными через границу дёшево, а UI всё равно
+    /// показывает одну строку состояния. `state` — **стабильные** строки,
+    /// Kotlin матчит по ним:
+    /// - `"no_node"` — забирать неоткуда (нода не настроена, путь неизвестен,
+    ///   либо она объявила, что почту не хранит); причина в `reason`;
+    /// - `"linking"` — поднимаем Link к ноде;
+    /// - `"requested"` — список запрошен;
+    /// - `"offered"` — нода ответила: `available` лежит, `wanted` запрошено
+    ///   (остаток заберёт следующий вызов — на одну передачу есть потолок);
+    /// - `"failed"` — отказ ноды или обрыв, причина в `reason`.
+    ///
+    /// Терминального «синк завершён» нет намеренно: тела приезжают отдельными
+    /// Resource'ами и появляются обычными [`NodeEvent::LxmfReceived`].
+    PropagationSyncState {
+        state: String,
+        available: u32,
+        wanted: u32,
+        reason: String,
+    },
     /// A-S1 S4a: responder обнаружил MLS-state drift через restore-LR.
     /// UI должен показать «Сессия с этим контактом рассинхронизирована.
     /// Сбросить и начать заново?» и (по Reset) вызвать
@@ -1746,6 +1769,25 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             group_id_hex: hex::encode(&group_id),
             scanner_dest_hash_hex: hex::encode(scanner_dest_hash),
         },
+        // `PKT-F10d` G1: плоский вид `PropagationSyncStatus`. Строки состояния
+        // задаются ЗДЕСЬ и являются контрактом с Kotlin — менять их нельзя,
+        // не поправив UI.
+        CoreEvent::PropagationSyncState { status } => {
+            use min_node::PropagationSyncStatus as S;
+            let (state, available, wanted, reason) = match status {
+                S::NoNode { reason } => ("no_node", 0, 0, reason),
+                S::Linking => ("linking", 0, 0, String::new()),
+                S::Requested => ("requested", 0, 0, String::new()),
+                S::Offered { available, wanted } => ("offered", available, wanted, String::new()),
+                S::Failed { reason } => ("failed", 0, 0, reason),
+            };
+            NodeEvent::PropagationSyncState {
+                state: state.to_string(),
+                available,
+                wanted,
+                reason,
+            }
+        }
         CoreEvent::SessionDesyncDetected {
             peer_credential_pk,
             own_epoch,
@@ -3663,6 +3705,25 @@ impl NodeApi {
         }
         self.dispatch_command(CoreCommand::RequestGroupRoles { group_id, dests })
             .await
+    }
+
+    /// `PKT-F10d` **G1**: «забери мою почту» с propagation-ноды.
+    ///
+    /// До неё хранимое на ноде уезжало **только пушем**: нода ждала announce
+    /// получателя и сама тянулась к нему Link'ом. Значит доставка требовала,
+    /// чтобы нода дотянулась в обратную сторону, — а получателю было нечем ни
+    /// повторить попытку, ни узнать, лежит ли для него что-нибудь.
+    ///
+    /// Аргументов нет: куда идти, знает `propagation.node_dest_hex` в конфиге
+    /// узла; чью почту забирать — собственный delivery-адрес. Fire-and-forget:
+    /// ход синка приходит [`NodeEvent::PropagationSyncState`], сами сообщения —
+    /// обычными [`NodeEvent::LxmfReceived`].
+    ///
+    /// За один вызов забирается не больше
+    /// `min_node::propagation_sync::MAX_SYNC_IDS` конвертов (ответ ноды едет
+    /// одним пакетом). Если `available > wanted` — вызвать ещё раз.
+    pub async fn sync_propagation(&self) -> Result<(), FfiError> {
+        self.dispatch_command(CoreCommand::SyncPropagation).await
     }
 
     /// GROUP-FS F8 S3: добровольно покинуть MLS-группу. Local-drop +

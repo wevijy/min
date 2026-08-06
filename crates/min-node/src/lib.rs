@@ -20,10 +20,12 @@ pub mod link_state;
 pub mod node;
 pub mod nonce_cache;
 pub mod pathfinder;
+pub mod pn_announce;
 pub mod pq_bundle_session;
 pub mod pq_link;
 pub mod profile;
 pub mod propagation;
+pub mod propagation_sync;
 pub mod ratchet_session;
 pub mod relay;
 pub mod resource_session;
@@ -35,7 +37,7 @@ pub mod stamp;
 pub use clock::Clock;
 pub use events::{
     AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome, NodeCommand, NodeEvent,
-    ProofOutcome, SendStatus,
+    ProofOutcome, PropagationSyncStatus, SendStatus,
 };
 pub use node::{
     handle_incoming_group_meta, node_loop, welcome_owner_anchor_msg, EventSink, Metrics,

@@ -165,6 +165,36 @@ struct PendingDeliveryLink {
     lp_wait: Duration,
 }
 
+/// `PKT-F10d` **G1**: Link к propagation-ноде, поднятый КЛИЕНТОМ ради
+/// «забери мою почту».
+///
+/// Третья карта ожидания LP рядом с [`PendingResourceLink`] (заливка) и
+/// [`PendingDeliveryLink`] (пуш ноды получателю) — потому что исход у неё
+/// третий: ни outbox-строки, ни хранимого конверта, а незакрытый REQUEST.
+/// Провал такого Link'а ничего не хоронит: почта осталась на ноде, синк
+/// повторят.
+struct PendingSyncLink {
+    pending: crate::link_initiator::PendingLink,
+    /// Чью почту забираем — наш собственный delivery-адрес. Нода обязана
+    /// проверить, что он наш (`authorize_sync_dest`).
+    my_dest: [u8; ADDRESS_LEN],
+    created_at: tokio::time::Instant,
+    /// `PKT-F16`: окно ожидания LP по расстоянию до ноды.
+    lp_wait: Duration,
+}
+
+/// `PKT-F10d` **G1**: незакрытый запрос на живом sync-Link'е (минимальный
+/// `outstanding_requests`, carry `[G8-outstanding-requests]`).
+///
+/// Один слот, а не карта: синк строго последователен — список, потом тела.
+/// Ответ с чужим `request_id` отбрасывается, иначе поздний ответ на прошлый
+/// запрос перезапустил бы фазу.
+struct SyncLinkState {
+    my_dest: [u8; ADDRESS_LEN],
+    /// `request_id` запроса, ответ на который ждём.
+    awaiting: [u8; min_packet::request::TRUNCATED_HASH_LEN],
+}
+
 /// R4b-integ: **пол** окна ожидания `LinkProof` для инициированного Resource-
 /// Link. Урок G1/G2 live_links — без GC `pending_links` копился бы
 /// при недостижимом пире. Config-вынос = YAGNI (advisor).
@@ -2664,6 +2694,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // ждём LP получателя. Отдельно от `pending_links` (delete-on-proof, не outbox).
     let mut pending_delivery_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink> =
         HashMap::new();
+    // `PKT-F10d` G1: клиентское плечо синка — Link'и к propagation-ноде,
+    // поднятые ради «забери мою почту». Ждут LP; после него переезжают в
+    // `sync_links` (реестр незакрытого запроса на этом Link'е).
+    let mut pending_sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink> =
+        HashMap::new();
+    let mut sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState> = HashMap::new();
     let mut resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
         HashMap::new();
     // ANNOUNCE-A3b: идущие подтяжки PQ-бандла, keyed by link_id. Одна карта на
@@ -2819,9 +2855,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // 2b-3d: propagation-нода также анонсит свой `lxmf.propagation`
                                                 // dest — иначе клиенты не узнают её destination-hash для
                                                 // `node_dest_hex`. Тот же rate-cap (announce_limiter общий).
+                                                // `PKT-F10d` G6: `app_data` тут — визитка УЗЛА, а не профиль
+                                                // пользователя (цена штампа, флаг работы, имя).
                                                 if let Some(prop_dest) = &my_propagation_dest {
+                                                    let pn_app_data = propagation_app_data(
+                                                        &config.propagation, &identity_name, clock,
+                                                    );
                                                     let praw =
-                                                        build_self_announce(&me, &announce_app_data, prop_dest).to_bytes();
+                                                        build_self_announce(&me, &pn_app_data, prop_dest).to_bytes();
                                                     let pbytes = praw.len() as u64;
                                                     let pnow = clock.now();
                                                     if !announce_limiter.can_send(pnow, pbytes) {
@@ -2858,6 +2899,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     if let NodeCommand::SetBackgroundResend { enabled } = command {
                                                         background_resend = enabled;
                                                         info!(enabled, "MSGR-DELIVERY: background_resend toggle применён");
+                                                        continue;
+                                                    }
+                                                    // `PKT-F10d` G1: «забери мою почту». Перехват здесь,
+                                                    // а не в `handle_command`, — тому нужны ещё две
+                                                    // loop-local вещи (`config.propagation` и карта
+                                                    // sync-Link'ов), а его сигнатура и без того god-.
+                                                    if let NodeCommand::SyncPropagation = command {
+                                                        begin_propagation_sync(
+                                                            my_lxmf_dest.hash,
+                                                            &config.propagation,
+                                                            &path_table,
+                                                            &mut store,
+                                                            &transport,
+                                                            &events_tx,
+                                                            &mut pending_sync_links,
+                                                        )
+                                                        .await;
                                                         continue;
                                                     }
                                                     // MSGR-DELIVERY: ручной повтор — воскрешаем строку
@@ -3369,6 +3427,33 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             waited_s = dl.lp_wait.as_secs(),
                                                             "P2-A.2: delivery LinkProof timeout → drop Link (envelope retained)"
                                                         );
+                                                    }
+                                                }
+                                                // `PKT-F10d` G1: sync-Link не поднялся за `lp_wait`.
+                                                // Хоронить нечего — почта осталась на ноде; но
+                                                // молчать нельзя, иначе UI ждёт вечно.
+                                                let expired_sync: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_sync_links
+                                                    .iter()
+                                                    .filter(|(_, sl)| {
+                                                        now.duration_since(sl.created_at) > sl.lp_wait
+                                                    })
+                                                    .map(|(k, _)| *k)
+                                                    .collect();
+                                                for link_id in expired_sync {
+                                                    if let Some(sl) = pending_sync_links.remove(&link_id) {
+                                                        if let Some(sink) = events_tx.as_ref() {
+                                                            sink.note_link_proof_timeout();
+                                                        }
+                                                        info!(
+                                                            link_id = %hex::encode(link_id),
+                                                            waited_s = sl.lp_wait.as_secs(),
+                                                            "PKT-F10d G1: нода не ответила на LR — синк не начался"
+                                                        );
+                                                        emit(&events_tx, NodeEvent::PropagationSyncState {
+                                                            status: crate::events::PropagationSyncStatus::Failed {
+                                                                reason: "нода не ответила на Link-request".into(),
+                                                            },
+                                                        });
                                                     }
                                                 }
                                                 // ANNOUNCE-A3b: подтяжка бандла не уложилась в
@@ -3898,6 +3983,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     &events_tx,
                                                                     &mut pending_links,
                                                                     &config.propagation,
+                                                                    t.node_stamp_cost,
                                                                 )
                                                                 .await;
                                                                 if pushed {
@@ -5375,7 +5461,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     tid = %hex::encode(&tid),
                                                                                     "P2-A.2: propagation_delete after proof failed"),
                                                                             }
-                                                                            resource_links.remove(&link_id);
+                                                                            // `PKT-F10d` G1: контекст сносим, только
+                                                                            // если на Link'е ничего не осталось.
+                                                                            // Пуш поднимает Link на КАЖДЫЙ конверт, и
+                                                                            // безусловный remove был там верен; синк
+                                                                            // отдаёт по одному Link'у сколько
+                                                                            // попросили, и первый же proof уносил бы
+                                                                            // остальные передачи вместе с приёмной
+                                                                            // половиной контекста.
+                                                                            let done = resource_links
+                                                                                .get(&link_id)
+                                                                                .map(|c| !c.has_pending_transfers())
+                                                                                .unwrap_or(true);
+                                                                            if done {
+                                                                                resource_links.remove(&link_id);
+                                                                            }
                                                                         }
                                                                         // MSGR-ATTACH-progress: эмит после каждого REQ-батча.
                                                                         if let Some((sid, p)) = r.progress {
@@ -5439,6 +5539,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             // иначе копилась бы по одному ключу
                                                                             // на каждый закрытый пиром Link.
                                                                             bundle_served.retain(|(l, _)| l != &closed);
+                                                                            // `PKT-F10d` G1: незакрытый `/get`
+                                                                            // умирает вместе с Link'ом. Молчать
+                                                                            // нельзя — иначе клиент ждёт ответа,
+                                                                            // которого уже некому прислать.
+                                                                            if sync_links.remove(&closed).is_some() {
+                                                                                emit(&events_tx, NodeEvent::PropagationSyncState {
+                                                                                    status: crate::events::PropagationSyncStatus::Failed {
+                                                                                        reason: "нода закрыла Link до ответа".into(),
+                                                                                    },
+                                                                                });
+                                                                            }
                                                                         }
                                                                         // ANNOUNCE-A3b: у нас просят PQ-бандл.
                                                                         // Отвечаем только за СВОЙ delivery-адрес
@@ -5587,6 +5698,51 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     }
                                                                                 }
                                                                             }
+                                                                        }
+                                                                        // `PKT-F10d` G1 (нода): `/get` от клиента.
+                                                                        // Гейт тройной: узел объявлен propagation-
+                                                                        // нодой, Link пришёл именно на её
+                                                                        // destination, путь запроса — наш. Иначе
+                                                                        // обычный delivery-Link отвечал бы за
+                                                                        // хранилище, которого у него нет.
+                                                                        if let Some((link_id, request_id, req)) =
+                                                                            ld_outcome.request.as_ref()
+                                                                        {
+                                                                            let is_prop_link = link_registry
+                                                                                .get(link_id)
+                                                                                .map(|s| s.target_kind)
+                                                                                == Some(link_state::LinkTargetKind::Propagation);
+                                                                            if config.propagation.enabled
+                                                                                && is_prop_link
+                                                                                && req.path_hash
+                                                                                    == crate::propagation_sync::sync_path_hash()
+                                                                            {
+                                                                                serve_sync_request(
+                                                                                    *link_id, *request_id, req,
+                                                                                    &link_registry,
+                                                                                    &mut resource_links,
+                                                                                    &mut store, &path_table, &transport,
+                                                                                )
+                                                                                .await;
+                                                                            } else {
+                                                                                tracing::debug!(
+                                                                                    link_id = %hex::encode(link_id),
+                                                                                    enabled = config.propagation.enabled,
+                                                                                    is_prop_link,
+                                                                                    "REQUEST на необслуживаемый путь — drop"
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                        // `PKT-F10d` G1 (клиент): ответ ноды.
+                                                                        if let Some((link_id, resp)) =
+                                                                            ld_outcome.response.as_ref()
+                                                                        {
+                                                                            advance_sync_response(
+                                                                                *link_id, resp, &mut sync_links,
+                                                                                &link_registry, &transport,
+                                                                                &events_tx, clock,
+                                                                            )
+                                                                            .await;
                                                                         }
                                                                     }
                                                                 } else {
@@ -5868,8 +6024,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             .as_ref()
                                                                             .expect("for_propagation ⇒ Some")
                                                                     };
+                                                                    // `PKT-F10d` G6: ответ на path-request
+                                                                    // обязан нести ТЕ ЖЕ поля, что тиковый
+                                                                    // announce того же адреса, — иначе визитка
+                                                                    // узла зависела бы от того, каким путём
+                                                                    // клиент её получил.
+                                                                    let pr_app_data = if for_delivery {
+                                                                        announce_app_data.clone()
+                                                                    } else {
+                                                                        propagation_app_data(
+                                                                            &config.propagation, &identity_name, clock,
+                                                                        )
+                                                                    };
                                                                     let raw =
-                                                                        build_self_announce(&me, &announce_app_data, dest)
+                                                                        build_self_announce(&me, &pr_app_data, dest)
                                                                             .to_bytes();
                                                                     let bytes = raw.len() as u64;
                                                                     if announce_limiter.can_send(now_pr, bytes) {
@@ -6352,6 +6520,105 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         None => warn!(?from,
                                                                             link_id = %hex::encode(lp.link_id),
                                                                             "P2-A.2: delivery Link LP verify failed — envelope retained"),
+                                                                    }
+                                                                } else if let Some(sl) =
+                                                                    pending_sync_links.remove(&lp.link_id)
+                                                                {
+                                                                    // `PKT-F10d` G1: Link к propagation-ноде под
+                                                                    // «забери мою почту» поднялся.
+                                                                    match crate::link_initiator::complete_initiated_link(
+                                                                        &sl.pending, &lp,
+                                                                    ) {
+                                                                        Some(dk) => {
+                                                                            let link_id = sl.pending.expected_link_id;
+                                                                            let now = clock.now();
+                                                                            link_registry.insert(
+                                                                                link_state::LinkSession {
+                                                                                    link_id,
+                                                                                    derived_key: Zeroizing::new(dk),
+                                                                                    role: link_state::LinkRole::Initiator,
+                                                                                    target_kind:
+                                                                                        link_state::LinkTargetKind::Delivery,
+                                                                                    state: link_state::LinkState::Active,
+                                                                                    activated_at: now,
+                                                                                    last_inbound: now,
+                                                                                    last_keepalive_sent: None,
+                                                                                    verified_identity: None,
+                                                                                    rtt: None,
+                                                                                    responder_lp_wire: None,
+                                                                                },
+                                                                            );
+                                                                            note_and_send_link_rtt(
+                                                                                &mut link_registry,
+                                                                                &transport,
+                                                                                link_id,
+                                                                                handshake_rtt_secs(sl.created_at),
+                                                                            )
+                                                                            .await;
+                                                                            emit(&events_tx,
+                                                                                NodeEvent::LinkEstablished {
+                                                                                    link_id,
+                                                                                    role: crate::events::LinkRole::Initiator,
+                                                                                });
+                                                                            // Тела приедут Resource'ом ⇒ контекст
+                                                                            // нужен ДО запроса (тот же порядок, что
+                                                                            // у подтяжки PQ-бандла).
+                                                                            resource_links.entry(link_id)
+                                                                                .or_insert_with(|| {
+                                                                                    ResourceLinkContext::new(
+                                                                                        dk, link_id,
+                                                                                        crate::events::LinkRole::Initiator,
+                                                                                    )
+                                                                                });
+                                                                            // Назваться ОБЯЗАТЕЛЬНО и до запроса:
+                                                                            // нода не отдаёт почту тому, чьё
+                                                                            // владение адресом не доказано, а
+                                                                            // единственное доказательство —
+                                                                            // LINKIDENTIFY.
+                                                                            match crate::link_state::build_identify_packet(
+                                                                                link_id, &dk, &me,
+                                                                            ) {
+                                                                                Ok(pkt) => {
+                                                                                    transport.broadcast(pkt.to_bytes()).await;
+                                                                                }
+                                                                                Err(e) => warn!(error = %e,
+                                                                                    "PKT-F10d G1: build_identify_packet failed — нода откажет"),
+                                                                            }
+                                                                            sync_links.insert(link_id, SyncLinkState {
+                                                                                my_dest: sl.my_dest,
+                                                                                awaiting: [0u8; min_packet::request::TRUNCATED_HASH_LEN],
+                                                                            });
+                                                                            let req = crate::propagation_sync::SyncRequest::list(sl.my_dest);
+                                                                            if send_sync_request(
+                                                                                link_id, &req, &link_registry,
+                                                                                &transport, clock, &mut sync_links,
+                                                                            ).await {
+                                                                                info!(
+                                                                                    link_id = %hex::encode(link_id),
+                                                                                    "PKT-F10d G1: sync-Link up → запрошен список почты"
+                                                                                );
+                                                                                emit(&events_tx, NodeEvent::PropagationSyncState {
+                                                                                    status: crate::events::PropagationSyncStatus::Requested,
+                                                                                });
+                                                                            } else {
+                                                                                sync_links.remove(&link_id);
+                                                                                emit(&events_tx, NodeEvent::PropagationSyncState {
+                                                                                    status: crate::events::PropagationSyncStatus::Failed {
+                                                                                        reason: "Link исчез до запроса списка".into(),
+                                                                                    },
+                                                                                });
+                                                                            }
+                                                                        }
+                                                                        None => {
+                                                                            warn!(?from,
+                                                                                link_id = %hex::encode(lp.link_id),
+                                                                                "PKT-F10d G1: sync-Link LP verify failed");
+                                                                            emit(&events_tx, NodeEvent::PropagationSyncState {
+                                                                                status: crate::events::PropagationSyncStatus::Failed {
+                                                                                    reason: "нода отвергла Link (LP verify)".into(),
+                                                                                },
+                                                                            });
+                                                                        }
                                                                     }
                                                                 } else if let Some(pull) =
                                                                     bundle_pulls.remove(&lp.link_id)
@@ -7616,6 +7883,7 @@ async fn delivery_tick<T: Transport>(
                     events_tx,
                     pending_uploads,
                     propagation_cfg,
+                    target.node_stamp_cost,
                 )
                 .await;
                 if pushed {
@@ -10062,6 +10330,13 @@ async fn handle_command<T: Transport>(
                 },
             );
         }
+        // `PKT-F10d` G1: перехватывается в `node_loop` до диспатча (ему нужны
+        // loop-local `config.propagation` и карта sync-Link'ов). Сюда команда
+        // доходит только если перехват сняли — тогда синк молча перестал бы
+        // работать, поэтому здесь не `{}`, а громкая строка.
+        NodeCommand::SyncPropagation => {
+            warn!("SyncPropagation дошла до handle_command — перехват в node_loop потерян");
+        }
     }
 }
 
@@ -10324,6 +10599,14 @@ struct OfflineTarget {
     node_identity: PublicIdentity,
     recipient_pub: PublicIdentity,
     recipient_ek: [u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
+    /// `PKT-F10d` **G6**: цена штампа, ОБЪЯВЛЕННАЯ узлом в его визитке.
+    /// `None` — узел о себе ничего не сказал (визитка без PN-полей), тогда
+    /// платим по конфигу, как до G6.
+    ///
+    /// Раньше числа не было вовсе: клиент всегда брал `config.stamp_cost`, и
+    /// узел, поднявший цену, молча отвергал всех, кто не поправил свой конфиг
+    /// руками.
+    node_stamp_cost: Option<u32>,
 }
 
 /// Собрать пререквизиты (mirror `drive_pending_path` lookup): `node_pub` из
@@ -10339,7 +10622,20 @@ fn offline_target(
 ) -> Option<OfflineTarget> {
     // Нода, совпавшая с адресатом, — не нода: сообщение уехало бы само себе.
     let node_hash = propagation_cfg.node_dest().filter(|h| *h != dest)?;
-    let node_identity = path_table.get(&node_hash)?.public_identity.clone();
+    let node_entry = path_table.get(&node_hash)?;
+    let node_identity = node_entry.public_identity.clone();
+    // `PKT-F10d` G6: узел мог объявить, что почту не хранит. Заливать в такой
+    // — тратить и эфир, и секунды PoW на заведомый отказ.
+    let node_pn = crate::pn_announce::decode(&node_entry.app_data);
+    if let Some(pn) = &node_pn {
+        if !pn.enabled {
+            tracing::info!(
+                node = %hex::encode(node_hash),
+                "PKT-F10d G6: узел объявил propagation выключенным — офлайн-плечо не используем"
+            );
+            return None;
+        }
+    }
     let recipient_pub = path_table
         .get(&dest)
         .map(|e| e.public_identity.clone())
@@ -10362,6 +10658,7 @@ fn offline_target(
         node_identity,
         recipient_pub,
         recipient_ek,
+        node_stamp_cost: node_pn.map(|pn| pn.stamp_cost),
     })
 }
 
@@ -10437,6 +10734,9 @@ async fn try_pq_offline_propagation<T: Transport>(
     events_tx: &Option<EventSink>,
     pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
     propagation_cfg: &crate::config::PropagationConfig,
+    // `PKT-F10d` G6: цена, объявленная САМИМ узлом (`OfflineTarget::
+    // node_stamp_cost`). `None` — узел о себе не сказал ⇒ платим по конфигу.
+    node_stamp_cost: Option<u32>,
 ) -> bool {
     // Полный 1-1 wire (ttl/reply/вложения) — байт-симметрично secure-single-
     // packet (`handle_send_secure` строит тем же билдером). Подпись отправителя
@@ -10497,7 +10797,17 @@ async fn try_pq_offline_propagation<T: Transport>(
     // ради которого существует `spawn_blocking`. Конверт уже собран, поэтому
     // работа считается по его финальным байтам и хвост дописывается к ним.
     let envelope = if stamped_upload {
-        let cost = propagation_cfg.stamp_cost;
+        // G6: цену определяет НОДА, а не наш конфиг. Конфиг остаётся
+        // фолбэком для узлов, чья визитка PN-полей не несёт (старый узел
+        // либо чужая реализация).
+        let cost = node_stamp_cost.unwrap_or(propagation_cfg.stamp_cost);
+        if node_stamp_cost.is_some_and(|c| c != propagation_cfg.stamp_cost) {
+            info!(
+                announced = cost,
+                configured = propagation_cfg.stamp_cost,
+                "PKT-F10d G6: платим объявленную узлом цену, не свою"
+            );
+        }
         let material = crate::stamp::envelope_stamp_material(&envelope);
         let stamp = match tokio::task::spawn_blocking(move || {
             crate::stamp::generate_envelope_stamp(&material, cost)
@@ -10867,6 +11177,443 @@ async fn deliver_propagation_queue<T: Transport>(
             link_id = %hex::encode(expected_link_id),
             "P2-A.2: propagation delivery → direct-Link initiated (Resource, delete-on-proof)"
         );
+    }
+}
+
+/// `PKT-F10d` **G6**: `app_data` для announce propagation-destination'а.
+///
+/// Раньше здесь ехал `profile::encode` — визитка ПОЛЬЗОВАТЕЛЯ (имя, статус,
+/// ML-KEM пре-ключ). Для адреса, на который заливают чужую почту, это были не
+/// те поля: клиент не знал ни цены штампа (брал своё число из конфига, и нода,
+/// поднявшая цену, молча отвергала его заливки), ни того, хранит ли узел почту
+/// вообще. Пре-ключ на propagation-адресе к тому же бессмыслен: запечатывают
+/// не ноде, а получателю.
+fn propagation_app_data(
+    cfg: &crate::config::PropagationConfig,
+    node_name: &str,
+    clock: Clock,
+) -> Vec<u8> {
+    crate::pn_announce::encode(
+        cfg.enabled,
+        clock.unix_secs_f64().max(0.0) as u64,
+        cfg.stamp_cost,
+        node_name,
+    )
+}
+
+// ─────────────────────── `PKT-F10d` G1: клиентский синк ───────────────────────
+
+/// Клиентское плечо: поднять Link к propagation-ноде ради «забери мою почту».
+///
+/// Направление here — обратное пушу: **клиент** инициирует Link, поэтому ноде
+/// не нужен путь до получателя. Ровно это и было ценой G1: получатель, до
+/// которого нода дотянуться не может (её LR теряется, он за односторонним
+/// каналом), не получал хранимое вообще, хотя залить туда мог бы.
+async fn begin_propagation_sync<T: Transport>(
+    my_dest: [u8; ADDRESS_LEN],
+    propagation_cfg: &crate::config::PropagationConfig,
+    path_table: &PathTable,
+    // `&mut`, а не `&`: `Store` не `Sync`, и общая ссылка на него не `Send` —
+    // фьючер `node_loop`'а с такой ссылкой внутри не встал бы в `tokio::spawn`.
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    pending_sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink>,
+) {
+    let no_node = |reason: &str| {
+        emit(
+            events_tx,
+            NodeEvent::PropagationSyncState {
+                status: crate::events::PropagationSyncStatus::NoNode {
+                    reason: reason.to_string(),
+                },
+            },
+        );
+    };
+    let Some(node_dest) = propagation_cfg.node_dest() else {
+        no_node("propagation.node_dest_hex не задан");
+        return;
+    };
+    let Some(entry) = path_table.get(&node_dest) else {
+        // Путь к ноде неизвестен: её визитки ещё не слышали. Path-request
+        // отсюда НЕ шлём — у нас нет ни identity ноды (нужен для LR), ни
+        // повода считать, что она вообще существует.
+        no_node("путь к propagation-ноде неизвестен (нет её визитки)");
+        return;
+    };
+    // G6: нода могла объявить, что почту больше не хранит. Ходить к ней в
+    // таком случае — тратить эфир на заведомый отказ.
+    if let Some(pn) = crate::pn_announce::decode(&entry.app_data) {
+        if !pn.enabled {
+            no_node("нода объявила, что почту не хранит (PN app_data enabled=false)");
+            return;
+        }
+    }
+    let node_pub = entry.public_identity.clone();
+    let built_lr = crate::link_initiator::build_direct_link_request(node_dest, node_pub.to_bytes());
+    let expected_link_id = built_lr.pending.expected_link_id;
+    transport.broadcast(built_lr.lr.to_bytes()).await;
+    pending_sync_links.insert(
+        expected_link_id,
+        PendingSyncLink {
+            pending: built_lr.pending,
+            my_dest,
+            created_at: tokio::time::Instant::now(),
+            lp_wait: crate::link_budget::link_proof_wait(
+                RESOURCE_LINK_TTL_BASE,
+                crate::link_budget::hops_to(&node_dest, None, Some(store)),
+            ),
+        },
+    );
+    info!(
+        node = %hex::encode(node_dest),
+        link_id = %hex::encode(expected_link_id),
+        "PKT-F10d G1: sync-Link к propagation-ноде инициирован"
+    );
+    emit(
+        events_tx,
+        NodeEvent::PropagationSyncState {
+            status: crate::events::PropagationSyncStatus::Linking,
+        },
+    );
+}
+
+/// Отправить `/get`-запрос по живому sync-Link'у и запомнить `request_id`.
+/// Возвращает `false`, если Link'а уже нет (ключа не достать).
+async fn send_sync_request<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    req: &crate::propagation_sync::SyncRequest,
+    link_registry: &crate::link_state::LinkRegistry,
+    transport: &T,
+    clock: Clock,
+    sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
+) -> bool {
+    let (Some(dk), Some(session)) = (
+        link_registry.derived_key(&link_id),
+        link_registry.get(&link_id),
+    ) else {
+        return false;
+    };
+    let (pkt, request_id) = crate::link_state::build_request_packet(
+        link_id,
+        &dk,
+        session.role.tx_dir(),
+        clock.unix_secs_f64(),
+        crate::propagation_sync::sync_path_hash(),
+        Some(req.encode()),
+    );
+    transport.broadcast(pkt.to_bytes()).await;
+    if let Some(state) = sync_links.get_mut(&link_id) {
+        state.awaiting = request_id;
+    }
+    true
+}
+
+/// Нода: проверить, что заявленный адрес принадлежит тому, кто назвался по
+/// `LINKIDENTIFY`.
+///
+/// Сам по себе `dest_hash` в запросе — **заявление**. Вывести адрес из
+/// доказанных 64 байт (`X25519 ‖ Ed25519`) нельзя: адрес PQ-привязанной
+/// identity считается ВМЕСТЕ с ML-DSA-ключом, которого в `LINKIDENTIFY` нет
+/// (та же граница, что у `PropagationGate::for_uploader`). Поэтому связка
+/// «адрес ↔ ядро ключей» берётся оттуда, где она подписана автором, — из его
+/// визитки: живая запись `path_table` либо её снимок `known_dest`.
+/// Это тот же `RNS.Identity.recall`, которым пользуется `message_get_request`
+/// у LXMF, только у нас он ещё и обязателен из-за ширины адреса.
+///
+/// Цена записана честно: клиент, чьей визитки нода никогда не слышала,
+/// получит [`SyncStatus::NotFound`] и должен сначала анонсироваться. Обратной
+/// достижимости это не требует — визитка идёт от клиента наружу, в ту же
+/// сторону, что и его Link.
+fn authorize_sync_dest(
+    claimed: [u8; ADDRESS_LEN],
+    verified_identity: Option<[u8; 64]>,
+    path_table: &PathTable,
+    store: &min_store::Store,
+) -> crate::propagation_sync::SyncStatus {
+    use crate::propagation_sync::SyncStatus;
+    let Some(proven) = verified_identity else {
+        return SyncStatus::NoIdentity;
+    };
+    let known: Option<[u8; 64]> = path_table
+        .get(&claimed)
+        .map(|e| e.public_identity.to_bytes())
+        .or_else(|| {
+            store
+                .known_dest_get(claimed)
+                .ok()
+                .flatten()
+                .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok())
+                .map(|id| id.to_bytes())
+        });
+    match known {
+        None => SyncStatus::NotFound,
+        Some(core) if core == proven => SyncStatus::Ok,
+        Some(_) => SyncStatus::NoAccess,
+    }
+}
+
+/// Нода: обслужить `/get`-запрос клиента.
+///
+/// Тела **не** едут в RESPONSE: конверт весит килобайты (ML-KEM ct), а ответ —
+/// один пакет. Каждый запрошенный конверт уходит отдельным **Resource поверх
+/// того же Link'а** через [`ResourceLinkContext::start_send_delivery`], а
+/// хранимая запись удаляется по его proof'у — тем же delete-on-proof, что и у
+/// пуша (`P2-A.2`). Отдельной фазы `haves` (LXMF `:1450-1463`) поэтому нет:
+/// подтверждение уже есть на транспортном уровне.
+#[allow(clippy::too_many_arguments)]
+async fn serve_sync_request<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    request_id: [u8; min_packet::request::TRUNCATED_HASH_LEN],
+    req: &min_packet::request::Request,
+    link_registry: &crate::link_state::LinkRegistry,
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    // `&mut` по той же причине, что у `begin_propagation_sync`: `&Store` не `Send`.
+    store: &mut min_store::Store,
+    path_table: &PathTable,
+    transport: &T,
+) {
+    use crate::propagation_sync::{
+        SyncEntry, SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, TRANSIENT_ID_LEN,
+    };
+
+    let (Some(dk), Some(session)) = (
+        link_registry.derived_key(&link_id),
+        link_registry.get(&link_id),
+    ) else {
+        return;
+    };
+    let dir = session.role.tx_dir();
+    let our_role = match session.role {
+        crate::link_state::LinkRole::Initiator => crate::events::LinkRole::Initiator,
+        crate::link_state::LinkRole::Responder => crate::events::LinkRole::Responder,
+    };
+    let payload = req.data.clone().unwrap_or_default();
+
+    let respond = |resp: SyncResponse| {
+        crate::link_state::build_response_packet(link_id, &dk, dir, request_id, Some(resp.encode()))
+    };
+
+    let parsed = match SyncRequest::decode(&payload) {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(link_id = %hex::encode(link_id), error = %e,
+                "PKT-F10d G1: /get payload не разобран");
+            let op = SyncRequest::peek_op(&payload).unwrap_or(SyncOp::List);
+            transport
+                .broadcast(respond(SyncResponse::error(op, SyncStatus::InvalidData)).to_bytes())
+                .await;
+            return;
+        }
+    };
+
+    let auth = authorize_sync_dest(
+        parsed.dest_hash,
+        link_registry.verified_identity(&link_id),
+        path_table,
+        store,
+    );
+    if auth != SyncStatus::Ok {
+        warn!(
+            link_id = %hex::encode(link_id),
+            dest = %hex::encode(parsed.dest_hash),
+            status = ?auth,
+            "PKT-F10d G1: /get отклонён — владение адресом не доказано"
+        );
+        transport
+            .broadcast(respond(SyncResponse::error(parsed.op, auth)).to_bytes())
+            .await;
+        return;
+    }
+
+    match parsed.op {
+        SyncOp::List => {
+            let index = match store.propagation_index_for_dest(
+                &parsed.dest_hash,
+                TRANSIENT_ID_LEN,
+                MAX_SYNC_IDS,
+            ) {
+                Ok(i) => i,
+                Err(e) => {
+                    warn!(error = %e, "PKT-F10d G1: propagation_index_for_dest failed");
+                    transport
+                        .broadcast(
+                            respond(SyncResponse::error(SyncOp::List, SyncStatus::InvalidData))
+                                .to_bytes(),
+                        )
+                        .await;
+                    return;
+                }
+            };
+            if index.skipped_foreign_width > 0 {
+                warn!(
+                    skipped = index.skipped_foreign_width,
+                    "PKT-F10d G1: строки очереди с чужой шириной transient_id — синк их не адресует"
+                );
+            }
+            let entries: Vec<SyncEntry> = index
+                .entries
+                .iter()
+                .filter_map(|(tid, size)| {
+                    Some(SyncEntry {
+                        transient_id: <[u8; TRANSIENT_ID_LEN]>::try_from(tid.as_slice()).ok()?,
+                        size: (*size).clamp(0, u32::MAX as i64) as u32,
+                    })
+                })
+                .collect();
+            info!(
+                link_id = %hex::encode(link_id),
+                dest = %hex::encode(parsed.dest_hash),
+                n = entries.len(),
+                "PKT-F10d G1: /get список отдан клиенту"
+            );
+            transport
+                .broadcast(respond(SyncResponse::list(entries)).to_bytes())
+                .await;
+        }
+        SyncOp::Want => {
+            let mut to_send: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+            for tid in &parsed.want {
+                match store.propagation_get_for_dest(tid, &parsed.dest_hash) {
+                    Ok(Some(envelope)) => to_send.push((tid.to_vec(), envelope)),
+                    Ok(None) => tracing::debug!(
+                        tid = %hex::encode(tid),
+                        "PKT-F10d G1: запрошенного конверта нет (или он чужой)"
+                    ),
+                    Err(e) => warn!(error = %e, "PKT-F10d G1: propagation_get_for_dest failed"),
+                }
+            }
+            // Ответ уходит ДО тел: клиенту нужно знать, сколько ждать, а
+            // Resource-ADV'ы после него — уже сама передача.
+            transport
+                .broadcast(respond(SyncResponse::accepted(to_send.len() as u16)).to_bytes())
+                .await;
+
+            let rctx = resource_links
+                .entry(link_id)
+                .or_insert_with(|| ResourceLinkContext::new(dk, link_id, our_role));
+            rctx.set_rtt(link_registry.rtt(&link_id));
+            for (tid, envelope) in to_send {
+                match rctx.start_send_delivery(&envelope, &random4(), &random4(), tid.clone()) {
+                    Ok((ctx, adv)) => {
+                        let pkt = DataPacket::new_for_link(link_id, adv, ctx);
+                        transport.broadcast(pkt.to_bytes()).await;
+                        info!(
+                            link_id = %hex::encode(link_id),
+                            tid = %hex::encode(&tid),
+                            "PKT-F10d G1: конверт отдан по клиентскому запросу (Resource, delete-on-proof)"
+                        );
+                    }
+                    Err(e) => warn!(error = %e, tid = %hex::encode(&tid),
+                        "PKT-F10d G1: start_send_delivery на sync-Link'е не собрался"),
+                }
+            }
+        }
+    }
+}
+
+/// Клиент: продвинуть синк по пришедшему RESPONSE.
+async fn advance_sync_response<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    resp: &min_packet::request::Response,
+    sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
+    link_registry: &crate::link_state::LinkRegistry,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    clock: Clock,
+) {
+    use crate::events::PropagationSyncStatus;
+    use crate::propagation_sync::{SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS};
+
+    let Some(state) = sync_links.get(&link_id) else {
+        return;
+    };
+    if resp.request_id != state.awaiting {
+        // Поздний ответ на прошлую фазу: без этой сверки он перезапустил бы
+        // синк с начала (и так по кругу).
+        tracing::debug!(
+            link_id = %hex::encode(link_id),
+            "PKT-F10d G1: RESPONSE с чужим request_id — drop"
+        );
+        return;
+    }
+    let my_dest = state.my_dest;
+    let fail = |reason: String| NodeEvent::PropagationSyncState {
+        status: PropagationSyncStatus::Failed { reason },
+    };
+
+    let decoded = resp
+        .response
+        .as_deref()
+        .ok_or_else(|| "нода ответила пустым телом".to_string())
+        .and_then(|b| SyncResponse::decode(b).map_err(|e| e.to_string()));
+    let parsed = match decoded {
+        Ok(p) => p,
+        Err(reason) => {
+            sync_links.remove(&link_id);
+            emit(events_tx, fail(reason));
+            return;
+        }
+    };
+    if parsed.status != SyncStatus::Ok {
+        sync_links.remove(&link_id);
+        emit(
+            events_tx,
+            fail(format!("нода отказала: {:?}", parsed.status)),
+        );
+        return;
+    }
+
+    match parsed.op {
+        SyncOp::List => {
+            let available = parsed.entries.len() as u32;
+            if parsed.entries.is_empty() {
+                sync_links.remove(&link_id);
+                emit(
+                    events_tx,
+                    NodeEvent::PropagationSyncState {
+                        status: PropagationSyncStatus::Offered {
+                            available: 0,
+                            wanted: 0,
+                        },
+                    },
+                );
+                return;
+            }
+            let want: Vec<_> = parsed
+                .entries
+                .iter()
+                .take(MAX_SYNC_IDS)
+                .map(|e| e.transient_id)
+                .collect();
+            let wanted = want.len() as u32;
+            let req = SyncRequest::want(my_dest, want);
+            if !send_sync_request(link_id, &req, link_registry, transport, clock, sync_links).await
+            {
+                sync_links.remove(&link_id);
+                emit(events_tx, fail("Link исчез до запроса тел".into()));
+                return;
+            }
+            info!(
+                available,
+                wanted, "PKT-F10d G1: список получен → запрошены тела"
+            );
+            emit(
+                events_tx,
+                NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::Offered { available, wanted },
+                },
+            );
+        }
+        SyncOp::Want => {
+            // Тела приедут Resource'ами и станут обычными `LxmfReceived`;
+            // здесь синк как последовательность запросов закончен.
+            sync_links.remove(&link_id);
+            info!(
+                accepted = parsed.accepted,
+                "PKT-F10d G1: нода приняла запрос тел — ждём Resource"
+            );
+        }
     }
 }
 
@@ -12457,13 +13204,15 @@ mod tests {
     // ровно в двух местах: версия конверта и `identify_on_up`.
     #[tokio::test]
     async fn pq_offline_propagation_seals_stamped_ver4_by_default() {
-        let (envelope, identify_on_up, broadcasts) =
-            run_pq_offline_propagation(crate::config::PropagationConfig {
+        let (envelope, identify_on_up, broadcasts) = run_pq_offline_propagation(
+            crate::config::PropagationConfig {
                 // Дешёвая работа: тест про механизм, а не про цену перебора.
                 stamp_cost: 4,
                 ..Default::default()
-            })
-            .await;
+            },
+            None,
+        )
+        .await;
 
         assert_eq!(envelope[0], 0xC0, "0xC0 propagation prefix");
         assert_eq!(
@@ -12487,12 +13236,14 @@ mod tests {
     /// здесь; отправка самого пакета живёт в LP-ветке `node_loop`.
     #[tokio::test]
     async fn pq_offline_propagation_identify_arm_seals_unstamped_ver3() {
-        let (envelope, identify_on_up, _broadcasts) =
-            run_pq_offline_propagation(crate::config::PropagationConfig {
+        let (envelope, identify_on_up, _broadcasts) = run_pq_offline_propagation(
+            crate::config::PropagationConfig {
                 upload_auth: crate::config::UploadAuth::Identify,
                 ..Default::default()
-            })
-            .await;
+            },
+            None,
+        )
+        .await;
 
         assert_eq!(
             envelope[1],
@@ -12505,12 +13256,159 @@ mod tests {
         );
     }
 
+    /// `PKT-F10d` **G1**: кому нода отдаёт почту.
+    ///
+    /// Адрес в запросе — заявление. Доказательство одно: `LINKIDENTIFY` плюс
+    /// связка «адрес ↔ ядро ключей» из подписанной визитки. Четыре исхода
+    /// проверяются вместе, потому что дыра здесь означает не «неудобно», а
+    /// «чужую почту забирает кто угодно и удаляет её у владельца».
+    #[test]
+    fn sync_authorization_needs_both_a_name_and_a_binding() {
+        use super::authorize_sync_dest;
+        use crate::propagation_sync::SyncStatus;
+        use min_identity::{Destination, PrivateIdentity};
+        use min_path::PathTable;
+        use min_store::known_dest::KnownDest;
+
+        let bob = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let stranger = PrivateIdentity::generate();
+        let path_table = PathTable::new();
+        let store = min_store::Store::open_in_memory().unwrap();
+
+        // (1) Не назвался — отказ раньше всех прочих проверок.
+        assert_eq!(
+            authorize_sync_dest(bob_dest, None, &path_table, &store),
+            SyncStatus::NoIdentity
+        );
+        // (2) Назвался, но связки «адрес ↔ ключи» узел не знает: визитки не
+        // слышал. Проверить владение нечем ⇒ NotFound, а не «ладно, верю».
+        assert_eq!(
+            authorize_sync_dest(bob_dest, Some(bob.public_bytes()), &path_table, &store),
+            SyncStatus::NotFound
+        );
+
+        store
+            .known_dest_upsert(&KnownDest {
+                dest_hash: bob_dest,
+                identity_pub: bob.public().hybrid_bytes().unwrap(),
+                next_hop: None,
+                hops: 0,
+                last_seen_ms: 1_000,
+                mlkem_prekey: None,
+            })
+            .unwrap();
+
+        // (3) Связка есть и ядро ключей совпало — свой адрес.
+        assert_eq!(
+            authorize_sync_dest(bob_dest, Some(bob.public_bytes()), &path_table, &store),
+            SyncStatus::Ok
+        );
+        // (4) Чужак доказал СВОЙ ключ, но просит почту Боба — отказ.
+        assert_eq!(
+            authorize_sync_dest(bob_dest, Some(stranger.public_bytes()), &path_table, &store),
+            SyncStatus::NoAccess,
+            "доказать свой ключ ≠ владеть чужим адресом"
+        );
+    }
+
+    /// `PKT-F10d` **G6**: узел, объявивший «почту не храню», перестаёт быть
+    /// офлайн-целью. До G6 сказать это было нечем, и клиент грузил бы в него
+    /// до тайм-аута.
+    #[test]
+    fn node_that_announced_propagation_off_is_not_an_offline_target() {
+        use super::offline_target;
+        use min_identity::{Destination, PrivateIdentity};
+        use min_path::{PathEntry, PathTable};
+
+        let node = PrivateIdentity::generate();
+        let peer = PrivateIdentity::generate();
+        let node_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"])
+            .unwrap()
+            .hash;
+        let peer_dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let store = min_store::Store::open_in_memory().unwrap();
+        let cfg = crate::config::PropagationConfig {
+            node_dest_hex: Some(hex::encode(node_prop)),
+            ..Default::default()
+        };
+
+        let entry = |app_data: Vec<u8>| PathEntry {
+            public_identity: node.public(),
+            hops: 0,
+            transport_id: None,
+            app_data,
+            last_seen: std::time::Instant::now(),
+            announce_wire: None,
+        };
+
+        let mut off = PathTable::new();
+        off.seed(
+            node_prop,
+            entry(crate::pn_announce::encode(false, 1, 10, "c")),
+        );
+        assert!(
+            offline_target(peer_dest, &off, &store, &cfg).is_none(),
+            "узел сказал, что не пропагирует — заливать туда нечего"
+        );
+
+        // Контроль: тот же узел с `enabled = true` отваливается уже по
+        // ДРУГОЙ причине (нет пре-ключа получателя), а не по этой, — то есть
+        // предыдущий `None` дал именно флаг, а не общая недостача данных.
+        let mut on = PathTable::new();
+        on.seed(
+            node_prop,
+            entry(crate::pn_announce::encode(true, 1, 10, "c")),
+        );
+        assert!(offline_target(peer_dest, &on, &store, &cfg).is_none());
+    }
+
+    /// `PKT-F10d` **G6**: цену штампа задаёт УЗЕЛ своей визиткой, а не наш
+    /// конфиг.
+    ///
+    /// Различитель выбран так, чтобы одно число нельзя было принять за
+    /// другое: конфиг говорит `8`, узел объявил `2`. Штамп за `2` при
+    /// стоимости `8` не проходит и наоборот, поэтому «сошёлся на 2 и не
+    /// сошёлся на 8» отвечает ровно на вопрос «чьё число мы взяли».
+    /// До G6 клиент всегда платил своё, и узел, поднявший цену, молча
+    /// отвергал заливки старых клиентов.
+    #[tokio::test]
+    async fn announced_stamp_cost_wins_over_local_config() {
+        let (envelope, _identify_on_up, _b) = run_pq_offline_propagation(
+            crate::config::PropagationConfig {
+                stamp_cost: 8,
+                ..Default::default()
+            },
+            Some(2),
+        )
+        .await;
+
+        assert_eq!(
+            envelope[1],
+            min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_STAMPED,
+            "рука оплаты не менялась — по-прежнему работой"
+        );
+        assert!(
+            crate::stamp::validate_envelope_stamp(&envelope, 2),
+            "заплачено ровно столько, сколько попросил узел"
+        );
+        assert!(
+            !crate::stamp::validate_envelope_stamp(&envelope, 8),
+            "конфигурное число проигнорировано — иначе штамп сошёлся бы и на 8"
+        );
+    }
+
     /// Общее тело обеих рук: возвращает конверт, поставленный pending-Link и
     /// число broadcast'ов. Проверки, не зависящие от способа оплаты (адресат,
     /// расшифровка получателем, судьба outbox-строки), сделаны здесь — иначе
     /// они разъехались бы между руками.
     async fn run_pq_offline_propagation(
         propagation_cfg: crate::config::PropagationConfig,
+        node_stamp_cost: Option<u32>,
     ) -> (Vec<u8>, bool, usize) {
         use super::{try_pq_offline_propagation, PendingResourceLink, PendingSecureSend};
         use min_identity::{Destination, PrivateIdentity};
@@ -12592,6 +13490,7 @@ mod tests {
             &None,
             &mut pending_links,
             &propagation_cfg,
+            node_stamp_cost,
         )
         .await;
         assert!(pushed, "helper вернул true (пре-ключ известен → PQ upload)");
