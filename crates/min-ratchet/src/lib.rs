@@ -31,6 +31,9 @@ pub mod pqxdh;
 
 mod state;
 
+use std::collections::{HashSet, VecDeque};
+use std::sync::Mutex;
+
 use openmls::group::{GroupId, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedWelcome};
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, KeyPackage, KeyPackageIn,
@@ -40,6 +43,7 @@ use openmls::prelude::{
 use openmls::schedule::{ExternalPsk, PreSharedKeyId, Psk};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
+use openmls_traits::storage::StorageProvider as _;
 use openmls_traits::types::SignatureScheme;
 use openmls_traits::OpenMlsProvider;
 use thiserror::Error;
@@ -49,6 +53,43 @@ use tls_codec::{Deserialize as TlsDeserialize, Serialize as TlsSerialize};
 /// PQ-варианты (A-S2) добавляются как альтернативные ciphersuites.
 pub const BASELINE_CIPHERSUITE: Ciphersuite =
     Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+
+/// `KP-MINT-UNBOUNDED`: сколько выданных и ещё не востребованных
+/// KeyPackage'ей узел держит в pre-join storage'е.
+///
+/// Каждый входящий `min:kp_req` чеканит новый KeyPackage, и его приватный
+/// init-key оседает в storage'е до тех пор, пока не приедет Welcome. Замерено:
+/// **1996 Б на KeyPackage** в сериализованном виде (`KeyPackage`-запись
+/// провайдера, ровно одна на выдачу; ничего другого выдача не пишет — база
+/// identity 603 Б, `SignatureKeyPair`). Без предела это линейный рост от
+/// количества чужих запросов: 200 запросов = 404 КБ, миллион = ~2 ГБ.
+///
+/// 64 — не «сколько влезет в память» (64 × 2 КБ = 128 КБ, влезло бы и на два
+/// порядка больше), а «сколько приглашений может честно висеть in-flight
+/// одновременно». Порядок величины у легитимного сценария — единицы:
+/// приглашение живёт `PENDING_INVITE_TTL_MS` и гасится Welcome'ом.
+/// Десятикратный запас берём затем, что вытеснение здесь **невосстановимо**:
+/// у вытесненного KeyPackage'а Welcome уже не расшифруется, а перезапросить
+/// его приглашающий не догадается.
+///
+/// Остаточная цена, принятая осознанно: спамер, успевший вложить 64 запроса
+/// между выдачей легитимного KeyPackage'а и приходом Welcome'а, всё же
+/// вытеснит приглашение. Лечится это не размером капа, а rate-limit'ом
+/// `kp_req` по источнику на входе узла — отдельная работа в `node.rs`
+/// (`KP-REQ-NO-RATE-LIMIT`), капу она ортогональна.
+pub const MAX_PENDING_KEY_PACKAGES: usize = 64;
+
+/// Storage-label, под которым `openmls_memory_storage` держит выданные
+/// KeyPackage-бандлы (`KEY_PACKAGE_LABEL` в провайдере — приватная
+/// константа, поэтому дублируется здесь).
+///
+/// Значение не проверяет само себя, и проверка нужна: ошибись здесь буквой —
+/// фильтр перестанет находить записи, очередь останется пустой, вытеснять
+/// будет нечего, и cap отключится **молча**. Поэтому пин не на константу, а на
+/// наблюдаемое следствие: `minting_is_bounded`
+/// (`tests/keypackage_cap.rs`) чеканит 200 KeyPackage'ей и требует, чтобы
+/// storage не вырос сверх капа. Неверный label уронит его.
+const KEY_PACKAGE_STORAGE_LABEL: &[u8] = b"KeyPackage";
 
 #[derive(Debug, Error)]
 pub enum RatchetError {
@@ -137,6 +178,28 @@ pub struct Identity {
     provider: OpenMlsRustCrypto,
     signer: SignatureKeyPair,
     credential_with_key: CredentialWithKey,
+    /// `KP-MINT-UNBOUNDED`: storage-ключи выданных KeyPackage'ей в порядке
+    /// выдачи. Переполнение [`MAX_PENDING_KEY_PACKAGES`] вытесняет с головы.
+    ///
+    /// Порядок = порядок выдачи, и он же LRU: KeyPackage одноразовый, его
+    /// единственное «использование» — приезд Welcome'а, который запись
+    /// удаляет. Обращений, обновляющих давность, у записи не бывает.
+    ///
+    /// `Mutex`, а не `&mut self`: [`Identity::keypackage`] берёт `&self`
+    /// (так её зовут ~30 сайтов, включая крейты вне этой правки), а сам
+    /// storage провайдера и без того за `RwLock`.
+    issued_keypackages: Mutex<KeyPackageLedger>,
+}
+
+/// Учёт выданных KeyPackage'ей: очередь storage-ключей + счётчик вытеснений.
+#[derive(Debug, Default)]
+struct KeyPackageLedger {
+    /// Storage-ключи живых KeyPackage-записей, голова = самая старая.
+    queue: VecDeque<Vec<u8>>,
+    /// Сколько записей вытеснено капом за время жизни identity. Ненулевое
+    /// значение = узел получает `kp_req` быстрее, чем успевает вступать;
+    /// ключевой сигнал спама (зеркало `PathTable::evictions`).
+    evicted: u64,
 }
 
 /// Дескриптор external PSK, зарегистрированного в provider'е identity.
@@ -174,6 +237,7 @@ impl Identity {
             provider,
             signer,
             credential_with_key,
+            issued_keypackages: Mutex::default(),
         })
     }
 
@@ -210,6 +274,7 @@ impl Identity {
             provider,
             signer,
             credential_with_key,
+            issued_keypackages: Mutex::default(),
         })
     }
 
@@ -291,11 +356,120 @@ impl Identity {
             credential,
             signature_key: snap.pub_key.into(),
         };
+        // `KP-MINT-UNBOUNDED`: очередь восстанавливается из самого storage'а, а
+        // не заводится пустой. Иначе cap считал бы 0 при непустой карте —
+        // ровно та дыра, ради которой cap и вводится. Порядок выдачи snapshot
+        // не хранит, поэтому берём детерминированный (по ключу): для
+        // одноразовых записей это лишь выбор жертвы вытеснения, а не
+        // корректность.
+        let issued = Self::keypackage_storage_keys(&provider)?;
         Ok(Self {
             provider,
             signer,
             credential_with_key,
+            issued_keypackages: Mutex::new(KeyPackageLedger {
+                queue: issued.into_iter().collect(),
+                evicted: 0,
+            }),
         })
+    }
+
+    /// Storage-ключи всех живых KeyPackage-записей провайдера, отсортированные
+    /// (детерминизм — снимок берётся из `HashMap`).
+    fn keypackage_storage_keys(provider: &OpenMlsRustCrypto) -> Result<Vec<Vec<u8>>, RatchetError> {
+        let values = provider
+            .storage()
+            .values
+            .read()
+            .map_err(|_| lib_err("storage RwLock poisoned"))?;
+        let mut keys: Vec<Vec<u8>> = values
+            .keys()
+            .filter(|k| k.starts_with(KEY_PACKAGE_STORAGE_LABEL))
+            .cloned()
+            .collect();
+        keys.sort_unstable();
+        Ok(keys)
+    }
+
+    /// Сколько выданных KeyPackage'ей ещё лежит в storage'е (тесты +
+    /// диагностика). Потолок — [`MAX_PENDING_KEY_PACKAGES`].
+    pub fn pending_keypackage_count(&self) -> usize {
+        self.issued_keypackages
+            .lock()
+            .map(|l| l.queue.len())
+            .unwrap_or(0)
+    }
+
+    /// Сколько KeyPackage'ей вытеснено капом за время жизни identity.
+    /// `> 0` ⇒ входящих `kp_req` больше, чем узел способен держать.
+    pub fn evicted_keypackage_count(&self) -> u64 {
+        self.issued_keypackages
+            .lock()
+            .map(|l| l.evicted)
+            .unwrap_or(0)
+    }
+
+    /// `KP-MINT-UNBOUNDED`: снять с головы очереди всё, что не помещается в
+    /// [`MAX_PENDING_KEY_PACKAGES`], удалив приватный материал из storage'а.
+    fn evict_keypackages_over_cap(&self) -> Result<(), RatchetError> {
+        let mut ledger = self
+            .issued_keypackages
+            .lock()
+            .map_err(|_| lib_err("issued_keypackages Mutex poisoned"))?;
+        while ledger.queue.len() > MAX_PENDING_KEY_PACKAGES {
+            let Some(oldest) = ledger.queue.pop_front() else {
+                break;
+            };
+            self.provider
+                .storage()
+                .values
+                .write()
+                .map_err(|_| lib_err("storage RwLock poisoned"))?
+                .remove(&oldest);
+            ledger.evicted += 1;
+        }
+        Ok(())
+    }
+
+    /// `KP-MINT-UNBOUNDED`: выбросить из storage'а KeyPackage'и, которые
+    /// потратил этот Welcome, и подравнять по нему очередь.
+    ///
+    /// openmls удаляет востребованный KeyPackage сам
+    /// (`keys_for_welcome` → `delete_key_package`) — но делает это в том
+    /// провайдере, который получил join, а join после `4e8e8bb` получает
+    /// **копию**. В singleton'е потраченный init-key поэтому остаётся жить, и
+    /// естественный GC, на который прежняя редакция бэклога неявно опиралась,
+    /// исчез вместе с `take()`. Возвращаем его явно.
+    ///
+    /// Возвращает число удалённых записей. Ошибка разбора Welcome'а — не
+    /// ошибка вызова: если Welcome не разобрался, то и join по нему не
+    /// состоялся, удалять нечего.
+    pub fn forget_welcome_keypackages(&self, welcome_bytes: &[u8]) -> Result<usize, RatchetError> {
+        let msg_in = MlsMessageIn::tls_deserialize_exact(welcome_bytes).map_err(codec_err)?;
+        let MlsMessageBodyIn::Welcome(welcome) = msg_in.extract() else {
+            return Err(RatchetError::UnexpectedBody {
+                expected: "Welcome",
+            });
+        };
+        for secrets in welcome.secrets() {
+            self.provider
+                .storage()
+                .delete_key_package(&secrets.new_member())
+                .map_err(lib_err)?;
+        }
+        // Очередь держит storage-ключи, а удаляли мы по hash-ref'у ⇒
+        // сверяемся с картой, а не пересчитываем ключ руками (формат ключа —
+        // приватная деталь провайдера).
+        let live: HashSet<Vec<u8>> = Self::keypackage_storage_keys(&self.provider)?
+            .into_iter()
+            .collect();
+        let mut ledger = self
+            .issued_keypackages
+            .lock()
+            .map_err(|_| lib_err("issued_keypackages Mutex poisoned"))?;
+        let before = ledger.queue.len();
+        ledger.queue.retain(|k| live.contains(k));
+        Ok(before - ledger.queue.len())
     }
 
     /// Регистрирует новый external PSK (например, hybrid-секрет PQXDH) в
@@ -329,7 +503,18 @@ impl Identity {
 
     /// Создаёт свежий KeyPackage и кладёт приватные части в собственный
     /// storage. Возвращает сериализованную публичную часть для отправки.
+    ///
+    /// `KP-MINT-UNBOUNDED`: выдача учитывается в очереди, и при переполнении
+    /// [`MAX_PENDING_KEY_PACKAGES`] самая старая запись вытесняется вместе с
+    /// приватным init-key'ем. Без этого каждый входящий `min:kp_req` добавлял
+    /// в память ~2 КБ навсегда.
     pub fn keypackage(&self) -> Result<Vec<u8>, RatchetError> {
+        // Storage-ключ новой записи узнаём разностью «до/после», а не сборкой
+        // ключа по формуле: формат ключа — приватная деталь провайдера, и
+        // повторять её значило бы завести вторую точку правды.
+        let before: HashSet<Vec<u8>> = Self::keypackage_storage_keys(&self.provider)?
+            .into_iter()
+            .collect();
         let kp_bundle = KeyPackage::builder()
             .build(
                 BASELINE_CIPHERSUITE,
@@ -338,6 +523,17 @@ impl Identity {
                 self.credential_with_key.clone(),
             )
             .map_err(lib_err)?;
+        for key in Self::keypackage_storage_keys(&self.provider)? {
+            if !before.contains(&key) {
+                self.issued_keypackages
+                    .lock()
+                    .map_err(|_| lib_err("issued_keypackages Mutex poisoned"))?
+                    .queue
+                    .push_back(key);
+            }
+        }
+        self.evict_keypackages_over_cap()?;
+
         let kp: KeyPackage = kp_bundle.key_package().clone();
         kp.tls_serialize_detached().map_err(codec_err)
     }

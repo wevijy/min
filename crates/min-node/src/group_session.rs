@@ -1280,6 +1280,26 @@ impl GroupRegistry {
         self.pending_invites.len()
     }
 
+    /// `KP-MINT-UNBOUNDED`: сколько выданных KeyPackage'ей ещё держит
+    /// pre-join identity. Потолок — `min_ratchet::MAX_PENDING_KEY_PACKAGES`;
+    /// `0` до первого `kp_req` (identity создаётся лениво).
+    pub fn pending_keypackage_count(&self) -> usize {
+        self.identity
+            .as_ref()
+            .map(|i| i.pending_keypackage_count())
+            .unwrap_or(0)
+    }
+
+    /// `KP-MINT-UNBOUNDED`: сколько KeyPackage'ей вытеснено капом. `> 0` ⇒
+    /// входящих `kp_req` больше, чем узел способен держать одновременно —
+    /// либо спам, либо кап тесен для реальной нагрузки.
+    pub fn evicted_keypackage_count(&self) -> u64 {
+        self.identity
+            .as_ref()
+            .map(|i| i.evicted_keypackage_count())
+            .unwrap_or(0)
+    }
+
     /// `[F-group-restart-restore]` — production load-path: на startup'е
     /// (`node.rs` после `GroupRegistry::new()`) перечитываем все sealed
     /// `mls_groups`-row'ы для текущей identity и восстанавливаем active
@@ -1628,6 +1648,26 @@ impl GroupRegistry {
         let credential_pk = identity.credential_pubkey();
 
         let session = Session::join_from_welcome(identity, welcome_bytes)?;
+
+        // `KP-MINT-UNBOUNDED` (GC-половина): Welcome разобрался ⇒ его init-key
+        // потрачен по MLS-семантике, и держать его дальше незачем ни по памяти,
+        // ни по forward-secrecy. openmls удаляет востребованный KeyPackage сам,
+        // но в том провайдере, который получил join — а получает join **копия**
+        // (см. выше). В singleton'е запись поэтому оставалась навсегда: до
+        // `4e8e8bb` её уносил `take()`, то есть чистка была побочным эффектом,
+        // а теперь её надо делать явно.
+        //
+        // Делаем это ДО проверок ниже: если join состоялся, ключ израсходован
+        // независимо от того, примем мы группу или отвергнем её как чужую.
+        if let Some(id) = self.identity.as_ref() {
+            match id.forget_welcome_keypackages(welcome_bytes) {
+                Ok(freed) => {
+                    tracing::debug!(freed, "kp-cap: освобождены KeyPackage'и после join")
+                }
+                Err(e) => tracing::warn!(error = ?e, "kp-cap: forget_welcome_keypackages failed"),
+            }
+        }
+
         if let Some(expected) = expected_creator_credential {
             let creator = session.other_members_credentials().into_iter().next();
             if creator.as_deref() != Some(expected.as_slice()) {
