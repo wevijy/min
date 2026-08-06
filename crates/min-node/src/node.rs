@@ -193,6 +193,19 @@ struct SyncLinkState {
     my_dest: [u8; ADDRESS_LEN],
     /// `request_id` запроса, ответ на который ждём.
     awaiting: [u8; min_packet::request::TRUNCATED_HASH_LEN],
+    /// `PKT-F10d-G1-SYNC-NO-TIMEOUT`: когда [`Self::awaiting`] ушёл в эфир.
+    /// Обновляется на каждой фазе (список → тела): синк последователен, и
+    /// ждём мы всегда ровно один незакрытый запрос.
+    awaiting_since: tokio::time::Instant,
+    /// `PKT-F10d-G1-SYNC-NO-TIMEOUT`: сколько ждать ответ, прежде чем сказать
+    /// `Failed`.
+    ///
+    /// Величина — та же, что ждали `LinkProof` от этой же ноды
+    /// ([`PendingSyncLink::lp_wait`]): расстояние то же, а ответ на REQUEST —
+    /// тот же round-trip, только по уже поднятому Link'у. Новой константы
+    /// здесь заводить не из чего — измерять её нечем, а выдуманное число
+    /// разошлось бы с окном LP при первом же изменении `PKT-F16`.
+    response_wait: Duration,
 }
 
 /// R4b-integ: **пол** окна ожидания `LinkProof` для инициированного Resource-
@@ -3602,6 +3615,36 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         });
                                                     }
                                                 }
+                                                // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: Link поднялся,
+                                                // запрос ушёл — и нода замолчала. Слот `awaiting`
+                                                // снимался ТОЛЬКО по LINKCLOSE от неё и по
+                                                // разобранному ответу, поэтому молчание держало
+                                                // клиента в незакрытом синке навсегда: `Failed` не
+                                                // эмитился, а UI «забери мою почту» висел без
+                                                // исхода. Своё окно на фазу, потому что хоронить
+                                                // по-прежнему нечего (почта осталась на ноде) —
+                                                // но сказать обязаны.
+                                                let expired_sync_req: Vec<[u8; min_packet::LINK_ID_LEN]> = sync_links
+                                                    .iter()
+                                                    .filter(|(_, st)| {
+                                                        now.duration_since(st.awaiting_since) > st.response_wait
+                                                    })
+                                                    .map(|(k, _)| *k)
+                                                    .collect();
+                                                for link_id in expired_sync_req {
+                                                    if let Some(st) = sync_links.remove(&link_id) {
+                                                        info!(
+                                                            link_id = %hex::encode(link_id),
+                                                            waited_s = st.response_wait.as_secs(),
+                                                            "PKT-F10d G1: нода приняла Link, но на запрос не ответила"
+                                                        );
+                                                        emit(&events_tx, NodeEvent::PropagationSyncState {
+                                                            status: crate::events::PropagationSyncStatus::Failed {
+                                                                reason: "нода не ответила на запрос почты".into(),
+                                                            },
+                                                        });
+                                                    }
+                                                }
                                                 // ANNOUNCE-A3b: подтяжка бандла не уложилась в
                                                 // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
                                                 // доехал). Одно окно на обе фазы: наружу это один
@@ -3874,6 +3917,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // A3b: отметка «бандл на этом Link'е отдан»
                                                             // живёт ровно столько же, сколько Link.
                                                             bundle_served.retain(|(l, _)| l != &link_id);
+                                                            // `PKT-F10d-G1-SYNC-NO-TIMEOUT`:
+                                                            // незакрытый `/get` умирает вместе с
+                                                            // Link'ом — mirror LINKCLOSE-арма.
+                                                            // Разница только в том, кто объявил
+                                                            // Link мёртвым; для ждущего клиента
+                                                            // исход один.
+                                                            if sync_links.remove(&link_id).is_some() {
+                                                                emit(&events_tx, NodeEvent::PropagationSyncState {
+                                                                    status: crate::events::PropagationSyncStatus::Failed {
+                                                                        reason: "Link к ноде умер (STALE) до ответа".into(),
+                                                                    },
+                                                                });
+                                                            }
                                                             if let Some(mut rctx) = resource_links.remove(&link_id) {
                                                                 for (sid, oid) in rctx.drain_outgoing() {
                                                                     // PKT-F9: тот же принцип, что у LP-таймаута —
@@ -6834,6 +6890,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             sync_links.insert(link_id, SyncLinkState {
                                                                                 my_dest: sl.my_dest,
                                                                                 awaiting: [0u8; min_packet::request::TRUNCATED_HASH_LEN],
+                                                                                awaiting_since: tokio::time::Instant::now(),
+                                                                                response_wait: sl.lp_wait,
                                                                             });
                                                                             let req = crate::propagation_sync::SyncRequest::list(sl.my_dest);
                                                                             if send_sync_request(
@@ -11809,6 +11867,10 @@ async fn send_sync_request<T: Transport>(
     transport.broadcast(pkt.to_bytes()).await;
     if let Some(state) = sync_links.get_mut(&link_id) {
         state.awaiting = request_id;
+        // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: окно ожидания отсчитывается от ухода
+        // запроса, а не от подъёма Link'а — иначе вторая фаза (тела) досталась
+        // бы уже потраченным бюджетом первой.
+        state.awaiting_since = tokio::time::Instant::now();
     }
     true
 }
