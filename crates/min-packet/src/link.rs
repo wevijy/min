@@ -442,7 +442,7 @@ impl LinkProof {
 
 /// Вычислить `link_id` из LinkRequest (`Link.link_id_from_lr_packet`).
 ///
-/// `link_id = SHA-256( masked_flags(1) || destination_hash(16) || context(1) || x25519_pub(32) || ed25519_pub(32) )[:16]`.
+/// `link_id = SHA-256( masked_flags(1) || destination_hash(24) || context(1) || x25519_pub(32) || ed25519_pub(32) )[:16]`.
 ///
 /// **Без** signalling_bytes — даже если LR их включает, в hashable_part они отрезаются
 /// (`Link.py:344-345`). Обе стороны (initiator и responder) получают идентичный link_id.

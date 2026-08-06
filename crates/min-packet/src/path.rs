@@ -5,16 +5,17 @@
 //! ```text
 //! flags (1)         = 0x08
 //! hops (1)
-//! destination_hash (16)   = PATH_REQUEST_DESTINATION_HASH (фиксированный)
+//! destination_hash (24)   = PATH_REQUEST_DESTINATION_HASH (фиксированный)
 //! context (1)             = 0x00 (NONE)
 //! payload:
-//!   target_hash (16)
-//!   [transport_id (16)]   // только если transport_enabled у отправителя
-//!   tag (16)
+//!   target_hash (24)
+//!   [transport_id (24)]   // только если transport_enabled у отправителя
+//!   tag (16)              // не адрес, а random nonce — остаётся 16
 //! ```
 //!
 //! Destination hash детерминированный для всей сети:
-//! `SHA-256( SHA-256("rnstransport.path.request")[:10] )[:16]` — все RNS-ноды
+//! `SHA-256( SHA-256("rnstransport.path.request")[:10] )[:24]` (у RNS — `[:16]`,
+//! и наши первые 16 байт с ним совпадают) — все RNS-ноды
 //! шлют path-request на один и тот же адрес (PLAIN destination, `Transport.APP_NAME="rnstransport"`,
 //! aspects=`["path","request"]`).
 //!

@@ -10,13 +10,15 @@
 //! константы и framing** (нижний слой, min-packet); state-machine
 //! (window/retry/watchdog/segmentation) — крейт `min-resource`.
 //!
-//! Slice R0 (этот коммит): только context-байты + запиненные wire-якоря
-//! (без логики кодека — R1). Якоря выведены из `python-rns` константно
-//! (НЕ runtime — урок `MAX_DATA_LEN` Buffer S4b: детерминизм нарезки).
+//! Якоря выведены из `python-rns` константно (НЕ runtime — урок
+//! `MAX_DATA_LEN` Buffer S4b: детерминизм нарезки).
 //!
-//! R1 (carry): `ResourceAdvertisement::{pack,unpack}` byte-exact golden vs
-//! РЕАЛЬНОГО python-rns 1.2.5 (`tests/interop/resource_vectors.json`) +
-//! 5 малых payload-layout (REQ/HMU/PRF/ICL/RCL). Проектный wire red-line.
+//! R0 (context-байты + якоря) и R1 (кодек) оба поставлены — они ниже в этом
+//! же файле. `ResourceAdvertisement::{pack,unpack}` сверены byte-exact с
+//! РЕАЛЬНЫМ python-rns 1.2.5 (`tests/interop/resource_vectors.json`,
+//! тесты в `tests/resource_compat.rs`); golden'ы есть у ADV (wire + flags),
+//! REQ и HMU. У PRF/ICL/RCL кодек pack-only и без golden'а — payload там
+//! `hash ‖ proof` / голый `hash`, разбор делает получатель Link'а.
 
 /// `Packet.RESOURCE` — part потока Resource. (`Resource.py` →
 /// `RNS.Packet(link, data, context=RNS.Packet.RESOURCE)`.)

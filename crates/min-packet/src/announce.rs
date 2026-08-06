@@ -146,7 +146,8 @@ impl AnnouncePacket {
     ///
     /// Если `transport_id` = `None` → HEADER_1 BROADCAST (originator).
     /// Если `transport_id` = `Some(_)` → HEADER_2 TRANSPORT (relay): между `hops` и
-    /// `destination_hash` пишется 16-байтовый transport_id (= hash промежуточного узла).
+    /// `destination_hash` пишется `ADDRESS_LEN`-байтовый (24) transport_id
+    /// (= hash промежуточного узла).
     /// Это что reference RNS делает в `Transport.transport_outgoing`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let (header_type, transport_type, extra) = match self.transport_id {

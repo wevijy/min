@@ -1,4 +1,5 @@
-//! Заголовок Reticulum-пакета: 1 байт flags + 1 байт hops + 16 байт dest_hash + 1 байт context
+//! Заголовок Reticulum-пакета: 1 байт flags + 1 байт hops + 24 байта dest_hash
+//! (`min_identity::ADDRESS_LEN`; у RNS — 16) + 1 байт context
 //! для HEADER_1 (нормальный режим, без transport-relay).
 //!
 //! Биты `flags`:
