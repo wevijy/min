@@ -635,7 +635,53 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         match group_registry.handle_kp_response(*sender_dest, kp_bytes, store) {
             Ok(Some(out)) => {
                 let new_member_dest = sender_dest;
-                if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
+                // GROUP-WIRE-NO-SIZE-GATE: Welcome/Commit крупнее cap'а поля
+                // `encode_payload` вырезает МОЛЧА — новичок получил бы пустой
+                // meta-LXMF, а existing-члены остались бы на старом epoch'е
+                // навсегда. Замерено: Welcome 847 Б у 2-членной группы, +~230 Б
+                // на члена ⇒ cap 8 КиБ достигается примерно на 32 членах
+                // (Commit 743 Б, +~85 Б на члена ⇒ ~88 членов). Отправить
+                // нечего — сообщаем, а не делаем вид, что пригласили.
+                //
+                // Commit-fan-out при этом НЕ отменяем: add_member уже провёл
+                // epoch, и не разослать Commit значило бы увести owner'а от
+                // всех остальных, а не только от новичка.
+                let welcome_fits = (out.welcome_bytes.len() as u64) <= min_lxmf::MAX_WELCOME_BYTES;
+                if !welcome_fits {
+                    warn!(
+                        group = %hex::encode(&out.group_id),
+                        welcome_len = out.welcome_bytes.len(),
+                        cap = min_lxmf::MAX_WELCOME_BYTES,
+                        "GROUP-WIRE-NO-SIZE-GATE: Welcome за cap'ом min:mls_welcome — \
+                         поле было бы вырезано молча, invite отменён"
+                    );
+                    emit(
+                        tx,
+                        NodeEvent::GroupMemberInviteFailed {
+                            group_id: out.group_id.clone(),
+                            member_source_hash: *new_member_dest,
+                            reason: format!(
+                                "welcome too large: {} B > {} B cap",
+                                out.welcome_bytes.len(),
+                                min_lxmf::MAX_WELCOME_BYTES
+                            ),
+                        },
+                    );
+                }
+                if (out.commit_bytes.len() as u64) > min_lxmf::MAX_COMMIT_BYTES {
+                    warn!(
+                        group = %hex::encode(&out.group_id),
+                        commit_len = out.commit_bytes.len(),
+                        cap = min_lxmf::MAX_COMMIT_BYTES,
+                        "GROUP-WIRE-NO-SIZE-GATE: Commit за cap'ом min:mls_commit — \
+                         поле было бы вырезано молча, existing-члены застряли бы \
+                         на старом epoch'е"
+                    );
+                }
+                if !welcome_fits {
+                    // Уже отчитались GroupMemberInviteFailed выше — слать
+                    // заведомо пустой meta-LXMF нечего.
+                } else if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
                     let signed_lxmf = min_lxmf::build_mls_welcome(
                         me,
                         *recipient_dest,
@@ -735,7 +781,11 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // покрывает pubkey) ⇒ ширина не влияет.
                 let owner_pubkey = me.public_hybrid_bytes();
                 let owner_sig = me.sign(&welcome_owner_anchor_msg(&out.welcome_bytes));
-                for cred in &out.existing_members_credentials {
+                for cred in out
+                    .existing_members_credentials
+                    .iter()
+                    .filter(|_| welcome_fits)
+                {
                     let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                         path_table.destinations().find_map(|(d, entry)| {
                             (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
@@ -3301,7 +3351,33 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         );
                                                         continue;
                                                     };
+                                                    // GROUP-WIRE-NO-SIZE-GATE: повторять отправку
+                                                    // поля, которое `encode_payload` вырежет по
+                                                    // cap'у, значит каждый тик класть в эфир
+                                                    // пустой meta-LXMF. Пропускаем и говорим.
                                                     let signed_lxmf = match &retry.kind {
+                                                        crate::group_session::FanoutKind::Welcome(w)
+                                                            if (w.len() as u64) > min_lxmf::MAX_WELCOME_BYTES =>
+                                                        {
+                                                            warn!(
+                                                                group = %hex::encode(&retry.group_id),
+                                                                welcome_len = w.len(),
+                                                                cap = min_lxmf::MAX_WELCOME_BYTES,
+                                                                "GROUP-WIRE-NO-SIZE-GATE: retry Welcome за cap'ом — skip",
+                                                            );
+                                                            continue;
+                                                        }
+                                                        crate::group_session::FanoutKind::Commit(c)
+                                                            if (c.len() as u64) > min_lxmf::MAX_COMMIT_BYTES =>
+                                                        {
+                                                            warn!(
+                                                                group = %hex::encode(&retry.group_id),
+                                                                commit_len = c.len(),
+                                                                cap = min_lxmf::MAX_COMMIT_BYTES,
+                                                                "GROUP-WIRE-NO-SIZE-GATE: retry Commit за cap'ом — skip",
+                                                            );
+                                                            continue;
+                                                        }
                                                         crate::group_session::FanoutKind::Welcome(w) => {
                                                             min_lxmf::build_mls_welcome(
                                                                 &me, dest_hash, clock.unix_ms_i64() as f64 / 1000.0, w,
@@ -10094,6 +10170,35 @@ async fn handle_command<T: Transport>(
                     return;
                 }
             };
+            // GROUP-WIRE-NO-SIZE-GATE: `encode_payload` при превышении cap'а
+            // МОЛЧА не выписывает поле `min:mls_app_msg` и отдаёт валидный
+            // пустой meta-LXMF (`min-lxmf/src/lib.rs`, фильтр `app_msg`).
+            // Получатель такой пакет игнорирует, а отправитель до этой правки
+            // получал `Delivered`. Гарантированная потеря с враньём в UI ⇒
+            // честный `Failed` ДО отправки и до записи в историю.
+            if (ciphertext.len() as u64) > min_lxmf::MAX_GROUP_MSG_BYTES {
+                warn!(
+                    group = %hex::encode(&group_id),
+                    ciphertext_len = ciphertext.len(),
+                    cap = min_lxmf::MAX_GROUP_MSG_BYTES,
+                    "GROUP-WIRE-NO-SIZE-GATE: групповое сообщение за cap'ом \
+                     min:mls_app_msg — поле было бы вырезано молча, отправка отменена"
+                );
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: format!(
+                                "group message too large: {} B ciphertext > {} B cap",
+                                ciphertext.len(),
+                                min_lxmf::MAX_GROUP_MSG_BYTES
+                            ),
+                        },
+                    },
+                );
+                return;
+            }
             let recipients = session.other_members_credentials();
             if recipients.is_empty() {
                 // Owner до Welcome: только мы в группе. Encrypt прошёл,
@@ -12579,12 +12684,36 @@ async fn send_opportunistic<T: Transport>(
     }
     let envelope = min_crypto::encrypt(recipient_pub, signed_lxmf);
     let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
+    let wire = pkt.to_bytes();
+    // GROUP-WIRE-NO-SIZE-GATE: до этой правки opportunistic-путь звал
+    // `to_bytes()` и НЕ проверял размерный бюджет ни разу — весь групповой
+    // трафик (app-msg, Welcome, Commit, kp_resp) уезжал за MTU молча.
+    // Замерено: групповой app-msg = `plaintext + 412` Б, то есть ЛЮБОЙ текст
+    // длиннее ~63 байт уже за бюджетом (`ORIGINATOR_WIRE_MAX` = 475), а
+    // Welcome 2-члена — 847 Б.
+    //
+    // Почему warn, а не отказ: превышение здесь — не потеря. Наши транспорты
+    // его переживают (TCP — HDLC-кадр любой длины; BLE — своя фрагментация,
+    // `ble::fragment`, потолок сборки 64 КиБ), потерей оно становится только
+    // на RNS-интерфейсе с жёстким MTU 500 (LoRa/RNode). Уронить отправку
+    // значило бы отказать пользователю в обычном групповом сообщении — то же
+    // решение и по той же причине, что `sender::pack_observed` на 1-1 пути.
+    // Нарезка крупного группового трафика Resource'ом — отдельный слайс.
+    if let Err(e) = min_packet::mtu::ensure_relayable(&wire) {
+        tracing::warn!(
+            dest_hash = %hex::encode(dest_hash),
+            len = e.len,
+            budget = e.max,
+            "GROUP-WIRE-NO-SIZE-GATE: opportunistic-пакет за размерным бюджетом — \
+             пройдёт по TCP/BLE, но не по RNS-интерфейсу с MTU 500"
+        );
+    }
     // Observability (silent-drop класс, ср. HDLC frame-loss): broadcast
     // возвращает число пиров, кому кадр удалось положить в очередь. `sent==0`
     // = best-effort хинт ушёл в никуда (все ifaces мертвы / очереди полны).
     // Не ошибка (реальные сообщения идут через reliable outbox), но раньше
     // счётчик молча отбрасывался — теперь виден на debug-уровне.
-    let sent = transport.broadcast(pkt.to_bytes()).await;
+    let sent = transport.broadcast(wire).await;
     if sent == 0 {
         tracing::debug!(
             dest_hash = %hex::encode(dest_hash),
