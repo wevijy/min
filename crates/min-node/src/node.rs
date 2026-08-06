@@ -5125,6 +5125,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                                 .prekey_wanted_is_set(peer)
                                                                                                 .unwrap_or(false);
                                                                                         if is_part_a && !prekey_wanted {
+                                                                                            // Подтяжка КОНЧЕНА: часть А
+                                                                                            // — всё, что нам было
+                                                                                            // нужно. Без снятия записи
+                                                                                            // слот остаётся в
+                                                                                            // `AwaitingBundle`, и S3
+                                                                                            // повторяет запрос до
+                                                                                            // `PQ_BUNDLE_PULL_TTL` —
+                                                                                            // замер поймал ровно это:
+                                                                                            // `pq_pull_timeout_transfer`
+                                                                                            // 0 → 1 и лишние
+                                                                                            // `ctx.pq_bundle_req`.
+                                                                                            // `resume_send_after_bundle`
+                                                                                            // снимает её только под
+                                                                                            // ждущую отправку, а у
+                                                                                            // проверяющей стороны её
+                                                                                            // нет по определению.
+                                                                                            bundle_pulls.remove(&link_id);
                                                                                             debug!(
                                                                                                 peer = %hex::encode(peer),
                                                                                                 "BUNDLE-B-LAZY-PULL: часть Б не запрошена — писать этому пиру мы не собираемся",
