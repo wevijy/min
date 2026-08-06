@@ -68,12 +68,16 @@ class BleRuntimeIntegrationInstrumentedTest {
 
         // (2) Реальная identity + startBle реально поднимает BLE-транспорт
         //     в runtime (node_loop поверх MultiTransport[Iface::Ble] +
-        //     FFI port-wiring) — возвращает ble://<hex32> (наш id-hash).
+        //     FFI port-wiring) — возвращает ble://<hex> (наш id-hash,
+        //     ширина из AddressWidth; WIDTH-DRIFT S1 — литерал 32/16 здесь
+        //     зеркалил ровно ту посылку, из-за которой парс в MinService
+        //     всегда давал null).
         api.identityCreate("alice", false, false)
         val url = api.startBle("alice", "delivery")
-        assertTrue("startBle → ble://<hex32>, got: $url",
-            url.startsWith("ble://") && url.removePrefix("ble://").length == 32)
-        val ownId = ByteArray(16) {
+        assertTrue("startBle → ble://<hex${AddressWidth.HEX_CHARS}>, got: $url",
+            url.startsWith("ble://") &&
+                url.removePrefix("ble://").length == AddressWidth.HEX_CHARS)
+        val ownId = ByteArray(AddressWidth.BYTES) {
             url.removePrefix("ble://").substring(it * 2, it * 2 + 2).toInt(16).toByte()
         }
 

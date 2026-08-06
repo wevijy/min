@@ -13,11 +13,13 @@ import org.junit.Test
  * Каноника encode-стороны: `Uri.encode(name)` = percent-encoding (пробел →
  * `%20`, кириллица → UTF-8 `%XX` uppercase). Round-trip-кейсы ниже фиксируют
  * вывод реального `Uri.encode` ЖЁСТКО (stub звать нельзя) — декодер ОБЯЗАН
- * его инвертировать. Hash делегируется в [ContactHash.normalize].
+ * его инвертировать. Hash делегируется в [ContactHash.normalize] и
+ * строится из [AddressWidth] через [addrHex] (WIDTH-DRIFT S2: литерал
+ * фиксировал бы старую ширину и врал бы зелёным).
  */
 class ContactUriTest {
 
-    private val h = "0123456789abcdef0123456789abcdef"
+    private val h = addrHex()
 
     @Test
     fun valid_hash_and_simple_name() {
@@ -89,7 +91,7 @@ class ContactUriTest {
     fun malformed_hash_is_null() {
         // Делегируется в ContactHash.normalize: слишком короткий / non-hex.
         assertNull(ContactUri.parse("min://contact?hash=dead&name=Alice"))
-        assertNull(ContactUri.parse("min://contact?hash=zz23456789abcdef0123456789abcdef"))
+        assertNull(ContactUri.parse("min://contact?hash=zz" + h.drop(2)))
     }
 
     @Test

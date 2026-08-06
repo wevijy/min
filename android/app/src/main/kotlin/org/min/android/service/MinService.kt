@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.min.android.AddressWidth
 import org.min.android.AppLockVault
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
@@ -165,17 +166,25 @@ class MinService : Service() {
         multicastLock = null
     }
 
-    /** `ble://<hex32>` → 16B identity-hash; `null` если формат не тот. */
+    /**
+     * `ble://<hex>` → identity-hash ширины [AddressWidth.BYTES]; `null` если
+     * формат не тот.
+     *
+     * WIDTH-DRIFT S1: здесь стояли `!= 32` и `ByteArray(16)`, а FFI отдаёт
+     * `hex::encode(me.public().hash())` = `ADDRESS_LEN`×2 символов ⇒ парс
+     * возвращал `null` ВСЕГДА, [spawnBleRadio] уходил в ранний return и
+     * BLE-радио не поднималось вовсе (ни advertise, ни scan, ни GATT-сервер).
+     */
     private fun parseBleUrlId(url: String): ByteArray? {
         val hex = url.removePrefix("ble://")
-        if (hex.length != 32) return null
+        if (hex.length != AddressWidth.HEX_CHARS) return null
         return runCatching {
-            ByteArray(16) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+            ByteArray(AddressWidth.BYTES) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
         }.getOrNull()
     }
 
     /**
-     * Поднять [BleRadioManager] по `ble://<hex16>` из start_ble/
+     * Поднять [BleRadioManager] по `ble://<hex>` из start_ble/
      * start_ble_auto. Общий хвост BLE-only и комбинированного режима
      * (DRY). Радио живёт в Service (FGS) — переживает бэкграунд.
      */
@@ -235,7 +244,7 @@ class MinService : Service() {
         val effectiveWifi = wifi && device != null
         if (tcpPeer != null || effectiveWifi || ble) {
             val result = nodeApi.startCombined(identity, tcpPeer, effectiveWifi, ble, device, ASPECT)
-            // Возврат "ble://<hex16>" нужен только BLE-стороне (advertise).
+            // Возврат "ble://<hex>" нужен только BLE-стороне (advertise).
             if (ble) spawnBleRadio(result, identity)
             if (effectiveWifi) acquireMulticast()
         }
@@ -410,7 +419,7 @@ class MinService : Service() {
                 }
             }
             ACTION_START_BLE -> {
-                // Шаг 6 S4: BLE-only режим. startBle → "ble://<hex16>".
+                // Шаг 6 S4: BLE-only режим. startBle → "ble://<hex>".
                 if (identity != null) {
                     scope.launchFfi("startBle") {
                         spawnBleRadio(nodeApi.startBle(identity, ASPECT), identity)

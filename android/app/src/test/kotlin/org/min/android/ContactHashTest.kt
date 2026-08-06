@@ -8,60 +8,58 @@ import org.junit.Test
  * NEW-CHAT-1: нормализатор LXMF destination-hash, вводимого пользователем
  * при старте нового чата. Чистая логика — plain JVM, без Android.
  *
- * Каноника: TRUNCATED_HASH_LEN=16 байт → 32 hex-символа (source-verified
- * `min-identity`). IdentityScreen показывает hash сгруппированным по 4 с
- * пробелами (`chunked(4).joinToString(" ")`) — копипаст ОБЯЗАН проходить.
+ * WIDTH-DRIFT S2: ожидаемая ширина берётся из [AddressWidth] через [addrHex],
+ * а НЕ литералом — 32-символьные литералы держали этот гейт зелёным всю ту
+ * неделю, что `normalize` возвращал `null` на любом настоящем адресе.
+ * IdentityScreen показывает hash сгруппированным по 4 с пробелами
+ * (`chunked(4).joinToString(" ")`) — копипаст ОБЯЗАН проходить.
  */
 class ContactHashTest {
 
     @Test
     fun canonical_lowercase_passes_unchanged() {
-        val h = "0123456789abcdef0123456789abcdef"
+        val h = addrHex()
         assertEquals(h, ContactHash.normalize(h))
     }
 
     @Test
     fun uppercase_is_lowercased() {
-        assertEquals(
-            "aabbccddeeff00112233445566778899",
-            ContactHash.normalize("AABBCCDDEEFF00112233445566778899"),
-        )
+        val upper = addrHex("AABBCCDDEEFF00112233445566778899")
+        assertEquals(upper.lowercase(), ContactHash.normalize(upper))
     }
 
     @Test
     fun grouped_with_spaces_is_stripped() {
         // Ровно формат IdentityScreen: chunked(4).joinToString(" ").
-        val grouped = "0123 4567 89ab cdef 0123 4567 89ab cdef"
-        assertEquals("0123456789abcdef0123456789abcdef", ContactHash.normalize(grouped))
+        assertEquals(addrHex(), ContactHash.normalize(addrHexGrouped()))
     }
 
     @Test
     fun surrounding_and_internal_whitespace_stripped() {
-        val messy = "  0123456789abcdef\n0123456789abcdef\t"
-        assertEquals("0123456789abcdef0123456789abcdef", ContactHash.normalize(messy))
+        val h = addrHex()
+        val messy = "  " + h.substring(0, 16) + "\n" + h.substring(16) + "\t"
+        assertEquals(h, ContactHash.normalize(messy))
     }
 
     @Test
     fun leading_0x_prefix_stripped() {
-        assertEquals(
-            "0123456789abcdef0123456789abcdef",
-            ContactHash.normalize("0x0123456789abcdef0123456789abcdef"),
-        )
+        assertEquals(addrHex(), ContactHash.normalize("0x" + addrHex()))
     }
 
     @Test
     fun too_short_is_null() {
-        assertNull(ContactHash.normalize("0123456789abcdef"))
+        assertNull(ContactHash.normalize(addrHex().dropLast(2)))
     }
 
     @Test
     fun too_long_is_null() {
-        assertNull(ContactHash.normalize("0123456789abcdef0123456789abcdefAA"))
+        assertNull(ContactHash.normalize(addrHex() + "aa"))
     }
 
     @Test
     fun non_hex_is_null() {
-        assertNull(ContactHash.normalize("zz23456789abcdef0123456789abcdef"))
+        // Длина верная, символы — нет.
+        assertNull(ContactHash.normalize("zz" + addrHex().drop(2)))
     }
 
     @Test

@@ -12,9 +12,9 @@ import java.net.URLDecoder
  *
  * - `gid` — hex MLS group_id (произвольная длина; backend cap'ит до
  *   MAX_GROUP_ID_BYTES=64 на wire).
- * - `inviter` — LXMF dest-hash инвайтера (16 байт hex = 32 chars; принимается
- *   также grouped-формат через ContactHash.normalize, если когда-нибудь
- *   решим хранить QR с пробелами).
+ * - `inviter` — LXMF dest-hash инвайтера (ширина = [AddressWidth], проверяется
+ *   через `ContactHash.normalize`; принимается также grouped-формат, если
+ *   когда-нибудь решим хранить QR с пробелами).
  * - `token` — 32-байт hex (64 chars) одноразовый invite-token.
  *
  * Невалид (любая часть) ⇒ `null` (forward-compat: не падаем).

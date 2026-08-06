@@ -13,11 +13,16 @@ import org.junit.Test
  * детерминизм, симметрию (anti-confusion), формат, и что реализация
  * ТОЧНО следует задокументированной формуле (независимый пересчёт —
  * не циклический golden), включая реальность DOMAIN-сепарации.
+ *
+ * WIDTH-DRIFT S2: dest-hash'и строятся из [AddressWidth] через [addrHex].
+ * С литералами старой ширины тест был зелёным, а `compute` бросал
+ * `IllegalArgumentException` на каждом настоящем адресе — экран верификации
+ * не работал вовсе.
  */
 class SafetyNumberTest {
 
-    private val a = "00112233445566778899aabbccddeeff"
-    private val b = "ffeeddccbbaa99887766554433221100"
+    private val a = addrHex("00112233445566778899aabbccddeeff")
+    private val b = addrHex("ffeeddccbbaa99887766554433221100")
 
     /** Независимая реализация спеки из docstring — guard от impl-drift. */
     private fun specRecompute(h1: String, h2: String, domain: ByteArray): String {
@@ -81,7 +86,7 @@ class SafetyNumberTest {
 
     @Test
     fun different_peer_yields_different_number() {
-        val other = "0123456789abcdef0123456789abcdef"
+        val other = addrHex()
         assertNotEquals(SafetyNumber.compute(a, b), SafetyNumber.compute(a, other))
     }
 
@@ -96,14 +101,14 @@ class SafetyNumberTest {
     @Test
     fun rejects_wrong_length() {
         assertThrows(IllegalArgumentException::class.java) {
-            SafetyNumber.compute("00112233", b) // 4 байта ≠ 16
+            SafetyNumber.compute("00112233", b) // 4 байта ≠ ширине адреса
         }
     }
 
     @Test
     fun rejects_invalid_hex_char() {
         assertThrows(IllegalArgumentException::class.java) {
-            SafetyNumber.compute("zz112233445566778899aabbccddeeff", b)
+            SafetyNumber.compute("zz" + a.drop(2), b)
         }
     }
 }

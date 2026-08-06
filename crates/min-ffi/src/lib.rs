@@ -24,6 +24,21 @@ use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// WIDTH-DRIFT S2: ширина протокольного адреса в байтах — единственный экспорт
+/// этого числа через FFI-границу.
+///
+/// `identity_hash` / `destination_hash` / `transport_id` / BLE `peer_id` имеют
+/// ровно такую ширину; hex-представление вдвое длиннее. Kotlin обязан брать
+/// значение отсюда, а не держать свой литерал: до WIDTH-DRIFT пять Kotlin-
+/// сайтов застряли на 16 байтах после расширения адреса до 24 (`A1b`), и
+/// заметить это было негде — компилятор за границу не смотрит.
+///
+/// Единый источник — [`min_identity::ADDRESS_LEN`].
+#[uniffi::export]
+pub fn address_len() -> u32 {
+    ADDRESS_LEN as u32
+}
+
 use min_crypto::{at_rest, backup, recovery};
 use min_identity::storage::{save_identity, StorageError};
 use min_identity::{mnemonic, Destination, PrivateIdentity, PublicIdentity};
@@ -2916,7 +2931,7 @@ impl NodeApi {
     /// Зеркало [`start_auto`], транспорт = [`start_ble_transport`].
     ///
     /// Kotlin после `start_ble`: advertise свой identity (возврат
-    /// `ble://<hex16>`), на connect → [`ble_peer_connected`], сырые
+    /// `ble://<hex>`, ADDRESS_LEN байт), на connect → [`ble_peer_connected`], сырые
     /// GATT-нотификации → [`ingest_ble_chunk`], а исходящие тянет
     /// long-poll'ом [`recv_ble_outbound`] и пишет через GATT.
     ///
@@ -2959,7 +2974,7 @@ impl NodeApi {
     /// и передавал сигнал любым».
     ///
     /// Merge [`start_auto`] (Wi-Fi: `device`→link-local→DiscoveryConfig)
-    /// + [`start_ble`] (BLE port). Возврат `ble://<hex16>` — Kotlin
+    /// + [`start_ble`] (BLE port). Возврат `ble://<hex>` (ADDRESS_LEN байт) — Kotlin
     /// `BleRadioManager` использует его для advertise (Wi-Fi-сторона
     /// в Rust, Kotlin-драйвер не нужен; multicast-lock держит caller).
     ///
@@ -3040,7 +3055,7 @@ impl NodeApi {
     /// интерфейса). Fallible-половины (TCP connect, Wi-Fi link-local) стартуют
     /// ДО инфаллибельной BLE — ошибка не оставляет полузапущенный node_loop.
     /// Пустая комбинация (всё false / tcp_peer=None) = `InvalidArgument` (off-
-    /// ветку Kotlin не зовёт FFI вовсе). Возврат `ble://<hex16>` (как
+    /// ветку Kotlin не зовёт FFI вовсе). Возврат `ble://<hex>` (ADDRESS_LEN байт, как
     /// `start_ble_auto`): Kotlin `spawnBleRadio` использует его лишь когда `ble`.
     ///
     /// [`start_client`]: NodeApi::start_client
@@ -3897,7 +3912,8 @@ impl NodeApi {
     }
 
     /// Kotlin: BLE-пир подключён, GATT-MTU согласован. `peer_id` —
-    /// ровно 16B identity-hash (D2; Kotlin читает Identity-char или
+    /// ровно [`ADDRESS_LEN`] байт identity-hash (D2; Kotlin читает
+    /// Identity-char или
     /// принимает 16B первым пакетом — см. design-doc §3).
     pub async fn ble_peer_connected(&self, peer_id: Vec<u8>, mtu: u16) -> Result<(), FfiError> {
         let peer = ble_peer_id(&peer_id)?;
@@ -4287,7 +4303,7 @@ impl Drop for NodeApi {
 /// (он не стабилен между релизами std/min-transport):
 /// - TCP → `tcp://127.0.0.1:54321`
 /// - UDP → `udp://[fe80::1%eth0_index]:port` (link-local IPv6 со scope_id).
-/// - BLE → `ble://<hex16>` (16-байтовый identity-hash, D2; НЕ MAC).
+/// - BLE → `ble://<hex>` ([`ADDRESS_LEN`]-байтовый identity-hash, D2; НЕ MAC).
 fn fmt_transport_addr(addr: &TransportAddr) -> String {
     match addr {
         TransportAddr::Tcp(sock) => format!("tcp://{sock}"),
@@ -4559,5 +4575,27 @@ mod backup_tests {
             backup_bundle_decode(&evil).unwrap_err(),
             FfiError::InvalidArgument(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod width_tests {
+    //! WIDTH-DRIFT S2: FFI-экспорт ширины адреса. Non-circular: сверяется с
+    //! `min_identity::ADDRESS_LEN`, а не с числовым литералом.
+    use super::*;
+
+    #[test]
+    fn address_len_export_matches_identity_constant() {
+        assert_eq!(address_len() as usize, ADDRESS_LEN);
+    }
+
+    #[test]
+    fn ble_peer_id_accepts_exactly_exported_width() {
+        // Ширина, которую Kotlin получает из `address_len()`, обязана быть той
+        // же, что принимает BLE-приём. Раньше Kotlin слал 16B → InvalidArgument.
+        let n = address_len() as usize;
+        assert!(ble_peer_id(&vec![0u8; n]).is_ok());
+        assert!(ble_peer_id(&vec![0u8; n - 1]).is_err());
+        assert!(ble_peer_id(&vec![0u8; n + 1]).is_err());
     }
 }

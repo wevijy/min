@@ -20,7 +20,7 @@ import java.security.MessageDigest
  * Остаточный gap, который закрывает сверка номера, — НЕ криптография
  * (она здорова), а: (1) доверенность канала, по которому dest-hash
  * попала юзеру (QR-in-person = trusted; copy-paste/на слух = untrusted);
- * (2) человеческая сравниваемость — 32 hex-символа сверять на слух/
+ * (2) человеческая сравниваемость — десятки hex-символов сверять на слух/
  * глазами ненадёжно, отсюда chunked-decimal как у Signal.
  *
  * **Scope v1 = LXMF-delivery destination.** Если у одной identity
@@ -47,16 +47,29 @@ object SafetyNumber {
      * + терминатор `0x20`. Менять = смена формата → bump `v1`.
      */
     private val DOMAIN = byteArrayOf(0x6d, 0x69, 0x6e, 0x2d, 0x73, 0x61, 0x66, 0x65, 0x74, 0x79, 0x2d, 0x76, 0x31, 0x20)
-    private const val DEST_HASH_LEN = 16
+
+    /**
+     * Ширина dest-hash на входе — производна от [AddressWidth], НЕ литерал.
+     * WIDTH-DRIFT S1: здесь стояло 16, и `require` ниже бросал исключение на
+     * каждом настоящем адресе — экран верификации не работал вовсе.
+     */
+    private val DEST_HASH_LEN = AddressWidth.BYTES
+
+    /**
+     * Ширина усечения digest'а — 16 байт ≈ 128 бит энтропии номера.
+     * Это НЕ адрес: параметр формата самого номера (40 десятичных цифр),
+     * с ростом адреса не растёт. Менять = смена формата → bump `v1` DOMAIN.
+     */
     private const val TRUNCATE_LEN = 16
     private const val DECIMAL_DIGITS = 40
     private const val GROUP = 5
 
     /**
-     * Безопасностный номер для пары dest-hash (hex, 32 символа каждый).
-     * Симметричен: `compute(a, b) == compute(b, a)`.
+     * Безопасностный номер для пары dest-hash (hex, [AddressWidth.HEX_CHARS]
+     * символов каждый). Симметричен: `compute(a, b) == compute(b, a)`.
      *
-     * @throws IllegalArgumentException если hex невалиден / не 16 байт.
+     * @throws IllegalArgumentException если hex невалиден / не [DEST_HASH_LEN]
+     *   байт.
      */
     fun compute(myDestHashHex: String, peerDestHashHex: String): String {
         val a = hexToBytes(myDestHashHex)

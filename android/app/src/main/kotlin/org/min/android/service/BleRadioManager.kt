@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.min.android.AddressWidth
 import timber.log.Timber
 import uniffi.min_ffi.NodeApi
 
@@ -136,7 +137,7 @@ class BleRadioManager(
     }
 
     /**
-     * Поднять радио. `ownIdentity` — 16B из `startBle`. Идемпотентно.
+     * Поднять радио. `ownIdentity` — [ID_LEN] байт из `startBle`. Идемпотентно.
      * При отсутствии адаптера/прав/BT-выкл — лог + no-op (не крэш):
      * UI-слой отвечает за запрос прав/включение BT.
      */
@@ -918,7 +919,13 @@ class BleRadioManager(
         val CCCD_UUID: UUID =
             UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
-        const val ID_LEN = 16 // 16B identity-hash (D2)
+        /**
+         * Ширина identity-hash в GATT-обмене (D2: ключуем по identity-hash,
+         * НЕ по MAC/RPA). Производна от [AddressWidth] — WIDTH-DRIFT S1:
+         * литерал 16 расходился с `ble_peer_id()` на Rust-стороне, который
+         * принимает ровно `ADDRESS_LEN` байт и иначе даёт InvalidArgument.
+         */
+        val ID_LEN = AddressWidth.BYTES
         const val DEFAULT_MTU = 185 // ble-reticulum BLEFragmenter default
         const val MIN_MTU = 23
         const val MAX_MTU = 517

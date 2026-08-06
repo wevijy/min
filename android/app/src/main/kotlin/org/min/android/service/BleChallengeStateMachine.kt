@@ -3,6 +3,7 @@ package org.min.android.service
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import org.min.android.AddressWidth
 
 /**
  * SEC-BLE: pure-Kotlin state machine для Ed25519 challenge/response
@@ -12,15 +13,15 @@ import java.util.concurrent.ConcurrentHashMap
  * Контракт ролей:
  *
  * Central (init pair via scan→connect→READ Identity-char):
- *   1) READ Identity-char → 16B `peerIdHash` (claimed)
+ *   1) READ Identity-char → [ID_LEN]B `peerIdHash` (claimed)
  *   2) [centralOnIdentityClaimed] → 32B nonce, нужно WRITE в AUTH_CHALLENGE
  *   3) Subscribe AUTH_RESPONSE NOTIFY (ДО WRITE — иначе race)
  *   4) NOTIFY response → [centralOnResponse] передаёт `sig||ed_pub||x25519_pub`
- *      → внутри: verify через FFI + sub-check `SHA256(x25519||ed)[:16] ==
+ *      → внутри: verify через FFI + sub-check `SHA256(x25519||ed)[:ID_LEN] ==
  *      peerIdHash` → итог `Authed` / `Failed`.
  *
  * Peripheral (accept connect via GATT-server):
- *   1) Первый 16B WRITE в RX char (legacy handshake) → [peripheralOnIdWrite]
+ *   1) Первый [ID_LEN]B WRITE в RX char (legacy handshake) → [peripheralOnIdWrite]
  *   2) WRITE в AUTH_CHALLENGE char (32B nonce) → [peripheralOnChallenge]
  *      → внутри: FFI sign(nonce) + own (ed_pub, x25519_pub)
  *      → NOTIFY response = sig||ed||x25519 (96B + 32B = 128B)
@@ -44,7 +45,7 @@ class BleChallengeStateMachine(
     /** RNG для nonce. Тест может подменить на детерминированный. */
     private val rng: () -> ByteArray = { defaultNonce() },
 ) {
-    // --- central state (по peer identity-hash, hex16) ---
+    // --- central state (по peer identity-hash, hex) ---
     private val centralStates = ConcurrentHashMap<String, CentralState>()
 
     // --- peripheral state (по device address) ---
@@ -93,7 +94,7 @@ class BleChallengeStateMachine(
             centralStates[peerIdHashHex] = CentralState.Failed
             return AuthResult.Reject("Ed25519 verify failed")
         }
-        // 2) Sub-check: identity_hash = SHA256(x25519 || ed25519)[:16].
+        // 2) Sub-check: identity_hash = SHA256(x25519 || ed25519)[:ID_LEN].
         //    Без этого attacker подсунет свою keypair к чужому id-hash.
         val recomputedHash = identityHashHex(xPub, edPub)
         if (recomputedHash != peerIdHashHex.lowercase()) {
@@ -107,7 +108,7 @@ class BleChallengeStateMachine(
     }
 
     /**
-     * Peripheral: первый 16B WRITE в RX — peer объявил свой identity-hash.
+     * Peripheral: первый [ID_LEN]B WRITE в RX — peer объявил свой identity-hash.
      * State: → `PeripheralAwaitingChallenge`. До challenge ВСЕ дальнейшие
      * WRITE дроп'аем (см. [peripheralOnDataChunk]).
      */
@@ -156,7 +157,7 @@ class BleChallengeStateMachine(
     }
 
     /**
-     * Peripheral: data-chunk пришёл в RX (не первый 16B). Вызывающий
+     * Peripheral: data-chunk пришёл в RX (не первый [ID_LEN]B). Вызывающий
      * пересылает в `nodeApi.ingestBleChunk` ТОЛЬКО если возвращается
      * [PeripheralIngestDecision.Forward]; иначе — drop.
      */
@@ -214,7 +215,12 @@ class BleChallengeStateMachine(
     }
 
     companion object {
-        const val ID_LEN = 16
+        /**
+         * Ширина identity-hash — производна от [AddressWidth]
+         * (WIDTH-DRIFT S1: литерал 16 расходился с `ble_peer_id()`
+         * на Rust-стороне, принимающим ровно `ADDRESS_LEN` байт).
+         */
+        val ID_LEN = AddressWidth.BYTES
         const val NONCE_LEN = 32
         const val SIG_LEN = 64
         const val PUB_LEN = 32
@@ -226,14 +232,24 @@ class BleChallengeStateMachine(
             return b
         }
 
-        /** SHA-256(x25519_pub || ed25519_pub)[:16] = identity_hash, в hex (lowercase). */
+        /**
+         * `SHA-256(x25519_pub || ed25519_pub)[:ID_LEN]` в hex (lowercase).
+         *
+         * ⚠️ Это зеркало **unbound**-варианта `PublicIdentity::hash()`. После
+         * S8c адрес bound-identity считается как
+         * `SHA-256(x25519 || ed25519 || ML-DSA-65_pub)[:ADDRESS_LEN]`, а
+         * ML-DSA-ключа в AUTH_RESPONSE (128 Б: sig‖ed‖x25519) нет ⇒ sub-check
+         * в [centralOnResponse] на живых identity не сойдётся никогда. Ширина
+         * тут приведена в порядок (WIDTH-DRIFT S1), но сам preimage —
+         * отдельный открытый вопрос BLE-протокола, не width-класс.
+         */
         fun identityHashHex(x25519Pub: ByteArray, ed25519Pub: ByteArray): String {
             val md = MessageDigest.getInstance("SHA-256")
             md.update(x25519Pub)
             md.update(ed25519Pub)
             val digest = md.digest()
-            return buildString(32) {
-                for (i in 0 until 16) {
+            return buildString(ID_LEN * 2) {
+                for (i in 0 until ID_LEN) {
                     val b = digest[i].toInt() and 0xff
                     append(HEX[b ushr 4])
                     append(HEX[b and 0x0f])

@@ -38,14 +38,18 @@ object NodeConfig {
     }
 
     /**
-     * Валиден ли hex destination-hash ноды: ровно 32 hex-символа (16 байт,
-     * RNS TRUNCATED_HASHLENGTH). Для UX-валидации поля (Rust `node_dest()`
-     * defensive, но молчаливый None при опечатке = плохой UX). Пустую строку
-     * валидатор НЕ принимает — «очистка» проверяется отдельно вызывающим
+     * Валиден ли hex destination-hash ноды: ровно [AddressWidth.HEX_CHARS]
+     * hex-символов. Для UX-валидации поля (Rust `node_dest()` defensive, но
+     * молчаливый None при опечатке = плохой UX). Пустую строку валидатор НЕ
+     * принимает — «очистка» проверяется отдельно вызывающим
      * (`blank || isValidNodeHex`).
+     *
+     * WIDTH-DRIFT S1: здесь стояло `== 32` (16 байт) — после расширения
+     * адреса до 24 байт узел нельзя было добавить вручную вообще.
      */
     fun isValidNodeHex(s: String): Boolean {
         val t = s.trim()
-        return t.length == 32 && t.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        return t.length == AddressWidth.HEX_CHARS &&
+            t.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
     }
 }

@@ -6,15 +6,19 @@ package org.min.android
  * `IdentityScreen` (сгруппированный по 4 с пробелами), и опциональный
  * префикс `0x` — частые артефакты копипаста.
  *
- * Каноника: `TRUNCATED_HASH_LEN` = 16 байт → 32 hex-символа (сверено с
- * `min-identity`). Любая внутренняя/внешняя whitespace вырезается.
+ * Каноника: ширина адреса берётся из [AddressWidth] (произведена от Rust
+ * `min-identity::ADDRESS_LEN`), НЕ литералом — WIDTH-DRIFT S1: здесь стояло
+ * 32 (16 байт) и после расширения адреса до 24 байт `normalize` возвращал
+ * `null` на любом настоящем адресе, роняя скан контакт-QR, скан QR-инвайта и
+ * ручной ввод адреса. Любая внутренняя/внешняя whitespace вырезается.
  *
- * @return 32-символьный lowercase-hex, либо `null` если вход невалиден.
+ * @return lowercase-hex ширины [AddressWidth.HEX_CHARS], либо `null` если
+ *   вход невалиден.
  */
 object ContactHash {
 
-    /** 16 байт × 2 hex-символа. */
-    const val HEX_LEN: Int = 32
+    /** Ширина адреса в hex-символах (= `ADDRESS_LEN` × 2). */
+    val HEX_LEN: Int = AddressWidth.HEX_CHARS
 
     fun normalize(raw: String): String? {
         val stripped = raw

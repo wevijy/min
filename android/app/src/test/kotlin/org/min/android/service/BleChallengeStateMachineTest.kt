@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.AddressWidth
 import java.security.MessageDigest
 
 /**
@@ -19,7 +20,7 @@ import java.security.MessageDigest
  * - bad response length → Reject
  * - challenge до identity-write → Reject
  * - forget after disconnect (повторный handshake возможен)
- * - identityHashHex layout (SHA256(x25519||ed)[:16] lowercase hex)
+ * - identityHashHex layout (SHA256(x25519||ed)[:ID_LEN] lowercase hex)
  */
 class BleChallengeStateMachineTest {
 
@@ -174,7 +175,7 @@ class BleChallengeStateMachineTest {
             sm.peripheralOnDataChunk(PEER_ADDR),
         )
         // После id-write — всё ещё нет challenge → drop.
-        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(16) { 0x77 })
+        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN) { 0x77 })
         assertEquals(
             BleChallengeStateMachine.PeripheralIngestDecision.Drop,
             sm.peripheralOnDataChunk(PEER_ADDR),
@@ -188,7 +189,7 @@ class BleChallengeStateMachineTest {
         val secret = byteArrayOf(1, 2, 3)
         val sm = fsm(own, signSecret = secret, verifySecret = secret)
 
-        val peerId = ByteArray(16) { 0x77 }
+        val peerId = ByteArray(BleChallengeStateMachine.ID_LEN) { 0x77 }
         sm.peripheralOnIdWrite(PEER_ADDR, peerId)
         val outcome = sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
         assertTrue(outcome is BleChallengeStateMachine.ChallengeOutcome.Respond)
@@ -220,7 +221,7 @@ class BleChallengeStateMachineTest {
     fun peripheral_rejects_bad_nonce_length() {
         val own = fakeIdentity(0x33, 0x44)
         val sm = fsm(own, signSecret = byteArrayOf(1), verifySecret = byteArrayOf(1))
-        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(16))
+        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN))
         val outcome = sm.peripheralOnChallenge(PEER_ADDR, ByteArray(31))
         assertTrue(outcome is BleChallengeStateMachine.ChallengeOutcome.Reject)
     }
@@ -247,24 +248,28 @@ class BleChallengeStateMachineTest {
     }
 
     @Test
-    fun identity_hash_hex_layout_is_sha256_x_then_ed_truncated_16_lowercase() {
-        // Защищает layout-invariant: SHA-256(x25519 || ed25519)[:16] lowercase hex.
-        // Если кто-то поменяет порядок → Rust- и Kotlin-стороны разойдутся.
+    fun identity_hash_hex_layout_is_sha256_x_then_ed_truncated_lowercase() {
+        // Защищает layout-invariant: SHA-256(x25519 || ed25519)[:ID_LEN]
+        // lowercase hex. Порядок аргументов критичен — перепутали, и
+        // Rust-/Kotlin-стороны разойдутся. Ширина усечения из AddressWidth
+        // (WIDTH-DRIFT S2), не литерал.
         val x = ByteArray(32) { 0x01 }
         val ed = ByteArray(32) { 0x02 }
         val md = MessageDigest.getInstance("SHA-256")
         md.update(x)
         md.update(ed)
         val digest = md.digest()
-        val expected = digest.copyOfRange(0, 16).joinToString("") { "%02x".format(it) }
+        val expected = digest.copyOfRange(0, BleChallengeStateMachine.ID_LEN)
+            .joinToString("") { "%02x".format(it) }
         assertEquals(expected, BleChallengeStateMachine.identityHashHex(x, ed))
+        assertEquals(AddressWidth.HEX_CHARS, BleChallengeStateMachine.identityHashHex(x, ed).length)
     }
 
     @Test
     fun bad_id_write_length_ignored() {
         val own = fakeIdentity(0x33, 0x44)
         val sm = fsm(own, signSecret = byteArrayOf(1), verifySecret = byteArrayOf(1))
-        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(15)) // wrong length
+        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN - 1))
         // State не должен перейти в AwaitingChallenge → challenge даст Reject.
         val outcome = sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
         assertTrue(outcome is BleChallengeStateMachine.ChallengeOutcome.Reject)

@@ -31,6 +31,27 @@ val gitSha: String = try {
     "unknown"
 }
 
+// WIDTH-DRIFT S2 (FFI-CONST-SYNC): ширина протокольного адреса — единый
+// источник в Rust (`min-identity::ADDRESS_LEN`). Kotlin-компилятор за границу
+// не смотрит, поэтому значение вытаскивается здесь, на этапе конфигурации, и
+// уезжает в BuildConfig; `AddressWidth` (единственная Kotlin-точка ширины)
+// читает его оттуда. Так прод-код не может отстать от Rust'а литералом — ровно
+// то, чем пять сайтов застряли на 16 байтах после расширения адреса до 24.
+//
+// Не нашли константу ⇒ падаем на конфигурации, а не собираем APK по молчаливо
+// устаревшему значению: тихо неверная ширина хуже красной сборки.
+val rustAddressLen: Int = run {
+    val src = rootProject.projectDir.parentFile.resolve("crates/min-identity/src/lib.rs")
+    val match = Regex("""pub\s+const\s+ADDRESS_LEN\s*:\s*usize\s*=\s*(\d+)\s*;""")
+        .find(src.readText())
+        ?: throw GradleException(
+            "WIDTH-DRIFT: ADDRESS_LEN не найден в ${src.path}. " +
+                "Константу переименовали/переместили — почини этот парсер, " +
+                "иначе Kotlin-сторона снова разъедется с Rust молча.",
+        )
+    match.groupValues[1].toInt()
+}
+
 android {
     namespace = "org.min.android"
     compileSdk = 35
@@ -42,6 +63,9 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+        // WIDTH-DRIFT S2: см. `rustAddressLen` выше. Читать через
+        // `AddressWidth`, а не напрямую.
+        buildConfigField("int", "RUST_ADDRESS_LEN", "$rustAddressLen")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

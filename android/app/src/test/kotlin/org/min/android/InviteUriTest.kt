@@ -5,7 +5,9 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 private const val GID = "a2d4c853122c0d90ec4c6212a1b660d3"
-private const val INVITER = "cd20711c21e5be5fd6535779f1c3664a"
+// WIDTH-DRIFT S2: inviter — АДРЕС, ширина из AddressWidth (не литерал).
+// GID выше — MLS group_id произвольной длины, к ширине адреса не привязан.
+private val INVITER = addrHex("cd20711c21e5be5fd6535779f1c3664a")
 private const val TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 class InviteUriTest {
@@ -68,6 +70,16 @@ class InviteUriTest {
     fun rejects_non_hex_gid() {
         val raw = "min://invite?gid=zzz&inviter=$INVITER&token=$TOKEN"
         assertNull(InviteUri.parse(raw))
+    }
+
+    @Test
+    fun rejects_inviter_of_wrong_width() {
+        // WIDTH-DRIFT S1: ровно этот путь был сломан — inviter настоящей
+        // ширины отвергался, потому что ContactHash ждал старую.
+        val short = "min://invite?gid=$GID&inviter=${INVITER.dropLast(2)}&token=$TOKEN"
+        assertNull(InviteUri.parse(short))
+        val long = "min://invite?gid=$GID&inviter=${INVITER}aa&token=$TOKEN"
+        assertNull(InviteUri.parse(long))
     }
 
     @Test
