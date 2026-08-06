@@ -13,9 +13,10 @@
 
 use min_packet::resource::{unpack_resource_hmu, unpack_resource_req, ResourceAdvertisement};
 use min_resource::consts::{
-    RATE_FAST, RATE_VERY_SLOW, SDU, WINDOW_MAX_FAST, WINDOW_MAX_SLOW, WINDOW_MAX_VERY_SLOW,
+    PART_RTX_TIMEOUT, RATE_FAST, RATE_VERY_SLOW, SDU, WINDOW_MAX_FAST, WINDOW_MAX_SLOW,
+    WINDOW_MAX_VERY_SLOW,
 };
-use min_resource::receiver::{AssembleOutcome, PartOutcome, ResourceReceiver};
+use min_resource::receiver::{AssembleOutcome, PartOutcome, ResourceReceiver, RxTick};
 use min_resource::sender::{ResourceSender, SenderError};
 
 /// Пропускная способность сцены сильно выше [`RATE_FAST`] (6250 Б/с).
@@ -191,6 +192,99 @@ fn a_very_slow_link_lowers_the_ceiling_instead() {
          {before:?} vs {after:?}"
     );
     assert_eq!((before.rounds, after.rounds), (45, 103));
+}
+
+/// `PKT-F17` G5, и одновременно предохранитель к `PKT-F3`: поднятый
+/// потолок обязан УМЕТЬ вернуться вниз, когда линк начал терять.
+///
+/// Сцена: быстрый линк доводит потолок до [`WINDOW_MAX_FAST`], после чего
+/// связь пропадает совсем. Каждый `tick` без прогресса — одна потеря.
+/// Без ветки сжатия приёмник продолжал бы просить по 75 part'ов на раунд
+/// в линк, который уже не отвечает.
+#[test]
+fn a_raised_ceiling_comes_back_down_under_loss() {
+    // Доводим приёмник до быстрого тира на настоящей передаче.
+    let target = 400;
+    let payload: Vec<u8> = {
+        let len = target * SDU - 4;
+        let mut s: u32 = 0x9E3779B9;
+        (0..len)
+            .map(|_| {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                (s >> 24) as u8
+            })
+            .collect()
+    };
+    let (mut sender, adv) = (0u8..32)
+        .find_map(|seed| {
+            ResourceSender::new(
+                &payload,
+                &payload,
+                false,
+                &[0xA1, 0xA2, 0xA3, 0xA4],
+                &[seed, 0x5A, 0xC3, 0x0F],
+                SDU,
+                None,
+                |b| b.to_vec(),
+            )
+            .ok()
+        })
+        .expect("collision-free resource_random");
+    let wire = ResourceAdvertisement::unpack(&adv.pack(0)).expect("unpack adv");
+    let mut rx = ResourceReceiver::accept(&wire, SDU).expect("accept");
+
+    let mut now = 0.0f64;
+    // Крутим ровно до подъёма потолка, потом обрываем связь.
+    while rx.window().1 != WINDOW_MAX_FAST {
+        now += LATENCY;
+        let Some(req) = rx.take_request_at(now) else {
+            panic!("передача кончилась раньше подъёма потолка")
+        };
+        let act = sender.on_request(&unpack_resource_req(&req).expect("REQ"));
+        if let Some(hmu) = &act.hmu {
+            let (_h, seg, hm) = unpack_resource_hmu(hmu).expect("hmu");
+            rx.on_hashmap_update(seg, &hm);
+        }
+        for p in &act.parts {
+            now += p.len() as f64 / RATE_LINK_FAST;
+            rx.on_part_at(p, now);
+        }
+        assert!(now < 1e6, "потолок так и не поднялся");
+    }
+    let (window_at_peak, ceiling_at_peak) = rx.window();
+    assert_eq!(ceiling_at_peak, WINDOW_MAX_FAST);
+
+    // Связь оборвалась: тикаем окнами тишины, ничего не доставляя.
+    let mut shrinks = 0;
+    for _ in 0..10 {
+        now += PART_RTX_TIMEOUT + 0.5;
+        if rx.tick(now) == RxTick::Failed {
+            break;
+        }
+        shrinks += 1;
+    }
+    let (window_after, ceiling_after) = rx.window();
+    assert!(shrinks >= 5, "нужно хотя бы несколько окон тишины");
+    assert!(
+        ceiling_after < ceiling_at_peak,
+        "потолок обязан опускаться при потерях: {ceiling_at_peak} -> {ceiling_after}"
+    );
+    assert!(
+        window_after < window_at_peak,
+        "окно обязано сжиматься при потерях: {window_at_peak} -> {window_after}"
+    );
+    // Двойной шаг потолка (`Resource.py:617-620`): на каждый сработавший
+    // шаг окна потолок делает ДВА, пока люфт шире WINDOW_FLEXIBILITY.
+    assert_eq!(
+        ceiling_at_peak - ceiling_after,
+        2 * (window_at_peak - window_after),
+        "потолок обязан идти вниз вдвое быстрее окна"
+    );
+    // Замер: 75 -> 69 и 8 -> 5. Сжатие упирается в `window_min` (RNS гейтит
+    // всю ветку по `window > window_min`), поэтому из 10 окон тишины
+    // сработали 3 — остальные уже ничего не двигали.
+    assert_eq!((window_at_peak, ceiling_at_peak), (8, WINDOW_MAX_FAST));
+    assert_eq!((window_after, ceiling_after), (5, 69));
 }
 
 // Сцены различают тиры своей скоростью, а не подстройкой порогов: быстрая

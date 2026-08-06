@@ -553,6 +553,34 @@ impl ResourceReceiver {
         }
     }
 
+    /// Сжатие окна по потере (`Resource.py:613-620`), watchdog-ветка
+    /// `retries_left > 0`.
+    ///
+    /// `PKT-F17` G5. Окно умело только расти: `on_part` поднимал его на
+    /// закрытом раунде, а retry-путь не трогал ни `window`, ни `window_max`.
+    /// Пока потолок был намертво прибит к 10, цена была ограничена; после
+    /// `PKT-F3`, где потолок доходит до 75, отсутствие этой ветки означало
+    /// бы, что линк, начавший терять пакеты, продолжает запрашивать по 75
+    /// part'ов на раунд — то есть подъём потолка был бы снятием
+    /// предохранителя, а не адаптацией.
+    ///
+    /// Двойной шаг потолка у RNS не опечатка: первый возвращает потолок к
+    /// окну, второй дополнительно поджимает «люфт», если тот шире
+    /// [`WINDOW_FLEXIBILITY`]. Так потолок догоняет упавшее окно за разумное
+    /// число потерь, а не за 65.
+    fn shrink_window_on_loss(&mut self) {
+        if self.window <= self.window_min {
+            return;
+        }
+        self.window -= 1;
+        if self.window_max > self.window_min {
+            self.window_max -= 1;
+            if self.window_max.saturating_sub(self.window) > (WINDOW_FLEXIBILITY - 1) {
+                self.window_max -= 1;
+            }
+        }
+    }
+
     /// Текущее окно и его потолок — для замера и драйверной телеметрии.
     /// Число, а не доля: раунды складываются, доли нет.
     pub fn window(&self) -> (usize, usize) {
@@ -710,8 +738,9 @@ impl ResourceReceiver {
         }
         self.tick_deadline = Some(now + self.part_rtx_timeout);
         self.tick_marker = self.progress_marker;
-        // карта могла быть исчерпана с потерянным HMU — снять флаг,
-        // чтобы re-request заново попросил continuation/недостающее.
+        self.shrink_window_on_loss(); // :613-620
+                                      // карта могла быть исчерпана с потерянным HMU — снять флаг,
+                                      // чтобы re-request заново попросил continuation/недостающее.
         self.waiting_for_hmu = false;
         match self.take_request() {
             Some(req) => RxTick::Request(req),
