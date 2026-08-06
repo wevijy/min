@@ -78,10 +78,10 @@ fun RosterViewScreen(
     // Узнаём свою роль через store (один shot при mount; UI-1 уже её знает
     // но мы получаем экран по голым route-параметрам, identity не дрейфит).
     var myRole by remember { mutableStateOf<FfiRosterRole?>(null) }
-    // GROUP-leave-wire S3: owner_identity_hex roster'а — нужен для
-    // sendRosterLeave(ownerHash). Резолвим owner_hash через SHA-256[..16]
-    // pubkey (pubkeyHexToDestHashHex).
-    var ownerIdentityHex by remember { mutableStateOf<String?>(null) }
+    // GROUP-leave-wire S3: адрес owner'а для sendRosterLeave. Приходит из
+    // FFI готовым (`RosterInfo.ownerDestHashHex`) — Kotlin его не выводит,
+    // см. [ownerWireTarget].
+    var ownerDestHashHex by remember { mutableStateOf<String?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
@@ -96,7 +96,7 @@ fun RosterViewScreen(
             }
             val row = list.firstOrNull { it.rosterIdHex == rosterIdHex }
             myRole = row?.myRole
-            ownerIdentityHex = row?.ownerIdentityHex
+            ownerDestHashHex = row?.let { ownerWireTarget(it) }
         } catch (t: Throwable) {
             loadError = t.message
         }
@@ -226,7 +226,9 @@ fun RosterViewScreen(
                     app.nodeApi.rosterUnblockAuthor(activeIdentity, rosterIdHex, edHex)
                 }
             },
-            onRemove = { memberHex ->
+            onRemove = { member ->
+                val memberHex = member.memberIdentityHex
+                val memberDest = memberWireTarget(member)
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
@@ -238,9 +240,7 @@ fun RosterViewScreen(
                         // wire-сигналом (он pop'ит свой RosterViewScreen).
                         // HIT-only — если path неизвестен, peer пропустит,
                         // но это volatile membership-sync (carry).
-                        pubkeyHexToDestHashHex(memberHex)?.let { memberDest ->
-                            nodeVm.sendRosterRemove(memberDest, rosterIdHex, memberHex)
-                        }
+                        nodeVm.sendRosterRemove(memberDest, rosterIdHex, memberHex)
                     } catch (t: Throwable) {
                         loadError = t.message
                     }
@@ -277,10 +277,8 @@ fun RosterViewScreen(
                             // он снял нас из своих rosters. Owner-side
                             // delete не требует wire (своё локальное).
                             if (myRole != FfiRosterRole.OWNER) {
-                                ownerIdentityHex?.let { ohx ->
-                                    pubkeyHexToDestHashHex(ohx)?.let { ownerDest ->
-                                        nodeVm.sendRosterLeave(ownerDest, rosterIdHex)
-                                    }
+                                ownerDestHashHex?.let { ownerDest ->
+                                    nodeVm.sendRosterLeave(ownerDest, rosterIdHex)
                                 }
                             }
                             withContext(Dispatchers.IO) {
@@ -402,7 +400,7 @@ private fun MembersDialog(
     rosterIdHex: String,
     membersProvider: suspend () -> List<RosterMemberInfo>,
     canRemove: Boolean,
-    onRemove: (String) -> Unit,
+    onRemove: (RosterMemberInfo) -> Unit,
     // A-S4-group-wire S3 (D4): owner-only модерация канала. Блок-ключ =
     // 32B Ed25519 (64 hex) автора. blockedProvider возвращает текущий список
     // (64-hex lowercase из hex::encode); on[Un]Block применяют изменение.
@@ -484,7 +482,7 @@ private fun MembersDialog(
                                     }
                                 }
                                 TextButton(onClick = {
-                                    onRemove(mem.memberIdentityHex)
+                                    onRemove(mem)
                                     refreshTick += 1
                                 }) {
                                     Text(

@@ -996,8 +996,15 @@ pub struct RosterCreatedInfo {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RosterInfo {
     pub roster_id_hex: String,
-    /// Hex 128-символов (64B X25519 || Ed25519).
+    /// Hex hybrid-identity владельца: [`min_identity::HYBRID_PUBLIC_LEN`] байт
+    /// (X25519 ‖ Ed25519 ‖ ML-DSA-65 pub) = 4032 символа. Ключевой материал,
+    /// **не адрес** — адресовать owner'а этим нельзя, см.
+    /// [`RosterInfo::owner_dest_hash_hex`].
     pub owner_identity_hex: String,
+    /// ROSTER-DESTHASH: LXMF delivery-dest владельца ([`ADDRESS_LEN`] байт,
+    /// hex) — **адрес**, на который уходит `send_roster_leave`. Считает Rust
+    /// ([`lxmf_dest_hash_hex`]); UI берёт готовым и ничего не пересчитывает.
+    pub owner_dest_hash_hex: String,
     pub name: String,
     pub policy: FfiRosterPolicy,
     pub my_role: FfiRosterRole,
@@ -1008,8 +1015,14 @@ pub struct RosterInfo {
 /// Запись участника roster'а.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RosterMemberInfo {
-    /// Hex 128-символов (64B PublicIdentity).
+    /// Hex hybrid-identity участника: [`min_identity::HYBRID_PUBLIC_LEN`] байт
+    /// = 4032 символа. Ключевой материал, **не адрес**; для адресации есть
+    /// [`RosterMemberInfo::member_dest_hash_hex`].
     pub member_identity_hex: String,
+    /// ROSTER-DESTHASH: LXMF delivery-dest участника ([`ADDRESS_LEN`] байт,
+    /// hex) — **адрес**, на который уходит `send_roster_remove`. Считает Rust
+    /// ([`lxmf_dest_hash_hex`]); UI берёт готовым и ничего не пересчитывает.
+    pub member_dest_hash_hex: String,
     pub role: FfiRosterRole,
     pub added_at_ms: i64,
 }
@@ -2229,7 +2242,7 @@ impl NodeApi {
             .roster_get(&invite.roster_id)
             .map_err(|e| FfiError::Store(e.to_string()))?
             .ok_or_else(|| FfiError::Store("roster vanished after insert".into()))?;
-        Ok(row_to_info(&row))
+        row_to_info(&row)
     }
 
     /// Все roster'ы текущей identity (owned + joined), DESC по `joined_at_ms`.
@@ -2238,7 +2251,7 @@ impl NodeApi {
         let rows = store
             .roster_list()
             .map_err(|e| FfiError::Store(e.to_string()))?;
-        Ok(rows.iter().map(row_to_info).collect())
+        rows.iter().map(row_to_info).collect()
     }
 
     /// Члены roster'а; владельцу нужен для fan-out (C-S1), member'у — для UI.
@@ -2252,14 +2265,17 @@ impl NodeApi {
         let members = store
             .roster_list_members(&rid)
             .map_err(|e| FfiError::Store(e.to_string()))?;
-        Ok(members
+        members
             .into_iter()
-            .map(|m| RosterMemberInfo {
-                member_identity_hex: hex::encode(m.member_identity),
-                role: role_to_ffi(m.role),
-                added_at_ms: m.added_at_ms,
+            .map(|m| {
+                Ok(RosterMemberInfo {
+                    member_dest_hash_hex: lxmf_dest_hash_hex(&m.member_identity)?,
+                    member_identity_hex: hex::encode(m.member_identity),
+                    role: role_to_ffi(m.role),
+                    added_at_ms: m.added_at_ms,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// Добавить участника (owner/admin only — permission проверяет UI;
@@ -3463,6 +3479,11 @@ impl NodeApi {
     /// GROUP-leave-wire S2: послать owner'у roster'а R сигнал «я выхожу».
     /// Caller (Android) уже выполнил локально `roster_delete(R)`; здесь
     /// только wire-нотификация. HIT-only opportunistic; path-miss → silent.
+    ///
+    /// `owner_hash_hex` — **LXMF delivery-dest** владельца
+    /// ([`RosterInfo::owner_dest_hash_hex`]), не identity-hash: по нему идёт
+    /// поиск в `path_table`, и по нему же приёмная сторона сверяет
+    /// `lxmf.source_hash`.
     pub async fn send_roster_leave(
         &self,
         owner_hash_hex: String,
@@ -3479,6 +3500,12 @@ impl NodeApi {
     /// GROUP-remove-wire S2: owner посылает исключённому member'у сигнал
     /// «ты удалён из roster R». Caller (Android) уже выполнил локально
     /// `roster_remove_member`. HIT-only; path-miss → silent.
+    ///
+    /// `member_hash_hex` — **LXMF delivery-dest** исключённого
+    /// ([`RosterMemberInfo::member_dest_hash_hex`]), не identity-hash.
+    /// `member_identity_hex` принимается и в hybrid-, и в core-форме и
+    /// приводится к core-64 (`wire_member_identity_hex`) — на провод едет
+    /// только она.
     pub async fn send_roster_remove(
         &self,
         member_hash_hex: String,
@@ -3486,6 +3513,7 @@ impl NodeApi {
         member_identity_hex: String,
     ) -> Result<(), FfiError> {
         let member_hash = parse_dest_hash(&member_hash_hex)?;
+        let member_identity_hex = wire_member_identity_hex(&member_identity_hex)?;
         self.dispatch_command(CoreCommand::SendRosterRemove {
             member_hash,
             roster_id_hex,
@@ -4396,16 +4424,17 @@ fn role_to_ffi(r: RosterRole) -> FfiRosterRole {
     }
 }
 
-fn row_to_info(r: &RosterRow) -> RosterInfo {
-    RosterInfo {
+fn row_to_info(r: &RosterRow) -> Result<RosterInfo, FfiError> {
+    Ok(RosterInfo {
         roster_id_hex: hex::encode(r.roster_id),
         owner_identity_hex: hex::encode(&r.owner_identity),
+        owner_dest_hash_hex: lxmf_dest_hash_hex(&r.owner_identity)?,
         name: r.name.clone(),
         policy: policy_to_ffi(r.policy),
         my_role: role_to_ffi(r.my_role),
         created_at_ms: r.created_at_ms,
         joined_at_ms: r.joined_at_ms,
-    }
+    })
 }
 
 fn parse_roster_id_hex(s: &str) -> Result<[u8; 16], FfiError> {
@@ -4438,6 +4467,49 @@ fn parse_member_identity_hex(s: &str) -> Result<Vec<u8>, FfiError> {
         )));
     }
     Ok(v)
+}
+
+/// ROSTER-DESTHASH: адрес участника/владельца roster'а — его **LXMF
+/// delivery-dest** ([`ADDRESS_LEN`] байт), а НЕ `PublicIdentity::hash()`.
+///
+/// Почему именно delivery-dest: `path_table` ключуется адресами из announce'ов
+/// (`Destination::single_input(id, "lxmf", ["delivery"]).hash`), и приёмная
+/// сторона сверяет `lxmf.source_hash` — тоже delivery-dest
+/// (`min-lxmf::lxmf_source_hash`). Identity-hash той же ширины в path-table не
+/// найдётся никогда, а компилятор подстановку не заметит: обе величины —
+/// `[u8; ADDRESS_LEN]`.
+///
+/// Функция существует, чтобы формула жила в одном месте на Rust-стороне.
+/// Kotlin-зеркало (`ui/rosters/RosterHash.kt`, снято этим коммитом) считало
+/// `SHA-256(pubkey)[..16]` и требовало 128-символьный hex — на живом
+/// hybrid-identity (4032 символа) оно возвращало `null`, и wire-сигналы
+/// `send_roster_remove` / `send_roster_leave` не уходили ни разу.
+fn lxmf_dest_hash_hex(identity_bytes: &[u8]) -> Result<String, FfiError> {
+    let pub_id = PublicIdentity::from_hybrid_bytes(identity_bytes)
+        .map_err(|e| FfiError::Identity(format!("roster identity: {e}")))?;
+    let dest = Destination::single_input(&pub_id, LXMF_APP, LXMF_ASPECTS)
+        .map_err(|e| FfiError::Identity(format!("roster lxmf dest: {e}")))?;
+    Ok(dest.hex_hash())
+}
+
+/// GROUP-remove-wire: по проводу едет **core-64** identity исключённого
+/// ([`min_identity::CORE_PUBLIC_LEN`] байт = 128 hex) — ровно столько парсит
+/// приёмная сторона (`min-node::parse_member_identity_hex`, гейт `len != 128`).
+/// Store при этом держит hybrid ([`min_identity::HYBRID_PUBLIC_LEN`]), и именно
+/// его отдаёт UI в `RosterMemberInfo` ⇒ нормализуем здесь, а не у caller'а:
+/// формат провода не должен зависеть от того, что оказалось под рукой у UI.
+fn wire_member_identity_hex(s: &str) -> Result<String, FfiError> {
+    let v = hex::decode(s)
+        .map_err(|e| FfiError::InvalidArgument(format!("member_identity_hex: {e}")))?;
+    if v.len() != min_identity::CORE_PUBLIC_LEN && v.len() != min_identity::HYBRID_PUBLIC_LEN {
+        return Err(FfiError::InvalidArgument(format!(
+            "member_identity_hex: expected {} or {} bytes, got {}",
+            min_identity::CORE_PUBLIC_LEN,
+            min_identity::HYBRID_PUBLIC_LEN,
+            v.len()
+        )));
+    }
+    Ok(hex::encode(&v[..min_identity::CORE_PUBLIC_LEN]))
 }
 
 fn build_identity_info(
@@ -4597,5 +4669,105 @@ mod width_tests {
         assert!(ble_peer_id(&vec![0u8; n]).is_ok());
         assert!(ble_peer_id(&vec![0u8; n - 1]).is_err());
         assert!(ble_peer_id(&vec![0u8; n + 1]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod roster_dest_hash_tests {
+    //! ROSTER-DESTHASH: адрес, которым UI адресует wire-сигналы roster'а.
+    //! Non-circular: ожидаемое значение строится независимым путём
+    //! (`Destination::single_input`), а не тем же хелпером.
+    use super::*;
+
+    fn lxmf_dest_of(id: &PrivateIdentity) -> String {
+        Destination::single_input(&id.public(), LXMF_APP, LXMF_ASPECTS)
+            .unwrap()
+            .hex_hash()
+    }
+
+    #[test]
+    fn dest_hash_is_lxmf_delivery_dest_not_identity_hash() {
+        let id = PrivateIdentity::generate();
+        let got = lxmf_dest_hash_hex(&id.public_hybrid_bytes()).unwrap();
+
+        assert_eq!(got, lxmf_dest_of(&id), "адрес = LXMF delivery-dest");
+        assert_eq!(got.len(), ADDRESS_LEN * 2);
+        // Контрфакт к мёртвому Kotlin-зеркалу: оно считало identity-hash
+        // (`SHA-256(pubkey)[..ADDRESS_LEN]`). Величина той же ширины, но в
+        // path_table её нет — сигнал ушёл бы «в никуда», и компилятор
+        // подстановку не поймал бы (обе — `[u8; ADDRESS_LEN]`).
+        assert_ne!(
+            got,
+            id.public().hex_hash(),
+            "identity-hash адресом НЕ является",
+        );
+    }
+
+    #[test]
+    fn dest_hash_rejects_core_only_identity() {
+        // Core-only (64B) identity не bound к ML-DSA ⇒ её `hash()` — не адрес
+        // (см. `PublicIdentity::hash` doc). Молча посчитать «что-то» нельзя.
+        let id = PrivateIdentity::generate();
+        assert!(lxmf_dest_hash_hex(&id.public().to_bytes()).is_err());
+    }
+
+    #[test]
+    fn roster_records_carry_addressable_dest_hash() {
+        // Сквозь store: и owner-, и member-запись отдают готовый адрес.
+        let owner = PrivateIdentity::generate();
+        let member = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(
+                &owner.public_hybrid_bytes(),
+                "ch",
+                RosterPolicy::Channel,
+                1_000,
+            )
+            .unwrap();
+        store
+            .roster_add_member(
+                &rid,
+                &member.public_hybrid_bytes(),
+                RosterRole::Member,
+                2_000,
+            )
+            .unwrap();
+
+        let row = store.roster_get(&rid).unwrap().unwrap();
+        let info = row_to_info(&row).unwrap();
+        assert_eq!(info.owner_dest_hash_hex, lxmf_dest_of(&owner));
+        // Ключевой материал и адрес — разные поля разной длины; их путаница и
+        // была дефектом (UI брал identity-hex за адрес).
+        assert_eq!(
+            info.owner_identity_hex.len(),
+            min_identity::HYBRID_PUBLIC_LEN * 2,
+        );
+
+        // `roster_create` заводит owner'а членом сам ⇒ ищем именно приглашённого.
+        let members = store.roster_list_members(&rid).unwrap();
+        let m = members
+            .iter()
+            .find(|m| m.member_identity == member.public_hybrid_bytes())
+            .expect("приглашённый член в списке");
+        let dest = lxmf_dest_hash_hex(&m.member_identity).unwrap();
+        assert_eq!(dest, lxmf_dest_of(&member));
+    }
+
+    #[test]
+    fn wire_member_identity_is_core_64_from_either_form() {
+        // Приёмная сторона (`min-node::parse_member_identity_hex`) парсит ровно
+        // 128 hex; store отдаёт hybrid 4032 — нормализация обязана быть здесь.
+        let id = PrivateIdentity::generate();
+        let core_hex = hex::encode(id.public().to_bytes());
+        let hybrid_hex = hex::encode(id.public_hybrid_bytes());
+
+        assert_eq!(wire_member_identity_hex(&hybrid_hex).unwrap(), core_hex);
+        assert_eq!(wire_member_identity_hex(&core_hex).unwrap(), core_hex);
+        assert_eq!(
+            wire_member_identity_hex(&hybrid_hex).unwrap().len(),
+            min_identity::CORE_PUBLIC_LEN * 2,
+        );
+        assert!(wire_member_identity_hex("aabb").is_err());
     }
 }
