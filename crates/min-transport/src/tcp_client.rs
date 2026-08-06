@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
 use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
+use crate::transport::SEND_ENQUEUE_TIMEOUT;
 
 /// Размер буфера приёма за один read. 8192 — компромисс между латентностью и аллокациями.
 const READ_CHUNK: usize = 8192;
@@ -361,11 +362,26 @@ impl TcpClientSender {
     }
 
     /// Отправить raw-bytes (HDLC-обрамление делает writer task).
+    ///
+    /// Адресный путь. Ждёт места в очереди **не дольше**
+    /// [`SEND_ENQUEUE_TIMEOUT`]: writer task стоит в `write_all` ровно
+    /// столько, сколько пир не читает, а `node_loop` зовёт это прямо из
+    /// арма `select!` — неограниченное ожидание здесь вешает узел целиком
+    /// (`F12-TX-STALL-UNBOUNDED-AWAIT`).
     pub async fn send(&self, bytes: Vec<u8>) -> Result<(), TcpClientSendError> {
-        self.outbound
-            .send(bytes)
-            .await
-            .map_err(|_| TcpClientSendError::PeerGone)
+        match tokio::time::timeout(SEND_ENQUEUE_TIMEOUT, self.outbound.send(bytes)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(TcpClientSendError::PeerGone),
+            Err(_) => Err(TcpClientSendError::EnqueueTimeout),
+        }
+    }
+
+    /// Best-effort постановка в очередь без ожидания writer'а — семантика
+    /// broadcast'а (зеркало `ServerSender::broadcast`, `tcp_server.rs`).
+    /// `false` = очередь полна (пир не читает) либо handler ушёл: кадр
+    /// дропается, вызывающий не блокируется.
+    pub fn try_send(&self, bytes: Vec<u8>) -> bool {
+        self.outbound.try_send(bytes).is_ok()
     }
 }
 
@@ -373,6 +389,8 @@ impl TcpClientSender {
 pub enum TcpClientSendError {
     #[error("peer gone (handler task ended)")]
     PeerGone,
+    #[error("outbound queue full for {}s (peer not reading)", SEND_ENQUEUE_TIMEOUT.as_secs())]
+    EnqueueTimeout,
 }
 
 /// Persistent TCP-клиент с фоновым handler'ом. Аналог [`ServerHandle`] для

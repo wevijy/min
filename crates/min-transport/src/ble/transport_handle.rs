@@ -21,7 +21,7 @@ use tracing::trace;
 
 use crate::ble::fragment::{BleFragmenter, BleReassembler};
 use crate::tcp_client::try_parse_packet;
-use crate::transport::{Transport, TransportAddr, TransportEvent};
+use crate::transport::{Transport, TransportAddr, TransportEvent, SEND_ENQUEUE_TIMEOUT};
 
 /// Дефолтный GATT MTU (ble-reticulum `BLEFragmenter.__init__(mtu=185)`);
 /// per-peer negotiated MTU передаётся в [`BleInbound::PeerConnected`].
@@ -170,13 +170,53 @@ impl BleTransportHandle {
     }
 
     /// Фрагментировать пакет под MTU пира и запушить чанки в outbound.
-    /// `false` = outbound-канал закрыт (радио отвалилось).
+    /// `false` = outbound-канал закрыт (радио отвалилось) либо ожидание
+    /// места превысило [`SEND_ENQUEUE_TIMEOUT`].
+    ///
+    /// Адресный путь. Потолок обязателен: `outbound_rx` драйнит Kotlin-радио,
+    /// и если оно перестало забирать, неограниченный `send().await` вешал
+    /// `node_loop` целиком (`F12-TX-STALL-UNBOUNDED-AWAIT`, тот же класс,
+    /// что `tcp_client`/`tcp_server`).
     async fn send_packet_to(&self, peer: [u8; ADDRESS_LEN], mtu: u16, bytes: &[u8]) -> bool {
         for chunk in BleFragmenter::new(mtu).fragment_packet(bytes) {
+            let enqueued = tokio::time::timeout(
+                SEND_ENQUEUE_TIMEOUT,
+                self.outbound_tx.send(BleOutbound { to: peer, chunk }),
+            )
+            .await;
+            match enqueued {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return false,
+                Err(_) => {
+                    trace!("ble: outbound-очередь не сливается — пакет дропнут");
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Best-effort вариант для broadcast'а: ждать writer'а нельзя вовсе.
+    ///
+    /// Атомарность по пакету: сначала проверяем, что свободных мест хватит
+    /// на ВСЕ фрагменты, и только потом пушим. Иначе полупосланный пакет
+    /// оставил бы у пира недособранный буфер (`BleReassembler` ключует по
+    /// `(sender, total)`, и следующий пакет того же `total` конфликтовал бы
+    /// с хвостом предыдущего).
+    fn try_send_packet_to(&self, peer: [u8; ADDRESS_LEN], mtu: u16, bytes: &[u8]) -> bool {
+        let chunks = BleFragmenter::new(mtu).fragment_packet(bytes);
+        if self.outbound_tx.capacity() < chunks.len() {
+            trace!(
+                need = chunks.len(),
+                have = self.outbound_tx.capacity(),
+                "ble: очередь не вмещает пакет целиком — дроп (broadcast best-effort)"
+            );
+            return false;
+        }
+        for chunk in chunks {
             if self
                 .outbound_tx
-                .send(BleOutbound { to: peer, chunk })
-                .await
+                .try_send(BleOutbound { to: peer, chunk })
                 .is_err()
             {
                 return false;
@@ -194,7 +234,7 @@ impl Transport for BleTransportHandle {
         };
         let mut sent = 0;
         for (peer, mtu) in snapshot {
-            if self.send_packet_to(peer, mtu, &bytes).await {
+            if self.try_send_packet_to(peer, mtu, &bytes) {
                 sent += 1;
             }
         }
@@ -217,7 +257,7 @@ impl Transport for BleTransportHandle {
         };
         let mut sent = 0;
         for (peer, mtu) in snapshot {
-            if self.send_packet_to(peer, mtu, &bytes).await {
+            if self.try_send_packet_to(peer, mtu, &bytes) {
                 sent += 1;
             }
         }

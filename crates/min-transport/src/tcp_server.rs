@@ -32,6 +32,7 @@ use tracing::{debug, info, trace, warn};
 
 use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
 use crate::tcp_client::{try_parse_packet, ClientError, IncomingPacket};
+use crate::transport::SEND_ENQUEUE_TIMEOUT;
 
 /// Размер read-chunk при чтении с peer-сокета.
 const READ_CHUNK: usize = 8192;
@@ -67,6 +68,22 @@ pub enum SendError {
     PeerNotFound(SocketAddr),
     #[error("peer {0} disconnected during send")]
     PeerClosed(SocketAddr),
+    #[error("outbound queue for {0} full for {}s (peer not reading)", SEND_ENQUEUE_TIMEOUT.as_secs())]
+    EnqueueTimeout(SocketAddr),
+}
+
+impl SendError {
+    /// Перевод в `io::Error` для `Transport::send_to`. `EnqueueTimeout`
+    /// сохраняет свой kind — вызывающий отличает «пир завис» от «пира нет».
+    pub fn into_io(self) -> std::io::Error {
+        match self {
+            SendError::PeerNotFound(_) => {
+                std::io::Error::new(std::io::ErrorKind::NotConnected, self)
+            }
+            SendError::PeerClosed(_) => std::io::Error::new(std::io::ErrorKind::BrokenPipe, self),
+            SendError::EnqueueTimeout(_) => std::io::Error::new(std::io::ErrorKind::TimedOut, self),
+        }
+    }
 }
 
 type PeerOutbound = mpsc::Sender<Arc<Vec<u8>>>;
@@ -94,6 +111,11 @@ pub struct ServerSender {
 impl ServerSender {
     /// Послать `bytes` ОДНОМУ peer'у. Используется для адресных ответов:
     /// `LinkProof` к автору `LinkRequest`, data к конкретному назначению, и т.п.
+    ///
+    /// Ожидание места в очереди ограничено [`SEND_ENQUEUE_TIMEOUT`]:
+    /// без потолка half-open пир вешал `node_loop` навсегда
+    /// (`F12-TX-STALL-UNBOUNDED-AWAIT`) — writer стоит в `write_all`,
+    /// очередь на 64 кадра не сливается, `send().await` не возвращается.
     pub async fn send_to_peer(&self, addr: SocketAddr, bytes: Vec<u8>) -> Result<(), SendError> {
         let tx = {
             let map = lock_peers(&self.peers);
@@ -102,9 +124,11 @@ impl ServerSender {
         let Some(tx) = tx else {
             return Err(SendError::PeerNotFound(addr));
         };
-        tx.send(Arc::new(bytes))
-            .await
-            .map_err(|_| SendError::PeerClosed(addr))
+        match tokio::time::timeout(SEND_ENQUEUE_TIMEOUT, tx.send(Arc::new(bytes))).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(SendError::PeerClosed(addr)),
+            Err(_) => Err(SendError::EnqueueTimeout(addr)),
+        }
     }
 
     /// Послать `bytes` всем подключённым peer'ам (фан-аут). Семантика "broadcast":

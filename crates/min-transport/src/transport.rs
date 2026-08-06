@@ -10,8 +10,28 @@
 use min_identity::ADDRESS_LEN;
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 use crate::IncomingPacket;
+
+/// Потолок ожидания места в per-peer outbound-очереди на **адресном**
+/// пути ([`Transport::send_to`]). Единственная точка правды по этому
+/// числу для всех транспортов.
+///
+/// `F12-TX-STALL-UNBOUNDED-AWAIT`: writer task стоит в `write_all` ровно
+/// столько, сколько пир не читает; очередь bounded, поэтому
+/// `send().await` без потолка — это неограниченное ожидание внутри арма
+/// `select!` в `node_loop`, то есть stall ВСЕГО узла (announce,
+/// path-request, delivery, keepalive) из-за одного half-open пира.
+///
+/// Величина: полная очередь на 64 кадра на самом медленном поддерживаемом
+/// линке (BLE, ~5 КБ/с; 64 фрагмента ≈ 12 КБ) сливается за ~2.5 с ⇒ 5 с
+/// это двукратный запас над легитимной backpressure. Всё, что дольше, —
+/// пир перестал потреблять, а не «медленный».
+///
+/// Broadcast-путь потолка не использует вовсе: у него best-effort
+/// семантика `try_send` + drop (см. `ServerSender::broadcast`).
+pub const SEND_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Адрес peer'а внутри одного транспорта. Opaque для caller'а — сравнивается на
 /// equality для anti-loop (broadcast_except) и адресной отправки.
@@ -68,7 +88,7 @@ pub trait Transport: Send {
 
 use crate::auto_iface::{AutoInterfaceHandle, PeerEvent};
 use crate::tcp_client::{ClientEvent, TcpClientHandle};
-use crate::tcp_server::{ServerEvent, ServerHandle};
+use crate::tcp_server::{SendError, ServerEvent, ServerHandle};
 
 impl Transport for ServerHandle {
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
@@ -96,7 +116,7 @@ impl Transport for ServerHandle {
         self.sender()
             .send_to_peer(sock, bytes)
             .await
-            .map_err(io::Error::other)
+            .map_err(SendError::into_io)
     }
 
     async fn recv(&mut self) -> Option<TransportEvent> {
@@ -186,11 +206,12 @@ impl Transport for AutoInterfaceHandle {
 impl Transport for TcpClientHandle {
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         // У client'а только один peer → broadcast ≡ send_to_peer.
-        if self.sender().send(bytes).await.is_ok() {
-            1
-        } else {
-            0
-        }
+        //
+        // `try_send` + drop, а не `send().await`: семантика broadcast'а
+        // best-effort (зеркало `ServerSender::broadcast`), а ожидание
+        // здесь вешало `node_loop` навсегда на пире, который перестал
+        // читать (`F12-TX-STALL-UNBOUNDED-AWAIT`).
+        usize::from(self.sender().try_send(bytes))
     }
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {

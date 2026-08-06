@@ -30,4 +30,4 @@ pub use tcp_client::{
     TcpClientHandle, TcpClientSendError, TcpClientSender, PREAUTH_FRAG_MARKER,
 };
 pub use tcp_server::{serve, SendError, ServerEvent, ServerHandle, ServerSender};
-pub use transport::{Transport, TransportAddr, TransportEvent};
+pub use transport::{Transport, TransportAddr, TransportEvent, SEND_ENQUEUE_TIMEOUT};

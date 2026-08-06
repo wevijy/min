@@ -293,13 +293,16 @@ async fn member_send_works_when_owner_offline() {
     // 5. Bob (non-owner member) отправляет app-msg. Если member-relay
     //    действительно работает offline-owner — Carol+Dave получат decrypt'ом.
     //
-    // Передышка 2s: Alice cancel'нулась, но её TCP-socket в Bob's accepted-list
-    // может ещё закрываться (graceful FIN/half-close). Bob's transport.broadcast
-    // iterates over connections — stale-socket write блокирует не быстрее
-    // sys_write/EAGAIN, но flaky timing наблюдается между 0.85s (ok) и 60s
-    // (timeout) — даём 2s для cleanup. Carry `[F12-stale-socket-cleanup]` если
-    // потребуется production hardening (broadcast-skip on dead-socket-marker).
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Здесь стоял `sleep(2s)` с объяснением «stale-socket write блокирует,
+    // flaky между 0.85s и 60s, carry [F12-stale-socket-cleanup]». Снят:
+    // замер 2026-08-06 (3 руки × 3-5 прогонов на чистом HEAD) показал, что
+    // передышка не несла ничего — со `sleep` 20.79-20.90 s, без него
+    // 20.87-21.55 s, 5/5 зелёных. Объяснение в комментарии тоже было
+    // неверным: отправитель здесь Bob, а он TCP-**сервер**, чей broadcast
+    // уже был `try_send` + drop, то есть заявленный механизм на этой сцене
+    // не достижим в принципе. Сам `F12-TX-STALL-UNBOUNDED-AWAIT` реален,
+    // но воспроизводится не тут, а в
+    // `min-transport/tests/tx_stall_half_open.rs`.
     let payload = b"member-sends-while-owner-offline".to_vec();
     cmd_tx_b
         .send(NodeCommand::SendGroupMessage {
