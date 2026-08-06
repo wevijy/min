@@ -1931,8 +1931,15 @@ fn apply_incoming_roster_remove(
             return;
         }
     };
-    // S8c: owner_identity = hybrid (2016B) ⇒ BOUND ⇒ hash() = binding-адрес.
-    if owner_pub.hash() != source_hash {
+    // `ROSTER-REMOVE-RECV-IDHASH`: сверяем **delivery-dest** владельца, а не
+    // его identity-hash. `source_hash` входящего LXMF — это адрес
+    // `lxmf/delivery` отправителя (`min_lxmf::lxmf_source_hash`), а
+    // `PublicIdentity::hash()` — хеш самих ключей. Совпасть они не могут по
+    // построению (`dest = SHA-256(name_hash ‖ identity_hash)`), поэтому здесь
+    // молча дропался КАЖДЫЙ входящий roster-remove, независимо от отправителя.
+    // Соседние приёмники — `apply_incoming_roster_leave` и channel-post —
+    // сверяют dest-hash; расходился ровно этот сайт.
+    if lxmf_dest_hash_of(&owner_pub) != source_hash {
         return;
     }
     let Some(member_identity) = parse_member_identity_hex(&rr.member_identity_hex) else {
@@ -13064,7 +13071,10 @@ mod tests {
             .unwrap();
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        let outcome = fake_outcome_roster_leave(attacker.public().hash(), &rid_hex, true);
+        // Тот же класс, что `ROSTER-REMOVE-RECV-IDHASH`: подделку надо
+        // проверять ПРАВИЛЬНЫМ видом хеша. С identity-хешем дроп получался бы
+        // от несовпадения видов, а не от «отправитель не член».
+        let outcome = fake_outcome_roster_leave(sender_source_hash(&attacker), &rid_hex, true);
         emit_lxmf_or_apply_receipt(
             Clock::real(),
             &Some(EventSink::test(tx.clone())),
@@ -13073,6 +13083,17 @@ mod tests {
             outcome,
         );
         assert!(rx.try_recv().is_err());
+    }
+
+    /// `ROSTER-REMOVE-RECV-IDHASH`: `source_hash` входящего LXMF — это
+    /// **delivery-dest** отправителя (`min_lxmf::lxmf_source_hash`), а не его
+    /// identity-hash. Считаем его здесь через `Destination::single_input`, а
+    /// не через продуктовый `lxmf_dest_hash_of`, — иначе тест соглашался бы с
+    /// кодом по построению и не поймал бы повторение той же подмены.
+    fn sender_source_hash(who: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+        min_identity::Destination::single_input(&who.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash
     }
 
     /// member_identity == me → roster_delete + RosterRemovedSelf.
@@ -13093,7 +13114,7 @@ mod tests {
         // S8c: remove-wire несёт CORE 64B (self-check по core, prefix-match).
         let me_id_hex = hex::encode(&me_id[..64]);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        let outcome = fake_outcome_roster_remove(owner.public().hash(), &rid_hex, &me_id_hex);
+        let outcome = fake_outcome_roster_remove(sender_source_hash(&owner), &rid_hex, &me_id_hex);
         emit_lxmf_or_apply_receipt(
             Clock::real(),
             &Some(EventSink::test(tx.clone())),
@@ -13134,7 +13155,7 @@ mod tests {
         // S8c: remove-wire несёт CORE 64B (prefix-match против 2016B storage).
         let bob_id_hex = hex::encode(&bob_id[..64]);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        let outcome = fake_outcome_roster_remove(owner.public().hash(), &rid_hex, &bob_id_hex);
+        let outcome = fake_outcome_roster_remove(sender_source_hash(&owner), &rid_hex, &bob_id_hex);
         emit_lxmf_or_apply_receipt(
             Clock::real(),
             &Some(EventSink::test(tx.clone())),
@@ -13176,8 +13197,12 @@ mod tests {
         let rid_hex = hex::encode(rid);
         let me_id_hex = hex::encode(me_id);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        // attacker.hash != owner.hash → silent drop.
-        let outcome = fake_outcome_roster_remove(attacker.public().hash(), &rid_hex, &me_id_hex);
+        // Подделка проверяется ПРАВИЛЬНЫМ видом хеша: чужой delivery-dest
+        // против owner'ского. Раньше здесь стоял identity-hash, и «дроп»
+        // получался бы от несовпадения ВИДОВ хеша, а не от чужого автора, —
+        // то есть тест прошёл бы и на сломанной проверке.
+        let outcome =
+            fake_outcome_roster_remove(sender_source_hash(&attacker), &rid_hex, &me_id_hex);
         emit_lxmf_or_apply_receipt(
             Clock::real(),
             &Some(EventSink::test(tx.clone())),
