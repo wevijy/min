@@ -51,6 +51,20 @@ type StoredRoleTable = BTreeMap<[u8; ADDRESS_LEN], (Role, f64)>;
 /// сериализация (как [`StoredRoleTable`]).
 type BlockTable = BTreeMap<[u8; ADDRESS_LEN], (bool, f64)>;
 
+/// Запись таблицы `blocked`/`role_table` в entry-blob:
+/// `dest_hash ‖ u8 (blocked|role) ‖ f64-bits LE`.
+///
+/// Выражено через [`ADDRESS_LEN`], а не числом: до cutover'а 16→24 здесь стояло
+/// 25 (`16+1+8`), смена ширины его не тронула, и оценка ёмкости молча съехала.
+const ENTRY_TABLE_REC_LEN: usize = ADDRESS_LEN + 1 + 8;
+
+/// Минимальная запись `dest_hash → credential` в entry-blob: адрес плюс `u32`
+/// длины credential'а (сам credential может быть пустым).
+///
+/// Служит нижней оценкой размера записи, которой ограничивается `with_capacity`
+/// при декодировании: иначе `n` из недоверенного blob'а аллоцирует гигабайты.
+const ENTRY_MAP_REC_MIN_LEN: usize = ADDRESS_LEN + 4;
+
 /// GROUP-ROLES S6c: миграция legacy `blocked` (bare `BTreeSet` dest_hash из
 /// blob V1-V5, где LWW ещё не было) → [`BlockTable`]: каждый = `(true, 0.0)`
 /// (заблокирован, baseline-ts ⇒ любое реальное signed-действие с `ts>0`
@@ -367,7 +381,7 @@ const ENTRY_BLOB_MAGIC_V1: &[u8] = b"min-ge-v1\0";
 
 /// GROUP-FS F10 S1: V2 формат с добавлением `blocked` списка.
 /// V2 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
-/// blocked_entries([u8;16]*) | session_len(u32) | session_blob`. Tombstone
+/// blocked_entries([u8; ADDRESS_LEN]*) | session_len(u32) | session_blob`. Tombstone
 /// blob (`b""`) валиден в обеих версиях (decoder возвращает empty session).
 const ENTRY_BLOB_MAGIC_V2: &[u8] = b"min-ge-v2\0";
 
@@ -376,10 +390,10 @@ const ENTRY_BLOB_MAGIC_V2: &[u8] = b"min-ge-v2\0";
 /// (carry `[F9-kicked-sender-must-be-owner]`).
 ///
 /// V3 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
-/// blocked_entries([u8;16]*) | owner_present(u8) | [owner_dest_hash([u8;16])
+/// blocked_entries([u8; ADDRESS_LEN]*) | owner_present(u8) | [owner_dest_hash([u8; ADDRESS_LEN])
 /// if owner_present==1] | session_len(u32) | session_blob`.
 ///
-/// `owner_present` — флаг `Option<[u8;16]>`-семантики: 0 = None (нет
+/// `owner_present` — флаг `Option<[u8; ADDRESS_LEN]>`-семантики: 0 = None (нет
 /// owner-сведений, legacy/unknown), 1 = Some. Tombstone blob (`b""`)
 /// валиден во всех версиях (decoder возвращает empty session).
 const ENTRY_BLOB_MAGIC_V3: &[u8] = b"min-ge-v3\0";
@@ -388,9 +402,9 @@ const ENTRY_BLOB_MAGIC_V3: &[u8] = b"min-ge-v3\0";
 /// (Owner/Admin/Member per-member).
 ///
 /// V4 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
-/// blocked_entries([u8;16]*) | owner_present(u8) | [owner_dest_hash([u8;16])
+/// blocked_entries([u8; ADDRESS_LEN]*) | owner_present(u8) | [owner_dest_hash([u8; ADDRESS_LEN])
 /// if owner_present==1] | openness(u8) | n_roles(u32) |
-/// role_entries([u8;16]+role(u8))* | session_len(u32) | session_blob`.
+/// role_entries([u8; ADDRESS_LEN]+role(u8))* | session_len(u32) | session_blob`.
 ///
 /// `openness`: 0=Closed, 1=Open. `role(u8)`: 0=Owner/1=Admin/2=Member
 /// ([`Role::to_u8`]). Неизвестный role-байт ⇒ запись пропускается (fail-open
@@ -402,9 +416,9 @@ const ENTRY_BLOB_MAGIC_V4: &[u8] = b"min-ge-v4\0";
 /// LXMF-timestamp, 8 байт `to_bits` LE) после role-байта.
 ///
 /// V5 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
-/// blocked_entries([u8;16]*) | owner_present(u8) | [owner_dest_hash([u8;16])
+/// blocked_entries([u8; ADDRESS_LEN]*) | owner_present(u8) | [owner_dest_hash([u8; ADDRESS_LEN])
 /// if owner_present==1] | openness(u8) | n_roles(u32) |
-/// role_entries([u8;16] + role(u8) + ts_bits(u64 LE))* | session_len(u32) |
+/// role_entries([u8; ADDRESS_LEN] + role(u8) + ts_bits(u64 LE))* | session_len(u32) |
 /// session_blob`.
 ///
 /// Отличие от V4 — только +8 байт `ts` на role-запись (25 vs 17). V4-blob'ы
@@ -413,13 +427,13 @@ const ENTRY_BLOB_MAGIC_V4: &[u8] = b"min-ge-v4\0";
 const ENTRY_BLOB_MAGIC_V5: &[u8] = b"min-ge-v5\0";
 
 /// GROUP-ROLES S6c: V6 формат — blocked-секция расширена per-target LWW
-/// `(blocked, ts)` (`[F10-admin-block-sync]`). Запись = `dest_hash[16] +
-/// blocked(u8 0/1) + ts_bits(u64 LE)` = 25 байт (vs 16 в V1-V5).
+/// `(blocked, ts)` (`[F10-admin-block-sync]`). Запись = `dest_hash[ADDRESS_LEN] +
+/// blocked(u8 0/1) + ts_bits(u64 LE)` = `ENTRY_TABLE_REC_LEN` (vs только dest_hash в V1-V5).
 ///
 /// V6 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
-/// blocked_entries([u8;16] + blocked(u8) + ts_bits(u64 LE))* | owner_present(u8)
-/// | [owner_dest_hash([u8;16]) if owner_present==1] | openness(u8) |
-/// n_roles(u32) | role_entries([u8;16] + role(u8) + ts_bits(u64 LE))* |
+/// blocked_entries([u8; ADDRESS_LEN] + blocked(u8) + ts_bits(u64 LE))* | owner_present(u8)
+/// | [owner_dest_hash([u8; ADDRESS_LEN]) if owner_present==1] | openness(u8) |
+/// n_roles(u32) | role_entries([u8; ADDRESS_LEN] + role(u8) + ts_bits(u64 LE))* |
 /// session_len(u32) | session_blob`.
 ///
 /// Отличие от V5 — только blocked-запись 25 vs 16 байт. V5-blob'ы читаются
@@ -459,12 +473,12 @@ fn encode_entry_blob(
             + 4
             + map.len() * 64
             + 4
-            + blocked.len() * 25
+            + blocked.len() * ENTRY_TABLE_REC_LEN
             + 1
-            + 16
+            + ADDRESS_LEN
             + 1
             + 4
-            + role_table.len() * 25
+            + role_table.len() * ENTRY_TABLE_REC_LEN
             + 4
             + session_blob.len(),
     );
@@ -482,7 +496,7 @@ fn encode_entry_blob(
         out.extend_from_slice(cred);
     }
     // F10 S1 / S6c: blocked LWW-регистр (BTreeMap ⇒ детерминированный
-    // итератор). Каждая запись 25 байт: dest_hash[16] + blocked(u8 0/1) +
+    // итератор). Каждая запись `ENTRY_TABLE_REC_LEN`: dest_hash + blocked(u8 0/1) +
     // ts_bits(u64 LE) — зеркало role_table-записи.
     let nb = u32::try_from(blocked.len()).expect("blocked.len fits u32");
     out.extend_from_slice(&nb.to_be_bytes());
@@ -556,7 +570,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let mut p = ENTRY_BLOB_MAGIC_V6.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
-        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
+        let mut map = HashMap::with_capacity(n.min(blob.len() / ENTRY_MAP_REC_MIN_LEN));
         for _ in 0..n {
             if blob.len() < p + ADDRESS_LEN {
                 return Err(GroupRegistryError::Registry(
@@ -677,7 +691,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let mut p = ENTRY_BLOB_MAGIC_V5.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
-        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
+        let mut map = HashMap::with_capacity(n.min(blob.len() / ENTRY_MAP_REC_MIN_LEN));
         for _ in 0..n {
             if blob.len() < p + ADDRESS_LEN {
                 return Err(GroupRegistryError::Registry(
@@ -751,7 +765,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ))
         })?;
         p += 1;
-        // role_table (S6a: каждая запись 25 байт — dest_hash + role + ts_bits).
+        // role_table (S6a: каждая запись `ENTRY_TABLE_REC_LEN` — dest_hash + role + ts_bits).
         let nr = read_u32(blob, p)? as usize;
         p += 4;
         let mut role_table = StoredRoleTable::new();
@@ -803,7 +817,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let mut p = ENTRY_BLOB_MAGIC_V4.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
-        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
+        let mut map = HashMap::with_capacity(n.min(blob.len() / ENTRY_MAP_REC_MIN_LEN));
         for _ in 0..n {
             if blob.len() < p + ADDRESS_LEN {
                 return Err(GroupRegistryError::Registry(
@@ -923,10 +937,10 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let mut p = ENTRY_BLOB_MAGIC_V3.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
-        // SEC: capacity ограничена фактической длиной blob (entry ≥ 20 байт) —
+        // SEC: capacity ограничена фактической длиной blob (entry ≥ `ENTRY_MAP_REC_MIN_LEN`) —
         // иначе вредоносный n=0xFFFFFFFF аллоцировал бы гигабайты до цикла
         // (сам цикл на bogus-n упрётся в truncation-Err).
-        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
+        let mut map = HashMap::with_capacity(n.min(blob.len() / ENTRY_MAP_REC_MIN_LEN));
         for _ in 0..n {
             if blob.len() < p + ADDRESS_LEN {
                 return Err(GroupRegistryError::Registry(
@@ -1014,7 +1028,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let n = read_u32(blob, p)? as usize;
         p += 4;
         // SEC: см. V3 — bound capacity длиной blob.
-        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
+        let mut map = HashMap::with_capacity(n.min(blob.len() / ENTRY_MAP_REC_MIN_LEN));
         for _ in 0..n {
             if blob.len() < p + ADDRESS_LEN {
                 return Err(GroupRegistryError::Registry(
@@ -1075,7 +1089,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let n = read_u32(blob, p)? as usize;
         p += 4;
         // SEC: см. V3 — bound capacity длиной blob.
-        let mut map = HashMap::with_capacity(n.min(blob.len() / 20));
+        let mut map = HashMap::with_capacity(n.min(blob.len() / ENTRY_MAP_REC_MIN_LEN));
         for _ in 0..n {
             if blob.len() < p + ADDRESS_LEN {
                 return Err(GroupRegistryError::Registry(
@@ -2623,7 +2637,7 @@ impl GroupRegistry {
     /// `min:mls_kicked` (carry `[F9-kicked-sender-must-be-owner]`).
     ///
     /// Возвращает:
-    /// - `Some([u8;16])` — для свежей entry (создана `create_group` или
+    /// - `Some([u8; ADDRESS_LEN])` — для свежей entry (создана `create_group` или
     ///   `handle_welcome` после SEC-1 P1).
     /// - `None` — для legacy V1/V2-blob'ов (decoder положил owner=None) ИЛИ
     ///   для unknown group_id. Caller (mls_kicked-handler в node.rs) делает
