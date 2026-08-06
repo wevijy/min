@@ -273,6 +273,25 @@ const MAX_BLOCKED_SENDS_PER_PEER: usize = 8;
 /// чего `GroupMemberInviteFailed`.
 const KP_REQ_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
+/// `A5-PULL-STARTS-ON-A-TIMER`: пол между двумя соседними стартами подтяжки
+/// по очереди придержанных отправок.
+///
+/// **Это не период опроса.** Арм включается только когда в `blocked_sends`
+/// есть адресат, по которому подтяжка ещё НЕ идёт
+/// ([`blocked_send_needs_pull`]), и гаснет сразу, как подтяжка стартовала: в
+/// покое очередь пуста, таймер не опрашивается и узел не просыпается вовсе.
+/// Величина работает нижней границей между стартами, а не частотой
+/// пробуждений.
+///
+/// **Почему отдельный двигатель, а не урезание [`KP_REQ_RETRY_INTERVAL`].**
+/// Цена урезания измерена и записана на самой константе (`SIM-FIND-13-S3`:
+/// повтор ушёл бы внутрь ещё идущей подтяжки). Замер `docs/e2e-convergence.md`
+/// §5 разложил рычаг: контрфакты CFPULL и CFTICK дали ОДИН результат, хотя
+/// различались частотой ретрансмита `kp_req`, — значит выигрыш целиком от
+/// раннего старта подтяжки, а частота повторов ни при чём. Поэтому она здесь
+/// не трогается.
+const BLOCKED_SEND_PULL_KICK: Duration = Duration::from_millis(100);
+
 /// SIM-FIND-6: база backoff'а LR-ретрансмита (1s/2s/4s, сумма 7s <
 /// [`RATCHET_LINK_TTL_BASE`]=10s — все попытки внутри LP-окна). Establishment-
 /// цепочка без ретрансмита теряла сессию на 10-30s от одного дропа LR/LP
@@ -2868,6 +2887,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     group_pending_tick.tick().await; // skip immediate
     let mut kp_req_retry_tick = tokio::time::interval(KP_REQ_RETRY_INTERVAL);
     kp_req_retry_tick.tick().await; // skip immediate
+    let mut blocked_pull_tick = tokio::time::interval(BLOCKED_SEND_PULL_KICK);
+    // `A5-PULL-STARTS-ON-A-TIMER`: первый тик НЕ съедаем — он и есть ранний
+    // старт (арм всё равно закрыт условием, пока очередь пуста). `Delay`, а не
+    // дефолтный `Burst`: пока арм выключен, таймер не опрашивается, дедлайн
+    // уходит в прошлое, и `Burst` отдал бы пачку пропущенных тиков подряд —
+    // столько же лишних проходов по очереди.
+    blocked_pull_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut path_retry_tick = tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
                                   // PKT-F15: чужие path-request'ы, на которые мы собираемся ответить из своей
@@ -3243,53 +3269,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     );
                                                 }
 
-                                                // ANNOUNCE-A5: у придержанных отправок должен
-                                                // быть свой двигатель. `send_opportunistic`
-                                                // умеет только придержать — карты подтяжек у
-                                                // него нет; если никто не тянет бандл, очередь
-                                                // лежит вечно (так и сломался QR-invite: сканер
-                                                // держал токен владельцу, а повода подтянуть у
-                                                // него не было — он ещё не член группы).
-                                                for peer in
-                                                    blocked_sends.keys().copied().collect::<Vec<_>>()
-                                                {
-                                                    match pq_readiness(&peer, &path_table, &store) {
-                                                        PqReadiness::NeedsBundle(core_pub) => {
-                                                            // Придержанная очередь — это наши исходящие.
-                                                            let noted = note_prekey_intent(
-                                                                &store, peer, PullIntent::ToSend,
-                                                            );
-                                                            initiate_bundle_pull(
-                                                                peer, core_pub,
-                                                                PqBundleWant::Verify, noted,
-                                                                &transport,
-                                                                &mut bundle_pulls, &events_tx,
-                                                            )
-                                                            .await;
-                                                        }
-                                                        // Пир привязан по другому поводу, а
-                                                        // очередь осталась — выпускаем её здесь
-                                                        // (арм `PqBundleBound` уже не сработает).
-                                                        PqReadiness::Bound(bound_pub) => {
-                                                            if let Some(queued) =
-                                                                blocked_sends.remove(&peer)
-                                                            {
-                                                                for wire in queued {
-                                                                    send_opportunistic(
-                                                                        &transport, peer, &bound_pub,
-                                                                        &wire, &mut blocked_sends,
-                                                                    )
-                                                                    .await;
-                                                                }
-                                                            }
-                                                        }
-                                                        // Путь к пиру потерян — держать нечего.
-                                                        PqReadiness::Unknown => {
-                                                            blocked_sends.remove(&peer);
-                                                        }
-                                                    }
-                                                }
-
                                                 // ANNOUNCE-A5: члены наших групп — это список
                                                 // тех, кому мы ОБЯЗАНЫ уметь написать
                                                 // оппортунистически (commit'ы, Welcome-relay,
@@ -3330,6 +3309,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         .await;
                                                     }
                                                 }
+                                            }
+
+                                            // `A5-PULL-STARTS-ON-A-TIMER`: свой двигатель очереди
+                                            // придержанных отправок. Условие арма — «есть кого
+                                            // тянуть, и по нему ещё не тянем»: в покое таймер не
+                                            // опрашивается, а как только `send_opportunistic`
+                                            // придержала первую отправку, подтяжка стартует на
+                                            // ближайшей итерации, а не через
+                                            // `KP_REQ_RETRY_INTERVAL`.
+                                            _ = blocked_pull_tick.tick(),
+                                                if blocked_send_needs_pull(&blocked_sends, &bundle_pulls) => {
+                                                drive_blocked_sends(
+                                                    &mut blocked_sends,
+                                                    &mut bundle_pulls,
+                                                    &path_table,
+                                                    &mut store,
+                                                    &transport,
+                                                    &events_tx,
+                                                )
+                                                .await;
                                             }
 
                                             _ = group_pending_tick.tick() => {
@@ -12687,6 +12686,81 @@ async fn replay_outbox_at_startup<T: Transport>(
             },
         );
         process_outbox_row(clock, entry, send_id, store, transport, events_tx).await;
+    }
+}
+
+/// `A5-PULL-STARTS-ON-A-TIMER`: есть ли придержанный адресат, по которому
+/// подтяжка ещё НЕ идёт.
+///
+/// Это условие включения быстрого двигателя ([`BLOCKED_SEND_PULL_KICK`]) и
+/// одновременно его выключатель: как только по каждому придержанному пиру
+/// подтяжка запущена, делать двигателю нечего, арм гаснет и повторных
+/// `prekey_wanted_mark` в Store не случается. Возврат `true` после падения
+/// подтяжки по `PQ_BUNDLE_PULL_TTL` — это не учащение эфира: ритм перезапусков
+/// задаёт TTL (30 с), а не этот пол.
+fn blocked_send_needs_pull(
+    blocked: &HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+) -> bool {
+    blocked
+        .keys()
+        .any(|peer| !pulls.values().any(|p| p.peer == *peer))
+}
+
+/// `ANNOUNCE-A5`: двигатель очереди придержанных отправок.
+///
+/// [`send_opportunistic`] умеет только придержать — карты подтяжек у неё нет;
+/// если никто не тянет бандл, очередь лежит вечно (так и сломался QR-invite:
+/// сканер держал токен владельцу, а повода подтянуть у него не было — он ещё
+/// не член группы).
+///
+/// `A5-PULL-STARTS-ON-A-TIMER`: раньше этот код жил внутри арма
+/// `kp_req_retry_tick` и потому стартовал не при постановке в очередь, а на
+/// первом тике — через `KP_REQ_RETRY_INTERVAL`. Замер
+/// (`docs/e2e-convergence.md`) показал, что на это уходило **86.7%** времени
+/// сходимости многоузловых сцен, хотя сама подтяжка на loopback занимает
+/// миллисекунды: в приложении столько же ждало каждое первое сообщение новому
+/// собеседнику. Теперь двигатель свой и быстрый, а частота повтора `kp_req`
+/// осталась прежней.
+async fn drive_blocked_sends<T: Transport>(
+    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    path_table: &PathTable,
+    // `&mut`, а не `&`: `Store` не `Sync` (см. `begin_propagation_sync`).
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+) {
+    for peer in blocked_sends.keys().copied().collect::<Vec<_>>() {
+        match pq_readiness(&peer, path_table, store) {
+            PqReadiness::NeedsBundle(core_pub) => {
+                // Придержанная очередь — это наши исходящие.
+                let noted = note_prekey_intent(store, peer, PullIntent::ToSend);
+                initiate_bundle_pull(
+                    peer,
+                    core_pub,
+                    PqBundleWant::Verify,
+                    noted,
+                    transport,
+                    bundle_pulls,
+                    events_tx,
+                )
+                .await;
+            }
+            // Пир привязан по другому поводу, а очередь осталась — выпускаем её
+            // здесь (арм `PqBundleBound` уже не сработает).
+            PqReadiness::Bound(bound_pub) => {
+                if let Some(queued) = blocked_sends.remove(&peer) {
+                    for wire in queued {
+                        send_opportunistic(transport, peer, &bound_pub, &wire, blocked_sends).await;
+                    }
+                }
+            }
+            // Путь к пиру потерян — держать нечего.
+            PqReadiness::Unknown => {
+                blocked_sends.remove(&peer);
+            }
+        }
     }
 }
 
