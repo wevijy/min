@@ -1,13 +1,13 @@
 -- min-store schema v11: ROSTER R-S4 — persistence channel-постов.
 --
 -- Цена: посты переживают рестарт (UI-4); пред-V11 они жили только в RAM
--- NodeViewModel.channelPosts (live-only carry). Дизайн-решения:
+-- NodeViewModel.channelPosts, только live. Дизайн-решения:
 --   - Отдельная таблица (НЕ inbox/outbox) — DM-thread их и так не должна
 --     видеть (C-S2 fix); смешение схем тогда сделало бы фильтрацию
 --     повсюду. Roster history живёт изолированно.
 --   - `roster_id` BLOB(16) + FK CASCADE: удаление roster через
 --     `roster_delete` каскадно снимет посты (зеркало roster_members).
---   - `source_hash` 16B = dest_hash отправителя (=sender-verified C-S2);
+--   - `source_hash` ADDRESS_LEN (24B) = dest_hash отправителя (=sender-verified C-S2);
 --     для channel-policy всегда == owner; для group-policy (future G-S1)
 --     ∈ members.
 --   - `lxmf_timestamp_f64` REAL — wire-ts отправителя (для chronological

@@ -4,7 +4,8 @@
 -- (self-contained, НЕ reply-to-id). Уже доходит по wire LXMF
 -- `fields[0xFD]={"min:reply": "..."}` (R1 codec, cap 120 chars / 512 bytes),
 -- но до этой миграции хранился только in-memory в ChatMsg → пропадал на
--- рестарт UI (carry [MSGR-REPLY-persist] с 2026-05-18).
+-- рестарт UI. Эта миграция и есть закрытие MSGR-REPLY-persist (заведён
+-- 2026-05-18); колонка ниже — оно и есть.
 --
 -- SEC-1 Tier-2: фрагмент чужого сообщения = чувствительный контент →
 -- BLOB sealed под device-DEK через `Store::seal_col`/`open_col` (тот же

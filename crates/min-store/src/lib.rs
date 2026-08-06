@@ -10,7 +10,8 @@
 //!   `messages.db` self-contained.
 //! - **foreign_keys = ON** — `proof_index.outbox_id` каскад при удалении outbox row.
 //! - **Версионирование схемы** — таблица `schema_version`, миграция через
-//!   `include_str!("migrations/000X_*.sql")`. Текущая версия — v12.
+//!   `include_str!("migrations/000X_*.sql")`. Текущая версия —
+//!   [`LATEST_SCHEMA_VERSION`] (не дублируем числом: разъезжается).
 
 // Используется только в тестах этого файла (несколько test-модулей).
 #[cfg(test)]

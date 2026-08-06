@@ -3,7 +3,7 @@
 --
 -- Mirror'ит 1:1 `inbox` структуру (sealed plaintext под device-DEK Tier-2),
 -- но индексируется по `group_id` (не `from_hash`/peer). Sender хранится
--- сырым 16B LXMF dest_hash без sealing — это сетевой address, не secret;
+-- сырым LXMF dest_hash (ADDRESS_LEN = 24B) без sealing — это сетевой address, не secret;
 -- та же модель что `inbox.from_hash` / `mls_state.credential_pk`.
 --
 -- `plaintext` — sealed bytes UTF-8 application-сообщения (то же, что
@@ -14,8 +14,9 @@
 -- `mine = 0` — incoming (decrypt из mls_app_msg LXMF-fields);
 -- `mine = 1` — outgoing (записываем после successful SendGroupMessage).
 --
--- Cap retention = carry: пока без TTL/cap (1:1 inbox-policy, ровно эта же
--- сторона приватной зоны). Cap отдельный слайс если возникнет потребность.
+-- Cap retention сделан позже, не в этой миграции: `Store::group_inbox_gc`
+-- держит последние N строк глобально и вызывается с periodic-тика node.rs
+-- (PROD-STORE-RETENTION). TTL по времени по-прежнему нет — только счётный cap.
 
 CREATE TABLE IF NOT EXISTS group_inbox (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

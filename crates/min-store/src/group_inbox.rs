@@ -8,7 +8,7 @@
 //! по `ts_ms` поток (UI рисует `mine`-bubble справа / `!mine` слева). Same
 //! pattern в FFI history-loader 1:1 (HistoryItem.mine).
 //!
-//! Sender (16B LXMF dest_hash) хранится **сырым** — это сетевой адрес,
+//! Sender (`ADDRESS_LEN` = 24B LXMF dest_hash) хранится **сырым** — это сетевой адрес,
 //! не секрет; та же модель что `inbox.from_hash`/`mls_state.credential_pk`.
 //! Group_id тоже сырой (32B MLS group_id; внутренний идентификатор).
 
@@ -126,8 +126,9 @@ impl Store {
     /// PROD-STORE-RETENTION: оставить только `keep_last_n` самых свежих строк
     /// `group_inbox` (по `ts_ms` DESC, tie-break по `id`), остальные удалить.
     /// Глобально по всем группам — простой cap на рост таблицы. `keep_last_n
-    /// <= 0` удаляет всё. Возвращает число удалённых строк. Ещё НЕ вызывается
-    /// из node.rs (periodic-tick wiring — отложенный follow-up); покрыта unit-тестом.
+    /// <= 0` удаляет всё. Возвращает число удалённых строк. Вызывается с
+    /// periodic-тика в node.rs (`MESSAGE_RETENTION_KEEP_LAST`) и покрыта
+    /// unit-тестом.
     pub fn group_inbox_gc(&self, keep_last_n: i64) -> Result<usize> {
         let affected = self.conn.execute(
             "DELETE FROM group_inbox WHERE id NOT IN ( \
