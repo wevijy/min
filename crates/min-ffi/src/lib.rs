@@ -2099,12 +2099,9 @@ impl NodeApi {
         card: Vec<u8>,
     ) -> Result<IntroCardPeer, FfiError> {
         let store = self.open_store(&identity)?;
-        let bound = min_node::pq_bundle_session::bind_verified_intro_card(
-            &card,
-            &store,
-            current_time_ms(),
-        )
-        .map_err(|e| FfiError::InvalidArgument(e.to_string()))?;
+        let bound =
+            min_node::pq_bundle_session::bind_verified_intro_card(&card, &store, current_time_ms())
+                .map_err(|e| FfiError::InvalidArgument(e.to_string()))?;
         Ok(IntroCardPeer {
             dest_hash_hex: hex::encode(bound.dest_hash),
             display_name: bound.display_name,
