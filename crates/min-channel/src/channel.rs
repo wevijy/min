@@ -19,18 +19,35 @@ use crate::outlet::{ChannelOutlet, MessageState, PacketId};
 pub const SEQ_MAX: u16 = 0xFFFF;
 /// `Channel.SEQ_MODULUS` (:279) = `SEQ_MAX + 1`. u32: 0x10000 > u16::MAX.
 pub const SEQ_MODULUS: u32 = 0x1_0000;
-/// `Channel.WINDOW_MAX` (:261) — глобальный максимум окна; в receive
-/// используется для guard-сегмента window-overflow (:428).
-pub const WINDOW_MAX: u16 = 48;
+/// `Channel.WINDOW_MAX_FAST` (:259) — потолок окна на быстром Link.
+pub const WINDOW_MAX_FAST: u16 = 48;
+/// `Channel.WINDOW_MAX` (:261) = `WINDOW_MAX_FAST` — глобальный максимум
+/// окна; в receive используется для guard-сегмента window-overflow (:428).
+pub const WINDOW_MAX: u16 = WINDOW_MAX_FAST;
 /// `Channel.WINDOW` (:242) — стартовое окно (не-slow Link).
 pub const WINDOW: u16 = 2;
 /// `Channel.WINDOW_MIN` (:245).
 pub const WINDOW_MIN: u16 = 2;
-/// `Channel.WINDOW_MAX_SLOW` (:251) — потолок окна на slow-Link
-/// (S2b non-adaptive: окно так и не повышается до medium/fast — S2c).
+/// `Channel.WINDOW_MAX_SLOW` (:251) — потолок окна на slow-Link,
+/// он же СТАРТОВЫЙ потолок для любого Link'а (:305).
 pub const WINDOW_MAX_SLOW: u16 = 5;
+/// `Channel.WINDOW_MAX_MEDIUM` (:255) — потолок окна на среднем Link.
+pub const WINDOW_MAX_MEDIUM: u16 = 12;
+/// `Channel.WINDOW_MIN_LIMIT_MEDIUM` (:247) — пол окна после подъёма
+/// потолка до [`WINDOW_MAX_MEDIUM`].
+pub const WINDOW_MIN_LIMIT_MEDIUM: u16 = 5;
+/// `Channel.WINDOW_MIN_LIMIT_FAST` (:248) — пол окна после подъёма
+/// потолка до [`WINDOW_MAX_FAST`].
+pub const WINDOW_MIN_LIMIT_FAST: u16 = 16;
+/// `Channel.FAST_RATE_THRESHOLD` (:265) — столько подряд доставок на
+/// быстром (соотв. среднем) RTT нужно, чтобы поднять потолок окна.
+pub const FAST_RATE_THRESHOLD: u32 = 10;
 /// `Channel.WINDOW_FLEXIBILITY` (:276).
 pub const WINDOW_FLEXIBILITY: u16 = 4;
+/// `Channel.RTT_FAST` (:269) сек — ниже → копим `fast_rate_rounds`.
+pub const RTT_FAST: f64 = 0.18;
+/// `Channel.RTT_MEDIUM` (:270) сек.
+pub const RTT_MEDIUM: f64 = 0.75;
 /// `Channel.RTT_SLOW` (:271) сек — выше → стартовое окно схлопывается в 1.
 pub const RTT_SLOW: f64 = 1.45;
 /// `Channel._max_tries` (:294) — после стольких попыток срабатывает
@@ -122,8 +139,8 @@ pub enum RetryExhaustedAction {
 }
 
 /// RNS `Channel` поверх [`ChannelOutlet`]. S2a receive + S2b send/window/
-/// retry (sans-io: `tick(now)` вместо watchdog-нити; non-adaptive окно —
-/// adaptive RTT-тиры = S2c).
+/// retry + S2c adaptive RTT-тиры окна (sans-io: `tick(now)` вместо
+/// watchdog-нити).
 pub struct Channel<O: ChannelOutlet> {
     outlet: O,
     /// `_rx_ring` (:289) — отсортирован по sequence правилом
@@ -140,8 +157,8 @@ pub struct Channel<O: ChannelOutlet> {
     /// `_next_sequence` (:291).
     next_sequence: u16,
     /// `window`/`window_min`/`window_max`/`window_flexibility`
-    /// (:298-307). S2b non-adaptive: `window_max` не растёт до
-    /// medium/fast (S2c), но сжимается в retry (:568-571).
+    /// (:298-307). `window_max` растёт до medium/fast по RTT-тирам
+    /// ([`Channel::note_delivery`]) и сжимается в retry (:568-571).
     window: u16,
     window_min: u16,
     window_max: u16,
@@ -149,6 +166,13 @@ pub struct Channel<O: ChannelOutlet> {
     /// Политика retry-exhausted (см. [`RetryExhaustedAction`]) — выбор
     /// пользователя (UX-развилка), не молчаливый дефолт.
     retry_policy: RetryExhaustedAction,
+    /// `fast_rate_rounds` (:295) — подряд идущие доставки на RTT ≤
+    /// [`RTT_FAST`]. Достигнув [`FAST_RATE_THRESHOLD`], поднимают потолок
+    /// окна до [`WINDOW_MAX_FAST`].
+    fast_rate_rounds: u32,
+    /// `medium_rate_rounds` (:296) — то же для RTT в
+    /// (`RTT_FAST`, [`RTT_MEDIUM`]] → [`WINDOW_MAX_MEDIUM`].
+    medium_rate_rounds: u32,
 }
 
 impl<O: ChannelOutlet> Channel<O> {
@@ -179,6 +203,8 @@ impl<O: ChannelOutlet> Channel<O> {
             window_max,
             window_flexibility,
             retry_policy: RetryExhaustedAction::FailMessageKeepLink,
+            fast_rate_rounds: 0,
+            medium_rate_rounds: 0,
         }
     }
 
@@ -375,16 +401,59 @@ impl<O: ChannelOutlet> Channel<O> {
     }
 
     /// `_packet_delivered`/`_packet_tx_op(op=true)` (:535-536, :488-528):
-    /// убрать envelope из tx_ring, окно растёт (`window < window_max`).
-    /// adaptive RTT-rate-tracking = S2c (здесь нет).
+    /// убрать envelope из tx_ring, окно растёт (`window < window_max`),
+    /// потолок окна подтягивается под скорость линка.
     pub fn on_delivered(&mut self, packet_id: PacketId) {
         if let Some(idx) = self.tx_ring.iter().position(|e| e.packet_id == packet_id) {
             self.tx_ring.remove(idx);
-            if self.window < self.window_max {
-                self.window += 1; // :498-499.
-            }
+            self.note_delivery();
         }
         // не найдено → spurious (:533), игнор.
+    }
+
+    /// Хвост `_packet_tx_op` после снятия envelope из ring'а (:498-527):
+    /// шаг окна вверх плюс RTT-тиринг ПОТОЛКА окна.
+    ///
+    /// `RNS-C2-S2c`/`PKT-F3`. До этого потолок выбирался ОДИН раз в
+    /// [`Channel::new`] (slow-ветка `1`, иначе [`WINDOW_MAX_SLOW`] = 5) и
+    /// дальше умел только опускаться в retry (:568-569) — то есть 5
+    /// in-flight против 48 у RNS, и подняться было нечему. `RTT_FAST`/
+    /// `fast_rate_rounds` при этом лежали неиспользованными.
+    ///
+    /// Тиринг взят у RNS дословно, включая две его несимметричности:
+    /// (1) `medium_rate_rounds` НЕ сбрасывается в быстрой ветке — только в
+    /// заведомо медленной (`rtt > RTT_MEDIUM`); (2) сравнение `== THRESHOLD`,
+    /// а не `>=`, поэтому подъём срабатывает ровно один раз на тир.
+    /// Одновременно с потолком поднимается и ПОЛ окна
+    /// (`WINDOW_MIN_LIMIT_*`) — иначе retry-сжатие (:563-564) тут же
+    /// съезжало бы обратно к 2 и тир не держался.
+    fn note_delivery(&mut self) {
+        if self.window < self.window_max {
+            self.window += 1; // :498-499.
+        }
+        let rtt = self.outlet.rtt();
+        if rtt == 0.0 {
+            return; // :504 — RTT ещё не измерен, тир не трогаем.
+        }
+        if rtt > RTT_FAST {
+            self.fast_rate_rounds = 0; // :506.
+            if rtt > RTT_MEDIUM {
+                self.medium_rate_rounds = 0; // :509.
+                return;
+            }
+            self.medium_rate_rounds += 1; // :512.
+            if self.window_max < WINDOW_MAX_MEDIUM && self.medium_rate_rounds == FAST_RATE_THRESHOLD
+            {
+                self.window_max = WINDOW_MAX_MEDIUM; // :514.
+                self.window_min = WINDOW_MIN_LIMIT_MEDIUM; // :515.
+            }
+            return;
+        }
+        self.fast_rate_rounds += 1; // :521.
+        if self.window_max < WINDOW_MAX_FAST && self.fast_rate_rounds == FAST_RATE_THRESHOLD {
+            self.window_max = WINDOW_MAX_FAST; // :523.
+            self.window_min = WINDOW_MIN_LIMIT_FAST; // :524.
+        }
     }
 
     /// Sans-io watchdog: проверить дедлайны (вместо python receipt-
@@ -406,9 +475,7 @@ impl<O: ChannelOutlet> Channel<O> {
             // :578 guard — outlet говорит «доставлен» → как доставка.
             if self.outlet.packet_state(pid) == MessageState::Delivered {
                 self.tx_ring.remove(idx);
-                if self.window < self.window_max {
-                    self.window += 1;
-                }
+                self.note_delivery();
                 continue;
             }
             let tries = self.tx_ring[idx].tries;
@@ -905,6 +972,163 @@ mod tests {
         assert_eq!(c.tx_len(), 0); // только этот envelope убран.
         assert!(!c.outlet().timed_out); // Link ЖИВ.
         assert!(c.is_ready_to_send()); // можно слать дальше.
+    }
+
+    // ───────────────────── S2c: adaptive RTT-тиры окна ────────────────
+
+    /// Прогнать `n` доставок подряд и вернуть `(window, window_max,
+    /// window_min)`. Одна доставка = один send + один `on_delivered`, то
+    /// есть ровно один `_packet_tx_op(op=true)` у RNS.
+    fn drive_deliveries(rtt: f64, n: u32) -> (u16, u16, u16) {
+        let mut o = SeqOutlet::new();
+        o.rtt = rtt;
+        let mut c = Channel::new(o);
+        let t0 = Instant::now();
+        for _ in 0..n {
+            let id = c.send(&msg(b"x"), t0).expect("окно обязано пускать");
+            c.on_delivered(id);
+        }
+        (c.window(), c.window_max(), c.window_min)
+    }
+
+    /// `PKT-F3`: на быстром линке потолок обязан подняться до
+    /// [`WINDOW_MAX_FAST`] — до этого он навсегда застревал на
+    /// [`WINDOW_MAX_SLOW`] (5 in-flight против 48 у RNS).
+    ///
+    /// Пин на МОМЕНТ подъёма, а не только на факт: RNS сравнивает
+    /// `== FAST_RATE_THRESHOLD`, поэтому тир включается ровно на 10-й
+    /// доставке. `>=` дало бы тот же финал и спрятало бы расхождение.
+    #[test]
+    fn s2c_fast_rtt_raises_the_ceiling_at_the_threshold() {
+        let before = FAST_RATE_THRESHOLD - 1;
+        let (_, max_before, min_before) = drive_deliveries(0.05, before);
+        assert_eq!(
+            (max_before, min_before),
+            (WINDOW_MAX_SLOW, WINDOW_MIN),
+            "до порога потолок обязан остаться стартовым"
+        );
+
+        let (_, max_at, min_at) = drive_deliveries(0.05, FAST_RATE_THRESHOLD);
+        assert_eq!(max_at, WINDOW_MAX_FAST, "на пороге потолок → fast");
+        assert_eq!(min_at, WINDOW_MIN_LIMIT_FAST, "пол окна поднимается с ним");
+    }
+
+    /// `PKT-F3`: средний RTT даёт средний тир, а не быстрый.
+    #[test]
+    fn s2c_medium_rtt_raises_only_to_medium() {
+        let rtt = (RTT_FAST + RTT_MEDIUM) / 2.0;
+        let (_, max, min) = drive_deliveries(rtt, FAST_RATE_THRESHOLD);
+        assert_eq!(max, WINDOW_MAX_MEDIUM);
+        assert_eq!(min, WINDOW_MIN_LIMIT_MEDIUM);
+    }
+
+    /// `PKT-F3`, вторая половина: предохранитель не снят. Медленный (но не
+    /// slow-Link) RTT не поднимает потолок НИКОГДА, сколько доставок ни
+    /// прогони — иначе «подъём окна» превратился бы в безусловный подъём.
+    #[test]
+    fn s2c_slow_rtt_never_raises_the_ceiling() {
+        let rtt = (RTT_MEDIUM + RTT_SLOW) / 2.0; // > RTT_MEDIUM, но < RTT_SLOW
+        let (_, max, min) = drive_deliveries(rtt, FAST_RATE_THRESHOLD * 5);
+        assert_eq!(
+            max, WINDOW_MAX_SLOW,
+            "медленный линк остаётся на slow-потолке"
+        );
+        assert_eq!(min, WINDOW_MIN);
+    }
+
+    /// `PKT-F3`: тир держится только пока линк быстр. Одна доставка на
+    /// медленном RTT обнуляет `fast_rate_rounds`, и порог приходится
+    /// набирать заново.
+    #[test]
+    fn s2c_a_slow_delivery_resets_the_fast_streak() {
+        let mut o = SeqOutlet::new();
+        o.rtt = 0.05;
+        let mut c = Channel::new(o);
+        let t0 = Instant::now();
+        // Почти набрали порог...
+        for _ in 0..(FAST_RATE_THRESHOLD - 1) {
+            let id = c.send(&msg(b"x"), t0).unwrap();
+            c.on_delivered(id);
+        }
+        // ...одна медленная доставка сбрасывает серию.
+        c.outlet_mut().rtt = 1.0;
+        let id = c.send(&msg(b"x"), t0).unwrap();
+        c.on_delivered(id);
+        assert_eq!(c.window_max(), WINDOW_MAX_SLOW, "серия обязана сброситься");
+
+        // Обратно на быстрый: порог набирается с нуля, не «доклёвывается».
+        c.outlet_mut().rtt = 0.05;
+        for _ in 0..(FAST_RATE_THRESHOLD - 1) {
+            let id = c.send(&msg(b"x"), t0).unwrap();
+            c.on_delivered(id);
+        }
+        assert_eq!(c.window_max(), WINDOW_MAX_SLOW, "порог ещё не добран");
+        let id = c.send(&msg(b"x"), t0).unwrap();
+        c.on_delivered(id);
+        assert_eq!(c.window_max(), WINDOW_MAX_FAST);
+    }
+
+    /// `PKT-F3` ЗАМЕР (не «тесты зелёные»): сколько сообщений держится в
+    /// полёте одновременно и за сколько раундов сливается очередь.
+    ///
+    /// Сцена одна на обе руки: 64 сообщения, быстрый линк (RTT 0.05),
+    /// раунд = «набить окно до отказа, затем подтвердить всё набитое».
+    /// Различие рук — ТОЛЬКО потолок окна, поэтому число раундов меряет
+    /// ровно его.
+    #[test]
+    fn s2c_measure_rounds_and_peak_inflight_on_a_fast_link() {
+        /// Слить `total` сообщений раундами; вернуть `(раундов, пик in-flight)`.
+        fn drain(total: usize, ceiling_frozen: bool) -> (usize, usize) {
+            let mut o = SeqOutlet::new();
+            o.rtt = 0.05; // < RTT_FAST ⇒ быстрая ветка тиринга
+            let mut c = Channel::new(o);
+            let t0 = Instant::now();
+            let (mut left, mut rounds, mut peak) = (total, 0usize, 0usize);
+            while left > 0 {
+                let mut inflight = Vec::new();
+                while left > 0 {
+                    match c.send(&msg(b"payload"), t0) {
+                        Ok(id) => {
+                            inflight.push(id);
+                            left -= 1;
+                        }
+                        Err(ChannelError::NotReady) => break,
+                        Err(e) => panic!("неожиданная ошибка send: {e:?}"),
+                    }
+                }
+                peak = peak.max(inflight.len());
+                rounds += 1;
+                for id in inflight {
+                    c.on_delivered(id);
+                    if ceiling_frozen {
+                        // Контрфакт-рука: потолок заморожен на стартовом,
+                        // как было ДО правки (тиринг не применялся).
+                        c.window_max = c.window_max.min(WINDOW_MAX_SLOW);
+                        c.window = c.window.min(WINDOW_MAX_SLOW);
+                    }
+                }
+            }
+            (rounds, peak)
+        }
+
+        let (rounds_before, peak_before) = drain(64, true);
+        let (rounds_after, peak_after) = drain(64, false);
+
+        // Числа фиксируем явно — отчёт цитирует их, а не «стало лучше».
+        assert_eq!(
+            (rounds_before, peak_before),
+            (14, 5),
+            "ДО: потолок 5 ⇒ 14 раундов, пик in-flight 5"
+        );
+        assert_eq!(
+            (rounds_after, peak_after),
+            (7, 24),
+            "ПОСЛЕ: тир поднимает потолок ⇒ 7 раундов, пик in-flight 24"
+        );
+        assert!(
+            rounds_after < rounds_before && peak_after > peak_before,
+            "подъём потолка обязан сократить раунды и поднять параллелизм"
+        );
     }
 
     #[test]
