@@ -78,9 +78,17 @@ def style_axis(ax: plt.Axes) -> None:
 
 
 # Панели кампании: (ключ метрики, заголовок, цвет, log-шкала).
+#
+# `SIM-GATE-LOAD-SENSITIVITY` (замер 2026-08-06): панель p95 оставлена как
+# диагностика формы кривой, но снятые с неё ЧИСЛА не ссылочны. p95 сидит на
+# 30-секундной стене `PQ_BUNDLE_PULL_TTL`, и при фиксированном seed'е
+# перепрыгивает её целиком (6.3-48.4 с на 132 прогонах `ble_crowd` N=5).
+# Ссылочная величина того же явления — счётчик `node.pq_pull_timeout_handshake`;
+# подпись «(не цитировать)» стоит в заголовке панели, чтобы это не терялось
+# при пересылке картинки без контекста.
 CAMPAIGN_PANELS = (
     ("e2e.delivery_ratio", "e2e delivery ratio", BLUE, False),
-    ("e2e.p95_ms", "e2e p95, ms (log)", AQUA, True),
+    ("e2e.p95_ms", "e2e p95, ms (log) — не цитировать", AQUA, True),
     ("medium.busy_mean", "занятость эфира", MUTED, False),
     ("medium.announce_share_pct", "эфир под announce, %", CRIT, False),
 )
@@ -207,7 +215,7 @@ def main() -> int:
         fig, axes = plt.subplots(1, 3, figsize=(13, 3.8), dpi=140)
         panels = (
             (axes[0], "delivery_ratio", BLUE, "e2e delivery ratio"),
-            (axes[1], "p95_ms", AQUA, "e2e p95, ms"),
+            (axes[1], "p95_ms", AQUA, "e2e p95, ms — не цитировать"),
             (axes[2], "loss_share", CRIT, "доля потерянных пакетов (wire)"),
         )
         for ax, col, color, title in panels:
@@ -238,7 +246,7 @@ def main() -> int:
     for col, color, label in (("p50_ms", BLUE, "p50"), ("p95_ms", AQUA, "p95")):
         if frame[col].notna().any():
             ax.plot(x, frame[col], color=color, linewidth=2, marker="o", markersize=6, label=label)
-    ax.set_title("e2e latency, ms", fontsize=10)
+    ax.set_title("e2e latency, ms — p95 не цитировать", fontsize=10)
     ax.legend(frameon=False, fontsize=9)
     style_axis(ax)
 
