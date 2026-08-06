@@ -1569,6 +1569,48 @@ impl GroupRegistry {
         inviter_dest_hash: Option<[u8; ADDRESS_LEN]>,
         store: &mut min_store::Store,
     ) -> Result<HandleWelcomeOut, GroupRegistryError> {
+        self.join_welcome(me, welcome_bytes, inviter_dest_hash, None, store)
+    }
+
+    /// `SEC-1-P1b`: join с проверкой, что заявленный owner — **создатель**
+    /// группы, а не любой её член.
+    ///
+    /// Anchor (`min:welcome_owner_sig`) сам по себе этого не доказывает: он
+    /// подписывает `DOMAIN ‖ sha256(welcome_bytes)`, а welcome_bytes есть на
+    /// руках у каждого relayer'а — переподписать их своим ключом может любой
+    /// член, и получатель запишет его в `owner_dest_hash`, то есть в пин
+    /// авторизации `apply_commit_for_group`. Единственный источник правды,
+    /// доступный новичку, — сама MLS-группа: создатель занимает leaf 0 и
+    /// потому идёт первым в `other_members_credentials()` (self — самый
+    /// свежий leaf, из списка исключён). Credential в нашей модели = байты
+    /// Ed25519-pubkey (`Identity::from_min_identity`), поэтому сверка прямая.
+    ///
+    /// Несовпадение ⇒ join отвергается ДО записи в store и в `self.groups`.
+    pub fn handle_welcome_from_creator(
+        &mut self,
+        me: &PrivateIdentity,
+        welcome_bytes: &[u8],
+        owner_pub: &min_identity::PublicIdentity,
+        owner_dest_hash: [u8; ADDRESS_LEN],
+        store: &mut min_store::Store,
+    ) -> Result<HandleWelcomeOut, GroupRegistryError> {
+        self.join_welcome(
+            me,
+            welcome_bytes,
+            Some(owner_dest_hash),
+            Some(owner_pub.sign_pub_bytes().to_vec()),
+            store,
+        )
+    }
+
+    fn join_welcome(
+        &mut self,
+        me: &PrivateIdentity,
+        welcome_bytes: &[u8],
+        inviter_dest_hash: Option<[u8; ADDRESS_LEN]>,
+        expected_creator_credential: Option<Vec<u8>>,
+        store: &mut min_store::Store,
+    ) -> Result<HandleWelcomeOut, GroupRegistryError> {
         self.ensure_identity(me)?;
         let identity = self
             .identity
@@ -1577,6 +1619,14 @@ impl GroupRegistry {
         let credential_pk = identity.credential_pubkey();
 
         let session = Session::join_from_welcome(identity, welcome_bytes)?;
+        if let Some(expected) = expected_creator_credential {
+            let creator = session.other_members_credentials().into_iter().next();
+            if creator.as_deref() != Some(expected.as_slice()) {
+                return Err(GroupRegistryError::Registry(
+                    "welcome owner-anchor не совпал с создателем группы (leaf 0)".into(),
+                ));
+            }
+        }
         let group_id = session.group_id_bytes();
         let session_blob = session.snapshot()?;
         // F4 initial join → epoch 1. F6 add-to-existing → epoch N (Carol

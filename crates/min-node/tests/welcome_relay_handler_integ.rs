@@ -155,6 +155,10 @@ fn make_fixture() -> Fixture {
     }
 }
 
+/// SEC-1-P1b: relay без owner-anchor'а больше не форвардится (см.
+/// `unanchored_relay_is_not_forwarded`), поэтому все сцены, которые проверяют
+/// ДРУГИЕ причины дропа, обязаны нести валидный anchor — иначе они проходили
+/// бы «за чужой счёт». `sender` здесь = owner группы, он же его и подписывает.
 fn make_lxmf_outcome_with_relay(
     sender: &PrivateIdentity,
     recipient: [u8; ADDRESS_LEN],
@@ -163,13 +167,16 @@ fn make_lxmf_outcome_with_relay(
     group_id: &[u8],
     verified: bool,
 ) -> LxmfOutcome {
-    let wire = min_lxmf::build_mls_welcome_relay(
+    let owner_sig = sender.sign(&min_node::welcome_owner_anchor_msg(welcome_bytes));
+    let wire = min_lxmf::build_mls_welcome_relay_anchored(
         sender,
         recipient,
         5.0,
         &target_dest,
         welcome_bytes,
         group_id,
+        &sender.public_hybrid_bytes(),
+        &owner_sig,
     );
     let parsed = min_lxmf::parse(&wire).expect("parse relay");
     if verified {
@@ -219,6 +226,49 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
         "DataPacket destination = Carol'ин dest_hash",
     );
     let _ = fx.gid;
+}
+
+#[tokio::test]
+async fn unanchored_relay_is_not_forwarded() {
+    // SEC-1-P1b: relay без `min:welcome_owner_sig` форвардить нечем. Собрать
+    // anchor самим = подписать своим ключом = стать «owner'ом» у новичка,
+    // ровно та подмена, от которой anchor и защищает.
+    let mut fx = make_fixture();
+    let mut bob_path = PathTable::new();
+    seed_path(&mut bob_path, &fx.carol.public(), fx.carol_dest);
+    seed_path(&mut bob_path, &fx.alice.public(), fx.alice_dest);
+    let (transport, broadcasts) = MockTransport::new();
+    let (events_tx, _events_rx) = mpsc::channel(16);
+
+    let wire = min_lxmf::build_mls_welcome_relay(
+        &fx.alice,
+        fx.bob_dest,
+        5.0,
+        &fx.carol_dest,
+        &fx.welcome_bytes_for_carol,
+        &fx.gid,
+    );
+    let parsed = min_lxmf::parse(&wire).expect("parse relay");
+    min_lxmf::verify(&parsed, &fx.alice.public(), &wire).expect("verify");
+    let outcome = LxmfOutcome::from_parsed(parsed, true);
+
+    let handled = handle_incoming_group_meta(
+        min_node::Clock::real(),
+        &Some(min_node::EventSink::test(events_tx.clone())),
+        &mut fx.bob_store,
+        &fx.bob,
+        &transport,
+        &bob_path,
+        &mut fx.bob_reg,
+        &outcome,
+        &mut Default::default(),
+    )
+    .await;
+    assert!(handled, "relay arm matched (но дропнут)");
+    assert!(
+        broadcasts.lock().unwrap().is_empty(),
+        "relay без owner-anchor не форвардится",
+    );
 }
 
 #[tokio::test]

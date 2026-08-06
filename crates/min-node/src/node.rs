@@ -678,15 +678,28 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                          на старом epoch'е"
                     );
                 }
+                // SEC-1-P1b: получатель теперь fail-closed отбрасывает Welcome
+                // без owner-anchor'а, поэтому прямой путь owner→новичок несёт
+                // его тоже (раньше anchor был только на relay-пути, а прямой
+                // шёл голым `build_mls_welcome`). Мы здесь = owner: add_member
+                // отработал только что.
+                //
+                // S8c: anchor несёт hybrid owner-pubkey (2016B) ⇒ получатель
+                // деривует BINDING owner-dest. Подпись над welcome-хешем (не
+                // покрывает pubkey) ⇒ ширина не влияет.
+                let owner_pubkey = me.public_hybrid_bytes();
+                let owner_sig = me.sign(&welcome_owner_anchor_msg(&out.welcome_bytes));
                 if !welcome_fits {
                     // Уже отчитались GroupMemberInviteFailed выше — слать
                     // заведомо пустой meta-LXMF нечего.
                 } else if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
-                    let signed_lxmf = min_lxmf::build_mls_welcome(
+                    let signed_lxmf = min_lxmf::build_mls_welcome_anchored(
                         me,
                         *recipient_dest,
                         now_f64,
                         &out.welcome_bytes,
+                        &owner_pubkey,
+                        &owner_sig,
                     );
                     send_opportunistic(
                         transport,
@@ -776,11 +789,6 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // новичку (закрывает `owner-sig-welcome-relay` — relayer без
                 // owner-ключа не подделает). Мы здесь = owner (только что
                 // отработал add_member).
-                // S8c: anchor несёт hybrid owner-pubkey (2016B) ⇒ получатель
-                // деривует BINDING owner-dest. Подпись над welcome-хешем (не
-                // покрывает pubkey) ⇒ ширина не влияет.
-                let owner_pubkey = me.public_hybrid_bytes();
-                let owner_sig = me.sign(&welcome_owner_anchor_msg(&out.welcome_bytes));
                 for cred in out
                     .existing_members_credentials
                     .iter()
@@ -854,52 +862,47 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             );
             return true;
         }
-        // SEC-1 P1: inviter_dest_hash = source_hash отправителя welcome'а.
-        // В F4/F6-модели direct welcome'а только owner делает add_member ⇒
-        // inviter == owner; SEC-5 strip уже отбросил unverified welcome до
-        // этого handler'а.
+        // `owner_dest_hash` этой записи — пин авторизации
+        // (`apply_commit_for_group`): кто в нём, тот и распоряжается составом
+        // группы. Задаётся он входящим Welcome'ом, поэтому здесь fail-closed.
         //
-        // GROUP-ROLES S5 (closes `owner-sig-welcome-relay` / SEC-1 P1 TODO):
-        // owner-anchor приоритетен над unsigned override. Если relay принёс
-        // `min:welcome_owner_sig` (owner-pubkey + подпись над
-        // `DOMAIN ‖ sha256(welcome_bytes)`):
-        //  - подпись ВАЛИДНА ⇒ owner_dest = `lxmf_dest_hash_of(pubkey)` —
-        //    КРИПТО-доверенный anchor (relayer без owner-ключа подделать не
-        //    мог; pubkey самосертифицирован относительно welcome'а);
-        //  - подпись НЕВАЛИДНА ⇒ tampering/corruption ⇒ fail-closed DROP
-        //    (НЕ откатываемся на relayer-claim — это был бы тот самый forgery).
-        // Без anchor: direct-welcome (`source_hash` = owner, SEC-5 verified)
-        // ИЛИ legacy relay (unsigned override НЕ доверяем — берём source_hash
-        // = relayer, прежний baseline; не записываем форж-owner'а).
-        let owner_for_entry = match lxmf.welcome_owner_sig.as_ref() {
-            Some(anchor) => {
-                // S8c: anchor.owner_pubkey = 2016B hybrid ⇒ from_hybrid_bytes
-                // даёт BOUND owner ⇒ lxmf_dest_hash_of = binding owner-dest.
-                let verified_owner =
-                    min_identity::PublicIdentity::from_hybrid_bytes(&anchor.owner_pubkey)
-                        .ok()
-                        .filter(|owner_pub| {
-                            owner_pub
-                                .verify(&welcome_owner_anchor_msg(welcome_bytes), &anchor.owner_sig)
-                        })
-                        .map(|owner_pub| lxmf_dest_hash_of(&owner_pub));
-                let Some(owner_dest) = verified_owner else {
-                    warn!(
-                        source = %hex::encode(lxmf.source_hash),
-                        "GROUP-ROLES S5: welcome owner-anchor подпись невалидна — \
-                         fail-closed drop (возможна подмена owner'а relayer'ом)",
-                    );
-                    return true;
-                };
-                owner_dest
-            }
-            // Без anchor: unsigned `mls_welcome_owner_override` БОЛЬШЕ НЕ
-            // доверяем (иначе атакер опустил бы anchor и подделка прошла бы —
-            // это свело бы S5 на нет). owner = source_hash: для direct-welcome
-            // это owner (SEC-5 verified); для legacy unsigned-relay это relayer
-            // (baseline `[SEC-1-P1-welcome-relay-records-relayer]`, не форж).
-            None => lxmf.source_hash,
+        // SEC-1-P1b, две дыры одного места:
+        //  - **снятый якорь**: ветка `None ⇒ lxmf.source_hash` писала
+        //    отправителя. Член группы слал новичку обычный `min:mls_welcome`
+        //    от себя — и становился owner'ом. Теперь Welcome без anchor'а
+        //    отбрасывается целиком (совместимость с unsigned-узлами держать
+        //    не нужно — pre-launch).
+        //  - **переподписанный якорь**: anchor подписывает
+        //    `DOMAIN ‖ sha256(welcome_bytes)`, а welcome_bytes лежат у любого
+        //    relayer'а. Подписать их СВОИМ ключом может кто угодно, подпись
+        //    будет валидна, и «требовать anchor» этот вход не закрывает.
+        //    Поэтому pubkey из anchor'а дальше сверяется с создателем группы
+        //    (leaf 0) уже внутри MLS-состояния — `handle_welcome_from_creator`.
+        //
+        // S8c: anchor.owner_pubkey = 2016B hybrid ⇒ from_hybrid_bytes даёт
+        // BOUND owner ⇒ lxmf_dest_hash_of = binding owner-dest.
+        let Some(anchor) = lxmf.welcome_owner_sig.as_ref() else {
+            warn!(
+                source = %hex::encode(lxmf.source_hash),
+                "SEC-1-P1b: Welcome без owner-anchor — fail-closed drop \
+                 (снятый якорь записал бы отправителя владельцем группы)",
+            );
+            return true;
         };
+        let verified_owner = min_identity::PublicIdentity::from_hybrid_bytes(&anchor.owner_pubkey)
+            .ok()
+            .filter(|owner_pub| {
+                owner_pub.verify(&welcome_owner_anchor_msg(welcome_bytes), &anchor.owner_sig)
+            });
+        let Some(owner_pub) = verified_owner else {
+            warn!(
+                source = %hex::encode(lxmf.source_hash),
+                "GROUP-ROLES S5: welcome owner-anchor подпись невалидна — \
+                 fail-closed drop (возможна подмена owner'а relayer'ом)",
+            );
+            return true;
+        };
+        let owner_for_entry = lxmf_dest_hash_of(&owner_pub);
         // GROUP-ROLES S6b: TOFU-pin против member-self-substitution. Если мы
         // присоединяемся по отсканированному QR (есть активное ожидание), то
         // owner Welcome'а ОБЯЗАН быть тем inviter'ом, которому мы доверяем
@@ -916,7 +919,13 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             );
             return true;
         }
-        match group_registry.handle_welcome(me, welcome_bytes, Some(owner_for_entry), store) {
+        match group_registry.handle_welcome_from_creator(
+            me,
+            welcome_bytes,
+            &owner_pub,
+            owner_for_entry,
+            store,
+        ) {
             Ok(out) => {
                 // GROUP-ROLES S6b: join состоялся — consume TOFU-ожидание
                 // (one-shot, mirror pending_invites). No-op если не QR-join.
@@ -1079,12 +1088,22 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         let owner_override = group_registry.group_owner_dest_hash(group_id);
         // GROUP-ROLES S5: если owner вложил self-certifying anchor в relay —
         // форвардим его НЕИЗМЕННЫМ (relayer = тупая труба, не подписывает).
-        // Receiver верифицирует подпись и деривит доверенного owner'а из
-        // pubkey, поэтому compromised-relayer не может подменить owner'а.
-        // Без anchor (legacy owner / direct) — прежний unsigned proxy-путь.
-        let anchored = lxmf.welcome_owner_sig.is_some();
-        let signed_lxmf = match (owner_override, lxmf.welcome_owner_sig.as_ref()) {
-            (Some(owner), Some(anchor)) => min_lxmf::build_mls_welcome_owner_proxy_anchored(
+        //
+        // SEC-1-P1b: anchor'а нет — форвардить нечего. Собрать его самим
+        // значило бы ровно ту подмену, от которой anchor и защищает (наш
+        // ключ ⇒ мы становимся «owner'ом» у новичка), а unsigned-варианты
+        // получатель теперь отбрасывает. Молча дропаем — точнее, говорим.
+        let Some(anchor) = lxmf.welcome_owner_sig.as_ref() else {
+            warn!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(group_id),
+                "SEC-1-P1b: welcome_relay без owner-anchor — не форвардим \
+                 (подписать его своим ключом = подменить owner'а)",
+            );
+            return true;
+        };
+        let signed_lxmf = match owner_override {
+            Some(owner) => min_lxmf::build_mls_welcome_owner_proxy_anchored(
                 me,
                 dest_hash,
                 now_f64,
@@ -1093,14 +1112,16 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 &anchor.owner_pubkey,
                 &anchor.owner_sig,
             ),
-            (Some(owner), None) => min_lxmf::build_mls_welcome_with_owner_override(
+            // V1/V2-entry без owner_dest_hash: unsigned hint не из чего
+            // построить, но anchor'а это не касается — он едет как есть.
+            None => min_lxmf::build_mls_welcome_anchored(
                 me,
                 dest_hash,
                 now_f64,
                 &relay.welcome_bytes,
-                &owner,
+                &anchor.owner_pubkey,
+                &anchor.owner_sig,
             ),
-            (None, _) => min_lxmf::build_mls_welcome(me, dest_hash, now_f64, &relay.welcome_bytes),
         };
         send_opportunistic(
             transport,
@@ -1114,8 +1135,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             target = %hex::encode(dest_hash),
             group = %hex::encode(group_id),
             owner_proxied = owner_override.is_some(),
-            anchored,
-            "GROUP-FS F6 S4: welcome_relay forwarded as mls_welcome",
+            "GROUP-FS F6 S4: welcome_relay forwarded as mls_welcome (anchored)",
         );
         return true;
     }
@@ -3378,9 +3398,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             );
                                                             continue;
                                                         }
+                                                        // SEC-1-P1b: повтор идёт от owner'а (outstanding
+                                                        // fan-out'ы заводит только add_member) ⇒ anchor
+                                                        // пересобирается тем же ключом. Без него получатель
+                                                        // fail-closed отбросил бы каждый повтор.
                                                         crate::group_session::FanoutKind::Welcome(w) => {
-                                                            min_lxmf::build_mls_welcome(
+                                                            min_lxmf::build_mls_welcome_anchored(
                                                                 &me, dest_hash, clock.unix_ms_i64() as f64 / 1000.0, w,
+                                                                &me.public_hybrid_bytes(),
+                                                                &me.sign(&welcome_owner_anchor_msg(w)),
                                                             )
                                                         }
                                                         crate::group_session::FanoutKind::Commit(c) => {

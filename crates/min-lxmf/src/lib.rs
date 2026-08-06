@@ -997,6 +997,34 @@ pub fn build_mls_welcome(
     )
 }
 
+/// `SEC-1-P1b`: прямой Welcome от owner'а к новичку **с owner-anchor**
+/// (`min:welcome_owner_sig` = owner-pubkey + подпись над
+/// `DOMAIN ‖ sha256(welcome_bytes)`).
+///
+/// Отличается от [`build_mls_welcome_owner_proxy_anchored`] отсутствием
+/// unsigned `mls_welcome_owner_override`: его пишет relayer как подсказку, а
+/// owner'у подсказывать нечего — pubkey в anchor'е и есть ответ. Нужен
+/// потому, что получатель теперь fail-closed отбрасывает Welcome без anchor'а
+/// (иначе член группы снимал бы anchor и записывался владельцем), а прямой
+/// путь owner→новичок до этого шёл голым [`build_mls_welcome`].
+pub fn build_mls_welcome_anchored(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    welcome_bytes: &[u8],
+    owner_pubkey: &[u8],
+    owner_sig: &[u8; 64],
+) -> Vec<u8> {
+    build_mls_welcome_inner(
+        source,
+        destination_hash,
+        timestamp,
+        welcome_bytes,
+        None,
+        Some((owner_pubkey, owner_sig)),
+    )
+}
+
 /// SEC-1 P1 (welcome-relay owner-proxy v1): как [`build_mls_welcome`], но
 /// с явным `owner_dest_hash_override` — это owner-хеш группы, известный
 /// relayer'у локально (через `group_owner_dest_hash`). Receiver
@@ -4170,6 +4198,59 @@ mod tests {
         // welcome_relay сосуществует с anchor.
         assert!(ma.welcome_relay.is_some());
         verify(&ma, &alice.public(), &anchored).expect("verify");
+    }
+
+    /// `SEC-1-P1b`: прямой anchored Welcome (owner → новичок).
+    ///
+    /// Byte-golden, а не только round-trip: сцена детерминирована целиком
+    /// (`from_seeds` + фиксированные welcome/подпись + Ed25519 детерминистичен
+    /// по RFC 8032), поэтому пинится SHA-256 всего wire'а. Любая правка
+    /// порядка ключей, кодирования timestamp'а или состава meta-map ломает
+    /// пин здесь, а не у получателя.
+    #[test]
+    fn build_mls_welcome_anchored_golden_bytes() {
+        use sha2::{Digest, Sha256};
+
+        let owner = || min_identity::PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
+        let welcome: Vec<u8> = (0..300u32).map(|i| (i ^ 0x5A) as u8).collect();
+        let owner_pubkey = owner().public_hybrid_bytes();
+        let owner_sig = owner().sign(b"golden-anchor-msg");
+
+        let wire = build_mls_welcome_anchored(
+            &owner(),
+            [0x11u8; DESTINATION_LEN],
+            42.0,
+            &welcome,
+            &owner_pubkey,
+            &owner_sig,
+        );
+
+        // Замер 2026-08-06; SHA-256 wire'а — целочисленными литералами.
+        const GOLDEN_WIRE_LEN: usize = 2557;
+        const GOLDEN_WIRE_SHA256: [u8; 32] = [
+            0x5E, 0xC8, 0xC5, 0x0D, 0x41, 0x69, 0xB3, 0xEC, 0x3C, 0x19, 0xBD, 0x6C, 0x03, 0x00,
+            0x60, 0x1E, 0x2F, 0x76, 0xD9, 0xF1, 0x12, 0xE4, 0xA2, 0x18, 0x05, 0x8C, 0x47, 0x48,
+            0x56, 0xF4, 0x13, 0xD4,
+        ];
+        assert_eq!(wire.len(), GOLDEN_WIRE_LEN, "длина wire'а сменилась");
+        assert_eq!(
+            Sha256::digest(&wire).as_slice(),
+            &GOLDEN_WIRE_SHA256[..],
+            "байты anchored-welcome'а сменились — это wire-формат, пересчитай пин глазами"
+        );
+
+        // Что именно запинено: welcome + anchor, БЕЗ unsigned override.
+        let m = parse(&wire).expect("parse anchored welcome");
+        assert_eq!(m.mls_welcome.as_deref(), Some(welcome.as_slice()));
+        let anchor = m.welcome_owner_sig.clone().expect("anchor present");
+        assert_eq!(anchor.owner_pubkey, owner_pubkey);
+        assert_eq!(anchor.owner_sig, owner_sig);
+        assert!(
+            m.mls_welcome_owner_override.is_none(),
+            "owner'у unsigned-подсказка не нужна — pubkey в anchor'е и есть ответ"
+        );
+        assert!(m.welcome_relay.is_none() && m.title.is_empty() && m.content.is_empty());
+        verify(&m, &owner().public(), &wire).expect("verify");
     }
 
     /// MSGR-DELIVERY: ACK round-trip — хэш доезжает целым и подпись сходится.

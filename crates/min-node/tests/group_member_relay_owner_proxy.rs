@@ -279,10 +279,12 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
 }
 
 #[tokio::test]
-async fn carol_falls_back_to_source_hash_when_override_absent() {
-    // Legacy/backward-compat: если welcome пришёл БЕЗ override (старый
-    // узел / direct от owner'а), receiver откатывается на source_hash.
-    // Здесь имитируем direct welcome от Alice → Carol (без relay-hop'а).
+async fn carol_records_alice_from_anchored_direct_welcome() {
+    // SEC-1-P1b: прежний фолбэк «нет якоря ⇒ owner = source_hash» снят —
+    // именно он позволял члену группы прислать Welcome от себя и стать
+    // владельцем (drop-ветка проверяется в `welcome_owner_anchor_strip.rs`).
+    // Прямой путь owner→новичок теперь несёт anchor, и здесь проверяется
+    // он: Carol выводит Alice из pubkey в anchor'е, а не из отправителя.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
@@ -318,12 +320,21 @@ async fn carol_falls_back_to_source_hash_when_override_absent() {
         .unwrap()
         .unwrap();
 
-    // Direct-welcome от Alice к Carol (no override).
-    let wire = min_lxmf::build_mls_welcome(&alice, carol_dest, 5.0, &out_c.welcome_bytes);
+    // Direct-welcome от Alice к Carol: с anchor'ом, без unsigned override
+    // (owner'у подсказывать нечего — pubkey в anchor'е и есть ответ).
+    let alice_sig = alice.sign(&min_node::welcome_owner_anchor_msg(&out_c.welcome_bytes));
+    let wire = min_lxmf::build_mls_welcome_anchored(
+        &alice,
+        carol_dest,
+        5.0,
+        &out_c.welcome_bytes,
+        &alice.public_hybrid_bytes(),
+        &alice_sig,
+    );
     let parsed = min_lxmf::parse(&wire).unwrap();
     assert!(
         parsed.mls_welcome_owner_override.is_none(),
-        "direct build_mls_welcome НЕ выписывает override (byte-compat)"
+        "anchored direct welcome НЕ выписывает unsigned override"
     );
     min_lxmf::verify(&parsed, &alice.public(), &wire).unwrap();
     let outcome = LxmfOutcome::from_parsed(parsed, true);
@@ -345,12 +356,10 @@ async fn carol_falls_back_to_source_hash_when_override_absent() {
     )
     .await;
     assert!(handled, "direct welcome arm matched");
-    // fallback: owner == source_hash welcome'а = delivery-dest Alice (не
-    // identity-hash) — теперь консистентно с announce/send/store.
     assert_eq!(
         carol_reg.group_owner_dest_hash(&gid),
         Some(alice_dest),
-        "fallback: owner == source_hash (delivery-dest) == Alice (direct path)",
+        "owner выведен из anchor-pubkey = delivery-dest Alice (direct path)",
     );
 }
 
