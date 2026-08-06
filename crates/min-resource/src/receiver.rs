@@ -130,16 +130,50 @@ pub struct ProofEcho {
     /// тот же ленивый паттерн, что у `tick_deadline` приёмника: sans-io ядро
     /// узнаёт время только от драйвера.
     deadline: Option<f64>,
+    /// `PKT-F1b`: сколько ответов у следа осталось (см. [`Self::matches`]).
+    ///
+    /// `Cell`, а не `&mut`, чтобы бюджет тратился ровно там, где принимается
+    /// решение ответить — в предикате, которым драйвер выбирает след из карты
+    /// по общей ссылке. Взамен `&mut`-варианта, где «выбрать» и «списать»
+    /// разъезжаются на две операции и списание можно забыть.
+    answers_left: std::cell::Cell<u32>,
 }
 
 impl ProofEcho {
-    /// Тот ли это стук: `map_hash` совпал с последним part'ом ресурса.
+    /// Стук ли это — и **можно ли на него ещё отвечать**. Попадание тратит
+    /// один ответ из бюджета следа; исчерпав его, след молчит.
     ///
     /// Сверяем ровно ОДИН part, а не весь hashmap, намеренно: сопоставление с
     /// любым part'ом превратило бы каждый запоздавший дубль (reorder/повтор
     /// окна) в лишний `RESOURCE_PRF` — плату эфиром без причины.
+    ///
+    /// **`PKT-F1b`.** Одной сверки с последним part'ом мало: `map_hash`
+    /// совпадает и у обычного ретрансмита того же part'а, а сверка была
+    /// чистой, поэтому КАЖДОЕ его прибытие за 30 с TIME_WAIT стоило ещё
+    /// одного proof'а. Замер на `ble_sparse` r=30: **372** стука против
+    /// **4081** эха — примерно одиннадцатикратная переплата в сцене,
+    /// ограниченной эфиром (вреда замер не показал только потому, что proof
+    /// мал).
+    ///
+    /// Бюджет выведен, а не выбран: отправитель стучит не более
+    /// [`MAX_PROOF_KNOCKS`](crate::consts::MAX_PROOF_KNOCKS) раз, после чего
+    /// либо получил proof, либо уже провалился. Ответ сверх этого числа
+    /// слушать НЕКОМУ по построению.
     pub fn matches(&self, part_data: &[u8]) -> bool {
-        map_hash(part_data, &self.random_hash) == self.knock_map_hash
+        let left = self.answers_left.get();
+        if left == 0 {
+            return false;
+        }
+        if map_hash(part_data, &self.random_hash) != self.knock_map_hash {
+            return false;
+        }
+        self.answers_left.set(left - 1);
+        true
+    }
+
+    /// Сколько ответов у следа осталось (замер/интроспекция).
+    pub fn answers_left(&self) -> u32 {
+        self.answers_left.get()
     }
 
     /// `RESOURCE_PRF` payload для повторной отправки.
@@ -148,7 +182,14 @@ impl ProofEcho {
     }
 
     /// Тик TIME_WAIT: `true` ⇒ след истёк, драйвер обязан его удалить.
+    ///
+    /// `PKT-F1b`: исчерпанный бюджет ответов — тоже истечение. Держать след,
+    /// который по построению больше никому не ответит, значит платить за него
+    /// памятью и сверкой хеша на каждом входящем part'е до конца TIME_WAIT.
     pub fn tick(&mut self, now: f64) -> bool {
+        if self.answers_left.get() == 0 {
+            return true;
+        }
         match self.deadline {
             None => {
                 self.deadline = Some(now + PROOF_ECHO_TIME_WAIT);
@@ -624,6 +665,7 @@ impl ResourceReceiver {
             knock_map_hash,
             proof_payload,
             deadline: None,
+            answers_left: std::cell::Cell::new(crate::consts::MAX_PROOF_KNOCKS),
         })
     }
 
@@ -1075,6 +1117,81 @@ mod tests {
         assert!(
             echo.tick(100.0 + PROOF_ECHO_TIME_WAIT),
             "след обязан истечь"
+        );
+    }
+
+    /// `PKT-F1b` ЗАМЕР: сколько эх стоит один собранный ресурс.
+    ///
+    /// Посылка бэклога («эхо отвечает на ЛЮБОЙ совпавший part») была НЕВЕРНА —
+    /// сверка всегда шла только с последним part'ом. Неверным был и
+    /// предложенный рецепт «различать стук и обычный ретрансмит по тому, что
+    /// у стука это последний part при собранном ресурсе»: ровно это и было
+    /// реализовано. Настоящий дефект — сверка была ЧИСТОЙ, то есть
+    /// неограниченной по числу срабатываний: обычный ретрансмит последнего
+    /// part'а неотличим от стука ПО СОДЕРЖИМОМУ, и каждое его прибытие за
+    /// 30 с TIME_WAIT оплачивалось лишним proof'ом.
+    ///
+    /// Меряем на одной сцене: 20 прибытий последнего part'а.
+    #[test]
+    fn echo_budget_bounds_the_answers_to_the_knock_schedule() {
+        /// Прибытий последнего part'а в сцене (стуков среди них — не более
+        /// [`MAX_PROOF_KNOCKS`](crate::consts::MAX_PROOF_KNOCKS), остальное —
+        /// обычные ретрансмиты и mesh-дубли).
+        const ARRIVALS: usize = 20;
+
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        for p in &parts {
+            rx.on_part(p);
+        }
+        let AssembleOutcome::Complete(a) = rx.assemble(|s| Some(s.to_vec())).unwrap() else {
+            panic!("ресурс обязан собраться");
+        };
+        let echo = rx.into_proof_echo(a.proof_payload).expect("след");
+
+        let last = parts.last().expect("last");
+        let echoes = (0..ARRIVALS).filter(|_| echo.matches(last)).count();
+
+        assert_eq!(
+            echoes,
+            crate::consts::MAX_PROOF_KNOCKS as usize,
+            "эхо обязано быть ограничено бюджетом стуков, а не числом прибытий"
+        );
+        // Контрфакт «до»: сверка была чистой ⇒ отвечала бы на все 20.
+        assert!(
+            echoes < ARRIVALS,
+            "до правки эх было ровно столько же, сколько прибытий ({ARRIVALS})"
+        );
+        assert_eq!(echo.answers_left(), 0, "бюджет израсходован");
+    }
+
+    /// `PKT-F1b`: исчерпанный след обязан немедленно истечь — иначе он
+    /// дожил бы до конца TIME_WAIT, платя памятью и сверкой хеша на каждом
+    /// входящем part'е, и при этом заведомо никому не отвечая.
+    #[test]
+    fn a_spent_echo_expires_without_waiting_out_time_wait() {
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        for p in &parts {
+            rx.on_part(p);
+        }
+        let AssembleOutcome::Complete(a) = rx.assemble(|s| Some(s.to_vec())).unwrap() else {
+            panic!("ресурс обязан собраться");
+        };
+        let mut echo = rx.into_proof_echo(a.proof_payload).expect("след");
+
+        assert!(!echo.tick(0.0), "свежий след живёт");
+        let last = parts.last().expect("last");
+        for _ in 0..crate::consts::MAX_PROOF_KNOCKS {
+            assert!(echo.matches(last));
+        }
+        assert!(
+            echo.tick(0.0),
+            "истратив бюджет, след обязан истечь сразу, а не через TIME_WAIT"
         );
     }
 
