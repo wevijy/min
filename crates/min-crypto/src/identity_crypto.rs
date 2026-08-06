@@ -10,7 +10,7 @@
 //!
 //! Эфемерный X25519 per-msg ⇒ derived-key уникален per-msg ⇒ random 192-бит
 //! nonce безопасен by construction. Прежний AES-256-CBC+HMAC и AES-128
-//! decrypt-fallback УДАЛЕНЫ (P2-carry-b: oracle-окно закрыто жёстким cutover'ом).
+//! decrypt-fallback УДАЛЕНЫ — oracle-окно закрыто жёстким cutover'ом (P2-b).
 
 use min_identity::{PrivateIdentity, PublicIdentity};
 use rand::rngs::OsRng;

@@ -44,8 +44,9 @@ pub mod flags {
     /// `PrivateMessage` (см. `min-ratchet`). Outer Token шифрует на link-key,
     /// inner MLS шифрует ratchet'ом на per-message ключе.
     pub const F_MLS_APP_MESSAGE: u8 = 0b0000_0010;
-    /// A-S3/A-S4 carry: MLS handshake-сообщение (KeyPackage, Welcome, Commit,
-    /// Proposal). Используется при wiring в `min-node`.
+    /// A-S3/A-S4: MLS handshake-сообщение (KeyPackage, Welcome, Commit).
+    /// Wiring в `min-node` сделан — флаг ставится и разбирается в
+    /// `ratchet_session` (см. `wrap_for_ratchet` / разбор входящего).
     pub const F_MLS_HANDSHAKE: u8 = 0b0000_0100;
     // Future: F_PADDED, F_FRAGMENTED, F_COMPRESSED, ...
 }

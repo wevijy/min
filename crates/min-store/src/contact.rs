@@ -1,5 +1,5 @@
 //! Contact-delete S1-Store: атомарный hard-wipe всех per-peer-1:1
-//! записей по `peer_hash` (16B dest_hash).
+//! записей по `peer_hash` (`ADDRESS_LEN` = 24B dest_hash).
 //!
 //! Scope (design-locked 2026-05-28, см. memory `project_min_overview`):
 //! - `inbox` rows WHERE from_hash = peer_hash (входящие)
@@ -8,16 +8,17 @@
 //!   (`PRAGMA foreign_keys = ON` стоит в `Store::open`)
 //! - `known_destinations` row WHERE dest_hash = peer_hash (path metadata)
 //!
-//! НЕ в scope этого метода (carry или separate concern):
+//! НЕ в scope этого метода (separate concern):
 //! - `mls_state` — keyed by `credential_pk` (Ed25519 pubkey 32B), не
-//!   peer_hash (16B). Reset делается отдельной командой
+//!   peer_hash (24B). Reset делается отдельной командой
 //!   `ResetRatchet { peer_credential_pk }` (A-S1 S4a).
 //! - `nonce_journal` — глобальный replay-protection, не per-peer.
 //! - rosters/groups — group-level concern.
 //! - Android `ContactStore` (alias/QR/verified) — Kotlin Keystore-sealed,
 //!   wipe'ится UI-стороной.
-//! - PathTable in-memory + RatchetRegistry sessions — running-node state,
-//!   wipe'ится в node.rs orchestration (S2 carry).
+//! - PathTable in-memory + RatchetRegistry sessions — running-node state;
+//!   S2 сделан, их чистит `NodeCommand::ForgetContact` в node.rs
+//!   (`path_table.remove` + `ratchet_registry.remove` сразу за этим вызовом).
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
