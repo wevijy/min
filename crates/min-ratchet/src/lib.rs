@@ -221,6 +221,25 @@ impl Identity {
         self.signer.to_public_vec()
     }
 
+    /// Глубокая копия identity вместе со ВСЕМ приватным материалом в
+    /// storage'е (`F4-MULTI-GROUP-IDENTITY`).
+    ///
+    /// Зачем нужно: [`Session::join_from_welcome`] берёт `Identity` **по
+    /// значению** — иначе openmls не может отдать провайдер группе во
+    /// владение. Пока pre-join identity одна на узел, первый же Welcome
+    /// уносил её целиком вместе с приватными init-key всех остальных
+    /// выданных KeyPackage'ей. Вызывающий отдаёт join'у копию и оставляет
+    /// оригинал себе.
+    ///
+    /// `#[derive(Clone)]` тут не годится: `OpenMlsRustCrypto` реализует
+    /// `Clone` только под фичей `test-utils`, включать которую в
+    /// production-сборке нельзя. Копируем через уже существующий и
+    /// покрытый тестами round-trip snapshot'а — ноль новых зависимостей.
+    /// Отсюда и `try_`: сериализация fallible.
+    pub fn try_clone(&self) -> Result<Self, RatchetError> {
+        Self::restore_state(&self.serialize_state()?)
+    }
+
     /// A-S1-persistence-shim: сериализует MLS-state (credential label +
     /// signer pubkey + storage map) в opaque-bytes. Caller обязан передать
     /// результат в Tier-2 sealed slot + monotonic version counter (см.

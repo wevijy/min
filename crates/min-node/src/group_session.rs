@@ -1611,11 +1611,20 @@ impl GroupRegistry {
         expected_creator_credential: Option<Vec<u8>>,
         store: &mut min_store::Store,
     ) -> Result<HandleWelcomeOut, GroupRegistryError> {
-        self.ensure_identity(me)?;
-        let identity = self
-            .identity
-            .take()
-            .ok_or_else(|| GroupRegistryError::Registry("identity missing".into()))?;
+        // `F4-MULTI-GROUP-IDENTITY` + `WELCOME-IDENTITY-BURN`: join получает
+        // КОПИЮ pre-join identity, а не сам singleton.
+        //
+        // `take()` здесь означал две разные поломки одного корня. Успешный
+        // join уносил провайдер со ВСЕМИ приватными init-key выданных
+        // KeyPackage'ей ⇒ второе, перекрывающееся приглашение приходило к
+        // пустой identity и отвергалось навсегда (приглашающий при этом уже
+        // провернул epoch и считал нас членом). А `?` ниже ронял identity и
+        // при ОШИБКЕ тоже ⇒ любой отвергнутый Welcome — например чужой,
+        // не прошедший проверку «от создателя группы», — обнулял все
+        // in-flight приглашения узла разом.
+        //
+        // Оба исхода молчаливые, поэтому копия, а не take.
+        let identity = self.ensure_identity(me)?.try_clone()?;
         let credential_pk = identity.credential_pubkey();
 
         let session = Session::join_from_welcome(identity, welcome_bytes)?;
@@ -1628,6 +1637,29 @@ impl GroupRegistry {
             }
         }
         let group_id = session.group_id_bytes();
+
+        // Welcome в группу, в которой мы уже состоим, отвергаем.
+        //
+        // Раньше это держалось само собой и по неправильной причине: join
+        // сжигал identity, поэтому повторный Welcome просто не расшифровывался
+        // после первого. Теперь identity переживает join (см. выше), и
+        // использованный init-key остаётся в singleton'е — значит старый
+        // Welcome, приехавший повторно, снова прошёл бы join и `insert`
+        // ниже перезаписал бы активную запись состоянием на epoch'е
+        // вступления, то есть откатил бы группу назад. Дедуп
+        // `recent_welcomes` ловит это лишь в окне 5 минут.
+        //
+        // F9 rejoin не задет: `leave_group` убирает группу из `self.groups`
+        // (tombstone остаётся только в store), поэтому после выхода
+        // повторное вступление по новому Welcome проходит.
+        if self.groups.contains_key(&group_id) {
+            return Err(GroupRegistryError::Registry(format!(
+                "welcome для группы {}, в которой мы уже состоим — отвергнут \
+                 (rollback-protection)",
+                hex::encode(&group_id)
+            )));
+        }
+
         let session_blob = session.snapshot()?;
         // F4 initial join → epoch 1. F6 add-to-existing → epoch N (Carol
         // joins на текущей epoch'е Alice'а после её add_member). НЕ
