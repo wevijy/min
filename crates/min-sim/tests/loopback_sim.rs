@@ -52,6 +52,7 @@ async fn spawn_pair(seed: u64, link: LinkModel) -> Pair {
         medium: None,
         propagation: None,
         known_peers: Vec::new(),
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         duration_ms: 30_000,
         workload: Workload::None,
     };

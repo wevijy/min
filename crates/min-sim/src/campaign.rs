@@ -156,6 +156,15 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
     let sum = |f: fn(&min_node::MetricsSnapshot) -> u64| -> f64 {
         summary.node_metrics.iter().map(f).sum::<u64>() as f64
     };
+    // `SIM-GATE-LOAD-SENSITIVITY`: различитель «потеряла сеть» ↔ «потерял
+    // прибор». `e2e.delivered` считает харнес, сматчив маркер; `node.lxmf_rx`
+    // считает САМ узел в `emit()` до `try_send`. Расхождение пары означает,
+    // что событие доставки не доехало до харнеса — bounded events-полоса
+    // (`EVENT_CHANNEL_CAP`) переполнилась и `try_send` его выбросил
+    // (`node.events_dropped`). Без этой пары просевшая доставка читается как
+    // «сеть не смогла», хотя сеть смогла, а сосчитать не смогли мы.
+    put("node.lxmf_rx", sum(|s| s.rx));
+    put("node.events_dropped", sum(|s| s.dropped));
     put("node.announce_rx", sum(|s| s.announce_rx));
     put("node.announce_suppressed", sum(|s| s.announce_suppressed));
     put(

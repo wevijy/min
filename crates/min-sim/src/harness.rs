@@ -88,6 +88,27 @@ pub struct SimRun {
     agg_rx: mpsc::UnboundedReceiver<(NodeId, u64, NodeEvent)>,
     e2e: Option<WorkloadReport>,
     trace: Option<TraceSink>,
+    /// Метроном виртуальных часов (см. [`Scenario::clock_step_ms`]);
+    /// `None` — контрфакт-рука с выключенным метрономом.
+    metronome: Option<JoinHandle<()>>,
+}
+
+/// Метроном виртуальных часов: задача, чей таймер всегда стоит не дальше
+/// `step_ms`, поэтому авто-перемотке некуда прыгнуть дальше шага.
+///
+/// Зачем — см. [`Scenario::clock_step_ms`]. Задача вечная и снимается
+/// `abort`'ом в [`SimRun::shutdown`]: её собственный дедлайн не должен
+/// удерживать прогон.
+fn spawn_clock_metronome(step_ms: u64) -> Option<JoinHandle<()>> {
+    if step_ms == 0 {
+        return None;
+    }
+    let step = Duration::from_millis(step_ms);
+    Some(tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(step).await;
+        }
+    }))
 }
 
 /// Построить сеть по сценарию и заспавнить `node_loop` каждого узла.
@@ -182,6 +203,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     }
 
     spawn_schedule_executor(&net, &scenario, &nodes)?;
+    let metronome = spawn_clock_metronome(scenario.clock_step_ms);
 
     Ok(SimRun {
         net,
@@ -190,6 +212,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         agg_rx,
         e2e: None,
         trace: None,
+        metronome,
     })
 }
 
@@ -716,6 +739,12 @@ impl SimRun {
 
     /// Остановить все узлы и собрать итоговый отчёт.
     pub async fn shutdown(mut self) -> RunReport {
+        // Метроном снимается ПЕРВЫМ: дальше идёт join узлов под виртуальным
+        // 5-секундным таймаутом, и держать ради него 5000 шагов незачем —
+        // измеряемая часть прогона уже закончилась.
+        if let Some(metronome) = self.metronome.take() {
+            metronome.abort();
+        }
         for handle in &self.nodes {
             handle.cancel.cancel();
         }

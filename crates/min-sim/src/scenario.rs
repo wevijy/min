@@ -294,6 +294,11 @@ pub enum ScenarioError {
     KnownPeerSelf { node: NodeId },
 }
 
+/// `SIM-GATE-LOAD-SENSITIVITY`: шаг метронома по умолчанию — один тик
+/// таймерного колеса tokio. Меньше сделать нельзя (сетка миллисекундная),
+/// больше — значит снова разрешить перемотке прыгать через работу.
+pub const DEFAULT_CLOCK_STEP_MS: u64 = 1;
+
 /// Дескриптор одного прогона симулятора.
 #[derive(Debug, Clone)]
 pub struct Scenario {
@@ -325,6 +330,26 @@ pub struct Scenario {
     pub propagation: Option<PropagationRoles>,
     /// PKT-F9b: предварительные знакомства (см. [`KnownPeer`]).
     pub known_peers: Vec<KnownPeer>,
+    /// `SIM-GATE-LOAD-SENSITIVITY`: шаг, которым ограничена **авто-перемотка**
+    /// paused-часов, мс. `0` — контрфакт-рука: перемотка не ограничена
+    /// (поведение прибора до слайса).
+    ///
+    /// Под `start_paused` виртуальные часы двигает сам рантайм, когда сочтёт
+    /// себя простаивающим, и прыгает СРАЗУ на ближайший дедлайн. Решение
+    /// «простаиваю» читает две величины реального времени: счётчик живых
+    /// `spawn_blocking` (`Clock::can_auto_advance`, инкремент в
+    /// `BlockingSchedule::new`, декремент в `release`) и флаг «меня разбудили»
+    /// (`did_wake`). Оба гонятся с планировщиком ОС, поэтому прыжок ДЛИНОЙ В
+    /// БЛИЖАЙШИЙ ДЕДЛАЙН может состояться на микросекунду раньше, чем приедет
+    /// результат блокирующей работы, — и та работа исполнится на весь прыжок
+    /// позже, чем должна была.
+    ///
+    /// Метроном (задача, спящая по `clock_step_ms`) держит ближайший дедлайн
+    /// не дальше шага, поэтому цена гонки ограничена шагом. Сетку таймеров он
+    /// не трогает: у tokio она и так миллисекундная
+    /// (`TimeSource::deadline_to_tick` округляет вверх до мс), то есть шаг в
+    /// 1 мс — это «перематывать по одному тику», а не «загрублять время».
+    pub clock_step_ms: u64,
 }
 
 impl Default for Scenario {
@@ -343,6 +368,7 @@ impl Default for Scenario {
             medium: None,
             propagation: None,
             known_peers: Vec::new(),
+            clock_step_ms: DEFAULT_CLOCK_STEP_MS,
         }
     }
 }
@@ -596,6 +622,7 @@ mod tests {
             medium: None,
             propagation: None,
             known_peers: Vec::new(),
+            clock_step_ms: DEFAULT_CLOCK_STEP_MS,
         }
     }
 

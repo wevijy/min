@@ -59,7 +59,7 @@ use crate::medium::MediumModel;
 use crate::net::NodeId;
 use crate::scenario::{
     KnownPeer, LinkOverride, PairSelection, PropagationRoles, RateScaling, Scenario, ScenarioError,
-    ScheduledAction, ScheduledEvent, Topology, Workload,
+    ScheduledAction, ScheduledEvent, Topology, Workload, DEFAULT_CLOCK_STEP_MS,
 };
 /// Версия схемы ВХОДНОГО файла сценария (`schema_version` в TOML).
 ///
@@ -113,6 +113,11 @@ struct ScenarioFileRepr {
     seed: u64,
     nodes: u32,
     duration_ms: u64,
+    /// `SIM-GATE-LOAD-SENSITIVITY`: шаг метронома виртуальных часов, мс
+    /// (см. [`Scenario::clock_step_ms`]). Не задан — [`DEFAULT_CLOCK_STEP_MS`].
+    /// Контрфакт-рука «прибор до слайса» = `--set clock_step_ms=0`.
+    #[serde(default)]
+    clock_step_ms: Option<u64>,
     topology: TopologyRepr,
     #[serde(default)]
     link: LinkRepr,
@@ -702,6 +707,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         medium: repr.medium.as_ref().map(|m| m.resolve()).transpose()?,
         propagation,
         known_peers,
+        clock_step_ms: repr.clock_step_ms.unwrap_or(DEFAULT_CLOCK_STEP_MS),
     };
     scenario.validate()?;
 
