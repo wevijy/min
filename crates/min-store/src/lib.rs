@@ -212,7 +212,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 23;
+pub const LATEST_SCHEMA_VERSION: i64 = 24;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -231,6 +231,41 @@ const _: () = assert!(
     "ширина адреса изменилась: `0021_address_width_cutover.sql` написан под старую и \
      удалит корректные строки — добавьте новую миграцию-cutover"
 );
+
+/// (version, SQL) в порядке возрастания. Новая миграция = одна строка здесь
+/// (PROD-POLISH: было if-chain `if current < N { … }` на каждую).
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("migrations/0001_init.sql")),
+    (2, include_str!("migrations/0002_send_id.sql")),
+    (3, include_str!("migrations/0003_outbox_plaintext.sql")),
+    (4, include_str!("migrations/0004_propagation_queue.sql")),
+    (5, include_str!("migrations/0005_ephemeral_ttl.sql")),
+    (6, include_str!("migrations/0006_nonce_journal.sql")),
+    (7, include_str!("migrations/0007_reply_quote.sql")),
+    (8, include_str!("migrations/0008_read_receipts.sql")),
+    (9, include_str!("migrations/0009_reactions.sql")),
+    (10, include_str!("migrations/0010_rosters.sql")),
+    (11, include_str!("migrations/0011_roster_posts.sql")),
+    (12, include_str!("migrations/0012_edit_delete.sql")),
+    (13, include_str!("migrations/0013_mls_state.sql")),
+    (14, include_str!("migrations/0014_mls_groups.sql")),
+    (15, include_str!("migrations/0015_group_inbox.sql")),
+    (16, include_str!("migrations/0016_inbound_spool.sql")),
+    (17, include_str!("migrations/0017_attachments.sql")),
+    (18, include_str!("migrations/0018_roster_blocks.sql")),
+    (19, include_str!("migrations/0019_known_dest_prekey.sql")),
+    (20, include_str!("migrations/0020_delivery_retry.sql")),
+    (
+        21,
+        include_str!("migrations/0021_address_width_cutover.sql"),
+    ),
+    (22, include_str!("migrations/0022_inbox_msg_hash.sql")),
+    (23, include_str!("migrations/0023_prekey_wanted.sql")),
+    (
+        24,
+        include_str!("migrations/0024_mls_state_marker_index.sql"),
+    ),
+];
 
 impl Store {
     /// Открыть/создать БД по пути, прогнать миграции. `dek=Some` →
@@ -346,36 +381,9 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        // (version, SQL) в порядке возрастания. Новая миграция = одна строка
-        // здесь (PROD-POLISH: было if-chain `if current < N { … }` на каждую).
-        const MIGRATIONS: &[(i64, &str)] = &[
-            (1, include_str!("migrations/0001_init.sql")),
-            (2, include_str!("migrations/0002_send_id.sql")),
-            (3, include_str!("migrations/0003_outbox_plaintext.sql")),
-            (4, include_str!("migrations/0004_propagation_queue.sql")),
-            (5, include_str!("migrations/0005_ephemeral_ttl.sql")),
-            (6, include_str!("migrations/0006_nonce_journal.sql")),
-            (7, include_str!("migrations/0007_reply_quote.sql")),
-            (8, include_str!("migrations/0008_read_receipts.sql")),
-            (9, include_str!("migrations/0009_reactions.sql")),
-            (10, include_str!("migrations/0010_rosters.sql")),
-            (11, include_str!("migrations/0011_roster_posts.sql")),
-            (12, include_str!("migrations/0012_edit_delete.sql")),
-            (13, include_str!("migrations/0013_mls_state.sql")),
-            (14, include_str!("migrations/0014_mls_groups.sql")),
-            (15, include_str!("migrations/0015_group_inbox.sql")),
-            (16, include_str!("migrations/0016_inbound_spool.sql")),
-            (17, include_str!("migrations/0017_attachments.sql")),
-            (18, include_str!("migrations/0018_roster_blocks.sql")),
-            (19, include_str!("migrations/0019_known_dest_prekey.sql")),
-            (20, include_str!("migrations/0020_delivery_retry.sql")),
-            (
-                21,
-                include_str!("migrations/0021_address_width_cutover.sql"),
-            ),
-            (22, include_str!("migrations/0022_inbox_msg_hash.sql")),
-            (23, include_str!("migrations/0023_prekey_wanted.sql")),
-        ];
+        // Список — на уровне модуля (`MIGRATIONS`), чтобы upgrade-тесты
+        // собирали «старую» БД из НЕГО, а не из копии, которая молча
+        // разъедется с реальностью.
         for &(version, sql) in MIGRATIONS {
             if current < version {
                 tx.execute_batch(sql)?;
@@ -1038,6 +1046,80 @@ mod tests {
         assert_eq!(loaded[0].dest_hash, [0x22u8; ADDRESS_LEN]);
         assert_eq!(loaded[0].identity_pub, vec![0x33u8; 64]);
         assert!(loaded[0].mlkem_prekey.is_none());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn migrate_upgrades_v23_to_v24_with_existing_mls_state_row() {
+        // A-S1-RESTORE-SCAN-PREAUTH: БД, оставленная v23-бинарником со строкой
+        // в mls_state (до колонок epoch/fingerprint). Апгрейд не должен ни
+        // потерять snapshot, ни начать матчить его случайным маркером.
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        const OLD_PK: &[u8] = &[0x5Au8; 32];
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
+            for &(n, sql) in MIGRATIONS.iter().filter(|&&(n, _)| n <= 23) {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    rusqlite::params![n],
+                )
+                .unwrap();
+            }
+            // Ровно та форма INSERT'а, что была у v23 — без новых колонок.
+            conn.execute(
+                "INSERT INTO mls_state (credential_pk, blob, version, updated_at_ms) \
+                 VALUES (?1, ?2, 3, 23000)",
+                rusqlite::params![OLD_PK, &b"pre-v24-snapshot"[..]],
+            )
+            .unwrap();
+        }
+
+        let mut s = Store::open(&tmp, None).expect("re-open after v23");
+        let v: i64 = s
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
+
+        // Snapshot и его CAS-счётчик пережили миграцию.
+        let row = s.mls_state_load(OLD_PK).unwrap().expect("строка выжила");
+        assert_eq!(row.blob, b"pre-v24-snapshot");
+        assert_eq!(row.version, 3);
+
+        // Индекс NULL ⇒ строка не матчится ничем (fail-closed).
+        assert!(s
+            .mls_state_find_by_marker(0, &[0x00; mls_state::MLS_FINGERPRINT_LEN])
+            .unwrap()
+            .is_none());
+        assert!(s
+            .mls_state_find_by_marker(3, &[0xFF; mls_state::MLS_FINGERPRINT_LEN])
+            .unwrap()
+            .is_none());
+
+        // Первый же write-through после апгрейда заполняет индекс, CAS-цепочка
+        // продолжается с сохранившейся version=3.
+        let new_v = s
+            .mls_state_save_cas(
+                OLD_PK,
+                b"post-v24-snapshot",
+                3,
+                Some(mls_state::MlsStateIndex {
+                    epoch: 9,
+                    fingerprint: [0x77; mls_state::MLS_FINGERPRINT_LEN],
+                }),
+            )
+            .unwrap();
+        assert_eq!(new_v, 4);
+        assert_eq!(
+            s.mls_state_find_by_marker(9, &[0x77; mls_state::MLS_FINGERPRINT_LEN])
+                .unwrap(),
+            Some(OLD_PK.to_vec())
+        );
         let _ = std::fs::remove_file(&tmp);
     }
 

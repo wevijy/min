@@ -1,14 +1,24 @@
-//! A-S1 S5 — 2-node loopback integ-test для receive-side
-//! restore-LR drift-detection.
+//! A-S1 S5 — 2-node loopback integ-test для receive-side обработки
+//! restore-LR с чужим `restore_marker`'ом.
 //!
-//! ## Scope (v1, advisor-санкц.)
+//! ## Что проверяется и почему это ровно наоборот прежнего
 //!
-//! Тест **только receive-side detect через `state_fingerprint`-mismatch**.
-//! Полный restart+resume (send-side `build_restore_link_request` initiator,
-//! Match-fast-path, tie-breaker) = carry для S3c (см. STATUS §10.5). Здесь
-//! проверяем: если responder получает `LinkRequest` с `restore_marker`,
-//! где `epoch` совпадает с persisted MLS-state, но `fingerprint` повреждён,
-//! то responder эмитит `NodeEvent::SessionDesyncDetected` для UI-prompt'а.
+//! Этот тест писался как проверка drift-detection: responder, получив
+//! `LinkRequest` с `restore_marker { epoch = наш, fingerprint = испорченный }`,
+//! эмитил `NodeEvent::SessionDesyncDetected` для UI-prompt'а.
+//!
+//! A-S1-RESTORE-SCAN-PREAUTH: сценарий теста и есть эксплойт. «Инициатор»
+//! здесь — свежий TCP-клиент, который НИЧЕГО не доказал: он не участник
+//! сессии, у него нет ключей Alice, он лишь прислал 24 байта. `LinkRequest`
+//! в принципе не несёт долговременной идентичности инициатора
+//! (`link_initiator.rs` кладёт в оба ключевых поля свежий
+//! `PrivateIdentity::generate()`), а `epoch` — маленькое целое, подбираемое
+//! перебором. Прежнее поведение означало: любой сосед по интерфейсу поднимает
+//! пользователю диалог «сессия с Alice разъехалась», а `ResetRatchet` по
+//! этому диалогу сносит ИСПРАВНУЮ сессию.
+//!
+//! Поэтому теперь тест утверждает обратное: B остаётся молчаливым — ни на
+//! wire (LP не отправляется), ни в UI (события нет).
 //!
 //! ## Сценарий
 //!
@@ -21,13 +31,10 @@
 //! 5. Открыть Alice's `Store` напрямую с диска, прочитать `mls_state[bob_dest]`,
 //!    rebuild `Session::from_snapshot`, взять `state_fingerprint`.
 //! 6. Создать `LinkRequest` с `restore_marker { epoch=real_epoch,
-//!    fingerprint = real_fp XOR 0xFF[0] }` (corrupted) — broadcast'нуть его
-//!    свежим `TcpClient` к B.
-//! 7. Assert B эмитит `SessionDesyncDetected { peer_credential_pk = alice_dest,
-//!    own_epoch = real_epoch, peer_epoch = real_epoch }` в течение таймаута.
-//!
-//! Силитель: B silent на wire (LP НЕ отправляется) — гарантировано
-//! `node.rs:2102-2160` (silent-drop arm).
+//!    fingerprint = real_fp XOR 0xFF[0] }` — broadcast'нуть его свежим
+//!    `TcpClient` к B.
+//! 7. Assert: B НЕ эмитит `SessionDesyncDetected`, и B сохраняет исправную
+//!    persisted-сессию с Alice (её никто не подтолкнул удалить).
 
 use min_identity::ADDRESS_LEN;
 use std::time::Duration;
@@ -406,7 +413,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn restore_lr_with_bad_fingerprint_emits_session_desync_detected() {
+async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
@@ -417,11 +424,12 @@ async fn restore_lr_with_bad_fingerprint_emits_session_desync_detected() {
     let bob_long_term_pub = bob.public().to_bytes();
 
     let alice_db = tmp_db("a");
+    let bob_db = tmp_db("b");
 
     // --- node-B (responder, server) ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let bob_addr = server.local_addr.to_string();
-    let store_b = Store::open(tmp_db("b"), None).unwrap();
+    let store_b = Store::open(&bob_db, None).unwrap();
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
@@ -611,8 +619,8 @@ async fn restore_lr_with_bad_fingerprint_emits_session_desync_detected() {
     drop(store_a_ro);
 
     // 7. Build corrupted restore-LR: epoch правильный, fingerprint XOR'нут.
-    //    Same-epoch + divergent-fingerprint = drift-сигнал
-    //    (link_restore.rs:114-118 → RestoreOutcome::DriftDetected).
+    //    Ровно то, что подделает посторонний: epoch перебирается, fingerprint
+    //    не угадывается — значит доказательства нет и сигнала быть не должно.
     let mut bad_fingerprint = [0u8; 16];
     bad_fingerprint.copy_from_slice(&real_fp.fingerprint);
     bad_fingerprint[0] ^= 0xFF;
@@ -634,7 +642,9 @@ async fn restore_lr_with_bad_fingerprint_emits_session_desync_detected() {
         .await
         .expect("send restore-LR");
 
-    // 9. Assert: bob эмитит SessionDesyncDetected с правильными полями.
+    // 9. Assert: bob МОЛЧИТ. Ждём окна, заведомо большего, чем прежний путь
+    //    (там событие приходило сразу по разбору LR) — и ловим Desync как
+    //    провал теста, а не как ожидаемый результат.
     let desync = async {
         loop {
             match b_rx.recv().await {
@@ -648,31 +658,37 @@ async fn restore_lr_with_bad_fingerprint_emits_session_desync_detected() {
                 Some(BMsg::SecureFailed { reason, .. }) => {
                     panic!("неожиданный SecureFailed: {reason}")
                 }
-                None => panic!("bob coll closed до Desync"),
+                None => break (Vec::new(), 0, 0),
             }
         }
     };
-    let (cred_pk, own_epoch, peer_epoch) = tokio::time::timeout(Duration::from_secs(15), desync)
-        .await
-        .expect("bob SessionDesyncDetected");
+    if let Ok((cred_pk, own_epoch, peer_epoch)) =
+        tokio::time::timeout(Duration::from_secs(5), desync).await
+    {
+        panic!(
+            "неаутентифицированный LR поднял SessionDesyncDetected: peer={} own_epoch={}              peer_epoch={} — это путь к ResetRatchet поверх исправной сессии",
+            hex::encode(&cred_pk),
+            own_epoch,
+            peer_epoch
+        );
+    }
 
-    assert_eq!(
-        cred_pk,
-        alice_dest_hash.to_vec(),
-        "peer_credential_pk = alice's dest_hash (ratchet_session ключует mls_state по peer_dest)",
-    );
-    assert_eq!(
-        own_epoch, real_fp.epoch,
-        "own_epoch = реальный epoch persisted MLS-state'а bob'а"
-    );
-    assert_eq!(
-        peer_epoch, real_fp.epoch,
-        "peer_epoch = epoch из corrupted-marker'а (= real_fp.epoch by construction)",
-    );
-
-    // Shutdown.
+    // Shutdown node-B — освобождает его DB-файл для проверки ниже.
     drop(fake_client);
     cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
     bcoll.abort();
+
+    // 10. И сессия на месте: подсказывать пользователю нечего, удалять нечего.
+    let store_b_ro = Store::open(&bob_db, None).expect("reopen bob store");
+    let row = store_b_ro
+        .mls_state_load(&alice_dest_hash)
+        .expect("mls_state_load")
+        .expect("bob всё ещё держит persisted-сессию с alice");
+    let sess = RatchetSession::from_snapshot(&row.blob).expect("rebuild bob session");
+    assert_eq!(
+        sess.state_fingerprint().epoch,
+        real_fp.epoch,
+        "state bob'а не тронут чужим маркером"
+    );
 }

@@ -557,6 +557,13 @@ impl RatchetRegistry {
     /// expected=persisted_version → защита от rollback. На успех обновляет
     /// persisted_version. Save fail → propagated up; caller возвращает
     /// Err и НЕ broadcast'ит action (save-before-send invariant).
+    ///
+    /// A-S1-RESTORE-SCAN-PREAUTH: вместе с blob'ом пишется его
+    /// `StateFingerprint` — по нему responder находит сессию под restore-LR
+    /// одним индексным SELECT'ом вместо перебора таблицы с расшифровкой
+    /// каждой строки. Write-through здесь, в единственной точке персиста
+    /// established-сессии: индекс не может отстать от blob'а, потому что
+    /// пишется той же транзакцией.
     fn persist_after_op(
         &mut self,
         peer_dest: &[u8; ADDRESS_LEN],
@@ -578,9 +585,18 @@ impl RatchetRegistry {
                 "persist_after_op: not Established".into(),
             ));
         };
+        let fp = session.state_fingerprint();
         let blob = session.snapshot().map_err(RatchetSessionError::from)?;
         let new_version = store
-            .mls_state_save_cas(peer_dest, &blob, *persisted_version)
+            .mls_state_save_cas(
+                peer_dest,
+                &blob,
+                *persisted_version,
+                Some(min_store::mls_state::MlsStateIndex {
+                    epoch: fp.epoch,
+                    fingerprint: fp.fingerprint,
+                }),
+            )
             .map_err(|e| RatchetSessionError::Registry(format!("mls_state_save_cas: {e}")))?;
         *persisted_version = new_version;
         Ok(())

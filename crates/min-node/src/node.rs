@@ -6054,9 +6054,31 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     "LR received");
                                                                 // A-S1 S3b: pre-dispatch для restore-LR. Match-
                                                                 // fast-path (resume без BUNDLE) = carry [A-S1-
-                                                                // resume-fast-path]; v1 = silent-drop на любой
-                                                                // outcome, drift-detect через UI-event. Vanilla
-                                                                // LR (marker=None) → существующий flow.
+                                                                // resume-fast-path]; нет match'а — silent-drop.
+                                                                // Vanilla LR (marker=None) → существующий flow.
+                                                                //
+                                                                // A-S1-RESTORE-SCAN-PREAUTH: адресат проверяется
+                                                                // ЗДЕСЬ, до lookup'а. Раньше первой же работой на
+                                                                // неаутентифицированном LR был перебор mls_state, а
+                                                                // «этот LR вообще не к нам» выяснялось лишь внутри
+                                                                // handle_incoming_link_request — то есть после. Всё
+                                                                // это тело исполняется синхронно в арме `select!`:
+                                                                // пока оно считает, узел не обслуживает ничего.
+                                                                let addressed_to_us = lr.destination_hash
+                                                                    == my_lxmf_dest.hash
+                                                                    || my_propagation_dest
+                                                                        .as_ref()
+                                                                        .is_some_and(|d| {
+                                                                            d.hash == lr.destination_hash
+                                                                        });
+                                                                if !addressed_to_us {
+                                                                    tracing::debug!(?from,
+                                                                        target_hash = %hex::encode(
+                                                                            lr.destination_hash),
+                                                                        "LR не к нашему destination — drop до \
+                                                                         любого lookup'а");
+                                                                    continue;
+                                                                }
                                                                 if let Some(marker) = lr.restore_marker {
                                                                     use crate::link_restore::{
                                                                         resolve_restore_marker, RestoreOutcome,
@@ -6065,27 +6087,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     // await: RestoreOutcome::Match держит
                                                                     // Box<Session> (min_ratchet::Session !Send) —
                                                                     // удержание через .await сделало бы node_loop
-                                                                    // future !Send. peer_dest (16B) = Send.
+                                                                    // future !Send. peer_dest = Send.
+                                                                    let (outcome, scan_cost) =
+                                                                        resolve_restore_marker(&marker, &store);
                                                                     let resume_peer: Option<[u8; ADDRESS_LEN]> =
-                                                                        match resolve_restore_marker(&marker, &store) {
-                                                                            RestoreOutcome::DriftDetected {
-                                                                                peer_credential_pk,
-                                                                                peer_epoch,
-                                                                                own_epoch,
-                                                                            } => {
-                                                                                tracing::info!(
-                                                                                    ?from, peer_epoch, own_epoch,
-                                                                                    "restore-LR drift detected, silent \
-                                                                                     on wire + emit SessionDesyncDetected"
-                                                                                );
-                                                                                emit(&events_tx,
-                                                                                    NodeEvent::SessionDesyncDetected {
-                                                                                        peer_credential_pk,
-                                                                                        own_epoch,
-                                                                                        peer_epoch,
-                                                                                    });
-                                                                                None
-                                                                            }
+                                                                        match outcome {
                                                                             RestoreOutcome::Match {
                                                                                 peer_credential_pk,
                                                                                 ..
@@ -6104,12 +6110,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 }
                                                                             }
                                                                             RestoreOutcome::NoMatch => {
+                                                                                // Никакого UI-события: маркер не
+                                                                                // аутентифицирован, а совпадение
+                                                                                // одного epoch'а раньше называло
+                                                                                // произвольного пира и толкало
+                                                                                // автора к ResetRatchet поверх
+                                                                                // исправной сессии (см. модульную
+                                                                                // документацию link_restore).
                                                                                 tracing::debug!(?from,
                                                                                     "restore-LR no-match — silent drop \
                                                                                      (initiator falls back to vanilla)");
                                                                                 None
                                                                             }
                                                                         };
+                                                                    tracing::trace!(
+                                                                        rows_examined = scan_cost.rows_examined,
+                                                                        blobs_unsealed = scan_cost.blobs_unsealed,
+                                                                        sessions_decoded = scan_cost.sessions_decoded,
+                                                                        "restore-LR lookup cost"
+                                                                    );
                                                                     // RestoreOutcome (Box<Session>) уже dropped —
                                                                     // теперь безопасно await'ить.
                                                                     if let Some(peer_dest) = resume_peer {
