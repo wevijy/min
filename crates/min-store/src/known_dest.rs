@@ -183,6 +183,45 @@ impl Store {
         Ok(prekey.flatten())
     }
 
+    /// `BUNDLE-B-LAZY-PULL`: отметить, что офлайн пре-ключ этого пира нам
+    /// понадобится, — то есть мы собираемся ему писать. Идемпотентно: повторная
+    /// отметка обновляет только время.
+    ///
+    /// Отметка живёт отдельно от строки о пире намеренно (см. миграцию 0023):
+    /// её ставят в момент, когда о пире может быть не известно ещё ничего.
+    pub fn prekey_wanted_mark(&self, dest_hash: [u8; ADDRESS_LEN], now_ms: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO prekey_wanted (dest_hash, marked_at_ms) VALUES (?1, ?2) \
+             ON CONFLICT(dest_hash) DO UPDATE SET marked_at_ms = excluded.marked_at_ms",
+            params![&dest_hash[..], now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// `BUNDLE-B-LAZY-PULL`: стоит ли отметка «нужен офлайн пре-ключ» на этом
+    /// пире. Единственный гейт, пропускающий запрос части Б в эфир.
+    pub fn prekey_wanted_is_set(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<bool> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM prekey_wanted WHERE dest_hash = ?1",
+                params![&dest_hash[..]],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// `BUNDLE-B-LAZY-PULL`: снять отметку. Вызывается при забывании контакта
+    /// (`forget_contact`) — иначе намерение пережило бы удаление собеседника.
+    pub fn prekey_wanted_forget(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<bool> {
+        let removed = self.conn.execute(
+            "DELETE FROM prekey_wanted WHERE dest_hash = ?1",
+            params![&dest_hash[..]],
+        )?;
+        Ok(removed > 0)
+    }
+
     /// ANNOUNCE-A3b: одна запись по `dest_hash`. Нужна там, где адрес уже
     /// известен и грузить всю таблицу (`known_dest_load_all`) незачем: привязка
     /// PQ-бандла случается на каждый новый контакт и должна сохранить путевые
@@ -381,6 +420,37 @@ mod tests {
 
         // Неизвестный dest_hash — тоже None (нет строки).
         assert!(store.known_dest_prekey([9; ADDRESS_LEN]).unwrap().is_none());
+    }
+
+    #[test]
+    fn prekey_wanted_survives_the_bundle_binding_that_replaces_the_row() {
+        // `BUNDLE-B-LAZY-PULL`: отметка ставится ДО того, как о пире хоть что-то
+        // известно (QR несёт один dest_hash), и обязана пережить hybrid-upsert —
+        // тот заменяет строку `known_destinations` целиком. Колонка в этой
+        // таблице обнулялась бы на каждой привязке бандла.
+        let store = Store::open_in_memory().unwrap();
+        let dest = [1u8; ADDRESS_LEN];
+        assert!(!store.prekey_wanted_is_set(dest).unwrap());
+
+        store.prekey_wanted_mark(dest, 1_000).unwrap();
+        assert!(store.prekey_wanted_is_set(dest).unwrap());
+        // Строки о пире всё ещё нет — намерение от неё не зависит.
+        assert!(store.known_dest_get(dest).unwrap().is_none());
+
+        // Пир познакомился: часть А привязана, строка заменена целиком.
+        store
+            .known_dest_upsert(&hybrid_entry(1, 0, 100, None))
+            .unwrap();
+        assert!(
+            store.prekey_wanted_is_set(dest).unwrap(),
+            "привязка бандла стёрла намерение — часть Б не будет запрошена никогда"
+        );
+
+        // Повторная отметка идемпотентна, снятие — одноразово.
+        store.prekey_wanted_mark(dest, 2_000).unwrap();
+        assert!(store.prekey_wanted_forget(dest).unwrap());
+        assert!(!store.prekey_wanted_forget(dest).unwrap());
+        assert!(!store.prekey_wanted_is_set(dest).unwrap());
     }
 
     #[test]

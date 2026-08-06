@@ -212,7 +212,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 22;
+pub const LATEST_SCHEMA_VERSION: i64 = 23;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -374,6 +374,7 @@ impl Store {
                 include_str!("migrations/0021_address_width_cutover.sql"),
             ),
             (22, include_str!("migrations/0022_inbox_msg_hash.sql")),
+            (23, include_str!("migrations/0023_prekey_wanted.sql")),
         ];
         for &(version, sql) in MIGRATIONS {
             if current < version {

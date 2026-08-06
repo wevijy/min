@@ -56,6 +56,12 @@ impl Store {
             "DELETE FROM known_destinations WHERE dest_hash = ?",
             params![peer_hash.as_slice()],
         )?;
+        // `BUNDLE-B-LAZY-PULL`: намерение «мне понадобится его офлайн пре-ключ»
+        // — тоже per-peer состояние, и пережить удаление контакта оно не должно.
+        tx.execute(
+            "DELETE FROM prekey_wanted WHERE dest_hash = ?",
+            params![peer_hash.as_slice()],
+        )?;
         tx.commit()?;
         Ok(ForgetContactStats {
             inbox_deleted,

@@ -33,7 +33,7 @@ use crate::pathfinder::random_tag;
 use crate::pq_bundle_session::{
     bind_verified_part_a, bind_verified_part_b, build_own_part_a, build_own_part_b,
     is_pq_bundle_part_a_payload, is_pq_bundle_part_b_payload, pq_readiness, seal_split_request,
-    BundleBindError, BundlePull, BundlePullPhase, PqReadiness,
+    BundleBindError, BundlePull, BundlePullPhase, PqReadiness, PullIntent,
 };
 use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
@@ -2127,6 +2127,15 @@ pub struct Metrics {
     /// Расхождение с парным счётчиком = RCL потерялся по дороге (он
     /// «выстрелил и забыл», ретраев у него нет).
     pub resource_tx_rejected: AtomicU64,
+    /// `BUNDLE-B-LAZY-PULL`: попытки собрать офлайн-конверт, отклонённые
+    /// ИМЕННО отсутствием пре-ключа адресата (`OfflineDecline::NoPrekey`), а не
+    /// отсутствием ноды или пути к ней.
+    ///
+    /// Это прибор к цене слайса. Без него «офлайн-плечо не сработало»
+    /// неотличимо от «ноды нет», и ноль в отчёте читался бы как «такого не
+    /// бывает», а не как «различить нечем»
+    /// (`feedback_no_instrument_reads_as_coverage`).
+    pub offline_seal_no_prekey: AtomicU64,
 }
 
 impl Metrics {
@@ -2166,6 +2175,7 @@ impl Metrics {
             resource_tx_rejected: self.resource_tx_rejected.load(Ordering::Relaxed),
             resource_tx_started: self.resource_tx_started.load(Ordering::Relaxed),
             resource_tx_readvertised: self.resource_tx_readvertised.load(Ordering::Relaxed),
+            offline_seal_no_prekey: self.offline_seal_no_prekey.load(Ordering::Relaxed),
         }
     }
 }
@@ -2210,6 +2220,8 @@ pub struct MetricsSnapshot {
     pub resource_tx_rejected: u64,
     pub resource_tx_started: u64,
     pub resource_tx_readvertised: u64,
+    /// `BUNDLE-B-LAZY-PULL` (см. одноимённое поле [`Metrics`]).
+    pub offline_seal_no_prekey: u64,
 }
 
 #[derive(Clone)]
@@ -2383,6 +2395,14 @@ impl EventSink {
     }
 
     /// `SIM-FIND-13-S3`: подтяжка доехала — ключи проверены и привязаны.
+    /// `BUNDLE-B-LAZY-PULL`: офлайн-конверт не собрался из-за отсутствия
+    /// пре-ключа адресата — и только из-за него.
+    pub fn note_offline_seal_no_prekey(&self) {
+        self.metrics
+            .offline_seal_no_prekey
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn note_pq_bundle_pull_bound(&self) {
         self.metrics
             .pq_bundle_pull_bound
@@ -3127,8 +3147,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         if let PqReadiness::NeedsBundle(core_pub) =
                                                             pq_readiness(&peer_hash, &path_table, &store)
                                                         {
+                                                            // Мы его приглашаем — значит будем ему писать.
+                                                            let noted = note_prekey_intent(
+                                                                &store, peer_hash, PullIntent::ToSend,
+                                                            );
                                                             initiate_bundle_pull(
-                                                                peer_hash, core_pub, &transport,
+                                                                peer_hash, core_pub,
+                                                                PqBundleWant::Verify, noted,
+                                                                &transport,
                                                                 &mut bundle_pulls, &events_tx,
                                                             )
                                                             .await;
@@ -3159,8 +3185,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 {
                                                     match pq_readiness(&peer, &path_table, &store) {
                                                         PqReadiness::NeedsBundle(core_pub) => {
+                                                            // Придержанная очередь — это наши исходящие.
+                                                            let noted = note_prekey_intent(
+                                                                &store, peer, PullIntent::ToSend,
+                                                            );
                                                             initiate_bundle_pull(
-                                                                peer, core_pub, &transport,
+                                                                peer, core_pub,
+                                                                PqBundleWant::Verify, noted,
+                                                                &transport,
                                                                 &mut bundle_pulls, &events_tx,
                                                             )
                                                             .await;
@@ -3215,8 +3247,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     if let PqReadiness::NeedsBundle(core_pub) =
                                                         pq_readiness(&dest_hash, &path_table, &store)
                                                     {
+                                                        // Fan-out member_block — наше исходящее.
+                                                        let noted = note_prekey_intent(
+                                                            &store, dest_hash, PullIntent::ToSend,
+                                                        );
                                                         initiate_bundle_pull(
-                                                            dest_hash, core_pub, &transport,
+                                                            dest_hash, core_pub,
+                                                            PqBundleWant::Verify, noted,
+                                                            &transport,
                                                             &mut bundle_pulls, &events_tx,
                                                         )
                                                         .await;
@@ -3975,8 +4013,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         // нода? → PQ офлайн-конверт на ноду (fail-closed PQ, НЕ
                                                         // classic opportunistic).
                                                         let target = offline_target(dest, &path_table, &store, &config.propagation);
+                                                        // `BUNDLE-B-LAZY-PULL`: отказ офлайн-плеча теперь
+                                                        // НАЗВАН. Раньше все причины схлопывались в `None`
+                                                        // и наружу выходил один `debug!` «establish не
+                                                        // успел» — по нему нельзя было отличить «ноды нет»
+                                                        // от «пре-ключа нет», а лечения у них разные.
+                                                        if let Err(why) = target.as_ref() {
+                                                            if *why == OfflineDecline::NoPrekey {
+                                                                if let Some(sink) = events_tx.as_ref() {
+                                                                    sink.note_offline_seal_no_prekey();
+                                                                }
+                                                            }
+                                                            info!(
+                                                                peer = %hex::encode(dest),
+                                                                reason = why.as_str(),
+                                                                queued = queue.len(),
+                                                                "офлайн-плечо не собрано — сообщение ждёт прямого пути",
+                                                            );
+                                                        }
                                                         for item in queue {
-                                                            if let Some(t) = target.as_ref() {
+                                                            if let Ok(t) = target.as_ref() {
                                                                 let pushed = try_pq_offline_propagation(
                                                                     item.offline_body(),
                                                                     dest,
@@ -4733,8 +4789,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                         link_registry.note_inbound(
                                                                                             &link_id, clock.now(),
                                                                                         );
+                                                                                        // Нам ПИШУТ. Нужна только
+                                                                                        // личность — сверить
+                                                                                        // подпись; его офлайн
+                                                                                        // пре-ключ здесь не
+                                                                                        // участвует.
+                                                                                        let noted = note_prekey_intent(
+                                                                                            &store, peer,
+                                                                                            PullIntent::ToVerify,
+                                                                                        );
                                                                                         initiate_bundle_pull(
-                                                                                            peer, core, &transport,
+                                                                                            peer, core,
+                                                                                            PqBundleWant::Verify,
+                                                                                            noted, &transport,
                                                                                             &mut bundle_pulls,
                                                                                             &events_tx,
                                                                                         )
@@ -5037,7 +5104,33 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                         // Отправку это не
                                                                                         // задерживает — сессия уже
                                                                                         // поднята выше.
-                                                                                        if is_part_a {
+                                                                                        //
+                                                                                        // `BUNDLE-B-LAZY-PULL`: но
+                                                                                        // «пока пир здесь» — это ответ
+                                                                                        // на вопрос КОГДА, а не КОМУ.
+                                                                                        // Часть Б нужна тому, кто
+                                                                                        // СОБИРАЕТСЯ писать: конверт
+                                                                                        // печатает отправитель, и
+                                                                                        // единственный потребитель
+                                                                                        // хранимого пре-ключа —
+                                                                                        // `offline_target`. Тот, кто
+                                                                                        // подтянул бандл лишь чтобы
+                                                                                        // проверить подпись
+                                                                                        // входящего, платил 4963 Б за
+                                                                                        // байты, которые не прочтёт
+                                                                                        // никогда. Гейт —
+                                                                                        // `prekey_wanted`.
+                                                                                        let prekey_wanted = is_part_a
+                                                                                            && store
+                                                                                                .prekey_wanted_is_set(peer)
+                                                                                                .unwrap_or(false);
+                                                                                        if is_part_a && !prekey_wanted {
+                                                                                            debug!(
+                                                                                                peer = %hex::encode(peer),
+                                                                                                "BUNDLE-B-LAZY-PULL: часть Б не запрошена — писать этому пиру мы не собираемся",
+                                                                                            );
+                                                                                        }
+                                                                                        if prekey_wanted {
                                                                                             if let Some(dk) =
                                                                                                 link_registry
                                                                                                     .derived_key(&link_id)
@@ -5068,6 +5161,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                                     link_id,
                                                                                                     BundlePull {
                                                                                                         peer,
+                                                                                                        want: PqBundleWant::Prekey,
                                                                                                         created_at: now_b,
                                                                                                         phase: BundlePullPhase::AwaitingBundle {
                                                                                                             req_wire: req,
@@ -5782,8 +5876,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         if let PqReadiness::NeedsBundle(core_pub) =
                                                                             pq_readiness(&src, &path_table, &store)
                                                                         {
+                                                                            // Входящее письмо от непроверенного
+                                                                            // отправителя: нужна его подпись, не
+                                                                            // его пре-ключ.
+                                                                            let noted = note_prekey_intent(
+                                                                                &store, src,
+                                                                                PullIntent::ToVerify,
+                                                                            );
                                                                             initiate_bundle_pull(
-                                                                                src, core_pub, &transport,
+                                                                                src, core_pub,
+                                                                                PqBundleWant::Verify, noted,
+                                                                                &transport,
                                                                                 &mut bundle_pulls, &events_tx,
                                                                             )
                                                                             .await;
@@ -6634,6 +6737,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     // поднялся → шлём запрос и переходим в
                                                                     // ожидание Resource'а с ответом.
                                                                     let peer = pull.peer;
+                                                                    let want = pull.want;
                                                                     let created_at = pull.created_at;
                                                                     // A5: LR переносим в новую запись — фаза
                                                                     // сменилась, но пир тот же, и ре-send на его
@@ -6656,6 +6760,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             lp.link_id,
                                                                             BundlePull {
                                                                                 peer,
+                                                                                want,
                                                                                 created_at,
                                                                                 phase: awaiting,
                                                                                 lr_wire,
@@ -6715,9 +6820,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     crate::events::LinkRole::Initiator,
                                                                                 ),
                                                                             );
+                                                                            // `BUNDLE-B-LAZY-PULL`: какую часть
+                                                                            // просит первый запрос, решено при
+                                                                            // старте подтяжки. `Prekey` —
+                                                                            // догон пре-ключа у пира, чья
+                                                                            // личность уже проверена.
                                                                             let payload = seal_split_request(
                                                                                 &peer,
-                                                                                PqBundleWant::Verify,
+                                                                                want,
                                                                                 &link_id,
                                                                                 crate::events::LinkRole::Initiator,
                                                                                 &dk,
@@ -6731,6 +6841,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 link_id,
                                                                                 BundlePull {
                                                                                     peer,
+                                                                                    want,
                                                                                     created_at,
                                                                                     // S3: запрос храним для повтора
                                                                                     // (см. `AwaitingBundle`).
@@ -7123,13 +7234,49 @@ async fn initiate_ratchet_link<T: Transport>(
 /// на X25519+Ed25519, ML-DSA на этом пути не нужен (`plans/announce-redesign.md`
 /// §6.3). Именно поэтому бандл можно тянуть у пира, о котором известны ТОЛЬКО
 /// core-ключи.
+/// `BUNDLE-B-LAZY-PULL`: доказательство, что намерение по этому пиру уже
+/// записано в Store. Сконструировать его умеет только [`note_prekey_intent`],
+/// поэтому новый сайт подтяжки физически не может «забыть» ответить на вопрос
+/// «а зачем мы тянем» — тип не даст скомпилироваться
+/// (`feedback_audit_by_class_not_by_site`).
+#[derive(Debug, Clone, Copy)]
+struct IntentNoted(PullIntent);
+
+/// Записать намерение перед подтяжкой бандла. **Синхронно и до любого
+/// `.await`**: `min_store::Store` не `Sync`, и ссылка на него, живущая через
+/// точку ожидания, сделала бы весь `node_loop` не-`Send`.
+///
+/// Отметка ставится ДО идемпотентного выхода из [`initiate_bundle_pull`]: иначе
+/// «уже тянем ради проверки подписи» съело бы намерение «а теперь я сам ему
+/// пишу», и часть Б не приехала бы никогда.
+#[must_use]
+fn note_prekey_intent(
+    store: &min_store::Store,
+    dest_hash: [u8; ADDRESS_LEN],
+    intent: PullIntent,
+) -> IntentNoted {
+    if intent == PullIntent::ToSend {
+        if let Err(e) = store.prekey_wanted_mark(dest_hash, min_store::now_ms()) {
+            warn!(
+                dest = %hex::encode(dest_hash),
+                error = %e,
+                "BUNDLE-B-LAZY-PULL: намерение не сохранено (locked store?) — часть Б приедет при следующей встрече"
+            );
+        }
+    }
+    IntentNoted(intent)
+}
+
 async fn initiate_bundle_pull<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     peer_pub: PublicIdentity,
+    want: PqBundleWant,
+    intent: IntentNoted,
     transport: &T,
     bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     events_tx: &Option<EventSink>,
 ) {
+    let IntentNoted(intent) = intent;
     // Идемпотентность: вторая команда к тому же пиру, пока первая в работе,
     // подняла бы второй Link и вторую передачу 6.9 КБ.
     if bundle_pulls.values().any(|p| p.peer == dest_hash) {
@@ -7148,6 +7295,7 @@ async fn initiate_bundle_pull<T: Transport>(
         link_id,
         BundlePull {
             peer: dest_hash,
+            want,
             created_at: sent_at,
             phase: BundlePullPhase::AwaitingLinkProof(Box::new(built.pending)),
             lr_wire,
@@ -7161,8 +7309,49 @@ async fn initiate_bundle_pull<T: Transport>(
     info!(
         dest = %hex::encode(dest_hash),
         link_id = %hex::encode(link_id),
+        ?want,
+        ?intent,
         "A3b: PQ-bundle pull → direct-Link initiated"
     );
+}
+
+/// `BUNDLE-B-LAZY-PULL`: мы собираемся писать этому пиру — значит его офлайн
+/// пре-ключ понадобится. Отметить намерение и решить, нужен ли догон части Б.
+///
+/// Синхронная половина: всё чтение Store — до первого `.await` вызывающего
+/// (`Store` не `Sync`). `Some` ⇒ пира надо догнать одной частью Б.
+///
+/// **Почему догон стоит на отправке, а не там, где конверт реально
+/// заваривается.** Оба сайта офлайн-плеча — истечение
+/// [`SECURE_SEND_ESTABLISH_TTL`] и hand-off по молчанию после
+/// `offline_handoff_after_attempts` — срабатывают ровно тогда, когда адресат
+/// УЖЕ недостижим: первый по определению (сессия не поднялась за окно), второй
+/// по симптому (ACK'ов нет). Подтягивать в тот момент не у кого, и попытка была
+/// бы театром. Здесь пир достижим ровно настолько, насколько достижим адресат
+/// нашего сообщения.
+///
+/// **Случай, ради которого догон существует** — самый частый на телефоне: нам
+/// написали первыми, мы подтянули бандл лишь чтобы проверить подпись
+/// ([`PullIntent::ToVerify`] ⇒ часть Б не просили), а теперь отвечаем сами.
+/// Обычный триггер подтяжки при этом молчит — пир уже `Bound`, `pq_readiness`
+/// не вернёт `NeedsBundle` никогда, — и без догона офлайн-конверт такому
+/// собеседнику не собрался бы вовсе.
+fn plan_prekey_top_up(
+    dest_hash: [u8; ADDRESS_LEN],
+    store: &min_store::Store,
+    path_table: &PathTable,
+    noted: IntentNoted,
+) -> Option<(PublicIdentity, IntentNoted)> {
+    if store.known_dest_prekey(dest_hash).ok().flatten().is_some() {
+        // Ключ уже есть — догонять нечего.
+        return None;
+    }
+    // Личность ещё не проверена ⇒ часть Б просить НЕЛЬЗЯ: `verify` требует
+    // привязанную личность и вернёт `PeerNotBound`. Её принесёт обычная
+    // подтяжка (`begin_secure_establish` → `NeedsBundle`) — намерение к тому
+    // моменту уже отмечено, и часть Б приедет тем же Link'ом, что часть А.
+    let bound_pub = crate::pq_bundle_session::bound_identity(&dest_hash, path_table, Some(store))?;
+    Some((bound_pub, noted))
 }
 
 /// Чем закончилась попытка начать secure-сессию ([`begin_secure_establish`]).
@@ -7249,7 +7438,19 @@ async fn begin_secure_establish<T: Transport>(
                 dest = %hex::encode(dest_hash),
                 "A4: личность пира не проверена — сперва PQ-бандл, handshake после"
             );
-            initiate_bundle_pull(dest_hash, core_pub, transport, bundle_pulls, events_tx).await;
+            // Подъём secure-сессии затевается ради отправки ⇒ пре-ключ
+            // адресата понадобится, когда он уйдёт в офлайн.
+            let noted = note_prekey_intent(store, dest_hash, PullIntent::ToSend);
+            initiate_bundle_pull(
+                dest_hash,
+                core_pub,
+                PqBundleWant::Verify,
+                noted,
+                transport,
+                bundle_pulls,
+                events_tx,
+            )
+            .await;
             SecureEstablishStart::BundlePull
         }
         PqReadiness::Unknown => SecureEstablishStart::Unknown,
@@ -7609,9 +7810,40 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         warn!(error = %e, outbox_id, "P1b: promote_to_in_flight failed");
     }
 
+    // 1b. `BUNDLE-B-LAZY-PULL`: отправка — то самое осознанное действие, после
+    //     которого офлайн пре-ключ адресата станет нужен. Отмечаем намерение и
+    //     (если личность уже проверена, а ключа нет) догоняем часть Б, пока
+    //     адресат достижим. Стоит ДО ветвления на established/queued: в первой
+    //     ветке `begin_secure_establish` не вызывается вовсе, и пир, которому мы
+    //     отвечаем на его же сообщение, остался бы без пре-ключа навсегда.
+    let noted = note_prekey_intent(&store, recipient_hash, PullIntent::ToSend);
+
     // 2. Established уже сейчас → secure-send немедленно (тот же путь, что P1a
     //    opt-in SendLxmfSecure).
     if registry.is_established(&recipient_hash) {
+        // `BUNDLE-B-LAZY-PULL`: догон части Б живёт ИМЕННО в этой ветке.
+        //
+        // Здесь сессия уже поднята ⇒ (а) пир доказанно на связи, (б) отдельный
+        // Link под часть Б ни с чем не конкурирует. В ветке ниже handshake
+        // только начинается, и вторая подтяжка делила бы с ним эфир — а
+        // случай, ради которого догон нужен, именно этот: нам написали первыми,
+        // мы подтянули бандл лишь ради подписи (`ToVerify`), и теперь отвечаем.
+        // У непроверенного пира подтяжку и часть Б обеспечит
+        // `begin_secure_establish` по общему пути.
+        if let Some((bound_pub, noted)) =
+            plan_prekey_top_up(recipient_hash, &store, path_table, noted)
+        {
+            initiate_bundle_pull(
+                recipient_hash,
+                bound_pub,
+                PqBundleWant::Prekey,
+                noted,
+                transport,
+                bundle_pulls,
+                events_tx,
+            )
+            .await;
+        }
         return handle_send_secure(
             clock,
             send_id,
@@ -7874,8 +8106,24 @@ async fn delivery_tick<T: Transport>(
         {
             // Читаем всё до `.await` (Store не `Sync`); обе функции отдают
             // owned-данные.
-            let handoff = offline_target(row.dest_hash, path_table, &store, propagation_cfg)
-                .zip(load_queued_message(&store, row.id));
+            let target = offline_target(row.dest_hash, path_table, &store, propagation_cfg);
+            if let Err(why) = &target {
+                // `BUNDLE-B-LAZY-PULL`: тот же различитель, что и на
+                // establish-таймауте. `debug!`, а не `info!`: сюда мы попадаем
+                // на КАЖДОМ delivery-тике, пока строка жива.
+                if *why == OfflineDecline::NoPrekey {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_offline_seal_no_prekey();
+                    }
+                }
+                tracing::debug!(
+                    outbox_id = row.id,
+                    peer = %hex::encode(row.dest_hash),
+                    reason = why.as_str(),
+                    "hand-off на propagation-ноду не собран — строка остаётся в очереди",
+                );
+            }
+            let handoff = target.ok().zip(load_queued_message(&store, row.id));
             if let Some((target, msg)) = handoff {
                 let pushed = try_pq_offline_propagation(
                     msg.offline_body(),
@@ -9331,7 +9579,21 @@ async fn handle_command<T: Transport>(
                 });
             match peer_pub {
                 Some(p) => {
-                    initiate_bundle_pull(dest_hash, p, transport, bundle_pulls, events_tx).await
+                    // Явная команда «дай мне ключи этого пира» = осознанное
+                    // действие пользователя (QR/NFC/«добавить в контакты»,
+                    // `meet_over_air` в сценах). Полный комплект, включая
+                    // часть Б.
+                    let noted = note_prekey_intent(store, dest_hash, PullIntent::ToSend);
+                    initiate_bundle_pull(
+                        dest_hash,
+                        p,
+                        PqBundleWant::Verify,
+                        noted,
+                        transport,
+                        bundle_pulls,
+                        events_tx,
+                    )
+                    .await
                 }
                 None => {
                     warn!(
@@ -9403,11 +9665,32 @@ async fn handle_command<T: Transport>(
             if !had_path {
                 broadcast_path_request(dest_hash, transport).await;
             }
+            // `BUNDLE-B-LAZY-PULL`: добавление в контакты — то самое осознанное
+            // действие, ради которого офлайн пре-ключ и нужен. Отмечаем
+            // намерение здесь; часть Б приедет либо сразу (личность уже
+            // проверена ⇒ догон), либо прицепом к первой подтяжке бандла.
+            // Кнопки «подтянуть ключ» в UI нет намеренно: смысл действия —
+            // «это мой собеседник», а не «скачай 4963 байта».
+            let noted = note_prekey_intent(store, dest_hash, PullIntent::ToSend);
+            if let Some((bound_pub, noted)) =
+                plan_prekey_top_up(dest_hash, store, path_table, noted)
+            {
+                initiate_bundle_pull(
+                    dest_hash,
+                    bound_pub,
+                    PqBundleWant::Prekey,
+                    noted,
+                    transport,
+                    bundle_pulls,
+                    events_tx,
+                )
+                .await;
+            }
             info!(
                 dest = %hex::encode(dest_hash),
                 announce_receivers = n_ann,
                 had_path,
-                "ResolveContact: self-announce + (MISS) PathRequest broadcast"
+                "ResolveContact: self-announce + (MISS) PathRequest broadcast + prekey intent"
             );
         }
         NodeCommand::SendLxmfSecure { .. } => {
@@ -10601,6 +10884,7 @@ async fn drive_pending_path<T: Transport>(
 /// у пира, с которым сессия есть (`PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`).
 /// Разойдясь, две копии дали бы «офлайн-плечо работает только с одной стороны»,
 /// и различие пряталось бы в порядке фолбэков lookup'а.
+#[derive(Debug)]
 struct OfflineTarget {
     node_hash: [u8; ADDRESS_LEN],
     node_identity: PublicIdentity,
@@ -10616,31 +10900,75 @@ struct OfflineTarget {
     node_stamp_cost: Option<u32>,
 }
 
+/// Почему офлайн-плечо не собралось.
+///
+/// До `BUNDLE-B-LAZY-PULL` все причины схлопывались в один `None`, и снаружи
+/// они выглядели одинаково: сообщение осталось в очереди, в логе — `debug!` без
+/// причины. Разложение понадобилось потому, что ленивая подтяжка части Б
+/// добавила НОВУЮ причину ([`Self::NoPrekey`]), и её нельзя путать с
+/// «нода не настроена»: первая — осознанная цена слайса, вторая — конфиг.
+/// Нерасщеплённый счётчик не отвечает ни на один из двух вопросов
+/// (`feedback_split_the_counter_before_reading_code`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfflineDecline {
+    /// Propagation-нода не настроена либо совпала с адресатом.
+    NoNode,
+    /// Нода настроена, но пути к ней сейчас нет.
+    NodeUnreachable,
+    /// `PKT-F10d` G6: нода объявила в визитке, что почту не хранит.
+    NodeDeclines,
+    /// Об адресате не известно даже X25519-ключа.
+    RecipientUnknown,
+    /// **Цена `BUNDLE-B-LAZY-PULL`, названная явно.** Личность адресата
+    /// проверена, а офлайн пре-ключа нет: часть Б мы у него не просили (писать
+    /// не собирались) либо не успели до его ухода. Запечатать нечем.
+    ///
+    /// Сообщение при этом НЕ теряется: строка остаётся в долговременной
+    /// очереди и уедет прямым путём, когда адресат вернётся (`MSGR-DELIVERY`).
+    /// Отложена именно доставка, а не выброшено письмо.
+    NoPrekey,
+}
+
+impl OfflineDecline {
+    /// Короткая причина для лога — стабильная строка, по которой отказ можно
+    /// грепать, не разбирая структуру.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NoNode => "propagation-нода не настроена",
+            Self::NodeUnreachable => "пути к propagation-ноде нет",
+            Self::NodeDeclines => "нода объявила propagation выключенным",
+            Self::RecipientUnknown => "об адресате не известно ключей",
+            Self::NoPrekey => "офлайн пре-ключа адресата нет (часть Б не тянули)",
+        }
+    }
+}
+
 /// Собрать пререквизиты (mirror `drive_pending_path` lookup): `node_pub` из
 /// `path_table`, `recipient_pub` из `path_table` ЛИБО `known_destinations`
 /// (hybrid или core-only — classic-seal'у нужен лишь X25519 pub), пре-ключ из
-/// `known_dest_prekey` (P3-C.1). `None` = запечатать нечем либо заливать
+/// `known_dest_prekey` (P3-C.1). `Err` = запечатать нечем либо заливать
 /// некуда: caller обязан оставить сообщение на прямом пути, а не терять.
 fn offline_target(
     dest: [u8; ADDRESS_LEN],
     path_table: &PathTable,
     store: &min_store::Store,
     propagation_cfg: &crate::config::PropagationConfig,
-) -> Option<OfflineTarget> {
+) -> Result<OfflineTarget, OfflineDecline> {
     // Нода, совпавшая с адресатом, — не нода: сообщение уехало бы само себе.
-    let node_hash = propagation_cfg.node_dest().filter(|h| *h != dest)?;
-    let node_entry = path_table.get(&node_hash)?;
+    let node_hash = propagation_cfg
+        .node_dest()
+        .filter(|h| *h != dest)
+        .ok_or(OfflineDecline::NoNode)?;
+    let node_entry = path_table
+        .get(&node_hash)
+        .ok_or(OfflineDecline::NodeUnreachable)?;
     let node_identity = node_entry.public_identity.clone();
     // `PKT-F10d` G6: узел мог объявить, что почту не хранит. Заливать в такой
     // — тратить и эфир, и секунды PoW на заведомый отказ.
     let node_pn = crate::pn_announce::decode(&node_entry.app_data);
     if let Some(pn) = &node_pn {
         if !pn.enabled {
-            tracing::info!(
-                node = %hex::encode(node_hash),
-                "PKT-F10d G6: узел объявил propagation выключенным — офлайн-плечо не используем"
-            );
-            return None;
+            return Err(OfflineDecline::NodeDeclines);
         }
     }
     let recipient_pub = path_table
@@ -10655,12 +10983,15 @@ fn offline_target(
                         min_identity::PublicIdentity::from_stored_bytes(&kd.identity_pub).ok()
                     })
             })
-        })?;
-    let recipient_ek =
-        store.known_dest_prekey(dest).ok().flatten().and_then(|v| {
-            <[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN]>::try_from(v.as_slice()).ok()
-        })?;
-    Some(OfflineTarget {
+        })
+        .ok_or(OfflineDecline::RecipientUnknown)?;
+    let recipient_ek = store
+        .known_dest_prekey(dest)
+        .ok()
+        .flatten()
+        .and_then(|v| <[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN]>::try_from(v.as_slice()).ok())
+        .ok_or(OfflineDecline::NoPrekey)?;
+    Ok(OfflineTarget {
         node_hash,
         node_identity,
         recipient_pub,
@@ -13339,12 +13670,90 @@ mod tests {
         );
     }
 
+    /// `BUNDLE-B-LAZY-PULL`: решение «догонять ли часть Б перед отправкой».
+    ///
+    /// Три входа — три разных ответа, и их нельзя схлопывать: «ключ уже есть»
+    /// и «личность ещё не проверена» оба дают `None`, но по противоположным
+    /// причинам, и во втором случае намерение обязано остаться записанным —
+    /// иначе обычная подтяжка приедет без части Б.
+    #[test]
+    fn top_up_is_planned_only_for_a_bound_peer_whose_prekey_is_missing() {
+        use super::{note_prekey_intent, plan_prekey_top_up, PullIntent};
+        use min_identity::{Destination, PrivateIdentity, PublicIdentity};
+        use min_path::{PathEntry, PathTable};
+
+        let peer = PrivateIdentity::generate();
+        let peer_pub = peer.public();
+        let dest = Destination::single_input(&peer_pub, "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let store = min_store::Store::open_in_memory().unwrap();
+        let noted = |s: &min_store::Store| note_prekey_intent(s, dest, PullIntent::ToSend);
+
+        // (1) Личность не проверена (core-only): часть Б просить нельзя —
+        // `verify` вернул бы `PeerNotBound`. Но намерение записано, и его
+        // подхватит подтяжка части А.
+        let core = PublicIdentity::from_bytes(&peer_pub.to_bytes()).unwrap();
+        assert!(!core.is_pq_bound());
+        let mut core_only = PathTable::new();
+        core_only.seed(
+            dest,
+            PathEntry {
+                public_identity: core,
+                hops: 0,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let n = noted(&store);
+        assert!(plan_prekey_top_up(dest, &store, &core_only, n).is_none());
+        assert!(
+            store.prekey_wanted_is_set(dest).unwrap(),
+            "намерение обязано пережить отказ от догона — иначе часть Б не \
+             приедет и с обычной подтяжкой"
+        );
+
+        // (2) Личность проверена, пре-ключа нет — ровно тот случай, ради
+        // которого догон существует: нам написали первыми, бандл тянули
+        // `ToVerify`, теперь отвечаем сами.
+        let mut bound = PathTable::new();
+        bound.seed(
+            dest,
+            PathEntry {
+                public_identity: peer_pub.clone(),
+                hops: 0,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let n = noted(&store);
+        assert!(plan_prekey_top_up(dest, &store, &bound, n).is_some());
+
+        // (3) Ключ уже есть — догонять нечего, второй Link не поднимаем.
+        store
+            .known_dest_upsert(&min_store::known_dest::KnownDest {
+                dest_hash: dest,
+                identity_pub: peer_pub.stored_bytes(),
+                next_hop: None,
+                hops: 0,
+                last_seen_ms: 0,
+                mlkem_prekey: Some(vec![0x5Au8; min_ratchet::pqxdh::MLKEM1024_EK_LEN]),
+            })
+            .unwrap();
+        let n = noted(&store);
+        assert!(plan_prekey_top_up(dest, &store, &bound, n).is_none());
+    }
+
     /// `PKT-F10d` **G6**: узел, объявивший «почту не храню», перестаёт быть
     /// офлайн-целью. До G6 сказать это было нечем, и клиент грузил бы в него
     /// до тайм-аута.
     #[test]
     fn node_that_announced_propagation_off_is_not_an_offline_target() {
-        use super::offline_target;
+        use super::{offline_target, OfflineDecline};
         use min_identity::{Destination, PrivateIdentity};
         use min_path::{PathEntry, PathTable};
 
@@ -13376,20 +13785,42 @@ mod tests {
             node_prop,
             entry(crate::pn_announce::encode(false, 1, 10, "c")),
         );
-        assert!(
-            offline_target(peer_dest, &off, &store, &cfg).is_none(),
+        assert_eq!(
+            offline_target(peer_dest, &off, &store, &cfg).unwrap_err(),
+            OfflineDecline::NodeDeclines,
             "узел сказал, что не пропагирует — заливать туда нечего"
         );
 
         // Контроль: тот же узел с `enabled = true` отваливается уже по
         // ДРУГОЙ причине (нет пре-ключа получателя), а не по этой, — то есть
-        // предыдущий `None` дал именно флаг, а не общая недостача данных.
+        // предыдущий отказ дал именно флаг, а не общая недостача данных.
+        // `BUNDLE-B-LAZY-PULL`: раньше обе ветки возвращали неразличимый
+        // `None`, и «по другой причине» держалось на комментарии; теперь
+        // различие проверяемо.
         let mut on = PathTable::new();
         on.seed(
             node_prop,
             entry(crate::pn_announce::encode(true, 1, 10, "c")),
         );
-        assert!(offline_target(peer_dest, &on, &store, &cfg).is_none());
+        // Адресата кладём в таблицу явно: иначе отказ наступил бы РАНЬШЕ, на
+        // `RecipientUnknown`, и контроль доказывал бы не то. Прежний
+        // комментарий «отваливается по другой причине (нет пре-ключа)» был
+        // именно этой ошибкой — неразличимый `None` её и прятал.
+        on.seed(
+            peer_dest,
+            PathEntry {
+                public_identity: peer.public(),
+                hops: 0,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        assert_eq!(
+            offline_target(peer_dest, &on, &store, &cfg).unwrap_err(),
+            OfflineDecline::NoPrekey
+        );
     }
 
     /// `PKT-F10d` **G6**: цену штампа задаёт УЗЕЛ своей визиткой, а не наш

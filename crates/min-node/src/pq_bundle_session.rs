@@ -94,11 +94,40 @@ pub const PQ_BUNDLE_PULL_TTL: Duration = Duration::from_secs(30);
 /// −30..45% кадров, то есть цена такого хвоста уже измерена и приемлема.
 pub const PQ_BUNDLE_PULL_HARD_TTL: Duration = Duration::from_secs(120);
 
+/// `BUNDLE-B-LAZY-PULL`: **зачем** мы тянем бандл — и, следовательно, нужна ли
+/// нам часть Б.
+///
+/// Различитель не косметический: офлайн-конверт запечатывает ОТПРАВИТЕЛЬ, и
+/// единственный потребитель хранимого пре-ключа — `offline_target`
+/// (`known_dest_prekey`). Сторона, которой бандл нужен лишь чтобы проверить
+/// подпись входящего (`lxmf_source_hash` выводится из полной identity), не
+/// использует пре-ключ ни одним байтом — и до этой правки платила за него
+/// [`min_ratchet::pq_bundle::PQ_BUNDLE_PART_B_WIRE_LEN`] = 4963 Б на каждое
+/// знакомство.
+///
+/// Аргумент обязателен у [`crate::node`]-вызовов намеренно: пусть новый сайт
+/// подтяжки перечисляет компилятор, а не ревьюер (`feedback_audit_by_class_not_by_site`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullIntent {
+    /// Мы собираемся ЭТОМУ пиру писать: отправка, приглашение в группу,
+    /// придержанная очередь, явное добавление в контакты. Пре-ключ понадобится,
+    /// когда он уйдёт в офлайн, — а тянуть его можно только пока он здесь.
+    ToSend,
+    /// Нам нужна только его личность — проверить подпись уже пришедшего от него
+    /// пакета. Часть Б в этой роли не участвует.
+    ToVerify,
+}
+
 /// Одна идущая подтяжка бандла, keyed по `link_id` в `node_loop`.
 pub struct BundlePull {
     /// Чей бандл ждём. Этот адрес и будет назван в `PqBundle::verify` —
     /// принять «бандл вообще» API не даёт.
     pub peer: [u8; ADDRESS_LEN],
+    /// Какую часть просит ПЕРВЫЙ запрос этой подтяжки. `Verify` — обычный путь
+    /// первого контакта (часть А, за ней по гейту часть Б); `Prekey` — догон
+    /// пре-ключа у пира, чья личность уже проверена (`BUNDLE-B-LAZY-PULL`:
+    /// отвечавший выучил личность без части Б, а потом сам решил написать).
+    pub want: PqBundleWant,
     pub created_at: tokio::time::Instant,
     pub phase: BundlePullPhase,
     /// ANNOUNCE-A5: сохранённый `LinkRequest` подтяжки — чтобы ре-слать его на
@@ -607,6 +636,7 @@ mod tests {
         let t0 = tokio::time::Instant::now();
         let mut pull = BundlePull {
             peer: [0x11; ADDRESS_LEN],
+            want: PqBundleWant::Verify,
             created_at: t0,
             phase: BundlePullPhase::AwaitingBundle {
                 req_wire: vec![0xC2],
