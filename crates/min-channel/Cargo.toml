@@ -10,14 +10,19 @@ authors.workspace = true
 [dependencies]
 min-packet = { path = "../min-packet" }
 thiserror = { workspace = true }
-# bzip2 0.6 → backend `libbz2-rs-sys` (PURE-RUST порт libbz2, НЕ
+# bzip2 → backend `libbz2-rs-sys` (PURE-RUST порт libbz2, НЕ
 # C `bzip2-sys`; verified `cargo tree`). Таргетит bit-parity с C
 # libbz2; байт-идентичность с python-rns `bz2.compress` level-9
-# ЭМПИРИЧЕСКИ доказана golden-red-line (`buffer_compat.rs` 6/6).
+# ЭМПИРИЧЕСКИ доказана golden-red-line (`buffer_compat.rs`).
 # Pure-Rust ⇒ ноль C-toolchain/NDK (важно для Android cross-compile).
-# Гарантия = «порт + golden-gate», hardening-рычаг (pin/корпус) =
-# carry [RNS-C2-S4a]. User-решение 2026-05-17: оставить pure-Rust.
-bzip2 = "0.6"
+# User-решение 2026-05-17: оставить pure-Rust.
+#
+# ВЕРСИЯ ЗАПИНЕНА ТОЧНО (`=`), прецедент `uniffi = "=0.31.1"`:
+# байт-идентичность здесь — СВОЙСТВО КОНКРЕТНОЙ СБОРКИ компрессора, а не
+# контракт его semver'а. При caret-требовании гарантию держал бы только
+# `Cargo.lock`, и первый же `cargo update` мог тихо увести выход
+# компрессии, не сломав ни одного типа. [RNS-C2-S4a]
+bzip2 = "=0.6.1"
 
 [dev-dependencies]
 hex = { workspace = true }
