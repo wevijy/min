@@ -34,3 +34,7 @@ __pycache__/
 *.apk
 *.idsig
 *.zip
+
+# understand-anything: локальные данные графа знаний + токен дашборда.
+# Токен — креденшл (UNDERSTAND_ACCESS_TOKEN), в git ему не место.
+.ua/
