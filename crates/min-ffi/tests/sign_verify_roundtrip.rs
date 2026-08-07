@@ -9,7 +9,8 @@
 //! Без BLE/Android-зависимостей — pure Rust, чтобы workspace-gate ловил
 //! регрессии до Android-сборки.
 
-use min_ffi::{identity_verify_ble_auth, FfiError, NodeApi};
+use min_ffi::{identity_verify_ble_auth, BleIdentityBinding, FfiError, NodeApi};
+use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -163,7 +164,149 @@ fn ble_auth_identity_hash_recompute_matches() {
     let recomputed_hex = hex::encode(&digest[..min_identity::ADDRESS_LEN]);
     assert_eq!(
         claimed_hash_hex, recomputed_hex,
-        "identity_hash must be SHA256(x25519_pub || ed25519_pub || mldsa65_pub)[:16]"
+        "identity_hash must be SHA256(x25519_pub || ed25519_pub || mldsa65_pub)[:ADDRESS_LEN]"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ─────────── BLE-AUTH-HASH-PQ-MISMATCH: привязка адреса к паре ключей ───────────
+//
+// Подпись (выше) отвечает «пир владеет этой парой». Здесь — второй, независимый
+// вопрос: «принадлежит ли пара объявленному адресу». Раньше на него отвечал
+// Kotlin формулой `SHA256(x‖ed)`, которая адресом не является (класс A1), и
+// потому central отвергал ЛЮБОГО пира.
+
+/// Запомнить пира так, как это делает `bind_bundle_part_a`: PQ-bound строка в
+/// `known_destinations` того самого store'а, который откроет FFI-метод.
+fn remember_peer(dir: &std::path::Path, identity: &str, hybrid: &[u8], hash: [u8; ADDRESS_LEN]) {
+    let db = dir.join(identity).join("messages.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let store = min_store::Store::open(&db, Some([0xa1u8; 32])).unwrap();
+    store
+        .known_dest_upsert(&min_store::known_dest::KnownDest {
+            dest_hash: hash,
+            identity_pub: hybrid.to_vec(),
+            next_hop: None,
+            hops: 0,
+            last_seen_ms: 0,
+            mlkem_prekey: None,
+        })
+        .unwrap();
+}
+
+/// Завести вторую identity в том же `NodeApi` и отдать всё, чем пир
+/// представляется по BLE: (адрес, hybrid-байты, x25519, ed25519).
+fn peer_material(api: &NodeApi, name: &str) -> ([u8; ADDRESS_LEN], Vec<u8>, Vec<u8>, Vec<u8>) {
+    api.identity_create(name.to_string(), false, false)
+        .expect("peer identity");
+    let info = api.identity_load(name.to_string()).unwrap();
+    let keys = api.identity_public_keys(name.to_string()).unwrap();
+    let hybrid = hex::decode(&info.hybrid_identity_hex).unwrap();
+    let mut hash = [0u8; ADDRESS_LEN];
+    hash.copy_from_slice(&hex::decode(&info.identity_hash_hex).unwrap());
+    (hash, hybrid, keys.x25519_pub, keys.ed25519_pub)
+}
+
+#[test]
+fn ble_binding_known_peer_with_swapped_keypair_is_rejected() {
+    // Дефект в чистом виде: атакующий предъявляет СВОЮ пару ключей под чужим,
+    // известным нам адресом. Верной подписью он владеет (пара его собственная),
+    // поэтому шаг `identity_verify_ble_auth` его пропустит — отвергнуть обязана
+    // именно привязка.
+    let (api, me, _x, _ed, dir) = fresh_api_with_identity("swap");
+    let (victim_hash, victim_hybrid, _vx, _ved) = peer_material(&api, "victim");
+    let (_ahash, _ahybrid, attacker_x, attacker_ed) = peer_material(&api, "attacker");
+    remember_peer(&dir, &me, &victim_hybrid, victim_hash);
+
+    let verdict = api
+        .ble_identity_binding(me, hex::encode(victim_hash), attacker_ed, attacker_x)
+        .expect("binding");
+    assert_eq!(
+        verdict,
+        BleIdentityBinding::Mismatch,
+        "чужая пара под известным адресом обязана быть отвергнута"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn ble_binding_known_peer_with_own_keys_verifies() {
+    // Контрольная рука к тесту выше. Без неё `Mismatch` не доказывал бы ничего:
+    // проверка, отвергающая всех подряд, — ровно тот дефект, который мы чиним.
+    let (api, me, _x, _ed, dir) = fresh_api_with_identity("verified");
+    let (peer_hash, peer_hybrid, peer_x, peer_ed) = peer_material(&api, "peer");
+    remember_peer(&dir, &me, &peer_hybrid, peer_hash);
+
+    let verdict = api
+        .ble_identity_binding(me, hex::encode(peer_hash), peer_ed, peer_x)
+        .expect("binding");
+    assert_eq!(
+        verdict,
+        BleIdentityBinding::Verified,
+        "своя пара под своим адресом обязана проходить"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn ble_binding_stranger_is_unknown_peer_and_never_verified() {
+    // Вариант B: незнакомца сверять НЕ с чем, и это отдельный исход. Двузначный
+    // ответ позволил бы вызывающему прочитать его как «ок» — та самая ошибка.
+    let (api, me, _x, _ed, dir) = fresh_api_with_identity("stranger");
+    let (stranger_hash, _hybrid, stranger_x, stranger_ed) = peer_material(&api, "stranger");
+    // Намеренно НЕ зовём remember_peer: пир нам не знаком.
+
+    let verdict = api
+        .ble_identity_binding(me, hex::encode(stranger_hash), stranger_ed, stranger_x)
+        .expect("binding");
+    assert_eq!(verdict, BleIdentityBinding::UnknownPeer);
+    assert_ne!(
+        verdict,
+        BleIdentityBinding::Verified,
+        "«сверять не с чем» не имеет права схлопываться в «проверено»"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn ble_binding_core_only_peer_is_unknown_not_verified() {
+    // Визитка после A5 всегда core-only, и такая строка на диске ЕСТЬ, но
+    // ML-DSA в ней нет ⇒ сверять по-прежнему нечем. Граница варианта B проходит
+    // не по «слышали ли мы пира», а по «есть ли у нас его PQ-ключ».
+    let (api, me, _x, _ed, dir) = fresh_api_with_identity("coreonly");
+    let (peer_hash, peer_hybrid, peer_x, peer_ed) = peer_material(&api, "peer");
+    remember_peer(&dir, &me, &peer_hybrid[..64], peer_hash);
+
+    let verdict = api
+        .ble_identity_binding(me, hex::encode(peer_hash), peer_ed, peer_x)
+        .expect("binding");
+    assert_eq!(
+        verdict,
+        BleIdentityBinding::UnknownPeer,
+        "core-only запись PQ-ключа не даёт — проверять нечем"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn old_kotlin_formula_can_never_match_an_address() {
+    // Механизм дефекта, запиненный числом, а не рассуждением: Kotlin считал
+    // `SHA256(x‖ed)[:ADDRESS_LEN]` и сравнивал с адресом, в который после S8c
+    // входит ещё и ML-DSA. Совпасть эти значения не могут, поэтому central
+    // отвергал ВСЕХ — включая честных пиров. Тест держит эту разницу видимой:
+    // если кто-то вернёт unbound-хеш «для простоты», он упадёт здесь.
+    use sha2::{Digest, Sha256};
+    let (api, _me, _x, _ed, dir) = fresh_api_with_identity("oldformula");
+    let (peer_hash, _hybrid, peer_x, peer_ed) = peer_material(&api, "peer");
+
+    let mut hasher = Sha256::new();
+    hasher.update(&peer_x);
+    hasher.update(&peer_ed);
+    let unbound = hasher.finalize();
+    assert_ne!(
+        &unbound[..ADDRESS_LEN],
+        &peer_hash[..],
+        "SHA256(x‖ed) выглядит адресом, но им не является (класс A1)"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

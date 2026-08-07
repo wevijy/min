@@ -238,10 +238,36 @@ fn lookup_identity(
     store: Option<&min_store::Store>,
 ) -> (Option<PublicIdentity>, Option<PublicIdentity>) {
     let from_ram = path_table.get(dest).map(|e| e.public_identity.clone());
-    let from_disk = store
+    (from_ram, identity_on_disk(dest, store))
+}
+
+/// Дисковая половина [`lookup_identity`] — отдельной функцией, чтобы
+/// disk-only вызывающий не переписывал разбор строки третьей копией.
+fn identity_on_disk(
+    dest: &[u8; ADDRESS_LEN],
+    store: Option<&min_store::Store>,
+) -> Option<PublicIdentity> {
+    store
         .and_then(|s| s.known_dest_get(*dest).ok().flatten())
-        .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok());
-    (from_ram, from_disk)
+        .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok())
+}
+
+/// То же правило, что [`bound_identity`], но по ОДНОМУ диску — для
+/// вызывающих вне `node_loop`'а (FFI), которым in-RAM `PathTable` недоступна.
+///
+/// **Ослабления нет, и это проверено по коду, а не предположено:** bound-identity
+/// попадает на диск в `bind_bundle_part_a` РАНЬШЕ, чем в таблицу
+/// (`known_dest_upsert` стоит перед `path_table.seed`), а тёплый старт наоборот
+/// засевает таблицу из диска (`handlers::warm_path_table`). Диск — тот же
+/// авторитет, а не его подмножество «на всякий случай».
+///
+/// Промах здесь означает «пир незнаком» и обязан вести к ОТКАЗУ в доверии, а
+/// не к его выдаче: вызывающий не имеет права схлопнуть `None` в «ок».
+pub fn bound_identity_on_disk(
+    dest: &[u8; ADDRESS_LEN],
+    store: &min_store::Store,
+) -> Option<PublicIdentity> {
+    bound_of(&None, &identity_on_disk(dest, Some(store)))
 }
 
 fn bound_of(

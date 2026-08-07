@@ -1,9 +1,9 @@
 package org.min.android.service
 
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import org.min.android.AddressWidth
+import uniffi.min_ffi.BleIdentityBinding
 
 /**
  * SEC-BLE: pure-Kotlin state machine для Ed25519 challenge/response
@@ -17,8 +17,9 @@ import org.min.android.AddressWidth
  *   2) [centralOnIdentityClaimed] → 32B nonce, нужно WRITE в AUTH_CHALLENGE
  *   3) Subscribe AUTH_RESPONSE NOTIFY (ДО WRITE — иначе race)
  *   4) NOTIFY response → [centralOnResponse] передаёт `sig||ed_pub||x25519_pub`
- *      → внутри: verify через FFI + sub-check `SHA256(x25519||ed)[:ID_LEN] ==
- *      peerIdHash` → итог `Authed` / `Failed`.
+ *      → внутри ДВА независимых вопроса, оба считает Rust: «владеет ли пир этой
+ *      парой ключей» (Ed25519 verify) и «принадлежит ли пара объявленному
+ *      адресу» ([bindingCallback]) → итог `Authed` / `Failed`.
  *
  * Peripheral (accept connect via GATT-server):
  *   1) Первый [ID_LEN]B WRITE в RX char (legacy handshake) → [peripheralOnIdWrite]
@@ -40,6 +41,17 @@ class BleChallengeStateMachine(
         nonce: ByteArray,
         sig: ByteArray,
     ) -> Boolean,
+    /**
+     * binding callback: (claimed_id_hash_hex, peer_ed, peer_x) → привязка пары
+     * ключей к объявленному адресу. Считает **Rust**
+     * (`NodeApi.bleIdentityBinding`) — у него единственная копия уравнения
+     * адреса и доступ к ML-DSA-ключу пира из store'а. Throws на FFI-ошибке.
+     */
+    private val bindingCallback: (
+        peerIdHashHex: String,
+        peerEd: ByteArray,
+        peerX: ByteArray,
+    ) -> BleIdentityBinding,
     /** own (ed_pub, x25519_pub) — peripheral возвращает в response. */
     private val ownPubKeys: () -> Pair<ByteArray, ByteArray>,
     /** RNG для nonce. Тест может подменить на детерминированный. */
@@ -66,9 +78,9 @@ class BleChallengeStateMachine(
     /**
      * Central: получили AUTH_RESPONSE NOTIFY. Layout: sig(64) || ed_pub(32)
      * || x25519_pub(32) = 128 байт. Возвращает [AuthResult]:
-     * - [AuthResult.Ok] — verify ok И identity_hash совпал → можно subscribe
-     *   TX + write own_id в RX.
-     * - [AuthResult.Reject] — bad length/verify fail/hash mismatch → drop peer.
+     * - [AuthResult.Ok] — подпись валидна; `addressVerified` говорит, удалось ли
+     *   ещё и сверить адрес → можно subscribe TX + write own_id в RX.
+     * - [AuthResult.Reject] — bad length / verify fail / подмена адреса → drop peer.
      */
     fun centralOnResponse(peerIdHashHex: String, response: ByteArray): AuthResult {
         val state = centralStates[peerIdHashHex]
@@ -94,17 +106,36 @@ class BleChallengeStateMachine(
             centralStates[peerIdHashHex] = CentralState.Failed
             return AuthResult.Reject("Ed25519 verify failed")
         }
-        // 2) Sub-check: identity_hash = SHA256(x25519 || ed25519)[:ID_LEN].
-        //    Без этого attacker подсунет свою keypair к чужому id-hash.
-        val recomputedHash = identityHashHex(xPub, edPub)
-        if (recomputedHash != peerIdHashHex.lowercase()) {
+        // 2) Привязка пары ключей к объявленному адресу. Считает Rust: адрес =
+        //    SHA-256(x‖ed‖ML-DSA)[:ADDRESS_LEN], а ML-DSA-ключ пира лежит в
+        //    store'е и по GATT не ездит (1952 Б не влезут, и сборка фрагментов
+        //    ДО аутентификации была бы хуже, чем отсутствие сверки).
+        val binding = try {
+            bindingCallback(peerIdHashHex, edPub, xPub)
+        } catch (t: Throwable) {
             centralStates[peerIdHashHex] = CentralState.Failed
-            return AuthResult.Reject(
-                "identity_hash mismatch: claimed=$peerIdHashHex recomputed=$recomputedHash",
-            )
+            return AuthResult.Reject("binding threw: ${t.message}")
         }
-        centralStates[peerIdHashHex] = CentralState.Authed
-        return AuthResult.Ok
+        return when (binding) {
+            BleIdentityBinding.MISMATCH -> {
+                centralStates[peerIdHashHex] = CentralState.Failed
+                AuthResult.Reject("identity binding mismatch for claimed=$peerIdHashHex")
+            }
+            // Знакомый пир доказал владение адресом.
+            BleIdentityBinding.VERIFIED -> {
+                centralStates[peerIdHashHex] = CentralState.Authed
+                AuthResult.Ok(addressVerified = true)
+            }
+            // PQ-ключа пира у нас нет ⇒ сверять адрес НЕ с чем. Пропускаем с
+            // теми же правами, что у незнакомой визитки (`handle_incoming_announce`):
+            // линк есть, путь пишется, личность закроет бандл. Делать BLE строже
+            // визиток бессмысленно — для той же записи в path-table атакующему
+            // достаточно прислать визитку.
+            BleIdentityBinding.UNKNOWN_PEER -> {
+                centralStates[peerIdHashHex] = CentralState.Authed
+                AuthResult.Ok(addressVerified = false)
+            }
+        }
     }
 
     /**
@@ -200,7 +231,16 @@ class BleChallengeStateMachine(
     }
 
     sealed interface AuthResult {
-        data object Ok : AuthResult
+        /**
+         * Пир прошёл. [addressVerified] — сошёлся ли объявленный адрес с его
+         * ключами: `false` означает «его ML-DSA-ключа у нас пока нет, сверять
+         * было не с чем», а НЕ «сверка провалилась» (это [Reject]).
+         *
+         * Флаг живёт в `Ok`, а не схлопнут в него, намеренно: двузначный ответ
+         * позволил бы вызывающему прочитать «не с чем сверить» как «проверено»
+         * — ровно та ошибка, из-за которой `BLE-AUTH-HASH-PQ-MISMATCH` и возник.
+         */
+        data class Ok(val addressVerified: Boolean) : AuthResult
         data class Reject(val reason: String) : AuthResult
     }
 
@@ -232,31 +272,12 @@ class BleChallengeStateMachine(
             return b
         }
 
-        /**
-         * `SHA-256(x25519_pub || ed25519_pub)[:ID_LEN]` в hex (lowercase).
-         *
-         * ⚠️ Это зеркало **unbound**-варианта `PublicIdentity::hash()`. После
-         * S8c адрес bound-identity считается как
-         * `SHA-256(x25519 || ed25519 || ML-DSA-65_pub)[:ADDRESS_LEN]`, а
-         * ML-DSA-ключа в AUTH_RESPONSE (128 Б: sig‖ed‖x25519) нет ⇒ sub-check
-         * в [centralOnResponse] на живых identity не сойдётся никогда. Ширина
-         * тут приведена в порядок (WIDTH-DRIFT S1), но сам preimage —
-         * отдельный открытый вопрос BLE-протокола, не width-класс.
-         */
-        fun identityHashHex(x25519Pub: ByteArray, ed25519Pub: ByteArray): String {
-            val md = MessageDigest.getInstance("SHA-256")
-            md.update(x25519Pub)
-            md.update(ed25519Pub)
-            val digest = md.digest()
-            return buildString(ID_LEN * 2) {
-                for (i in 0 until ID_LEN) {
-                    val b = digest[i].toInt() and 0xff
-                    append(HEX[b ushr 4])
-                    append(HEX[b and 0x0f])
-                }
-            }
-        }
-
-        private val HEX = "0123456789abcdef".toCharArray()
+        // `identityHashHex` (`SHA-256(x25519‖ed25519)[:ID_LEN]`) удалён вместе с
+        // `BLE-AUTH-HASH-PQ-MISMATCH`. Это была ВТОРАЯ копия уравнения адреса,
+        // причём неверная: после S8c в адрес входит ещё и ML-DSA-ключ, которого
+        // в AUTH_RESPONSE нет. Копия не отставала от оригинала — она никогда с
+        // ним и не совпадала, поэтому central отвергал каждого пира.
+        // Считать адрес на Kotlin-стороне больше нечем и не нужно: единственный
+        // источник — `NodeApi.bleIdentityBinding` (см. [bindingCallback]).
     }
 }

@@ -70,6 +70,9 @@ class BleRadioManager(
         verifyCallback = { peerEd, peerX, nonce, sig ->
             uniffi.min_ffi.identityVerifyBleAuth(peerEd, peerX, nonce, sig)
         },
+        bindingCallback = { peerIdHashHex, peerEd, peerX ->
+            nodeApi.bleIdentityBinding(identityName, peerIdHashHex, peerEd, peerX)
+        },
         ownPubKeys = {
             val keys = nodeApi.identityPublicKeys(identityName)
             keys.ed25519Pub to keys.x25519Pub
@@ -604,6 +607,19 @@ class BleRadioManager(
                 // MTU-негоциация провалилась — работаем на дефолтном MTU,
                 // bogus-значение не кэшируем.
                 Timber.w("BLE central: MTU negotiation failed status=%d", status)
+                // BLE-IDENTITY-CHAR-MTU: на дефолтных 23 Б в READ-ответ влезает
+                // MIN_MTU-1 = 22 Б, а адрес с 2026-08 занимает 24 ⇒ Identity-char
+                // приедет обрезанным и хендшейк умрёт проверкой длины. Раньше
+                // 16 Б влезали всегда, поэтому кода на этот случай нет. Пишем
+                // предупреждение здесь: иначе на железе виден только молчаливый
+                // дисконнект, а причина — на два колбэка раньше.
+                if (maxReadPayload(MIN_MTU) < ID_LEN) {
+                    Timber.w(
+                        "BLE central: дефолтный MTU %d несёт %d Б в READ, а адрес занимает %d — " +
+                            "Identity-char обрежется, хендшейк не пройдёт",
+                        MIN_MTU, maxReadPayload(MIN_MTU), ID_LEN,
+                    )
+                }
             }
             gatt.discoverServices()
         }
@@ -643,6 +659,7 @@ class BleRadioManager(
             @Suppress("DEPRECATION")
             val peerId = characteristic.value ?: return
             if (peerId.size != ID_LEN) {
+                warnIdentityLength(gatt, peerId.size)
                 runCatching { gatt.disconnect() }
                 return
             }
@@ -664,6 +681,7 @@ class BleRadioManager(
                 return
             }
             if (value.size != ID_LEN) {
+                warnIdentityLength(gatt, value.size)
                 runCatching { gatt.disconnect() }
                 return
             }
@@ -791,7 +809,17 @@ class BleRadioManager(
         }
         val peerHex = peerId.toHex()
         when (val r = auth.centralOnResponse(peerHex, payload)) {
-            BleChallengeStateMachine.AuthResult.Ok -> {
+            is BleChallengeStateMachine.AuthResult.Ok -> {
+                if (!r.addressVerified) {
+                    // Не отказ: ML-DSA-ключа пира у нас ещё нет, сверять адрес
+                    // нечем. Права те же, что у незнакомой визитки — личность
+                    // дозакроет PQ-бандл. Логируем, чтобы «непроверенный» не
+                    // выглядел в разборе полётов так же, как «проверенный».
+                    Timber.i(
+                        "BLE central: peer=%s принят БЕЗ сверки адреса (PQ-ключ неизвестен)",
+                        peerHex,
+                    )
+                }
                 pendingChallengeNonce.remove(gatt.device.address)
                 finishCentralHandshake(gatt, peerId)
             }
@@ -804,6 +832,33 @@ class BleRadioManager(
                 pendingChallengeNonce.remove(gatt.device.address)
                 runCatching { gatt.disconnect() }
             }
+        }
+    }
+
+    /**
+     * `BLE-IDENTITY-CHAR-MTU`: объяснить дисконнект, а не просто сделать его.
+     * Обрезка по MTU и «пир прислал мусор» дают одинаковый симптом, но лечатся
+     * по-разному — различаем прямо в сообщении. Без этого на железе видно
+     * только молчаливое «BLE не работает».
+     */
+    @SuppressLint("MissingPermission")
+    private fun warnIdentityLength(gatt: BluetoothGatt, got: Int) {
+        // Дефолт здесь MIN_MTU, а не DEFAULT_MTU: пустой `pendingMtu` означает
+        // «негоциация не прошла», и тогда реально действует ATT-минимум 23.
+        // DEFAULT_MTU (185) — оптимистичный размер фрагментера, для диагностики
+        // обрезки он бы соврал в безопасную сторону.
+        val mtu = pendingMtu[gatt.device.address] ?: MIN_MTU
+        val fits = maxReadPayload(mtu)
+        if (got == fits && fits < ID_LEN) {
+            Timber.w(
+                "BLE central: Identity-char обрезан MTU (%d Б при MTU=%d, нужно %d), addr=%s",
+                got, mtu, ID_LEN, gatt.device.address,
+            )
+        } else {
+            Timber.w(
+                "BLE central: Identity-char длиной %d Б вместо %d (MTU=%d) — disconnect, addr=%s",
+                got, ID_LEN, mtu, gatt.device.address,
+            )
         }
     }
 
@@ -929,5 +984,15 @@ class BleRadioManager(
         const val DEFAULT_MTU = 185 // ble-reticulum BLEFragmenter default
         const val MIN_MTU = 23
         const val MAX_MTU = 517
+
+        /**
+         * Сколько байт значения влезает в один ATT READ-ответ при данном MTU.
+         * `ATT_READ_RSP` = opcode(1) ‖ value, отсюда −1.
+         *
+         * Функцией, а не числом: `BLE-IDENTITY-CHAR-MTU` возник ровно потому,
+         * что «влезает всегда» было верно для 16 байт и молча перестало быть
+         * верным для 24.
+         */
+        fun maxReadPayload(mtu: Int): Int = mtu - 1
     }
 }

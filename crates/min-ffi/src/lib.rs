@@ -715,9 +715,15 @@ fn ble_auth_sig_payload(ed_pub: &[u8; 32], x25519_pub: &[u8; 32], nonce: &[u8]) 
 ///
 /// Возвращает `true` если подпись валидна над
 /// `BLE_AUTH_SIG_DOMAIN || ed_pub || x25519_pub || nonce` (см.
-/// [`ble_auth_sig_payload`]). НЕ выполняет re-derive identity-hash —
-/// это отдельный шаг (`SHA256(x25519 || ed)[:16]`) на Kotlin-стороне:
-/// crypto-границу Rust не пересекает state знаниями о peer-hash.
+/// [`ble_auth_sig_payload`]).
+///
+/// **Отвечает ровно на «пир владеет этой парой ключей» и ни на что больше.**
+/// Привязка пары к объявленному адресу — отдельный вопрос и отдельный вызов,
+/// [`NodeApi::ble_identity_binding`]: она требует store'а, а эта функция
+/// stateless. Раньше здесь стояло обещание, что второй шаг делает Kotlin по
+/// `SHA256(x25519 || ed)[:16]` — **обе половины были ложны** (после `S8c` в
+/// хеш входит ещё и ML-DSA, а ширина 24), и именно этот комментарий держал
+/// `BLE-AUTH-HASH-PQ-MISMATCH` живым: он выглядел спецификацией.
 ///
 /// Ошибки `InvalidArgument` — если длины ключей/sig/nonce не сошлись;
 /// **успешный return `false` =** валидный input, но подпись плохая
@@ -765,6 +771,26 @@ pub fn identity_verify_ble_auth(
 
     let payload = ble_auth_sig_payload(&ed, &xk, &nonce);
     Ok(public.verify(&payload, &sig))
+}
+
+/// Итог сверки объявленного по BLE адреса с парой ключей из `AUTH_RESPONSE`
+/// ([`NodeApi::ble_identity_binding`]).
+///
+/// **Исходов три, а не два, и это часть контракта.** Булев ответ позволил бы
+/// вызывающему схлопнуть «сверять не с чем» в «сверка прошла» — ровно та
+/// ошибка, из-за которой `BLE-AUTH-HASH-PQ-MISMATCH` и появился.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BleIdentityBinding {
+    /// ML-DSA-ключ пира нам известен, и `SHA-256(x‖ed‖mldsa)[:ADDRESS_LEN]`
+    /// сошёлся с объявленным адресом. Пир — тот, за кого себя выдаёт.
+    Verified,
+    /// Проверенной (PQ-bound) identity этого адреса у нас нет ⇒ **сверять не с
+    /// чем**. Не «ок»: пир остаётся непроверенным, права у него те же, что у
+    /// незнакомой визитки (линк есть, путь пишется, личность закроет бандл).
+    UnknownPeer,
+    /// Пир известен, и предъявленная пара ключей адресу НЕ соответствует ⇒
+    /// подмена известного пира. Единственный исход, обязывающий рвать связь.
+    Mismatch,
 }
 
 /// Статус исходящего сообщения для history-readback. Зеркалит Android
@@ -2233,6 +2259,76 @@ impl NodeApi {
         let xk_pub = pub_id.encryption_pub_bytes();
         let payload = ble_auth_sig_payload(&ed_pub, &xk_pub, &nonce);
         Ok(id.sign(&payload).to_vec())
+    }
+
+    /// `BLE-AUTH-HASH-PQ-MISMATCH`: сверить объявленный пиром адрес с парой
+    /// ключей, предъявленной в `AUTH_RESPONSE`.
+    ///
+    /// **Метод, а не свободная функция рядом с [`identity_verify_ble_auth`],
+    /// по необходимости:** сверять адрес можно, только зная ML-DSA-ключ пира,
+    /// а он живёт в store'е — вместе с DEK'ом и именем identity.
+    ///
+    /// Правило то же, что на слое визиток (`handle_incoming_announce`), и это
+    /// не совпадение, а решение: делать BLE строже визиток нечем помочь —
+    /// атакующему для той же записи в path-table достаточно прислать визитку,
+    /// BLE ему не нужен. Знаем PQ-bound identity адреса ⇒ считаем
+    /// `SHA-256(x‖ed‖mldsa)[:ADDRESS_LEN]` от ПРЕДЪЯВЛЕННОЙ пары и требуем
+    /// совпадения. Не знаем ⇒ [`BleIdentityBinding::UnknownPeer`], пир идёт
+    /// дальше непроверенным, личность закроет бандл (A4).
+    ///
+    /// Адрес считается через `PublicIdentity::hash()`, а не своей `sha2`-цепочкой:
+    /// вторая копия уравнения адреса — это то, как `BLE-AUTH-HASH-PQ-MISMATCH`
+    /// и возник (Kotlin считал `SHA256(x‖ed)`, класс A1).
+    ///
+    /// Подпись здесь НЕ проверяется — это шаг [`identity_verify_ble_auth`], и он
+    /// обязателен: без него сверка говорит лишь «адрес и ключи из одного
+    /// комплекта», но не «пир этими ключами владеет».
+    pub fn ble_identity_binding(
+        &self,
+        identity: String,
+        claimed_dest_hash_hex: String,
+        peer_ed25519_pub: Vec<u8>,
+        peer_x25519_pub: Vec<u8>,
+    ) -> Result<BleIdentityBinding, FfiError> {
+        let claimed = parse_dest_hash(&claimed_dest_hash_hex)?;
+        let ed = <[u8; 32]>::try_from(peer_ed25519_pub.as_slice()).map_err(|_| {
+            FfiError::InvalidArgument(format!(
+                "peer_ed25519_pub must be 32 bytes (got {})",
+                peer_ed25519_pub.len()
+            ))
+        })?;
+        let xk = <[u8; 32]>::try_from(peer_x25519_pub.as_slice()).map_err(|_| {
+            FfiError::InvalidArgument(format!(
+                "peer_x25519_pub must be 32 bytes (got {})",
+                peer_x25519_pub.len()
+            ))
+        })?;
+
+        let store = self.open_store(&identity)?;
+        let Some(known) = min_node::pq_bundle_session::bound_identity_on_disk(&claimed, &store)
+        else {
+            return Ok(BleIdentityBinding::UnknownPeer);
+        };
+        // `bound_identity_on_disk` уже отфильтровала по `is_pq_bound`, так что
+        // ветка недостижима. Но паниковать в FFI на инварианте чужого крейта
+        // нельзя, а «нет ключа» честно читается как «сверять не с чем».
+        let Some(mldsa) = known.mldsa_public() else {
+            return Ok(BleIdentityBinding::UnknownPeer);
+        };
+
+        let mut core = [0u8; 64];
+        core[..32].copy_from_slice(&xk);
+        core[32..].copy_from_slice(&ed);
+        // Разбор пары может не пройти (не-canonical точка) — это тоже подмена,
+        // а не «сверять не с чем»: адрес-то объявлен известный.
+        let Ok(candidate) = PublicIdentity::from_core_and_mldsa(&core, mldsa) else {
+            return Ok(BleIdentityBinding::Mismatch);
+        };
+        Ok(if candidate.hash() == claimed {
+            BleIdentityBinding::Verified
+        } else {
+            BleIdentityBinding::Mismatch
+        })
     }
 
     pub fn identity_list(&self) -> Result<Vec<String>, FfiError> {
