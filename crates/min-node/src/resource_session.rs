@@ -313,6 +313,14 @@ impl ResourceLinkState {
                         }
                     }
                     Ok(AssembleOutcome::Corrupt) | Err(_) => {
+                        // `RES-CORRUPT-NO-RCL`: приёмник просто исчезал, а
+                        // отправитель ждал полный бюджет ретрансмитов —
+                        // передача, которая уже никогда не сойдётся, держала
+                        // линк занятым до самого конца. Отказ обязан ехать
+                        // назад: `RESOURCE_RCL` — тот же путь, которым
+                        // получатель сдаётся у RNS (`Resource._rejected()`),
+                        // и на той стороне он уже разобран `on_outgoing_rejected`.
+                        out.sends.push((RESOURCE_RCL_CONTEXT, rh.clone()));
                         self.incoming.remove(&rh);
                     }
                 }
@@ -947,6 +955,57 @@ mod tests {
             *x = (s >> 24) as u8;
         }
         out
+    }
+
+    /// `RES-CORRUPT-NO-RCL`: не сошедшийся приём говорит об этом отправителю.
+    ///
+    /// Сцена — разные ключи Resource-Token'а у сторон: части доезжают и
+    /// собираются, а внутренний decrypt не сходится. Это и есть `Corrupt`.
+    /// До правки приёмник молча исчезал, и отправитель выяснял это только
+    /// исчерпав бюджет ретрансмитов.
+    #[test]
+    fn a_corrupt_assembly_tells_the_sender_instead_of_vanishing() {
+        let mut a = ResourceLinkState::new([0x11u8; 64]);
+        let mut b = ResourceLinkState::new([0x22u8; 64]); // ДРУГОЙ ключ
+        let payload = incompressible(8_000, 0xC0FFEE);
+
+        let (rhash, first) = a
+            .start_send(&payload, &[0x7; 4], &[0x9; 4])
+            .expect("start_send");
+
+        use std::collections::VecDeque;
+        let mut to_b: VecDeque<OutPacket> = VecDeque::from([first]);
+        let mut to_a: VecDeque<OutPacket> = VecDeque::new();
+        let mut rcl_seen = false;
+        for _ in 0..200_000 {
+            if let Some((ctx, p)) = to_b.pop_front() {
+                let r = b.route(ctx, &p, 0.0);
+                assert!(
+                    r.completed.is_none(),
+                    "чужим ключом тело открыться не могло — сцена не та"
+                );
+                if r.sends.iter().any(|(c, pl)| {
+                    *c == min_packet::RESOURCE_RCL_CONTEXT && pl.as_slice() == rhash.as_slice()
+                }) {
+                    rcl_seen = true;
+                    break;
+                }
+                to_a.extend(r.sends);
+            } else if let Some((ctx, p)) = to_a.pop_front() {
+                to_b.extend(a.route(ctx, &p, 0.0).sends);
+            } else {
+                break;
+            }
+        }
+        assert!(rcl_seen, "приёмник обязан отказать явно, а не исчезнуть");
+
+        // И отказ обязан быть слышен отправителем: его передача — провалена.
+        let back = a.route(min_packet::RESOURCE_RCL_CONTEXT, &rhash, 0.0);
+        assert_eq!(
+            back.rejected.as_deref(),
+            Some(rhash.as_slice()),
+            "RCL обязан ронять нашу передачу и быть слышен наверх"
+        );
     }
 
     /// `RES-WARM-WINDOW`: второй Resource того же Link'а не платит рампу
