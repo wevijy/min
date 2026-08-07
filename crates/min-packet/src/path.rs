@@ -57,7 +57,9 @@ pub struct PathRequest {
     pub tag: [u8; TAG_LEN],
     /// `transport_id` запрашивающего узла. Мы как клиент (не-transport) **не шлём**
     /// (Transport.py:2771-2772 — только если `transport_enabled`). При парсинге
-    /// принимаем оба варианта (16 или 32 байта payload).
+    /// принимаем оба варианта — payload без него и с ним; конкретные длины не
+    /// пишем числом, они выведены из `ADDRESS_LEN`/`TAG_LEN` (см.
+    /// [`PathParseError::BadPayloadLen`]).
     pub transport_id: Option<[u8; ADDRESS_LEN]>,
     pub hops: u8,
 }
@@ -70,7 +72,14 @@ pub enum PathParseError {
     UnsupportedFlags(u8),
     #[error("неожиданный context 0x{0:02x}, ожидался 0x00 для path-request")]
     UnexpectedContext(u8),
-    #[error("неверная длина payload: {got} байт, ожидается 32 (target+tag) или 48 (target+transport_id+tag)")]
+    /// Длины СЧИТАЮТСЯ от констант, а не вписаны числом: при cutover'е 16→24
+    /// литералы «32 / 48» пережили смену ширины и врали (`PATH-REQ-ERRSTR-STALE-WIDTH`),
+    /// потому что формат-строку компилятор не проверяет.
+    #[error(
+        "неверная длина payload: {got} байт, ожидается {} (target+tag) или {} (target+transport_id+tag)",
+        ADDRESS_LEN + TAG_LEN,
+        ADDRESS_LEN + ADDRESS_LEN + TAG_LEN
+    )]
     BadPayloadLen { got: usize },
     #[error("destination_hash в заголовке не равен константному PATH_REQUEST hash")]
     WrongDestinationHash,
