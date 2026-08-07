@@ -46,7 +46,9 @@ pub const MAX_PARTIAL_BUFFERS: usize = 64;
 /// ~65535×507 ≈ 33 МБ, а с [`MAX_PARTIAL_BUFFERS`]=64 — до ~2 ГБ (memory-DoS
 /// от аутентифицированного пира START-only фрагментами). Выровнено с
 /// `auto_iface::RECV_BUF` (64 КиБ) = потолок принимаемого узлом пакета: любой
-/// легит Min-пакет (вкл. PQ-hybrid announce ~5.4 КБ) заведомо меньше. Зеркало
+/// легит Min-пакет заведомо меньше (визитка после `ANNOUNCE-A5` — 187 Б;
+/// прежняя оценка «PQ-hybrid announce ~5.4 КБ» устарела вместе с монолитным
+/// announce). Зеркало
 /// `preauth_frag::MAX_REASSEMBLY_BYTES` (там 8 КиБ — только handshake-фрагменты;
 /// здесь data-plane несёт полные пакеты, поэтому выше).
 pub const MAX_REASSEMBLY_BYTES: usize = 64 * 1024;

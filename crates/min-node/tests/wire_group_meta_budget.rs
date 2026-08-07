@@ -140,7 +140,9 @@ fn welcome_and_commit_never_fit_one_packet() {
 #[test]
 fn resource_parts_per_class_are_measured() {
     let sdu = min_resource::consts::SDU;
-    assert_eq!(sdu, 431, "SDU Resource'а");
+    // `PKT-F12b`: якорь нарезки — НАШ бюджет Link'а, а не RNS-овский 431.
+    // Свойство пинит `min-resource`; здесь число нужно лишь как вход.
+    assert_eq!(sdu, min_packet::mtu::LINK_MDU, "SDU Resource'а");
 
     // Текст на 1 КБ — обычное сообщение, ради которого всё и затевается.
     let app_1k = 1024 + 412;

@@ -47,9 +47,23 @@ pub const SDU_MIN: usize = 64;
 /// devices (Android); advertisements exceeding this cap are rejected.
 pub const MAX_PARTS: usize = MAX_EFFICIENT_SIZE / SDU_MIN;
 
-/// Рабочий `sdu` для Min↔Min Link (`link.mdu = 431`). Якорь нарезки
-/// part'ов: `data[i*SDU..(i+1)*SDU]`, `total_parts = ceil(size/SDU)`.
-pub const SDU: usize = 431;
+/// Рабочий `sdu` для Min↔Min Link. Якорь нарезки part'ов:
+/// `data[i*SDU..(i+1)*SDU]`, `total_parts = ceil(size/SDU)`.
+///
+/// `PKT-F12b`: **431 — это RNS-овское число, а не наше**, и держать его было
+/// прямой ошибкой. Деривация выше исходит из 16-байтового адреса и
+/// выравнивания под AES-CBC; у нас адрес 24 байта и XChaCha20-Poly1305 без
+/// выравнивания, то есть наш собственный бюджет — `min_packet::mtu::LINK_MDU`
+/// = 414. Своим (HEADER_1) part на 431 ещё влезал, с запасом 8 байт, а
+/// **отрелеенный давал 516 > MTU 500**: транзитный узел дописывает
+/// `transport_id`, и на первом же релее part выходил за кадр.
+///
+/// Что НЕ производно от этого числа, вопреки записи в бэклоге:
+/// `min_packet::resource::HASHMAP_MAX_LEN` (74) и `min_channel` `MAX_DATA_LEN`
+/// (423) — литералы, запиненные против python-rns. Расцеплять было нечего,
+/// деривация от 431 жила только в их doc-комментариях; они поправлены, чтобы
+/// следующий читатель не «починил» расхождение обратно.
+pub const SDU: usize = min_packet::mtu::LINK_MDU;
 
 /// `Identity.HASHLENGTH // 8` — длина `full_hash` (SHA-256), байт.
 pub const HASH_LEN: usize = 32;
@@ -204,31 +218,44 @@ pub const STATUS_REJECTED: u8 = STATUS_NONE;
 mod tests {
     use min_packet::mtu;
 
-    /// `PKT-F12`. Деривация [`super::SDU`] выше — RNS-овская: 16-байтовый
-    /// адрес (`HEADER_MINSIZE = 19`), `TOKEN_OVERHEAD = 48` (AES-CBC
-    /// iv+hmac) и выравнивание по блоку AES-128. Ни одно из трёх у нас не
-    /// действует: адрес 24 байта, на проводе XChaCha20-Poly1305 без
-    /// выравнивания. Свой бюджет — `min_packet::mtu::LINK_MDU`.
+    /// `PKT-F12b` — **ЗАКРЫТ**. Деривация [`super::SDU`] выше RNS-овская:
+    /// 16-байтовый адрес (`HEADER_MINSIZE = 19`), `TOKEN_OVERHEAD = 48`
+    /// (AES-CBC iv+hmac) и выравнивание по блоку AES-128. Ни одно из трёх у нас
+    /// не действует: адрес 24 байта, XChaCha20-Poly1305 без выравнивания.
     ///
-    /// Тест НЕ чинит `SDU` (нарезка живого PQ-бандла — чужая работа), он
-    /// переводит расхождение из прозы в число: part'а хватает ровно до
-    /// первого релея, после которого он выходит за MTU.
+    /// Тест сторожит не значение, а **свойство**: part обязан пережить релей.
+    /// Пинить `SDU == 414` значило бы пинить сегодняшнюю арифметику; пинится
+    /// то, ради чего число выбрано.
     #[test]
-    fn sdu_is_wider_than_our_own_link_budget() {
-        assert_eq!(super::SDU, 431);
-        assert_eq!(mtu::LINK_MDU, 414);
+    fn a_part_survives_being_relayed() {
+        // Якорь нарезки = НАШ бюджет Link'а, а не RNS-овский.
+        assert_eq!(super::SDU, mtu::LINK_MDU);
 
-        // Своим (HEADER_1) part влезает — с запасом в 8 байт.
+        // Свой (HEADER_1) part влезает.
         let own = mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD + super::SDU;
-        assert_eq!(own, 492);
         assert!(own <= mtu::MTU - mtu::IFAC_MIN_SIZE);
 
-        // Транзитный узел дописывает transport_id — и выводит за MTU.
+        // И — вот ради чего правка — переживает транзитный узел, который
+        // дописывает `transport_id`. На `SDU = 431` здесь было 516 > 500,
+        // то есть part выходил за кадр на ПЕРВОМ ЖЕ релее.
         let relayed = own + mtu::RELAY_GROWTH;
-        assert_eq!(relayed, 516);
-        assert!(relayed > mtu::MTU);
+        assert!(
+            relayed <= mtu::MTU,
+            "отрелеенный part {relayed} Б не влезает в MTU {}",
+            mtu::MTU
+        );
 
-        // Условие, при котором находка закрыта.
+        // Контрольная рука: RNS-овские 431 на этой же сцене НЕ проходят —
+        // иначе «влезает» было бы верно при любом значении и ничего не значило.
+        let rns_relayed =
+            mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD + 431 + mtu::RELAY_GROWTH;
+        assert!(
+            rns_relayed > mtu::MTU,
+            "сцена обязана различать 431 и {}: иначе тест не сторожит ничего",
+            super::SDU
+        );
+
+        // Бюджет выбран впритык, без непотраченного запаса.
         assert_eq!(
             mtu::LINK_MDU + mtu::HEADER_MAXSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD,
             mtu::MTU - mtu::IFAC_MIN_SIZE

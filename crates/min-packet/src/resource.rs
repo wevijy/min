@@ -58,8 +58,13 @@ pub const ADV_OVERHEAD: usize = 134;
 /// `ResourceAdvertisement.HASHMAP_MAX_LEN` =
 /// `floor((Link.MDU - OVERHEAD) / MAPHASH_LEN)`.
 /// Запинено константно: `floor((431 - 134) / 4) = 74`.
-/// (`Link.MDU=431`: `floor((MTU 500 - IFAC_MIN_SIZE 1 - HEADER_MINSIZE 19
-/// - TOKEN_OVERHEAD 48)/16)*16 - 1`; сверено с Buffer S4b.)
+///
+/// **431 здесь — RNS-овский `Link.MDU`, и это НЕ опечатка.** Число живёт на
+/// проводе: `HASHMAP_MAX_LEN` определяет размер поля advertisement'а и
+/// запинено против python-rns (`resource_compat.rs`). Наш собственный
+/// `SDU` с `PKT-F12b` равен `mtu::LINK_MDU` = 414, но пересчитывать по нему
+/// ЭТУ константу нельзя — сломается interop. Связи между ними нет: тут
+/// литерал, деривация приведена как справка о происхождении.
 pub const HASHMAP_MAX_LEN: usize = 74;
 
 /// `ResourceAdvertisement.COLLISION_GUARD_SIZE` =
