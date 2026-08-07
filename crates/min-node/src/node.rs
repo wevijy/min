@@ -637,6 +637,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         recipient_pub,
                         &signed_lxmf,
                         blocked_sends,
+                        tx,
                     )
                     .await;
                     tracing::debug!(
@@ -742,6 +743,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         recipient_pub,
                         &signed_lxmf,
                         blocked_sends,
+                        tx,
                     )
                     .await;
                     tracing::debug!(
@@ -782,6 +784,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         &member_pub,
                         &signed_lxmf,
                         blocked_sends,
+                        tx,
                     )
                     .await;
                     tracing::debug!(
@@ -853,6 +856,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         &member_pub,
                         &signed_lxmf,
                         blocked_sends,
+                        tx,
                     )
                     .await;
                     tracing::debug!(
@@ -1198,6 +1202,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             &target_pub,
             &signed_lxmf,
             blocked_sends,
+            tx,
         )
         .await;
         tracing::debug!(
@@ -1546,6 +1551,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             &recipient_pub,
             &signed,
             blocked_sends,
+            tx,
         )
         .await;
         tracing::debug!(
@@ -2413,6 +2419,21 @@ pub struct Metrics {
     /// бывает», а не как «различить нечем»
     /// (`feedback_no_instrument_reads_as_coverage`).
     pub offline_seal_no_prekey: AtomicU64,
+    /// `QUEUE-1`: оппортунистическая отправка выброшена, потому что очередь
+    /// придержанных к этому пиру уже полна (`MAX_BLOCKED_SENDS_PER_PEER`).
+    ///
+    /// Различитель, а не кап. Кап осознан, а вот девятая отправка исчезала
+    /// неотличимо от восьмой: обе логировались одним `debug!` с одинаковым
+    /// `held`, обе возвращали `false`. Теряются ровно те потоки, у которых
+    /// повтора нет вообще — `kp_req`, Welcome, первое app-сообщение группы.
+    pub opportunistic_dropped_overflow: AtomicU64,
+    /// `QUEUE-1`: очередь придержанных к пиру уничтожена целиком, потому что
+    /// путь к нему пропал (`PqReadiness::Unknown`).
+    ///
+    /// Второй сайт того же класса, этажом выше: `drive_blocked_sends` делал
+    /// `remove` молча. Считается ЧИСЛО ВЫБРОШЕННЫХ ОТПРАВОК, а не число
+    /// пиров — иначе «потеряли одну» и «потеряли восемь» снова слились бы.
+    pub opportunistic_dropped_no_path: AtomicU64,
 }
 
 impl Metrics {
@@ -2453,6 +2474,12 @@ impl Metrics {
             resource_tx_started: self.resource_tx_started.load(Ordering::Relaxed),
             resource_tx_readvertised: self.resource_tx_readvertised.load(Ordering::Relaxed),
             offline_seal_no_prekey: self.offline_seal_no_prekey.load(Ordering::Relaxed),
+            opportunistic_dropped_overflow: self
+                .opportunistic_dropped_overflow
+                .load(Ordering::Relaxed),
+            opportunistic_dropped_no_path: self
+                .opportunistic_dropped_no_path
+                .load(Ordering::Relaxed),
         }
     }
 }
@@ -2499,6 +2526,10 @@ pub struct MetricsSnapshot {
     pub resource_tx_readvertised: u64,
     /// `BUNDLE-B-LAZY-PULL` (см. одноимённое поле [`Metrics`]).
     pub offline_seal_no_prekey: u64,
+    /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
+    pub opportunistic_dropped_overflow: u64,
+    /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
+    pub opportunistic_dropped_no_path: u64,
 }
 
 #[derive(Clone)]
@@ -2717,6 +2748,26 @@ impl EventSink {
         self.metrics
             .link_proof_timeout
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `QUEUE-1`: оппортунистическая отправка выброшена переполнением очереди
+    /// придержанных.
+    pub fn note_opportunistic_dropped_overflow(&self) {
+        self.metrics
+            .opportunistic_dropped_overflow
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `QUEUE-1`: очередь придержанных выброшена целиком по потере пути.
+    /// `count` — сколько отправок в ней лежало; ноль не считаем, иначе
+    /// «путь пропал, а держать было нечего» попало бы в счётчик потерь.
+    pub fn note_opportunistic_dropped_no_path(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .opportunistic_dropped_no_path
+            .fetch_add(count as u64, Ordering::Relaxed);
     }
 }
 
@@ -3448,7 +3499,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     let signed_lxmf =
                                                         min_lxmf::build_kp_request(&me, peer_hash, now_f64);
                                                     send_opportunistic(
-                                                        &transport, peer_hash, &recipient_pub, &signed_lxmf, &mut blocked_sends)
+                                                        &transport, peer_hash, &recipient_pub, &signed_lxmf, &mut blocked_sends,
+                                                        &events_tx,)
                                                     .await;
                                                     tracing::debug!(
                                                         peer = %hex::encode(peer_hash),
@@ -3602,7 +3654,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             )
                                                         }
                                                     };
-                                                    send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends).await;
+                                                    send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends, &events_tx).await;
                                                     tracing::debug!(
                                                         peer = %hex::encode(dest_hash),
                                                         group = %hex::encode(&retry.group_id),
@@ -5579,6 +5631,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                                         &transport, peer, &bp,
                                                                                                         &wire,
                                                                                                         &mut blocked_sends,
+                                                                                                        &events_tx,
                                                                                                     )
                                                                                                     .await;
                                                                                                 }
@@ -10127,6 +10180,7 @@ async fn handle_command<T: Transport>(
                 &recipient_pub,
                 &signed_lxmf,
                 blocked_sends,
+                events_tx,
             )
             .await;
             tracing::debug!(
@@ -10211,6 +10265,7 @@ async fn handle_command<T: Transport>(
                 &recipient_pub,
                 &signed_lxmf,
                 blocked_sends,
+                events_tx,
             )
             .await;
             tracing::debug!(
@@ -10242,6 +10297,7 @@ async fn handle_command<T: Transport>(
                 &recipient_pub,
                 &signed_lxmf,
                 blocked_sends,
+                events_tx,
             )
             .await;
             tracing::debug!(
@@ -10274,6 +10330,7 @@ async fn handle_command<T: Transport>(
                 &recipient_pub,
                 &signed_lxmf,
                 blocked_sends,
+                events_tx,
             )
             .await;
             tracing::debug!(
@@ -10304,6 +10361,7 @@ async fn handle_command<T: Transport>(
                 &recipient_pub,
                 &signed_lxmf,
                 blocked_sends,
+                events_tx,
             )
             .await;
             tracing::debug!(
@@ -10393,12 +10451,13 @@ async fn handle_command<T: Transport>(
                         &recipient_pub,
                         &signed,
                         blocked_sends,
+                        events_tx,
                     )
                     .await;
                     tracing::debug!(
                         member = %hex::encode(member_hash),
                         roster = %roster_id_hex,
-                        sent,
+                        outcome = ?sent,
                         "SendRosterRemove: нотификация исключённому",
                     );
                 }
@@ -10475,13 +10534,19 @@ async fn handle_command<T: Transport>(
                     &roster_id_hex,
                     &member_identity_hex,
                 );
-                let sent =
-                    send_opportunistic(transport, dest.hash, &member_pub, &signed, blocked_sends)
-                        .await;
+                let sent = send_opportunistic(
+                    transport,
+                    dest.hash,
+                    &member_pub,
+                    &signed,
+                    blocked_sends,
+                    events_tx,
+                )
+                .await;
                 tracing::debug!(
                     peer = %hex::encode(dest.hash),
                     roster = %roster_id_hex,
-                    sent,
+                    outcome = ?sent,
                     "SendRosterRemove: fan-out члену roster'а",
                 );
             }
@@ -10534,6 +10599,7 @@ async fn handle_command<T: Transport>(
                     &recipient_pub,
                     &signed_lxmf,
                     blocked_sends,
+                    events_tx,
                 )
                 .await;
                 tracing::debug!(
@@ -10634,6 +10700,10 @@ async fn handle_command<T: Transport>(
             // придержаны и уедут на `PqBundleBound` — это «в очереди», а не
             // «доставлено» и не «не дошло».
             let mut held: usize = 0;
+            // `QUEUE-1`: а вот эти копии НЕ уедут никогда — очередь придержанных
+            // к получателю была полна. Считать их вместе с `held` значило бы
+            // сказать пользователю «в очереди» про то, что уже уничтожено.
+            let mut dropped: usize = 0;
             for cred in &recipients {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                     path_table.destinations().find_map(|(d, entry)| {
@@ -10650,18 +10720,22 @@ async fn handle_command<T: Transport>(
                 };
                 let signed_lxmf =
                     min_lxmf::build_mls_app_msg(me, dest_hash, now_f64, &group_id, &ciphertext);
-                if send_opportunistic(
+                match send_opportunistic(
                     transport,
                     dest_hash,
                     &recipient_pub,
                     &signed_lxmf,
                     blocked_sends,
+                    events_tx,
                 )
                 .await
                 {
-                    wire_sent += 1;
-                } else {
-                    held += 1;
+                    OpportunisticSend::Sent => wire_sent += 1,
+                    OpportunisticSend::Held => held += 1,
+                    // `QUEUE-1`: до этой правки попадало в `held` и через него
+                    // выставляло `SendStatus::Queued` — то есть выброшенная
+                    // копия показывалась пользователю как «в очереди».
+                    OpportunisticSend::Dropped => dropped += 1,
                 }
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
@@ -10677,12 +10751,37 @@ async fn handle_command<T: Transport>(
                 // A5: ни одна копия не ушла, но и не потеряна — все получатели
                 // ждут подтяжки бандла. Сказать `Delivered` было бы враньём в
                 // сторону UI, `Failed` — враньём в другую.
+                //
+                // `QUEUE-1`: `held > 0` проверяется РАНЬШЕ `dropped > 0`
+                // намеренно. Если хоть одна копия реально придержана, сообщение
+                // ещё поедет, и `Queued` — правда; частичную потерю показывает
+                // `warn!` ниже. Ложью `Queued` был только случай, когда
+                // придержанных нет вовсе, а `held` был раздут выброшенными.
                 SendStatus::Queued
+            } else if dropped > 0 {
+                // Ни одной придержанной копии — все, кому не ушло, выброшены
+                // переполнением. Раньше это давало `Queued`.
+                SendStatus::Failed {
+                    reason: format!(
+                        "held-send queue full for all {dropped} reachable member(s) \
+                         — message dropped, no retry exists for group fan-out"
+                    ),
+                }
             } else {
                 SendStatus::Failed {
                     reason: "all members unreachable (no paths)".into(),
                 }
             };
+            if dropped > 0 {
+                tracing::warn!(
+                    group = %hex::encode(&group_id),
+                    wire_sent,
+                    held,
+                    dropped,
+                    "QUEUE-1: часть копий группового сообщения выброшена переполнением \
+                     очереди придержанных"
+                );
+            }
             // F5-group-history-ffi: persist outgoing — даже если ни одного
             // получателя не дошло (wire_sent == 0), мы это сообщение
             // **отправляли** ⇒ UI должен показать в истории как mine.
@@ -10762,6 +10861,7 @@ async fn handle_command<T: Transport>(
                 &recipient_pub,
                 &signed_lxmf,
                 blocked_sends,
+                events_tx,
             )
             .await;
             tracing::debug!(
@@ -10828,6 +10928,7 @@ async fn handle_command<T: Transport>(
                     &member_pub,
                     &signed_lxmf,
                     blocked_sends,
+                    events_tx,
                 )
                 .await;
                 tracing::debug!(
@@ -10868,6 +10969,7 @@ async fn handle_command<T: Transport>(
                     &target_pub,
                     &signed_lxmf,
                     blocked_sends,
+                    events_tx,
                 )
                 .await;
                 tracing::debug!(
@@ -10930,6 +11032,7 @@ async fn handle_command<T: Transport>(
                     &member_pub,
                     &signed_lxmf,
                     blocked_sends,
+                    events_tx,
                 )
                 .await;
                 tracing::debug!(
@@ -11023,6 +11126,7 @@ async fn handle_command<T: Transport>(
                 &recipient_pub,
                 &signed,
                 blocked_sends,
+                events_tx,
             )
             .await;
             // GROUP-ROLES S6b: TOFU-pin. Запоминаем inviter как доверенного
@@ -11105,6 +11209,7 @@ async fn handle_command<T: Transport>(
                             &member_pub,
                             &signed_lxmf,
                             blocked_sends,
+                            events_tx,
                         )
                         .await;
                         tracing::debug!(
@@ -11273,6 +11378,7 @@ async fn dispatch_member_block<T: Transport>(
             &member_pub,
             &signed_lxmf,
             blocked_sends,
+            events_tx,
         )
         .await;
         tracing::debug!(
@@ -13131,13 +13237,37 @@ async fn drive_blocked_sends<T: Transport>(
             PqReadiness::Bound(bound_pub) => {
                 if let Some(queued) = blocked_sends.remove(&peer) {
                     for wire in queued {
-                        send_opportunistic(transport, peer, &bound_pub, &wire, blocked_sends).await;
+                        send_opportunistic(
+                            transport,
+                            peer,
+                            &bound_pub,
+                            &wire,
+                            blocked_sends,
+                            events_tx,
+                        )
+                        .await;
                     }
                 }
             }
             // Путь к пиру потерян — держать нечего.
+            //
+            // `QUEUE-1`, второй сайт класса: `remove` уничтожал очередь молча,
+            // и «путь пропал, очередь была пуста» не отличалось от «путь
+            // пропал, выбросили восемь приглашений». Считаем ДО удаления и
+            // считаем отправки, а не пиров.
             PqReadiness::Unknown => {
-                blocked_sends.remove(&peer);
+                if let Some(queued) = blocked_sends.remove(&peer) {
+                    if !queued.is_empty() {
+                        if let Some(sink) = events_tx {
+                            sink.note_opportunistic_dropped_no_path(queued.len());
+                        }
+                        tracing::warn!(
+                            dest_hash = %hex::encode(peer),
+                            dropped = queued.len(),
+                            "QUEUE-1: путь к пиру потерян — придержанные отправки ПОТЕРЯНЫ"
+                        );
+                    }
+                }
             }
         }
     }
@@ -13154,7 +13284,8 @@ async fn send_opportunistic<T: Transport>(
     recipient_pub: &PublicIdentity,
     signed_lxmf: &[u8],
     blocked: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
-) -> bool {
+    events_tx: &Option<EventSink>,
+) -> OpportunisticSend {
     // ANNOUNCE-A5, fail-closed: адресату, известному только по слим-визитке,
     // отправить нельзя ФИЗИЧЕСКИ, а не «нежелательно». `min_crypto::encrypt`
     // солит HKDF значением `recipient.hash()`, и у core-only identity это хеш
@@ -13170,15 +13301,29 @@ async fn send_opportunistic<T: Transport>(
         // то есть приглашение в группу. Очередь разбирается на
         // `PqBundleBound`, когда шифровать станет чем.
         let q = blocked.entry(dest_hash).or_default();
-        if q.len() < MAX_BLOCKED_SENDS_PER_PEER {
-            q.push(signed_lxmf.to_vec());
+        // `QUEUE-1`: раньше здесь стоял `if` БЕЗ `else`, и переполнение молча
+        // роняло отправку — тот же `debug!` с тем же `held`, тот же `false`.
+        // Кап осознан (`MAX_BLOCKED_SENDS_PER_PEER`), недостаёт различителя.
+        if q.len() >= MAX_BLOCKED_SENDS_PER_PEER {
+            if let Some(sink) = events_tx {
+                sink.note_opportunistic_dropped_overflow();
+            }
+            tracing::warn!(
+                dest_hash = %hex::encode(dest_hash),
+                held = q.len(),
+                cap = MAX_BLOCKED_SENDS_PER_PEER,
+                "QUEUE-1: очередь придержанных к пиру полна — отправка ПОТЕРЯНА \
+                 (повтора у этого потока нет)"
+            );
+            return OpportunisticSend::Dropped;
         }
+        q.push(signed_lxmf.to_vec());
         tracing::debug!(
             dest_hash = %hex::encode(dest_hash),
             held = q.len(),
             "A5: адресат без PQ-бандла — отправка придержана до привязки"
         );
-        return false;
+        return OpportunisticSend::Held;
     }
     let envelope = min_crypto::encrypt(recipient_pub, signed_lxmf);
     let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
@@ -13219,7 +13364,195 @@ async fn send_opportunistic<T: Transport>(
             "opportunistic hint reached 0 peers (best-effort, no reliable path used)"
         );
     }
-    true
+    OpportunisticSend::Sent
+}
+
+/// `QUEUE-1`: исход оппортунистической отправки. Раньше был `bool`, и это
+/// врало НЕ ТОЛЬКО в логе.
+///
+/// Групповой fan-out (`NodeCommand::SendGroupMessage`) считал `false` как
+/// «придержано» и по ненулевому счётчику выставлял `SendStatus::Queued`,
+/// который уезжает в UI. То есть выброшенная переполнением копия показывалась
+/// пользователю как «в очереди» — отказ, неотличимый от успеха, доезжающий до
+/// экрана. Три исхода вместо двух существуют ради этого различения, а не ради
+/// красоты сигнатуры.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpportunisticSend {
+    /// Кадр отдан транспорту (сколько пиров его приняли — отдельный вопрос,
+    /// см. `sent == 0` выше).
+    Sent,
+    /// Придержан до подтяжки PQ-бандла; уедет на `PqBundleBound`.
+    Held,
+    /// Потерян. Повтора у оппортунистических потоков нет.
+    Dropped,
+}
+
+/// `QUEUE-1`: очередь придержанных отправок теряла сообщения молча в ДВУХ
+/// местах, и ни одно из них не исполнялось ни одним тестом — грепом по
+/// `crates/min-node/tests/` покрытия `blocked_sends` не было вовсе. То есть
+/// ноль потерь в отчётах означал «различить нечем», а не «потерь нет».
+#[cfg(test)]
+mod queue1_blocked_send_drops {
+    use super::{
+        drive_blocked_sends, send_opportunistic, EventSink, Metrics, OpportunisticSend,
+        MAX_BLOCKED_SENDS_PER_PEER,
+    };
+    use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN};
+    use min_path::PathTable;
+    use min_transport::{Transport, TransportAddr, TransportEvent};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    struct NullTransport;
+    impl Transport for NullTransport {
+        async fn broadcast(&self, _b: Vec<u8>) -> usize {
+            1
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+            1
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    /// Адресат, известный ТОЛЬКО по core-ключам: ровно то состояние, ради
+    /// которого очередь придержанных и существует (`ANNOUNCE-A5`).
+    fn core_only_peer() -> ([u8; ADDRESS_LEN], PublicIdentity) {
+        let id = PrivateIdentity::generate();
+        let core = id.public().to_bytes();
+        let core_only = PublicIdentity::from_bytes(&core[..]).unwrap();
+        assert!(
+            !core_only.is_pq_bound(),
+            "предусловие сцены: адресат обязан быть НЕ привязан, иначе ветка \
+             придержки не исполняется вовсе"
+        );
+        (id.public().hash(), core_only)
+    }
+
+    fn sink_with_metrics() -> (Option<EventSink>, Arc<Metrics>) {
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let metrics = Arc::new(Metrics::default());
+        (
+            Some(EventSink::test(tx).with_metrics(Arc::clone(&metrics))),
+            metrics,
+        )
+    }
+
+    /// Девятая отправка исчезала неотличимо от восьмой: тот же `debug!`, тот
+    /// же `held`, тот же `false`. Контрольная рука здесь обязательна — без
+    /// проверки, что ВОСЬМАЯ ещё `Held`, счётчик, считающий вообще всё, был бы
+    /// неотличим от счётчика переполнения.
+    #[tokio::test]
+    async fn overflow_is_counted_and_the_last_fitting_send_is_still_held() {
+        let (dest, peer) = core_only_peer();
+        let (events_tx, metrics) = sink_with_metrics();
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        let t = NullTransport;
+
+        let mut held = 0usize;
+        let mut dropped = 0usize;
+        for i in 0..=MAX_BLOCKED_SENDS_PER_PEER {
+            let outcome =
+                send_opportunistic(&t, dest, &peer, &[i as u8; 32], &mut blocked, &events_tx).await;
+            // Контрольная рука: пока кап не выбран, исход обязан быть `Held`.
+            if i < MAX_BLOCKED_SENDS_PER_PEER {
+                assert_eq!(
+                    outcome,
+                    OpportunisticSend::Held,
+                    "отправка #{i} влезала в кап {MAX_BLOCKED_SENDS_PER_PEER}, \
+                     но исход не `Held`"
+                );
+            }
+            match outcome {
+                OpportunisticSend::Held => held += 1,
+                OpportunisticSend::Dropped => dropped += 1,
+                OpportunisticSend::Sent => panic!("core-only адресат не может уехать в эфир"),
+            }
+        }
+
+        assert_eq!((held, dropped), (MAX_BLOCKED_SENDS_PER_PEER, 1));
+        let m = metrics.snapshot();
+        assert_eq!(m.opportunistic_dropped_overflow, 1);
+        assert_eq!(
+            m.opportunistic_dropped_no_path, 0,
+            "переполнение не должно попадать в счётчик потери пути — иначе две \
+             причины, лечащиеся по-разному, снова сольются"
+        );
+        assert_eq!(
+            blocked.get(&dest).map(Vec::len),
+            Some(MAX_BLOCKED_SENDS_PER_PEER),
+            "выброшенная отправка не должна оказаться в очереди"
+        );
+    }
+
+    /// Второй сайт того же класса, этажом выше: путь к пиру пропал ⇒
+    /// `drive_blocked_sends` уничтожал очередь `remove`'ом молча.
+    #[tokio::test]
+    async fn queue_death_by_lost_path_counts_sends_not_peers() {
+        let (dest, peer) = core_only_peer();
+        let (events_tx, metrics) = sink_with_metrics();
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        let t = NullTransport;
+
+        for i in 0..3u8 {
+            send_opportunistic(&t, dest, &peer, &[i; 32], &mut blocked, &events_tx).await;
+        }
+        assert_eq!(blocked.get(&dest).map(Vec::len), Some(3));
+
+        // Пустые таблица путей и store ⇒ `PqReadiness::Unknown`: о пире не
+        // известно ничего, держать нечего.
+        let path_table = PathTable::new();
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut bundle_pulls = HashMap::new();
+        drive_blocked_sends(
+            &mut blocked,
+            &mut bundle_pulls,
+            &path_table,
+            &mut store,
+            &t,
+            &events_tx,
+        )
+        .await;
+
+        assert!(blocked.is_empty(), "очередь обязана быть снята");
+        let m = metrics.snapshot();
+        assert_eq!(
+            m.opportunistic_dropped_no_path, 3,
+            "считать надо ОТПРАВКИ, а не пиров: иначе «потеряли одну» и \
+             «потеряли три» неотличимы"
+        );
+        assert_eq!(m.opportunistic_dropped_overflow, 0);
+    }
+
+    /// Контрольная рука к предыдущему: путь пропал, но держать было нечего.
+    /// Без неё счётчик, срабатывающий на каждый `Unknown`, прошёл бы тест.
+    #[tokio::test]
+    async fn lost_path_with_empty_queue_is_not_a_loss() {
+        let (dest, _peer) = core_only_peer();
+        let (events_tx, metrics) = sink_with_metrics();
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        blocked.insert(dest, Vec::new());
+
+        let path_table = PathTable::new();
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut bundle_pulls = HashMap::new();
+        drive_blocked_sends(
+            &mut blocked,
+            &mut bundle_pulls,
+            &path_table,
+            &mut store,
+            &NullTransport,
+            &events_tx,
+        )
+        .await;
+
+        assert!(blocked.is_empty());
+        assert_eq!(metrics.snapshot().opportunistic_dropped_no_path, 0);
+    }
 }
 
 #[cfg(test)]
