@@ -1627,7 +1627,17 @@ pub fn parse_propagation_batch(buf: &[u8]) -> Result<(f64, Vec<Vec<u8>>), LxmfEr
     let timebase = read_f64_flexible(&mut cursor)?;
     let n = rmp::decode::read_array_len(&mut cursor)
         .map_err(|e| LxmfError::MsgpackDecode(format!("{e:?}")))?;
-    let mut messages = Vec::with_capacity(n as usize);
+    // `WITH-CAPACITY-UNTRUSTED-N`: `n` — заявленная длина массива из чужого
+    // msgpack'а, до цикла ничем не подтверждённая. Каждый элемент занимает на
+    // проводе минимум байт заголовка, поэтому больше `buf.len()` элементов в
+    // буфере не помещается физически, и это честная верхняя оценка.
+    // Без неё `n = u32::MAX` резервирует ~103 ГБ под `Vec<Vec<u8>>` и роняет
+    // процесс раньше, чем `read_bin_or_str` вернёт `Err` на усечении.
+    //
+    // Сегодня функция не имеет production-вызывающих (только тесты), но она
+    // `pub` — то есть часть поверхности крейта. Удаление мёртвого API —
+    // отдельное решение, ему не место зайцем в security-правке.
+    let mut messages = Vec::with_capacity((n as usize).min(buf.len()));
     for _ in 0..n {
         messages.push(read_bin_or_str(&mut cursor, MAX_BIN_OR_STR_BYTES)?);
     }
