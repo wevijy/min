@@ -1326,6 +1326,22 @@ pub enum NodeEvent {
         member_dest_hash_hex: String,
         new_epoch: u64,
     },
+    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: `remove_group_member` отказано,
+    /// состав группы НЕ изменился.
+    ///
+    /// UI обязан вернуть строку участника в исходное состояние и показать
+    /// `reason`. До этого события отказ жил только в Rust-логе: кнопка
+    /// «удалить» не делала ничего и молчала об этом.
+    ///
+    /// `reason` — человекочитаемый текст, ветвиться по нему нельзя.
+    /// Практически причин три: credential участника нам неизвестен (мы его не
+    /// приглашали и вступили не по его Welcome'у), участник — владелец
+    /// группы, участник — мы сами (для себя есть `leave_group`).
+    GroupMemberRemoveFailed {
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+        reason: String,
+    },
     /// GROUP-FS F8 S2: self leave-эмит. Локальный state дропнут; UI
     /// должен убрать чат из списка + `GroupStore.forget(group_id)`.
     GroupLeft {
@@ -1695,6 +1711,15 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             group_id_hex: hex::encode(&group_id),
             member_dest_hash_hex: hex::encode(member_dest_hash),
             new_epoch,
+        },
+        CoreEvent::GroupMemberRemoveFailed {
+            group_id,
+            member_dest_hash,
+            reason,
+        } => NodeEvent::GroupMemberRemoveFailed {
+            group_id_hex: hex::encode(&group_id),
+            member_dest_hash_hex: hex::encode(member_dest_hash),
+            reason,
         },
         CoreEvent::GroupLeft { group_id } => NodeEvent::GroupLeft {
             group_id_hex: hex::encode(&group_id),
@@ -3636,14 +3661,21 @@ impl NodeApi {
     }
 
     /// GROUP-FS F8 S3: удалить члена из существующей MLS-группы.
-    /// Owner-only de facto (см. carry `[F8-admin-remove-opportunistic-map]`).
     /// `group_id_hex` — `Session::group_id_bytes` (hex);
     /// `member_dest_hash_hex` — LXMF dest-hash удаляемого. node_loop делает
     /// `Session::remove_member_by_identity` + Commit fan-out HIT-only к
-    /// оставшимся. UI прогресс через `GroupMemberRemoved`. На failure
-    /// (unknown group / unknown member / self) — silent log + ничего
-    /// не эмит (carry: добавить `GroupMemberRemoveFailed`-event если UI
-    /// потребуется feedback). См. `NodeCommand::RemoveGroupMember`.
+    /// оставшимся.
+    ///
+    /// Удалить можно того, чей MLS-credential нам известен: приглашённого
+    /// нами лично (`kp_resp`) либо владельца группы (пара заводится на
+    /// вступлении по anchored-Welcome'у, но само удаление владельца
+    /// запрещено). Прочих участников — нельзя, и это НЕ ошибка вызова:
+    /// `Ok(())` здесь означает лишь «команда принята».
+    ///
+    /// Исход приходит событием: успех — [`NodeEvent::GroupMemberRemoved`],
+    /// отказ — [`NodeEvent::GroupMemberRemoveFailed`]. Ждать надо обоих;
+    /// молчания в ответ на эту команду быть не должно.
+    /// См. `NodeCommand::RemoveGroupMember`.
     pub async fn remove_group_member(
         &self,
         group_id_hex: String,

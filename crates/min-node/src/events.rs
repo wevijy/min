@@ -343,6 +343,25 @@ pub enum NodeEvent {
         member_dest_hash: [u8; ADDRESS_LEN],
         new_epoch: u64,
     },
+    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: `RemoveGroupMember` отказан, состав
+    /// группы не изменился.
+    ///
+    /// До этого события отказ существовал только строчкой `warn!` в логе:
+    /// администратор жал «удалить», не происходило ничего, и UI об этом не
+    /// узнавал — ни ошибки, ни отката кнопки. Успех уходит наверх
+    /// `GroupMemberRemoved`'ом, значит и отказ обязан уходить, иначе UI не
+    /// умеет отличить «удаляю» от «не буду».
+    ///
+    /// `reason` — текст `GroupRegistryError` (человеку), а не код: решения по
+    /// нему принимать нельзя, различать случаи следует по варианту ошибки на
+    /// Rust-стороне. Практически он один из трёх: credential цели неизвестен
+    /// (мы её не приглашали), цель — владелец, цель — мы сами (для себя есть
+    /// `LeaveGroup`).
+    GroupMemberRemoveFailed {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; ADDRESS_LEN],
+        reason: String,
+    },
     /// GROUP-FS F8 S2: self leaving-эмит после `NodeCommand::LeaveGroup`.
     /// Локальный state группы дропнут (`GroupRegistry.groups.remove` +
     /// `mls_groups.delete`); UI должен убрать чат из списка. После эмита
@@ -765,15 +784,15 @@ pub enum NodeCommand {
         member_dest_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-FS F8 S1: удалить члена из существующей MLS-группы.
-    /// Owner-only de facto (lookup credential по [`dest_hash`] в
-    /// `GroupRegistry.dest_hash_map` — у welcomed-членов map пуст;
-    /// см. `[F8-admin-remove-opportunistic-map]` carry). Node_loop
-    /// делает `remove_member_by_identity` → Commit fan-out HIT-only
+    /// Цель задаётся `dest_hash`'ем, MLS удаляет по credential'у ⇒ операция
+    /// упирается в `GroupRegistry.dest_hash_map`, которую наполняет тот, кто
+    /// приглашал (плюс пара владельца — на вступлении по anchored-Welcome'у).
+    /// Node_loop делает `remove_member_by_identity` → Commit fan-out HIT-only
     /// к оставшимся членам (mirror F6 S2 add path) → save_cas нового
     /// epoch'а. Удалённый сам узнаёт об уходе через `apply_commit`.
-    /// UI прогресс через `GroupMemberRemoved`. На failure (unknown
-    /// group / dest_hash / self) — silent log + ничего не эмит (S1
-    /// MVP; полноценное `GroupMemberRemoveFailed` — carry).
+    /// UI прогресс через `GroupMemberRemoved`, отказ — через
+    /// [`NodeEvent::GroupMemberRemoveFailed`] (неизвестный credential цели /
+    /// цель = владелец / цель = мы сами).
     RemoveGroupMember {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],

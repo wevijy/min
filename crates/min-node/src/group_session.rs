@@ -131,6 +131,31 @@ pub enum GroupRegistryError {
     Store(String),
     #[error("registry: {0}")]
     Registry(String),
+    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: удалить члена нельзя — по его
+    /// `dest_hash` не известен MLS-credential, а `remove_member_by_identity`
+    /// принимает только его.
+    ///
+    /// Отдельный вариант, а не `Registry(String)`, потому что это **штатный
+    /// отказ, который обязан доехать до UI**: администратор жмёт «удалить», и
+    /// без события не происходит ровно ничего — ни удаления, ни сообщения.
+    /// Строку разобрать наверху нельзя, а вариант — можно.
+    #[error("member dest_hash={member_dest_hash} не сопоставлен MLS-credential'у")]
+    MemberCredentialUnknown {
+        group_id: String,
+        member_dest_hash: String,
+    },
+    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: цель удаления — владелец группы.
+    ///
+    /// Локальный `remove_member` собственной авторизации не делает (она живёт
+    /// у получателей, в `apply_commit_gated`), поэтому без этой проверки
+    /// администратор провернул бы epoch у себя, а все остальные отвергли бы
+    /// его Commit по `can(Admin, Kick, Owner) = false`. Результат — не
+    /// удаление, а тихий раскол группы: инициатор один на новой epoch'е.
+    #[error("владелец группы не может быть удалён (dest_hash={member_dest_hash})")]
+    MemberIsOwner {
+        group_id: String,
+        member_dest_hash: String,
+    },
 }
 
 /// Результат обработки incoming `min:kp_resp`. На success — caller строит
@@ -1668,12 +1693,32 @@ impl GroupRegistry {
             }
         }
 
+        // `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: единственная пара
+        // `(dest_hash → credential)`, которую вступающий узнаёт **честно**.
+        //
+        // Она аутентифицирована с обеих сторон и именно поэтому переживает
+        // проверку ниже: `expected_creator_credential` берётся не из пакета, а
+        // из self-certifying owner-anchor'а (`f6a5e2a`) и здесь же сверяется с
+        // leaf 0 дерева; `inviter_dest_hash` — LXMF source_hash, прошедший
+        // SEC-5 strip. Пара записывается ТОЛЬКО когда обе половины сошлись:
+        // `handle_welcome` без anchor'а (`None`) не записывает ничего.
+        //
+        // Что этим НЕ закрывается: рядовые члены. Их credential'ы вступивший
+        // видит в дереве, но сопоставить с dest_hash'ами не может — для этого
+        // нужен announce-проверенный `sign_pub` из `path_table`, который живёт
+        // в `node.rs`. Брать вместо него отправителя пакета нельзя: любой член
+        // может переслать нам чужой свежий commit раньше автора, и мы записали
+        // бы credential автора на dest_hash пересыльщика.
+        let mut dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
         if let Some(expected) = expected_creator_credential {
             let creator = session.other_members_credentials().into_iter().next();
             if creator.as_deref() != Some(expected.as_slice()) {
                 return Err(GroupRegistryError::Registry(
                     "welcome owner-anchor не совпал с создателем группы (leaf 0)".into(),
                 ));
+            }
+            if let Some(owner_dest) = inviter_dest_hash {
+                dest_hash_map.insert(owner_dest, expected);
             }
         }
         let group_id = session.group_id_bytes();
@@ -1706,10 +1751,6 @@ impl GroupRegistry {
         // hard-code 1 — берём из session.
         let joined_epoch = session.current_epoch();
 
-        // F8 S1: welcomed-member знает credentials через session.members(),
-        // но не их LXMF dest_hashes — map пуст. Carry
-        // `[F8-admin-remove-opportunistic-map]` для накопления из трафика.
-        let dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
         let blocked: BlockTable = BlockTable::new();
         // SEC-1 P1: welcomed-member берёт owner_dest_hash из source_hash
         // отправителя welcome'а. В текущей F4/F6-модели только owner делает
@@ -1992,11 +2033,23 @@ impl GroupRegistry {
 
     /// GROUP-FS F8 S1: удалить члена из существующей группы.
     ///
-    /// Owner-only de facto: lookup credential в [`GroupEntry::dest_hash_map`],
-    /// заполняемой только в [`handle_kp_response`]. Welcomed member с
-    /// пустой map'ой получит `UnknownMember`-ошибку — это согласуется с
-    /// UI-policy `canInvite=Owner` (см. F11-S6). Carry
-    /// `[F8-admin-remove-opportunistic-map]` для admin/welcomed-варианта.
+    /// Цель задаётся LXMF `dest_hash`'ем, а MLS удаляет по credential'у, так
+    /// что вся операция упирается в [`GroupEntry::dest_hash_map`]. Карту
+    /// наполняет [`handle_kp_response`] — то есть тот, кто приглашал. Ещё одна
+    /// пара, `(owner_dest → credential создателя)`, заводится на вступлении по
+    /// anchored-Welcome'у. Всё остальное — рядовые члены, которых мы не
+    /// приглашали сами — в карту сегодня не попадает, и удалить их нельзя:
+    /// `MemberCredentialUnknown`.
+    ///
+    /// Отказы здесь **типизированы, а не строковые**: они уходят наверх
+    /// событием `GroupMemberRemoveFailed`, и различить их надо разбором
+    /// варианта, а не текста.
+    ///
+    /// Собственной проверки прав тут нет — авторизация Remove живёт у
+    /// получателей commit'а (`apply_commit_gated` + [`can`]). Поэтому один
+    /// случай перехвачен явно: удаление владельца. Оно бы прошло локально и
+    /// было бы отвергнуто всеми остальными, то есть кончилось бы не
+    /// удалением, а расколом группы.
     ///
     /// `epoch` инкрементируется (`remove_member_by_identity` merge'ит
     /// pending commit). `fanout_targets` = оставшиеся (после remove)
@@ -2014,14 +2067,19 @@ impl GroupRegistry {
             ))
         })?;
 
+        if entry.owner_dest_hash == Some(member_dest_hash) {
+            return Err(GroupRegistryError::MemberIsOwner {
+                group_id: hex::encode(group_id),
+                member_dest_hash: hex::encode(member_dest_hash),
+            });
+        }
+
         let cred = entry
             .dest_hash_map
             .get(&member_dest_hash)
-            .ok_or_else(|| {
-                GroupRegistryError::Registry(format!(
-                    "remove_member: dest_hash={} not in group map (owner-only)",
-                    hex::encode(member_dest_hash)
-                ))
+            .ok_or_else(|| GroupRegistryError::MemberCredentialUnknown {
+                group_id: hex::encode(group_id),
+                member_dest_hash: hex::encode(member_dest_hash),
             })?
             .clone();
 
@@ -2742,6 +2800,30 @@ impl GroupRegistry {
     /// owner_dest_hash против **обоих** входящих хэшей. Чистое разрешение
     /// требует унификации owner_dest_hash к одному типу — отдельный carry
     /// `[F9-owner-hash-semantics]`, вне scope F8.
+    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: MLS-credential участника по его LXMF
+    /// `dest_hash`, если мы его знаем.
+    ///
+    /// Это ровно тот вопрос, на который отвечает [`Self::remove_member`], и
+    /// ровно та причина, по которой он отказывает: `None` ⇒ удалить участника
+    /// нельзя, потому что MLS удаляет по credential'у, а не по адресу. Наружу
+    /// это нужно, чтобы UI не показывал «удалить» там, где нажатие заведомо
+    /// вернёт [`GroupRegistryError::MemberCredentialUnknown`].
+    ///
+    /// Знание накапливается двумя путями: [`Self::handle_kp_response`] (кого
+    /// мы приглашали сами) и вступление по anchored-Welcome'у (владелец).
+    /// Прочие участники известны нам только credential'ами в MLS-дереве, без
+    /// привязки к адресам.
+    pub fn member_credential(
+        &self,
+        group_id: &[u8],
+        dest_hash: &[u8; ADDRESS_LEN],
+    ) -> Option<&[u8]> {
+        self.groups
+            .get(group_id)
+            .and_then(|e| e.dest_hash_map.get(dest_hash))
+            .map(Vec::as_slice)
+    }
+
     pub fn is_member(
         &self,
         group_id: &[u8],

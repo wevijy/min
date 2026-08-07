@@ -1,0 +1,201 @@
+//! `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: удаление участника отказывает НЕ молча,
+//! и вступивший больше не приходит в группу с полностью пустой картой
+//! `dest_hash → credential`.
+//!
+//! Механизм: MLS удаляет по credential'у, UI знает только LXMF `dest_hash`,
+//! мостом между ними служит `GroupEntry::dest_hash_map`. Заполнял её ровно
+//! один сайт — `handle_kp_response`, то есть только тот, кто приглашал.
+//! У вступившего по Welcome'у карта была пуста **по построению**, и любое
+//! удаление упиралось в `Registry("not in group map (owner-only)")` —
+//! строковую ошибку, которую обработчик команды печатал `warn!`'ом и молча
+//! возвращался. Для пользователя это выглядело так: кнопка «удалить» нажата,
+//! ничего не произошло, никто ничего не сказал.
+//!
+//! Здесь проверяются три вещи: пара владельца записывается и записывается
+//! только когда она аутентифицирована; отказы различимы по варианту ошибки, а
+//! не по тексту; владелец не удаляется даже теперь, когда его credential нам
+//! известен.
+
+use min_identity::{PrivateIdentity, ADDRESS_LEN};
+use min_node::group_session::{GroupRegistry, GroupRegistryError};
+
+/// Приглашающий создаёт группу и доводит приглашённого до Welcome'а.
+fn issue_welcome(
+    inviter: &PrivateIdentity,
+    inviter_reg: &mut GroupRegistry,
+    inviter_store: &mut min_store::Store,
+    invitee: &PrivateIdentity,
+    invitee_reg: &mut GroupRegistry,
+) -> (Vec<u8>, Vec<u8>) {
+    let invitee_source: [u8; ADDRESS_LEN] = invitee.public().hash();
+    let gid = inviter_reg
+        .create_group(inviter, &[invitee_source], inviter_store, 1_000)
+        .expect("create_group");
+    let kp = invitee_reg.handle_kp_request(invitee).expect("kp_req");
+    let out = inviter_reg
+        .handle_kp_response(invitee_source, &kp, inviter_store)
+        .expect("kp_resp")
+        .expect("Some(HandleKpRespOut)");
+    (gid, out.welcome_bytes)
+}
+
+#[test]
+fn anchored_welcome_records_the_owner_pair() {
+    // Пара `(owner_dest → credential создателя)` — единственная, которую
+    // вступающий может завести честно: credential приходит self-certifying
+    // anchor'ом и тут же сверяется с leaf 0 дерева, а dest — это LXMF
+    // source_hash, прошедший SEC-5 strip.
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_dest: [u8; ADDRESS_LEN] = alice.public().hash();
+    let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+    let mut bob_store = min_store::Store::open_in_memory().expect("bob store");
+    let mut alice_reg = GroupRegistry::new();
+    let mut bob_reg = GroupRegistry::new();
+
+    let (gid, welcome) =
+        issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
+    bob_reg
+        .handle_welcome_from_creator(&bob, &welcome, &alice.public(), alice_dest, &mut bob_store)
+        .expect("Боб вступает по anchored-Welcome'у");
+
+    let cred = bob_reg
+        .member_credential(&gid, &alice_dest)
+        .expect("карта вступившего больше не пуста по построению");
+    assert_eq!(
+        cred,
+        alice.public().sign_pub_bytes(),
+        "записан обязан быть credential создателя, то есть его Ed25519-ключ"
+    );
+}
+
+#[test]
+fn unanchored_welcome_records_nothing() {
+    // Контроль к предыдущему тесту и весь его смысл: пара пишется не потому,
+    // что «dest откуда-то есть», а потому что credential проверен против
+    // leaf 0. Нет anchor'а — нет проверки — нет записи. Иначе это была бы
+    // ровно та подстановка «первый попавшийся hash из пакета», от которой
+    // карта и должна защищать.
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_dest: [u8; ADDRESS_LEN] = alice.public().hash();
+    let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+    let mut bob_store = min_store::Store::open_in_memory().expect("bob store");
+    let mut alice_reg = GroupRegistry::new();
+    let mut bob_reg = GroupRegistry::new();
+
+    let (gid, welcome) =
+        issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
+    bob_reg
+        .handle_welcome(&bob, &welcome, Some(alice_dest), &mut bob_store)
+        .expect("вступление без anchor'а — legacy-путь");
+
+    assert!(
+        bob_reg.member_credential(&gid, &alice_dest).is_none(),
+        "непроверенный credential в карту попадать не имеет права"
+    );
+}
+
+#[test]
+fn removing_someone_we_never_invited_names_the_reason() {
+    // Главная жалоба строки: у вступившего нет ни одного credential'а рядовых
+    // участников, и отказ обязан называть ИМЕННО это — разбором варианта, а не
+    // текста. `Registry(String)` наверху неразличим от любой другой поломки, и
+    // обработчик команды поэтому и печатал его в лог.
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_dest: [u8; ADDRESS_LEN] = alice.public().hash();
+    let carol_dest = [0x5c_u8; ADDRESS_LEN];
+    let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+    let mut bob_store = min_store::Store::open_in_memory().expect("bob store");
+    let mut alice_reg = GroupRegistry::new();
+    let mut bob_reg = GroupRegistry::new();
+
+    let (gid, welcome) =
+        issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
+    bob_reg
+        .handle_welcome_from_creator(&bob, &welcome, &alice.public(), alice_dest, &mut bob_store)
+        .expect("join");
+
+    let err = bob_reg
+        .remove_member(&gid, carol_dest, &mut bob_store)
+        .expect_err("credential Кэрол нам неизвестен");
+    assert!(
+        matches!(err, GroupRegistryError::MemberCredentialUnknown { .. }),
+        "отказ обязан быть типизирован, получено: {err:?}"
+    );
+}
+
+#[test]
+fn the_owner_cannot_be_removed_and_the_epoch_stays_put() {
+    // Оборотная сторона записанной пары владельца. Собственной авторизации у
+    // `remove_member` нет — она живёт у получателей commit'а
+    // (`apply_commit_gated` + `can(Admin, Kick, Owner) = false`). Значит без
+    // явного запрета инициатор провернул бы epoch у себя, все остальные его
+    // Commit отвергли бы, и вместо удаления вышел бы тихий раскол группы.
+    //
+    // Проверяем не только отказ, но и то, что epoch НЕ сдвинулась: сам по себе
+    // Err ничего не сказал бы о том, успела ли сессия измениться.
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_dest: [u8; ADDRESS_LEN] = alice.public().hash();
+    let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+    let mut bob_store = min_store::Store::open_in_memory().expect("bob store");
+    let mut alice_reg = GroupRegistry::new();
+    let mut bob_reg = GroupRegistry::new();
+
+    let (gid, welcome) =
+        issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
+    bob_reg
+        .handle_welcome_from_creator(&bob, &welcome, &alice.public(), alice_dest, &mut bob_store)
+        .expect("join");
+    let epoch_before = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
+
+    let err = bob_reg
+        .remove_member(&gid, alice_dest, &mut bob_store)
+        .expect_err("владельца удалять нельзя");
+    assert!(
+        matches!(err, GroupRegistryError::MemberIsOwner { .. }),
+        "получено: {err:?}"
+    );
+    assert_eq!(
+        bob_reg.session_mut(&gid).expect("сессия").current_epoch(),
+        epoch_before,
+        "отказ обязан быть до всякой мутации — иначе это и есть раскол"
+    );
+    assert_eq!(bob_reg.group_count(), 1);
+}
+
+#[test]
+fn the_inviter_can_still_remove_whom_they_invited() {
+    // Регрессия на рабочий путь: приглашавший знает credential приглашённого
+    // из `kp_resp`, и удаление обязано проходить целиком — с продвижением
+    // epoch'и и с исчезновением пары из карты.
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
+    let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+    let mut alice_reg = GroupRegistry::new();
+    let mut bob_reg = GroupRegistry::new();
+
+    let (gid, _welcome) =
+        issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
+    assert!(
+        alice_reg.member_credential(&gid, &bob_dest).is_some(),
+        "приглашавший знает credential приглашённого"
+    );
+    let epoch_before = alice_reg.session_mut(&gid).expect("сессия").current_epoch();
+
+    alice_reg
+        .remove_member(&gid, bob_dest, &mut alice_store)
+        .expect("удаление приглашённого обязано проходить");
+
+    assert!(
+        alice_reg.member_credential(&gid, &bob_dest).is_none(),
+        "удалённый уходит и из карты"
+    );
+    assert!(
+        alice_reg.session_mut(&gid).expect("сессия").current_epoch() > epoch_before,
+        "Remove-Commit обязан провернуть epoch"
+    );
+}
