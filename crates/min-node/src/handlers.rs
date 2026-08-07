@@ -263,6 +263,50 @@ fn spool_locked_inbound(
     }
 }
 
+/// Несёт ли LXMF мета-груз, ради которого он и построен. Такой пакет
+/// пуст по `content`/`title` — весь смысл лежит в `fields[0xFD]` — и в
+/// 1-1 историю попадать не должен: там он виден пользователю пустой
+/// строкой.
+///
+/// Перечисление ОДНО на оба приёмника (`handle_incoming_data` —
+/// одиночный пакет, [`ingest_link_lxmf`] — груз, собранный Resource'ом).
+/// Раньше список был скопирован в оба места, и правили его по одному
+/// полю за раз: комментарии рядом хранят два таких захода — «пустая
+/// строка на каждый chat-open/флип» (добавили `noss`/`ss_taken`) и «на
+/// каждый role-change/block fan-out» (добавили `role_change`/
+/// `member_block`). Групповые и roster-поля не добавил ни один из них,
+/// поэтому здесь перечислен весь класс сразу: 1-1, roster и MLS.
+///
+/// `channel_id` намеренно не тут — channel-post несёт непустой content и
+/// отсекается отдельным `is_channel_post` (это roster-история, а не
+/// пустышка).
+fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
+    // 1-1 мета.
+    lxmf.read_to.is_some()
+        || lxmf.delivery_ack.is_some()
+        || lxmf.reaction.is_some()
+        || lxmf.edit_ref.is_some()
+        || lxmf.delete_target_ts.is_some()
+        || lxmf.typing
+        || lxmf.noss.is_some()
+        || lxmf.ss_taken
+        // Roster: членство и модерация.
+        || lxmf.role_change.is_some()
+        || lxmf.member_block.is_some()
+        || lxmf.roster_leave.is_some()
+        || lxmf.roster_remove.is_some()
+        // Группа (MLS): обмен ключами, мембершип, application-сообщения.
+        || lxmf.kp_request
+        || lxmf.kp_response.is_some()
+        || lxmf.mls_welcome.is_some()
+        || lxmf.mls_commit.is_some()
+        || lxmf.group_msg.is_some()
+        || lxmf.welcome_relay.is_some()
+        || lxmf.mls_left.is_some()
+        || lxmf.mls_kicked.is_some()
+        || lxmf.qr_invite_token.is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn handle_incoming_data(
     clock: Clock,
@@ -429,27 +473,8 @@ pub fn handle_incoming_data(
         // получил бы И ChannelPostReceived И LxmfReceived с тем же
         // контентом — duplicate display. Persist channel-post = carry
         // (отдельная таблица roster_posts; UI пока live-only).
-        let is_meta_msg = lxmf.content.is_empty()
-            && lxmf.title.is_empty()
-            && (lxmf.read_to.is_some()
-                || lxmf.reaction.is_some()
-                || lxmf.edit_ref.is_some()
-                || lxmf.delete_target_ts.is_some()
-                || lxmf.typing
-                // SCRSEC-2: screen-policy / screenshot-notify — пустые meta-LXMF
-                // (build_screen_policy/_screenshot_taken). node.rs эмитит
-                // ScreenPolicyReceived/ScreenshotTaken; в inbox НЕ кладём, иначе
-                // пустая строка на каждый chat-open/флип (FT-net3 bug-3).
-                || lxmf.noss.is_some()
-                || lxmf.ss_taken
-                // GROUP-ROLES S2-S6c: signed role/admin-block meta-LXMF
-                // (build_role_change/_member_block) — empty content/title,
-                // fan-out на личный delivery-dest каждого члена. node.rs
-                // apply_role_change/_member_block консумит через handle_
-                // incoming_group_meta; в inbox НЕ кладём, иначе пустая строка
-                // на каждый role-change/block fan-out (FT-net regression v11).
-                || lxmf.role_change.is_some()
-                || lxmf.member_block.is_some());
+        let is_meta_msg =
+            lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(&lxmf);
         let is_channel_post = lxmf.channel_id.is_some();
         if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
@@ -612,23 +637,8 @@ pub fn ingest_link_lxmf(
         // handle_incoming_data — тот же скип-критерий).
         // MSGR-CHANNEL C-S2: channel-post тоже НЕ в inbox (roster-история,
         // не DM-thread). Persist channel-post = carry.
-        let is_meta_msg = lxmf.content.is_empty()
-            && lxmf.title.is_empty()
-            && (lxmf.read_to.is_some()
-                || lxmf.reaction.is_some()
-                || lxmf.edit_ref.is_some()
-                || lxmf.delete_target_ts.is_some()
-                || lxmf.typing
-                // SCRSEC-2: screen-policy / screenshot-notify — пустые meta-LXMF
-                // (build_screen_policy/_screenshot_taken). node.rs эмитит
-                // ScreenPolicyReceived/ScreenshotTaken; в inbox НЕ кладём, иначе
-                // пустая строка на каждый chat-open/флип (FT-net3 bug-3).
-                || lxmf.noss.is_some()
-                || lxmf.ss_taken
-                // GROUP-ROLES S2-S6c: signed role/admin-block meta-LXMF —
-                // зеркало handle_incoming_data выше (FT-net regression v11).
-                || lxmf.role_change.is_some()
-                || lxmf.member_block.is_some());
+        let is_meta_msg =
+            lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(&lxmf);
         let is_channel_post = lxmf.channel_id.is_some();
         if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
