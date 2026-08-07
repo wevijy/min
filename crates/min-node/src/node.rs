@@ -10571,8 +10571,10 @@ async fn handle_command<T: Transport>(
             member_dest_hash,
         } => {
             // GROUP-FS F8 S1: удалить члена. Commit fan-out HIT-only к
-            // оставшимся (mirror F6 S2 add). Failure (unknown group /
-            // dest_hash / self) — silent log: MVP без RemoveFailed-event.
+            // оставшимся (mirror F6 S2 add). Отказ (unknown group / dest_hash /
+            // self / цель — владелец) уходит наверх событием: раньше здесь был
+            // только `warn!`, и админ жал «удалить», не получая ни изменения,
+            // ни объяснения — отказ существовал лишь в логе устройства.
             let outcome = match group_registry.remove_member(&group_id, member_dest_hash, store) {
                 Ok(o) => o,
                 Err(e) => {
@@ -10581,6 +10583,14 @@ async fn handle_command<T: Transport>(
                         group = %hex::encode(&group_id),
                         member = %hex::encode(member_dest_hash),
                         "RemoveGroupMember failed",
+                    );
+                    emit(
+                        events_tx,
+                        NodeEvent::GroupMemberRemoveFailed {
+                            group_id,
+                            member_dest_hash,
+                            reason: e.to_string(),
+                        },
                     );
                     return;
                 }
