@@ -276,6 +276,35 @@ const MAX_AWAITING_SENDER_BUNDLE: usize = 64;
 /// росла, если бандл так и не приедет.
 const MAX_BLOCKED_SENDS_PER_PEER: usize = 8;
 
+/// `QUEUE-3`: скольких АДРЕСАТОВ одновременно держим в очереди придержанных.
+///
+/// Глубина на пира была ограничена с самого начала (`MAX_BLOCKED_SENDS_PER_PEER`),
+/// а число пиров — нет, то есть реальная граница карты была
+/// `8 × |адресатов| × размер кадра`. Тот же дефект, что `QUEUE-1`, этажом выше.
+/// Сюда попадают адресаты нашего собственного fan-out'а (roster, группа),
+/// поэтому 64 — это «две крупные группы разом», с запасом над замеренным
+/// потолком Welcome'а (~32 члена, `GROUP-WIRE-RESOURCE-CUT`).
+const MAX_BLOCKED_SEND_PEERS: usize = 64;
+
+/// `QUEUE-3`: сколько адресатов держим в быстрой RAM-очереди 1-1, ждущей
+/// Established-сессии.
+///
+/// Единственная карта узла, держащая **plaintext-тела** (`title`/`content`/
+/// вложения — до шифрования). Риск был назван в doc-комментарии
+/// `SECURE_SEND_ESTABLISH_TTL` и ни разу не заведён строкой.
+///
+/// Потолок безопасен, и это ЗАМЕРЕНО, а не предположено: durable-строка
+/// outbox'а пишется РАНЬШЕ постановки в RAM (вместе с `msg_hash`), поэтому
+/// вытеснение стоит латентности — сообщение уедет медленным путём через
+/// `outbox_tick`, — но не самого сообщения. Ровно то же делает уже
+/// существующий `SECURE_SEND_ESTABLISH_TTL`-эвикт.
+const MAX_PENDING_SECURE_SEND_PEERS: usize = 64;
+
+/// `QUEUE-3`: глубина быстрой очереди на ОДНОГО адресата. Держит plaintext,
+/// поэтому уже, чем число адресатов: переписка с одним собеседником, пока
+/// поднимается сессия, — это единицы сообщений, а не сотня.
+const MAX_PENDING_SECURE_SEND_PER_PEER: usize = 16;
+
 /// ANNOUNCE-A5: как часто повторять `kp_req` по незакрытому приглашению.
 ///
 /// Пять секунд — не «на всякий случай», а мерка первого контакта: он теперь
@@ -2442,6 +2471,13 @@ pub struct Metrics {
     /// спрашивал, наружу он не выходил, в sim-отчёты не попадал. Прибор,
     /// показания которого никто не снимает, покрытия не даёт.
     pub transport_dropped_frames: AtomicU64,
+    /// `QUEUE-3`: сообщения, вытесненные из быстрой RAM-очереди 1-1 по капу.
+    ///
+    /// Не потеря: durable-строка outbox'а пишется раньше постановки в RAM, и
+    /// вытесненное уезжает медленным путём. Но это ИЗМЕРИМАЯ цена — задержка
+    /// с миллисекунд до периода `outbox_tick`, — и без счётчика «кап никогда
+    /// не срабатывал» было бы неотличимо от «кап срабатывает постоянно».
+    pub pending_secure_send_evicted: AtomicU64,
 }
 
 impl Metrics {
@@ -2489,6 +2525,7 @@ impl Metrics {
                 .opportunistic_dropped_no_path
                 .load(Ordering::Relaxed),
             transport_dropped_frames: self.transport_dropped_frames.load(Ordering::Relaxed),
+            pending_secure_send_evicted: self.pending_secure_send_evicted.load(Ordering::Relaxed),
         }
     }
 }
@@ -2541,6 +2578,8 @@ pub struct MetricsSnapshot {
     pub opportunistic_dropped_no_path: u64,
     /// `QUEUE-2` (см. одноимённое поле [`Metrics`]).
     pub transport_dropped_frames: u64,
+    /// `QUEUE-3` (см. одноимённое поле [`Metrics`]).
+    pub pending_secure_send_evicted: u64,
 }
 
 #[derive(Clone)]
@@ -2767,6 +2806,17 @@ impl EventSink {
         self.metrics
             .opportunistic_dropped_overflow
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `QUEUE-3`: `count` сообщений вытеснено из быстрой очереди 1-1 на
+    /// durable-путь.
+    pub fn note_pending_secure_send_evicted(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .pending_secure_send_evicted
+            .fetch_add(count as u64, Ordering::Relaxed);
     }
 
     /// `QUEUE-2`: снять текущие показания транспорта. Значение монотонное,
@@ -8379,6 +8429,12 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             warn!(error = %e, outbox_id, "PKT-F9: msg_hash не записан при постановке в очередь");
         }
     }
+    let evicted = enforce_secure_send_caps(pending_secure_send, recipient_hash);
+    if evicted > 0 {
+        if let Some(sink) = events_tx {
+            sink.note_pending_secure_send_evicted(evicted);
+        }
+    }
     let queue = pending_secure_send.entry(recipient_hash).or_default();
     let first = queue.is_empty();
     queue.push(PendingSecureSend {
@@ -13338,6 +13394,24 @@ async fn send_opportunistic<T: Transport>(
         // значило бы терять первое сообщение каждому новому собеседнику —
         // то есть приглашение в группу. Очередь разбирается на
         // `PqBundleBound`, когда шифровать станет чем.
+        // `QUEUE-3`: глубина на пира была капнута с самого начала, а число
+        // пиров — нет. Новому адресату отказываем, а не вытесняем старого:
+        // у придержанных отправок durable-двойника НЕТ (в отличие от
+        // `pending_secure_send`), поэтому вытеснение уничтожало бы уже
+        // принятую в работу очередь ради ещё не принятой.
+        if !blocked.contains_key(&dest_hash) && blocked.len() >= MAX_BLOCKED_SEND_PEERS {
+            if let Some(sink) = events_tx {
+                sink.note_opportunistic_dropped_overflow();
+            }
+            tracing::warn!(
+                dest_hash = %hex::encode(dest_hash),
+                peers = blocked.len(),
+                cap = MAX_BLOCKED_SEND_PEERS,
+                "QUEUE-3: очередь придержанных полна ПО ЧИСЛУ АДРЕСАТОВ — \
+                 отправка ПОТЕРЯНА"
+            );
+            return OpportunisticSend::Dropped;
+        }
         let q = blocked.entry(dest_hash).or_default();
         // `QUEUE-1`: раньше здесь стоял `if` БЕЗ `else`, и переполнение молча
         // роняло отправку — тот же `debug!` с тем же `held`, тот же `false`.
@@ -13407,6 +13481,56 @@ async fn send_opportunistic<T: Transport>(
         );
     }
     OpportunisticSend::Sent
+}
+
+/// `QUEUE-3`: удержать быструю очередь 1-1 в двух потолках перед вставкой
+/// `recipient`. Возвращает, сколько сообщений вытеснено.
+///
+/// **Вытесняем, а не отказываем** — и это безопасно по замеру, а не по вкусу:
+/// durable-строка outbox'а пишется РАНЬШЕ постановки в RAM (вместе с
+/// `msg_hash`), поэтому вытесненное уедет медленным путём через `outbox_tick`.
+/// Ровно то же и по той же цене уже делает `SECURE_SEND_ESTABLISH_TTL`-эвикт.
+/// Свежая отправка при этом важнее старой: её пользователь делает прямо
+/// сейчас.
+///
+/// Жертва выбирается по **самой ранней постановке в очередь**, а не по порядку
+/// обхода `HashMap`: обход недетерминирован (`SIM-FIND-2`), и вытеснение по
+/// нему было бы невоспроизводимо от прогона к прогону.
+fn enforce_secure_send_caps(
+    pending: &mut HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
+    recipient: [u8; ADDRESS_LEN],
+) -> usize {
+    let mut evicted = 0usize;
+    if !pending.contains_key(&recipient) && pending.len() >= MAX_PENDING_SECURE_SEND_PEERS {
+        let victim = pending
+            .iter()
+            .filter_map(|(d, q)| q.iter().map(|i| i.enqueued_at).min().map(|t| (*d, t)))
+            .min_by_key(|(_, t)| *t)
+            .map(|(d, _)| d);
+        if let Some(v) = victim {
+            let n = pending.remove(&v).map_or(0, |q| q.len());
+            evicted += n;
+            warn!(
+                victim = %hex::encode(v),
+                evicted = n,
+                cap = MAX_PENDING_SECURE_SEND_PEERS,
+                "QUEUE-3: быстрая очередь 1-1 переполнена по числу адресатов — \
+                 самый старый вытеснен на durable-путь"
+            );
+        }
+    }
+    let queue = pending.entry(recipient).or_default();
+    while queue.len() >= MAX_PENDING_SECURE_SEND_PER_PEER {
+        queue.remove(0);
+        evicted += 1;
+        warn!(
+            dest = %hex::encode(recipient),
+            cap = MAX_PENDING_SECURE_SEND_PER_PEER,
+            "QUEUE-3: быстрая очередь к адресату полна — самое старое сообщение \
+             вытеснено на durable-путь"
+        );
+    }
+    evicted
 }
 
 /// `QUEUE-2`: почему `broadcast` не дошёл ни до кого.
@@ -13590,6 +13714,46 @@ mod queue1_blocked_send_drops {
         assert_eq!(m.opportunistic_dropped_overflow, 0);
     }
 
+    /// `QUEUE-3`: глубина очереди на пира была капнута, а ЧИСЛО ПИРОВ — нет,
+    /// то есть реальная граница карты была `8 × |адресатов| × кадр`.
+    #[tokio::test]
+    async fn blocked_sends_is_capped_by_peer_count_too() {
+        let (events_tx, metrics) = sink_with_metrics();
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        let t = NullTransport;
+
+        // Ровно кап разных адресатов — все обязаны пройти.
+        for _ in 0..super::MAX_BLOCKED_SEND_PEERS {
+            let (dest, peer) = core_only_peer();
+            assert_eq!(
+                send_opportunistic(&t, dest, &peer, b"x", &mut blocked, &events_tx).await,
+                OpportunisticSend::Held
+            );
+        }
+        assert_eq!(blocked.len(), super::MAX_BLOCKED_SEND_PEERS);
+        assert_eq!(metrics.snapshot().opportunistic_dropped_overflow, 0);
+
+        // Следующий НОВЫЙ адресат не влезает. Отказ, а не вытеснение: у
+        // придержанных отправок durable-двойника нет, и вытеснение уничтожило
+        // бы уже принятую очередь ради ещё не принятой.
+        let (extra, extra_pub) = core_only_peer();
+        assert_eq!(
+            send_opportunistic(&t, extra, &extra_pub, b"x", &mut blocked, &events_tx).await,
+            OpportunisticSend::Dropped
+        );
+        assert_eq!(blocked.len(), super::MAX_BLOCKED_SEND_PEERS);
+        assert_eq!(metrics.snapshot().opportunistic_dropped_overflow, 1);
+
+        // Контрольная рука: адресат, УЖЕ имеющий очередь, каптом по числу
+        // пиров не задет — иначе кап заодно ломал бы штатный первый контакт.
+        let existing = *blocked.keys().next().unwrap();
+        let (_, some_pub) = core_only_peer();
+        assert_eq!(
+            send_opportunistic(&t, existing, &some_pub, b"y", &mut blocked, &events_tx).await,
+            OpportunisticSend::Held
+        );
+    }
+
     /// Контрольная рука к предыдущему: путь пропал, но держать было нечего.
     /// Без неё счётчик, срабатывающий на каждый `Unknown`, прошёл бы тест.
     #[tokio::test]
@@ -13614,6 +13778,93 @@ mod queue1_blocked_send_drops {
 
         assert!(blocked.is_empty());
         assert_eq!(metrics.snapshot().opportunistic_dropped_no_path, 0);
+    }
+
+    // ---- `QUEUE-3`: потолки быстрой очереди 1-1 (единственная карта узла,
+    // держащая plaintext-тела) ----
+
+    use super::{
+        enforce_secure_send_caps, PendingSecureSend, MAX_PENDING_SECURE_SEND_PEERS,
+        MAX_PENDING_SECURE_SEND_PER_PEER,
+    };
+
+    fn queued(at: tokio::time::Instant) -> PendingSecureSend {
+        PendingSecureSend {
+            send_id: String::new(),
+            outbox_id: 1,
+            title: Vec::new(),
+            content: Vec::new(),
+            ttl_secs: None,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+            enqueued_at: at,
+            wire_ts: 0.0,
+        }
+    }
+
+    /// Жертва — САМАЯ СТАРАЯ по постановке, а не первая попавшаяся в обходе
+    /// `HashMap`: обход недетерминирован (`SIM-FIND-2`), и вытеснение по нему
+    /// было бы невоспроизводимо от прогона к прогону.
+    #[tokio::test(start_paused = true)]
+    async fn secure_send_peer_cap_evicts_the_oldest_not_an_arbitrary_one() {
+        let mut pending: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> = HashMap::new();
+        let mut oldest = None;
+        for i in 0..MAX_PENDING_SECURE_SEND_PEERS {
+            let d = [i as u8; ADDRESS_LEN];
+            if i == 0 {
+                oldest = Some(d);
+            }
+            pending.insert(d, vec![queued(tokio::time::Instant::now())]);
+            tokio::time::advance(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(pending.len(), MAX_PENDING_SECURE_SEND_PEERS);
+
+        let newcomer = [0xFE; ADDRESS_LEN];
+        let evicted = enforce_secure_send_caps(&mut pending, newcomer);
+
+        assert_eq!(evicted, 1);
+        assert!(
+            !pending.contains_key(&oldest.unwrap()),
+            "вытеснен должен быть САМЫЙ РАННИЙ по времени постановки"
+        );
+        assert_eq!(pending.len(), MAX_PENDING_SECURE_SEND_PEERS);
+    }
+
+    /// Контрольная рука: под капом не вытесняется ничего. Без неё кап,
+    /// срабатывающий всегда, был бы неотличим от корректного.
+    #[tokio::test(start_paused = true)]
+    async fn secure_send_under_the_cap_evicts_nothing() {
+        let mut pending: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> = HashMap::new();
+        for i in 0..MAX_PENDING_SECURE_SEND_PEERS - 1 {
+            pending.insert(
+                [i as u8; ADDRESS_LEN],
+                vec![queued(tokio::time::Instant::now())],
+            );
+        }
+        let evicted = enforce_secure_send_caps(&mut pending, [0xFE; ADDRESS_LEN]);
+        assert_eq!(evicted, 0);
+        assert_eq!(pending.len(), MAX_PENDING_SECURE_SEND_PEERS);
+    }
+
+    /// Вторая ось того же капа — глубина на одного адресата.
+    #[tokio::test(start_paused = true)]
+    async fn secure_send_per_peer_cap_holds_the_newest() {
+        let dest = [0x77; ADDRESS_LEN];
+        let mut pending: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> = HashMap::new();
+        let q = pending.entry(dest).or_default();
+        for _ in 0..MAX_PENDING_SECURE_SEND_PER_PEER {
+            q.push(queued(tokio::time::Instant::now()));
+        }
+
+        let evicted = enforce_secure_send_caps(&mut pending, dest);
+
+        assert_eq!(evicted, 1);
+        assert_eq!(
+            pending[&dest].len(),
+            MAX_PENDING_SECURE_SEND_PER_PEER - 1,
+            "место под входящее сообщение обязано освободиться"
+        );
     }
 }
 
