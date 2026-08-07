@@ -10147,37 +10147,139 @@ async fn handle_command<T: Transport>(
             roster_id_hex,
             member_identity_hex,
         } => {
-            // GROUP-remove-wire S2: HIT-only; owner уже вызвал
-            // roster_remove_member локально, здесь только wire-нотификация
-            // исключённому member'у (его UI закроет roster). Scope-cut:
-            // notification остальных members = carry [GROUP-remove-wire-fanout].
-            let Some(path_entry) = path_table.get(&member_hash) else {
-                tracing::debug!(
-                    member = %hex::encode(member_hash),
-                    roster = %roster_id_hex,
-                    "SendRosterRemove: no path — silent drop",
-                );
-                return;
-            };
-            let recipient_pub = path_entry.public_identity.clone();
+            // GROUP-remove-wire: owner уже снял члена локально
+            // (`RosterViewScreen.kt` зовёт `rosterRemoveMember` до этой
+            // команды), здесь — только wire. Нотификаций ДВЕ, и они
+            // независимы:
+            //   (1) исключённому — его UI закроет roster (RosterRemovedSelf);
+            //   (2) fan-out остальным членам — иначе исключённый остаётся в
+            //       ИХ копии roster'а до полного re-share
+            //       (`ROSTER-REMOVE-NO-FANOUT`). До этой правки ветку
+            //       `RosterMemberRemoved` приёмника не порождал никто.
+            //
+            // Обе идут через `send_opportunistic`, а не через собственный
+            // `identity_encrypt`: только он держит fail-closed ANNOUNCE-A5.
+            // Пир, известный лишь по слим-визитке (core-only, PQ-бандл ещё не
+            // подтянут), НЕ адресуем физически — `min_crypto::encrypt` солит
+            // HKDF хешем core-ключей, получатель солит своим настоящим, и
+            // AEAD-тег не сходится. Свой шифр здесь клал в эфир заведомо
+            // неоткрываемый пакет: замер на свежеподнятом узле дал
+            // `is_pq_bound = false`, и нотификация исключённому не доезжала
+            // ВООБЩЕ (`ROSTER-REMOVE-A5-UNBOUND`). `send_opportunistic`
+            // вместо этого придержит её и повторит по `PqBundleBound`.
             let timestamp = clock.unix_secs_f64();
-            match crate::sender::build_lxmf_roster_remove_datapacket(
-                me,
-                &recipient_pub,
-                member_hash,
-                timestamp,
-                &roster_id_hex,
-                &member_identity_hex,
-            ) {
-                Ok((wire, _)) => {
-                    transport.broadcast(wire).await;
+
+            // (1) Исключённого в roster'е уже нет ⇒ его публичный ключ берём
+            //     из path_table (HIT-only, как и было). Path-miss = пропуск,
+            //     а НЕ выход из обработчика: недоступность исключённого не
+            //     должна лишать нотификации остальных.
+            match path_table.get(&member_hash) {
+                Some(path_entry) => {
+                    let recipient_pub = path_entry.public_identity.clone();
+                    let signed = min_lxmf::build_roster_remove(
+                        me,
+                        member_hash,
+                        timestamp,
+                        &roster_id_hex,
+                        &member_identity_hex,
+                    );
+                    let sent = send_opportunistic(
+                        transport,
+                        member_hash,
+                        &recipient_pub,
+                        &signed,
+                        blocked_sends,
+                    )
+                    .await;
                     tracing::debug!(
                         member = %hex::encode(member_hash),
                         roster = %roster_id_hex,
-                        "SendRosterRemove: sent opportunistic",
+                        sent,
+                        "SendRosterRemove: нотификация исключённому",
                     );
                 }
-                Err(e) => warn!(error = ?e, "SendRosterRemove builder failed"),
+                None => tracing::debug!(
+                    member = %hex::encode(member_hash),
+                    roster = %roster_id_hex,
+                    "SendRosterRemove: no path to removed member — skip (fan-out продолжается)",
+                ),
+            }
+
+            // (2) Fan-out остальным членам. Ключи берём из roster'а, а не из
+            //     path_table: адресат нам известен по членству, и гейт по
+            //     path'у здесь ничего не даёт — `broadcast` не требует пути,
+            //     он нужен был только ради чужого публичного ключа. Зеркалит
+            //     owner-relay канальных постов (`relay_channel_post`), тот
+            //     тоже фанится по stored identity без path-гейта.
+            let Some(roster_id) = parse_roster_id_hex_node(&roster_id_hex) else {
+                warn!(
+                    roster = %roster_id_hex,
+                    "SendRosterRemove: невалидный roster_id — fan-out пропущен",
+                );
+                return;
+            };
+            let members = match store.roster_list_members(&roster_id) {
+                Ok(m) => m,
+                Err(e) => {
+                    warn!(
+                        error = %e,
+                        "SendRosterRemove: roster_list_members failed — fan-out пропущен",
+                    );
+                    return;
+                }
+            };
+            let me_identity = me.public().to_bytes();
+            // Исключённый в списке уже отсутствует при штатном порядке; сверка
+            // по core-64 страхует от caller'а, который дёрнул wire ДО
+            // локального снятия, — иначе он получил бы пакет дважды.
+            let removed_core = parse_member_identity_hex(&member_identity_hex);
+            for member in members {
+                if member.member_identity.get(..64) == Some(&me_identity[..]) {
+                    continue;
+                }
+                if let Some(removed) = removed_core {
+                    if member.member_identity.get(..64) == Some(&removed[..]) {
+                        continue;
+                    }
+                }
+                // S8c: member_identity = hybrid (2016B) ⇒ BOUND identity ⇒
+                // dest = binding-адрес, на котором член реально слушает.
+                let member_pub = match min_identity::PublicIdentity::from_hybrid_bytes(
+                    &member.member_identity,
+                ) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        warn!(error = %e, "SendRosterRemove fan-out: member identity invalid");
+                        continue;
+                    }
+                };
+                let dest = match min_identity::Destination::single_input(
+                    &member_pub,
+                    "lxmf",
+                    &["delivery"],
+                ) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        warn!(error = %e, "SendRosterRemove fan-out: dest build failed");
+                        continue;
+                    }
+                };
+                let signed = min_lxmf::build_roster_remove(
+                    me,
+                    dest.hash,
+                    timestamp,
+                    &roster_id_hex,
+                    &member_identity_hex,
+                );
+                let sent =
+                    send_opportunistic(transport, dest.hash, &member_pub, &signed, blocked_sends)
+                        .await;
+                tracing::debug!(
+                    peer = %hex::encode(dest.hash),
+                    roster = %roster_id_hex,
+                    sent,
+                    "SendRosterRemove: fan-out члену roster'а",
+                );
             }
         }
         NodeCommand::CreateGroup {

@@ -232,28 +232,6 @@ pub fn build_lxmf_roster_leave_datapacket(
     pack_observed(&packet, "lxmf-roster-leave")
 }
 
-/// GROUP-remove-wire S2: построить roster-remove meta-msg к исключённому
-/// member'у. Тонкая обёртка над [`min_lxmf::build_roster_remove`] + Layer-3.
-pub fn build_lxmf_roster_remove_datapacket(
-    me: &PrivateIdentity,
-    recipient_pub: &PublicIdentity,
-    member_hash: [u8; ADDRESS_LEN],
-    timestamp: f64,
-    roster_id_hex: &str,
-    member_identity_hex: &str,
-) -> Result<(Vec<u8>, [u8; TRUNCATED_HASH_LEN]), SenderError> {
-    let lxmf_bytes = min_lxmf::build_roster_remove(
-        me,
-        member_hash,
-        timestamp,
-        roster_id_hex,
-        member_identity_hex,
-    );
-    let envelope = identity_encrypt(recipient_pub, &lxmf_bytes);
-    let packet = DataPacket::new(member_hash, envelope, CONTEXT_NONE);
-    pack_observed(&packet, "lxmf-roster-remove")
-}
-
 /// Обернуть УЖЕ готовые LXMF wire-байты (оригинальная подпись отправителя
 /// сохранена) в зашифрованный DataPacket для propagation-доставки получателю
 /// (Шаг 4.5 Phase 2b-3). В отличие от [`build_lxmf_datapacket`] НЕ строит и
