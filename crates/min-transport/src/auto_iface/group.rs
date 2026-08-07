@@ -26,6 +26,13 @@ pub const PEERING_HASH_LEN: usize = 32;
 pub const ANNOUNCE_INTERVAL: Duration = Duration::from_millis(1600);
 pub const PEER_JOB_INTERVAL: Duration = Duration::from_secs(4);
 pub const PEERING_TIMEOUT: Duration = Duration::from_secs(22);
+
+/// `AutoInterface.MCAST_ECHO_TIMEOUT = 6.5` (`AutoInterface.py:63`).
+///
+/// `IFACE-AUTO-LIMITS` п.4: сколько ждём СВОЙ multicast обратно, прежде чем
+/// счесть несущую потерянной. Не путать с [`PEERING_TIMEOUT`] — тот про
+/// чужие пакеты («сосед замолчал»), этот про свои («нас самих не слышно»).
+pub const MCAST_ECHO_TIMEOUT: Duration = Duration::from_millis(6500);
 /// `announce_interval × 3.25 ≈ 5200 ms`.
 pub const REVERSE_PEERING_INTERVAL: Duration = Duration::from_millis(5200);
 

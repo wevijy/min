@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 
 use super::discovery::DiscoveryHandle;
 use super::group::{peering_hash, PEERING_HASH_LEN, PEER_JOB_INTERVAL};
-use super::peer_table::{PeerEvent, PeerTable};
+use super::peer_table::{CarrierEvent, PeerEvent, PeerTable};
 
 /// Handle на supervisor: события пир-таблицы наружу + JoinHandle на координатора.
 ///
@@ -74,6 +74,26 @@ pub fn start(
                 _ = peer_jobs.tick() => {
                     let now = Instant::now();
                     let outcome = table.tick(now);
+
+                    // `IFACE-AUTO-LIMITS` п.4: состояние несущей. До этой
+                    // правки `SelfEcho` доезжал сюда и выбрасывался, поэтому
+                    // «наш multicast не ходит» было неотличимо от «соседей
+                    // рядом нет» — а это ровно симптом `FT-net-1-discovery`,
+                    // и лечится он в трёх случаях по-разному.
+                    match outcome.carrier {
+                        Some(CarrierEvent::NeverHeard) => warn!(
+                            "auto_iface: собственный multicast не вернулся НИ РАЗУ — \
+                             похоже, его режет сетевое железо или firewall; \
+                             обнаружение соседей по Wi-Fi работать не будет"
+                        ),
+                        Some(CarrierEvent::Lost) => {
+                            warn!("auto_iface: несущая потеряна (нет своего multicast-эха)")
+                        }
+                        Some(CarrierEvent::Recovered) => {
+                            info!("auto_iface: несущая восстановлена")
+                        }
+                        None => {}
+                    }
 
                     for addr in outcome.disconnected {
                         let _ = peer_tx.send(PeerEvent::Disconnected(addr)).await;

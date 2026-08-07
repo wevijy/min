@@ -52,9 +52,16 @@ pub enum DiscoveryEvent {
         scope_id: u32,
         at: Instant,
     },
-    /// Услышали свой же multicast (loop-back от ядра). Прокидываем наверх для observability,
-    /// peer table должна это игнорировать.
-    SelfEcho,
+    /// Услышали свой же multicast (loop-back от ядра).
+    ///
+    /// `IFACE-AUTO-LIMITS` п.4: это не только observability. Отсутствие
+    /// собственного эха дольше `MCAST_ECHO_TIMEOUT` = несущей нет, а полное
+    /// его отсутствие с самого старта = multicast режется железом или
+    /// firewall'ом. Оба диагноза раньше были невидимы.
+    ///
+    /// `at` — по той же причине, что у `PeerAlive`: [`super::peer_table`]
+    /// сознательно без часов, чтобы тест мог проиграть окно детерминированно.
+    SelfEcho { at: Instant },
 }
 
 /// Handle вокруг запущенного discovery: rx-канал событий + join-handles на background задачи.
@@ -169,7 +176,9 @@ async fn recv_loop(
         // Self-echo: ядро отдаёт нам обратно наш же multicast, потому что
         // IPV6_MULTICAST_LOOP=1.
         if sender_addr == own_link_local {
-            let _ = tx.send(DiscoveryEvent::SelfEcho).await;
+            let _ = tx
+                .send(DiscoveryEvent::SelfEcho { at: Instant::now() })
+                .await;
             continue;
         }
 

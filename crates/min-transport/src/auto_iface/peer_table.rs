@@ -39,6 +39,28 @@ pub enum PeerEvent {
     Disconnected(Ipv6Addr),
 }
 
+/// `IFACE-AUTO-LIMITS` п.4: что случилось с несущей за этот тик.
+///
+/// Три исхода, а не два, и третий — тот, ради которого всё делается.
+/// `NeverHeard` означает «своего же multicast'а мы не услышали НИ РАЗУ с
+/// самого старта», и это единственное машинное свидетельство того самого
+/// симптома `FT-net-1-discovery`: два устройства не видят друг друга по Wi-Fi.
+/// Сегодня он невидим — эхо приходит (`IPV6_MULTICAST_LOOP=1`,
+/// `discovery.rs:104`), но потребитель его выбрасывал.
+///
+/// Отличать `NeverHeard` от `Lost` обязательно: первое чинится роутером или
+/// firewall'ом, второе — сменой сети или пробуждением интерфейса.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarrierEvent {
+    /// Эха не было ни разу с момента старта — multicast, вероятно, режется
+    /// железом или firewall'ом. Эмитится ОДИН раз, а не каждый тик.
+    NeverHeard,
+    /// Эхо было, но пропало дольше чем на `mcast_echo_timeout`.
+    Lost,
+    /// Эхо вернулось после `Lost`.
+    Recovered,
+}
+
 /// Результат одного тика peer_jobs.
 #[derive(Default, Debug)]
 pub struct TickOutcome {
@@ -47,6 +69,8 @@ pub struct TickOutcome {
     /// Пиры готовые к unicast реверсу — caller должен послать peering_hash на
     /// `[addr%scope_id]:DEFAULT_DISCOVERY_PORT` и потом вызвать [`PeerTable::mark_reverse_sent`].
     pub reverse_targets: Vec<(Ipv6Addr, u32)>,
+    /// `IFACE-AUTO-LIMITS` п.4: смена состояния несущей, если она была.
+    pub carrier: Option<CarrierEvent>,
 }
 
 /// Pure-state peer registry. Не владеет сокетами и не имеет background task'ов;
@@ -55,6 +79,18 @@ pub struct PeerTable {
     peers: HashMap<Ipv6Addr, PeerState>,
     timeout: Duration,
     reverse_interval: Duration,
+    /// `IFACE-AUTO-LIMITS` п.4: когда последний раз слышали СВОЙ multicast.
+    last_self_echo: Option<Instant>,
+    /// Отдельно от `last_self_echo`, потому что «ни разу» и «перестало» —
+    /// разные диагнозы с разным лечением.
+    carrier_lost: bool,
+    /// `NeverHeard` эмитится один раз, иначе он забил бы лог каждые 4 с.
+    never_heard_reported: bool,
+    /// Момент первого тика. Часов у модуля нет намеренно (весь смысл —
+    /// детерминированный тест с инжекцией `Instant`), поэтому «когда мы
+    /// начали слушать» узнаётся от вызывающего, а не из `Instant::now()`.
+    first_tick_at: Option<Instant>,
+    mcast_echo_timeout: Duration,
 }
 
 impl PeerTable {
@@ -63,6 +99,11 @@ impl PeerTable {
             peers: HashMap::new(),
             timeout,
             reverse_interval,
+            last_self_echo: None,
+            carrier_lost: false,
+            never_heard_reported: false,
+            first_tick_at: None,
+            mcast_echo_timeout: super::group::MCAST_ECHO_TIMEOUT,
         }
     }
 
@@ -78,7 +119,18 @@ impl PeerTable {
     /// first-seen, иначе `None` (re-announce/refresh — тихое обновление `last_heard`).
     pub fn apply_event(&mut self, event: DiscoveryEvent) -> Option<PeerEvent> {
         let DiscoveryEvent::PeerAlive { addr, scope_id, at } = event else {
-            return None; // SelfEcho — игнорим
+            // `IFACE-AUTO-LIMITS` п.4: `SelfEcho` больше не выбрасывается.
+            // Событие существовало и раньше, но потребитель его игнорировал,
+            // поэтому «multicast режется» было неотличимо от «соседей нет» —
+            // ровно тот класс, что `feedback_no_instrument_reads_as_coverage`.
+            //
+            // Отметка ставится по ЧАСАМ ВЫЗЫВАЮЩЕГО (`self_echo_at`), а не
+            // `Instant::now()` здесь: модуль сознательно без часов, чтобы
+            // тест мог проиграть суточное окно за миллисекунды.
+            if let DiscoveryEvent::SelfEcho { at } = event {
+                self.last_self_echo = Some(at);
+            }
+            return None;
         };
         match self.peers.get_mut(&addr) {
             Some(state) => {
@@ -120,7 +172,41 @@ impl PeerTable {
             true
         });
 
+        outcome.carrier = self.carrier_tick(now);
         outcome
+    }
+
+    /// `IFACE-AUTO-LIMITS` п.4, зеркало `AutoInterface.py:443-462`.
+    ///
+    /// Порядок веток значим: «ни разу не слышали» проверяется ПЕРВЫМ, иначе
+    /// узел, у которого multicast режется firewall'ом, сообщал бы «Carrier
+    /// lost» — то есть отправлял бы чинить не то.
+    fn carrier_tick(&mut self, now: Instant) -> Option<CarrierEvent> {
+        let started = *self.first_tick_at.get_or_insert(now);
+        let Some(last) = self.last_self_echo else {
+            // Эха не было НИ РАЗУ. Ждём одно окно, прежде чем обвинять сеть:
+            // на старте своё эхо ещё физически не успело вернуться.
+            if !self.never_heard_reported && now.duration_since(started) > self.mcast_echo_timeout {
+                self.never_heard_reported = true;
+                return Some(CarrierEvent::NeverHeard);
+            }
+            return None;
+        };
+
+        let silent = now.duration_since(last) > self.mcast_echo_timeout;
+        match (silent, self.carrier_lost) {
+            (true, false) => {
+                self.carrier_lost = true;
+                Some(CarrierEvent::Lost)
+            }
+            (false, true) => {
+                self.carrier_lost = false;
+                Some(CarrierEvent::Recovered)
+            }
+            // Состояние не менялось — молчим. Событие на каждый тик забило бы
+            // лог и сделало бы редкий настоящий переход незаметным.
+            _ => None,
+        }
     }
 
     /// Отметить что реверс к `addr` был отправлен в момент `at`.
@@ -146,6 +232,7 @@ impl PeerTable {
 
 #[cfg(test)]
 mod tests {
+    use super::super::group::MCAST_ECHO_TIMEOUT;
     use super::*;
 
     fn alive(addr: &str, scope_id: u32, at: Instant) -> DiscoveryEvent {
@@ -179,12 +266,86 @@ mod tests {
         assert_eq!(state.last_heard, t1);
     }
 
+    /// Своё эхо не заводит пира — это по-прежнему верно и остаётся
+    /// проверенным. Изменилось другое: раньше тест назывался
+    /// `self_echo_is_ignored` и пинил ровно тот дефект, который снимает
+    /// `IFACE-AUTO-LIMITS` п.4 — событие ВЫБРАСЫВАЛОСЬ целиком. Теперь оно
+    /// не заводит пира, но отмечается как признак живой несущей.
     #[test]
-    fn self_echo_is_ignored() {
+    fn self_echo_does_not_create_a_peer_but_is_not_discarded() {
         let mut table = PeerTable::with_default_timings();
-        let event = table.apply_event(DiscoveryEvent::SelfEcho);
-        assert!(event.is_none());
+        let t0 = Instant::now();
+
+        let event = table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+        assert!(event.is_none(), "своё эхо — не сосед");
         assert!(table.is_empty());
+
+        // И вот чего раньше не было: эхо услышано, значит несущая жива, и
+        // через окно молчания это станет `Lost`, а не `NeverHeard`.
+        let out = table.tick(t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1));
+        assert_eq!(out.carrier, Some(CarrierEvent::Lost));
+    }
+
+    /// Тот исход, ради которого п.4 и берётся: multicast не ходит вовсе.
+    /// Именно он — единственное машинное свидетельство симптома
+    /// `FT-net-1-discovery`, и он обязан отличаться от `Lost`.
+    #[test]
+    fn no_echo_since_start_reports_multicast_blocked_once() {
+        let mut table = PeerTable::with_default_timings();
+        let t0 = Instant::now();
+
+        // Первое окно — молчим: своё эхо ещё физически не успело вернуться.
+        assert_eq!(table.tick(t0).carrier, None);
+        assert_eq!(table.tick(t0 + Duration::from_secs(1)).carrier, None);
+
+        // Окно вышло, эха не было ни разу.
+        assert_eq!(
+            table
+                .tick(t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1))
+                .carrier,
+            Some(CarrierEvent::NeverHeard)
+        );
+        // И только ОДИН раз — иначе он забьёт лог каждые 4 с и настоящий
+        // редкий переход станет незаметен.
+        assert_eq!(table.tick(t0 + Duration::from_secs(60)).carrier, None);
+    }
+
+    #[test]
+    fn carrier_is_lost_then_recovered() {
+        let mut table = PeerTable::with_default_timings();
+        let t0 = Instant::now();
+        table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+
+        let t_lost = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
+        assert_eq!(table.tick(t_lost).carrier, Some(CarrierEvent::Lost));
+        // Состояние не менялось — второго события быть не должно.
+        assert_eq!(
+            table.tick(t_lost + Duration::from_secs(4)).carrier,
+            None,
+            "событие обязано быть на ПЕРЕХОД, а не на каждый тик"
+        );
+
+        let t_back = t_lost + Duration::from_secs(10);
+        table.apply_event(DiscoveryEvent::SelfEcho { at: t_back });
+        assert_eq!(table.tick(t_back).carrier, Some(CarrierEvent::Recovered));
+    }
+
+    /// Контрольная рука. Без неё детектор, который всегда молчит, и детектор,
+    /// который всегда орёт, дают одинаково зелёный результат.
+    #[test]
+    fn regular_echo_never_reports_a_carrier_problem() {
+        let mut table = PeerTable::with_default_timings();
+        let t0 = Instant::now();
+        // Эхо каждые 4 с (период `PEER_JOB_INTERVAL`) в течение минуты.
+        for i in 0..15u64 {
+            let t = t0 + Duration::from_secs(i * 4);
+            table.apply_event(DiscoveryEvent::SelfEcho { at: t });
+            assert_eq!(
+                table.tick(t).carrier,
+                None,
+                "несущая жива на тике {i}, жаловаться не на что"
+            );
+        }
     }
 
     #[test]
