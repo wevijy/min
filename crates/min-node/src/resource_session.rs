@@ -96,6 +96,15 @@ pub struct ResourceLinkState {
     /// к part-rtx-таймауту КАЖДОГО нового sender/receiver. `None` → консервативный
     /// ASSUMED_RTT-default (нулевая регрессия для линков без RTT).
     rtt: Option<f64>,
+    /// `RES-WARM-WINDOW`: окно, которым закончился ПОСЛЕДНИЙ входящий Resource
+    /// этого Link'а (`Link.last_resource_window`, `Link.py:1284`). Новый
+    /// приёмник стартует с него вместо холодного `WINDOW = 4`.
+    ///
+    /// Только входящие — как у RNS: окно приёмника наблюдаемо только на
+    /// приёме, у отправителя его нет. И только `window`, не `window_max`:
+    /// потолок заново зарабатывается тирингом, иначе один быстрый ресурс
+    /// навсегда снимал бы предохранитель с последующих.
+    last_incoming_window: Option<usize>,
 }
 
 impl ResourceLinkState {
@@ -108,6 +117,7 @@ impl ResourceLinkState {
             echoes: HashMap::new(),
             proof_knocks: MAX_PROOF_KNOCKS,
             rtt: None,
+            last_incoming_window: None,
         }
     }
 
@@ -170,13 +180,16 @@ impl ResourceLinkState {
 
     /// Маршрутизация входящего RESOURCE-пакета (plaintext уже
     /// расшифрован Link-Token caller'ом, как `handlers.rs`).
-    pub fn route(&mut self, context: u8, plain: &[u8]) -> RouterOut {
+    /// `now` — абсолютное время, с. Явным аргументом, а не полем состояния:
+    /// раунд окна на быстром линке короче тика драйвера, и неявные часы
+    /// округляли бы его скорость до мусора (см. `ResourceReceiver::on_part_at`).
+    pub fn route(&mut self, context: u8, plain: &[u8], now: f64) -> RouterOut {
         let mut out = RouterOut::default();
         match context {
-            RESOURCE_ADV_CONTEXT => self.on_advertisement(plain, &mut out),
+            RESOURCE_ADV_CONTEXT => self.on_advertisement(plain, &mut out, now),
             RESOURCE_REQ_CONTEXT => self.on_request(plain, &mut out),
-            RESOURCE_CONTEXT => self.on_part(plain, &mut out),
-            RESOURCE_HMU_CONTEXT => self.on_hmu(plain, &mut out),
+            RESOURCE_CONTEXT => self.on_part(plain, &mut out, now),
+            RESOURCE_HMU_CONTEXT => self.on_hmu(plain, &mut out, now),
             RESOURCE_PRF_CONTEXT => self.on_proof(plain, &mut out),
             // PKT-F8: ICL и RCL — РАЗНЫЕ пути, а не синонимы «отмены»
             // (`Link.py:1131-1147`): ICL отменяет ВХОДЯЩИЙ Resource,
@@ -188,7 +201,7 @@ impl ResourceLinkState {
         out
     }
 
-    fn on_advertisement(&mut self, plain: &[u8], out: &mut RouterOut) {
+    fn on_advertisement(&mut self, plain: &[u8], out: &mut RouterOut, now: f64) {
         let Ok(adv) = ResourceAdvertisement::unpack(plain) else {
             return;
         };
@@ -201,9 +214,13 @@ impl ResourceLinkState {
         };
         // RNS-C2-S3b: part-rtx-таймаут из измеренного link-RTT (fallback default).
         rx.set_part_rtx_timeout(min_resource::consts::part_rtx_timeout_for_rtt(self.rtt));
+        // `RES-WARM-WINDOW` (`Resource.py:216-219`): тёплый старт окна.
+        if let Some(w) = self.last_incoming_window {
+            rx.set_start_window(w);
+        }
         self.incoming.insert(rhash.clone(), rx);
         // первый REQ
-        if let Some(req) = self.incoming.get_mut(&rhash).unwrap().take_request() {
+        if let Some(req) = self.incoming.get_mut(&rhash).unwrap().take_request_at(now) {
             out.sends.push((RESOURCE_REQ_CONTEXT, req));
         }
     }
@@ -226,7 +243,7 @@ impl ResourceLinkState {
         out.outgoing_progress = Some((req.hash.clone(), sender.progress() as f32));
     }
 
-    fn on_part(&mut self, part: &[u8], out: &mut RouterOut) {
+    fn on_part(&mut self, part: &[u8], out: &mut RouterOut, now: f64) {
         // Демультиплексор: part не несёт resource-hash. Скармливаем
         // приёмникам; владелец = тот, чей `on_part` вернул НЕ `NoMatch`
         // (map_hash с ЕГО random_hash совпал). Раньше владелец выводился из
@@ -241,7 +258,7 @@ impl ResourceLinkState {
         //   запросы тех же part'ов).
         let mut owner: Option<(Vec<u8>, PartOutcome)> = None;
         for (rh, rx) in self.incoming.iter_mut() {
-            let outcome = rx.on_part(part);
+            let outcome = rx.on_part_at(part, now);
             if outcome != PartOutcome::NoMatch {
                 // MSGR-ATTACH-progress-rx: тик прогресса (rhash, [0.0..1.0]).
                 // UI рисует placeholder per-rhash, удаляет на LxmfReceived
@@ -277,6 +294,15 @@ impl ResourceLinkState {
                         out.sends
                             .push((RESOURCE_PRF_CONTEXT, a.proof_payload.clone()));
                         out.completed = Some((rh.clone(), a.data));
+                        // `RES-WARM-WINDOW` (`Link.py:1284`): запомнить окно
+                        // ЗАВЕРШЁННОГО приёма — следующий стартует с него.
+                        self.last_incoming_window = Some(
+                            self.incoming
+                                .get(&rh)
+                                .expect("owner just matched")
+                                .window()
+                                .0,
+                        );
                         // PKT-F1: приёмник переезжает в TIME_WAIT-след. Буфер
                         // part'ов при этом уходит — след стоит десятки байт.
                         let rx = self.incoming.remove(&rh).expect("owner just matched");
@@ -292,7 +318,7 @@ impl ResourceLinkState {
                 }
             }
             PartOutcome::NeedRequest => {
-                if let Some(req) = self.incoming.get_mut(&rh).unwrap().take_request() {
+                if let Some(req) = self.incoming.get_mut(&rh).unwrap().take_request_at(now) {
                     out.sends.push((RESOURCE_REQ_CONTEXT, req));
                     out.window_requests += 1;
                 }
@@ -304,7 +330,7 @@ impl ResourceLinkState {
         }
     }
 
-    fn on_hmu(&mut self, plain: &[u8], out: &mut RouterOut) {
+    fn on_hmu(&mut self, plain: &[u8], out: &mut RouterOut, now: f64) {
         let Ok((hash, seg, hm)) = unpack_resource_hmu(plain) else {
             return;
         };
@@ -312,7 +338,7 @@ impl ResourceLinkState {
             return;
         };
         rx.on_hashmap_update(seg, &hm);
-        if let Some(req) = rx.take_request() {
+        if let Some(req) = rx.take_request_at(now) {
             out.sends.push((RESOURCE_REQ_CONTEXT, req));
             // `PKT-F20`: continuation после HMU — тоже ход приёма, а не
             // простой: карта хешей продвинулась, значит передача жива.
@@ -687,13 +713,22 @@ impl ResourceLinkContext {
     /// Token-decrypt → proven `ResourceLinkState::route` → Link-Token-
     /// encrypt ответных пакетов. Битый decrypt / неизвестный пакет —
     /// пустой outcome (keep-link, как `handle_incoming_link_data`).
-    pub fn on_link_packet(&mut self, context: u8, encrypted_token: &[u8]) -> ResourceRouteOutcome {
+    /// `now` — абсолютное время, с; драйвер подаёт те же часы, что и в
+    /// [`Self::tick`]. Без них тарификация раунда окна не работает, а вместе с
+    /// ней молчат `WINDOW_MAX_FAST`/`WINDOW_MAX_VERY_SLOW` — потолок остаётся
+    /// стартовым навсегда (`PKT-F3`).
+    pub fn on_link_packet(
+        &mut self,
+        context: u8,
+        encrypted_token: &[u8],
+        now: f64,
+    ) -> ResourceRouteOutcome {
         let mut out = ResourceRouteOutcome::default();
         // S4: внешний Link-слой → XChaCha20-Poly1305 (open входящего, seal ответов).
         let Ok(plain) = self.outer_open(encrypted_token) else {
             return out;
         };
-        let r = self.state.route(context, &plain);
+        let r = self.state.route(context, &plain, now);
         for (ctx, pl) in r.sends {
             out.sends.push((ctx, self.outer_seal(&pl)));
         }
@@ -841,19 +876,156 @@ mod tests {
         let mut to_a: VecDeque<OutPacket> = VecDeque::new();
         for _ in 0..2_000_000 {
             if let Some((ctx, p)) = to_b.pop_front() {
-                let r = b.route(ctx, &p);
+                let r = b.route(ctx, &p, 0.0);
                 if let Some((_h, data)) = r.completed {
                     return data;
                 }
                 to_a.extend(r.sends);
             } else if let Some((ctx, p)) = to_a.pop_front() {
-                let r = a.route(ctx, &p);
+                let r = a.route(ctx, &p, 0.0);
                 to_b.extend(r.sends);
             } else {
                 panic!("обе очереди пусты — transfer не сошёлся");
             }
         }
         panic!("петля исчерпана");
+    }
+
+    /// Как [`pump`], но с ИДУЩИМИ часами: каждый шаг петли двигает время на
+    /// `step`. Без этого раунд окна не тарифицируется (`elapsed <= 0`), и
+    /// тиринг потолка молчит — ровно то состояние, в котором драйвер жил до
+    /// `PKT-F3`-активации.
+    fn pump_with_clock(
+        a: &mut ResourceLinkState,
+        b: &mut ResourceLinkState,
+        first: OutPacket,
+        step: f64,
+    ) -> Vec<u8> {
+        use std::collections::VecDeque;
+        let mut to_b: VecDeque<OutPacket> = VecDeque::from([first]);
+        let mut to_a: VecDeque<OutPacket> = VecDeque::new();
+        let mut now = 1.0f64;
+        for _ in 0..2_000_000 {
+            now += step;
+            if let Some((ctx, p)) = to_b.pop_front() {
+                let r = b.route(ctx, &p, now);
+                if let Some((_h, data)) = r.completed {
+                    return data;
+                }
+                to_a.extend(r.sends);
+            } else if let Some((ctx, p)) = to_a.pop_front() {
+                let r = a.route(ctx, &p, now);
+                to_b.extend(r.sends);
+            } else {
+                panic!("обе очереди пусты — transfer не сошёлся");
+            }
+        }
+        panic!("петля исчерпана");
+    }
+
+    fn send_one(
+        a: &mut ResourceLinkState,
+        b: &mut ResourceLinkState,
+        payload: &[u8],
+        tag: u8,
+        step: f64,
+    ) {
+        let (_h, first) = a
+            .start_send(payload, &[tag; 4], &[tag ^ 0xFF; 4])
+            .expect("start_send");
+        let got = pump_with_clock(a, b, first, step);
+        assert_eq!(got, payload, "тело обязано доехать байт-в-байт");
+    }
+
+    /// Несжимаемое тело: bz2 схлопнул бы однобайтовый паттерн в одну часть,
+    /// и раундов окна не осталось бы вовсе — тест мерил бы пустоту.
+    fn incompressible(len: usize, seed: u32) -> Vec<u8> {
+        let mut out = vec![0u8; len];
+        let mut s = seed;
+        for x in out.iter_mut() {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            *x = (s >> 24) as u8;
+        }
+        out
+    }
+
+    /// `RES-WARM-WINDOW`: второй Resource того же Link'а не платит рампу
+    /// заново.
+    ///
+    /// Единица наблюдения — окно, с которого стартует приём, а не время:
+    /// «быстрее» на синтетической сцене без модели эфира ничего не значило бы
+    /// (BLE RTT и airtime здесь не мерились). А вот стартовое окно — прямое
+    /// следствие переноса и прямо отвечает за число REQ-раундов.
+    #[test]
+    fn a_second_resource_on_the_same_link_starts_warm() {
+        let dk = [0x21u8; 64];
+        let (mut a, mut b) = (ResourceLinkState::new(dk), ResourceLinkState::new(dk));
+        let payload = incompressible(40_000, 0x1234_5678);
+
+        assert_eq!(
+            b.last_incoming_window, None,
+            "до первого приёма переносить нечего"
+        );
+        send_one(&mut a, &mut b, &payload, 0x11, 0.0);
+        let warm = b
+            .last_incoming_window
+            .expect("окно первого приёма запомнено");
+        assert!(
+            warm > min_resource::consts::WINDOW,
+            "первый приём обязан был разогнать окно выше холодного старта \
+             {}, получено {warm}",
+            min_resource::consts::WINDOW
+        );
+
+        // Второй ресурс: ловим окно, с которым приёмник СОЗДАН, до первого
+        // же роста — иначе замер не отличит тёплый старт от быстрой рампы.
+        let (_h, first) = a
+            .start_send(&payload, &[0x22; 4], &[0x33; 4])
+            .expect("start_send");
+        let (ctx, plain) = first;
+        b.route(ctx, &plain, 1.0);
+        let started_at = b
+            .incoming
+            .values()
+            .next()
+            .expect("приёмник создан")
+            .window()
+            .0;
+        assert_eq!(
+            started_at,
+            warm,
+            "второй Resource обязан стартовать с окна первого, а не с холодного {}",
+            min_resource::consts::WINDOW
+        );
+    }
+
+    /// `PKT-F3`-активация: с идущими часами потолок окна поднимается тирингом.
+    /// До правки драйвер звал бесчасовые `take_request`/`on_part`, и
+    /// `WINDOW_MAX_FAST` лежал в `consts.rs` мёртвым.
+    #[test]
+    fn the_ceiling_only_moves_when_the_driver_supplies_a_clock() {
+        let dk = [0x31u8; 64];
+        let payload = incompressible(60_000, 0x9ABC_DEF0);
+
+        // Часы стоят — прежнее поведение: потолок стартовый.
+        let (mut a, mut b) = (ResourceLinkState::new(dk), ResourceLinkState::new(dk));
+        send_one(&mut a, &mut b, &payload, 0x44, 0.0);
+        assert_eq!(
+            b.last_incoming_window.expect("окно запомнено"),
+            min_resource::consts::WINDOW_MAX_SLOW,
+            "без часов окно упирается в стартовый потолок"
+        );
+
+        // Часы идут быстро (раунд ≪ секунды) ⇒ скорость выше RATE_FAST,
+        // потолок обязан подняться и окно — уйти выше WINDOW_MAX_SLOW.
+        let (mut a, mut b) = (ResourceLinkState::new(dk), ResourceLinkState::new(dk));
+        send_one(&mut a, &mut b, &payload, 0x55, 1e-6);
+        let fast = b.last_incoming_window.expect("окно запомнено");
+        assert!(
+            fast > min_resource::consts::WINDOW_MAX_SLOW,
+            "тиринг не сработал: окно {fast} не превысило стартовый потолок {}",
+            min_resource::consts::WINDOW_MAX_SLOW
+        );
     }
 
     #[test]
@@ -903,7 +1075,7 @@ mod tests {
                 break;
             }
             if let Some((ctx, p)) = q_b.pop_front() {
-                let r = b.route(ctx, &p);
+                let r = b.route(ctx, &p, 0.0);
                 if let Some((h, data)) = r.completed {
                     if h == _h1 {
                         got1 = Some(data);
@@ -913,7 +1085,7 @@ mod tests {
                 }
                 q_a.extend(r.sends);
             } else if let Some((ctx, p)) = q_a.pop_front() {
-                let r = a.route(ctx, &p);
+                let r = a.route(ctx, &p, 0.0);
                 q_b.extend(r.sends);
             } else {
                 break;
@@ -975,13 +1147,13 @@ mod tests {
                 break;
             }
             if let Some((ctx, p)) = to_b.pop_front() {
-                let r = b.on_link_packet(ctx, &p);
+                let r = b.on_link_packet(ctx, &p, 0.0);
                 if let Some(d) = r.completed_lxmf {
                     completed = Some(d);
                 }
                 to_a.extend(r.sends);
             } else if let Some((ctx, p)) = to_a.pop_front() {
-                let r = a.on_link_packet(ctx, &p);
+                let r = a.on_link_packet(ctx, &p, 0.0);
                 if let Some(d) = r.delivered {
                     delivered = Some(d);
                 }
@@ -1036,13 +1208,13 @@ mod tests {
                         continue;
                     }
                 }
-                let r = b.route(ctx, &p);
+                let r = b.route(ctx, &p, 0.0);
                 if let Some((_h, data)) = r.completed {
                     return data;
                 }
                 to_a.extend(r.sends);
             } else if let Some((ctx, p)) = to_a.pop_front() {
-                let r = a.route(ctx, &p);
+                let r = a.route(ctx, &p, 0.0);
                 to_b.extend(r.sends);
             } else {
                 // Обе очереди пусты — transfer застрял на потерянном part'е.
@@ -1135,13 +1307,13 @@ mod tests {
                 if ctx == RESOURCE_ADV_CONTEXT {
                     readvertised += 1;
                 }
-                let r = b.route(ctx, &p);
+                let r = b.route(ctx, &p, 0.0);
                 if let Some((_h, data)) = r.completed {
                     got = Some(data);
                 }
                 to_a.extend(r.sends);
             } else if let Some((ctx, p)) = to_a.pop_front() {
-                let r = a.route(ctx, &p);
+                let r = a.route(ctx, &p, 0.0);
                 to_b.extend(r.sends);
             } else {
                 now += timeout + 0.5;
@@ -1227,7 +1399,7 @@ mod tests {
         let mut got: Option<Vec<u8>> = None;
         for _ in 0..2_000_000 {
             if let Some((ctx, p)) = to_b.pop_front() {
-                let r = b.route(ctx, &p);
+                let r = b.route(ctx, &p, 0.0);
                 if let Some((_h, data)) = r.completed {
                     got = Some(data);
                 }
@@ -1239,7 +1411,7 @@ mod tests {
                     to_a.push_back((c, pl));
                 }
             } else if let Some((ctx, p)) = to_a.pop_front() {
-                to_b.extend(a.route(ctx, &p).sends);
+                to_b.extend(a.route(ctx, &p, 0.0).sends);
             } else {
                 return (dropped, got);
             }
@@ -1293,7 +1465,7 @@ mod tests {
             }
         };
 
-        let echoed = b.route(knock.0, &knock.1);
+        let echoed = b.route(knock.0, &knock.1, 0.0);
         assert!(echoed.proof_echo, "приёмник в TIME_WAIT обязан ответить");
         let (pctx, proof) = echoed
             .sends
@@ -1301,7 +1473,7 @@ mod tests {
             .find(|(c, _)| *c == RESOURCE_PRF_CONTEXT)
             .expect("повторный proof");
         assert_eq!(
-            a.route(pctx, &proof).delivered,
+            a.route(pctx, &proof, 0.0).delivered,
             Some(rhash),
             "повторный proof обязан завершить ту же передачу"
         );
@@ -1311,7 +1483,7 @@ mod tests {
         b.tick(now);
         b.tick(now + min_resource::consts::PROOF_ECHO_TIME_WAIT + 1.0);
         assert!(
-            !b.route(knock.0, &knock.1).proof_echo,
+            !b.route(knock.0, &knock.1, 0.0).proof_echo,
             "истёкший след отвечать не должен"
         );
     }
@@ -1343,7 +1515,7 @@ mod tests {
         let mut completed = false;
         for _ in 0..2_000_000 {
             if let Some((ctx, p)) = to_b.pop_front() {
-                let r = b.on_link_packet(ctx, &p);
+                let r = b.on_link_packet(ctx, &p, 0.0);
                 completed |= r.completed_lxmf.is_some();
                 for (c, pl) in r.sends {
                     if c == RESOURCE_PRF_CONTEXT {
@@ -1352,7 +1524,7 @@ mod tests {
                     to_a.push_back((c, pl));
                 }
             } else if let Some((ctx, p)) = to_a.pop_front() {
-                to_b.extend(a.on_link_packet(ctx, &p).sends);
+                to_b.extend(a.on_link_packet(ctx, &p, 0.0).sends);
             } else {
                 break;
             }
@@ -1403,7 +1575,7 @@ mod tests {
             )
             .expect("start_send_tracked");
         // ADV доехал — B завёл приёмник и попросил первое окно.
-        let _ = b.on_link_packet(ctx, &adv);
+        let _ = b.on_link_packet(ctx, &adv, 0.0);
 
         // Дальше тишина: part'ы до B не доходят, его REQ до A не доходят.
         // B тикает, пока не исчерпает повторы и не отвергнет передачу.
@@ -1426,13 +1598,13 @@ mod tests {
         // RCL на чужой hash — не наш провал: выдумывать его в UI нечестно.
         let bogus = b.outer_seal(&[0xEEu8; RESOURCE_HASH_LEN]);
         assert!(
-            a.on_link_packet(RESOURCE_RCL_CONTEXT, &bogus)
+            a.on_link_packet(RESOURCE_RCL_CONTEXT, &bogus, 0.0)
                 .rejected
                 .is_none(),
             "RCL на неизвестный resource-hash не должен ронять чужую отправку"
         );
 
-        let out = a.on_link_packet(RESOURCE_RCL_CONTEXT, &rcl);
+        let out = a.on_link_packet(RESOURCE_RCL_CONTEXT, &rcl, 0.0);
         assert_eq!(
             out.rejected,
             Some(("snd-r".to_string(), 42)),
@@ -1458,7 +1630,7 @@ mod tests {
             .start_send(&[0x11u8; 4000], &[1, 1, 1, 1], &[2, 2, 2, 2])
             .expect("start_send");
 
-        let out = a.route(RESOURCE_ICL_CONTEXT, &rhash);
+        let out = a.route(RESOURCE_ICL_CONTEXT, &rhash, 0.0);
         assert!(out.rejected.is_none(), "ICL — не отказ по нашей отправке");
 
         // Отправитель жив ⇒ дожимает повторы ADV и проваливается ЧЕСТНО,
@@ -1535,9 +1707,9 @@ mod tests {
         );
 
         // Приёмник принимает объявление и просит первое окно ⇒ части поехали.
-        let r = b.on_link_packet(adv.0, &adv.1);
+        let r = b.on_link_packet(adv.0, &adv.1, 0.0);
         for (ctx, pl) in r.sends {
-            a.on_link_packet(ctx, &pl);
+            a.on_link_packet(ctx, &pl, 0.0);
         }
 
         assert!(

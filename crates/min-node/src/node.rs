@@ -5245,7 +5245,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             config.resource.proof_knocks,
                                                                         );
                                                                         let r = rctx.on_link_packet(
-                                                                            data.context, &data.encrypted_token,
+                                                                            data.context,
+                                                                            &data.encrypted_token,
+                                                                            clock.unix_secs_f64(),
                                                                         );
                                                                         if r.proof_echo {
                                                                             if let Some(sink) = &events_tx {

@@ -95,7 +95,7 @@ async fn resource_2node_loopback_100kb_byte_equal() {
                         let Ok(plain) = tok.decrypt(&dp.encrypted_token) else {
                             continue;
                         };
-                        let r = rls.route(dp.context, &plain);
+                        let r = rls.route(dp.context, &plain, 0.0);
                         for (ctx, pl) in r.sends {
                             let wire =
                                 DataPacket::new_for_link(*lid, tok.encrypt(&pl), ctx).to_bytes();
@@ -155,7 +155,7 @@ async fn resource_2node_loopback_100kb_byte_equal() {
                     let Ok(plain) = tok_a.decrypt(&dp.encrypted_token) else {
                         continue;
                     };
-                    let r = a_state.route(dp.context, &plain);
+                    let r = a_state.route(dp.context, &plain, 0.0);
                     for (ctx, pl) in r.sends {
                         let pkt = DataPacket::new_for_link(lid, tok_a.encrypt(&pl), ctx);
                         if client.send_data(&pkt).await.is_err() {

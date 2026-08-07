@@ -161,7 +161,7 @@ async fn propagation_upload_resource_multipart_opaque() {
     loop {
         match client.recv_packet(Duration::from_secs(3)).await {
             Ok(Some(IncomingPacket::Data(dp))) => {
-                let out = a_ctx.on_link_packet(dp.context, &dp.encrypted_token);
+                let out = a_ctx.on_link_packet(dp.context, &dp.encrypted_token, 0.0);
                 for (ctx, pl) in out.sends {
                     if client
                         .send_data(&DataPacket::new_for_link(lid, pl, ctx))
