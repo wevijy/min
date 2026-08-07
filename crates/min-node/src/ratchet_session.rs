@@ -135,7 +135,36 @@ pub enum RatchetAction {
         dest_hash: [u8; ADDRESS_LEN],
         plaintext: Vec<u8>,
     },
+    /// `A-S1-DRIFT-AUTHENTICATED-PATH`: эмит `NodeEvent::SessionDesyncDetected`.
+    ///
+    /// Отдаётся, когда подряд [`DESYNC_DECRYPT_FAILURES`] app-сообщений не
+    /// открылись на **Established**-сессии. Это и есть аутентифицированный
+    /// путь: сессия установлена через identity-binding, пакет приехал на её
+    /// link, ключ link'а сошёлся — то есть автор именно тот пир, а не сосед по
+    /// интерфейсу, угадавший epoch. Ровно этого не хватало сигналу по
+    /// restore-LR, из-за чего тот и был снят (см. `link_restore`).
+    ///
+    /// Диагноз тут честно двоякий и различается эпохами: `peer_epoch !=
+    /// own_epoch` — стороны разъехались по эпохам; равные — разъехалось
+    /// состояние на одной эпохе. Обе ветки сами не сходятся: пир считает
+    /// сессию исправной и BUNDLE_REQUEST не пришлёт.
+    DesyncDetected {
+        dest_hash: [u8; ADDRESS_LEN],
+        peer_credential_pk: Vec<u8>,
+        own_epoch: u64,
+        peer_epoch: u64,
+    },
 }
+
+/// `A-S1-DRIFT-AUTHENTICATED-PATH`: сколько подряд неудачных расшифровок на
+/// Established-сессии считать расхождением, а не помехой.
+///
+/// **Это суждение, а не замер.** Одиночный промах бывает штатным: дубль
+/// ретрансмита, кадр из уже пройденной эпохи, гонка с только что завершённым
+/// rotate. Три подряд без единой удачи между ними такими причинами уже не
+/// объясняются — а цена ошибки в другую сторону высока: событие ведёт к
+/// диалогу, предлагающему снести рабочую сессию.
+pub const DESYNC_DECRYPT_FAILURES: u32 = 3;
 
 /// Peek по context-байту входящего `DataPacket-over-Link` — это ratchet?
 /// Mirror `is_resource_context` в [`crate::resource_session`].
@@ -292,8 +321,9 @@ enum Entry {
         /// re-key потребует независимый key) — KISS.
         #[allow(dead_code)]
         link_key: [u8; 64],
-        /// hint для будущих audit-логов (carry: показывать в UI Verify).
-        #[allow(dead_code)]
+        /// Credential пира, зафиксированный identity-binding'ом на
+        /// установлении. Он же адресует строку `mls_state` пира — уезжает в
+        /// `SessionDesyncDetected`, чтобы UI знал, что именно сбрасывать.
         peer_credential: Vec<u8>,
         /// Какая сторона мы. Carry: возможный UI-нюанс A-S4d.
         #[allow(dead_code)]
@@ -310,6 +340,13 @@ enum Entry {
         /// после отправки WELCOME; сбрасывается первым входящим app-сообщением
         /// peer'а либо исчерпанием попыток.
         welcome_retx: Option<Box<WelcomeRetx>>,
+        /// `A-S1-DRIFT-AUTHENTICATED-PATH`: сколько app-сообщений подряд не
+        /// открылись на этой сессии. Любая удача обнуляет.
+        ///
+        /// Живёт только в RAM и в snapshot не едет намеренно: рестарт читает
+        /// состояние с диска заново, и тащить через него старое подозрение —
+        /// значит показывать диалог по поводу, которого может уже не быть.
+        decrypt_failures: u32,
     },
 }
 
@@ -803,6 +840,7 @@ impl RatchetRegistry {
                                     last_sent: self.clock.now(),
                                     attempts: 0,
                                 })),
+                                decrypt_failures: 0,
                             },
                         );
                         // A-S1-persist S3: save-before-emit. Сначала snapshot
@@ -883,6 +921,7 @@ impl RatchetRegistry {
                                 persisted_version: stored_version(store, &peer_dest),
                                 rekey: None,
                                 welcome_retx: None,
+                                decrypt_failures: 0,
                             },
                         );
                         self.persist_after_op(&peer_dest, store)?;
@@ -960,6 +999,7 @@ impl RatchetRegistry {
                         persisted_version: stored_version(store, &peer_dest),
                         rekey: None,
                         welcome_retx: None,
+                        decrypt_failures: 0,
                     },
                 );
                 self.persist_after_op(&peer_dest, store)?;
@@ -1001,6 +1041,8 @@ impl RatchetRegistry {
         let Entry::Established {
             session,
             welcome_retx,
+            peer_credential,
+            decrypt_failures,
             ..
         } = entry
         else {
@@ -1008,10 +1050,39 @@ impl RatchetRegistry {
                 "app msg на не-Established session".into(),
             ));
         };
-        let pt = session.decrypt(plain)?;
+        let pt = match session.decrypt(plain) {
+            Ok(pt) => pt,
+            Err(e) => {
+                // `A-S1-DRIFT-AUTHENTICATED-PATH`. Считаем только РАЗБОРНЫЕ
+                // MLS-сообщения: мусор на link'е — это не расхождение, и
+                // раздувать им счётчик значило бы выводить диалог из-за
+                // битого кадра. Эпоху отправителя берём из публичной шапки —
+                // расшифровать её нечем, а без неё диагноз «разъехались
+                // эпохи» неотличим от «эпоха та же, состояние другое».
+                let Ok(peer_epoch) = min_ratchet::peek_epoch(plain) else {
+                    return Err(e.into());
+                };
+                *decrypt_failures = decrypt_failures.saturating_add(1);
+                if *decrypt_failures < DESYNC_DECRYPT_FAILURES {
+                    return Err(e.into());
+                }
+                // Обнуляем сразу: иначе каждый следующий кадр давал бы новое
+                // событие, а диалог у пользователя один.
+                *decrypt_failures = 0;
+                return Ok(vec![RatchetAction::DesyncDetected {
+                    dest_hash: peer_dest,
+                    peer_credential_pk: peer_credential.clone(),
+                    own_epoch: session.current_epoch(),
+                    peer_epoch,
+                }]);
+            }
+        };
         // SIM-FIND-6: успешный decrypt = у peer'а есть сессия ⇒ WELCOME
         // доставлен (implicit ack) — ретрансмит больше не нужен.
         *welcome_retx = None;
+        // Удача снимает подозрение целиком: расхождение — это когда НИ ОДНО
+        // сообщение не открывается, а не «иногда промахивались».
+        *decrypt_failures = 0;
         // A-S1-persist S3: ratchet продвинут — persist ДО возврата plaintext
         // caller'у (caller'ы пишут в inbox/UI; если crash после decrypt+UI
         // но до persist, restart перепрожуёт ratchet старой эпохой → fail).
@@ -1099,6 +1170,7 @@ impl RatchetRegistry {
                 persisted_version,
                 rekey: None,
                 welcome_retx: None,
+                decrypt_failures: 0,
             },
         );
         self.link_to_dest.insert(link_id, peer_dest);
@@ -3485,6 +3557,141 @@ mod tests {
             key2,
             min_crypto::LINK_DIR_INITIATOR,
             b"post-restart-rotate",
+        );
+    }
+
+    /// Разборный MLS-шифротекст из ЧУЖОЙ группы — та самая форма, в которой
+    /// приезжает расхождение: пир пересоздал сессию с нуля и пишет из неё, а
+    /// BUNDLE_REQUEST не шлёт, потому что считает себя исправным.
+    fn ciphertext_from_a_foreign_session() -> Vec<u8> {
+        let (mut ghost, mut phantom) = (side(), side());
+        let (lid, key) = ([0x77u8; 16], [0x88u8; 64]);
+        run_handshake(&mut ghost, &mut phantom, lid, key);
+        let RatchetAction::SendOnLink { plain: ct, .. } = ghost
+            .reg
+            .encrypt_app(&phantom.dest, b"from another session", &mut ghost.store)
+            .expect("encrypt")
+        else {
+            panic!("encrypt_app обязан отдать SendOnLink")
+        };
+        ct
+    }
+
+    /// Скормить `ct` Бобу так, будто он приехал по link'у Алисы.
+    fn feed_as_if_from(
+        bob: &mut Side,
+        alice: &Side,
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+        ct: &[u8],
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+        let wire = wrap_for_ratchet(
+            ct,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_APP_MESSAGE,
+            &link_key,
+        );
+        bob.reg.on_link_message(
+            link_id,
+            link_key,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire,
+            &bob.pid,
+            lookup_for(alice),
+            &mut bob.store,
+        )
+    }
+
+    /// `A-S1-DRIFT-AUTHENTICATED-PATH`: расхождение на установленной сессии
+    /// перестало быть молчанием.
+    ///
+    /// До этой правки `SessionDesyncDetected` не эмитил НИКТО: сигнал по
+    /// restore-LR сняли осознанно (привязать его к личности пира нечем), а
+    /// замены не появилось. Пользователь видел ровно одно — сообщения от
+    /// собеседника перестали приходить, без единого слова почему.
+    #[test]
+    fn three_undecryptable_messages_report_desync_with_both_epochs() {
+        let (mut alice, mut bob) = (side(), side());
+        let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
+        run_handshake(&mut alice, &mut bob, lid, key);
+        let ct = ciphertext_from_a_foreign_session();
+
+        // Первые два промаха — ещё не диагноз: одиночный бывает штатным.
+        for i in 0..(DESYNC_DECRYPT_FAILURES - 1) {
+            let r = feed_as_if_from(&mut bob, &alice, lid, key, &ct);
+            assert!(r.is_err(), "промах #{i} не должен ничего эмитить");
+        }
+
+        let acts = feed_as_if_from(&mut bob, &alice, lid, key, &ct)
+            .expect("на пороге промах перестаёт быть ошибкой и становится диагнозом");
+        match &acts[..] {
+            [RatchetAction::DesyncDetected {
+                dest_hash,
+                peer_credential_pk,
+                own_epoch,
+                peer_epoch,
+            }] => {
+                assert_eq!(*dest_hash, alice.dest, "расхождение именно с этим пиром");
+                assert!(
+                    !peer_credential_pk.is_empty(),
+                    "UI адресует сброс credential'ом — пустой бесполезен"
+                );
+                // Обе стороны сразу после handshake стоят на epoch 1 (MLS
+                // после add_member), поэтому здесь именно 1/1: расхождение
+                // тут не по эпохам, а по состоянию на одной эпохе — и
+                // событие обязано уметь сказать это, а не только «плохо».
+                assert_eq!(*own_epoch, 1, "наша эпоха");
+                assert_eq!(*peer_epoch, 1, "эпоха отправителя из публичной шапки");
+            }
+            other => panic!("ожидали ровно DesyncDetected, получили {other:?}"),
+        }
+    }
+
+    /// Контрольная рука: удача обнуляет подозрение. Иначе счётчик копил бы
+    /// редкие промахи месяцами и однажды выдал диалог на исправной сессии.
+    #[test]
+    fn a_single_success_clears_the_suspicion() {
+        let (mut alice, mut bob) = (side(), side());
+        let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
+        run_handshake(&mut alice, &mut bob, lid, key);
+        let ct = ciphertext_from_a_foreign_session();
+
+        for _ in 0..(DESYNC_DECRYPT_FAILURES - 1) {
+            assert!(feed_as_if_from(&mut bob, &alice, lid, key, &ct).is_err());
+        }
+        exchange(
+            &mut alice,
+            &mut bob,
+            lid,
+            key,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"alice is right here and audible",
+        );
+        for _ in 0..(DESYNC_DECRYPT_FAILURES - 1) {
+            assert!(feed_as_if_from(&mut bob, &alice, lid, key, &ct).is_err());
+        }
+        // Суммарно промахов уже больше порога — но подряд ни разу не было.
+    }
+
+    /// Мусор на link'е — не расхождение. Считаются только РАЗБОРНЫЕ
+    /// MLS-сообщения, иначе битый кадр выводил бы диалог о сбросе сессии.
+    #[test]
+    fn garbage_never_counts_as_drift() {
+        let (mut alice, mut bob) = (side(), side());
+        let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
+        run_handshake(&mut alice, &mut bob, lid, key);
+        for _ in 0..(DESYNC_DECRYPT_FAILURES * 3) {
+            assert!(feed_as_if_from(&mut bob, &alice, lid, key, &[0xABu8; 64]).is_err());
+        }
+        // Живая сессия после мусора обязана продолжать работать.
+        exchange(
+            &mut alice,
+            &mut bob,
+            lid,
+            key,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"session still intact",
         );
     }
 }

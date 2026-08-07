@@ -980,3 +980,25 @@ pub fn peek_group_id(commit_bytes: &[u8]) -> Result<Vec<u8>, RatchetError> {
     };
     Ok(protocol_message.group_id().as_slice().to_vec())
 }
+
+/// `A-S1-DRIFT-AUTHENTICATED-PATH`: epoch из **публичной** шапки сообщения,
+/// без расшифровки и без доступа к состоянию группы.
+///
+/// Нужен ровно там, где расшифровка уже провалилась: назвать эпоху
+/// отправителя иначе нечем, а без неё расхождение «мы на N, он на M»
+/// неотличимо от «мы на N, он тоже на N, но состояние разъехалось» — а это
+/// разные диагнозы. Зеркало [`peek_group_id`]: один `tls_deserialize`, ноль
+/// side-effects, `Codec` для мусора (caller трактует как drop).
+pub fn peek_epoch(ciphertext: &[u8]) -> Result<u64, RatchetError> {
+    let msg_in = MlsMessageIn::tls_deserialize_exact(ciphertext).map_err(codec_err)?;
+    let protocol_message: ProtocolMessage = match msg_in.extract() {
+        MlsMessageBodyIn::PublicMessage(pm) => pm.into(),
+        MlsMessageBodyIn::PrivateMessage(pm) => pm.into(),
+        _ => {
+            return Err(RatchetError::UnexpectedBody {
+                expected: "PublicMessage/PrivateMessage with epoch",
+            })
+        }
+    };
+    Ok(protocol_message.epoch().as_u64())
+}

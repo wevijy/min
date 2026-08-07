@@ -2135,6 +2135,37 @@ fn apply_incoming_roster_remove(
     }
 }
 
+/// `A-S1-DRIFT-AUTHENTICATED-PATH`: единственная точка, где расхождение
+/// становится событием для UI. Оба плеча приёма — single-packet и Resource —
+/// зовут её, чтобы диагноз не разъехался между ними.
+///
+/// До этого `SessionDesyncDetected` не эмитил никто: сигнал по restore-LR был
+/// осознанно снят (привязать его к личности пира нечем, см. `link_restore`), а
+/// замены не появилось. Настоящий drift виден именно здесь — на сессии,
+/// установленной через identity-binding.
+fn emit_session_desync(
+    tx: &Option<EventSink>,
+    dest_hash: [u8; ADDRESS_LEN],
+    peer_credential_pk: Vec<u8>,
+    own_epoch: u64,
+    peer_epoch: u64,
+) {
+    warn!(
+        peer = %hex::encode(dest_hash),
+        own_epoch,
+        peer_epoch,
+        "A-S1: сессия разъехалась — подряд не открылось несколько сообщений",
+    );
+    emit(
+        tx,
+        NodeEvent::SessionDesyncDetected {
+            peer_credential_pk,
+            own_epoch,
+            peer_epoch,
+        },
+    );
+}
+
 /// `ROSTER-ADMIN-REMOVE-DEAD`: роль roster'а → роль матрицы прав. Имена
 /// совпадают, и матрица должна быть одна: вопрос «кто кого вправе исключить»
 /// не может отвечать по-разному в группе и в roster'е.
@@ -5148,6 +5179,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                                 )
                                                                                                 .await;
                                                                                             }
+                                                                                            RatchetAction::DesyncDetected {
+                                                                                                dest_hash,
+                                                                                                peer_credential_pk,
+                                                                                                own_epoch,
+                                                                                                peer_epoch,
+                                                                                            } => emit_session_desync(
+                                                                                                &events_tx,
+                                                                                                dest_hash,
+                                                                                                peer_credential_pk,
+                                                                                                own_epoch,
+                                                                                                peer_epoch,
+                                                                                            ),
                                                                                         }
                                                                                     }
                                                                                     if !pending_acks.is_empty() {
@@ -5647,6 +5690,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                             // `dispatch_app` отдаёт
                                                                                             // ровно `DecryptedApp`;
                                                                                             // остальное — не наш арм.
+                                                                                            if let RatchetAction::DesyncDetected {
+                                                                                                dest_hash,
+                                                                                                peer_credential_pk,
+                                                                                                own_epoch,
+                                                                                                peer_epoch,
+                                                                                            } = &a
+                                                                                            {
+                                                                                                emit_session_desync(
+                                                                                                    &events_tx,
+                                                                                                    *dest_hash,
+                                                                                                    peer_credential_pk.clone(),
+                                                                                                    *own_epoch,
+                                                                                                    *peer_epoch,
+                                                                                                );
+                                                                                            }
                                                                                             if let RatchetAction::DecryptedApp {
                                                                                                 dest_hash: peer_dest,
                                                                                                 plaintext,
