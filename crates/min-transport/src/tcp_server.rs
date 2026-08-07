@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use min_packet::{
@@ -106,6 +107,15 @@ fn lock_peers(peers: &PeerMap) -> std::sync::MutexGuard<'_, HashMap<SocketAddr, 
 #[derive(Clone)]
 pub struct ServerSender {
     peers: PeerMap,
+    /// `F12-BROADCAST-DROP-UNCOUNTED`: сколько кадров broadcast'а не влезло в
+    /// очередь пира и было отброшено.
+    ///
+    /// Дроп сам по себе намеренный (`try_send`, а не `send().await`:
+    /// `F12-TX-STALL-UNBOUNDED-AWAIT`), но наружу шло только УМЕНЬШЕННОЕ число
+    /// успешных отправок. «Отправлено трём из пяти» и «пиров всего трое»
+    /// выглядели одинаково, то есть потери не было видно вообще —
+    /// ноль без различителя читается как «не было».
+    dropped: Arc<AtomicU64>,
 }
 
 impl ServerSender {
@@ -145,6 +155,8 @@ impl ServerSender {
         for tx in snapshot {
             if tx.try_send(Arc::clone(&arc)).is_ok() {
                 sent += 1;
+            } else {
+                self.note_drop(None);
             }
         }
         sent
@@ -162,12 +174,31 @@ impl ServerSender {
                 .collect()
         };
         let mut sent = 0;
-        for (_, tx) in snapshot {
+        for (addr, tx) in snapshot {
             if tx.try_send(Arc::clone(&arc)).is_ok() {
                 sent += 1;
+            } else {
+                self.note_drop(Some(addr));
             }
         }
         sent
+    }
+
+    /// `F12-BROADCAST-DROP-UNCOUNTED`: отметить отброшенный кадр. `peer` —
+    /// адрес, если известен на этом пути (у полного broadcast'а снимок карты
+    /// значений, без ключей).
+    fn note_drop(&self, peer: Option<SocketAddr>) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        match peer {
+            Some(a) => tracing::debug!(peer = %a, "broadcast: очередь пира полна — кадр отброшен"),
+            None => tracing::debug!("broadcast: очередь пира полна — кадр отброшен"),
+        }
+    }
+
+    /// Сколько кадров broadcast'а отброшено на переполненных очередях за всё
+    /// время жизни сервера. Монотонно растёт.
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 
     /// Сколько peer'ов сейчас подключено.
@@ -241,7 +272,10 @@ pub async fn serve(addr: &str, ifac: Option<IfacContext>) -> Result<ServerHandle
     Ok(ServerHandle {
         events: events_rx,
         local_addr,
-        sender: ServerSender { peers },
+        sender: ServerSender {
+            peers,
+            dropped: Arc::new(AtomicU64::new(0)),
+        },
     })
 }
 

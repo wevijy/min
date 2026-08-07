@@ -82,6 +82,21 @@ pub trait Transport: Send {
 
     /// Следующее событие. `None` = транспорт закрылся.
     async fn recv(&mut self) -> Option<TransportEvent>;
+
+    /// `F12-BROADCAST-DROP-UNCOUNTED`: сколько кадров транспорт отбросил на
+    /// переполненных очередях за всё время жизни. Монотонно растёт.
+    ///
+    /// Дроп намеренный (`try_send` вместо `send().await` —
+    /// `F12-TX-STALL-UNBOUNDED-AWAIT`), но до этого наружу шло только
+    /// уменьшенное число успешных отправок, и «трое из пяти» было
+    /// неотличимо от «пиров всего трое». Ноль без различителя читается как
+    /// «потерь не было», а значит инструмента не было вовсе.
+    ///
+    /// Дефолт `0` — для транспортов, которые не дропают (тест-заглушки,
+    /// AutoInterface).
+    fn dropped_frames(&self) -> u64 {
+        0
+    }
 }
 
 // ---- impls ----
@@ -91,6 +106,10 @@ use crate::tcp_client::{ClientEvent, TcpClientHandle};
 use crate::tcp_server::{SendError, ServerEvent, ServerHandle};
 
 impl Transport for ServerHandle {
+    fn dropped_frames(&self) -> u64 {
+        self.sender().dropped_frames()
+    }
+
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         self.sender().broadcast(bytes).await
     }
@@ -204,6 +223,10 @@ impl Transport for AutoInterfaceHandle {
 }
 
 impl Transport for TcpClientHandle {
+    fn dropped_frames(&self) -> u64 {
+        self.sender().dropped_frames()
+    }
+
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         // У client'а только один peer → broadcast ≡ send_to_peer.
         //

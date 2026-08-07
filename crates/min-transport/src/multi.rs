@@ -88,6 +88,13 @@ pub struct MultiTransport {
 }
 
 impl MultiTransport {
+    /// `F12-BROADCAST-DROP-UNCOUNTED`: сколько кадров отбросил каждый
+    /// интерфейс, в порядке `ifaces`. Сумма без разбивки называет «сколько»,
+    /// но не «кто», а лечение у перегруженного TCP-пира и у BLE разное.
+    pub fn dropped_frames_per_iface(&self) -> Vec<u64> {
+        self.ifaces.iter().map(|i| i.dropped_frames()).collect()
+    }
+
     /// # Panics
     /// Если `ifaces` пуст: `recv` на пустом наборе парковался бы
     /// навсегда (`Poll::Pending`) — это lockup, ловим на конструкции,
@@ -139,6 +146,13 @@ async fn join_sum<F: Future<Output = usize>>(futs: Vec<F>) -> usize {
 }
 
 impl Transport for MultiTransport {
+    /// `F12-BROADCAST-DROP-UNCOUNTED`: сумма по интерфейсам. Разбивку даёт
+    /// [`MultiTransport::dropped_frames_per_iface`] — на мультиинтерфейсном
+    /// узле сумма не отвечает на вопрос «какой линк захлёбывается».
+    fn dropped_frames(&self) -> u64 {
+        self.ifaces.iter().map(|i| i.dropped_frames()).sum()
+    }
+
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         // Конкурентный fan-out (не последовательный await) — один медленный
         // iface не тормозит доставку остальным пирам (sum→max латентность).

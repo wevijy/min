@@ -69,6 +69,17 @@ async fn client_broadcast_never_blocks_on_deaf_peer() {
          (увеличь JAM_ROUNDS/JAM_PACKET)"
     );
 
+    // `F12-BROADCAST-DROP-UNCOUNTED`: потеря обязана быть НАЗВАНА, а не только
+    // выведена из уменьшенного числа успешных отправок. «Отправлено нулю
+    // пиров» и «пиров нет» до этого выглядели одинаково, то есть ноль читался
+    // как «потерь не было».
+    assert_eq!(
+        Transport::dropped_frames(&client),
+        dropped as u64,
+        "счётчик обязан назвать ровно те кадры, которые broadcast не смог \
+         поставить в очередь"
+    );
+
     peer.abort();
 }
 
@@ -93,6 +104,25 @@ async fn multi_fanout_survives_one_deaf_iface() {
                 )
             });
     }
+
+    // `F12-BROADCAST-DROP-UNCOUNTED`: разбивка, а не только сумма. На узле с
+    // несколькими интерфейсами «сколько потеряли» не отвечает на «какой линк
+    // захлёбывается», а лечение у перегруженного TCP-пира и у BLE разное.
+    let per_iface = multi.dropped_frames_per_iface();
+    assert_eq!(per_iface.len(), 2, "разбивка обязана быть по интерфейсам");
+    assert_eq!(
+        per_iface[0], 0,
+        "сервер без пиров ронять нечему — иначе счётчик считает не то"
+    );
+    assert!(
+        per_iface[1] > 0,
+        "глухой iface обязан быть НАЗВАН источником потерь, а не растворён в сумме"
+    );
+    assert_eq!(
+        Transport::dropped_frames(&multi),
+        per_iface.iter().sum::<u64>(),
+        "сумма обязана сходиться с разбивкой"
+    );
 
     peer.abort();
 }

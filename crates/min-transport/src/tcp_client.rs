@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use min_packet::{
@@ -353,6 +355,9 @@ pub enum ClientEvent {
 pub struct TcpClientSender {
     peer_addr: SocketAddr,
     outbound: mpsc::Sender<Vec<u8>>,
+    /// `F12-BROADCAST-DROP-UNCOUNTED`: сколько кадров отброшено переполненной
+    /// очередью. См. `ServerSender::dropped`.
+    dropped: Arc<AtomicU64>,
 }
 
 impl TcpClientSender {
@@ -381,7 +386,21 @@ impl TcpClientSender {
     /// `false` = очередь полна (пир не читает) либо handler ушёл: кадр
     /// дропается, вызывающий не блокируется.
     pub fn try_send(&self, bytes: Vec<u8>) -> bool {
-        self.outbound.try_send(bytes).is_ok()
+        if self.outbound.try_send(bytes).is_ok() {
+            return true;
+        }
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        tracing::debug!(
+            peer = %self.peer_addr,
+            "outbound: очередь пира полна — кадр отброшен"
+        );
+        false
+    }
+
+    /// Сколько кадров отброшено на переполненной очереди за всё время жизни
+    /// подключения. Монотонно растёт.
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 }
 
@@ -462,6 +481,7 @@ pub async fn connect_persistent(
         sender: TcpClientSender {
             peer_addr,
             outbound: out_tx,
+            dropped: Arc::new(AtomicU64::new(0)),
         },
     })
 }

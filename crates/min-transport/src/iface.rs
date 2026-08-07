@@ -30,6 +30,15 @@ pub enum Iface {
 }
 
 impl Transport for Iface {
+    fn dropped_frames(&self) -> u64 {
+        match self {
+            Iface::Server(t) => t.dropped_frames(),
+            Iface::Client(t) => t.dropped_frames(),
+            Iface::Auto(t) => t.dropped_frames(),
+            Iface::Ble(t) => t.dropped_frames(),
+        }
+    }
+
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         match self {
             Iface::Server(h) => Transport::broadcast(h, bytes).await,
