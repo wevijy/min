@@ -1,15 +1,27 @@
 //! `GROUP-WIRE-NO-SIZE-GATE`: групповой трафик **на реальной длине**.
 //!
-//! Все остальные групповые тесты шлют «hello mesh» (10 символов, wire 432 Б
-//! при бюджете 475), поэтому размерный класс не проверялся ни разу. Здесь
-//! длины взяты из замера, а не назначены:
+//! Все остальные групповые тесты шлют «hello mesh» — короткий текст, который
+//! в бюджет одного пакета укладывается, поэтому размерный класс не
+//! проверялся ни разу. Здесь длины взяты из замера, а не назначены:
 //!
 //! | что                       | размер                          |
 //! |---------------------------|---------------------------------|
-//! | app-msg wire              | `plaintext + 412` Б             |
-//! | `ORIGINATOR_WIRE_MAX`     | 475 Б ⇒ потолок текста ≈ 63 Б   |
+//! | app-msg wire              | `plaintext + ≈412` Б            |
+//! | `ORIGINATOR_WIRE_MAX`     | 475 Б ⇒ потолок текста 63 Б     |
 //! | Welcome (2 члена)         | 847 Б, +≈230 Б на члена         |
 //! | Commit (2 члена)          | 743 Б, +≈85 Б на члена          |
+//!
+//! `GROUP-WIRE-SIZE-GATE-STALE-432`: шапка называла «wire 432 Б» для
+//! «hello mesh» и противоречила собственной же строке `plaintext + 412`
+//! (10 символов дают 422). Замер: **422**. Ни одно из чисел ничего не
+//! проверяло — комментарий, замораживающий величину, и есть тот механизм,
+//! которым жил `BLE-AUTH-HASH-PQ-MISMATCH`.
+//!
+//! Заодно выяснилось, что «+412» — приближение, а не тождество: outer-шифр
+//! AES-CBC добивает до 16-байтового блока, поэтому накладные плавают внутри
+//! блока. Поэтому пинится не разность, а два наблюдаемых факта —
+//! [`short_group_text_is_422_bytes_on_the_wire`]: точный размер «hello mesh»
+//! и **измеренный** потолок текста, влезающего в бюджет одного пакета.
 //!
 //! Два разных исхода, которые до правки выглядели одинаково («ушло»):
 //!
@@ -286,6 +298,66 @@ async fn group_message_at_real_length_is_visible_and_over_cap_fails() {
     cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), join_a).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
+}
+
+/// `GROUP-WIRE-SIZE-GATE-STALE-432`: точный размер короткого группового
+/// сообщения на проводе и измеренный потолок текста.
+///
+/// «Wire» здесь — ровно то, что меряет продакшн-гейт (`ensure_relayable` в
+/// `send_opportunistic`): подписанный LXMF → `min_crypto::encrypt` →
+/// `DataPacket::to_bytes()`. Мерить LXMF-байты было бы другой величиной —
+/// на 100 Б меньше, и сравнение с бюджетом стало бы ложно-успокаивающим.
+#[test]
+fn short_group_text_is_422_bytes_on_the_wire() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let mut store = min_store::Store::open_in_memory().unwrap();
+    let mut reg = GroupRegistry::new();
+    let gid = reg
+        .create_group(&alice, &[bob.public().hash()], &mut store, 1_000)
+        .expect("create_group");
+    let dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    assert!(
+        bob.public().is_pq_bound(),
+        "сцена подразумевает адресуемого пира — иначе продакшн придержал бы отправку"
+    );
+
+    let wire_len = |text: &[u8], reg: &mut GroupRegistry| -> usize {
+        let ct = reg
+            .session_mut(&gid)
+            .expect("сессия")
+            .encrypt(text)
+            .expect("encrypt");
+        let signed = min_lxmf::build_mls_app_msg(&alice, dest.hash, 1_700_000_000.0, &gid, &ct);
+        let envelope = min_crypto::encrypt(&bob.public(), &signed);
+        min_packet::DataPacket::new(dest.hash, envelope, min_packet::CONTEXT_NONE)
+            .to_bytes()
+            .len()
+    };
+
+    assert_eq!(
+        wire_len(b"hello mesh", &mut reg),
+        422,
+        "«hello mesh» на проводе — 422 Б; шапка утверждала 432, и проверить \
+         это было нечем"
+    );
+
+    // Потолок ищем перебором, а не делением: outer-шифр добивает до
+    // 16-байтового блока, поэтому «бюджет минус накладные» дало бы число,
+    // которое не соответствует ни одной реальной длине.
+    let budget = min_packet::mtu::ORIGINATOR_WIRE_MAX;
+    let mut largest_fitting = 0usize;
+    for n in 0..=200usize {
+        if wire_len(&vec![b'x'; n], &mut reg) <= budget {
+            largest_fitting = n;
+        } else {
+            break;
+        }
+    }
+    assert_eq!(
+        largest_fitting, 63,
+        "потолок текста в одном пакете съехал (бюджет {budget} Б)"
+    );
 }
 
 /// Инструмент, а не проверка арифметики: пинит ЗАМЕРЕННЫЙ запас Welcome и

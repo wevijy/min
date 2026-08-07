@@ -13128,9 +13128,10 @@ async fn send_opportunistic<T: Transport>(
     // GROUP-WIRE-NO-SIZE-GATE: до этой правки opportunistic-путь звал
     // `to_bytes()` и НЕ проверял размерный бюджет ни разу — весь групповой
     // трафик (app-msg, Welcome, Commit, kp_resp) уезжал за MTU молча.
-    // Замерено: групповой app-msg = `plaintext + 412` Б, то есть ЛЮБОЙ текст
-    // длиннее ~63 байт уже за бюджетом (`ORIGINATOR_WIRE_MAX` = 475), а
-    // Welcome 2-члена — 847 Б.
+    // Замерено: короткий групповой текст («hello mesh») = 422 Б, потолок текста
+    // в одном пакете — ровно 63 байта (`ORIGINATOR_WIRE_MAX` = 475), Welcome
+    // 2-члена — 847 Б. Числа не заморожены комментарием: их пинит
+    // `tests/group_wire_size_gate.rs` (`GROUP-WIRE-SIZE-GATE-STALE-432`).
     //
     // Почему warn, а не отказ: превышение здесь — не потеря. Наши транспорты
     // его переживают (TCP — HDLC-кадр любой длины; BLE — своя фрагментация,
