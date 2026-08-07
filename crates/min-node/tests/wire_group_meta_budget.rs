@@ -1,0 +1,168 @@
+//! `GROUP-WIRE-RESOURCE-CUT` — вторая половина базы: Welcome и Commit.
+//!
+//! `welcome_and_commit_headroom_is_measured` меряет размер MLS-АРТЕФАКТА
+//! (`welcome_bytes` / `commit_bytes`) и сверяет его с cap'ом поля 8 КиБ.
+//! На проводе едет не артефакт, а пакет вокруг него, и именно пакет
+//! сравнивается с MTU. Здесь меряется этот второй размер.
+//!
+//! Замер намеренно НЕ трогает `GroupRegistry`: артефакт подаётся
+//! синтетический известной длины, меряются накладные пути. Так тест не
+//! зависит от MLS-слоя и остаётся non-circular — а реальные длины
+//! артефактов берутся из соседнего замера как ВХОД.
+//!
+//! Вывод, ради которого замер делается: сколько частей Resource'а
+//! потребует каждый класс трафика. Это и есть вход в решение «где резать».
+
+use min_crypto::encrypt as identity_encrypt;
+use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
+use min_packet::{mtu, DataPacket, CONTEXT_NONE};
+
+/// Длины MLS-артефактов из `welcome_and_commit_headroom_is_measured`
+/// (замер 2026-08-06). Входные данные, не утверждение этого теста.
+const WELCOME_ARTIFACT_2_MEMBERS: usize = 847;
+const WELCOME_ARTIFACT_6_MEMBERS: usize = 1803;
+const COMMIT_ARTIFACT_2_MEMBERS: usize = 743;
+const COMMIT_ARTIFACT_6_MEMBERS: usize = 1143;
+
+fn lxmf_dest(identity: &PublicIdentity) -> [u8; ADDRESS_LEN] {
+    Destination::single_input(identity, "lxmf", &["delivery"])
+        .expect("destination")
+        .hash
+}
+
+/// Полный wire для Welcome с артефактом длиной `artifact_len`.
+/// Anchor (`owner_pubkey` + `owner_sig`) едет в том же LXMF, поэтому входит
+/// в накладные — без него замер соврал бы в меньшую сторону.
+fn welcome_wire_len(artifact_len: usize) -> usize {
+    let sender = PrivateIdentity::generate();
+    let recipient = PrivateIdentity::generate();
+    let dest = lxmf_dest(&recipient.public());
+    let artifact = vec![0x11u8; artifact_len];
+    let owner_pubkey = sender.public().sign_pub_bytes();
+    let owner_sig = [0x22u8; 64];
+
+    let lxmf = min_lxmf::build_mls_welcome_anchored(
+        &sender,
+        dest,
+        1_700_000_000.0,
+        &artifact,
+        &owner_pubkey,
+        &owner_sig,
+    );
+    let envelope = identity_encrypt(&recipient.public(), &lxmf);
+    DataPacket::new(dest, envelope, CONTEXT_NONE)
+        .to_bytes()
+        .len()
+}
+
+/// Полный wire для Commit с артефактом длиной `artifact_len`.
+fn commit_wire_len(artifact_len: usize) -> usize {
+    let sender = PrivateIdentity::generate();
+    let recipient = PrivateIdentity::generate();
+    let dest = lxmf_dest(&recipient.public());
+    let artifact = vec![0x33u8; artifact_len];
+
+    let lxmf = min_lxmf::build_mls_commit(&sender, dest, 1_700_000_000.0, &artifact);
+    let envelope = identity_encrypt(&recipient.public(), &lxmf);
+    DataPacket::new(dest, envelope, CONTEXT_NONE)
+        .to_bytes()
+        .len()
+}
+
+/// Сколько частей Resource'а нужно на груз `payload` при SDU `sdu`.
+fn parts_needed(payload: usize, sdu: usize) -> usize {
+    payload.div_ceil(sdu)
+}
+
+/// Накладные Welcome/Commit над артефактом — постоянны и раскладываются.
+#[test]
+fn group_meta_wire_overhead_is_measured() {
+    // Оба артефакта заведомо > 255 Б ⇒ msgpack bin16 на всех реальных
+    // длинах; меряем в этом классе и проверяем постоянство.
+    let w_lo = welcome_wire_len(800) - 800;
+    let w_hi = welcome_wire_len(2000) - 2000;
+    let c_lo = commit_wire_len(700) - 700;
+    let c_hi = commit_wire_len(2000) - 2000;
+
+    assert_eq!(
+        w_lo, w_hi,
+        "накладные Welcome не зависят от длины артефакта"
+    );
+    assert_eq!(c_lo, c_hi, "накладные Commit не зависят от длины артефакта");
+
+    // Welcome дороже Commit ровно на anchor (pubkey 32 + подпись 64 +
+    // msgpack-обвязка обоих полей) — разница названа, а не «примерно».
+    assert_eq!(
+        (c_lo, w_lo),
+        (248, 372),
+        "накладные над артефактом: Commit / Welcome",
+    );
+    assert_eq!(w_lo - c_lo, 124, "цена anchor'а в Welcome");
+}
+
+/// Приговор: оба класса за бюджетом ВСЕГДА, начиная с 2-членной группы.
+/// Это не риск больших групп — это отказ группового трафика на любом
+/// RNS-интерфейсе с жёстким MTU 500.
+#[test]
+fn welcome_and_commit_never_fit_one_packet() {
+    let budget = mtu::ORIGINATOR_WIRE_MAX;
+
+    let w2 = welcome_wire_len(WELCOME_ARTIFACT_2_MEMBERS);
+    let w6 = welcome_wire_len(WELCOME_ARTIFACT_6_MEMBERS);
+    let c2 = commit_wire_len(COMMIT_ARTIFACT_2_MEMBERS);
+    let c6 = commit_wire_len(COMMIT_ARTIFACT_6_MEMBERS);
+
+    assert_eq!((w2, w6), (1219, 2175), "Welcome на проводе: 2 / 6 членов");
+    assert_eq!((c2, c6), (991, 1391), "Commit на проводе: 2 / 6 членов");
+
+    for (label, len) in [
+        ("Welcome@2", w2),
+        ("Welcome@6", w6),
+        ("Commit@2", c2),
+        ("Commit@6", c6),
+    ] {
+        assert!(
+            len > budget,
+            "{label} = {len} Б обязан быть за бюджетом {budget} — если влез, \
+             пересчитай посылку GROUP-WIRE-RESOURCE-CUT",
+        );
+    }
+
+    // Самый маленький групповой meta-пакет уже вдвое больше бюджета.
+    assert!(
+        c2 > budget * 2,
+        "даже минимальный Commit ({c2} Б) вдвое за бюджетом {budget}",
+    );
+}
+
+/// Во что обойдётся нарезка: число частей Resource'а на класс.
+/// Отвечает на «где резать» числом, а не мнением.
+#[test]
+fn resource_parts_per_class_are_measured() {
+    let sdu = min_resource::consts::SDU;
+    assert_eq!(sdu, 431, "SDU Resource'а");
+
+    // Текст на 1 КБ — обычное сообщение, ради которого всё и затевается.
+    let app_1k = 1024 + 412;
+    let w6 = welcome_wire_len(WELCOME_ARTIFACT_6_MEMBERS);
+    let c6 = commit_wire_len(COMMIT_ARTIFACT_6_MEMBERS);
+
+    assert_eq!(
+        (
+            parts_needed(app_1k, sdu),
+            parts_needed(w6, sdu),
+            parts_needed(c6, sdu),
+        ),
+        (4, 6, 4),
+        "частей Resource'а: app-msg 1 КБ / Welcome@6 / Commit@6",
+    );
+
+    // Порядок величин: нарезка нужна на единицы частей, а не на сотни.
+    // Значит узкое место — не пропускная способность Resource'а, а то,
+    // что групповому трафику НЕЧЕМ его запустить: Resource в min-node
+    // живёт только поверх Link'а, а групповой путь Link'ов не поднимает.
+    assert!(
+        parts_needed(w6, sdu) < 10,
+        "нарезка укладывается в единицы частей",
+    );
+}
