@@ -69,6 +69,14 @@ pub struct BleTransportHandle {
     events: mpsc::Receiver<TransportEvent>,
     peers: BlePeers,
     outbound_tx: mpsc::Sender<BleOutbound>,
+    /// `QUEUE-2`: кадры, не уехавшие в эфир из-за неслитой outbound-очереди.
+    ///
+    /// До этого счётчика BLE отвечал на [`Transport::dropped_frames`] дефолтным
+    /// нулём, и на Android-конфиге `MultiTransport[Ble, Auto]` **разбивка по
+    /// интерфейсам всегда была `[0, 0]`** — ровно то число, ради которого её и
+    /// заводили («какой линк захлёбывается»). Дропы при этом были настоящие и
+    /// уходили в `trace!`, то есть невидимы даже в debug-логе.
+    dropped: Arc<std::sync::atomic::AtomicU64>,
     _converter_task: JoinHandle<()>,
 }
 
@@ -154,6 +162,7 @@ pub fn start_ble_transport() -> (BleTransportHandle, BleRadioPort) {
             events: events_rx,
             peers,
             outbound_tx,
+            dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             _converter_task: converter_task,
         },
         BleRadioPort {
@@ -186,14 +195,38 @@ impl BleTransportHandle {
             .await;
             match enqueued {
                 Ok(Ok(())) => {}
-                Ok(Err(_)) => return false,
+                Ok(Err(_)) => {
+                    self.note_drop(peer, "outbound-канал закрыт (радио отвалилось)");
+                    return false;
+                }
                 Err(_) => {
-                    trace!("ble: outbound-очередь не сливается — пакет дропнут");
+                    self.note_drop(peer, "outbound-очередь не сливается");
                     return false;
                 }
             }
         }
         true
+    }
+
+    /// `QUEUE-2`: кадр не уехал в эфир. Считаем и **называем пира** — сумма
+    /// отвечает «сколько», но не «кто захлёбывается», а лечится это по-разному.
+    ///
+    /// Префикс адреса форматируется вручную: `hex` у `min-transport` только в
+    /// dev-зависимостях, и тянуть его в продакшн-граф ради строки лога
+    /// несоразмерно. Поля `tracing` вычисляются лениво (только если уровень
+    /// включён), поэтому аллокация не стоит ничего на горячем пути.
+    fn note_drop(&self, peer: [u8; ADDRESS_LEN], why: &str) {
+        self.dropped
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::debug!(
+            peer = %peer[..4].iter().fold(String::new(), |mut s, b| {
+                use std::fmt::Write;
+                let _ = write!(s, "{b:02x}");
+                s
+            }),
+            reason = why,
+            "ble: кадр дропнут, в эфир не ушёл"
+        );
     }
 
     /// Best-effort вариант для broadcast'а: ждать writer'а нельзя вовсе.
@@ -206,11 +239,7 @@ impl BleTransportHandle {
     fn try_send_packet_to(&self, peer: [u8; ADDRESS_LEN], mtu: u16, bytes: &[u8]) -> bool {
         let chunks = BleFragmenter::new(mtu).fragment_packet(bytes);
         if self.outbound_tx.capacity() < chunks.len() {
-            trace!(
-                need = chunks.len(),
-                have = self.outbound_tx.capacity(),
-                "ble: очередь не вмещает пакет целиком — дроп (broadcast best-effort)"
-            );
+            self.note_drop(peer, "очередь не вмещает пакет целиком (broadcast)");
             return false;
         }
         for chunk in chunks {
@@ -219,6 +248,7 @@ impl BleTransportHandle {
                 .try_send(BleOutbound { to: peer, chunk })
                 .is_err()
             {
+                self.note_drop(peer, "try_send отказал после проверки ёмкости");
                 return false;
             }
         }
@@ -227,6 +257,12 @@ impl BleTransportHandle {
 }
 
 impl Transport for BleTransportHandle {
+    /// `QUEUE-2`: до этого метода BLE отвечал дефолтным нулём, и разбивка
+    /// `MultiTransport` на Android была `[0, 0]` при живых дропах.
+    fn dropped_frames(&self) -> u64 {
+        self.dropped.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         let snapshot: Vec<([u8; ADDRESS_LEN], u16)> = {
             let m = self.peers.read().await;

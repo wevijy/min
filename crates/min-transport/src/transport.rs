@@ -92,8 +92,13 @@ pub trait Transport: Send {
     /// неотличимо от «пиров всего трое». Ноль без различителя читается как
     /// «потерь не было», а значит инструмента не было вовсе.
     ///
-    /// Дефолт `0` — для транспортов, которые не дропают (тест-заглушки,
-    /// AutoInterface).
+    /// Дефолт `0` — для тест-заглушек, у которых очереди нет вовсе.
+    ///
+    /// `QUEUE-2`: продакшн-транспорт обязан реализовать этот метод ЯВНО, даже
+    /// когда ответ — ноль (см. `impl` для `AutoInterfaceHandle`). Дефолт,
+    /// доставшийся по умолчанию, неотличим от измеренного нуля, и именно так
+    /// BLE полгода отвечал `0` при живых дропах: разбивка `MultiTransport` на
+    /// Android была `[0, 0]` — то самое число, ради которого её и заводили.
     fn dropped_frames(&self) -> u64 {
         0
     }
@@ -155,10 +160,41 @@ impl Transport for ServerHandle {
     }
 }
 
+/// `QUEUE-2`: UDP-отправка отказала конкретным пирам.
+///
+/// `AutoInterfaceHandle::broadcast` возвращает `Vec<(addr, io::Error)>`, а
+/// `impl Transport` брал из него **только длину** и вычитал её из `sent`.
+/// То есть «сеть отказала пятерым» приезжало наверх как просто меньшее число,
+/// неотличимое от «пиров было меньше», а сама ошибка не печаталась нигде.
+fn log_send_errors(site: &str, errors: &[(std::net::Ipv6Addr, io::Error)]) {
+    for (addr, e) in errors {
+        tracing::debug!(
+            peer = %addr,
+            site,
+            error = %e,
+            "auto_iface: UDP-отправка отказала — кадр этому пиру не ушёл"
+        );
+    }
+}
+
 impl Transport for AutoInterfaceHandle {
+    /// `QUEUE-2`: ноль здесь — **утверждение, а не умолчание**, и потому
+    /// написан явно. `AutoInterface` пишет прямо в UDP-сокет
+    /// (`auto_iface::data::send_to`): bounded-очереди, на которой можно
+    /// переполниться, у него нет ни одной, так что дропа этого класса не
+    /// бывает по построению.
+    ///
+    /// Не путать с ошибками `send_to` — те реальны и теперь логируются
+    /// (см. [`log_send_errors`]), но это отказ сокета, а не отброшенный кадр:
+    /// лечится он сменой сети, а не разгрузкой линка.
+    fn dropped_frames(&self) -> u64 {
+        0
+    }
+
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         let total = self.live_peer_count().await;
         let errors = AutoInterfaceHandle::broadcast(self, &bytes).await;
+        log_send_errors("broadcast", &errors);
         total.saturating_sub(errors.len())
     }
 
@@ -167,6 +203,7 @@ impl Transport for AutoInterfaceHandle {
             TransportAddr::Udp { addr, .. } => {
                 let total = self.live_peer_count().await.saturating_sub(1);
                 let errors = AutoInterfaceHandle::broadcast_except(self, addr, &bytes).await;
+                log_send_errors("broadcast_except", &errors);
                 total.saturating_sub(errors.len())
             }
             // Не наше адресное пространство → полный broadcast всем
@@ -174,6 +211,7 @@ impl Transport for AutoInterfaceHandle {
             TransportAddr::Tcp(_) | TransportAddr::Ble(_) => {
                 let total = self.live_peer_count().await;
                 let errors = AutoInterfaceHandle::broadcast(self, &bytes).await;
+                log_send_errors("broadcast(relay fan-out)", &errors);
                 total.saturating_sub(errors.len())
             }
         }

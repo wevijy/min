@@ -264,6 +264,13 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         "node.opp_dropped_no_path",
         sum(|s| s.opportunistic_dropped_no_path),
     );
+    // `QUEUE-2`: кадры, отброшенные самими транспортами на переполненных
+    // очередях. Отвечает на «линк захлебнулся» отдельно от «соседей нет» —
+    // без этого числа `sent == 0` в логах означало и то, и другое.
+    put(
+        "node.transport_dropped_frames",
+        sum(|s| s.transport_dropped_frames),
+    );
 
     // Средняя степень узла: для геометрических сценариев это и есть
     // плотность толпы — без неё точки развёртки по площади нечитаемы.

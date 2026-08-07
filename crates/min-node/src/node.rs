@@ -2434,6 +2434,14 @@ pub struct Metrics {
     /// `remove` молча. Считается ЧИСЛО ВЫБРОШЕННЫХ ОТПРАВОК, а не число
     /// пиров — иначе «потеряли одну» и «потеряли восемь» снова слились бы.
     pub opportunistic_dropped_no_path: AtomicU64,
+    /// `QUEUE-2`: зеркало [`Transport::dropped_frames`] — кадры, отброшенные
+    /// транспортами на переполненных очередях, суммарно за жизнь узла.
+    ///
+    /// Счётчик существовал в `min-transport` с `df5c3c2`, но **не имел ни
+    /// одного потребителя за пределами крейта**: `node_loop` его не
+    /// спрашивал, наружу он не выходил, в sim-отчёты не попадал. Прибор,
+    /// показания которого никто не снимает, покрытия не даёт.
+    pub transport_dropped_frames: AtomicU64,
 }
 
 impl Metrics {
@@ -2480,6 +2488,7 @@ impl Metrics {
             opportunistic_dropped_no_path: self
                 .opportunistic_dropped_no_path
                 .load(Ordering::Relaxed),
+            transport_dropped_frames: self.transport_dropped_frames.load(Ordering::Relaxed),
         }
     }
 }
@@ -2530,6 +2539,8 @@ pub struct MetricsSnapshot {
     pub opportunistic_dropped_overflow: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
+    /// `QUEUE-2` (см. одноимённое поле [`Metrics`]).
+    pub transport_dropped_frames: u64,
 }
 
 #[derive(Clone)]
@@ -2756,6 +2767,15 @@ impl EventSink {
         self.metrics
             .opportunistic_dropped_overflow
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `QUEUE-2`: снять текущие показания транспорта. Значение монотонное,
+    /// поэтому зеркалим его целиком (`store`), а не накапливаем — так метрика
+    /// не разъедется с источником, даже если тик пропустит несколько срабатываний.
+    pub fn note_transport_dropped_frames(&self, total: u64) {
+        self.metrics
+            .transport_dropped_frames
+            .store(total, Ordering::Relaxed);
     }
 
     /// `QUEUE-1`: очередь придержанных выброшена целиком по потере пути.
@@ -3697,6 +3717,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             }
 
                                             _ = path_retry_tick.tick() => {
+                                                // `QUEUE-2`: снять показания транспорта. Отдельного
+                                                // таймера не заводим намеренно — `ffi_lifecycle`
+                                                // чувствителен к длине стартового пути, а частота
+                                                // 500 мс для монотонного счётчика избыточна и так.
+                                                if let Some(sink) = &events_tx {
+                                                    sink.note_transport_dropped_frames(
+                                                        transport.dropped_frames(),
+                                                    );
+                                                }
+
                                                 drive_pending_path(
                                                     &mut pending_path,
                                                     &pathfinder_cfg,
@@ -12850,11 +12880,19 @@ fn prepare_relay_packets(
 /// ASYNC-фаза: broadcast подготовленных пакетов. Не держит ссылку на Store.
 async fn broadcast_relay_packets<T: Transport>(packets: Vec<Vec<u8>>, transport: &T) {
     for p in packets {
-        // Observability: relay-форвард к 0 пиров = dead-end (transport-map
-        // отстал / все ifaces мертвы). Best-effort, debug-уровень (не спам).
+        // Observability: relay-форвард к 0 пиров = dead-end. `QUEUE-2`: тот же
+        // класс и тот же различитель, что у оппортунистического хинта —
+        // «дальше некому» и «дальше не влезло» лечатся по-разному, а без
+        // дельты дропов выглядели одинаково.
+        let dropped_before = transport.dropped_frames();
         let sent = transport.broadcast(p).await;
         if sent == 0 {
-            tracing::debug!("relay forward reached 0 peers (dead-end)");
+            let delta = transport.dropped_frames().saturating_sub(dropped_before);
+            tracing::debug!(
+                dropped = delta,
+                why = explain_zero_sent(delta),
+                "relay forward reached 0 peers (dead-end)"
+            );
         }
     }
 }
@@ -13354,17 +13392,41 @@ async fn send_opportunistic<T: Transport>(
     }
     // Observability (silent-drop класс, ср. HDLC frame-loss): broadcast
     // возвращает число пиров, кому кадр удалось положить в очередь. `sent==0`
-    // = best-effort хинт ушёл в никуда (все ifaces мертвы / очереди полны).
-    // Не ошибка (реальные сообщения идут через reliable outbox), но раньше
-    // счётчик молча отбрасывался — теперь виден на debug-уровне.
+    // = best-effort хинт ушёл в никуда. Не ошибка (реальные сообщения идут
+    // через reliable outbox), но ПОЧЕМУ именно ноль — вопрос с разными
+    // лечениями, и до `QUEUE-2` он оставался без ответа.
+    let dropped_before = transport.dropped_frames();
     let sent = transport.broadcast(wire).await;
     if sent == 0 {
+        let delta = transport.dropped_frames().saturating_sub(dropped_before);
         tracing::debug!(
             dest_hash = %hex::encode(dest_hash),
+            dropped = delta,
+            why = explain_zero_sent(delta),
             "opportunistic hint reached 0 peers (best-effort, no reliable path used)"
         );
     }
     OpportunisticSend::Sent
+}
+
+/// `QUEUE-2`: почему `broadcast` не дошёл ни до кого.
+///
+/// `sent == 0` само по себе не отвечает ни на что: «соседей нет», «очереди
+/// всех линков полны» и «ifaces мертвы» выглядят одинаково, а лечатся
+/// по-разному — первое ждёт announce, второе разгрузки, третье перезапуска
+/// радио. Различитель берётся дельтой [`Transport::dropped_frames`] вокруг
+/// самой отправки: транспорт, который что-то отбросил, только что об этом
+/// сказал.
+///
+/// Прибор работает ровно настолько, насколько его реализуют транспорты —
+/// поэтому BLE и получил свой счётчик в этом же слайсе, а `AutoInterface`
+/// объявил свой ноль явно.
+fn explain_zero_sent(dropped_delta: u64) -> &'static str {
+    if dropped_delta > 0 {
+        "очереди линков переполнены — кадр отброшен транспортом"
+    } else {
+        "ни одного живого соседа (транспорт ничего не отбрасывал)"
+    }
 }
 
 /// `QUEUE-1`: исход оппортунистической отправки. Раньше был `bool`, и это
