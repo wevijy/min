@@ -2036,6 +2036,13 @@ fn apply_incoming_roster_remove(
             return;
         }
     };
+    let members = match store.roster_list_members(&roster_id) {
+        Ok(m) => m,
+        Err(e) => {
+            warn!(error = %e, "roster_list_members failed (rost_remove drop)");
+            return;
+        }
+    };
     // `ROSTER-REMOVE-RECV-IDHASH`: сверяем **delivery-dest** владельца, а не
     // его identity-hash. `source_hash` входящего LXMF — это адрес
     // `lxmf/delivery` отправителя (`min_lxmf::lxmf_source_hash`), а
@@ -2044,12 +2051,52 @@ fn apply_incoming_roster_remove(
     // молча дропался КАЖДЫЙ входящий roster-remove, независимо от отправителя.
     // Соседние приёмники — `apply_incoming_roster_leave` и channel-post —
     // сверяют dest-hash; расходился ровно этот сайт.
-    if lxmf_dest_hash_of(&owner_pub) != source_hash {
+    //
+    // `ROSTER-ADMIN-REMOVE-DEAD`: принимался ТОЛЬКО владелец, поэтому
+    // `RosterRole::Admin` жил в модели и в UI, а на проводе не значил ничего —
+    // ни один получатель admin-remove не применял. Теперь роль отправителя
+    // резолвится честно: owner-пин, иначе роль его строки в roster'е, иначе
+    // (никем не опознан) — drop.
+    let Some(actor_role) = roster_actor_role(&owner_pub, &members, source_hash) else {
         return;
-    }
+    };
     let Some(member_identity) = parse_member_identity_hex(&rr.member_identity_hex) else {
         return;
     };
+    // Роль цели — из той же таблицы; себя резолвим своей же строкой
+    // (`row.my_role`), её в `roster_list_members` может не быть.
+    let target_role = if member_identity == me.public().to_bytes() {
+        roster_role_as_role(row.my_role)
+    } else {
+        match members
+            .iter()
+            .find(|m| m.member_identity.get(..64) == Some(&member_identity[..]))
+        {
+            Some(m) => roster_role_as_role(m.role),
+            None => return, // цель не в roster'е — применять нечего
+        }
+    };
+    // Иерархия — та же матрица, что и у групп: «кто кого вправе исключить» не
+    // может отвечать по-разному в двух подсистемах одного приложения. `Kick`
+    // не смотрит на openness/kind, ctx здесь формальный.
+    if !crate::roles::can(
+        actor_role,
+        crate::roles::Action::Kick,
+        Some(target_role),
+        crate::roles::GroupCtx {
+            openness: crate::roles::Openness::Closed,
+            kind: crate::roles::GroupKind::Group,
+        },
+    ) {
+        warn!(
+            source = %hex::encode(source_hash),
+            roster = %rr.roster_id_hex,
+            ?actor_role,
+            ?target_role,
+            "roster remove: отправитель не вправе исключать эту цель — drop",
+        );
+        return;
+    }
     // S8c: wire member_identity = 64B core (matching), roster хранит 2016B
     // hybrid. Self-check по core; для чужого — резолвим полный stored-identity
     // по core-префиксу и удаляем его (SQL match идёт по полным байтам).
@@ -2065,15 +2112,13 @@ fn apply_incoming_roster_remove(
             },
         );
     } else {
-        let stored_full = store
-            .roster_list_members(&roster_id)
-            .ok()
-            .and_then(|ms| {
-                ms.into_iter()
-                    .find(|m| m.member_identity.get(..64) == Some(&member_identity[..]))
-            })
-            .map(|m| m.member_identity);
-        let Some(target) = stored_full else {
+        // Строка цели уже найдена при резолве её роли — берём оттуда, а не
+        // вторым запросом к store.
+        let Some(target) = members
+            .into_iter()
+            .find(|m| m.member_identity.get(..64) == Some(&member_identity[..]))
+            .map(|m| m.member_identity)
+        else {
             return;
         };
         if let Err(e) = store.roster_remove_member(&roster_id, &target) {
@@ -2088,6 +2133,43 @@ fn apply_incoming_roster_remove(
             },
         );
     }
+}
+
+/// `ROSTER-ADMIN-REMOVE-DEAD`: роль roster'а → роль матрицы прав. Имена
+/// совпадают, и матрица должна быть одна: вопрос «кто кого вправе исключить»
+/// не может отвечать по-разному в группе и в roster'е.
+fn roster_role_as_role(r: min_store::roster::RosterRole) -> crate::roles::Role {
+    match r {
+        min_store::roster::RosterRole::Owner => crate::roles::Role::Owner,
+        min_store::roster::RosterRole::Admin => crate::roles::Role::Admin,
+        min_store::roster::RosterRole::Member => crate::roles::Role::Member,
+    }
+}
+
+/// Роль отправителя входящего roster-действия по его `source_hash`
+/// (delivery-dest). Владелец — пином против `roster.owner_identity`; иначе
+/// строка отправителя в списке членов. `None` = отправитель не опознан ни как
+/// владелец, ни как член ⇒ fail-closed drop.
+///
+/// Сверяется именно delivery-dest, а не `PublicIdentity::hash()`: source_hash
+/// входящего LXMF — это адрес, на котором отправитель слушает (см. соседний
+/// комментарий про `ROSTER-REMOVE-RECV-IDHASH`).
+fn roster_actor_role(
+    owner_pub: &min_identity::PublicIdentity,
+    members: &[min_store::roster::MemberRow],
+    source_hash: [u8; ADDRESS_LEN],
+) -> Option<crate::roles::Role> {
+    if lxmf_dest_hash_of(owner_pub) == source_hash {
+        return Some(crate::roles::Role::Owner);
+    }
+    members
+        .iter()
+        .find(|m| {
+            min_identity::PublicIdentity::from_hybrid_bytes(&m.member_identity)
+                .map(|p| lxmf_dest_hash_of(&p) == source_hash)
+                .unwrap_or(false)
+        })
+        .map(|m| roster_role_as_role(m.role))
 }
 
 /// GROUP-remove-wire helper: hex(64B pubkey) → 64B. Возврат `None` =
@@ -13951,6 +14033,128 @@ mod tests {
         let members = store.roster_list_members(&rid).unwrap();
         assert_eq!(members.len(), 2);
         assert!(members.iter().all(|m| m.member_identity != bob_id));
+    }
+
+    /// `ROSTER-ADMIN-REMOVE-DEAD`: сцена «владелец, админ, двое рядовых».
+    /// Возвращает `(store, rid, rid_hex, me, admin, bob, owner)`.
+    #[allow(clippy::type_complexity)]
+    fn roster_with_an_admin() -> (
+        min_store::Store,
+        [u8; 16],
+        String,
+        PrivateIdentity,
+        PrivateIdentity,
+        PrivateIdentity,
+        PrivateIdentity,
+    ) {
+        let owner = PrivateIdentity::generate();
+        let admin = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(
+                &owner.public_hybrid_bytes(),
+                "g",
+                RosterPolicy::Group,
+                1_000,
+            )
+            .unwrap();
+        store
+            .roster_add_member(
+                &rid,
+                &admin.public_hybrid_bytes(),
+                min_store::roster::RosterRole::Admin,
+                1_000,
+            )
+            .unwrap();
+        for who in [&me, &bob] {
+            store
+                .roster_add_member(
+                    &rid,
+                    &who.public_hybrid_bytes(),
+                    min_store::roster::RosterRole::Member,
+                    1_000,
+                )
+                .unwrap();
+        }
+        let rid_hex = hex::encode(rid);
+        (store, rid, rid_hex, me, admin, bob, owner)
+    }
+
+    /// `ROSTER-ADMIN-REMOVE-DEAD`: роль `Admin` существовала в модели, в
+    /// store и в FFI — и не значила на проводе ничего: приёмник сверял
+    /// отправителя ТОЛЬКО с владельцем, поэтому admin-remove не применял ни
+    /// один получатель. Теперь применяет.
+    #[test]
+    fn roster_admin_remove_is_honored() {
+        let (store, rid, rid_hex, me, admin, bob, _owner) = roster_with_an_admin();
+        let bob_id_hex = hex::encode(&bob.public_hybrid_bytes()[..64]);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let outcome = fake_outcome_roster_remove(sender_source_hash(&admin), &rid_hex, &bob_id_hex);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            outcome,
+        );
+        match rx.try_recv().expect("admin-remove обязан применяться") {
+            NodeEvent::RosterMemberRemoved {
+                member_identity_hex,
+                ..
+            } => assert_eq!(member_identity_hex, bob_id_hex),
+            other => panic!("ожидали RosterMemberRemoved, получили {other:?}"),
+        }
+        let members = store.roster_list_members(&rid).unwrap();
+        assert!(members
+            .iter()
+            .all(|m| m.member_identity != bob.public_hybrid_bytes()));
+    }
+
+    /// Контрольная рука к предыдущему: «применилось» не должно означать
+    /// «применяется от кого угодно». Рядовой член права `Kick` не имеет, и
+    /// его remove по-прежнему молча дропается.
+    #[test]
+    fn roster_plain_member_remove_still_dropped() {
+        let (store, rid, rid_hex, me, _admin, bob, _owner) = roster_with_an_admin();
+        // Отправитель — сам Боб (рядовой член), цель — другой рядовой (me).
+        let me_id_hex = hex::encode(&me.public_hybrid_bytes()[..64]);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let outcome = fake_outcome_roster_remove(sender_source_hash(&bob), &rid_hex, &me_id_hex);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            outcome,
+        );
+        assert!(rx.try_recv().is_err(), "рядовой член не вправе исключать");
+        assert!(store.roster_get(&rid).unwrap().is_some(), "roster на месте");
+    }
+
+    /// Иерархия та же, что у групп: `can(Admin, Kick, Owner)` = false.
+    /// Без этого «оживление» роли отдало бы админу право снести владельца.
+    #[test]
+    fn roster_admin_cannot_remove_the_owner() {
+        let (store, rid, rid_hex, me, admin, _bob, owner) = roster_with_an_admin();
+        let owner_id_hex = hex::encode(&owner.public_hybrid_bytes()[..64]);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let outcome =
+            fake_outcome_roster_remove(sender_source_hash(&admin), &rid_hex, &owner_id_hex);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx.clone())),
+            &store,
+            &me,
+            outcome,
+        );
+        assert!(rx.try_recv().is_err(), "владельца админ не исключает");
+        assert!(store
+            .roster_list_members(&rid)
+            .unwrap()
+            .iter()
+            .any(|m| m.member_identity == owner.public_hybrid_bytes()));
     }
 
     /// sender_hash ≠ hash(owner) → silent drop (forge).
