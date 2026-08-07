@@ -2444,6 +2444,80 @@ impl GroupRegistry {
             .unwrap_or_default()
     }
 
+    /// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: записать пары
+    /// `(dest_hash → credential)`, разрешённые вызывающим по
+    /// **announce-проверенному** ключу подписи из `path_table`.
+    ///
+    /// Зачем это вообще: `GroupMemberAdded` эмитится ровно из одного места и
+    /// только owner-side, поэтому у вступившего по Welcome'у состав группы
+    /// навсегда оставался `{пригласивший}` — он не видел никого, кого не
+    /// приглашал сам, и удалить их не мог по построению
+    /// (`MemberCredentialUnknown`). MLS-дерево при этом содержит ВСЕХ, но
+    /// хранит их Ed25519-ключами, а UI знает только LXMF-адреса.
+    ///
+    /// **Почему это безопасно, а дешёвый обход — нет.** Пара берётся из
+    /// announce'а, подписанного тем самым ключом, то есть «этот ключ
+    /// принадлежит этому адресу» доказано. Отвергнутая альтернатива — учить
+    /// пару у отправителя пакета: тогда любой член, переславший нам чужой
+    /// свежий commit раньше автора, привязал бы credential автора к своему
+    /// адресу, и следующее удаление било бы не по тому.
+    ///
+    /// Пары, чьего credential'а нет в дереве, отбрасываются: карта обязана
+    /// описывать группу, а не то, что вызывающий сумел найти.
+    ///
+    /// Возвращает dest'ы, которых в карте ЕЩЁ НЕ БЫЛО, — по ним caller и
+    /// эмитит состав, не повторяя уже известное.
+    pub fn learn_member_credentials(
+        &mut self,
+        group_id: &[u8],
+        pairs: &[([u8; ADDRESS_LEN], Vec<u8>)],
+        store: &mut min_store::Store,
+    ) -> Result<Vec<[u8; ADDRESS_LEN]>, GroupRegistryError> {
+        let Some(entry) = self.groups.get_mut(group_id) else {
+            return Ok(Vec::new()); // не наша группа / stale
+        };
+        let in_tree = entry.session.other_members_credentials();
+        let mut fresh = Vec::new();
+        for (dest, cred) in pairs {
+            if !in_tree.iter().any(|c| c == cred) {
+                continue;
+            }
+            if entry.dest_hash_map.get(dest) == Some(cred) {
+                continue; // уже знаем ровно эту пару
+            }
+            entry.dest_hash_map.insert(*dest, cred.clone());
+            // Роль по умолчанию — рядовой член; owner закреплён owner-пином,
+            // повышения приедут signed `min:role_change`.
+            entry.role_table.entry(*dest).or_insert((Role::Member, 0.0));
+            fresh.push(*dest);
+        }
+        if fresh.is_empty() {
+            return Ok(fresh);
+        }
+
+        let session_blob = entry.session.snapshot()?;
+        let blob = encode_entry_blob(
+            &session_blob,
+            &entry.dest_hash_map,
+            &entry.blocked,
+            entry.owner_dest_hash,
+            &entry.role_table,
+            entry.openness,
+        );
+        let new_version = store
+            .mls_group_save_cas(
+                group_id,
+                &entry.credential_pk,
+                &blob,
+                entry.session.current_epoch(),
+                entry.previous_membership,
+                entry.persisted_version,
+            )
+            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
+        entry.persisted_version = new_version;
+        Ok(fresh)
+    }
+
     /// GROUP-FS F8 S2: добровольно покинуть группу.
     ///
     /// **Honest-boundary**: openmls 0.8 не экспортит SelfRemove proposal

@@ -965,11 +965,45 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // GROUP-ROLES S6b: join состоялся — consume TOFU-ожидание
                 // (one-shot, mirror pending_invites). No-op если не QR-join.
                 group_registry.consume_expected_welcome_owner(&owner_for_entry);
+                // `GROUP-ROSTER-NEVER-REACHES-JOINERS`: состав группы вступивший
+                // до этого не узнавал НИКОГДА — `GroupMemberAdded` эмитится
+                // только owner-side, а MLS-дерево знает членов ключами, не
+                // адресами. Резолвим их announce-проверенным `path_table` и
+                // кладём пары в карту: тем же действием чинится и удаление
+                // (`GROUP-ADMIN-REMOVE-NO-CRED-MAP`, остаток «б»).
+                let creds = group_registry.other_members_credentials(&out.group_id);
+                let pairs = resolve_members_via_path_table(path_table, &creds);
+                let learned =
+                    match group_registry.learn_member_credentials(&out.group_id, &pairs, store) {
+                        Ok(l) => l,
+                        Err(e) => {
+                            warn!(error = ?e, "learn_member_credentials failed");
+                            Vec::new()
+                        }
+                    };
+                if learned.len() < creds.len() {
+                    // Не «всё хорошо»: часть членов останется невидимой, пока
+                    // они не анонсируются. Молчать об этом — ровно тот случай,
+                    // из-за которого строка и завелась.
+                    tracing::info!(
+                        group = %hex::encode(&out.group_id),
+                        in_tree = creds.len(),
+                        resolved = learned.len(),
+                        "часть состава группы не резолвится по path_table — \
+                         эти члены в UI пока не появятся",
+                    );
+                }
+                let mut members = vec![lxmf.source_hash, my_lxmf_dest_hash(me)];
+                for dest in learned {
+                    if !members.contains(&dest) {
+                        members.push(dest);
+                    }
+                }
                 emit(
                     tx,
                     NodeEvent::GroupCreated {
                         group_id: out.group_id.clone(),
-                        members: vec![lxmf.source_hash, my_lxmf_dest_hash(me)],
+                        members,
                         previous_membership: out.previous_membership,
                     },
                 );
@@ -2136,6 +2170,28 @@ fn apply_incoming_roster_remove(
             },
         );
     }
+}
+
+/// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: сопоставить MLS-credential'ы членов
+/// группы их LXMF-адресам по **announce-проверенному** `path_table`.
+///
+/// Credential в нашей конвенции — raw Ed25519-pubkey (`Identity::
+/// from_min_identity`), а announce подписан этим же ключом, поэтому пара
+/// «ключ ↔ адрес» здесь доказана, а не предположена. Кого в `path_table` нет,
+/// того просто нет в ответе: карта дополнится, когда он анонсируется.
+fn resolve_members_via_path_table(
+    path_table: &PathTable,
+    credentials: &[Vec<u8>],
+) -> Vec<([u8; ADDRESS_LEN], Vec<u8>)> {
+    credentials
+        .iter()
+        .filter_map(|cred| {
+            path_table
+                .destinations()
+                .find(|(_, e)| e.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
+                .map(|(dest, _)| (*dest, cred.clone()))
+        })
+        .collect()
 }
 
 /// `A-S1-DRIFT-AUTHENTICATED-PATH`: единственная точка, где расхождение
@@ -14097,6 +14153,57 @@ mod tests {
         let members = store.roster_list_members(&rid).unwrap();
         assert_eq!(members.len(), 2);
         assert!(members.iter().all(|m| m.member_identity != bob_id));
+    }
+
+    /// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: резолв credential'ов по
+    /// announce-проверенному `path_table`.
+    ///
+    /// Это ровно та половина, ради которой был отвергнут дешёвый обход
+    /// («учить пару у отправителя пакета»): здесь ключ, которым подписан
+    /// announce, и ключ-credential — один и тот же, поэтому связь адреса с
+    /// членом группы доказана, а не предположена.
+    #[test]
+    fn credentials_resolve_only_through_announce_verified_keys() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let stranger = PrivateIdentity::generate();
+        let alice_dest = [0xa1u8; ADDRESS_LEN];
+        let bob_dest = [0xb2u8; ADDRESS_LEN];
+
+        let mut pt = min_path::PathTable::new();
+        for (dest, who) in [(alice_dest, &alice), (bob_dest, &bob)] {
+            pt.seed(
+                dest,
+                min_path::PathEntry {
+                    public_identity: who.public(),
+                    hops: 1,
+                    transport_id: None,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+        }
+
+        let creds = vec![
+            alice.public().sign_pub_bytes().to_vec(),
+            bob.public().sign_pub_bytes().to_vec(),
+            // Этого в path_table нет — он и не должен резолвиться.
+            stranger.public().sign_pub_bytes().to_vec(),
+        ];
+        let got = super::resolve_members_via_path_table(&pt, &creds);
+
+        assert_eq!(
+            got.len(),
+            2,
+            "резолвится ровно то, что подтверждено announce'ом"
+        );
+        assert!(got.iter().any(|(d, c)| *d == alice_dest && c == &creds[0]));
+        assert!(got.iter().any(|(d, c)| *d == bob_dest && c == &creds[1]));
+        assert!(
+            !got.iter().any(|(d, _)| *d == [0u8; ADDRESS_LEN]),
+            "неизвестный ключ не имеет права превратиться в адрес-заглушку"
+        );
     }
 
     /// `ROSTER-ADMIN-REMOVE-DEAD`: сцена «владелец, админ, двое рядовых».
