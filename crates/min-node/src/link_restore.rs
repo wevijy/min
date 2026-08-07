@@ -40,7 +40,8 @@
 //! отличить «пир разъехался» от «сосед угадал epoch», и `SessionDesyncDetected`
 //! (диалог в UI, ведущий к `ResetRatchet`, который сносит ИСПРАВНУЮ сессию)
 //! из этого пути не эмитится. Настоящий drift виден на аутентифицированном
-//! пути — см. `§Open backlog` (A-S1-DRIFT-AUTHENTICATED-PATH).
+//! пути, и он теперь подключён: провал расшифровки на Established-сессии,
+//! `A-S1-DRIFT-AUTHENTICATED-PATH` в `ratchet_session::dispatch_app`.
 
 use min_packet::link::RestoreMarker;
 use min_ratchet::Session;
