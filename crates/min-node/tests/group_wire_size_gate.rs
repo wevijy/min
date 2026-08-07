@@ -314,7 +314,7 @@ fn welcome_and_commit_headroom_is_measured() {
         let src = m.public().hash();
         if i > 0 {
             alice_reg
-                .register_pending_invite(&gid, src, 2_000)
+                .register_pending_invite(&alice, &gid, src, 2_000)
                 .expect("pending invite");
         }
         let mut reg = GroupRegistry::new();

@@ -156,6 +156,23 @@ pub enum GroupRegistryError {
         group_id: String,
         member_dest_hash: String,
     },
+    /// `GROUP-REMOVE-NO-LOCAL-AUTHZ`: своих прав локальная сторона не
+    /// проверяла вовсе — ни на Invite, ни на Kick. Вся авторизация жила у
+    /// получателей (`apply_commit_gated`), поэтому неправомочное действие
+    /// **успевало** провернуть epoch у инициатора, отвергалось всеми
+    /// остальными и оставляло его одного на новой epoch'е: не отказ, а тихий
+    /// раскол, о котором инициатору никто не сообщал.
+    ///
+    /// `target_role` = `None` для безадресных действий (`Invite`).
+    #[error(
+        "роль {actor_role:?} не даёт права на {action:?} (цель {target_role:?}) в группе {group_id}"
+    )]
+    NotAuthorized {
+        group_id: String,
+        action: Action,
+        actor_role: Role,
+        target_role: Option<Role>,
+    },
 }
 
 /// Результат обработки incoming `min:kp_resp`. На success — caller строит
@@ -334,6 +351,48 @@ struct GroupEntry {
     /// `Closed` (текущее поведение invite owner-driven). Флип open↔closed —
     /// будущий слайс (open question §8 дизайн-дока). Persisted в blob V4.
     openness: Openness,
+}
+
+impl GroupEntry {
+    /// Роль владельца адреса в этой группе: owner-pin → `role_table` →
+    /// дефолт `Member` (неизвестный ⇒ непривилегированный, fail-closed).
+    ///
+    /// **Единственный носитель правила.** Публичный
+    /// [`GroupRegistry::role_of`] — тонкая обёртка над ним; все
+    /// авторизационные сайты зовут этот метод напрямую.
+    ///
+    /// Ключа два, потому что `owner_dest_hash` смешанной семантики: на
+    /// create-стороне туда лёг LXMF dest, на welcome-стороне — identity_hash
+    /// пришедшего `min:mls_welcome`. Одного ключа хватало бы ровно до первого
+    /// entry другой стороны, поэтому оба сверяются с пином. Вызов с одним и
+    /// тем же значением дважды = одноключевая семантика (так и делает
+    /// обёртка).
+    fn effective_role(&self, dest: &[u8; ADDRESS_LEN], identity: &[u8; ADDRESS_LEN]) -> Role {
+        if self.owner_dest_hash == Some(*dest) || self.owner_dest_hash == Some(*identity) {
+            return Role::Owner;
+        }
+        self.role_table
+            .get(dest)
+            .map(|(r, _)| *r)
+            .unwrap_or(Role::Member)
+    }
+
+    /// `GroupCtx` этой группы. `kind` — `Group`: в blob он не хранится, а
+    /// channel-семантика на эти действия не влияет (см. [`can`]).
+    fn ctx(&self) -> GroupCtx {
+        GroupCtx {
+            openness: self.openness,
+            kind: GroupKind::Group,
+        }
+    }
+}
+
+/// Локальный актор — это всегда `me`, и оба его ключа выводятся здесь, а не
+/// принимаются параметром: передать «свой» хеш можно двумя разными способами
+/// (LXMF dest и identity_hash), и вызывающий, ошибившись, тихо получил бы
+/// `Member` вместо `Owner`. См. [`GroupEntry::role_of`].
+fn my_role_keys(me: &PrivateIdentity) -> ([u8; ADDRESS_LEN], [u8; ADDRESS_LEN]) {
+    (my_lxmf_dest_hash_for_owner(me), me.public().hash())
 }
 
 /// F8 S1: результат `remove_member`. Caller (`node_loop`) fan-out'ит
@@ -1875,20 +1934,37 @@ impl GroupRegistry {
     }
 
     /// GROUP-FS F6 S2: зарегистрировать pending-invite для add-to-existing-
-    /// group flow. Caller (node_loop on `NodeCommand::AddGroupMember`) уже
-    /// проверил что мы owner/admin группы; здесь только bookkeeping.
-    /// `Err` ⇒ unknown group_id (UI получит `Failed`).
+    /// group flow. `Err` ⇒ unknown group_id либо нет права Invite (UI получит
+    /// `Failed`).
+    ///
+    /// `GROUP-REMOVE-NO-LOCAL-AUTHZ`: прежний докстринг обещал, что
+    /// «caller уже проверил, что мы owner/admin группы» — **не проверял
+    /// никто**. Право Invite поднималось только у получателей Add-commit'а
+    /// (`apply_commit_gated`), то есть рядовой член успевал разослать kp_req,
+    /// дождаться kp_resp и провернуть у себя epoch, который затем отвергали
+    /// все. Теперь право спрашивается там же, где действие начинается.
     pub fn register_pending_invite(
         &mut self,
+        me: &PrivateIdentity,
         group_id: &[u8],
         target_hash: [u8; ADDRESS_LEN],
         now_ms: i64,
     ) -> Result<(), GroupRegistryError> {
-        if !self.groups.contains_key(group_id) {
+        let Some(entry) = self.groups.get(group_id) else {
             return Err(GroupRegistryError::Registry(format!(
                 "unknown group_id={}",
                 hex::encode(group_id)
             )));
+        };
+        let (my_dest, my_identity) = my_role_keys(me);
+        let actor_role = entry.effective_role(&my_dest, &my_identity);
+        if !can(actor_role, Action::Invite, None, entry.ctx()) {
+            return Err(GroupRegistryError::NotAuthorized {
+                group_id: hex::encode(group_id),
+                action: Action::Invite,
+                actor_role,
+                target_role: None,
+            });
         }
         let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
         self.pending_invites.insert(
@@ -1945,21 +2021,8 @@ impl GroupRegistry {
 
         // actor: owner-pin (mixed LXMF dest / identity_hash) → role_table →
         // Member (дефолт ⇒ форж/непривилегированный не авторизован).
-        let actor_role = if entry.owner_dest_hash == Some(*actor_dest)
-            || entry.owner_dest_hash == Some(*actor_identity)
-        {
-            Role::Owner
-        } else {
-            entry
-                .role_table
-                .get(actor_dest)
-                .map(|(r, _)| *r)
-                .unwrap_or(Role::Member)
-        };
-        let ctx = GroupCtx {
-            openness: entry.openness,
-            kind: GroupKind::Group,
-        };
+        let actor_role = entry.effective_role(actor_dest, actor_identity);
+        let ctx = entry.ctx();
         let owner = entry.owner_dest_hash;
         // Клонируем носители ролей в локали: closure не должен держать &entry,
         // пока entry.session мутабельно занят apply_commit_gated. Commit'ы
@@ -2045,21 +2108,26 @@ impl GroupRegistry {
     /// событием `GroupMemberRemoveFailed`, и различить их надо разбором
     /// варианта, а не текста.
     ///
-    /// Собственной проверки прав тут нет — авторизация Remove живёт у
-    /// получателей commit'а (`apply_commit_gated` + [`can`]). Поэтому один
-    /// случай перехвачен явно: удаление владельца. Оно бы прошло локально и
-    /// было бы отвергнуто всеми остальными, то есть кончилось бы не
-    /// удалением, а расколом группы.
+    /// `GROUP-REMOVE-NO-LOCAL-AUTHZ`: своя роль проверяется здесь той же
+    /// матрицей [`can`], которой получатели проверяют пришедший Commit. До
+    /// этого локальная сторона не проверяла ничего, и неправомочное удаление
+    /// проворачивало epoch у инициатора, отвергалось всеми остальными и
+    /// оставляло его одного на новой epoch'е — молча.
+    ///
+    /// Гейт стоит **после** проверок цели (владелец / неизвестный credential):
+    /// они называют причину точнее, а мутации до него всё равно нет ни одной.
     ///
     /// `epoch` инкрементируется (`remove_member_by_identity` merge'ит
     /// pending commit). `fanout_targets` = оставшиеся (после remove)
     /// members кроме self — caller fan-out'ит commit через path_table.
     pub fn remove_member(
         &mut self,
+        me: &PrivateIdentity,
         group_id: &[u8],
         member_dest_hash: [u8; ADDRESS_LEN],
         store: &mut min_store::Store,
     ) -> Result<RemoveOutcome, GroupRegistryError> {
+        let (my_dest, my_identity) = my_role_keys(me);
         let entry = self.groups.get_mut(group_id).ok_or_else(|| {
             GroupRegistryError::Registry(format!(
                 "remove_member: unknown group_id={}",
@@ -2088,6 +2156,17 @@ impl GroupRegistry {
             return Err(GroupRegistryError::Registry(
                 "remove_member: cannot remove self — use LeaveGroup (F8 S2)".into(),
             ));
+        }
+
+        let actor_role = entry.effective_role(&my_dest, &my_identity);
+        let target_role = entry.effective_role(&member_dest_hash, &member_dest_hash);
+        if !can(actor_role, Action::Kick, Some(target_role), entry.ctx()) {
+            return Err(GroupRegistryError::NotAuthorized {
+                group_id: hex::encode(group_id),
+                action: Action::Kick,
+                actor_role,
+                target_role: Some(target_role),
+            });
         }
 
         let commit_bytes = entry.session.remove_member_by_identity(&cred)?;
@@ -2186,17 +2265,7 @@ impl GroupRegistry {
         // actor: owner-pin покрывает mixed `owner_dest_hash` семантику (LXMF
         // dest на create-side, identity_hash на welcome-side). Иначе дефолт
         // Member ⇒ неизвестный/непривилегированный отправитель не авторизован.
-        let actor_role = if entry.owner_dest_hash == Some(*actor_dest)
-            || entry.owner_dest_hash == Some(*actor_identity)
-        {
-            Role::Owner
-        } else {
-            entry
-                .role_table
-                .get(actor_dest)
-                .map(|(r, _)| *r)
-                .unwrap_or(Role::Member)
-        };
+        let actor_role = entry.effective_role(actor_dest, actor_identity);
 
         // target: owner-pin защищает owner от понижения (даже если ключ в
         // role_table = identity_hash). Иначе дефолт Member. S6a: тянем и
@@ -2275,17 +2344,7 @@ impl GroupRegistry {
     /// `Member`). Unknown group ⇒ `None`. Read-only — для UI affordances (S7)
     /// и assert'ов; авторизация остаётся в [`Self::apply_role_change`].
     pub fn role_of(&self, group_id: &[u8], dest: &[u8; ADDRESS_LEN]) -> Option<Role> {
-        let entry = self.groups.get(group_id)?;
-        if entry.owner_dest_hash == Some(*dest) {
-            return Some(Role::Owner);
-        }
-        Some(
-            entry
-                .role_table
-                .get(dest)
-                .map(|(r, _)| *r)
-                .unwrap_or(Role::Member),
-        )
+        Some(self.groups.get(group_id)?.effective_role(dest, dest))
     }
 
     /// GROUP-ROLES S7: openness группы (`Open` ⇒ Member вправе инвайтить;
@@ -4156,15 +4215,16 @@ mod tests {
         let gid = reg
             .create_group(&me, &[bob_dest], &mut store, 1_000)
             .expect("create_group");
-        let res = reg.remove_member(&gid, bob_dest, &mut store);
+        let res = reg.remove_member(&me, &gid, bob_dest, &mut store);
         assert!(res.is_err(), "ещё не added member (only pending) → Err");
     }
 
     #[test]
     fn remove_member_unknown_group_errors() {
+        let me = PrivateIdentity::generate();
         let mut store = min_store::Store::open_in_memory().expect("open store");
         let mut reg = GroupRegistry::new();
-        let res = reg.remove_member(b"never-exists", [0u8; ADDRESS_LEN], &mut store);
+        let res = reg.remove_member(&me, b"never-exists", [0u8; ADDRESS_LEN], &mut store);
         assert!(res.is_err(), "unknown group_id → Err");
     }
 
@@ -4195,7 +4255,7 @@ mod tests {
 
         // Alice has Bob in map.
         let out = alice_reg
-            .remove_member(&gid, bob_dest, &mut alice_store)
+            .remove_member(&alice, &gid, bob_dest, &mut alice_store)
             .expect("remove ok");
         assert_eq!(out.new_epoch, 2, "epoch продвинулся (Remove merge'ит)");
         assert!(
@@ -4205,7 +4265,7 @@ mod tests {
         assert_eq!(out.removed_dest_hash, bob_dest);
 
         // Повторный remove → Err (map уже не содержит bob_dest).
-        let again = alice_reg.remove_member(&gid, bob_dest, &mut alice_store);
+        let again = alice_reg.remove_member(&alice, &gid, bob_dest, &mut alice_store);
         assert!(again.is_err(), "повторный remove идемпотентно Err");
     }
 
@@ -4239,7 +4299,7 @@ mod tests {
 
         // Alice removes Bob.
         let _ = alice_reg
-            .remove_member(&gid, bob_dest, &mut alice_store)
+            .remove_member(&alice, &gid, bob_dest, &mut alice_store)
             .expect("remove ok");
 
         // Alice encrypt новое сообщение на epoch=2.
@@ -4284,7 +4344,7 @@ mod tests {
             .unwrap();
 
         let _ = alice_reg
-            .remove_member(&gid, bob_dest, &mut alice_store)
+            .remove_member(&alice, &gid, bob_dest, &mut alice_store)
             .expect("remove ok");
 
         // Bob (stale epoch=1) encrypt.
@@ -4523,12 +4583,12 @@ mod tests {
         // (освобождает leaf-slot Bob'а; openmls отвергнет duplicate
         // signature-key иначе на повторном add_member).
         alice_reg
-            .remove_member(&gid, bob_dest, &mut alice_store)
+            .remove_member(&alice, &gid, bob_dest, &mut alice_store)
             .unwrap();
 
         // Round 2: Alice re-invites Bob.
         alice_reg
-            .register_pending_invite(&gid, bob_dest, 2_000)
+            .register_pending_invite(&alice, &gid, bob_dest, 2_000)
             .unwrap();
         let bob_kp2 = bob_reg.handle_kp_request(&bob).unwrap();
         let kp_out2 = alice_reg
@@ -4582,11 +4642,11 @@ mod tests {
 
         bob_reg.leave_group(&gid, &mut bob_store).unwrap();
         alice_reg
-            .remove_member(&gid, bob_dest, &mut alice_store)
+            .remove_member(&alice, &gid, bob_dest, &mut alice_store)
             .unwrap();
 
         alice_reg
-            .register_pending_invite(&gid, bob_dest, 2_000)
+            .register_pending_invite(&alice, &gid, bob_dest, 2_000)
             .unwrap();
         let bob_kp2 = bob_reg.handle_kp_request(&bob).unwrap();
         let kp_out2 = alice_reg

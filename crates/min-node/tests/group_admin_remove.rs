@@ -118,7 +118,7 @@ fn removing_someone_we_never_invited_names_the_reason() {
         .expect("join");
 
     let err = bob_reg
-        .remove_member(&gid, carol_dest, &mut bob_store)
+        .remove_member(&bob, &gid, carol_dest, &mut bob_store)
         .expect_err("credential Кэрол нам неизвестен");
     assert!(
         matches!(err, GroupRegistryError::MemberCredentialUnknown { .. }),
@@ -152,7 +152,7 @@ fn the_owner_cannot_be_removed_and_the_epoch_stays_put() {
     let epoch_before = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
 
     let err = bob_reg
-        .remove_member(&gid, alice_dest, &mut bob_store)
+        .remove_member(&bob, &gid, alice_dest, &mut bob_store)
         .expect_err("владельца удалять нельзя");
     assert!(
         matches!(err, GroupRegistryError::MemberIsOwner { .. }),
@@ -187,7 +187,7 @@ fn the_inviter_can_still_remove_whom_they_invited() {
     let epoch_before = alice_reg.session_mut(&gid).expect("сессия").current_epoch();
 
     alice_reg
-        .remove_member(&gid, bob_dest, &mut alice_store)
+        .remove_member(&alice, &gid, bob_dest, &mut alice_store)
         .expect("удаление приглашённого обязано проходить");
 
     assert!(

@@ -56,7 +56,7 @@ fn setup() -> Fx {
     // Alice добавляет Carol → epoch 2. Bob применяет commit (actor = owner).
     let carol_src: [u8; ADDRESS_LEN] = carol.public().hash();
     alice_reg
-        .register_pending_invite(&gid, carol_src, 2_000)
+        .register_pending_invite(&alice, &gid, carol_src, 2_000)
         .unwrap();
     let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
     let out_carol = alice_reg
@@ -171,7 +171,7 @@ fn owner_remove_commit_applied() {
 
     let ro = fx
         .alice_reg
-        .remove_member(&fx.gid, carol_src, &mut fx.alice_store)
+        .remove_member(&fx.alice, &fx.gid, carol_src, &mut fx.alice_store)
         .expect("owner remove");
     let epoch_before = fx.bob_reg.session_mut(&fx.gid).unwrap().current_epoch();
     let out = fx

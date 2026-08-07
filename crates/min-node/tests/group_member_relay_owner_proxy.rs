@@ -155,7 +155,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     let mut carol_store = min_store::Store::open_in_memory().unwrap();
     let mut carol_reg = GroupRegistry::new();
     alice_reg
-        .register_pending_invite(&gid, carol_id, 2_000)
+        .register_pending_invite(&alice, &gid, carol_id, 2_000)
         .unwrap();
     let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
     let out_c = alice_reg
@@ -312,7 +312,7 @@ async fn carol_records_alice_from_anchored_direct_welcome() {
     let mut carol_store = min_store::Store::open_in_memory().unwrap();
     let mut carol_reg = GroupRegistry::new();
     alice_reg
-        .register_pending_invite(&gid, carol_id, 2_000)
+        .register_pending_invite(&alice, &gid, carol_id, 2_000)
         .unwrap();
     let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
     let out_c = alice_reg
@@ -393,7 +393,7 @@ async fn carol_drops_welcome_with_tampered_owner_anchor() {
     let mut carol_store = min_store::Store::open_in_memory().unwrap();
     let mut carol_reg = GroupRegistry::new();
     alice_reg
-        .register_pending_invite(&gid, carol_id, 2_000)
+        .register_pending_invite(&alice, &gid, carol_id, 2_000)
         .unwrap();
     let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
     let out_c = alice_reg

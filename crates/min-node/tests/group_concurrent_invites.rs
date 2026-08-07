@@ -147,7 +147,7 @@ fn replayed_welcome_does_not_roll_the_group_back() {
 
     // Алиса добавляет Дэйва — epoch едет вперёд, Боб применяет commit.
     alice_reg
-        .register_pending_invite(&gid, dave_source, 2_000)
+        .register_pending_invite(&alice, &gid, dave_source, 2_000)
         .expect("invite dave");
     let dave_kp = dave_reg.handle_kp_request(&dave).expect("kp_req");
     let out = alice_reg

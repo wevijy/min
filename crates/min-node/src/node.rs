@@ -1491,7 +1491,10 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             },
         );
         // Standard AddGroupMember flow: register pending-invite + kp_req к scanner.
-        if let Err(e) = group_registry.register_pending_invite(&group_id, scanner_dest, now_ms) {
+        // Право Invite спрашивается внутри: токен выпускали мы сами, поэтому
+        // на штатном пути актор — owner/admin, и гейт проходит.
+        if let Err(e) = group_registry.register_pending_invite(me, &group_id, scanner_dest, now_ms)
+        {
             tracing::warn!(
                 error = ?e,
                 group = %hex::encode(&group_id),
@@ -10528,7 +10531,7 @@ async fn handle_command<T: Transport>(
             }
             let now_ms = clock.unix_ms_i64();
             if let Err(e) =
-                group_registry.register_pending_invite(&group_id, member_dest_hash, now_ms)
+                group_registry.register_pending_invite(me, &group_id, member_dest_hash, now_ms)
             {
                 warn!(error = ?e, "AddGroupMember: register_pending_invite failed");
                 emit(
@@ -10575,7 +10578,8 @@ async fn handle_command<T: Transport>(
             // self / цель — владелец) уходит наверх событием: раньше здесь был
             // только `warn!`, и админ жал «удалить», не получая ни изменения,
             // ни объяснения — отказ существовал лишь в логе устройства.
-            let outcome = match group_registry.remove_member(&group_id, member_dest_hash, store) {
+            let outcome = match group_registry.remove_member(me, &group_id, member_dest_hash, store)
+            {
                 Ok(o) => o,
                 Err(e) => {
                     warn!(

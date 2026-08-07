@@ -117,7 +117,7 @@ fn make_fixture() -> Fixture {
 
     // Alice adds Carol → производит welcome_bytes_for_carol + commit для Bob.
     alice_reg
-        .register_pending_invite(&gid, carol_src, 2_000)
+        .register_pending_invite(&alice, &gid, carol_src, 2_000)
         .unwrap();
     let carol_kp = {
         let mut carol_reg = GroupRegistry::new();

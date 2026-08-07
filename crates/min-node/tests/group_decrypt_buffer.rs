@@ -53,7 +53,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     // 2. Alice добавляет Carol → epoch=1→2. Alice сразу на epoch=2.
     let carol_source: [u8; ADDRESS_LEN] = carol.public().hash();
     alice_reg
-        .register_pending_invite(&gid, carol_source, 2_000)
+        .register_pending_invite(&alice, &gid, carol_source, 2_000)
         .expect("register_pending");
     let carol_kp = carol_reg.handle_kp_request(&carol).expect("carol kp_req");
     let out_carol = alice_reg
@@ -157,7 +157,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         .unwrap();
     let carol_src: [u8; ADDRESS_LEN] = carol.public().hash();
     alice_reg
-        .register_pending_invite(&gid, carol_src, 2_000)
+        .register_pending_invite(&alice, &gid, carol_src, 2_000)
         .unwrap();
     let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
     let out_c = alice_reg

@@ -105,7 +105,7 @@ fn scene() -> Scene {
         .unwrap();
 
     alice_reg
-        .register_pending_invite(&gid, carol_src, 2_000)
+        .register_pending_invite(&alice, &gid, carol_src, 2_000)
         .unwrap();
     let mut carol_reg = GroupRegistry::new();
     let carol_store = min_store::Store::open_in_memory().unwrap();
