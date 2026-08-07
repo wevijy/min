@@ -36,7 +36,9 @@ fn alice_creates_group_and_bob_joins(
     let gid = alice_reg
         .create_group(alice, &[bob_source], alice_store, 1_000)
         .expect("create_group");
-    let kp = bob_reg.handle_kp_request(bob).expect("kp_req");
+    let kp = bob_reg
+        .handle_kp_request(bob, alice.public().hash(), 1_000)
+        .expect("kp_req");
     let out = alice_reg
         .handle_kp_response(bob_source, &kp, alice_store)
         .expect("kp_resp")
@@ -176,7 +178,9 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
     bob_reg
         .register_pending_invite(&bob, &gid, carol_source, 2_000)
         .expect("admin вправе звать");
-    let carol_kp = carol_reg.handle_kp_request(&carol).expect("kp_req");
+    let carol_kp = carol_reg
+        .handle_kp_request(&carol, alice.public().hash(), 1_000)
+        .expect("kp_req");
     bob_reg
         .handle_kp_response(carol_source, &carol_kp, &mut bob_store)
         .expect("kp_resp")

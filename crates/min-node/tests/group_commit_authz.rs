@@ -44,7 +44,9 @@ fn setup() -> Fx {
     let gid = alice_reg
         .create_group(&alice, &[bob_src], &mut alice_store, 1_000)
         .unwrap();
-    let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+    let bob_kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .unwrap();
     let out_bob = alice_reg
         .handle_kp_response(bob_src, &bob_kp, &mut alice_store)
         .unwrap()
@@ -58,7 +60,9 @@ fn setup() -> Fx {
     alice_reg
         .register_pending_invite(&alice, &gid, carol_src, 2_000)
         .unwrap();
-    let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
+    let carol_kp = carol_reg
+        .handle_kp_request(&carol, alice.public().hash(), 1_000)
+        .unwrap();
     let out_carol = alice_reg
         .handle_kp_response(carol_src, &carol_kp, &mut alice_store)
         .unwrap()
@@ -138,7 +142,9 @@ fn member_forged_add_commit_rejected() {
     // Carol (Member) крафтит add-commit, приглашающий Mallory.
     let mallory = PrivateIdentity::generate();
     let mut mallory_reg = GroupRegistry::new();
-    let mallory_kp = mallory_reg.handle_kp_request(&mallory).unwrap();
+    let mallory_kp = mallory_reg
+        .handle_kp_request(&mallory, fx.carol.public().hash(), 1_000)
+        .unwrap();
     let arts = fx
         .carol_reg
         .session_mut(&fx.gid)

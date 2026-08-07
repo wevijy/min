@@ -33,7 +33,9 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     let gid = alice_reg
         .create_group(&alice, &[bob_source], &mut alice_store, 1_000)
         .expect("create_group");
-    let bob_kp = bob_reg.handle_kp_request(&bob).expect("bob kp_req");
+    let bob_kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .expect("bob kp_req");
     let out_bob = alice_reg
         .handle_kp_response(bob_source, &bob_kp, &mut alice_store)
         .expect("kp_resp")
@@ -55,7 +57,9 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     alice_reg
         .register_pending_invite(&alice, &gid, carol_source, 2_000)
         .expect("register_pending");
-    let carol_kp = carol_reg.handle_kp_request(&carol).expect("carol kp_req");
+    let carol_kp = carol_reg
+        .handle_kp_request(&carol, alice.public().hash(), 1_000)
+        .expect("carol kp_req");
     let out_carol = alice_reg
         .handle_kp_response(carol_source, &carol_kp, &mut alice_store)
         .expect("kp_resp")
@@ -142,7 +146,9 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
     let gid = alice_reg
         .create_group(&alice, &[bob_src], &mut alice_store, 1_000)
         .unwrap();
-    let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+    let bob_kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .unwrap();
     let out_b = alice_reg
         .handle_kp_response(bob_src, &bob_kp, &mut alice_store)
         .unwrap()
@@ -159,7 +165,9 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
     alice_reg
         .register_pending_invite(&alice, &gid, carol_src, 2_000)
         .unwrap();
-    let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
+    let carol_kp = carol_reg
+        .handle_kp_request(&carol, alice.public().hash(), 1_000)
+        .unwrap();
     let out_c = alice_reg
         .handle_kp_response(carol_src, &carol_kp, &mut alice_store)
         .unwrap()

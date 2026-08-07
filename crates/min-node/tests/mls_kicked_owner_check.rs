@@ -115,7 +115,9 @@ fn legacy_entry_without_owner_fail_closed() {
         .create_group(&owner_id, &[bob_dh], &mut alice_store, 0)
         .expect("create_group");
     // Bob генерит KP в СВОЕЙ registry (private init-key оседает в bob_reg).
-    let kp = bob_reg.handle_kp_request(&bob_id).expect("kp_request");
+    let kp = bob_reg
+        .handle_kp_request(&bob_id, owner_id.public().hash(), 1_000)
+        .expect("kp_request");
     let kp_out = alice_reg
         .handle_kp_response(bob_dh, &kp, &mut alice_store)
         .expect("kp_resp")
@@ -166,7 +168,9 @@ fn welcomed_member_records_inviter_as_owner() {
     let gid = alice_reg
         .create_group(&owner_id, &[bob_dh], &mut alice_store, 0)
         .expect("create_group");
-    let kp = bob_reg.handle_kp_request(&bob_id).expect("kp_request");
+    let kp = bob_reg
+        .handle_kp_request(&bob_id, owner_id.public().hash(), 1_000)
+        .expect("kp_request");
     let kp_out = alice_reg
         .handle_kp_response(bob_dh, &kp, &mut alice_store)
         .expect("kp_resp")

@@ -76,7 +76,9 @@ fn happy_path_owner_side_mls_left_from_known_member_accepted() {
         .expect("create_group");
 
     // Bob отвечает KP → Alice кладёт его в dest_hash_map.
-    let kp = bob_reg.handle_kp_request(&bob).expect("kp_request");
+    let kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .expect("kp_request");
     let _kp_out = alice_reg
         .handle_kp_response(bob_dh, &kp, &mut alice_store)
         .expect("kp_resp")
@@ -113,7 +115,9 @@ fn happy_path_welcomed_member_accepts_mls_left_from_owner() {
     let gid = alice_reg
         .create_group(&alice, &[bob_dh], &mut alice_store, 0)
         .expect("create_group");
-    let kp = bob_reg.handle_kp_request(&bob).expect("kp_request");
+    let kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .expect("kp_request");
     let kp_out = alice_reg
         .handle_kp_response(bob_dh, &kp, &mut alice_store)
         .expect("kp_resp")

@@ -101,7 +101,9 @@ fn make_fixture() -> Fixture {
     // Bob joins
     let mut bob_store = min_store::Store::open_in_memory().unwrap();
     let mut bob_reg = GroupRegistry::new();
-    let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+    let bob_kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .unwrap();
     let out_b = alice_reg
         .handle_kp_response(bob_src, &bob_kp, &mut alice_store)
         .unwrap()
@@ -121,7 +123,9 @@ fn make_fixture() -> Fixture {
         .unwrap();
     let carol_kp = {
         let mut carol_reg = GroupRegistry::new();
-        carol_reg.handle_kp_request(&carol).unwrap()
+        carol_reg
+            .handle_kp_request(&carol, alice.public().hash(), 1_000)
+            .unwrap()
     };
     let out_c = alice_reg
         .handle_kp_response(carol_src, &carol_kp, &mut alice_store)

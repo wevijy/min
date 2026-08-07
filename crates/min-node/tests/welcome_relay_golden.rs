@@ -28,7 +28,9 @@ fn make_alice_with_bob_group() -> (PrivateIdentity, Vec<u8>, [u8; ADDRESS_LEN], 
         .unwrap();
     let bob_kp = {
         let mut bob_reg = GroupRegistry::new();
-        bob_reg.handle_kp_request(&bob).unwrap()
+        bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap()
     };
     let out = reg
         .handle_kp_response(bob_src, &bob_kp, &mut store)

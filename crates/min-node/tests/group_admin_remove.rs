@@ -31,7 +31,9 @@ fn issue_welcome(
     let gid = inviter_reg
         .create_group(inviter, &[invitee_source], inviter_store, 1_000)
         .expect("create_group");
-    let kp = invitee_reg.handle_kp_request(invitee).expect("kp_req");
+    let kp = invitee_reg
+        .handle_kp_request(invitee, inviter.public().hash(), 1_000)
+        .expect("kp_req");
     let out = inviter_reg
         .handle_kp_response(invitee_source, &kp, inviter_store)
         .expect("kp_resp")

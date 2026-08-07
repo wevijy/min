@@ -623,7 +623,10 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             );
             return true;
         }
-        match group_registry.handle_kp_request(me) {
+        // Ключ памяти о выдаче — delivery-dest запрашивавшего (тот же, что
+        // адресует ответ), а не `lxmf.source_hash`: он уже резолвлен выше и
+        // именно по нему приедет Welcome.
+        match group_registry.handle_kp_request(me, *sender_dest, clock.unix_ms_i64()) {
             Ok(kp_bytes) => {
                 if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
                     let signed_lxmf =

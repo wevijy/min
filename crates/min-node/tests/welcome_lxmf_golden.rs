@@ -33,7 +33,9 @@ fn make_welcome_for_bob() -> (PrivateIdentity, [u8; ADDRESS_LEN], Vec<u8>) {
         .unwrap();
     let bob_kp = {
         let mut bob_reg = GroupRegistry::new();
-        bob_reg.handle_kp_request(&bob).unwrap()
+        bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap()
     };
     let out = alice_reg
         .handle_kp_response(bob_src, &bob_kp, &mut store)

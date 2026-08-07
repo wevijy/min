@@ -319,7 +319,9 @@ fn welcome_and_commit_headroom_is_measured() {
         }
         let mut reg = GroupRegistry::new();
         let mut store = min_store::Store::open_in_memory().unwrap();
-        let kp = reg.handle_kp_request(m).expect("kp_req");
+        let kp = reg
+            .handle_kp_request(m, alice.public().hash(), 1_000)
+            .expect("kp_req");
         let out = alice_reg
             .handle_kp_response(src, &kp, &mut alice_store)
             .expect("kp_resp")

@@ -38,7 +38,9 @@ fn issue_welcome(
         .expect("create_group");
     // Приглашённый чеканит СВЕЖИЙ KeyPackage: приватный init-key оседает
     // в его singleton-Identity.
-    let kp = invitee_reg.handle_kp_request(invitee).expect("kp_req");
+    let kp = invitee_reg
+        .handle_kp_request(invitee, inviter.public().hash(), 1_000)
+        .expect("kp_req");
     let out = inviter_reg
         .handle_kp_response(invitee_source, &kp, inviter_store)
         .expect("kp_resp")
@@ -149,7 +151,9 @@ fn replayed_welcome_does_not_roll_the_group_back() {
     alice_reg
         .register_pending_invite(&alice, &gid, dave_source, 2_000)
         .expect("invite dave");
-    let dave_kp = dave_reg.handle_kp_request(&dave).expect("kp_req");
+    let dave_kp = dave_reg
+        .handle_kp_request(&dave, alice.public().hash(), 1_000)
+        .expect("kp_req");
     let out = alice_reg
         .handle_kp_response(dave_source, &dave_kp, &mut alice_store)
         .expect("kp_resp")

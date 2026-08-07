@@ -132,7 +132,9 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
 
     let mut bob_store = min_store::Store::open_in_memory().unwrap();
     let mut bob_reg = GroupRegistry::new();
-    let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+    let bob_kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .unwrap();
     let out_b = alice_reg
         .handle_kp_response(bob_id, &bob_kp, &mut alice_store)
         .unwrap()
@@ -157,7 +159,9 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     alice_reg
         .register_pending_invite(&alice, &gid, carol_id, 2_000)
         .unwrap();
-    let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
+    let carol_kp = carol_reg
+        .handle_kp_request(&carol, alice.public().hash(), 1_000)
+        .unwrap();
     let out_c = alice_reg
         .handle_kp_response(carol_id, &carol_kp, &mut alice_store)
         .unwrap()
@@ -303,7 +307,9 @@ async fn carol_records_alice_from_anchored_direct_welcome() {
         .create_group(&alice, &[bob_id], &mut alice_store, 1_000)
         .unwrap();
     let mut bob_reg = GroupRegistry::new();
-    let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+    let bob_kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .unwrap();
     let _out_b = alice_reg
         .handle_kp_response(bob_id, &bob_kp, &mut alice_store)
         .unwrap()
@@ -314,7 +320,9 @@ async fn carol_records_alice_from_anchored_direct_welcome() {
     alice_reg
         .register_pending_invite(&alice, &gid, carol_id, 2_000)
         .unwrap();
-    let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
+    let carol_kp = carol_reg
+        .handle_kp_request(&carol, alice.public().hash(), 1_000)
+        .unwrap();
     let out_c = alice_reg
         .handle_kp_response(carol_id, &carol_kp, &mut alice_store)
         .unwrap()
@@ -385,7 +393,9 @@ async fn carol_drops_welcome_with_tampered_owner_anchor() {
         .create_group(&alice, &[bob_id], &mut alice_store, 1_000)
         .unwrap();
     let mut bob_reg = GroupRegistry::new();
-    let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+    let bob_kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .unwrap();
     let _ = alice_reg
         .handle_kp_response(bob_id, &bob_kp, &mut alice_store)
         .unwrap()
@@ -395,7 +405,9 @@ async fn carol_drops_welcome_with_tampered_owner_anchor() {
     alice_reg
         .register_pending_invite(&alice, &gid, carol_id, 2_000)
         .unwrap();
-    let carol_kp = carol_reg.handle_kp_request(&carol).unwrap();
+    let carol_kp = carol_reg
+        .handle_kp_request(&carol, alice.public().hash(), 1_000)
+        .unwrap();
     let out_c = alice_reg
         .handle_kp_response(carol_id, &carol_kp, &mut alice_store)
         .unwrap()

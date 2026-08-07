@@ -395,6 +395,16 @@ fn my_role_keys(me: &PrivateIdentity) -> ([u8; ADDRESS_LEN], [u8; ADDRESS_LEN]) 
     (my_lxmf_dest_hash_for_owner(me), me.public().hash())
 }
 
+/// `KP-REQ-NO-RATE-LIMIT`: KeyPackage, уже выданный конкретному источнику.
+/// Хранится ровно ради того, чтобы повтор его запроса не чеканил новый —
+/// см. [`GroupRegistry::handle_kp_request`].
+struct IssuedKeyPackage {
+    /// Сериализованная публичная часть — ровно те байты, что уже уехали.
+    bytes: Vec<u8>,
+    /// Когда выдан. TTL = `PENDING_INVITE_TTL_MS`.
+    minted_at_ms: i64,
+}
+
 /// F8 S1: результат `remove_member`. Caller (`node_loop`) fan-out'ит
 /// `commit_bytes` каждому `fanout_targets` через path_table.
 #[derive(Debug, Clone)]
@@ -1264,6 +1274,9 @@ pub struct GroupRegistry {
     /// incoming kp_resp lookup по `source_hash` (атомарный match: только
     /// тот, кого мы реально ждём, может вызвать add_member).
     pending_invites: HashMap<[u8; ADDRESS_LEN], PendingInvite>,
+    /// `KP-REQ-NO-RATE-LIMIT`: что мы уже выдали этому источнику. Ключ —
+    /// `source_hash` запрашивавшего; см. [`GroupRegistry::handle_kp_request`].
+    issued_keypackages: HashMap<[u8; ADDRESS_LEN], IssuedKeyPackage>,
     /// GROUP-FS F6 S3: per-group queue отложенных fan-out'ов (Welcome к
     /// новому члену + Commit к existing). Tick 60s повторяет неack'нутые.
     outstanding_fanouts: HashMap<Vec<u8>, Vec<OutstandingFanout>>,
@@ -1305,6 +1318,7 @@ impl GroupRegistry {
             identity: None,
             groups: HashMap::new(),
             pending_invites: HashMap::new(),
+            issued_keypackages: HashMap::new(),
             outstanding_fanouts: HashMap::new(),
             buffered_app_msgs: HashMap::new(),
             recent_welcomes: HashMap::new(),
@@ -1567,9 +1581,43 @@ impl GroupRegistry {
     pub fn handle_kp_request(
         &mut self,
         me: &PrivateIdentity,
+        source: [u8; ADDRESS_LEN],
+        now_ms: i64,
     ) -> Result<Vec<u8>, GroupRegistryError> {
+        // `KP-REQ-NO-RATE-LIMIT`: повтор от ТОГО ЖЕ источника обязан получить
+        // ТОТ ЖЕ KeyPackage.
+        //
+        // Записано это было как защита от спамера, но механизм оказался
+        // штатным. `KP_REQ_RETRY_INTERVAL` = 5 с, и приглашающий повторяет
+        // kp_req, пока не получит ответ. Один зависший инвайт — 12 запросов
+        // в минуту, то есть **сам, без всякого атакующего**, прокручивает пул
+        // `MAX_PENDING_KEY_PACKAGES` = 64 примерно за 5 минут. После этого
+        // приватный init-key выданного нами KeyPackage'а вытеснен, приехавший
+        // Welcome не декодируется, и приглашение умирает молча.
+        //
+        // Отсюда и лечение: не лимит на входе (он бы резал легитимный ретрай),
+        // а память о том, что этому источнику уже выдано. Повтор становится
+        // бесплатным — ни HPKE-keygen'а, ни подписи, ни новой записи в пуле.
+        //
+        // Запись живёт `PENDING_INVITE_TTL_MS` — ровно столько же, сколько
+        // само приглашение, — и снимается на успешном join'е: openmls
+        // потребляет приватную часть при вступлении, и отдавать после этого
+        // ту же публичную половину значило бы отвечать заведомо мёртвым.
+        if let Some(issued) = self.issued_keypackages.get(&source) {
+            if now_ms.saturating_sub(issued.minted_at_ms) < PENDING_INVITE_TTL_MS {
+                return Ok(issued.bytes.clone());
+            }
+        }
         let identity = self.ensure_identity(me)?;
-        Ok(identity.keypackage()?)
+        let bytes = identity.keypackage()?;
+        self.issued_keypackages.insert(
+            source,
+            IssuedKeyPackage {
+                bytes: bytes.clone(),
+                minted_at_ms: now_ms,
+            },
+        );
+        Ok(bytes)
     }
 
     /// Incoming `min:kp_resp` от source_hash. Lookup pending-invite (если
@@ -1872,6 +1920,19 @@ impl GroupRegistry {
                 openness,
             },
         );
+
+        // `KP-REQ-NO-RATE-LIMIT`: вступление ПОТРЕБИЛО один из выданных нами
+        // KeyPackage'ей — openmls удаляет его приватную часть. Отдать после
+        // этого ту же публичную половину повторно значило бы отвечать
+        // заведомо мёртвым: Welcome по ней уже не расшифруется.
+        //
+        // Снимаем всю память о выдачах, а не запись конкретного источника:
+        // какой именно KeyPackage потреблён, здесь неизвестно (Welcome
+        // ссылается на его хеш, а мы храним выдачи по адресу спрашивавшего), а
+        // `inviter_dest_hash` бывает `None`. Цена ошибки в другую сторону —
+        // мёртвое приглашение; цена этой блунтности — по одной лишней чеканке
+        // на каждого ещё ожидающего приглашающего, то есть единицы.
+        self.issued_keypackages.clear();
 
         Ok(HandleWelcomeOut {
             group_id,
@@ -2630,6 +2691,10 @@ impl GroupRegistry {
         // GROUP-ROLES S6b: prune expired welcome-owner ожидания (mirror).
         self.expected_welcome_owners
             .retain(|_, &mut expiry| now_ms < expiry);
+        // `KP-REQ-NO-RATE-LIMIT`: выданные KeyPackage'и живут ровно окно
+        // приглашения — дальше повтор честнее обслужить свежим.
+        self.issued_keypackages
+            .retain(|_, kp| now_ms.saturating_sub(kp.minted_at_ms) < PENDING_INVITE_TTL_MS);
         expired
     }
 
@@ -3398,7 +3463,9 @@ mod tests {
     fn handle_kp_request_returns_keypackage() {
         let me = PrivateIdentity::generate();
         let mut reg = GroupRegistry::new();
-        let kp = reg.handle_kp_request(&me).expect("kp_req");
+        let kp = reg
+            .handle_kp_request(&me, [0x1a; ADDRESS_LEN], 1_000)
+            .expect("kp_req");
         assert!(!kp.is_empty(), "non-empty KP bytes");
     }
 
@@ -3436,7 +3503,9 @@ mod tests {
         assert_eq!(alice_reg.pending_count(), 1);
 
         // 2. Bob: handle_kp_request → свежий KP.
-        let bob_kp = bob_reg.handle_kp_request(&bob).expect("kp_req");
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .expect("kp_req");
 
         // 3. Alice: handle_kp_response → add_member + save + Welcome.
         let out = alice_reg
@@ -4245,7 +4314,9 @@ mod tests {
             .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
             .expect("create_group");
 
-        let bob_kp = bob_reg.handle_kp_request(&bob).expect("kp_req");
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .expect("kp_req");
         let kp_out = alice_reg
             .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
             .expect("kp_resp ok")
@@ -4288,7 +4359,9 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
             .unwrap();
-        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap();
         let kp_out = alice_reg
             .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
             .unwrap()
@@ -4334,7 +4407,9 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
             .unwrap();
-        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap();
         let kp_out = alice_reg
             .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
             .unwrap()
@@ -4376,7 +4451,9 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
             .unwrap();
-        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap();
         let _ = alice_reg
             .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
             .unwrap()
@@ -4439,7 +4516,9 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
             .expect("create_group");
-        let bob_kp = bob_reg.handle_kp_request(&bob).expect("kp_req");
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .expect("kp_req");
         let _ = alice_reg
             .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
             .expect("kp_resp")
@@ -4483,7 +4562,9 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
             .unwrap();
-        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap();
         let _ = alice_reg
             .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
             .unwrap()
@@ -4525,7 +4606,9 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
             .unwrap();
-        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap();
         let kp_out = alice_reg
             .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
             .unwrap()
@@ -4564,7 +4647,9 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
             .unwrap();
-        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap();
         let kp_out = alice_reg
             .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
             .unwrap()
@@ -4590,7 +4675,9 @@ mod tests {
         alice_reg
             .register_pending_invite(&alice, &gid, bob_dest, 2_000)
             .unwrap();
-        let bob_kp2 = bob_reg.handle_kp_request(&bob).unwrap();
+        let bob_kp2 = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap();
         let kp_out2 = alice_reg
             .handle_kp_response(bob_dest, &bob_kp2, &mut alice_store)
             .unwrap()
@@ -4631,7 +4718,9 @@ mod tests {
         let gid = alice_reg
             .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
             .unwrap();
-        let bob_kp = bob_reg.handle_kp_request(&bob).unwrap();
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap();
         let kp_out = alice_reg
             .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
             .unwrap()
@@ -4648,7 +4737,9 @@ mod tests {
         alice_reg
             .register_pending_invite(&alice, &gid, bob_dest, 2_000)
             .unwrap();
-        let bob_kp2 = bob_reg.handle_kp_request(&bob).unwrap();
+        let bob_kp2 = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .unwrap();
         let kp_out2 = alice_reg
             .handle_kp_response(bob_dest, &bob_kp2, &mut alice_store)
             .unwrap()
