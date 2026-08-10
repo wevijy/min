@@ -62,6 +62,9 @@ async fn send_announce_to(addr: &str, name: &str) {
     let mut client = TcpAnnounceClient::connect(addr, None).await.unwrap();
     client.send_announce(&packet).await.unwrap();
     // Дать серверу прочитать пакет перед close (TCPClient half-shutdown иначе).
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3, но не снимаем —
+    // сторожит half-shutdown TCP-клиента, а это гонка ядра, которую три
+    // прогона на одной машине не воспроизводят. Самый хрупкий тест репо.
     tokio::time::sleep(Duration::from_millis(200)).await;
     client.close().await.ok();
 }

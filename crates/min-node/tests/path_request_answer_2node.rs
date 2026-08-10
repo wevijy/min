@@ -93,6 +93,10 @@ async fn path_request_for_own_dest_triggers_self_announce_reply() {
     // Изоляция: дать Bob'у пройти immediate-announce-тик БЕЗ подключённых
     // пиров (0 receivers → skip), чтобы Alice его НЕ услышала. Дальше тик не
     // фаерится 3600s → единственный путь учить Bob'а = PathRequest-answer.
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3 — но это **ложная
+    // зелень, а не улика**. Запас держит ИЗОЛЯЦИЮ сцены (см. шапку: если
+    // Alice услышит тиковый announce Bob'а, тест пройдёт и без фикса), а
+    // снятие меняет предмет теста, а не только его длительность.
     tokio::time::sleep(Duration::from_millis(600)).await;
 
     // --- node-A (client) ---
@@ -119,6 +123,9 @@ async fn path_request_for_own_dest_triggers_self_announce_reply() {
     let join_a = tokio::spawn(async move { node_loop(alice_client, ctx_a).await });
 
     // Дать обоим нодам подняться + установить TCP-сессию (peer connect).
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3, но снятие
+    // отправляет PathRequest в ещё не установленную TCP-сессию — зелень
+    // держится на скорости машины, а не на инварианте.
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // Alice добавляет Bob'а "по QR": ResolveContact → broadcast PathRequest.

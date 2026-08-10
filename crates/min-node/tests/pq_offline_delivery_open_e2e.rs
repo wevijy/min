@@ -168,6 +168,9 @@ async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
     assert!(verified, "подпись A проверена (source засеян в path_table)");
 
     // Settle-запас для proof→delete на C перед снятием.
+    // `TEST-SLEEP-W2` (замер 2026-08-10): НЕ карго-культ — без него 1 из 3.
+    // Сторожит ту же гонку proof→delete, что и в `propagation_pull_e2e`.
+    // Settle-запас для proof→delete на C перед снятием.
     tokio::time::sleep(Duration::from_secs(2)).await;
 
     cancel_c.cancel();

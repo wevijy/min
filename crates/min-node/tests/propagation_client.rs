@@ -112,6 +112,8 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
         })
         .await
         .unwrap();
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3, но снятие
+    // считает ассерт раньше обработки announce — зелень на скорости машины.
     tokio::time::sleep(Duration::from_millis(150)).await;
 
     // Отправляем bob'у — он НИКОГДА не анонсился в этой сессии (только

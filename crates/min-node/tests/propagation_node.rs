@@ -468,6 +468,7 @@ async fn announce_initiates_delivery_link_and_retains_until_proof() {
         .await
         .unwrap();
 
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 2 из 3 — сторожит.
     tokio::time::sleep(Duration::from_millis(300)).await;
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
@@ -564,6 +565,7 @@ async fn propagation_node_announces_both_delivery_and_propagation_dests() {
     });
 
     // Первый announce_tick срабатывает сразу; ждём ещё цикл для надёжности.
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 2 из 3 — сторожит.
     tokio::time::sleep(Duration::from_millis(1300)).await;
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;

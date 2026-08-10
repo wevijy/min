@@ -226,76 +226,17 @@ async fn loopback_delivers_lxmf_with_ideal_link() {
     shutdown(pair).await;
 }
 
-/// loss_p=0.3: канал реально теряет пакеты (sanity на `SimReport.lost`), а
-/// доставка LXMF всё равно происходит — но НЕ через protocol-level ARQ
-/// (opportunistic `SendLxmf` после HIT — один DataPacket, без watchdog/retry
-/// на уровне `node_loop`, в отличие от Link-based session-establish с
-/// `RATCHET_LINK_TTL`), а через **test-level** наивный resend (эмулирует
-/// "юзер жмёт отправить ещё раз"). Настоящий protocol-level retry для
-/// plain LXMF поверх lossy-канала — carry S2 (см. `min_sim` crate docs).
-#[tokio::test(start_paused = true)]
-#[ignore = "P1b secure-1-1 (6f416c4) убрал opportunistic-путь — премисса naive-resend \
-            больше не выполняется (pending_secure_send + establish-TTL 30s под loss); \
-            переписать под secure-семантику после стабилизации PQ-BODY-1"]
-async fn loopback_delivers_lxmf_despite_lossy_link_with_resend() {
-    let link = LinkModel {
-        latency_ms: 20,
-        bandwidth_bps: 1_000_000,
-        loss: LossModel::Uniform { p: 0.3 },
-        dup_p: 0.0,
-        reorder_p: 0.0,
-        mtu: 8192,
-        mtu_policy: MtuPolicy::Drop,
-    };
-    let mut pair = spawn_pair(7, link).await;
-
-    // Announce ретраится периодическим тиком (self_interval_secs=1) сам по
-    // себе — окно 30s даёт ~30 попыток на направление, с запасом переживает
-    // loss_p=0.3 на обеих announce-ветках.
-    tokio::time::timeout(
-        Duration::from_secs(30),
-        wait_announce(&mut pair.eva_rx, pair.bob_dest_hash),
-    )
-    .await
-    .expect("alice видит bob announce несмотря на потери");
-    tokio::time::timeout(
-        Duration::from_secs(30),
-        wait_announce(&mut pair.evb_rx, pair.alice_dest_hash),
-    )
-    .await
-    .expect("bob видит alice announce несмотря на потери");
-
-    let payload = b"sim-lossy hello".to_vec();
-    let mut delivered = false;
-    for attempt in 0..8u32 {
-        pair.cmd_tx
-            .send(send_lxmf_cmd(
-                format!("sim-lossy-{attempt}"),
-                pair.bob_dest_hash,
-                payload.clone(),
-            ))
-            .await
-            .unwrap();
-
-        if let Ok((content, verified)) =
-            tokio::time::timeout(Duration::from_millis(500), wait_lxmf(&mut pair.evb_rx)).await
-        {
-            assert_eq!(content, payload, "payload byte-equal (попытка {attempt})");
-            assert!(verified, "signature verified (попытка {attempt})");
-            delivered = true;
-            break;
-        }
-    }
-    assert!(
-        delivered,
-        "хотя бы одна из 8 попыток должна пройти при loss_p=0.3 (P(все потеряны)≈8e-5)"
-    );
-
-    let report = pair.net.report();
-    assert!(
-        report.lost > 0,
-        "loss_p=0.3 должен реально терять пакеты (sanity: RNG-seed не залип на 'всегда доставить')"
-    );
-
-    shutdown(pair).await;
-}
+// `TEST-SLEEP-W2` / `F12-CAPSTONE`: здесь стоял
+// `loopback_delivers_lxmf_despite_lossy_link_with_resend` — вечный `#[ignore]`
+// с тех пор, как P1b (`6f416c4`) убрал оппортунистический путь 1-1.
+//
+// Удалён, а не «переписан когда-нибудь»: тест проверял, что наивный повтор
+// на УРОВНЕ ТЕСТА («юзер жмёт отправить ещё раз») доносит plain-LXMF через
+// lossy-канал. Премисса умерла вместе с оппортунистикой — 1-1 по дефолту
+// fail-closed в secure-MLS, и повторять на уровне теста нечего. Вечный
+// `#[ignore]` — это отключённый ради удобства guardrail: он не ловит
+// регрессий, но выглядит в списке как покрытие.
+//
+// Потери на этой сцене по-прежнему покрыты: `LossModel::Uniform` живёт в
+// остальных тестах файла, а протокольный ARQ мерится там, где он и есть, —
+// `long_body_sim.rs` (Resource-повторы) и `line_lossy_*` сцены.

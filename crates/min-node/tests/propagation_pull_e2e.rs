@@ -260,6 +260,11 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
     );
 
     // Settle-запас для proof→delete на C перед снятием.
+    // `TEST-SLEEP-W2` (замер 2026-08-10): НЕ карго-культ. Без этого запаса
+    // тест зелёный 2 из 3 — сторожит гонку proof→delete против ассерта
+    // «очередь C пуста» ниже. Оставлен как есть; правильная замена — опрос
+    // самого условия, а не запас, но это отдельная правка.
+    // Settle-запас для proof→delete на C перед снятием.
     tokio::time::sleep(Duration::from_secs(2)).await;
     cancel_c.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), jc).await;

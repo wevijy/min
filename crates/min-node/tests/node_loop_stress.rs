@@ -143,6 +143,9 @@ async fn stop_mid_path_resolution_terminates_cleanly() {
     let h = spawn_node();
     h.commands_tx.send(send_lxmf_cmd(1)).await.unwrap();
     // Дать pathfinder'у войти в резолюцию (PR отправлен, ждём Announce).
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3 — ложная зелень.
+    // Тест называется `stop_mid_path_resolution`; снятие отменяет узел ДО
+    // входа в резолюцию, то есть проверяет уже не то.
     tokio::time::sleep(Duration::from_millis(150)).await;
     h.cancel.cancel();
     assert_clean_shutdown(h.join).await;
@@ -166,6 +169,8 @@ async fn concurrent_sends_same_dest_then_stop_no_panic() {
     for _ in 0..5 {
         h.commands_tx.send(send_lxmf_cmd(7)).await.unwrap();
     }
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3 — тот же класс,
+    // что выше: снятие отменяет узел до того, как пять команд доедут.
     tokio::time::sleep(Duration::from_millis(100)).await;
     h.cancel.cancel();
     assert_clean_shutdown(h.join).await;

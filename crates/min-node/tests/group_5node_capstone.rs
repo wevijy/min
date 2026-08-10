@@ -29,10 +29,13 @@
 //!   - `[F9-auto-remove-on-mls-left]` — auto-remove на receive `min:mls_left`
 //!     отложен; F12 поэтому НЕ тестирует leave-flow (Phase 5 plan-text
 //!     «leave 1» — был в expanded scope; для F12-pure-capstone скип).
-//!   - `[F12-capstone-flake-on-cold]` — тест помечен `#[ignore]` чтобы не
-//!     блочить `cargo test --workspace` milestone-gate (cold-start с пустым
-//!     compile-cache даёт ~20% timeout-rate). Запуск отдельно:
-//!     `cargo test --test group_5node_capstone -- --ignored`.
+//!   - ~~`[F12-capstone-flake-on-cold]`~~ — **снят 2026-08-10**. Тест был
+//!     `#[ignore]` из-за cold-start flake (~20% timeout-rate), чтобы не
+//!     блочить milestone-gate. Подозреваемый `F12-TX-STALL-UNBOUNDED-AWAIT`
+//!     закрыт (`e0bd06e`, правка по классу на шести сайтах), и замер на HEAD
+//!     дал **20 из 20 зелёных**. Порог снятия был ≤ 1/20, так что `#[ignore]`
+//!     убран, а не «наверное уже чинится». Вернётся флейк — заводить строку с
+//!     НОВОЙ причиной, а не эту: прежняя относилась к закрытому багу.
 
 use std::time::Duration;
 
@@ -89,7 +92,6 @@ where
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "F12 capstone: cold-start flake (см. carry [F12-capstone-flake-on-cold]); запуск отдельно через `cargo test --test group_5node_capstone -- --ignored`"]
 async fn capstone_5node_group_of_4_add_5th_remove_1() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();

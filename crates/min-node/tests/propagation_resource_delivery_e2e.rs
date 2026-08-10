@@ -147,6 +147,9 @@ async fn propagation_delivery_resource_deletes_on_proof() {
 
     // Resource ADV→REQ→parts→proof идёт сразу после Link-up (loopback multi-part
     // < 1s); даём щедрый settle-запас для proof→delete перед снятием C.
+    // `TEST-SLEEP-W2` (замер 2026-08-10): НЕ карго-культ — без него **0 из 3**,
+    // то есть детерминированное падение. Самый дорогой sleep инвентаря (3 с)
+    // оказался и самым нужным.
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     cancel_c.cancel();

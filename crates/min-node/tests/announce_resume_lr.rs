@@ -157,6 +157,12 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
         })
         .await
         .unwrap();
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3 — единственный
+    // сайт инвентаря, который замер НЕ уличил. Оставлен намеренно: его
+    // снятие не ускоряет ничего (100 мс) и вносит гонку между двумя
+    // НЕЗАВИСИМЫМИ каналами (`transport_tx` и `commands_tx` приходят в
+    // разные армы `select!`, порядок между ними ничем не задан), а три
+    // прогона такую гонку не ловят.
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     // 2. 1-1 send (P1b: SendLxmf без channel routed через secure-MLS c
@@ -176,6 +182,8 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
         })
         .await
         .unwrap();
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 0 из 3 — ассерт «ровно
+    // один LR» считает раньше, чем secure-send успевает его выпустить.
     tokio::time::sleep(Duration::from_millis(200)).await;
     let lrs_before = lr_broadcasts(&broadcasts.lock().unwrap());
     assert_eq!(lrs_before.len(), 1, "secure-send должен дать ровно один LR");
@@ -191,6 +199,8 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
         })
         .await
         .unwrap();
+    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 0 из 3 — ждёт обработки
+    // announce2 перед подсчётом LR ниже.
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let lrs_after = lr_broadcasts(&broadcasts.lock().unwrap());
