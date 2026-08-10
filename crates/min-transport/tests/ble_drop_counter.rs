@@ -18,6 +18,8 @@ use min_transport::{
     start_ble_transport, BleInbound, BleRadioPort, BleTransportHandle, Iface, MultiTransport,
     Transport, TransportAddr,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Подключить пира и НЕ дренировать outbound: очередь (64) заполнится и
@@ -39,8 +41,21 @@ async fn handle_with_stalled_radio(peer: [u8; ADDRESS_LEN]) -> (BleTransportHand
     (h, port)
 }
 
+/// Сколько чанков радио уже забрало из outbound — рандеву отправителя с
+/// drain-задачей.
+type DrainedCount = Arc<AtomicU64>;
+
 /// Тот же пир, но радио исправно сливает очередь — контрольная рука.
-async fn handle_with_draining_radio(peer: [u8; ADDRESS_LEN]) -> BleTransportHandle {
+///
+/// Счётчик слитого возвращается наружу не для красоты. `broadcast` внутри не
+/// имеет ни одной точки yield'а (`peers.read()` без конкурента возвращается
+/// сразу, `try_send_packet_to` синхронна), поэтому цикл из сотни отправок
+/// подряд обгонял drain-задачу везде, где ей не досталось ОТДЕЛЬНОГО ядра.
+/// Очередь честно переполнялась, best-effort `broadcast` по делу отказывал —
+/// падал тест, а не продукт. Воспроизводится детерминированно под
+/// `taskset -c 0`; на загруженной машине (11 параллельных сборок волны) —
+/// примерно один красный прогон из десяти.
+async fn handle_with_draining_radio(peer: [u8; ADDRESS_LEN]) -> (BleTransportHandle, DrainedCount) {
     let (h, port) = start_ble_transport();
     port.inbound_tx
         .send(BleInbound::PeerConnected { peer, mtu: 185 })
@@ -48,9 +63,13 @@ async fn handle_with_draining_radio(peer: [u8; ADDRESS_LEN]) -> BleTransportHand
         .unwrap();
     let keep_tx = port.inbound_tx;
     let mut out = port.outbound_rx;
+    let drained: DrainedCount = Arc::new(AtomicU64::new(0));
+    let drained_task = Arc::clone(&drained);
     tokio::spawn(async move {
         let _keep = keep_tx;
-        while out.recv().await.is_some() {}
+        while out.recv().await.is_some() {
+            drained_task.fetch_add(1, Ordering::Relaxed);
+        }
     });
     for _ in 0..200 {
         if h.peer_count().await == 1 {
@@ -59,7 +78,16 @@ async fn handle_with_draining_radio(peer: [u8; ADDRESS_LEN]) -> BleTransportHand
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(h.peer_count().await, 1, "peer не зарегистрировался");
-    h
+    (h, drained)
+}
+
+/// Дождаться, пока радио заберёт всё отправленное. `yield_now` отдаёт
+/// управление drain-задаче явно, поэтому сцена перестаёт зависеть от того,
+/// нашлось ли для неё свободное ядро.
+async fn wait_until_drained(drained: &DrainedCount, expected: u64) {
+    while drained.load(Ordering::Relaxed) < expected {
+        tokio::task::yield_now().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -89,9 +117,12 @@ async fn ble_counts_its_own_drops_when_the_radio_stops_draining() {
 /// одинаково выглядели бы работающими.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ble_reports_zero_when_nothing_is_dropped() {
-    let h = handle_with_draining_radio([0x22; ADDRESS_LEN]).await;
-    for _ in 0..100 {
+    let (h, drained) = handle_with_draining_radio([0x22; ADDRESS_LEN]).await;
+    // 64-байтовый пакет при MTU 185 = ровно один чанк ⇒ после i-й отправки
+    // радио обязано было забрать ровно i чанков.
+    for sent in 1..=100u64 {
         assert_eq!(h.broadcast(vec![0xCD; 64]).await, 1);
+        wait_until_drained(&drained, sent).await;
     }
     assert_eq!(
         h.dropped_frames(),
@@ -105,11 +136,12 @@ async fn ble_reports_zero_when_nothing_is_dropped() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_transport_breakdown_names_the_choking_iface() {
     let (stalled, _port) = handle_with_stalled_radio([0x31; ADDRESS_LEN]).await;
-    let healthy = handle_with_draining_radio([0x32; ADDRESS_LEN]).await;
+    let (healthy, drained) = handle_with_draining_radio([0x32; ADDRESS_LEN]).await;
     let mt = MultiTransport::new(vec![Iface::Ble(stalled), Iface::Ble(healthy)]);
 
-    for _ in 0..100 {
+    for sent in 1..=100u64 {
         mt.broadcast(vec![0xEF; 64]).await;
+        wait_until_drained(&drained, sent).await;
     }
 
     let per_iface = mt.dropped_frames_per_iface();
