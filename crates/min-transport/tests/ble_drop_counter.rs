@@ -12,9 +12,11 @@
 //! `feedback_no_instrument_reads_as_coverage`.
 
 use min_identity::ADDRESS_LEN;
+use min_transport::ble::transport_handle::BLE_OUTBOUND_QUEUE_DEPTH;
+use min_transport::ble::{BleFragmenter, BleReassembler, HEADER_SIZE};
 use min_transport::{
     start_ble_transport, BleInbound, BleRadioPort, BleTransportHandle, Iface, MultiTransport,
-    Transport,
+    Transport, TransportAddr,
 };
 use std::time::Duration;
 
@@ -124,5 +126,197 @@ async fn multi_transport_breakdown_names_the_choking_iface() {
         mt.dropped_frames(),
         per_iface.iter().sum::<u64>(),
         "сумма обязана сходиться с разбивкой"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `BLE-SEND-PACKET-TO-NOT-ATOMIC` — адресный путь (`send_to`) обязан класть в
+// outbound ЛИБО все фрагменты пакета, ЛИБО ни одного.
+// ---------------------------------------------------------------------------
+
+/// MTU, с которым `handle_with_stalled_radio` регистрирует пира.
+const TEST_MTU: u16 = 185;
+
+/// Полезная нагрузка одного фрагмента при [`TEST_MTU`]: пакет ровно такой
+/// длины даёт РОВНО один чанк — им удобно набивать очередь по одному месту.
+const PAYLOAD: usize = TEST_MTU as usize - HEADER_SIZE;
+
+/// Сколько фрагментов у «большого» пакета в этих сценах. Взято больше, чем
+/// свободных мест в набитой очереди, и меньше [`BLE_OUTBOUND_QUEUE_DEPTH`],
+/// чтобы отказ был из-за занятости, а не из-за принципиальной невместимости.
+const BIG_FRAGMENTS: usize = 10;
+
+/// Задержка «просыпания» радио в контрольной руке. Заметно меньше
+/// `SEND_ENQUEUE_TIMEOUT` (5 с) ⇒ отправитель обязан её пересидеть, а не
+/// отказать сразу.
+const RADIO_WAKEUP_DELAY: Duration = Duration::from_millis(100);
+
+/// Поле `total` из заголовка фрагмента (`[type:u8][seq:u16 BE][total:u16 BE]`)
+/// — по нему чанки разных пакетов различимы в общей очереди.
+fn fragment_total(chunk: &[u8]) -> u16 {
+    u16::from_be_bytes([chunk[3], chunk[4]])
+}
+
+/// Набить outbound одно-фрагментными пакетами, оставив ровно `free` мест.
+async fn fill_outbound_leaving(h: &BleTransportHandle, peer: [u8; ADDRESS_LEN], free: usize) {
+    for _ in 0..(BLE_OUTBOUND_QUEUE_DEPTH - free) {
+        h.send_to(TransportAddr::Ble(peer), vec![0x01; PAYLOAD])
+            .await
+            .expect("одно-фрагментный пакет обязан влезть в свободную очередь");
+    }
+}
+
+/// Собственно свойство «всё или ничего». До правки `send_packet_to` слал
+/// чанки по одному и делал `return false` ПОСРЕДИ цикла: уже поставленные
+/// фрагменты оставались в очереди и уезжали в эфир.
+///
+/// Ассерт на ТОЧНОЕ число чанков, а не «меньше 64»: обрыв на любом другом
+/// фрагменте — тот же дефект, и «просто не полный пакет» его бы пропустил.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ble_send_to_leaves_not_one_fragment_behind_when_the_packet_does_not_fit() {
+    let peer = [0x41; ADDRESS_LEN];
+    let (h, mut port) = handle_with_stalled_radio(peer).await;
+
+    let free = 4usize;
+    fill_outbound_leaving(&h, peer, free).await;
+    let filler = BLE_OUTBOUND_QUEUE_DEPTH - free;
+
+    // BIG_FRAGMENTS чанков в `free` свободных мест не влезут.
+    let err = h
+        .send_to(
+            TransportAddr::Ble(peer),
+            vec![0x02; PAYLOAD * BIG_FRAGMENTS],
+        )
+        .await
+        .expect_err("пакет не помещается — send_to обязан отказать");
+    assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(
+        h.dropped_frames(),
+        1,
+        "отказ — это ОДИН дропнутый кадр, а не по дропу на каждый неушедший чанк"
+    );
+
+    let mut drained = Vec::new();
+    while let Ok(o) = port.outbound_rx.try_recv() {
+        drained.push(o);
+    }
+    assert_eq!(
+        drained.len(),
+        filler,
+        "в очереди обязаны остаться только набивочные чанки: \
+         отказавший пакет не имеет права оставить в эфире свой префикс"
+    );
+    assert!(
+        drained.iter().all(|o| fragment_total(&o.chunk) == 1),
+        "ни один чанк отказавшего пакета (total={BIG_FRAGMENTS}) не должен уехать"
+    );
+}
+
+/// Зачем «всё или ничего» вообще нужно: полупосланный пакет ОТРАВЛЯЕТ
+/// реассемблер получателя, а не просто теряется.
+///
+/// `BleReassembler` ключует буфер парой `(sender, total)` и сбрасывает
+/// состояние только при рассогласовании `total`. Хвост обрезанного пакета
+/// поэтому переживает следующий пакет ТОГО ЖЕ размера, и через один пакет
+/// собирается химера из половинок двух разных сообщений.
+///
+/// Сцена намеренно прогоняет обрезок через РЕАЛЬНЫЙ `send_to`, а не через
+/// собранный руками префикс: тест обязан падать из-за отправителя.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ble_send_to_does_not_poison_the_peer_reassembler_with_a_half_sent_packet() {
+    let peer = [0x42; ADDRESS_LEN];
+    let (h, mut port) = handle_with_stalled_radio(peer).await;
+
+    // Одно свободное место при пакете на два фрагмента ⇒ обрыв ровно посередине.
+    fill_outbound_leaving(&h, peer, 1).await;
+    let truncated = vec![0x11; PAYLOAD * 2];
+    h.send_to(TransportAddr::Ble(peer), truncated)
+        .await
+        .expect_err("двух-фрагментный пакет в одно место не влезает");
+
+    // Всё, что реально уехало бы в эфир от этого пакета.
+    let mut leaked = Vec::new();
+    while let Ok(o) = port.outbound_rx.try_recv() {
+        if fragment_total(&o.chunk) == 2 {
+            leaked.push(o.chunk);
+        }
+    }
+
+    // Сторона получателя: сначала утечка, затем два целых пакета того же размера.
+    let mut reasm = BleReassembler::new();
+    for chunk in &leaked {
+        let _ = reasm.receive_fragment(chunk, peer);
+    }
+    let fragmenter = BleFragmenter::new(TEST_MTU);
+    let second = vec![0x22; PAYLOAD * 2];
+    let third = vec![0x33; PAYLOAD * 2];
+    let mut assembled: Vec<Vec<u8>> = Vec::new();
+    for packet in [&second, &third] {
+        for fragment in fragmenter.fragment_packet(packet) {
+            if let Ok(Some(done)) = reasm.receive_fragment(&fragment, peer) {
+                assembled.push(done);
+            }
+        }
+    }
+
+    assert_eq!(
+        assembled,
+        vec![second, third],
+        "получатель обязан собрать РОВНО два отправленных пакета; \
+         хвост обрезанного склеивается со следующим в химеру, \
+         которая проходит try_parse_packet как настоящий пакет"
+    );
+}
+
+/// Контрольная рука: доказывает, что первые два теста зелены не случайно, и
+/// заодно защищает от «починки» через голую проверку `capacity() < len` в
+/// начале. `send_packet_to` асинхронна и по построению рассчитана на то, что
+/// очередь РАЗГРЕБАЮТ во время отправки: превратить ожидание в мгновенный
+/// отказ — это регресс полезного поведения, а не фикс.
+///
+/// Проходит и до правки, и после.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ble_send_to_still_waits_out_a_slow_radio_instead_of_refusing_outright() {
+    let peer = [0x43; ADDRESS_LEN];
+    let (h, port) = handle_with_stalled_radio(peer).await;
+
+    // Свободных мест ноль: голая проверка ёмкости отказала бы здесь сразу.
+    fill_outbound_leaving(&h, peer, 0).await;
+
+    let keep_tx = port.inbound_tx;
+    let mut out = port.outbound_rx;
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _keep = keep_tx;
+        tokio::time::sleep(RADIO_WAKEUP_DELAY).await;
+        let mut seen = Vec::new();
+        while let Some(o) = out.recv().await {
+            seen.push(o);
+            if seen.len() == BLE_OUTBOUND_QUEUE_DEPTH + BIG_FRAGMENTS {
+                break;
+            }
+        }
+        let _ = seen_tx.send(seen);
+    });
+
+    h.send_to(
+        TransportAddr::Ble(peer),
+        vec![0x02; PAYLOAD * BIG_FRAGMENTS],
+    )
+    .await
+    .expect("радио разгребло очередь в пределах SEND_ENQUEUE_TIMEOUT");
+
+    let seen = seen_rx.await.expect("drain-задача обязана дособрать чанки");
+    assert_eq!(
+        seen.iter()
+            .filter(|o| fragment_total(&o.chunk) == BIG_FRAGMENTS as u16)
+            .count(),
+        BIG_FRAGMENTS,
+        "все фрагменты дождавшегося пакета обязаны уехать"
+    );
+    assert_eq!(
+        h.dropped_frames(),
+        0,
+        "ожидание места не должно превращаться в отказ"
     );
 }

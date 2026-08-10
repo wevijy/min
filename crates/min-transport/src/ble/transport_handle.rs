@@ -27,6 +27,14 @@ use crate::transport::{Transport, TransportAddr, TransportEvent, SEND_ENQUEUE_TI
 /// per-peer negotiated MTU передаётся в [`BleInbound::PeerConnected`].
 pub const DEFAULT_BLE_MTU: u16 = 185;
 
+/// Глубина очереди «handle → радио». Это же число — потолок фрагментов
+/// ОДНОГО пакета на адресном пути: пакет, которому нужно больше чанков, чем
+/// вмещает очередь целиком, не уедет даже в пустую очередь, и ждать ему
+/// нечего (см. [`BleTransportHandle::send_packet_to`]). Для реальных
+/// Reticulum-пакетов (≤500 Б) при минимальном GATT-MTU 23 нужно ≤28
+/// фрагментов, то есть потолок недостижим — это граница, не wire-кейс.
+pub const BLE_OUTBOUND_QUEUE_DEPTH: usize = 64;
+
 /// Период `sweep`'а незавершённых reassembly-буферов (C3 TTL-очистка).
 /// Меньше `fragment::PARTIAL_BUFFER_TTL` ⇒ протухший буфер выселяется
 /// максимум через один интервал после истечения TTL.
@@ -85,7 +93,7 @@ pub struct BleTransportHandle {
 /// `try_parse_packet` → `TransportEvent` (зеркало `data::recv_loop`).
 pub fn start_ble_transport() -> (BleTransportHandle, BleRadioPort) {
     let (inbound_tx, mut inbound_rx) = mpsc::channel::<BleInbound>(64);
-    let (outbound_tx, outbound_rx) = mpsc::channel::<BleOutbound>(64);
+    let (outbound_tx, outbound_rx) = mpsc::channel::<BleOutbound>(BLE_OUTBOUND_QUEUE_DEPTH);
     let (events_tx, events_rx) = mpsc::channel::<TransportEvent>(64);
     let peers: BlePeers = Arc::new(RwLock::new(HashMap::new()));
     let peers_conv = Arc::clone(&peers);
@@ -186,15 +194,46 @@ impl BleTransportHandle {
     /// и если оно перестало забирать, неограниченный `send().await` вешал
     /// `node_loop` целиком (`F12-TX-STALL-UNBOUNDED-AWAIT`, тот же класс,
     /// что `tcp_client`/`tcp_server`).
+    ///
+    /// **Гарантия — «либо все фрагменты пакета попали в очередь, либо ни
+    /// одного»** (`BLE-SEND-PACKET-TO-NOT-ATOMIC`). Раньше метод слал чанки по
+    /// одному и на отказе делал `return false` ПОСРЕДИ цикла: префикс пакета
+    /// оставался в очереди и уезжал в эфир. Это хуже потери пакета. Приёмный
+    /// [`BleReassembler`] ключует буфер парой `(sender, total)` и сбрасывает
+    /// состояние только при рассогласовании `total`, поэтому хвост обрезанного
+    /// пакета переживает следующий пакет ТОГО ЖЕ размера, и ещё через один
+    /// собирается химера из половинок двух разных сообщений — с валидным
+    /// заголовком, то есть проходящая `try_parse_packet`.
+    ///
+    /// Механизм — резервирование ёмкости, а не проверка `capacity()` в начале.
+    /// Метод асинхронный и по построению рассчитан на то, что очередь
+    /// РАЗГРЕБАЮТ во время отправки (на то и [`SEND_ENQUEUE_TIMEOUT`]);
+    /// голая проверка «сейчас мест мало ⇒ отказ» превратила бы «подождать и
+    /// уехать» в «отказать сразу» — регресс полезного поведения. Поэтому мы
+    /// набираем `chunks.len()` permit'ов [`mpsc::Sender::reserve`] — ждать они
+    /// умеют ровно так же, — и только собрав ВСЕ, отдаём данные. Не хватило
+    /// хотя бы одного ⇒ `permits` дропаются, места возвращаются в очередь, в
+    /// эфир не ушло ничего.
+    ///
+    /// Побочная выгода: `Permit::send` синхронна, поэтому чанки ложатся в
+    /// очередь подряд. Два параллельных `send_to` одному пиру больше не могут
+    /// переплести свои фрагменты (для пакетов равного `total` это была та же
+    /// химера). Взаимного удержания permit'ов бояться не нужно: каждое
+    /// ожидание ограничено [`SEND_ENQUEUE_TIMEOUT`], после которого держатель
+    /// освобождает места.
     async fn send_packet_to(&self, peer: [u8; ADDRESS_LEN], mtu: u16, bytes: &[u8]) -> bool {
-        for chunk in BleFragmenter::new(mtu).fragment_packet(bytes) {
-            let enqueued = tokio::time::timeout(
-                SEND_ENQUEUE_TIMEOUT,
-                self.outbound_tx.send(BleOutbound { to: peer, chunk }),
-            )
-            .await;
-            match enqueued {
-                Ok(Ok(())) => {}
+        let chunks = BleFragmenter::new(mtu).fragment_packet(bytes);
+        // Пакету, который не влез бы и в пустую очередь, ждать нечего: мест
+        // больше, чем есть всего, не освободится никогда. Без этой ветки такой
+        // пакет молча висел бы SEND_ENQUEUE_TIMEOUT и только потом отказывал.
+        if chunks.len() > self.outbound_tx.max_capacity() {
+            self.note_drop(peer, "пакет длиннее всей outbound-очереди");
+            return false;
+        }
+        let mut permits = Vec::with_capacity(chunks.len());
+        for _ in 0..chunks.len() {
+            match tokio::time::timeout(SEND_ENQUEUE_TIMEOUT, self.outbound_tx.reserve()).await {
+                Ok(Ok(permit)) => permits.push(permit),
                 Ok(Err(_)) => {
                     self.note_drop(peer, "outbound-канал закрыт (радио отвалилось)");
                     return false;
@@ -204,6 +243,9 @@ impl BleTransportHandle {
                     return false;
                 }
             }
+        }
+        for (permit, chunk) in permits.into_iter().zip(chunks) {
+            permit.send(BleOutbound { to: peer, chunk });
         }
         true
     }
