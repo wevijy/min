@@ -3087,7 +3087,9 @@ impl NodeApi {
             discovery_port: DEFAULT_DISCOVERY_PORT,
             announce_interval: ANNOUNCE_INTERVAL,
         };
-        let handle = start_auto_interface(cfg)
+        // IFAC на data-плече Wi-Fi (`IFACE-AUTO-LIMITS` п.1): тот же резолв
+        // из конфига, что у TCP (:2984, :3025). Нет IFAC-сегмента — `None`.
+        let handle = start_auto_interface(cfg, config.resolve_ifac())
             .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
 
         let transport = MultiTransport::new(vec![Iface::Auto(handle)]);
@@ -3200,7 +3202,7 @@ impl NodeApi {
             discovery_port: DEFAULT_DISCOVERY_PORT,
             announce_interval: ANNOUNCE_INTERVAL,
         };
-        let auto_handle = start_auto_interface(cfg)
+        let auto_handle = start_auto_interface(cfg, config.resolve_ifac())
             .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
 
         // BLE half (инфраллибельно).
@@ -3299,7 +3301,7 @@ impl NodeApi {
                 discovery_port: DEFAULT_DISCOVERY_PORT,
                 announce_interval: ANNOUNCE_INTERVAL,
             };
-            let handle = start_auto_interface(cfg)
+            let handle = start_auto_interface(cfg, config.resolve_ifac())
                 .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
             ifaces.push(Iface::Auto(handle));
         }

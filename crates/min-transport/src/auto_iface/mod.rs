@@ -6,11 +6,22 @@
 //! - discovery socket (join/send/recv) + peer table + peer_jobs (timeout + reverse_announce),
 //! - data UDP socket (порт 42671, unicast, raw Reticulum packets без HDLC).
 //!
-//! OUT-of-scope для 3d (документировано как known limits):
-//! - IFAC (`ifac_netname`/`ifac_netkey` encryption layer),
-//! - Multi-interface auto-detect (мы требуем явный `--device <ifname>`),
-//! - Link-local address refresh,
-//! - Multicast echo carrier-loss detection.
+//! `IFACE-AUTO-LIMITS` — четыре пробела, записанные как out-of-scope 3d.
+//! Состояние на 2026-08-10 (единственный канонический статус — `CONTINUITY.md
+//! §Open backlog`, здесь пины на код):
+//! - п.1 IFAC (`ifac_netname`/`ifac_netkey`) — **закрыт**: `data::send_to` /
+//!   `data::recv_loop` зовут `ifac::apply_outbound`/`apply_inbound` ровно как
+//!   TCP-плечо. Дефолт `None` — узел с IFAC и узел без него иначе перестают
+//!   слышать друг друга. Discovery-плечо (peering hash) IFAC'ом НЕ оборачивается
+//!   — так же в reference: там оборачивается `Transport`, а не peering-протокол
+//!   интерфейса (`Transport.py:1042-1069` vs `AutoInterface.py:477-494`).
+//! - п.2 Multi-interface auto-detect — **открыт**: мы по-прежнему требуем явный
+//!   `--device <ifname>`, тогда как reference перебирает все интерфейсы
+//!   (`AutoInterface.py:215-250`) с `ignored_interfaces`/`allowed_interfaces`.
+//! - п.3 Link-local address refresh — **закрыт**: `iface::LinkLocalWatcher` +
+//!   `iface::spawn_address_refresh`, адрес раздаётся через `watch`.
+//! - п.4 Multicast echo carrier-loss detection — **закрыт** 2026-08-07:
+//!   `peer_table::CarrierEvent`, потребитель — `supervisor`.
 
 pub mod data;
 pub mod discovery;
@@ -31,6 +42,7 @@ use tokio::sync::{mpsc, RwLock};
 use tokio::task::JoinHandle;
 use tracing::info;
 
+use crate::ifac::IfacContext;
 use crate::tcp_client::IncomingPacket;
 
 pub use discovery::{
@@ -61,11 +73,15 @@ pub struct AutoInterfaceHandle {
 
     data_sock: Arc<UdpSocket>,
     data_port: u16,
+    /// `IFACE-AUTO-LIMITS` п.1: IFAC-сегмент data-плеча. `None` — байты как
+    /// есть; см. `start_auto_interface`.
+    ifac: Option<IfacContext>,
     pub(crate) live_peers: LivePeers,
 
     // background tasks — храним handle'ы чтобы они не дропались.
     _announce_task: JoinHandle<()>,
     _discovery_recv_task: JoinHandle<()>,
+    _address_task: JoinHandle<()>,
     _coordinator_task: JoinHandle<()>,
     _peer_event_forwarder: JoinHandle<()>,
     _data_recv_task: JoinHandle<()>,
@@ -81,7 +97,15 @@ impl AutoInterfaceHandle {
         scope_id: u32,
         bytes: &[u8],
     ) -> io::Result<()> {
-        data::send_to(&self.data_sock, addr, scope_id, self.data_port, bytes).await
+        data::send_to(
+            &self.data_sock,
+            addr,
+            scope_id,
+            self.data_port,
+            bytes,
+            self.ifac.as_ref(),
+        )
+        .await
     }
 
     /// Послать `bytes` всем живым пирам (N unicast'ов). Возвращает список ошибок per-peer.
@@ -93,8 +117,15 @@ impl AutoInterfaceHandle {
         };
         let mut errors = Vec::new();
         for (addr, scope_id) in snapshot {
-            if let Err(e) =
-                data::send_to(&self.data_sock, addr, scope_id, self.data_port, bytes).await
+            if let Err(e) = data::send_to(
+                &self.data_sock,
+                addr,
+                scope_id,
+                self.data_port,
+                bytes,
+                self.ifac.as_ref(),
+            )
+            .await
             {
                 errors.push((addr, e));
             }
@@ -117,8 +148,15 @@ impl AutoInterfaceHandle {
         };
         let mut errors = Vec::new();
         for (addr, scope_id) in snapshot {
-            if let Err(e) =
-                data::send_to(&self.data_sock, addr, scope_id, self.data_port, bytes).await
+            if let Err(e) = data::send_to(
+                &self.data_sock,
+                addr,
+                scope_id,
+                self.data_port,
+                bytes,
+                self.ifac.as_ref(),
+            )
+            .await
             {
                 errors.push((addr, e));
             }
@@ -133,13 +171,25 @@ impl AutoInterfaceHandle {
 }
 
 /// Запустить полный AutoInterface: discovery + supervisor + data plane.
-pub fn start_auto_interface(cfg: DiscoveryConfig) -> io::Result<AutoInterfaceHandle> {
+///
+/// `ifac` (`IFACE-AUTO-LIMITS` п.1) — IFAC-сегмент DATA-плеча; резолвится
+/// вызывающим из `Config::resolve_ifac()`. `None` — дефолт, и это не
+/// стилистика: `apply_outbound` дописывает к кадру байты токена, а
+/// `apply_inbound` отбрасывает всё, что токеном не подписано, поэтому узел с
+/// IFAC и узел без него перестают слышать друг друга. Включение обязано быть
+/// опт-ином, ровно как на TCP (`tcp_server::serve`).
+pub fn start_auto_interface(
+    cfg: DiscoveryConfig,
+    ifac: Option<IfacContext>,
+) -> io::Result<AutoInterfaceHandle> {
     let group_id = cfg.group_id.clone();
     let discovery_port = cfg.discovery_port;
     let data_port = DEFAULT_DATA_PORT;
-    let own_addr = cfg.own_link_local;
 
     let discovery = start_discovery(cfg)?;
+    // `IFACE-AUTO-LIMITS` п.3: адрес больше не константа запуска — data-плечо
+    // должно фильтровать своё эхо по тому же значению, что и discovery.
+    let own_addr = discovery.own_addr.clone();
     let supervisor = start_supervisor(discovery, group_id, discovery_port);
 
     let data_sock = Arc::new(data::build_data_socket(data_port)?);
@@ -171,16 +221,23 @@ pub fn start_auto_interface(cfg: DiscoveryConfig) -> io::Result<AutoInterfaceHan
     });
 
     let (data_tx, data_rx) = mpsc::channel::<(Ipv6Addr, u32, IncomingPacket)>(64);
-    let data_recv_task = tokio::spawn(data::recv_loop(Arc::clone(&data_sock), own_addr, data_tx));
+    let data_recv_task = tokio::spawn(data::recv_loop(
+        Arc::clone(&data_sock),
+        own_addr,
+        ifac.clone(),
+        data_tx,
+    ));
 
     Ok(AutoInterfaceHandle {
         peer_events: user_peer_rx,
         incoming: data_rx,
         data_sock,
         data_port,
+        ifac,
         live_peers,
         _announce_task: supervisor.announce_task,
         _discovery_recv_task: supervisor.recv_task,
+        _address_task: supervisor.address_task,
         _coordinator_task: supervisor.coordinator_task,
         _peer_event_forwarder: peer_event_forwarder,
         _data_recv_task: data_recv_task,

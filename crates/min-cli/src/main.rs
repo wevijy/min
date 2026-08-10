@@ -632,8 +632,11 @@ async fn run_auto(
         announce_interval: ANNOUNCE_INTERVAL,
     };
 
-    let handle =
-        start_auto_interface(cfg).with_context(|| format!("start AutoInterface on {device}"))?;
+    // IFAC на data-плече Wi-Fi (`IFACE-AUTO-LIMITS` п.1) — тот же резолв из
+    // конфига, что у TCP-плеч (:422, :549). Без `[interface.*]` c network_name
+    // или passphrase это `None`, и провод не меняется.
+    let handle = start_auto_interface(cfg, app_cfg.resolve_ifac())
+        .with_context(|| format!("start AutoInterface on {device}"))?;
 
     info!(
         identity = %my_pub.hex_hash(),
