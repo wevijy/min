@@ -398,6 +398,7 @@ fn my_role_keys(me: &PrivateIdentity) -> ([u8; ADDRESS_LEN], [u8; ADDRESS_LEN]) 
 /// `KP-REQ-NO-RATE-LIMIT`: KeyPackage, уже выданный конкретному источнику.
 /// Хранится ровно ради того, чтобы повтор его запроса не чеканил новый —
 /// см. [`GroupRegistry::handle_kp_request`].
+#[derive(Clone)]
 struct IssuedKeyPackage {
     /// Сериализованная публичная часть — ровно те байты, что уже уехали.
     bytes: Vec<u8>,
@@ -1234,6 +1235,320 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
     ))
 }
 
+// ─────────────── F4-PREJOIN: снимок pre-join состояния ───────────────
+
+/// Магия снимка pre-join состояния. Версия в самом магике: чужой/старый blob
+/// отвергается целиком, а не разбирается наполовину.
+const PREJOIN_BLOB_MAGIC_V1: &[u8] = b"min-gp-v1\0";
+
+/// Курсор чтения снимка. Отдельный тип, потому что полей семь и ручная
+/// арифметика `p += …` на каждом из них — это ровно тот класс, где срез
+/// уезжает молча (`WIDTH-DRIFT`: компилятор срезовую арифметику не видит).
+struct Cursor<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], GroupRegistryError> {
+        let end = self.pos.checked_add(n).ok_or_else(|| {
+            GroupRegistryError::Registry("prejoin blob: длина переполнила usize".into())
+        })?;
+        if end > self.buf.len() {
+            return Err(GroupRegistryError::Registry(format!(
+                "prejoin blob: обрыв на {}..{} из {}",
+                self.pos,
+                end,
+                self.buf.len()
+            )));
+        }
+        let out = &self.buf[self.pos..end];
+        self.pos = end;
+        Ok(out)
+    }
+
+    fn u32(&mut self) -> Result<u32, GroupRegistryError> {
+        let b = self.take(4)?;
+        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn u64(&mut self) -> Result<u64, GroupRegistryError> {
+        let b = self.take(8)?;
+        let mut a = [0u8; 8];
+        a.copy_from_slice(b);
+        Ok(u64::from_be_bytes(a))
+    }
+
+    fn i64(&mut self) -> Result<i64, GroupRegistryError> {
+        Ok(self.u64()? as i64)
+    }
+
+    fn u8(&mut self) -> Result<u8, GroupRegistryError> {
+        Ok(self.take(1)?[0])
+    }
+
+    /// Длина-префиксованный кусок.
+    fn blob(&mut self) -> Result<Vec<u8>, GroupRegistryError> {
+        let n = self.u32()? as usize;
+        Ok(self.take(n)?.to_vec())
+    }
+
+    fn addr(&mut self) -> Result<[u8; ADDRESS_LEN], GroupRegistryError> {
+        let mut out = [0u8; ADDRESS_LEN];
+        out.copy_from_slice(self.take(ADDRESS_LEN)?);
+        Ok(out)
+    }
+
+    fn hash32(&mut self) -> Result<[u8; 32], GroupRegistryError> {
+        let mut out = [0u8; 32];
+        out.copy_from_slice(self.take(32)?);
+        Ok(out)
+    }
+
+    /// Счётчик записей секции. Кап — против раздутого `u32` из недоверенного
+    /// снимка: строка sealed под нашим DEK, но подделанный/битый blob не имеет
+    /// права просить аллокацию по числу с диска (`WITH-CAPACITY`, `d33085b`).
+    /// Верхняя граница — сколько записей минимального размера вообще влезло бы
+    /// в остаток буфера.
+    fn count(&mut self) -> Result<usize, GroupRegistryError> {
+        let n = self.u32()? as usize;
+        let remaining = self.buf.len().saturating_sub(self.pos);
+        if n > remaining {
+            return Err(GroupRegistryError::Registry(format!(
+                "prejoin blob: заявлено {n} записей при {remaining} байт остатка"
+            )));
+        }
+        Ok(n)
+    }
+}
+
+fn put_blob(out: &mut Vec<u8>, bytes: &[u8]) {
+    let n = u32::try_from(bytes.len()).expect("prejoin: кусок влезает в u32");
+    out.extend_from_slice(&n.to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn put_count(out: &mut Vec<u8>, n: usize) {
+    let n = u32::try_from(n).expect("prejoin: число записей влезает в u32");
+    out.extend_from_slice(&n.to_be_bytes());
+}
+
+/// Тег варианта [`FanoutKind`] на диске. Числа, а не строки: сепаратор из
+/// строкового литерала уже однажды уехал на трейлинг-пробеле.
+const FANOUT_TAG_WELCOME: u8 = 0x01;
+const FANOUT_TAG_COMMIT: u8 = 0x02;
+
+/// Порядок секций снимка. Меняется ⇒ меняется магия, иначе старый blob
+/// разобрался бы как новый и дал бы правдоподобный мусор.
+#[derive(Default)]
+struct PrejoinSnapshot {
+    identity_state: Option<Vec<u8>>,
+    pending_invites: Vec<([u8; ADDRESS_LEN], PendingInvite)>,
+    issued_keypackages: Vec<([u8; ADDRESS_LEN], IssuedKeyPackage)>,
+    outstanding_fanouts: Vec<(Vec<u8>, Vec<OutstandingFanout>)>,
+    recent_welcomes: Vec<([u8; 32], i64)>,
+    pending_qr_tokens: Vec<([u8; 32], PendingQrToken)>,
+    expected_welcome_owners: Vec<([u8; ADDRESS_LEN], i64)>,
+}
+
+fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
+    let mut out = Vec::with_capacity(PREJOIN_BLOB_MAGIC_V1.len() + 512);
+    out.extend_from_slice(PREJOIN_BLOB_MAGIC_V1);
+
+    match snap.identity_state.as_deref() {
+        Some(state) => {
+            out.push(1u8);
+            put_blob(&mut out, state);
+        }
+        None => out.push(0u8),
+    }
+
+    put_count(&mut out, snap.pending_invites.len());
+    for (peer, inv) in &snap.pending_invites {
+        out.extend_from_slice(peer);
+        put_blob(&mut out, &inv.group_id);
+        out.extend_from_slice(&(inv.expires_at_ms as u64).to_be_bytes());
+        out.extend_from_slice(&(inv.last_kp_req_ms as u64).to_be_bytes());
+    }
+
+    put_count(&mut out, snap.issued_keypackages.len());
+    for (source, issued) in &snap.issued_keypackages {
+        out.extend_from_slice(source);
+        put_blob(&mut out, &issued.bytes);
+        out.extend_from_slice(&(issued.minted_at_ms as u64).to_be_bytes());
+    }
+
+    put_count(&mut out, snap.outstanding_fanouts.len());
+    for (group_id, queue) in &snap.outstanding_fanouts {
+        put_blob(&mut out, group_id);
+        put_count(&mut out, queue.len());
+        for f in queue {
+            put_blob(&mut out, &f.target_cred);
+            let (tag, payload) = match &f.kind {
+                FanoutKind::Welcome(b) => (FANOUT_TAG_WELCOME, b),
+                FanoutKind::Commit(b) => (FANOUT_TAG_COMMIT, b),
+            };
+            out.push(tag);
+            put_blob(&mut out, payload);
+            out.extend_from_slice(&f.target_epoch.to_be_bytes());
+            out.extend_from_slice(&(f.last_sent_ms as u64).to_be_bytes());
+            out.extend_from_slice(&(f.expires_at_ms as u64).to_be_bytes());
+        }
+    }
+
+    put_count(&mut out, snap.recent_welcomes.len());
+    for (key, first_seen_ms) in &snap.recent_welcomes {
+        out.extend_from_slice(key);
+        out.extend_from_slice(&(*first_seen_ms as u64).to_be_bytes());
+    }
+
+    put_count(&mut out, snap.pending_qr_tokens.len());
+    for (token, pending) in &snap.pending_qr_tokens {
+        out.extend_from_slice(token);
+        put_blob(&mut out, &pending.group_id);
+        out.extend_from_slice(&(pending.expires_at_ms as u64).to_be_bytes());
+    }
+
+    put_count(&mut out, snap.expected_welcome_owners.len());
+    for (owner, expires_at_ms) in &snap.expected_welcome_owners {
+        out.extend_from_slice(owner);
+        out.extend_from_slice(&(*expires_at_ms as u64).to_be_bytes());
+    }
+
+    out
+}
+
+fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryError> {
+    let mut cur = Cursor::new(blob);
+    if cur.take(PREJOIN_BLOB_MAGIC_V1.len())? != PREJOIN_BLOB_MAGIC_V1 {
+        return Err(GroupRegistryError::Registry(
+            "prejoin blob: чужая магия — снимок не наш либо другой версии".into(),
+        ));
+    }
+
+    let identity_state = match cur.u8()? {
+        0 => None,
+        1 => Some(cur.blob()?),
+        other => {
+            return Err(GroupRegistryError::Registry(format!(
+                "prejoin blob: неизвестный флаг identity {other}"
+            )))
+        }
+    };
+
+    let n = cur.count()?;
+    let mut pending_invites = Vec::with_capacity(n);
+    for _ in 0..n {
+        let peer = cur.addr()?;
+        let group_id = cur.blob()?;
+        let expires_at_ms = cur.i64()?;
+        let last_kp_req_ms = cur.i64()?;
+        pending_invites.push((
+            peer,
+            PendingInvite {
+                group_id,
+                expires_at_ms,
+                last_kp_req_ms,
+            },
+        ));
+    }
+
+    let n = cur.count()?;
+    let mut issued_keypackages = Vec::with_capacity(n);
+    for _ in 0..n {
+        let source = cur.addr()?;
+        let bytes = cur.blob()?;
+        let minted_at_ms = cur.i64()?;
+        issued_keypackages.push((
+            source,
+            IssuedKeyPackage {
+                bytes,
+                minted_at_ms,
+            },
+        ));
+    }
+
+    let n = cur.count()?;
+    let mut outstanding_fanouts = Vec::with_capacity(n);
+    for _ in 0..n {
+        let group_id = cur.blob()?;
+        let m = cur.count()?;
+        let mut queue = Vec::with_capacity(m);
+        for _ in 0..m {
+            let target_cred = cur.blob()?;
+            let tag = cur.u8()?;
+            let payload = cur.blob()?;
+            let kind = match tag {
+                FANOUT_TAG_WELCOME => FanoutKind::Welcome(payload),
+                FANOUT_TAG_COMMIT => FanoutKind::Commit(payload),
+                other => {
+                    return Err(GroupRegistryError::Registry(format!(
+                        "prejoin blob: неизвестный тег fanout 0x{other:02x}"
+                    )))
+                }
+            };
+            queue.push(OutstandingFanout {
+                target_cred,
+                kind,
+                target_epoch: cur.u64()?,
+                last_sent_ms: cur.i64()?,
+                expires_at_ms: cur.i64()?,
+            });
+        }
+        outstanding_fanouts.push((group_id, queue));
+    }
+
+    let n = cur.count()?;
+    let mut recent_welcomes = Vec::with_capacity(n);
+    for _ in 0..n {
+        let key = cur.hash32()?;
+        recent_welcomes.push((key, cur.i64()?));
+    }
+
+    let n = cur.count()?;
+    let mut pending_qr_tokens = Vec::with_capacity(n);
+    for _ in 0..n {
+        let token = cur.hash32()?;
+        let group_id = cur.blob()?;
+        let expires_at_ms = cur.i64()?;
+        pending_qr_tokens.push((
+            token,
+            PendingQrToken {
+                group_id,
+                expires_at_ms,
+            },
+        ));
+    }
+
+    let n = cur.count()?;
+    let mut expected_welcome_owners = Vec::with_capacity(n);
+    for _ in 0..n {
+        let owner = cur.addr()?;
+        expected_welcome_owners.push((owner, cur.i64()?));
+    }
+
+    if cur.pos != blob.len() {
+        return Err(GroupRegistryError::Registry(format!(
+            "prejoin blob: {} лишних байт в хвосте",
+            blob.len() - cur.pos
+        )));
+    }
+
+    Ok(PrejoinSnapshot {
+        identity_state,
+        pending_invites,
+        issued_keypackages,
+        outstanding_fanouts,
+        recent_welcomes,
+        pending_qr_tokens,
+        expected_welcome_owners,
+    })
+}
+
 #[derive(Debug, Clone)]
 struct PendingInvite {
     group_id: Vec<u8>,
@@ -1489,7 +1804,157 @@ impl GroupRegistry {
             );
             restored += 1;
         }
+        // `F4-PREJOIN`: pre-join состояние поднимается ТЕМ ЖЕ boot-вызовом, в
+        // том же `spawn_blocking`. Ошибка здесь не имеет права уронить restore
+        // групп: вступившие группы и незаконченные приглашения — независимые
+        // предметы, и потеря второго не повод потерять первое.
+        if let Err(e) = self.restore_prejoin(me, store) {
+            tracing::warn!(error = %e, "GROUP restore: pre-join снимок не поднят — продолжаем без него");
+        }
         Ok(restored)
+    }
+
+    /// Ключ строки `group_prejoin`. Равен `Identity::credential_pubkey()` по
+    /// построению: `Identity::from_min_identity` кладёт в credential ровно
+    /// байты Ed25519-pubkey и из них же строит signer
+    /// (`min-ratchet/src/lib.rs:262-272`). Берём напрямую, чтобы не строить
+    /// openmls-провайдер ради 32 байт на каждой записи снимка.
+    fn prejoin_row_key(me: &PrivateIdentity) -> Vec<u8> {
+        me.public().sign_pub_bytes().to_vec()
+    }
+
+    /// `F4-PREJOIN`: записать снимок pre-join состояния. Возвращает `true`,
+    /// если снимок лёг на диск.
+    ///
+    /// **Fail-soft, и это требование, а не удобство.** Запертый Tier-2 DEK
+    /// (`SEC-9`, экран заблокирован) даёт `Err(Locked)` на записи. Отдать эту
+    /// ошибку наверх означало бы, что при запертом экране `handle_kp_request`
+    /// перестаёт выдавать KeyPackage, то есть «вас нельзя пригласить в
+    /// группу», — тогда как до персистентности он в этой ситуации спокойно
+    /// работал через RAM. Поэтому **RAM остаётся авторитетным**, а
+    /// персистентность — best-effort write-through: не смогли записать —
+    /// сказали в лог и поехали дальше.
+    ///
+    /// `buffered_app_msgs` в снимок НЕ входит намеренно: это единственная из
+    /// восьми карт, потеря которой ничего не хоронит (нерасшифрованные
+    /// app-msg'и приходят снова с отправителя), а весит она ciphertext'ами и
+    /// переписывалась бы на каждом входящем сообщении.
+    pub fn persist_prejoin(&mut self, me: &PrivateIdentity, store: &mut min_store::Store) -> bool {
+        let identity_state = match self.identity.as_ref().map(|i| i.serialize_state()) {
+            Some(Ok(state)) => Some(state),
+            Some(Err(e)) => {
+                tracing::warn!(error = ?e, "pre-join: serialize_state failed — снимок не записан");
+                return false;
+            }
+            None => None,
+        };
+
+        // Детерминированный порядок: карты — `HashMap`, их итератор варьирует
+        // порядок от запуска к запуску, и снимок был бы нестабилен побайтово.
+        let mut pending_invites: Vec<_> = self
+            .pending_invites
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        pending_invites.sort_by_key(|a| a.0);
+        let mut issued_keypackages: Vec<_> = self
+            .issued_keypackages
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        issued_keypackages.sort_by_key(|a| a.0);
+        let mut outstanding_fanouts: Vec<_> = self
+            .outstanding_fanouts
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        outstanding_fanouts.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut recent_welcomes: Vec<_> =
+            self.recent_welcomes.iter().map(|(k, v)| (*k, *v)).collect();
+        recent_welcomes.sort_by_key(|a| a.0);
+        let mut pending_qr_tokens: Vec<_> = self
+            .pending_qr_tokens
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        pending_qr_tokens.sort_by_key(|a| a.0);
+        let mut expected_welcome_owners: Vec<_> = self
+            .expected_welcome_owners
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        expected_welcome_owners.sort_by_key(|a| a.0);
+
+        let blob = encode_prejoin_blob(&PrejoinSnapshot {
+            identity_state,
+            pending_invites,
+            issued_keypackages,
+            outstanding_fanouts,
+            recent_welcomes,
+            pending_qr_tokens,
+            expected_welcome_owners,
+        });
+
+        match store.group_prejoin_save(&Self::prejoin_row_key(me), &blob) {
+            Ok(version) => {
+                tracing::trace!(version, bytes = blob.len(), "pre-join снимок записан");
+                true
+            }
+            Err(min_store::StoreError::Locked) => {
+                tracing::debug!(
+                    "pre-join не персистировано: locked DEK — состояние живёт в RAM до разблокировки"
+                );
+                false
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "pre-join снимок не записан");
+                false
+            }
+        }
+    }
+
+    /// `F4-PREJOIN`: поднять снимок pre-join состояния. Строки нет (свежая
+    /// установка) ⇒ `Ok(())` и пустое состояние — это обычный путь, а не
+    /// ошибка. Запертый store на старте тоже не ошибка: узел поднимется без
+    /// pre-join состояния, ровно как поднимался до персистентности.
+    fn restore_prejoin(
+        &mut self,
+        me: &PrivateIdentity,
+        store: &min_store::Store,
+    ) -> Result<(), GroupRegistryError> {
+        let row = match store.group_prejoin_load(&Self::prejoin_row_key(me)) {
+            Ok(Some(row)) => row,
+            Ok(None) => return Ok(()),
+            Err(min_store::StoreError::Locked) => {
+                tracing::debug!("pre-join снимок не читан: locked DEK");
+                return Ok(());
+            }
+            Err(e) => {
+                return Err(GroupRegistryError::Store(format!(
+                    "group_prejoin_load: {e}"
+                )))
+            }
+        };
+        let snap = decode_prejoin_blob(&row.blob)?;
+
+        if let Some(state) = snap.identity_state.as_deref() {
+            self.identity = Some(Identity::restore_state(state)?);
+        }
+        self.pending_invites = snap.pending_invites.into_iter().collect();
+        self.issued_keypackages = snap.issued_keypackages.into_iter().collect();
+        self.outstanding_fanouts = snap.outstanding_fanouts.into_iter().collect();
+        self.recent_welcomes = snap.recent_welcomes.into_iter().collect();
+        self.pending_qr_tokens = snap.pending_qr_tokens.into_iter().collect();
+        self.expected_welcome_owners = snap.expected_welcome_owners.into_iter().collect();
+
+        tracing::info!(
+            version = row.version,
+            pending_invites = self.pending_invites.len(),
+            issued_keypackages = self.issued_keypackages.len(),
+            keypackages_in_pool = self.pending_keypackage_count(),
+            "GROUP pre-join состояние восстановлено"
+        );
+        Ok(())
     }
 
     /// CreateGroup: создаёт MLS-группу с собой как owner'ом + save
@@ -5050,5 +5515,149 @@ mod tests {
         assert_eq!(n1, 1);
         assert_eq!(n2, 1, "повторный restore тоже видит группу");
         assert_eq!(reg2.group_count(), 1, "не дублирует, overwrite");
+    }
+
+    // ─── F4-PREJOIN: кодек снимка ───────────────────────────────────────
+    //
+    // Разбор ручной, и это ровно тот класс, где срез уезжает молча. Поэтому
+    // тесты идут парами: «полный round-trip» и «испорченное отвергается» —
+    // один без другого доказывал бы половину.
+
+    fn populated_snapshot() -> PrejoinSnapshot {
+        PrejoinSnapshot {
+            identity_state: Some(vec![0xAB; 37]),
+            pending_invites: vec![(
+                [0x11; ADDRESS_LEN],
+                PendingInvite {
+                    group_id: vec![1, 2, 3],
+                    expires_at_ms: 1_700_000_000_000,
+                    last_kp_req_ms: -5,
+                },
+            )],
+            issued_keypackages: vec![(
+                [0x22; ADDRESS_LEN],
+                IssuedKeyPackage {
+                    bytes: vec![9; 64],
+                    minted_at_ms: 42,
+                },
+            )],
+            outstanding_fanouts: vec![(
+                vec![7, 7],
+                vec![
+                    OutstandingFanout {
+                        target_cred: vec![0xC1; 32],
+                        kind: FanoutKind::Welcome(vec![0xE1; 8]),
+                        target_epoch: u64::MAX,
+                        last_sent_ms: 1,
+                        expires_at_ms: 2,
+                    },
+                    OutstandingFanout {
+                        target_cred: vec![0xC2; 32],
+                        kind: FanoutKind::Commit(vec![]),
+                        target_epoch: 0,
+                        last_sent_ms: i64::MIN,
+                        expires_at_ms: i64::MAX,
+                    },
+                ],
+            )],
+            recent_welcomes: vec![([0x33; 32], 777)],
+            pending_qr_tokens: vec![(
+                [0x44; 32],
+                PendingQrToken {
+                    group_id: vec![5],
+                    expires_at_ms: 9,
+                },
+            )],
+            expected_welcome_owners: vec![([0x55; ADDRESS_LEN], 12_345)],
+        }
+    }
+
+    #[test]
+    fn prejoin_blob_roundtrips_every_section() {
+        let snap = populated_snapshot();
+        let back = decode_prejoin_blob(&encode_prejoin_blob(&snap)).expect("decode");
+
+        assert_eq!(back.identity_state, snap.identity_state);
+        assert_eq!(back.pending_invites.len(), 1);
+        assert_eq!(back.pending_invites[0].0, [0x11; ADDRESS_LEN]);
+        assert_eq!(back.pending_invites[0].1.group_id, vec![1, 2, 3]);
+        // Отрицательные метки времени переживают round-trip: `i64` едет через
+        // `u64` побитово, а не через насыщение.
+        assert_eq!(back.pending_invites[0].1.last_kp_req_ms, -5);
+        assert_eq!(back.issued_keypackages[0].1.bytes, vec![9; 64]);
+
+        let (gid, queue) = &back.outstanding_fanouts[0];
+        assert_eq!(gid, &vec![7, 7]);
+        assert_eq!(queue.len(), 2);
+        assert!(matches!(&queue[0].kind, FanoutKind::Welcome(b) if b == &vec![0xE1; 8]));
+        assert!(matches!(&queue[1].kind, FanoutKind::Commit(b) if b.is_empty()));
+        assert_eq!(queue[0].target_epoch, u64::MAX);
+        assert_eq!(queue[1].last_sent_ms, i64::MIN);
+        assert_eq!(queue[1].expires_at_ms, i64::MAX);
+
+        assert_eq!(back.recent_welcomes, vec![([0x33; 32], 777)]);
+        assert_eq!(back.pending_qr_tokens[0].1.group_id, vec![5]);
+        assert_eq!(
+            back.expected_welcome_owners,
+            vec![([0x55; ADDRESS_LEN], 12_345)]
+        );
+    }
+
+    #[test]
+    fn empty_prejoin_blob_roundtrips() {
+        let back = decode_prejoin_blob(&encode_prejoin_blob(&PrejoinSnapshot::default()))
+            .expect("пустой снимок — законное состояние узла до первого kp_req");
+        assert!(back.identity_state.is_none());
+        assert!(back.pending_invites.is_empty());
+    }
+
+    #[test]
+    fn prejoin_blob_rejects_foreign_magic() {
+        let mut blob = encode_prejoin_blob(&populated_snapshot());
+        blob[0] = b'X';
+        assert!(decode_prejoin_blob(&blob).is_err());
+    }
+
+    #[test]
+    fn prejoin_blob_rejects_truncation_at_every_length() {
+        // Обрыв на ЛЮБОЙ длине обязан быть ошибкой, а не половиной снимка:
+        // частично разобранный снимок молча потерял бы приглашения.
+        let blob = encode_prejoin_blob(&populated_snapshot());
+        for cut in 0..blob.len() {
+            assert!(
+                decode_prejoin_blob(&blob[..cut]).is_err(),
+                "обрыв на {cut} байтах разобрался как валидный снимок"
+            );
+        }
+        assert!(decode_prejoin_blob(&blob).is_ok(), "целый — разбирается");
+    }
+
+    #[test]
+    fn prejoin_blob_rejects_trailing_bytes() {
+        let mut blob = encode_prejoin_blob(&populated_snapshot());
+        blob.push(0x00);
+        assert!(
+            decode_prejoin_blob(&blob).is_err(),
+            "хвост за концом снимка — признак чужого/битого blob'а"
+        );
+    }
+
+    /// `WITH-CAPACITY`-класс: число записей приходит из blob'а, и раздутый `u32`
+    /// не имеет права стать `Vec::with_capacity`. Контрольная рука — честный
+    /// снимок с непустыми секциями (тест выше) обязан проходить.
+    #[test]
+    fn prejoin_blob_rejects_inflated_count() {
+        let mut blob = encode_prejoin_blob(&PrejoinSnapshot::default());
+        // Первая секция после магии и флага identity — счётчик pending_invites.
+        let at = PREJOIN_BLOB_MAGIC_V1.len() + 1;
+        blob[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        let err = match decode_prejoin_blob(&blob) {
+            Err(e) => e,
+            Ok(_) => panic!("раздутый счётчик обязан быть отвергнут"),
+        };
+        assert!(
+            format!("{err}").contains("записей"),
+            "ошибка обязана называть причину, а не быть безымянным обрывом: {err}"
+        );
     }
 }

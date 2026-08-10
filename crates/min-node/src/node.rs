@@ -657,6 +657,12 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         // именно по нему приедет Welcome.
         match group_registry.handle_kp_request(me, *sender_dest, clock.unix_ms_i64()) {
             Ok(kp_bytes) => {
+                // `F4-PREJOIN`: в pre-join identity только что осел приватный
+                // init-key выданного KeyPackage'а. Write-through ДО отправки:
+                // рестарт между выдачей и приходом Welcome'а иначе хоронит
+                // приглашение молча (приглашающий уже провернёт epoch).
+                // Fail-soft — запертый DEK не имеет права отменить выдачу.
+                group_registry.persist_prejoin(me, store);
                 if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
                     let signed_lxmf =
                         min_lxmf::build_kp_response(me, *recipient_dest, now_f64, &kp_bytes);
@@ -844,6 +850,9 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         now_ms,
                     );
                 }
+                // `F4-PREJOIN`: kp_resp потратил pending-invite и завёл очередь
+                // повторов. Оба предмета переживают рестарт только отсюда.
+                group_registry.persist_prejoin(me, store);
 
                 // GROUP-FS F6 S4: member-relay fan-out — шлём
                 // mls_welcome_relay каждому existing-члену, чтобы они
@@ -998,6 +1007,9 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // GROUP-ROLES S6b: join состоялся — consume TOFU-ожидание
                 // (one-shot, mirror pending_invites). No-op если не QR-join.
                 group_registry.consume_expected_welcome_owner(&owner_for_entry);
+                // `F4-PREJOIN`: join потратил init-key и снял TOFU-пин. Не
+                // записав это, рестарт вернул бы к жизни отработавший пин.
+                group_registry.persist_prejoin(me, store);
                 // `GROUP-ROSTER-NEVER-REACHES-JOINERS`: состав группы вступивший
                 // до этого не узнавал НИКОГДА — `GroupMemberAdded` эмитится
                 // только owner-side, а MLS-дерево знает членов ключами, не
@@ -10658,6 +10670,10 @@ async fn handle_command<T: Transport>(
             // Save-before-emit: persist уже сделан внутри create_group.
             // owner на этот момент видит себя как единственного member'а;
             // приглашённые добавятся через GroupCreated-after-Welcome flow.
+            // `F4-PREJOIN`: сама группа персистится внутри, а вот
+            // pending-invites на её initial_members — нет; без них рестарт до
+            // прихода kp_resp'ов оставил бы группу без единого приглашённого.
+            group_registry.persist_prejoin(me, store);
             emit(
                 events_tx,
                 NodeEvent::GroupCreated {
@@ -11175,10 +11191,15 @@ async fn handle_command<T: Transport>(
             // InviteTokenGenerated; UI собирает min://invite URL для QR.
             let now_ms = clock.unix_ms_i64();
             match group_registry.generate_invite_token(&group_id, now_ms) {
-                Ok(token) => emit(
-                    events_tx,
-                    NodeEvent::InviteTokenGenerated { group_id, token },
-                ),
+                Ok(token) => {
+                    // `F4-PREJOIN`: токен уехал в QR, который уже показан на
+                    // экране. Рестарт до скана делал бы этот QR мёртвым.
+                    group_registry.persist_prejoin(me, store);
+                    emit(
+                        events_tx,
+                        NodeEvent::InviteTokenGenerated { group_id, token },
+                    )
+                }
                 Err(e) => {
                     warn!(
                         error = ?e,
@@ -11221,6 +11242,12 @@ async fn handle_command<T: Transport>(
             // (член-relayer не подменит owner'а в нашей view). Сегодня
             // inviter == owner (add_member owner-only).
             group_registry.expect_welcome_owner(inviter_dest_hash, clock.unix_ms_i64());
+            // `F4-PREJOIN`: пин обязан пережить рестарт, и это не удобство, а
+            // security. `is_expected_welcome_owner` пропускает всё, когда карта
+            // ПУСТА (нет QR-сессии ⇒ нечего сверять), поэтому потеря карты
+            // читается как «ожиданий нет» — то есть fail-OPEN: приехавший после
+            // рестарта Welcome перестал бы сверяться с отсканированным inviter'ом.
+            group_registry.persist_prejoin(me, store);
             tracing::debug!(
                 inviter = %hex::encode(inviter_dest_hash),
                 "GROUP-FS F10 S4: qr_invite acceptance sent (S6b owner-pin armed)",

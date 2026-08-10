@@ -26,6 +26,7 @@ pub mod contact;
 pub mod editdel;
 pub mod ephemeral;
 pub mod group_inbox;
+pub mod group_prejoin;
 pub mod inbox;
 pub mod known_dest;
 pub mod mls_groups;
@@ -213,7 +214,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 24;
+pub const LATEST_SCHEMA_VERSION: i64 = 25;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -266,6 +267,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         24,
         include_str!("migrations/0024_mls_state_marker_index.sql"),
     ),
+    (25, include_str!("migrations/0025_group_prejoin.sql")),
 ];
 
 impl Store {
