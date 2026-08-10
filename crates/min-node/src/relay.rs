@@ -527,6 +527,9 @@ pub enum AnnounceRelay {
     Duplicate,
     /// Счётчик хопов исчерпан.
     HopLimit,
+    /// Это ответ на чей-то path-request (`context = 0x0B`) — адресный по
+    /// смыслу, размножать его не наше дело. RNS: `Transport.py:1872`.
+    PathResponse,
 }
 
 /// ANNOUNCE-A6: решение о ретрансляции визитки — **два правила в одном месте**,
@@ -555,6 +558,23 @@ pub fn relay_announce(
     dedup: &mut PacketDedup,
     now: Instant,
 ) -> AnnounceRelay {
+    // `PATH-RESPONSE-CONTEXT`, плечо 3. Ответ на path-request дальше не идёт —
+    // и это не украшение семантики, а компенсация за плечо 2.
+    //
+    // До флипа подавление получалось даром: ответ из таблицы был побайтово той
+    // же визиткой (`hops`/`transport_id` в хеш не входят), поэтому у соседа он
+    // совпадал по ключу дедупа с уже виденной копией. Но `compute_packet_hash`
+    // хеширует хвост ОТ адресного поля, то есть **вместе с контекст-байтом**, —
+    // и как только ответ помечен `0x0B`, ключ расходится, дедуп молчит, и
+    // ответ пошёл бы флудом. RNS ровно поэтому подавляет явно: принятый
+    // PATH_RESPONSE не кладётся в announce-таблицу (`Transport.py:1872`).
+    //
+    // Проверка стоит ПЕРЕД `verify` намеренно: пакет, который мы в любом случае
+    // не ретранслируем, не должен стоить нам Ed25519-проверки. Приём пути это
+    // не задевает — путь пишет `handle_incoming_announce`, а не эта функция.
+    if src.is_path_response {
+        return AnnounceRelay::PathResponse;
+    }
     if let Err(e) = src.verify(known_mldsa) {
         return AnnounceRelay::Unverified(e);
     }
@@ -674,7 +694,16 @@ pub fn path_answer_from_table(
         return PathAnswer::Unusable;
     };
     match prepare_relayed_announce(&cached, our_transport_id) {
-        Some(relayed) => PathAnswer::Send(relayed.to_bytes()),
+        Some(mut relayed) => {
+            // `PATH-RESPONSE-CONTEXT`: ответ помечается контекстом `0x0B`.
+            // Кешированная визитка приехала как обычный announce, поэтому флаг
+            // ставится здесь, а не наследуется. RNS делает то же самое, только
+            // в два шага: `block_rebroadcasts = True` в announce-таблице
+            // (`Transport.py:2962`) и `announce_context = PATH_RESPONSE` на
+            // ре-эмиссии (`Transport.py:582`).
+            relayed.is_path_response = true;
+            PathAnswer::Send(relayed.to_bytes())
+        }
         None => PathAnswer::Unusable,
     }
 }
@@ -1914,10 +1943,15 @@ mod tests {
         ));
     }
 
-    /// `block_rebroadcasts` RNS получается у нас даром: ответ несёт БОЛЬШИЙ
-    /// `hops`, чем уже виденная копия, значит для соседского дедупа он —
-    /// петлевая копия и дальше не ретранслируется. Принять и записать путь это
-    /// не мешает: приём дедуп не смотрит.
+    /// Соседи не размножают ответ из таблицы — но **уже не даром**, и подмена
+    /// механизма здесь принципиальна.
+    ///
+    /// Раньше подавление было побочным эффектом: ответ был побайтово той же
+    /// визиткой, и сосед узнавал его по ключу дедупа. `PATH-RESPONSE-CONTEXT`
+    /// этот эффект снял — `compute_packet_hash` хеширует контекст-байт, и
+    /// помеченный ответ даёт ДРУГОЙ ключ (это доказывает
+    /// `marking_the_answer_breaks_the_free_dedup_suppression` ниже). Держит
+    /// теперь явная проверка `is_path_response`, как в RNS.
     #[test]
     fn path_answer_is_not_rebroadcast_by_neighbours() {
         let card = fake_announce(1);
@@ -1940,12 +1974,63 @@ mod tests {
         ));
 
         let answer = AnnouncePacket::from_bytes(&wire).unwrap();
+        assert!(answer.is_path_response, "ответ обязан нести контекст 0x0B");
         assert!(
-            !matches!(
+            matches!(
                 relay_announce(&answer, [0x02; ADDRESS_LEN], None, &mut dedup, t0),
-                AnnounceRelay::Send { .. }
+                AnnounceRelay::PathResponse
             ),
-            "ответ из таблицы соседи ретранслировать не должны"
+            "ответ из таблицы соседи ретранслировать не должны — и причина \
+             обязана быть названной, а не совпадением ключей дедупа"
         );
+    }
+
+    /// **Замер, из-за которого плечо подавления обязано ехать тем же коммитом.**
+    /// Пометка ответа контекстом `0x0B` меняет его `packet_hash`, потому что
+    /// хешируется хвост ОТ адресного поля — вместе с контекст-байтом. Значит
+    /// прежнее «подавление даром» после флипа не сработало бы ни разу, и без
+    /// явной проверки ответ пошёл бы флудом.
+    #[test]
+    fn marking_the_answer_breaks_the_free_dedup_suppression() {
+        let card = fake_announce(1);
+        let relayed = prepare_relayed_announce(&card, US).expect("hops в пределах");
+        let plain_key = min_packet::compute_packet_hash(&relayed.to_bytes()).unwrap();
+
+        let mut marked = relayed.clone();
+        marked.is_path_response = true;
+        let marked_key = min_packet::compute_packet_hash(&marked.to_bytes()).unwrap();
+
+        assert_ne!(
+            plain_key, marked_key,
+            "если ключи совпали — контекст в хеш не входит, и всё рассуждение \
+             про потерю бесплатного подавления неверно"
+        );
+
+        // И прямое следствие: по ключу непомеченной копии помеченный ответ
+        // дедупом НЕ ловится.
+        let mut dedup = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
+        let t0 = Instant::now();
+        assert!(dedup.try_record(plain_key, card.hops, t0));
+        assert!(
+            dedup.try_record(marked_key, card.hops, t0),
+            "помеченный ответ для дедупа — НОВЫЙ пакет, то есть был бы отрелеен"
+        );
+    }
+
+    /// Контрольная рука: обычная чужая визитка (контекст `NONE`) обязана
+    /// ретранслироваться как и раньше. Без неё «ответы не релеятся» было бы
+    /// неотличимо от «сломали релей вообще».
+    #[test]
+    fn a_plain_announce_is_still_relayed() {
+        let card = fake_announce(1);
+        let mut dedup = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
+        assert!(!card.is_path_response);
+        assert!(is_send(&relay_announce(
+            &card,
+            US,
+            None,
+            &mut dedup,
+            Instant::now()
+        )));
     }
 }

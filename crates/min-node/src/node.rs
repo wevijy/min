@@ -25,8 +25,9 @@ use crate::clock::Clock;
 use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SECS};
 use crate::events::{NodeCommand, NodeEvent, SendStatus};
 use crate::handlers::{
-    build_self_announce, handle_incoming_announce, handle_incoming_data, handle_incoming_link_data,
-    handle_incoming_link_request, handle_incoming_proof, warm_up_path_table,
+    build_path_response_announce, build_self_announce, handle_incoming_announce,
+    handle_incoming_data, handle_incoming_link_data, handle_incoming_link_request,
+    handle_incoming_proof, warm_up_path_table,
 };
 use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};
 use crate::pathfinder::random_tag;
@@ -4710,6 +4711,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             "A6: дубль announce в окне релея, drop"),
                                                                         AnnounceRelay::HopLimit => tracing::trace!(?from,
                                                                             "announce исчерпал счётчик хопов, drop"),
+                                                                        AnnounceRelay::PathResponse => tracing::trace!(?from,
+                                                                            "PATH-RESPONSE: ответ на чужой path-request не ретранслируем"),
                                                                     }
                                                                 }
                                                                 IncomingPacket::Data(d) => {
@@ -6688,9 +6691,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             &config.propagation, &identity_name, clock,
                                                                         )
                                                                     };
-                                                                    let raw =
-                                                                        build_self_announce(&me, &pr_app_data, dest)
-                                                                            .to_bytes();
+                                                                    // `PATH-RESPONSE-CONTEXT`: ответ помечается
+                                                                    // контекстом `0x0B` (RNS
+                                                                    // `announce(path_response=True)`,
+                                                                    // `Transport.py:2930`). До этого ответ был
+                                                                    // байт-идентичен тиковой визитке, и на
+                                                                    // трассе «ответ на запрос пути» был
+                                                                    // неотличим от периодического announce.
+                                                                    let raw = build_path_response_announce(
+                                                                        &me, &pr_app_data, dest,
+                                                                    )
+                                                                    .to_bytes();
                                                                     let bytes = raw.len() as u64;
                                                                     if announce_limiter.can_send(now_pr, bytes) {
                                                                         let n = transport.broadcast(raw).await;

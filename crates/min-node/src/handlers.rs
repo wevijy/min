@@ -43,14 +43,44 @@ pub fn generate_random_hash() -> [u8; 10] {
 ///
 /// `app_data` — уже закодированная полезная нагрузка announce (MSGR-PROFILE:
 /// `profile::encode(name, status)`); собирается один раз в `node_loop` как
-/// loop-local `announce_app_data`, поэтому все announce-сайты (тик,
-/// propagation, PathRequest-reply, ResolveContact) байт-идентичны.
+/// loop-local `announce_app_data`, поэтому **содержимое** визитки у всех
+/// announce-сайтов (тик, propagation, PathRequest-reply, ResolveContact) одно.
+///
+/// **Байт-идентичности между ними больше нет, и это намеренно**
+/// (`PATH-RESPONSE-CONTEXT`): ответ на path-request собирается
+/// [`build_path_response_announce`] и несёт контекст `0x0B`. Прежний инвариант
+/// «все announce-сайты байт-идентичны» означал, что на трассе ответ на запрос
+/// пути неотличим от периодической визитки, — то есть терял ровно то
+/// различение, ради которого RNS этот контекст и завёл.
 pub fn build_self_announce(
     me: &PrivateIdentity,
     app_data: &[u8],
     my_lxmf_dest: &Destination,
 ) -> AnnouncePacket {
     AnnouncePacket::build(me, my_lxmf_dest, generate_random_hash(), app_data)
+}
+
+/// `PATH-RESPONSE-CONTEXT`: наша визитка **как ответ на path-request** —
+/// то же содержимое, что у тиковой, плюс контекст `0x0B`
+/// ([`min_packet::announce::CONTEXT_PATH_RESPONSE`]). RNS делает это через
+/// `destination.announce(path_response=True)` (`Transport.py:2930`).
+///
+/// Отдельная функция, а не флаг на месте: продюсер обязан быть пинуемым
+/// тестом, иначе «мы ставим контекст» проверялось бы только сценой, где число
+/// path-request'ов плавает от seed'а к seed'у.
+///
+/// Подпись это не задевает: `build_signed_data` покрывает
+/// `destination_hash ‖ public_key ‖ name_hash ‖ random_hash ‖ app_data`, а
+/// контекст-байт в неё не входит — поэтому пометка не ломает `verify` у
+/// принимающей стороны и не двигает golden-вектор визитки.
+pub fn build_path_response_announce(
+    me: &PrivateIdentity,
+    app_data: &[u8],
+    my_lxmf_dest: &Destination,
+) -> AnnouncePacket {
+    let mut answer = build_self_announce(me, app_data, my_lxmf_dest);
+    answer.is_path_response = true;
+    answer
 }
 
 /// Загрузить snapshot known_destinations с диска и засеять in-RAM PathTable.
@@ -1325,6 +1355,70 @@ pub(crate) fn no_stamp_gate() -> crate::propagation::PropagationGate {
         enforce_stamps: false,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod path_response_context_tests {
+    //! `PATH-RESPONSE-CONTEXT`: продюсер контекста `0x0B`.
+    //!
+    //! До этой правки продюсера не было вовсе: ответ на path-request собирался
+    //! тем же `build_self_announce`, поэтому `path_response (0x0B)` = 0 передач
+    //! во всех 27 сценах симулятора при живом `path_request`, а поле
+    //! `is_path_response` существовало только на приём.
+
+    use super::*;
+    use min_identity::ADDRESS_LEN;
+    use min_packet::announce::{CONTEXT_NONE, CONTEXT_PATH_RESPONSE};
+
+    /// Смещение контекст-байта в HEADER_1-announce: flags(1) + hops(1) + адрес.
+    const CONTEXT_AT: usize = 1 + 1 + ADDRESS_LEN;
+
+    fn me_and_dest() -> (PrivateIdentity, Destination) {
+        let me = PrivateIdentity::generate();
+        let dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        (me, dest)
+    }
+
+    #[test]
+    fn path_request_reply_carries_path_response_context() {
+        let (me, dest) = me_and_dest();
+        let answer = build_path_response_announce(&me, b"name", &dest);
+        assert!(answer.is_path_response);
+        assert_eq!(answer.to_bytes()[CONTEXT_AT], CONTEXT_PATH_RESPONSE);
+    }
+
+    /// Контрольная рука: тиковая визитка обязана ОСТАТЬСЯ `CONTEXT_NONE`.
+    /// Без неё «контекст ставится» было бы неотличимо от «контекст стоит
+    /// всегда», а это пометило бы весь announce-трафик узла как ответы.
+    #[test]
+    fn the_periodic_card_stays_context_none() {
+        let (me, dest) = me_and_dest();
+        let tick = build_self_announce(&me, b"name", &dest);
+        assert!(!tick.is_path_response);
+        assert_eq!(tick.to_bytes()[CONTEXT_AT], CONTEXT_NONE);
+    }
+
+    /// Пометка не трогает подпись: `build_signed_data` контекст-байт не
+    /// покрывает. Если это когда-нибудь перестанет быть правдой, ответ на
+    /// path-request перестанет верифицироваться у получателя — то есть
+    /// сломается ровно то, ради чего он посылается.
+    #[test]
+    fn marking_does_not_break_verification() {
+        let (me, dest) = me_and_dest();
+        let answer = build_path_response_announce(&me, b"name", &dest);
+        answer
+            .verify(None)
+            .expect("помеченный ответ обязан верифицироваться");
+
+        // И байты, кроме контекста, совпадают с непомеченной визиткой той же
+        // сборки — то есть пометка меняет РОВНО один байт.
+        let mut plain = answer.clone();
+        plain.is_path_response = false;
+        let (a, b) = (answer.to_bytes(), plain.to_bytes());
+        assert_eq!(a.len(), b.len());
+        let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+        assert_eq!(diff, vec![CONTEXT_AT], "пометка обязана менять один байт");
+    }
 }
 
 #[cfg(test)]
