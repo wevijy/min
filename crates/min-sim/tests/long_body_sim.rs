@@ -62,6 +62,9 @@ struct Outcome {
     tx_started: u64,
     /// Байты на проводе — цена доставки этого тела.
     bytes_on_wire: u64,
+    /// `PKT-F6c`: медиана e2e-задержки, **виртуальные** мс сцены. От профиля
+    /// сборки не зависит (paused-clock), поэтому пригодна как порог.
+    p50_ms: u64,
 }
 
 fn run_scene_with(mutate: impl FnOnce(&mut LoadedScenario)) -> Outcome {
@@ -97,6 +100,7 @@ fn run_scene_with(mutate: impl FnOnce(&mut LoadedScenario)) -> Outcome {
             .map(|m| m.resource_tx_started)
             .sum(),
         bytes_on_wire: out.summary.transport.bytes_on_wire,
+        p50_ms: e2e.latency.as_ref().map(|l| l.p50_ms).unwrap_or(u64::MAX),
     }
 }
 
@@ -229,6 +233,57 @@ fn one_send_is_one_transfer_not_a_storm_of_restarts() {
          перестал держать идущую передачу. ADV в эфире: {:?}",
         o.tx_started,
         count(&o, PktCtx::ResourceAdv)
+    );
+}
+
+/// `PKT-F6c`: **быстрый повтор части — рычаг, а не украшение.**
+///
+/// История, из-за которой нужен именно guard. Адаптивный part-таймаут
+/// (`part_rtx_timeout_for_rtt` = `max(2·RTT, MIN_PART_RTX_TIMEOUT)`) один раз
+/// уже был написан и НЕ исполнялся: LRRTT слался только с ветки PQ-Link'а, у
+/// которой нет production-входа, поэтому RTT линка был неизвестен всегда и
+/// Resource всюду брал консервативные 6 с. Механизм вернулся на путь
+/// (`PKT-F6b`/`0e83b1c`), и сторожить надо именно достижимость: снять её
+/// снова можно молча, а видно это будет только по задержке.
+///
+/// **Замер, 5 seed'ов × 3 руки, 128 КБ одиночной отправкой** (медиана
+/// [min..max]) — HEAD · клампа поднята до 6.0 · адаптивный путь выключен:
+///
+/// | рука | p50, мс | доставка |
+/// |------|---------|----------|
+/// | HEAD | **26 191** [24 126..46 072] | 1.000 на всех пяти |
+/// | клампа 6.0 | 151 121 [0..175 438] | **0.000 на одном seed'е** |
+/// | адаптивный выкл | 158 129 [0..188 094] | **0.000 на одном seed'е** |
+///
+/// Две медленные руки совпали, и это не открытие, а арифметика: пока
+/// `2·RTT < 6 с`, `max(2·RTT, 6.0)` и есть `PART_RTX_TIMEOUT`, то есть на
+/// этих сценах «значение клампы» и «достижимость адаптивного пути» — ОДИН
+/// рычаг, а не два. Различить их можно было бы только при RTT > 3 с.
+///
+/// Порог 90 с взят между руками (вдвое выше худшего HEAD-seed'а 46 с и
+/// вдвое ниже медленных 151 с), а не от желаемого.
+#[test]
+fn dense_body_needs_fast_part_rtx() {
+    let o = run_scene_with(|loaded| {
+        if let min_sim::Workload::Uniform {
+            payload_bytes,
+            period_ms,
+            ..
+        } = &mut loaded.scenario.workload
+        {
+            *payload_bytes = 128 * 1024;
+            *period_ms = loaded.scenario.duration_ms + 20_000;
+        }
+    });
+    assert_eq!(o.delivered, 1, "тело обязано доехать целиком");
+    assert!(
+        o.p50_ms <= 90_000,
+        "128 КБ ехали {} мс (порог 90 000). Замер трёх рук: с быстрым повтором \
+         24..46 с, без него 151..188 с и одна недоставка из пяти seed'ов. \
+         Ищи, не отвалился ли LRRTT с классического establish'а — тогда RTT \
+         линка снова неизвестен и Resource берёт консервативные 6 с \
+         (`part_rtx_timeout_for_rtt(None)`).",
+        o.p50_ms
     );
 }
 
