@@ -24,13 +24,13 @@ data class ChatMsg(
     // (HistoryItem.reply_quote → ChatMsg.replyQuote).
     val replyQuote: String? = null,
     // MSGR-ATTACH R4c: изображение-вложение (P1). `imageType` —
-    // "png"/"jpg"/"webp" (LXMF FIELD_IMAGE). Transient как replyQuote
-    // (carry [MSGR-REPLY-persist]).
+    // "png"/"jpg"/"webp" (LXMF FIELD_IMAGE). Persisted (messages.db v17):
+    // history() отдаёт `imageType`/`imageSize`, сами байты — лениво.
     val imageBytes: ByteArray? = null,
     val imageType: String? = null,
     // MSGR-FILE R4d (P2): произвольный файл (LXMF FIELD_FILE_
     // ATTACHMENTS 0x05). `fileName` = имя; `fileBytes` = контент.
-    // Transient (тот же carry). UX берёт один файл за раз; wire
+    // Persisted так же, как картинка. UX берёт один файл за раз; wire
     // поддерживает список (R4b-wire).
     val fileName: String? = null,
     val fileBytes: ByteArray? = null,
@@ -66,8 +66,8 @@ data class ChatMsg(
     // пришло через Resource-over-Link (крупное вложение). Совпадает с
     // `NodeEvent::ResourceReceiveProgress.rhash_hex` → ChatScreen берёт
     // `ui.receiveProgress[msg.rhashHex]` для прогресс-бара на не-mine
-    // bubble. Transient как replyQuote/imageBytes (carry
-    // [F5-group-history-ffi]-style persist).
+    // bubble. Transient (в отличие от replyQuote/imageType): осмыслен только
+    // пока идёт приём, в history не восстанавливается.
     val rhashHex: String? = null,
     // UX-D-3 (2026-05-28): пакет шёл через ретрансляторы (transport hops > 0).
     // Bubble рисует мелкую «↔↔» иконку рядом с timestamp. Source —

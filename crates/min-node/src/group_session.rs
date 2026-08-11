@@ -7,9 +7,12 @@
 //! `Identity.provider.storage()`; per-handshake Identity сломал бы Bob'а,
 //! который генерирует KP сейчас, а Welcome от Alice получает позже).
 //!
-//! Provider OpenMls не переживает рестарт процесса; in-flight pending-invite
-//! на момент рестарта становятся мёртвыми (user повторяет приглашение
-//! руками). Carry `[F4-provider-persist]` — future-work.
+//! Pre-join состояние рестарт переживает: снимок singleton-`Identity` (вместе
+//! с приватными init-key выданных KeyPackage'ей) и карты приглашений лежат в
+//! sealed `group_prejoin` (`0025_group_prejoin`), write-through на выдаче KP и
+//! restore в том же boot-`spawn_blocking`, что и `restore_from_store`.
+//! В RAM намеренно оставлена одна карта — `buffered_app_msgs`: её потеря
+//! ничего не хоронит (нерасшифрованные app-msg'и приезжают снова).
 //!
 //! Scope F4 (advisor 2026-05-27):
 //! - `create_group` (Identity-per-group, Session::create_group + save).
@@ -18,9 +21,10 @@
 //! - `handle_welcome` (join_from_welcome через singleton, save).
 //! - `gc_expired_pending` (1h TTL, mirror handshake gc_expired pattern).
 //!
-//! Send-path для kp_req/kp_resp/welcome в F4 = **clear LXMF (signed only,
-//! без PQXDH-обёртки)**. PQXDH-protected Welcome поверх Link-tunnel —
-//! carry `[F4-welcome-over-link]`.
+//! Send-path для kp_req/kp_resp/welcome = **clear LXMF (signed only, без
+//! PQXDH-обёртки)** — весь групповой meta идёт `send_opportunistic`.
+//! PQXDH-protected Welcome поверх Link-tunnel по-прежнему НЕ сделан: предмет
+//! живой, но собственной строки в §Open backlog у него нет.
 //!
 //! Commit fan-out существующим членам — НЕ F4 (в 2-node first-invite
 //! «существующих» нет). Это F6 (multi-recipient distribution).
@@ -43,7 +47,7 @@ use crate::roles::{can, Action, GroupCtx, GroupKind, Openness, Role};
 /// change их перекрывает). roles.rs остаётся чистой политикой (без I/O/ordering).
 type StoredRoleTable = BTreeMap<[u8; ADDRESS_LEN], (Role, f64)>;
 
-/// GROUP-ROLES S6c: per-target LWW-регистр admin-block (`[F10-admin-block-sync]`).
+/// GROUP-ROLES S6c: per-target LWW-регистр admin-block (синк между узлами).
 /// `member_dest_hash → (blocked, last_ts)`. Presence c `true` = заблокирован,
 /// `false` = tombstone (разблокирован на `ts`) — tombstone обязателен, иначе
 /// replayed старый block после unblock'а перезаблокировал бы. `ts` = подписанный
@@ -77,8 +81,8 @@ use thiserror::Error;
 
 /// TTL pending-invite: 1 час. Owner перенаправляет KP-запросы; если за
 /// час Bob не ответил — UI получает `GroupMemberInviteFailed{reason=
-/// "timeout"}`. Carry `[F4-pending-invite-retry]` — auto-retry на
-/// path-update = future-work.
+/// "timeout"}`. Внутри этого часа `kp_req` повторяется автоматически —
+/// тик `KP_REQ_RETRY_INTERVAL` (5 с) поверх [`GroupRegistry::pending_invites_due`].
 pub const PENDING_INVITE_TTL_MS: i64 = 3_600_000;
 
 /// SEC-1 P1: LXMF dest_hash для `me` (owner-сторона `create_group`).
@@ -299,12 +303,14 @@ struct GroupEntry {
     /// Monotonic CAS counter из `mls_groups.version` — защита от rollback.
     persisted_version: u64,
     /// GROUP-FS F8 S1: per-group map `dest_hash → MLS credential bytes`.
-    /// Owner-only: заполняется в `handle_kp_response` (sender source_hash →
-    /// `new_member_credential`). Welcomed-member entry имеет пустой map
-    /// (он знает credentials через `session.members()` но не их LXMF
-    /// dest_hash); это эффективно ограничивает Remove ролью owner'а на
-    /// текущей итерации. Carry `[F8-admin-remove-opportunistic-map]` —
-    /// admin/welcomed может строить map оппортунистически из трафика.
+    /// Три источника, все проверяемые: `handle_kp_response` (кого пригласили
+    /// сами), anchored-Welcome (пара owner'а, только после сверки с leaf 0) и
+    /// [`GroupRegistry::learn_member_credentials`] на join'е — состав дерева,
+    /// разрешённый announce-проверенным `path_table`
+    /// (`GROUP-ROSTER-NEVER-REACHES-JOINERS`). Невидимыми остаются лишь те,
+    /// кто ещё ни разу не анонсировался; учить пару у отправителя пакета
+    /// нельзя — пересыльщик чужого commit'а привязал бы credential автора к
+    /// своему адресу.
     /// Persisted в sealed blob вместе с `session.snapshot()` через
     /// [`encode_entry_blob`] (внутренний контракт sealed-blob'а — НЕ
     /// SQL миграция).
@@ -317,8 +323,8 @@ struct GroupEntry {
     /// reset через UPSERT.
     previous_membership: bool,
     /// GROUP-FS F10 S1 / S6c: admin-block — dest_hash LXMF-адреса, kp_req'ы
-    /// и попытки add_member которых owner/admin молча отбрасывают. **S6c
-    /// (`[F10-admin-block-sync]`):** per-target LWW-регистр `(blocked, ts)`
+    /// и попытки add_member которых owner/admin молча отбрасывают. **S6c:**
+    /// per-target LWW-регистр `(blocked, ts)`
     /// — больше НЕ per-node-local: signed `min:member_block` синхронизирует
     /// между узлами + конвергенция по подписанному ts (как S6a role_change).
     /// `(true, ts)` = заблокирован, `(false, ts)` = tombstone unblock. Persisted
@@ -482,7 +488,7 @@ const ENTRY_BLOB_MAGIC_V2: &[u8] = b"min-ge-v2\0";
 
 /// SEC-1 P1: V3 формат с добавлением `owner_dest_hash` (LXMF dest_hash
 /// создателя группы) для production-grade проверки `min:mls_kicked`
-/// (carry `[F9-kicked-sender-must-be-owner]`).
+/// («отправитель обязан быть owner'ом»).
 ///
 /// V3 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
 /// blocked_entries([u8; ADDRESS_LEN]*) | owner_present(u8) | [owner_dest_hash([u8; ADDRESS_LEN])
@@ -522,7 +528,7 @@ const ENTRY_BLOB_MAGIC_V4: &[u8] = b"min-ge-v4\0";
 const ENTRY_BLOB_MAGIC_V5: &[u8] = b"min-ge-v5\0";
 
 /// GROUP-ROLES S6c: V6 формат — blocked-секция расширена per-target LWW
-/// `(blocked, ts)` (`[F10-admin-block-sync]`). Запись = `dest_hash[ADDRESS_LEN] +
+/// `(blocked, ts)`. Запись = `dest_hash[ADDRESS_LEN] +
 /// blocked(u8 0/1) + ts_bits(u64 LE)` = `ENTRY_TABLE_REC_LEN` (vs только dest_hash в V1-V5).
 ///
 /// V6 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
@@ -1554,8 +1560,8 @@ struct PendingInvite {
     group_id: Vec<u8>,
     expires_at_ms: i64,
     /// ANNOUNCE-A5: когда последний раз уходил `kp_req` этому пиру. `kp_req`
-    /// был одноразовым (`[F4-pending-invite-retry]` — известный carry), и до
-    /// слима это почти всегда работало: первое же сообщение приходило
+    /// был одноразовым, и до слима это почти всегда работало: первое же
+    /// сообщение приходило
     /// проверяемым. После слима **первое сообщение новому собеседнику
     /// заведомо не проверяется** — он знает нас только по core-ключам и обязан
     /// сперва подтянуть бандл. Без повтора приглашение умирало бы молча,
@@ -1578,10 +1584,11 @@ pub struct GroupRegistry {
     /// Pre-join singleton-Identity на узел. Используется для:
     /// (1) `handle_kp_request` — генерация свежего KP через `keypackage()`;
     /// (2) `handle_welcome` — decode (private init-key в этом provider).
-    /// Lazy init. После `join_from_welcome` consume'ится; для следующей
-    /// группы re-creates через `ensure_identity`. Carry
-    /// `[F4-multi-group-identity]` — Identity::clone() нужен для multi-
-    /// group без re-генерации (на сейчас Identity не Clone).
+    /// Lazy init. `join_from_welcome` берёт `Identity` по значению, но
+    /// получает КОПИЮ (`Identity::try_clone`), поэтому singleton переживает
+    /// и успешный join, и отвергнутый Welcome — перекрывающиеся приглашения
+    /// больше не сжигают друг друга (`F4-MULTI-GROUP-IDENTITY`,
+    /// `WELCOME-IDENTITY-BURN`). Снимок в `group_prejoin` переживает рестарт.
     identity: Option<Identity>,
     /// `group_id` (raw bytes из `Session::group_id_bytes()`) → entry.
     groups: HashMap<Vec<u8>, GroupEntry>,
@@ -1713,7 +1720,7 @@ impl GroupRegistry {
             .unwrap_or(0)
     }
 
-    /// `[F-group-restart-restore]` — production load-path: на startup'е
+    /// Production load-path: на startup'е
     /// (`node.rs` после `GroupRegistry::new()`) перечитываем все sealed
     /// `mls_groups`-row'ы для текущей identity и восстанавливаем active
     /// [`GroupEntry`] в памяти. Без этой проводки активные группы не
@@ -2039,10 +2046,14 @@ impl GroupRegistry {
         Ok(group_id)
     }
 
-    /// Incoming `min:kp_req`: вернуть свежий KeyPackage поверх singleton-
-    /// Identity. Каждый вызов = новый KP (one-shot, anti-replay по
-    /// `[A-S4c-replay-kp]`). Private init-key оседает в
+    /// Incoming `min:kp_req`: вернуть KeyPackage поверх singleton-Identity.
+    /// Свежий чеканится только для НОВОГО источника — повтор от того же
+    /// получает ТОТ ЖЕ KP (`KP-REQ-NO-RATE-LIMIT`), иначе легитимный ретрай
+    /// сам прокручивал бы пул. Private init-key оседает в
     /// `identity.provider.storage()` — будет нужен в `handle_welcome`.
+    ///
+    /// Одноразовость обеспечивает не `KeyPackageIn::validate` (replay он не
+    /// отслеживает), а потребление приватной половины при `into_group`.
     pub fn handle_kp_request(
         &mut self,
         me: &PrivateIdentity,
@@ -2324,14 +2335,17 @@ impl GroupRegistry {
         let joined_epoch = session.current_epoch();
 
         let blocked: BlockTable = BlockTable::new();
-        // SEC-1 P1: welcomed-member берёт owner_dest_hash из source_hash
-        // отправителя welcome'а. В текущей F4/F6-модели только owner делает
-        // add_member, поэтому inviter == owner. SEC-5 strip отбрасывает
-        // unverified welcome'ы до handler'а ⇒ source_hash аутентичен.
-        // None допустим (legacy/тесты) — entry будет fail-closed на
-        // mls_kicked-handler'е.
-        // GROUP-ROLES S1: welcomed-member знает только owner (из inviter =
-        // owner в F4/F6) ⇒ role_table = {owner → Owner}. Остальные роли
+        // `SEC-1-P1b`: `inviter_dest_hash` — это НЕ `source_hash` отправителя
+        // welcome'а. Так было раньше, и ровно этим член группы захватывал
+        // owner-пин: переслал новичку Welcome от себя — и стал владельцем.
+        // Сегодня значение приходит из `handle_welcome_from_creator` как
+        // `lxmf_dest_hash_of(owner_pub)`, где `owner_pub` взят из проверенного
+        // anchor'а и дополнительно сверен с создателем группы (leaf 0) —
+        // см. `expected_creator_credential` выше.
+        // `None` допустим только для `handle_welcome` (legacy/тесты); такая
+        // entry fail-closed на mls_kicked-handler'е.
+        // GROUP-ROLES S1: welcomed-member знает только owner ⇒
+        // role_table = {owner → Owner}. Остальные роли
         // приедут signed `min:role_change` (S3). openness=Closed дефолт.
         let mut role_table = StoredRoleTable::new();
         if let Some(owner) = inviter_dest_hash {
@@ -2528,8 +2542,8 @@ impl GroupRegistry {
     /// Роль цели Remove резолвится credential→dest_hash через
     /// `dest_hash_map`; на sparse-map (welcomed-member) неизвестная цель =
     /// `Member` — actor-гейт всё равно держит (Member не имеет `Kick`), но
-    /// иерархия admin↔owner на Remove = residual (carry
-    /// `[F8-admin-remove-opportunistic-map]`).
+    /// иерархия admin↔owner на Remove = residual: карта неполна ровно для
+    /// тех, кто ещё не анонсировался.
     pub fn apply_commit_for_group(
         &mut self,
         commit_bytes: &[u8],
@@ -2985,13 +2999,16 @@ impl GroupRegistry {
 
     /// GROUP-FS F8 S2: добровольно покинуть группу.
     ///
-    /// **Honest-boundary**: openmls 0.8 не экспортит SelfRemove proposal
-    /// (см. `[F8-mls-self-remove-propose]`); это local-drop + best-effort
-    /// UI hint. MLS-epoch остальных НЕ продвигается до явного
-    /// `RemoveGroupMember` от owner'а — оставшиеся продолжают шифровать
-    /// к нашему leaf'у, наша stale-копия session'а будет видеть их
-    /// сообщения forward-secrecy не обеспечена. Это коммуницируется UI'ем
-    /// (carry [F8-leave-warn-ui]).
+    /// **Honest-boundary**: нативного SelfRemove мы не шлём. Блокер НЕ в
+    /// openmls (`leave_group` и `leave_group_via_self_remove` там публичны с
+    /// 0.8.1) — в `min-ratchet` нет обработки Proposal'ов вообще, см.
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL` в §Open backlog. Поэтому здесь
+    /// local-drop + best-effort UI hint. MLS-epoch остальных НЕ продвигается
+    /// до явного `RemoveGroupMember` от owner'а — оставшиеся продолжают
+    /// шифровать к нашему leaf'у, наша stale-копия session'а будет видеть их
+    /// сообщения, forward secrecy не обеспечена. **UI об этом молчит**
+    /// (`group_leave_body` обещает только удаление локальных сообщений) —
+    /// `F8-leave-warn-ui` в §Open backlog.
     ///
     /// Возвращает `fanout_targets` = credentials оставшихся (excluding
     /// self) на момент leave. Затем сохраняет tombstone-row
@@ -3047,8 +3064,8 @@ impl GroupRegistry {
         Ok(LeaveOutcome { fanout_targets })
     }
 
-    /// GROUP-ROLES S6c: применить admin-block/unblock участника
-    /// (`[F10-admin-block-sync]`). Единое ядро для wire-receive (актор =
+    /// GROUP-ROLES S6c: применить admin-block/unblock участника.
+    /// Единое ядро для wire-receive (актор =
     /// `source_hash` входящего signed `min:member_block`) И local-команды
     /// (актор = self) — mirror [`Self::apply_role_change`].
     ///
@@ -3437,32 +3454,6 @@ impl GroupRegistry {
         self.groups.contains_key(group_id)
     }
 
-    /// SEC-1 F8 hardening: проверка, что отправитель (`dest_hash` LXMF
-    /// delivery + `identity_hash` Ed25519/X25519 identity-hash) — known
-    /// member группы `group_id` (owner ИЛИ запись в `dest_hash_map`).
-    /// Используется в `mls_left`-handler'е для отбрасывания spoof'нутых
-    /// hint'ов от узлов, которые не состоят в группе.
-    ///
-    /// Семантика roster knowledge:
-    /// - **Owner-side**: `dest_hash_map` накапливает (sender_dest →
-    ///   credential) при каждом `handle_kp_response` → owner знает всех
-    ///   приглашённых по их LXMF dest_hash. `owner_dest_hash` для
-    ///   owner'а покрывает self.
-    /// - **Welcomed-member-side**: `dest_hash_map` пуст (см. `GroupEntry`
-    ///   doc, carry `[F8-admin-remove-opportunistic-map]`), но
-    ///   `owner_dest_hash` записан в `handle_welcome` → welcomed-member
-    ///   надёжно распознаёт mls_left от owner'а. Mls_left'ы между двумя
-    ///   welcomed-member'ами в этой модели дропаются (false-negative,
-    ///   carry'и трекают).
-    ///
-    /// **Mixed-semantics caveat** (зеркало pre-existing F9 baseline):
-    /// `owner_dest_hash` хранит LXMF dest_hash на create-side
-    /// (`my_lxmf_dest_hash_for_owner` в `create_group`) И identity_hash
-    /// на welcome-side (`Some(lxmf.source_hash)` в `node.rs:446`). Чтобы
-    /// reconcile это **без** изменения F9 baseline-контракта, проверяем
-    /// owner_dest_hash против **обоих** входящих хэшей. Чистое разрешение
-    /// требует унификации owner_dest_hash к одному типу — отдельный carry
-    /// `[F9-owner-hash-semantics]`, вне scope F8.
     /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: MLS-credential участника по его LXMF
     /// `dest_hash`, если мы его знаем.
     ///
@@ -3472,10 +3463,11 @@ impl GroupRegistry {
     /// это нужно, чтобы UI не показывал «удалить» там, где нажатие заведомо
     /// вернёт [`GroupRegistryError::MemberCredentialUnknown`].
     ///
-    /// Знание накапливается двумя путями: [`Self::handle_kp_response`] (кого
-    /// мы приглашали сами) и вступление по anchored-Welcome'у (владелец).
-    /// Прочие участники известны нам только credential'ами в MLS-дереве, без
-    /// привязки к адресам.
+    /// Знание накапливается тремя путями: [`Self::handle_kp_response`] (кого
+    /// мы приглашали сами), вступление по anchored-Welcome'у (владелец) и
+    /// [`Self::learn_member_credentials`] на join'е (состав дерева, сверенный
+    /// с announce-проверенным `path_table`). Без привязки к адресу остаются
+    /// только те, кто ещё ни разу не анонсировался.
     pub fn member_credential(
         &self,
         group_id: &[u8],
@@ -3487,6 +3479,29 @@ impl GroupRegistry {
             .map(Vec::as_slice)
     }
 
+    /// SEC-1 F8 hardening: проверка, что отправитель (`dest_hash` LXMF
+    /// delivery + `identity_hash` Ed25519/X25519 identity-hash) — known
+    /// member группы `group_id` (owner ИЛИ запись в `dest_hash_map`).
+    /// Используется в `mls_left`-handler'е для отбрасывания spoof'нутых
+    /// hint'ов от узлов, которые не состоят в группе.
+    ///
+    /// Семантика roster knowledge:
+    /// - **Owner-side**: `dest_hash_map` накапливает (sender_dest →
+    ///   credential) при каждом `handle_kp_response` → owner знает всех
+    ///   приглашённых по их LXMF dest_hash. `owner_dest_hash` для
+    ///   owner'а покрывает self.
+    /// - **Welcomed-member-side**: карта наполняется на join'е из дерева
+    ///   через announce-проверенный `path_table`
+    ///   ([`Self::learn_member_credentials`]), плюс `owner_dest_hash` из
+    ///   anchored-Welcome'а. Не анонсировавшиеся члены остаются
+    ///   нераспознанными — их `mls_left` дропается (false-negative).
+    ///
+    /// **Почему сверяем ДВА хеша.** Сегодня `owner_dest_hash` — LXMF
+    /// delivery-dest на обеих сторонах: `my_lxmf_dest_hash_for_owner` в
+    /// `create_group` и `lxmf_dest_hash_of(owner_pub)` из anchor'а в
+    /// `handle_welcome_from_creator`. Сверка против `identity_hash` — это
+    /// хвост прежней смешанной семантики (когда welcome-сторона писала туда
+    /// `lxmf.source_hash`); ветка сохранена как терпимость к старым записям.
     pub fn is_member(
         &self,
         group_id: &[u8],
@@ -3501,7 +3516,7 @@ impl GroupRegistry {
     }
 
     /// SEC-1 P1: LXMF dest_hash owner'а группы для production-grade проверки
-    /// `min:mls_kicked` (carry `[F9-kicked-sender-must-be-owner]`).
+    /// `min:mls_kicked` («отправитель обязан быть owner'ом»).
     ///
     /// Возвращает:
     /// - `Some([u8; ADDRESS_LEN])` — для свежей entry (создана `create_group` или

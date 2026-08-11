@@ -56,9 +56,9 @@ import java.util.Locale
 
 /**
  * GROUP-FS F11-S5: минимальный экран чата MLS-группы. LazyColumn сообщений +
- * композер. Persist-cross-restart НЕ реализован (live-only; см. carry
- * [F5-group-history-ffi] — group_history FFI = S5+). Member list / admin
- * actions — F11-S6 (overflow в header).
+ * композер. Persist-cross-restart есть: `groupHistory` FFI поверх
+ * `group_inbox` подгружается в `state.groupMessages[gid]` при открытии.
+ * Member list / admin actions — F11-S6 (overflow в header).
  *
  * Source-of-truth: `state.groupMessages[gid]` (mirror channelPosts).
  */

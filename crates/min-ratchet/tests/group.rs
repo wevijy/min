@@ -67,7 +67,9 @@ fn remove_member_blocks_forward_secrecy() {
     //  - Charlie остался в epoch-2 — application-сообщения epoch-3 для него
     //    шифруются под другой sender-data secret ⇒ decrypt должен упасть
     //    (или панично сломаться на codec-уровне — мы ловим оба варианта
-    //    через `catch_unwind` по carry [A-S1-openmls-panic-on-aead-fail]).
+    //    через `catch_unwind`: openmls 0.8.1 несёт `debug_assert!(false)` на
+    //    пути AEAD-decrypt fail, и production оборачивает оба входа —
+    //    `apply_commit_gated` и `Session::decrypt` — тем же приёмом).
     let alice_id = Identity::new(b"alice").expect("alice");
     let bob_id = Identity::new(b"bob").expect("bob");
     let charlie_id = Identity::new(b"charlie").expect("charlie");

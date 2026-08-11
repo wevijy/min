@@ -19,22 +19,28 @@
 //! Sans-io: возвращает [`RatchetAction`] caller'у — он сам wrap'ит,
 //! broadcast'ит и emit'ит `NodeEvent`. Зеркало паттерна `resource_session`.
 //!
-//! ## Carries (зафиксированы upfront, urok A-S4c1)
-//! - `[A-S4c2-persist]` — Session in-memory, рестарт = потеря;
-//!   `[A-S1-persistence-shim]`.
-//! - `[A-S4c2-link-reuse]` — новый Link per-handshake (KISS, как R4b-integ).
-//! - `[A-S4c2-group-wire]` — только 1:1; N>2 distribution = отдельный slice.
-//! - `[A-S4c2-multiple-secure-per-peer]` — ЗАКРЫТ (rotate): Established +
-//!   новый BUNDLE_REQUEST = rekey-слот (peer потерял MLS-state — при живом
+//! ## Что тут решено (бывший блок «Carries» A-S4c1 — все шесть закрыты)
+//! - **Персист.** Session рестарт переживает: каждая state-mutating операция
+//!   идёт через `persist_after_op` → `mls_state_save_cas`, restore — на boot.
+//! - **Link.** Время жизни сессии синхронизировано с Link'ом
+//!   (`on_link_closed` → [`LinkClosedOutcome`]), а не «новый Link на каждый
+//!   handshake».
+//! - **N>2.** Групповой wire живёт в [`crate::group_session`]; здесь ровно
+//!   1:1, и это by design, а не отложенное.
+//! - **Несколько сессий на пира = rotate.** Established + новый
+//!   BUNDLE_REQUEST = rekey-слот (peer потерял MLS-state — при живом
 //!   snapshot'е он шёл бы restore-LR fast-path'ом, не BUNDLE). Rotate
 //!   завершается ТОЛЬКО валидным WELCOME (identity-binding); до того старая
 //!   сессия работает — спуф-bundle не сносит рабочую сессию (anti-DoS).
 //!   Параллельные сессии на НЕСКОЛЬКО устройств одного identity = MULTIDEV
 //!   (post-v1, отдельный identity-handoff design).
-//! - `[A-S4c2-auto-route]` — SendLxmf не auto-route'ит через ratchet;
-//!   `SendLxmfSecure` = explicit команда (zero regression).
-//! - `[A-S4c2-miss-resume]` — MISS-path для secure-сессий = honest Failed
-//!   (pathfinder-resume не подключён).
+//! - **Роутинг.** PQ-BODY-1 P1b: 1-1 `SendLxmf` (`channel_id_hex == None`)
+//!   перехватывается в `node_loop` и уезжает через secure-MLS — дефолт
+//!   флипнут, opportunistic-fallback'а для тела 1-1 нет (fail-closed).
+//!   `SendLxmfSecure` остался явной командой поверх уже Established сессии.
+//! - **MISS.** Pathfinder-resume подключён: PathRequest +
+//!   `pending_secure_establish`, возобновление по `AnnounceReceived`
+//!   (а не honest Failed, как планировалось изначально).
 
 use min_identity::ADDRESS_LEN;
 use min_packet::LINK_ID_LEN;
@@ -317,8 +323,8 @@ enum Entry {
         link_id: [u8; 16],
         /// Cached на момент Established; не используется напрямую (Token-wrap
         /// проходит через LinkRegistry::derived_key в caller'е), но
-        /// удерживается на carry [`A-S4c2-link-reuse`] (если в будущем
-        /// re-key потребует независимый key) — KISS.
+        /// удерживается на случай, если re-key когда-нибудь потребует
+        /// независимый key — KISS.
         #[allow(dead_code)]
         link_key: [u8; 64],
         /// Credential пира, зафиксированный identity-binding'ом на
@@ -333,8 +339,7 @@ enum Entry {
         /// `expected=persisted_version`; на успех — увеличивает.
         /// 0 = ещё не персистилось (после restore — > 0).
         persisted_version: u64,
-        /// `[A-S4c2-multiple-secure-per-peer]`: rotate-in-progress
-        /// (см. [`PendingRekey`]). `None` = штатный режим.
+        /// Rotate-in-progress (см. [`PendingRekey`]). `None` = штатный режим.
         rekey: Option<Box<PendingRekey>>,
         /// SIM-FIND-6: см. [`WelcomeRetx`]. `Some` только у initiator'а сразу
         /// после отправки WELCOME; сбрасывается первым входящим app-сообщением
@@ -704,7 +709,7 @@ impl RatchetRegistry {
                         self.link_to_dest.remove(&lid);
                     }
                 }
-                // [A-S4c2-multiple-secure-per-peer] rotate: Established +
+                // Rotate: Established +
                 // новый BUNDLE_REQUEST ⇒ peer потерял MLS-state (при живом
                 // snapshot'е он шёл бы restore-LR fast-path'ом). Открываем
                 // rekey-слот; старая сессия работает до валидного WELCOME
@@ -875,7 +880,7 @@ impl RatchetRegistry {
                         hex::encode(link_id)
                     ))
                 })?;
-                // [A-S4c2-multiple-secure-per-peer]: WELCOME завершает rotate,
+                // WELCOME завершает rotate,
                 // если на этом link'е ждёт rekey-слот Established-entry.
                 if matches!(
                     self.entries.get(&peer_dest),
@@ -946,7 +951,7 @@ impl RatchetRegistry {
         }
     }
 
-    /// [A-S4c2-multiple-secure-per-peer]: завершение rotate — WELCOME пришёл
+    /// Завершение rotate — WELCOME пришёл
     /// на link rekey-слота. Identity-binding прошёл ⇒ Established заменяется
     /// новой сессией (version-цепочка продолжается от store-row); не прошёл ⇒
     /// rekey-слот снят, СТАРАЯ сессия нетронута, `Err` (MITM-сигнал уходит в
@@ -3026,7 +3031,7 @@ mod tests {
         );
     }
 
-    // ---- [A-S4c2-multiple-secure-per-peer] rotate: хелперы + тесты ----
+    // ---- rotate (несколько сессий на пира): хелперы + тесты ----
 
     /// Сторона rotate-тестов: registry + identity + store.
     struct Side {

@@ -181,8 +181,9 @@ impl<O: ChannelOutlet> Channel<O> {
     /// WINDOW/WINDOW_MIN/WINDOW_MAX_SLOW/WINDOW_FLEXIBILITY.
     /// retry-policy по умолчанию = `FailMessageKeepLink` (решение
     /// пользователя 2026-05-17: messenger-UX, goal-референс Telegram —
-    /// **осознанная девиация от RNS** `TeardownLink`, см. IMPROVEMENTS
-    /// [RNS-C2-S2b-DEV]); python-паритет доступен через
+    /// **осознанная девиация от RNS** `TeardownLink`; обоснование лежало в
+    /// удалённом `IMPROVEMENTS.md`, достаётся через
+    /// `git show 69410cd^:IMPROVEMENTS.md`); python-паритет доступен через
     /// [`with_retry_policy`](Channel::with_retry_policy).
     pub fn new(outlet: O) -> Self {
         let slow = outlet.rtt() > RTT_SLOW;

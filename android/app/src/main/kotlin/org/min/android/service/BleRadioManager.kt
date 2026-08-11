@@ -46,7 +46,8 @@ import uniffi.min_ffi.NodeApi
  * Несущий шов (D1, arch-final.md:54): Rust владеет фрагментацией.
  * Kotlin = «тупое радио»: сырые GATT-чанки → [NodeApi.ingestBleChunk];
  * исходящие тянет long-poll'ом [NodeApi.recvBleOutbound] и пишет по
- * GATT. Пир ключуется 16-байтовым **identity-hash** (D2, НЕ MAC) —
+ * GATT. Пир ключуется **identity-hash** шириной `AddressWidth.BYTES`
+ * (= Rust `ADDRESS_LEN`, сегодня 24 байта; D2, НЕ MAC) —
  * MAC/RPA-ротация решается здесь, в Rust не протекает.
  *
  * Честная граница: runtime BLE-поведение (реальное радио) = S6

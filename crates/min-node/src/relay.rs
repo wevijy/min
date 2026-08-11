@@ -496,8 +496,8 @@ fn evict_oldest<K: Copy + Eq + std::hash::Hash, V>(
 /// Подготовить relayed-копию announce-пакета. Возвращает `None` если hops уже
 /// превышен (нужно drop).
 ///
-/// `our_transport_id` — наш long-term identity hash (16 байт), которым мы
-/// помечаем себя как промежуточный узел в HEADER_2.
+/// `our_transport_id` — наш long-term identity hash (`ADDRESS_LEN` = 24 байта,
+/// см. сигнатуру), которым мы помечаем себя как промежуточный узел в HEADER_2.
 pub fn prepare_relayed_announce(
     src: &AnnouncePacket,
     our_transport_id: [u8; ADDRESS_LEN],

@@ -362,7 +362,7 @@ pub struct PropagationConfig {
     /// **Нода:** потолок на ОДНОГО получателя. Флуд в один адрес вытесняет
     /// только его собственную очередь, а не чужие. У LXMF такого нет.
     pub max_queue_bytes_per_dest: i64,
-    /// Hex (32 симв = 16 байт) destination-hash propagation-ноды, КУДА
+    /// Hex (48 симв = `ADDRESS_LEN` = 24 байта) destination-hash propagation-ноды, КУДА
     /// клиент пушит LXMF для оффлайн-получателя (Шаг 4.5 Phase 3 client-side).
     /// `None` = клиент не использует propagation (fail как раньше).
     pub node_dest_hex: Option<String>,

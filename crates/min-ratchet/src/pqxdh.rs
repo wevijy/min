@@ -550,7 +550,7 @@ mod tests {
 
     #[test]
     fn full_handshake_via_wire_bytes() {
-        // Эмпирическое закрытие carry [A-S2-wire-bytes]: handshake-стороны
+        // Эмпирическое доказательство: handshake-стороны
         // могут обмениваться только wire-байтами и всё равно получают
         // совпадающий 32-байтный hybrid-secret.
         let (eph, bundle) = initiator_start();

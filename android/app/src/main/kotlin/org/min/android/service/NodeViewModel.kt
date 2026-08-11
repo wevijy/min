@@ -223,9 +223,9 @@ data class NodeUiState(
      */
     val groupMemberInviteFailed: Map<String, Set<String>> = emptyMap(),
     /**
-     * GROUP-FS F11-S5: group-id-hex → live список сообщений (mirror
-     * channelPosts). Без cross-restart persist (carry — group_history
-     * FFI, advisor flagged для S5+). Reducer GroupMessageReceived
+     * GROUP-FS F11-S5: group-id-hex → список сообщений (mirror
+     * channelPosts). Cross-restart persist есть — гидрируется `groupHistory`
+     * FFI поверх `group_inbox`. Reducer GroupMessageReceived
      * аппендит входящие; send-side добавляет local-echo синхронно.
      */
     val groupMessages: Map<String, List<GroupMsg>> = emptyMap(),
@@ -670,8 +670,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * F10 S2: занести `member_dest_hash` в admin-block-set группы. Любой
      * последующий `addGroupMember(gid, member)` отбрасывается на send-side
      * (GroupMemberBlockedReject) + входящий kp_req от member силент-drop'нут.
-     * Carry [F10-admin-block-sync]: блок per-node-local; для group-synced
-     * варианта понадобится `min:mls_block` wire-ext (mirror `min:mls_left`).
+     * Блок НЕ per-node-local: GROUP-ROLES S6c рассылает действие signed
+     * `min:member_block`'ом и сводит копии per-target LWW-регистром.
      */
     fun blockGroupMember(groupIdHex: String, memberDestHashHex: String) {
         val nodeApi = getApplication<MinApp>().nodeApi
@@ -1708,9 +1708,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * GROUP-remove-wire S3: owner посылает исключённому member'у сигнал
-     * «ты удалён из roster R» ПОСЛЕ локального roster_remove_member.
-     * HIT-only; carry [GROUP-remove-wire-fanout] для уведомления остальных.
+     * GROUP-remove-wire S3: owner посылает сигнал «member M удалён из
+     * roster R» ПОСЛЕ локального roster_remove_member. Ядро шлёт две
+     * нотификации: исключённому (HIT-only) и fan-out'ом остальным членам
+     * по roster'у (`ROSTER-REMOVE-NO-FANOUT` закрыт).
      */
     fun sendRosterRemove(
         memberHashHex: String,

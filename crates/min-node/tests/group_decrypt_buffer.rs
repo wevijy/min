@@ -1,6 +1,6 @@
 //! GROUP-FS F6 S3 integration: app-msg-before-commit ordering.
 //!
-//! Сценарий (closes carry `[F5-decrypt-retry-queue]`): на mesh-релее
+//! Сценарий (retry-очередь decrypt'а): на mesh-релее
 //! Bob получает Carol'in app-msg (epoch=2) РАНЬШЕ Alice'ового Commit
 //! (epoch=1→2). Bob'ова сессия ещё на epoch=1, decrypt падает.
 //! Buffer хранит ct; после `apply_commit` flush повторяет decrypt

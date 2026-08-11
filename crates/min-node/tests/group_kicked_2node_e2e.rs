@@ -14,9 +14,9 @@
 //!    - row.blob.is_empty() == true (tombstone).
 //!    - row.previous_membership == true (sticky F9-S1).
 //!
-//! Carry `[F9-kicked-sender-must-be-owner]`: production-grade проверка
-//! sender==owner отложена (сейчас любой verified-member может ложно
-//! «kick'нуть» — defense-in-depth для future-work).
+//! Проверка «sender == owner» сделана (SEC-1 P1): `mls_kicked` не от
+//! owner'а дропается, legacy-entry без зафиксированного owner'а — тоже
+//! (fail-closed). Forge-ветки покрыты `mls_kicked_owner_check.rs`.
 
 use std::time::Duration;
 

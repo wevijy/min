@@ -22,7 +22,7 @@
 //! compress` level-9 доказана ЭМПИРИЧЕСКИ golden-red-line (6/6 incl.
 //! empty-stream). Гарантия = «порт + golden-gate» (не «буквально та
 //! же C»); риск низкий, hardening-рычаг (version-pin + расширение
-//! golden-корпуса) документирован как carry [RNS-C2-S4a]. User-
+//! golden-корпуса) — `RNS-C2-S4a-BZ2-PIN` в §Open backlog. User-
 //! решение 2026-05-17: оставить pure-Rust (ноль C/NDK для Android).
 
 use std::collections::VecDeque;

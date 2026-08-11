@@ -30,15 +30,19 @@
 //! - **`0x03` WELCOME** — Alice → Bob:
 //!   `subtype(1) | welcome_len(4 BE) | welcome(N)`.
 //!
-//! ## Carries (зафиксированы заранее, для A-S4c2/A-S4d wiring)
-//! - `[A-S4c-concurrent-init]` — оба пира initiate одновременно ⇒ tiebreak
-//!   `lower dest_hash wins` решается на уровне min-node (не здесь).
-//! - `[A-S4c-handshake-timeout]` — `Pending(...)` без прогресса >30s
-//!   дропается; TTL/GC в min-node.
-//! - `[A-S4c-link-reuse]` — каждый handshake = новый Link (KISS).
-//! - `[A-S4c-replay-kp]` — KeyPackage one-shot; replayed KP openmls
-//!   отвергнет на `validate`.
-//! - `[A-S4-group-wire]` — N>2 handshake distribution = отдельный slice.
+//! ## Что делает НЕ этот модуль (всё поставлено, ссылки — куда смотреть)
+//! - **Встречная инициация.** Оба пира initiate одновременно ⇒ tiebreak
+//!   `lower dest_hash wins`; живёт в `min-node` (`ratchet_session`).
+//! - **Timeout.** `Pending(...)` без прогресса дропается по
+//!   `RATCHET_PENDING_TTL` (30 с) в `RatchetRegistry::gc_expired`.
+//! - **Link.** Время жизни сессии синхронизировано с Link'ом там же
+//!   (`on_link_closed`), а не «новый Link на каждый handshake».
+//! - **N>2.** Групповой wire — `min-node::group_session` поверх
+//!   `Session::create_group`/`join_from_welcome`.
+//!
+//! ⚠️ Одноразовость KeyPackage'а обеспечивает НЕ `KeyPackageIn::validate`
+//! (replay он не отслеживает), а потребление приватной половины init-key
+//! при `into_group`.
 
 use crate::pqxdh::{
     initiator_finish, initiator_start, responder_complete, InitiatorBundle, InitiatorEphemeral,

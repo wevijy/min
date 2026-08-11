@@ -13,7 +13,8 @@ package org.min.android.service
  * не падает — проверяется отдельно `dumpsys`/no-crash).
  *
  * Семантика «при reconnect» из спеки реализована как **missed-while-
- * backgrounded** (counter-argument в `IMPROVEMENTS` §6 [MSGR-NOTIFY]):
+ * backgrounded** (counter-argument лежал в удалённом `IMPROVEMENTS.md` §6,
+ * достаётся через `git show 69410cd^:IMPROVEMENTS.md`):
  * shipped-архитектура FGS-always-online ⇒ строгий offline→online редок и
  * пропускал бы доминирующий кейс; LXMF без node-side store-and-forward ⇒
  * сообщения не приходят burst'ом. Сброс — при возврате в foreground.
