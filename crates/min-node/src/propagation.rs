@@ -25,6 +25,182 @@
 use min_identity::ADDRESS_LEN;
 use min_store::Store;
 
+/// `PKT-F10b-UPLOAD-REJECT-SILENT`: context Link-пакета, которым нода
+/// **называет клиенту причину отказа в заливке**.
+///
+/// **Почему отдельный пакет, а не RESPONSE.** У заливки нет REQUEST'а: конверт
+/// приезжает сырым link-data либо Resource'ом, `request_id` взять неоткуда, и
+/// механизм `/get` ([`crate::propagation_sync::SyncResponse`]) здесь
+/// неприменим целиком — не «не хватает варианта в енуме», а нет канала.
+/// LXMF решает это ровно так же — **отдельным пакетом поверх того же Link'а**:
+/// `reject_data = msgpack.packb([LXMPeer.ERROR_INVALID_STAMP]);
+/// RNS.Packet(packet.link, reject_data).send()` (`LXMRouter.py:2136-2138`), а
+/// клиент разбирает его отдельным callback'ом
+/// `propagation_transfer_signalling_packet` (`LXMRouter.py:2498-2511`).
+/// Единственное расхождение с референсом — тело: у нас два байта вместо
+/// msgpack-списка, потому что msgpack на wire мы не носим нигде, кроме
+/// REQUEST/RESPONSE.
+///
+/// Байт `0x12` — следующий свободный Min-extension рядом с
+/// `min_packet::CONTEXT_RATCHET` (`0x10`) и `CONTEXT_PQ_BUNDLE_REQ` (`0x11`):
+/// вне Resource `0x01–0x07`, REQUEST/RESPONSE `0x09/0x0A`, Channel `0x0E`,
+/// RNS `0xFA–0xFE`. Демукс идёт по КОНТЕКСТУ, а не по первому байту тела —
+/// иначе повторился бы `BUG-ENVELOPE-PREFIX-COLLISION`.
+///
+/// Константа живёт здесь, а не в `min-packet`, вместе с кодеком тела: она
+/// не часть Reticulum-формата, а часть propagation-протокола (как
+/// `PROP_SYNC_V1` у `/get`). Уникальность байта держит тест
+/// `reject_context_collides_with_nothing_the_link_dispatch_knows`.
+pub const PROPAGATION_REJECT_CONTEXT: u8 = 0x12;
+
+/// Версия тела reject-пакета — тот же приём, что у `/get`
+/// (`propagation_sync::PROP_SYNC_V1`): один байт впереди, чтобы
+/// вторая версия формата отличалась от первой не по длине.
+const PROP_REJECT_V1: u8 = 0x01;
+
+/// Длина тела reject-пакета: версия + код.
+const PROP_REJECT_LEN: usize = 2;
+
+/// `PKT-F10b-UPLOAD-REJECT-SILENT`: за что нода отвергла заливку.
+///
+/// Числа — те же, что у LXMF (`LXMPeer.py:24-30`), по той же причине, что и у
+/// [`crate::propagation_sync::SyncStatus`]: при расхождении реализаций один и
+/// тот же отказ читался бы двумя разными кодами, а сверять их было бы не с чем.
+/// Портированы ровно те два, которые нода умеет вынести, — `ERROR_INVALID_DATA`
+/// и `ERROR_INVALID_STAMP`; `ERROR_THROTTLED` (`0xF6`) требует
+/// `throttled_peers` (`LXMRouter.py:60,2280-2286`), которых у нас нет, и
+/// заводить код без механизма значило бы обещать поведение, которого нет.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadReject {
+    /// Байты не разобрались как конверт. `LXMPeer.ERROR_INVALID_DATA`.
+    InvalidData,
+    /// Конверт без валидного envelope-штампа, а оператор работу требует.
+    /// `LXMPeer.ERROR_INVALID_STAMP` — тот самый код, которым LXMF отвергает
+    /// неоплаченную заливку (`LXMRouter.py:2137`).
+    InvalidStamp,
+}
+
+impl UploadReject {
+    pub fn to_byte(self) -> u8 {
+        match self {
+            UploadReject::InvalidData => 0xF4,
+            UploadReject::InvalidStamp => 0xF5,
+        }
+    }
+
+    pub fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0xF4 => Some(UploadReject::InvalidData),
+            0xF5 => Some(UploadReject::InvalidStamp),
+            _ => None,
+        }
+    }
+
+    /// Причина в том виде, в каком её увидит пользователь
+    /// (`SendStatus::Failed { reason }` → FFI → UI). Строки — контракт с
+    /// Kotlin ровно в той же мере, что и у `PropagationSyncStatus`: менять их
+    /// нельзя, не поправив UI. Ради этого различения задача и существует —
+    /// «не оплачено» обязано читаться иначе, чем «не долетело».
+    pub fn reason(self) -> &'static str {
+        match self {
+            UploadReject::InvalidData => "propagation node rejected the upload: malformed envelope",
+            UploadReject::InvalidStamp => {
+                "propagation node rejected the upload: envelope stamp not paid"
+            }
+        }
+    }
+}
+
+/// Тело reject-пакета: `[версия, код]`.
+pub fn encode_upload_reject(reject: UploadReject) -> [u8; PROP_REJECT_LEN] {
+    [PROP_REJECT_V1, reject.to_byte()]
+}
+
+/// Разобрать тело reject-пакета. `None` — чужая версия либо незнакомый код:
+/// молчаливо игнорируем, потому что выдумать за отправителя причину нельзя.
+pub fn decode_upload_reject(buf: &[u8]) -> Option<UploadReject> {
+    if buf.len() != PROP_REJECT_LEN || buf[0] != PROP_REJECT_V1 {
+        return None;
+    }
+    UploadReject::from_byte(buf[1])
+}
+
+/// Собрать reject-пакет поверх живого Link'а (зеркало
+/// `crate::link_state::build_response_packet`, но со своим context'ом и
+/// телом). Живёт рядом с кодеком, а не в `link_state`, по той же причине, что
+/// и [`PROPAGATION_REJECT_CONTEXT`].
+///
+/// `dir` — `tx_dir` ОТПРАВИТЕЛЯ: отказ шлёт нода, то есть в живой сцене
+/// responder, но роль остаётся параметром — Link к ноде поднимает клиент, и
+/// закладываться на это здесь нечем.
+pub fn build_upload_reject_packet(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    derived_key: &[u8; 64],
+    dir: u8,
+    reject: UploadReject,
+) -> min_packet::DataPacket {
+    let plain = encode_upload_reject(reject);
+    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &plain);
+    min_packet::DataPacket::new_for_link(link_id, cipher, PROPAGATION_REJECT_CONTEXT)
+}
+
+/// Исход приёма одного конверта на ноде.
+///
+/// Раньше здесь был `bool`, и он схлопывал ТРИ разных исхода в одно значение:
+/// новый конверт (`true`), дубликат и отказ (оба `false`). Пока значение уходило
+/// в `tracing`, разница ничего не стоила; как только по нему надо отвечать
+/// клиенту, она становится решающей — послать отказ на дубликат значит
+/// отвергнуть заливку, которая на самом деле уже принята.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IngestOutcome {
+    /// Конверт лёг в очередь.
+    ///
+    /// ⚠️ «Лёг» ≠ «лежит»: следом отрабатывают потолки очереди, и вытеснение
+    /// считает вес `max(возраст_в_четвертях_недели, 1) × размер`
+    /// (`min-store::propagation::evict_heaviest`). У свежей строки возраст
+    /// зажат единицей, поэтому крупный конверт может перевесить старую мелочь
+    /// и быть удалён тем же вызовом, что его принял. Отказом это не считается
+    /// и клиенту не сообщается — кода «не влез» в `LXMPeer.py:24-30` нет, а
+    /// выдумывать его в рамках этой правки не за что. Названный carry:
+    /// вытеснение сразу после приёма — тихая потеря, и лечится она вместе с
+    /// **G4** (лимиты передачи), а не здесь.
+    Stored,
+    /// Конверт уже лежал (captured-replay либо честный повтор клиента).
+    /// **Не отказ:** для заливающего исход тот же, что `Stored`.
+    Duplicate,
+    /// Отказ с названной причиной — она едет клиенту reject-пакетом.
+    Rejected(UploadReject),
+    /// Сбой на стороне ноды (запись в очередь не удалась). Кода для этого в
+    /// `LXMPeer.py:24-30` нет, и выдумывать его в рамках этой правки не за что:
+    /// названный отказ терминален (повтор той же заливки отвергнут так же), а
+    /// сбой хранилища — нет, его правильный исход именно повтор.
+    ///
+    /// ⚠️ **Но тишина здесь сегодня читается не как «повтори».** На живом
+    /// Resource-пути клиент уже получил транспортный Resource-proof ноды и по
+    /// нему пометил строку доставленной (`node.rs`, арм `r.delivered` →
+    /// `outbox_mark_delivered`). Значит при упавшей вставке отправитель видит
+    /// «доставлено» и не повторит никогда. Названный carry: пока заливка
+    /// книжится `Delivered` по транспортному proof'у, ЛЮБОЕ молчание ноды
+    /// читается как успех, и никакой код отказа этого не лечит — лечится это
+    /// там, где книжится `Delivered`.
+    NodeFault,
+}
+
+impl IngestOutcome {
+    /// Принят ли конверт (новый или дубль) — то, что раньше значило `true`.
+    pub fn accepted(self) -> bool {
+        matches!(self, IngestOutcome::Stored | IngestOutcome::Duplicate)
+    }
+
+    /// Причина отказа, если её надо назвать клиенту.
+    pub fn reject(self) -> Option<UploadReject> {
+        match self {
+            IngestOutcome::Rejected(r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
 /// Политика приёма на propagation-ноде (`PKT-F10b`). Собирается из
 /// `config.propagation` + того, что известно про КОНКРЕТНОГО загружающего.
 #[derive(Debug, Clone, Copy)]
@@ -102,7 +278,9 @@ impl PropagationGate {
 /// C-S2 SEC-3: сохранить propagation envelope в очередь opaque (без decrypt'а).
 /// `tid` детерминирован = первые 16B SHA-256(envelope) → дубликаты
 /// (captured-replay) дедупятся на propagation-уровне.
-/// Возвращает `true` при insert, `false` при отказе или дубле.
+///
+/// Возвращает [`IngestOutcome`], а не `bool`: у отказа теперь есть адресат
+/// (`PKT-F10b-UPLOAD-REJECT-SILENT`), и «дубликат» с «не оплачено» разъезжаются.
 ///
 /// Порядок проверок — от дешёвых к дорогим: разбор заголовка (микросекунды) →
 /// оплата (один workblock, единицы мс) → запись. Обратный порядок дал бы
@@ -112,7 +290,7 @@ pub fn ingest_propagation_envelope(
     envelope_bytes: &[u8],
     now_ms: i64,
     policy: IngestPolicy,
-) -> bool {
+) -> IngestOutcome {
     use min_crypto::propagation::parse_envelope_outer;
     use sha2::{Digest, Sha256};
 
@@ -120,7 +298,7 @@ pub fn ingest_propagation_envelope(
         Ok(o) => o,
         Err(e) => {
             tracing::warn!(error = ?e, "propagation envelope parse_outer failed");
-            return false;
+            return IngestOutcome::Rejected(UploadReject::InvalidData);
         }
     };
 
@@ -133,7 +311,7 @@ pub fn ingest_propagation_envelope(
             cost = policy.stamp_cost,
             "propagation ingest: конверт без валидного envelope-штампа — drop (PKT-F10b)"
         );
-        return false;
+        return IngestOutcome::Rejected(UploadReject::InvalidStamp);
     }
 
     let hash = Sha256::digest(envelope_bytes);
@@ -144,7 +322,7 @@ pub fn ingest_propagation_envelope(
         Ok(stored) => stored,
         Err(e) => {
             tracing::warn!(error = %e, "propagation_store (envelope) failed");
-            return false;
+            return IngestOutcome::NodeFault;
         }
     };
 
@@ -164,7 +342,11 @@ pub fn ingest_propagation_envelope(
             Err(e) => tracing::warn!(error = %e, "propagation_evict_to_fit failed"),
         }
     }
-    stored
+    if stored {
+        IngestOutcome::Stored
+    } else {
+        IngestOutcome::Duplicate
+    }
 }
 
 /// Сохранить пачку сырых LXMF wire-сообщений в propagation-очередь.
@@ -396,9 +578,10 @@ mod ingest_policy_tests {
         let envelope = unstamped_envelope(&bob, dest, b"free ride");
         let gate = PropagationGate::from_config(&enforcing_config());
 
-        assert!(
-            !ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
-            "ver=3 от незнакомца = вход без оплаты"
+        assert_eq!(
+            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            IngestOutcome::Rejected(UploadReject::InvalidStamp),
+            "ver=3 от незнакомца = вход без оплаты, и причина названа"
         );
         assert!(store.propagation_list_for_dest(&dest).unwrap().is_empty());
     }
@@ -410,12 +593,10 @@ mod ingest_policy_tests {
         let envelope = stamped_envelope(&bob, dest, b"paid up", COST);
         let gate = PropagationGate::from_config(&enforcing_config());
 
-        assert!(ingest_propagation_envelope(
-            &store,
-            &envelope,
-            1000,
-            gate.anonymous()
-        ));
+        assert_eq!(
+            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            IngestOutcome::Stored
+        );
         let q = store.propagation_list_for_dest(&dest).unwrap();
         assert_eq!(q.len(), 1);
         assert_eq!(
@@ -438,12 +619,10 @@ mod ingest_policy_tests {
             ..Default::default()
         });
 
-        assert!(!ingest_propagation_envelope(
-            &store,
-            &envelope,
-            1000,
-            gate.anonymous()
-        ));
+        assert_eq!(
+            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            IngestOutcome::Rejected(UploadReject::InvalidStamp)
+        );
     }
 
     /// Оператор впустил конкретный ключ ⇒ его `ver=3` принимается. Именно
@@ -464,8 +643,9 @@ mod ingest_policy_tests {
             ..enforcing_config()
         });
 
-        assert!(
+        assert_eq!(
             ingest_propagation_envelope(&store, &envelope, 1000, gate.for_uploader(Some(pubkey64))),
+            IngestOutcome::Stored,
             "впущенный оператором грузит без работы"
         );
         assert_eq!(store.propagation_list_for_dest(&dest).unwrap().len(), 1);
@@ -482,12 +662,15 @@ mod ingest_policy_tests {
         let stranger = PrivateIdentity::generate();
         let gate = PropagationGate::from_config(&enforcing_config());
 
-        assert!(!ingest_propagation_envelope(
-            &store,
-            &envelope,
-            1000,
-            gate.for_uploader(Some(stranger.public_bytes()))
-        ));
+        assert_eq!(
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                gate.for_uploader(Some(stranger.public_bytes()))
+            ),
+            IngestOutcome::Rejected(UploadReject::InvalidStamp)
+        );
     }
 
     /// `enforce_stamps = false` — нода без анти-спама. Валидная конфигурация
@@ -502,12 +685,10 @@ mod ingest_policy_tests {
             ..Default::default()
         });
 
-        assert!(ingest_propagation_envelope(
-            &store,
-            &envelope,
-            1000,
-            gate.anonymous()
-        ));
+        assert_eq!(
+            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            IngestOutcome::Stored
+        );
     }
 
     /// Потолок применяется на самом ingest'е, а не только по таймеру: иначе
@@ -542,6 +723,129 @@ mod ingest_policy_tests {
         assert!(
             !store.propagation_list_for_dest(&dest).unwrap().is_empty(),
             "вытеснение не должно опустошать очередь целиком"
+        );
+    }
+
+    /// Повторная заливка того же конверта — **не отказ**. До разложения `bool`
+    /// оба исхода были `false`, и сигнализация отвергала бы каждую честную
+    /// ретрансмиссию клиента, который просто не дождался proof'а.
+    #[test]
+    fn a_repeated_upload_is_a_duplicate_and_never_a_refusal() {
+        let store = Store::open_in_memory().unwrap();
+        let (bob, dest, _ek) = recipient();
+        let envelope = stamped_envelope(&bob, dest, b"sent twice", COST);
+        let gate = PropagationGate::from_config(&enforcing_config());
+
+        assert_eq!(
+            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            IngestOutcome::Stored
+        );
+        let second = ingest_propagation_envelope(&store, &envelope, 1001, gate.anonymous());
+        assert_eq!(second, IngestOutcome::Duplicate);
+        assert!(second.accepted(), "дубликат принят, а не отвергнут");
+        assert_eq!(second.reject(), None, "дубликату отказывать не за что");
+        assert_eq!(store.propagation_list_for_dest(&dest).unwrap().len(), 1);
+    }
+
+    /// Мусор вместо конверта — тоже названный отказ, но другим кодом: клиент
+    /// должен отличать «твои байты не конверт» от «твой конверт не оплачен».
+    #[test]
+    fn bytes_that_are_not_an_envelope_are_refused_as_invalid_data() {
+        let store = Store::open_in_memory().unwrap();
+        let gate = PropagationGate::from_config(&enforcing_config());
+        assert_eq!(
+            ingest_propagation_envelope(&store, &[0xC0, 0x00, 0x01], 1000, gate.anonymous()),
+            IngestOutcome::Rejected(UploadReject::InvalidData)
+        );
+    }
+}
+
+/// `PKT-F10b-UPLOAD-REJECT-SILENT`: кодек сигнала отказа в заливке.
+#[cfg(test)]
+mod upload_reject_tests {
+    use super::*;
+
+    /// Числа сверены с `LXMPeer.py:24-30` — не «какие-то два свободных байта».
+    #[test]
+    fn reject_codes_are_the_same_numbers_lxmf_uses() {
+        assert_eq!(UploadReject::InvalidData.to_byte(), 0xF4);
+        assert_eq!(UploadReject::InvalidStamp.to_byte(), 0xF5);
+        assert_eq!(
+            UploadReject::from_byte(0xF4),
+            Some(UploadReject::InvalidData)
+        );
+        assert_eq!(
+            UploadReject::from_byte(0xF5),
+            Some(UploadReject::InvalidStamp)
+        );
+        // `ERROR_THROTTLED` не портирован — механизма нет, и код не принимаем.
+        assert_eq!(UploadReject::from_byte(0xF6), None);
+    }
+
+    #[test]
+    fn reject_body_is_version_then_code_and_round_trips() {
+        assert_eq!(
+            encode_upload_reject(UploadReject::InvalidStamp),
+            [0x01, 0xF5]
+        );
+        assert_eq!(
+            decode_upload_reject(&[0x01, 0xF5]),
+            Some(UploadReject::InvalidStamp)
+        );
+        // Чужая версия / чужая длина / незнакомый код — молчим, а не гадаем.
+        assert_eq!(decode_upload_reject(&[0x02, 0xF5]), None);
+        assert_eq!(decode_upload_reject(&[0x01, 0xF5, 0x00]), None);
+        assert_eq!(decode_upload_reject(&[0x01]), None);
+        assert_eq!(decode_upload_reject(&[0x01, 0x00]), None);
+    }
+
+    /// Контрольная рука к выбору байта `0x12`: он обязан не совпасть ни с одним
+    /// контекстом, который разбирает `handlers::handle_incoming_link_data`, —
+    /// иначе отказ уехал бы в чужую ветку демукса.
+    #[test]
+    fn reject_context_collides_with_nothing_the_link_dispatch_knows() {
+        let known = [
+            min_packet::CONTEXT_NONE,
+            min_packet::CONTEXT_RATCHET,
+            min_packet::CONTEXT_PQ_BUNDLE_REQ,
+            min_packet::CONTEXT_KEEPALIVE,
+            min_packet::CONTEXT_LINKCLOSE,
+            min_packet::LRRTT_CONTEXT,
+            min_packet::identify::LINKIDENTIFY_CONTEXT,
+            min_packet::request::REQUEST_CONTEXT,
+            min_packet::request::RESPONSE_CONTEXT,
+            min_packet::channel::CHANNEL_CONTEXT,
+        ];
+        assert!(!known.contains(&PROPAGATION_REJECT_CONTEXT));
+        // Resource-диапазон разбирается раньше демукса — по `is_resource_context`.
+        assert!(!crate::resource_session::is_resource_context(
+            PROPAGATION_REJECT_CONTEXT
+        ));
+    }
+
+    /// Пакет обязан быть читаем ровно тем же `open_link`, которым его прочтёт
+    /// клиент, — и в противоположном направлении (`dir` отправителя).
+    #[test]
+    fn reject_packet_opens_with_the_peers_directional_key() {
+        let link_id = [0x7Au8; min_packet::LINK_ID_LEN];
+        let dk = [0x5Cu8; 64];
+        let pkt = build_upload_reject_packet(
+            link_id,
+            &dk,
+            min_crypto::LINK_DIR_RESPONDER,
+            UploadReject::InvalidStamp,
+        );
+        assert_eq!(pkt.context, PROPAGATION_REJECT_CONTEXT);
+        let (_flags, plain) = min_crypto::open_link(
+            &dk,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            &pkt.encrypted_token,
+        )
+        .expect("клиент открывает отказ ключом того же Link'а");
+        assert_eq!(
+            decode_upload_reject(&plain),
+            Some(UploadReject::InvalidStamp)
         );
     }
 }
