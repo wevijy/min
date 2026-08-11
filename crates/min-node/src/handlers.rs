@@ -842,15 +842,18 @@ pub struct LinkDataOutcome {
     /// `request_id` с ожидаемым обязан `node_loop`: реестр незакрытых запросов
     /// (вместе с их таймаутом) живёт у него.
     pub response: Option<([u8; 16], min_packet::request::Response)>,
-    /// `PKT-F10b-UPLOAD-REJECT-SILENT` (**нода**): заливку по этому Link'у
-    /// отвергли, и причину надо назвать заливающему. Пакет собирает и шлёт
-    /// `node_loop` (`crate::propagation::build_upload_reject_packet`).
-    pub upload_reject: Option<([u8; 16], crate::propagation::UploadReject)>,
-    /// `PKT-F10b-UPLOAD-REJECT-SILENT` (**клиент**): нода назвала причину
-    /// отказа в НАШЕЙ заливке по этому Link'у. Отдельное поле от
-    /// [`Self::upload_reject`]: одно значит «мы отказали», другое — «отказали
-    /// нам», и на одном Link'е обе стороны в принципе возможны.
-    pub upload_rejected: Option<([u8; 16], crate::propagation::UploadReject)>,
+    /// `PKT-F10b` + `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF` (**нода**):
+    /// исход заливки по этому Link'у, который надо назвать заливающему. Пакет
+    /// собирает и шлёт `node_loop`
+    /// (`crate::propagation::build_upload_verdict_packet`).
+    pub upload_verdict_out: Option<([u8; 16], crate::propagation::UploadVerdict)>,
+    /// То же, но (**клиент**): нода вынесла вердикт по НАШЕЙ заливке на этом
+    /// Link'е. Отдельное поле от [`Self::upload_verdict_out`]: одно значит «мы
+    /// ответили», другое — «ответили нам», и на одном Link'е обе стороны в
+    /// принципе возможны.
+    ///
+    /// Оба поля раньше несли только отказ, потому что успех был молчаливым.
+    pub upload_verdict_in: Option<([u8; 16], crate::propagation::UploadVerdict)>,
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
@@ -1068,8 +1071,9 @@ pub fn handle_incoming_link_data(
                     // Кто заливает — знает только реестр сессий: `LINKIDENTIFY`
                     // по этому же Link'у мог назвать ключ загружающего.
                     let policy = gate.for_uploader(registry.verified_identity(&link_id));
-                    outcome.upload_reject = handle_propagation_data(&plain, store, now_ms, policy)
-                        .map(|reject| (link_id, reject));
+                    outcome.upload_verdict_out =
+                        handle_propagation_data(&plain, store, now_ms, policy)
+                            .map(|verdict| (link_id, verdict));
                 }
                 _ => {
                     // SEC-7: plaintext payload не в release-логи (≥INFO).
@@ -1081,26 +1085,32 @@ pub fn handle_incoming_link_data(
                 }
             }
         }
-        crate::propagation::PROPAGATION_REJECT_CONTEXT => {
-            // `PKT-F10b-UPLOAD-REJECT-SILENT` (клиентская половина): нода
-            // назвала причину, по которой наш конверт не принят. Mirror
-            // `LXMRouter.propagation_transfer_signalling_packet`
+        crate::propagation::PROPAGATION_VERDICT_CONTEXT => {
+            // `PKT-F10b-UPLOAD-REJECT-SILENT` + `PROP-UPLOAD-DELIVERED-ON-
+            // TRANSPORT-PROOF` (клиентская половина): нода назвала исход нашей
+            // заливки. Mirror `LXMRouter.propagation_transfer_signalling_packet`
             // (`LXMRouter.py:2498-2511`). Решение по строке очереди принимает
             // `node_loop` — здесь только разбор.
             registry.note_inbound(&link_id, now);
-            match crate::propagation::decode_upload_reject(&plain) {
-                Some(reject) => {
-                    warn!(
-                        link_id = %hex::encode(link_id),
-                        code = format!("0x{:02X}", reject.to_byte()),
-                        "propagation-нода отвергла нашу заливку"
-                    );
-                    outcome.upload_rejected = Some((link_id, reject));
+            match crate::propagation::decode_upload_verdict(&plain) {
+                Some(verdict) => {
+                    match verdict {
+                        crate::propagation::UploadVerdict::Accepted => info!(
+                            link_id = %hex::encode(link_id),
+                            "propagation-нода приняла нашу заливку на хранение"
+                        ),
+                        crate::propagation::UploadVerdict::Rejected(reject) => warn!(
+                            link_id = %hex::encode(link_id),
+                            code = format!("0x{:02X}", reject.to_byte()),
+                            "propagation-нода отвергла нашу заливку"
+                        ),
+                    }
+                    outcome.upload_verdict_in = Some((link_id, verdict));
                 }
                 None => warn!(
                     link_id = %hex::encode(link_id),
                     len = plain.len(),
-                    "upload-reject с неразобранным телом, игнор"
+                    "upload-verdict с неразобранным телом, игнор"
                 ),
             }
         }
@@ -1160,15 +1170,16 @@ pub fn handle_incoming_link_data(
 /// «этот загружающий уже впущен оператором», потому что знает его только
 /// вызывающий: имя доказывается `LINKIDENTIFY` по тому же Link'у.
 ///
-/// `PKT-F10b-UPLOAD-REJECT-SILENT`: возвращает причину отказа, если её надо
-/// назвать заливающему. Пакет строит `node_loop` — у него transport и роль
-/// сессии, а у этой функции нет ни того, ни другого.
+/// Возвращает исход, который надо назвать заливающему. Пакет строит `node_loop`
+/// — у него transport и роль сессии, а у этой функции нет ни того, ни другого.
+/// `None` = отвечать нечего (не наша заливка либо сбой хранилища, который
+/// клиент обязан прочитать как «повтори», а не как исход).
 fn handle_propagation_data(
     plain: &[u8],
     store: Option<&min_store::Store>,
     now_ms: i64,
     policy: crate::propagation::IngestPolicy,
-) -> Option<crate::propagation::UploadReject> {
+) -> Option<crate::propagation::UploadVerdict> {
     let Some(store) = store else {
         warn!("propagation link-data без store — drop");
         return None;
@@ -1180,13 +1191,15 @@ fn handle_propagation_data(
     if min_crypto::propagation::parse_envelope_outer(plain).is_ok() {
         let outcome = crate::propagation::ingest_propagation_envelope(store, plain, now_ms, policy);
         tracing::debug!(?outcome, "Link-propagation envelope ingested (opaque)");
-        outcome.reject()
+        outcome.verdict()
     } else if prefix_match {
         warn!("Link-propagation: 0xC0 не разобрался как конверт (legacy batch / сожжённый ver) — drop");
         // Байты пришли по Link'у, значит отвечать ЕСТЬ куда: это заливка,
         // просто негодная. Молчание здесь было бы тем же дефектом, что и на
         // неоплаченном конверте.
-        Some(crate::propagation::UploadReject::InvalidData)
+        Some(crate::propagation::UploadVerdict::Rejected(
+            crate::propagation::UploadReject::InvalidData,
+        ))
     } else {
         warn!("Link-propagation: неизвестный dispatch-префикс, drop");
         // А это уже не заливка вовсе — отвечать «твой конверт негоден» на

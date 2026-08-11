@@ -25,8 +25,15 @@
 use min_identity::ADDRESS_LEN;
 use min_store::Store;
 
-/// `PKT-F10b-UPLOAD-REJECT-SILENT`: context Link-пакета, которым нода
-/// **называет клиенту причину отказа в заливке**.
+/// `PKT-F10b-UPLOAD-REJECT-SILENT` + `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`:
+/// context Link-пакета, которым нода **называет клиенту исход заливки**.
+///
+/// Изначально канал был односторонним — только отказ, — и успех сигнализировался
+/// молчанием. Пока клиент книжил `Delivered` по транспортному Resource-proof'у,
+/// это было незаметно; как только книжка перестаёт врать, молчание становится
+/// неотличимо от `IngestOutcome::NodeFault`, и заливку нечем завершить: строка
+/// висела бы `in_flight` до TTL, а потом читалась бы «не доставлено» на
+/// успешном пути. Поэтому канал симметричен: у исхода есть оба знака.
 ///
 /// **Почему отдельный пакет, а не RESPONSE.** У заливки нет REQUEST'а: конверт
 /// приезжает сырым link-data либо Resource'ом, `request_id` взять неоткуда, и
@@ -50,16 +57,33 @@ use min_store::Store;
 /// Константа живёт здесь, а не в `min-packet`, вместе с кодеком тела: она
 /// не часть Reticulum-формата, а часть propagation-протокола (как
 /// `PROP_SYNC_V1` у `/get`). Уникальность байта держит тест
-/// `reject_context_collides_with_nothing_the_link_dispatch_knows`.
-pub const PROPAGATION_REJECT_CONTEXT: u8 = 0x12;
+/// `verdict_context_collides_with_nothing_the_link_dispatch_knows`.
+pub const PROPAGATION_VERDICT_CONTEXT: u8 = 0x12;
 
-/// Версия тела reject-пакета — тот же приём, что у `/get`
+/// Версия тела verdict-пакета — тот же приём, что у `/get`
 /// (`propagation_sync::PROP_SYNC_V1`): один байт впереди, чтобы
 /// вторая версия формата отличалась от первой не по длине.
-const PROP_REJECT_V1: u8 = 0x01;
+const PROP_VERDICT_V1: u8 = 0x01;
 
-/// Длина тела reject-пакета: версия + код.
-const PROP_REJECT_LEN: usize = 2;
+/// Длина тела verdict-пакета: версия + код.
+const PROP_VERDICT_LEN: usize = 2;
+
+/// Код «конверт принят на хранение».
+///
+/// **Почему не из диапазона LXMF.** `LXMPeer.py:24-30` — таблица ОШИБОК
+/// (`0xF4`/`0xF5`/`0xF6`), и свободного «всё хорошо» в ней нет: у LXMF успех
+/// заливки тоже молчалив. Занять `0xF6` нельзя — он зарезервирован под
+/// `ERROR_THROTTLED`, механизма которого у нас нет (см. [`UploadReject`]), и
+/// переиспользовать его под противоположный по знаку смысл значило бы
+/// поставить мину под будущий порт троттлинга. Поэтому код взят из НАШЕГО
+/// диапазона, ниже всей таблицы ошибок.
+///
+/// **Совместимость держится сама.** Старый клиент разбирает тело
+/// `decode_upload_reject`-ом, не знает кода `0x01` и **молча игнорирует**
+/// (ветка `None` — «выдумать за отправителя причину нельзя»), то есть
+/// откатывается ровно к сегодняшнему поведению. Отдельного согласования
+/// версий не нужно: версия тела не менялась, длина не менялась.
+const PROP_VERDICT_ACCEPTED: u8 = 0x01;
 
 /// `PKT-F10b-UPLOAD-REJECT-SILENT`: за что нода отвергла заливку.
 ///
@@ -111,37 +135,71 @@ impl UploadReject {
     }
 }
 
-/// Тело reject-пакета: `[версия, код]`.
-pub fn encode_upload_reject(reject: UploadReject) -> [u8; PROP_REJECT_LEN] {
-    [PROP_REJECT_V1, reject.to_byte()]
+/// Исход заливки в том виде, в каком нода сообщает его клиенту.
+///
+/// Два знака, а не один: пока знак был только отрицательный, «принято» и
+/// «нода уронила вставку» (`IngestOutcome::NodeFault`) приезжали клиенту
+/// одинаковым молчанием.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadVerdict {
+    /// Конверт принят на хранение. Соответствует `IngestOutcome::Stored` и
+    /// `IngestOutcome::Duplicate` — для заливающего это один и тот же исход.
+    ///
+    /// ⚠️ «Принят на хранение» ≠ «доставлен адресату», и подменять одно другим
+    /// нельзя: адресат заберёт конверт своим синком, а нода узнает об этом
+    /// delete-on-proof'ом, до заливающего же этот факт не доезжает вовсе.
+    Accepted,
+    /// Отказ с названной причиной.
+    Rejected(UploadReject),
 }
 
-/// Разобрать тело reject-пакета. `None` — чужая версия либо незнакомый код:
-/// молчаливо игнорируем, потому что выдумать за отправителя причину нельзя.
-pub fn decode_upload_reject(buf: &[u8]) -> Option<UploadReject> {
-    if buf.len() != PROP_REJECT_LEN || buf[0] != PROP_REJECT_V1 {
+impl UploadVerdict {
+    pub fn to_byte(self) -> u8 {
+        match self {
+            UploadVerdict::Accepted => PROP_VERDICT_ACCEPTED,
+            UploadVerdict::Rejected(r) => r.to_byte(),
+        }
+    }
+
+    pub fn from_byte(b: u8) -> Option<Self> {
+        if b == PROP_VERDICT_ACCEPTED {
+            return Some(UploadVerdict::Accepted);
+        }
+        UploadReject::from_byte(b).map(UploadVerdict::Rejected)
+    }
+}
+
+/// Тело verdict-пакета: `[версия, код]`.
+pub fn encode_upload_verdict(verdict: UploadVerdict) -> [u8; PROP_VERDICT_LEN] {
+    [PROP_VERDICT_V1, verdict.to_byte()]
+}
+
+/// Разобрать тело verdict-пакета. `None` — чужая версия либо незнакомый код:
+/// молчаливо игнорируем, потому что выдумать за отправителя исход нельзя.
+pub fn decode_upload_verdict(buf: &[u8]) -> Option<UploadVerdict> {
+    if buf.len() != PROP_VERDICT_LEN || buf[0] != PROP_VERDICT_V1 {
         return None;
     }
-    UploadReject::from_byte(buf[1])
+    UploadVerdict::from_byte(buf[1])
 }
 
-/// Собрать reject-пакет поверх живого Link'а (зеркало
+/// Собрать verdict-пакет поверх живого Link'а (зеркало
 /// `crate::link_state::build_response_packet`, но со своим context'ом и
 /// телом). Живёт рядом с кодеком, а не в `link_state`, по той же причине, что
-/// и [`PROPAGATION_REJECT_CONTEXT`].
+/// и [`PROPAGATION_VERDICT_CONTEXT`].
 ///
-/// `dir` — `tx_dir` ОТПРАВИТЕЛЯ: отказ шлёт нода, то есть в живой сцене
+/// `dir` — `tx_dir` ОТПРАВИТЕЛЯ: вердикт выносит нода, то есть в живой сцене
 /// responder, но роль остаётся параметром — Link к ноде поднимает клиент, и
 /// закладываться на это здесь нечем.
-pub fn build_upload_reject_packet(
+pub fn build_upload_verdict_packet(
     link_id: [u8; min_packet::LINK_ID_LEN],
     derived_key: &[u8; 64],
     dir: u8,
-    reject: UploadReject,
+    verdict: UploadVerdict,
 ) -> min_packet::DataPacket {
-    let plain = encode_upload_reject(reject);
+    let plain = encode_upload_verdict(verdict);
     let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &plain);
-    min_packet::DataPacket::new_for_link(link_id, cipher, PROPAGATION_REJECT_CONTEXT)
+    min_packet::DataPacket::new_for_link(link_id, cipher, PROPAGATION_VERDICT_CONTEXT)
 }
 
 /// Исход приёма одного конверта на ноде.
@@ -192,7 +250,21 @@ impl IngestOutcome {
         matches!(self, IngestOutcome::Stored | IngestOutcome::Duplicate)
     }
 
-    /// Причина отказа, если её надо назвать клиенту.
+    /// Что сказать заливающему. `None` — сказать нечего, и это НЕ «всё
+    /// хорошо»: единственный такой исход — [`IngestOutcome::NodeFault`], у
+    /// которого правильная реакция клиента — повтор, а не терминальный статус.
+    /// Молчание работает как «повтори» ровно с тех пор, как приём перестал
+    /// книжиться по транспортному proof'у
+    /// (`PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`); до этого оно читалось
+    /// успехом, и потому кода для сбоя не заводили.
+    pub fn verdict(self) -> Option<UploadVerdict> {
+        match self {
+            IngestOutcome::Stored | IngestOutcome::Duplicate => Some(UploadVerdict::Accepted),
+            IngestOutcome::Rejected(r) => Some(UploadVerdict::Rejected(r)),
+            IngestOutcome::NodeFault => None,
+        }
+    }
+
     pub fn reject(self) -> Option<UploadReject> {
         match self {
             IngestOutcome::Rejected(r) => Some(r),
@@ -762,7 +834,7 @@ mod ingest_policy_tests {
 
 /// `PKT-F10b-UPLOAD-REJECT-SILENT`: кодек сигнала отказа в заливке.
 #[cfg(test)]
-mod upload_reject_tests {
+mod upload_verdict_tests {
     use super::*;
 
     /// Числа сверены с `LXMPeer.py:24-30` — не «какие-то два свободных байта».
@@ -783,27 +855,52 @@ mod upload_reject_tests {
     }
 
     #[test]
-    fn reject_body_is_version_then_code_and_round_trips() {
+    fn verdict_body_is_version_then_code_and_round_trips() {
         assert_eq!(
-            encode_upload_reject(UploadReject::InvalidStamp),
+            encode_upload_verdict(UploadVerdict::Rejected(UploadReject::InvalidStamp)),
             [0x01, 0xF5]
         );
         assert_eq!(
-            decode_upload_reject(&[0x01, 0xF5]),
-            Some(UploadReject::InvalidStamp)
+            decode_upload_verdict(&[0x01, 0xF5]),
+            Some(UploadVerdict::Rejected(UploadReject::InvalidStamp))
+        );
+        assert_eq!(encode_upload_verdict(UploadVerdict::Accepted), [0x01, 0x01]);
+        assert_eq!(
+            decode_upload_verdict(&[0x01, 0x01]),
+            Some(UploadVerdict::Accepted)
         );
         // Чужая версия / чужая длина / незнакомый код — молчим, а не гадаем.
-        assert_eq!(decode_upload_reject(&[0x02, 0xF5]), None);
-        assert_eq!(decode_upload_reject(&[0x01, 0xF5, 0x00]), None);
-        assert_eq!(decode_upload_reject(&[0x01]), None);
-        assert_eq!(decode_upload_reject(&[0x01, 0x00]), None);
+        assert_eq!(decode_upload_verdict(&[0x02, 0xF5]), None);
+        assert_eq!(decode_upload_verdict(&[0x01, 0xF5, 0x00]), None);
+        assert_eq!(decode_upload_verdict(&[0x01]), None);
+        assert_eq!(decode_upload_verdict(&[0x01, 0x00]), None);
+    }
+
+    /// Код приёма обязан не совпасть ни с одним кодом таблицы ошибок LXMF —
+    /// включая `ERROR_THROTTLED` (`0xF6`), который у нас не портирован, но
+    /// зарезервирован. Без этой руки «принято» и «придержано» когда-нибудь
+    /// приехали бы одним байтом.
+    #[test]
+    fn the_accept_code_cannot_collide_with_any_lxmf_error_code() {
+        for err in [0xF4u8, 0xF5, 0xF6] {
+            assert_ne!(
+                PROP_VERDICT_ACCEPTED, err,
+                "код приёма занял место кода ошибки LXMF"
+            );
+        }
+        // И обратно: разбор кода ошибки не должен давать «принято».
+        assert_eq!(
+            UploadVerdict::from_byte(0xF6),
+            None,
+            "непортированный ERROR_THROTTLED обязан остаться неразобранным"
+        );
     }
 
     /// Контрольная рука к выбору байта `0x12`: он обязан не совпасть ни с одним
     /// контекстом, который разбирает `handlers::handle_incoming_link_data`, —
-    /// иначе отказ уехал бы в чужую ветку демукса.
+    /// иначе вердикт уехал бы в чужую ветку демукса.
     #[test]
-    fn reject_context_collides_with_nothing_the_link_dispatch_knows() {
+    fn verdict_context_collides_with_nothing_the_link_dispatch_knows() {
         let known = [
             min_packet::CONTEXT_NONE,
             min_packet::CONTEXT_RATCHET,
@@ -816,36 +913,34 @@ mod upload_reject_tests {
             min_packet::request::RESPONSE_CONTEXT,
             min_packet::channel::CHANNEL_CONTEXT,
         ];
-        assert!(!known.contains(&PROPAGATION_REJECT_CONTEXT));
+        assert!(!known.contains(&PROPAGATION_VERDICT_CONTEXT));
         // Resource-диапазон разбирается раньше демукса — по `is_resource_context`.
         assert!(!crate::resource_session::is_resource_context(
-            PROPAGATION_REJECT_CONTEXT
+            PROPAGATION_VERDICT_CONTEXT
         ));
     }
 
     /// Пакет обязан быть читаем ровно тем же `open_link`, которым его прочтёт
     /// клиент, — и в противоположном направлении (`dir` отправителя).
     #[test]
-    fn reject_packet_opens_with_the_peers_directional_key() {
+    fn verdict_packet_opens_with_the_peers_directional_key() {
         let link_id = [0x7Au8; min_packet::LINK_ID_LEN];
         let dk = [0x5Cu8; 64];
-        let pkt = build_upload_reject_packet(
-            link_id,
-            &dk,
-            min_crypto::LINK_DIR_RESPONDER,
-            UploadReject::InvalidStamp,
-        );
-        assert_eq!(pkt.context, PROPAGATION_REJECT_CONTEXT);
-        let (_flags, plain) = min_crypto::open_link(
-            &dk,
-            &link_id,
-            min_crypto::LINK_DIR_RESPONDER,
-            &pkt.encrypted_token,
-        )
-        .expect("клиент открывает отказ ключом того же Link'а");
-        assert_eq!(
-            decode_upload_reject(&plain),
-            Some(UploadReject::InvalidStamp)
-        );
+        for verdict in [
+            UploadVerdict::Rejected(UploadReject::InvalidStamp),
+            UploadVerdict::Accepted,
+        ] {
+            let pkt =
+                build_upload_verdict_packet(link_id, &dk, min_crypto::LINK_DIR_RESPONDER, verdict);
+            assert_eq!(pkt.context, PROPAGATION_VERDICT_CONTEXT);
+            let (_flags, plain) = min_crypto::open_link(
+                &dk,
+                &link_id,
+                min_crypto::LINK_DIR_RESPONDER,
+                &pkt.encrypted_token,
+            )
+            .expect("клиент открывает вердикт ключом того же Link'а");
+            assert_eq!(decode_upload_verdict(&plain), Some(verdict));
+        }
     }
 }

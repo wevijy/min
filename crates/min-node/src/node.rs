@@ -5970,10 +5970,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 // транспорт; принял ли конверт ПРИКЛАДНОЙ
                                                                                 // слой — отдельный ответ, и до этой правки
                                                                                 // его не было вовсе.
-                                                                                if let Some(reject) = ingest.reject() {
-                                                                                    send_upload_reject(
+                                                                                if let Some(verdict) = ingest.verdict() {
+                                                                                    send_upload_verdict(
                                                                                         &link_registry, &transport,
-                                                                                        link_id, reject,
+                                                                                        link_id, verdict,
                                                                                     )
                                                                                     .await;
                                                                                 }
@@ -6492,24 +6492,24 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         // `PKT-F10b-UPLOAD-REJECT-SILENT` (нода):
                                                                         // заливка одним link-пакетом отвергнута —
                                                                         // называем причину по тому же Link'у.
-                                                                        if let Some((link_id, reject)) =
-                                                                            ld_outcome.upload_reject
+                                                                        if let Some((link_id, verdict)) =
+                                                                            ld_outcome.upload_verdict_out
                                                                         {
-                                                                            send_upload_reject(
+                                                                            send_upload_verdict(
                                                                                 &link_registry, &transport,
-                                                                                link_id, reject,
+                                                                                link_id, verdict,
                                                                             )
                                                                             .await;
                                                                         }
-                                                                        // `PKT-F10b-UPLOAD-REJECT-SILENT` (клиент):
-                                                                        // нода назвала причину отказа в нашей заливке.
-                                                                        if let Some((link_id, reject)) =
-                                                                            ld_outcome.upload_rejected
+                                                                        // Клиентская половина: нода назвала исход
+                                                                        // нашей заливки — принята либо отвергнута.
+                                                                        if let Some((link_id, verdict)) =
+                                                                            ld_outcome.upload_verdict_in
                                                                         {
-                                                                            apply_upload_reject(
+                                                                            apply_upload_verdict(
                                                                                 &store, &events_tx,
                                                                                 &mut tracked_uploads,
-                                                                                link_id, reject,
+                                                                                link_id, verdict,
                                                                             );
                                                                         }
                                                                     }
@@ -9333,11 +9333,11 @@ fn fail_upload_attempt(
 /// (`packet.link.teardown()`): у нас по одному Link'у идёт ровно одна заливка,
 /// и она уже закончилась — рвать нечего, а лишний teardown стоил бы клиенту
 /// повторного handshake'а на ровном месте.
-async fn send_upload_reject<T: Transport>(
+async fn send_upload_verdict<T: Transport>(
     link_registry: &link_state::LinkRegistry,
     transport: &T,
     link_id: [u8; min_packet::LINK_ID_LEN],
-    reject: crate::propagation::UploadReject,
+    verdict: crate::propagation::UploadVerdict,
 ) {
     let (Some(dk), Some(session)) = (
         link_registry.derived_key(&link_id),
@@ -9345,17 +9345,21 @@ async fn send_upload_reject<T: Transport>(
     ) else {
         warn!(
             link_id = %hex::encode(link_id),
-            "PKT-F10b: заливка отвергнута, но Link уже мёртв — сказать некому"
+            "PKT-F10b: вердикт по заливке вынесен, но Link уже мёртв — сказать некому"
         );
         return;
     };
-    let pkt =
-        crate::propagation::build_upload_reject_packet(link_id, &dk, session.role.tx_dir(), reject);
+    let pkt = crate::propagation::build_upload_verdict_packet(
+        link_id,
+        &dk,
+        session.role.tx_dir(),
+        verdict,
+    );
     transport.broadcast(pkt.to_bytes()).await;
-    warn!(
+    info!(
         link_id = %hex::encode(link_id),
-        code = format!("0x{:02X}", reject.to_byte()),
-        "PKT-F10b: заливка отвергнута, причина названа клиенту"
+        code = format!("0x{:02X}", verdict.to_byte()),
+        "PKT-F10b: исход заливки назван клиенту"
     );
 }
 
@@ -9380,28 +9384,35 @@ async fn send_upload_reject<T: Transport>(
 /// NULL` в SQL их не берёт. Вызов оставлен как выражение политики, а не как
 /// работающая ветка: появись здесь одноразовая строка — хоронить её правильно.
 ///
-/// ⚠️ **Смежный дефект, который эта правка обнажает, но не лечит.** Заливка
-/// книжится `Delivered { Lxmf }` по Resource-proof'у САМОЙ НОДЫ (арм
-/// `r.delivered` → `outbox_mark_delivered`): транспортное «байты у меня»
-/// засчитывается как доставка адресату. При отказе это враньё, и `Failed`
-/// ниже — единственное, что его поправляет в UI; строка при этом остаётся
-/// `delivered` в базе, то есть прямого повтора уже не будет. Лечить это надо
-/// там, где книжится `Delivered`, а не здесь, — отдельной строкой леджера.
-fn apply_upload_reject(
+/// Приём же терминален в другую сторону и **не означает доставки адресату** —
+/// только «конверт лежит на ноде». Что с этим делает книжка очереди, решает
+/// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`; здесь — только разбор вердикта.
+fn apply_upload_verdict(
     store: &min_store::Store,
     events_tx: &Option<EventSink>,
     tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)>,
     link_id: [u8; min_packet::LINK_ID_LEN],
-    reject: crate::propagation::UploadReject,
+    verdict: crate::propagation::UploadVerdict,
 ) {
-    // `remove`, а не `get`: повторный отказ (ретрансмит ноды) не должен эмитить
-    // `Failed` во второй раз.
+    // `remove`, а не `get`: повторный вердикт (ретрансмит ноды) не должен
+    // эмитить исход во второй раз.
     let Some((send_id, outbox_id)) = tracked_uploads.remove(&link_id) else {
         debug!(
             link_id = %hex::encode(link_id),
-            "PKT-F10b: отказ на Link'е без нашей заливки — относить не к чему"
+            "PKT-F10b: вердикт на Link'е без нашей заливки — относить не к чему"
         );
         return;
+    };
+    let reject = match verdict {
+        crate::propagation::UploadVerdict::Accepted => {
+            info!(
+                outbox_id,
+                send_id = %send_id,
+                "нода приняла заливку на хранение"
+            );
+            return;
+        }
+        crate::propagation::UploadVerdict::Rejected(r) => r,
     };
     match store.outbox_mark_dead_unless_queued(outbox_id, reject.reason()) {
         Ok(dead) => debug!(
