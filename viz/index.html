@@ -2,7 +2,7 @@
 <!--
   min-sim viewer — SIM-1 S5. Standalone, zero-deps, без build-step.
 
-  Вход: артефакты run_scenario (контракт min_sim::trace, schema_version=1; выход — schema_version=4):
+  Вход: артефакты run_scenario (контракт min_sim::trace, schema_version=1; выход — schema_version=6):
     summary.json  — топология + агрегаты;
     trace.ndjson  — поток событий (node_up/link_up/link_down/pkt/
                     lxmf_sent/lxmf_delivered/announce_rx).
@@ -300,7 +300,11 @@ function init(summary, traceText) {
   // Схема 2 добавила summary.node_metrics — вьюер её не рисует, но и не ломается.
   // 4 = SIM-FIND-10: pkt.class link → link_request/link_proof. Вьюер этого
   // поля не читает (цвет берётся из ev.ev/ev.outcome), поэтому 4 совместима.
-  if (summary.schema_version > 4)
+  // 5 (pkt.ctx + transport.tx_by_ctx) и 6 (medium.airtime_share_by_ctx_pct) —
+  // чисто аддитивные: вьюер этих полей не читает и не ломается на них.
+  // Порог поднят до 6, иначе предупреждение печаталось бы на КАЖДОМ свежем
+  // артефакте и перестало бы что-либо значить.
+  if (summary.schema_version > 6)
     console.warn("viewer писался под schema_version<=4, получено", summary.schema_version);
   S.summary = summary;
   S.events = parseTrace(traceText || "");

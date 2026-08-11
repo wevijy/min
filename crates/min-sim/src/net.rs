@@ -217,11 +217,13 @@ impl SimNet {
             busy_fraction_max: 0.0,
             deferral_ms: 0,
             airtime_share_pct: Default::default(),
+            airtime_share_by_ctx_pct: Default::default(),
             queue_depth: None,
         };
         let mut airtime_us = 0u64;
         let mut deferral_us = 0u64;
         let mut by_class: std::collections::BTreeMap<PktClass, u64> = Default::default();
+        let mut by_ctx: std::collections::BTreeMap<PktCtx, u64> = Default::default();
         let mut busy_sum = 0.0;
         let mut depth_samples: Vec<u64> = Vec::new();
 
@@ -239,11 +241,18 @@ impl SimNet {
             for (class, us) in &radio.airtime_by_class {
                 *by_class.entry(*class).or_insert(0) += us;
             }
+            for (ctx, us) in &radio.airtime_by_ctx {
+                *by_ctx.entry(*ctx).or_insert(0) += us;
+            }
         }
         if airtime_us > 0 {
             report.airtime_share_pct = by_class
                 .into_iter()
                 .map(|(class, us)| (class, 100.0 * us as f64 / airtime_us as f64))
+                .collect();
+            report.airtime_share_by_ctx_pct = by_ctx
+                .into_iter()
+                .map(|(ctx, us)| (ctx, 100.0 * us as f64 / airtime_us as f64))
                 .collect();
         }
 
@@ -602,6 +611,13 @@ impl SimNet {
             radio.tx_airtime_us += airtime_us;
             radio.heard_airtime_us += airtime_us;
             *radio.airtime_by_class.entry(frame.meta.class).or_insert(0) += airtime_us;
+            // Кадр БЕЗ контекста всё равно обязан попасть в разбор: он уже в
+            // знаменателе (`tx_airtime_us`), и молчаливый пропуск дал бы сумму
+            // долей меньше 100% без ключа, объясняющего недостачу. Это ровно то
+            // «ноль без различителя», ради снятия которого разбор и заведён,
+            // поэтому такие кадры складываются в `Unparsed`.
+            let ctx = frame.meta.ctx.unwrap_or(PktCtx::Unparsed);
+            *radio.airtime_by_ctx.entry(ctx).or_insert(0) += airtime_us;
         }
         // Занятость канала — свойство окрестности: соседи «слышат» эфир,
         // даже если кадр адресован не им.
