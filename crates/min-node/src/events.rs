@@ -63,8 +63,9 @@ pub enum NodeEvent {
         content: Vec<u8>,
         verified: bool,
         /// MSGR-REPLY R2: цитата-сниппет из `fields[0xFD]["min:reply"]`
-        /// (`None` если нет/не-Min/малформ). Не персистится в inbox
-        /// (R2-scope; кросс-рестарт = carry [MSGR-REPLY-persist]).
+        /// (`None` если нет/не-Min/малформ). Персистится: колонка
+        /// `reply_quote` в `inbox` (sealed at rest), пишется на приёме
+        /// (`handlers.rs`) ⇒ цитата переживает рестарт.
         reply_quote: Option<String>,
         /// MSGR-ATTACH R4b: изображение из `fields[0x06]`
         /// `(type, bytes)` (LXMF reserved FIELD_IMAGE). `None` нет.
@@ -82,8 +83,8 @@ pub enum NodeEvent {
         /// UI рисует «↔↔» иконку на bubble (Bubble.viaRelay), показывая
         /// что сообщение не direct. Источник = `DataPacket.hops` на
         /// receive-side (opportunistic path). Resource-over-Link сейчас
-        /// всегда `false` (carry `[UX-D-3-resource-via-relay]` —
-        /// требует plumb'инга hops через 4 слоя resource-completion).
+        /// всегда `false` — `UX-D-3-resource-via-relay` в §Open backlog
+        /// (требует plumb'инга hops через 4 слоя resource-completion).
         via_relay: bool,
     },
     /// MSGR-CHANNEL C-S2: принят channel-post (`fields[0xFD]["min:channel"]`
@@ -270,9 +271,10 @@ pub enum NodeEvent {
     /// GROUP-remove-wire: owner roster'а R удалил member M. Этот event
     /// эмитится у member'а **который НЕ был удалён** (другой участник
     /// группы). Sender верифицирован как owner. node.rs уже выполнил
-    /// `roster_remove_member`. UI обновляет список. Scope-cut: в S2
-    /// рассылка идёт только удалённому member'у (см. RosterRemovedSelf);
-    /// notification остальных = carry [GROUP-remove-wire-fanout].
+    /// `roster_remove_member`. UI обновляет список. Ветка достижима с
+    /// `ROSTER-REMOVE-NO-FANOUT`: owner шлёт нотификацию не только
+    /// исключённому, но и остальным членам по `roster_list_members`
+    /// (см. `SendRosterRemove`, e2e `roster_remove_fanout_3node.rs`).
     RosterMemberRemoved {
         roster_id_hex: String,
         member_identity_hex: String,
@@ -412,9 +414,10 @@ pub enum NodeEvent {
         open: bool,
     },
     /// GROUP-FS F10 S1: ack-эмит после успешного `BlockGroupMember`.
-    /// UI добавляет dest_hash в local blocklist (sync через инкрементальный
-    /// поток событий; carry `[F10-list-blocked-ffi]` — sync-query FFI
-    /// будет позже если UI потребует full snapshot).
+    /// UI добавляет dest_hash в local blocklist. Наполняется он ТОЛЬКО
+    /// инкрементально из этого потока: снимка наружу нет, поэтому после
+    /// рестарта приложения список пуст, а Rust продолжает блокировать —
+    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI` в §Open backlog.
     /// `inserted=false` ⇒ idempotent (был уже blocked); UI ignores.
     GroupMemberBlocked {
         group_id: Vec<u8>,
@@ -606,13 +609,17 @@ pub enum NodeCommand {
     /// статус. НЕ в `handle_command`. Источник истины — Android `ProfileStore`;
     /// push после старта узла + при редактировании статуса.
     SetProfileStatus { status: String },
-    /// A-S4c2 strict-explicit (НЕ auto-route на SendLxmf): инициировать
-    /// PQXDH→MLS handshake к пиру. HIT (path известен) → direct-Link
-    /// initiator → BUNDLE_REQUEST поверх Link. Дублирующий вызов к тому
-    /// же `dest_hash` пока Pending = no-op (idempotent); Established =
-    /// эвикт старой сессии и rehandshake (carry `[A-S4c2-multiple-secure-per-peer]`).
-    /// MISS (path неизвестен) → SecureSessionFailed{reason="no path"};
-    /// pathfinder-resume для secure-сессий = carry `[A-S4c2-miss-resume]`.
+    /// A-S4c2: явно инициировать PQXDH→MLS handshake к пиру. Отдельная
+    /// команда, а не единственный вход: тело 1-1 поднимает сессию само
+    /// (PQ-BODY-1 P1b), здесь — ручной/служебный триггер.
+    /// HIT (path известен) → direct-Link initiator → BUNDLE_REQUEST поверх
+    /// Link. Идемпотентна в обе стороны: повтор при Pending — no-op, при
+    /// Established — тоже no-op (ранний `return`, без rekey и без события).
+    /// Rotate открывается только ВХОДЯЩИМ BUNDLE_REQUEST'ом на Established
+    /// entry, этой командой его не вызвать; чтобы принудительно пересобрать
+    /// сессию, нужен `ResetRatchet` и затем повторный вызов.
+    /// MISS (path неизвестен) → PathRequest + `pending_secure_establish`,
+    /// возобновление по `AnnounceReceived` (не `Failed{no path}`).
     EstablishSecureSession { dest_hash: [u8; ADDRESS_LEN] },
     /// S6-A4c: инициировать pre-Link **PQ transport-handshake** к пиру
     /// (X25519 + ML-KEM-1024 hybrid Link session-key, фрагментируется на
@@ -677,8 +684,10 @@ pub enum NodeCommand {
     /// A-S4c2 strict-explicit: отправить LXMF поверх Established secure
     /// session (MLS app-message). Если нет Established session к
     /// `recipient_hash` ⇒ `SendStatus::Failed{reason="no secure session"}`
-    /// (НЕ молчаливый fallback на clear SendLxmf — explicit user-choice;
-    /// auto-route = carry `[A-S4c2-auto-route]`).
+    /// (НЕ молчаливый fallback на clear SendLxmf — fail-closed). Авто-роутинг
+    /// живёт не здесь, а на `SendLxmf`: PQ-BODY-1 P1b перехватывает 1-1 тело
+    /// в `node_loop` и само поднимает сессию; эта команда — путь поверх УЖЕ
+    /// Established сессии.
     /// **PQ-BODY-1 P1a:** полный паритет 1-1 тела с `SendLxmf` (title/ttl/
     /// reply/image/files) — secure-путь строит тот же LXMF-wire и шлёт
     /// `encrypt_app` поверх Link. **`PKT-F12-mtu-policy`:** тело, не влезшее
@@ -750,11 +759,11 @@ pub enum NodeCommand {
         owner_hash: [u8; ADDRESS_LEN],
         roster_id_hex: String,
     },
-    /// GROUP-remove-wire: owner посылает удалённому member'у сигнал
-    /// «ты исключён из roster R». Caller (Android) уже выполнил
-    /// `roster_remove_member` локально. Scope-cut: в S2 рассылка только
-    /// удалённому member'у; уведомление остальных members = carry
-    /// [GROUP-remove-wire-fanout]. HIT-only.
+    /// GROUP-remove-wire: owner посылает сигнал «member M исключён из
+    /// roster R». Caller (Android) уже выполнил `roster_remove_member`
+    /// локально. Нотификаций две и они независимы: исключённому (HIT-only,
+    /// по `path_table`) и fan-out остальным членам по `roster_list_members`
+    /// (`ROSTER-REMOVE-NO-FANOUT` закрыт).
     SendRosterRemove {
         member_hash: [u8; ADDRESS_LEN],
         roster_id_hex: String,
@@ -815,14 +824,17 @@ pub enum NodeCommand {
     /// drop из `GroupRegistry` + delete row в `mls_groups`, потом emit
     /// `NodeEvent::GroupLeft{group_id}`.
     ///
-    /// Honest-boundary: нативный MLS SelfRemove proposal недоступен в
-    /// openmls 0.8 (carry `[F8-mls-self-remove-propose]`); fan-out = UI
+    /// Honest-boundary: нативного MLS SelfRemove мы не шлём —
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL` в §Open backlog (блокер НЕ в openmls:
+    /// `leave_group`/`leave_group_via_self_remove` там публичны, а в
+    /// `min-ratchet` нет обработки Proposal'ов вообще). Fan-out = UI
     /// hint, не wire-Commit. Оставшиеся видят leave через UI hint, но
     /// MLS-epoch продвигает только последующий `RemoveGroupMember` от
     /// owner'а.
     LeaveGroup { group_id: Vec<u8> },
     /// GROUP-FS F10 S1: добавить `member_dest_hash` в admin-block list
-    /// группы. Per-node-local (carry `[F10-admin-block-sync]`). Эффект:
+    /// группы. НЕ per-node-local: GROUP-ROLES S6c рассылает действие
+    /// signed `min:member_block`'ом и сводит копии LWW-регистром. Эффект:
     /// последующие `min:kp_req` от этого dest_hash silent-drop'аются,
     /// `AddGroupMember` с этим dest_hash → `GroupMemberBlockedReject`.
     /// node_loop делает [`crate::group_session::GroupRegistry::block_group_member`]
@@ -1070,8 +1082,8 @@ pub struct LxmfOutcome {
     pub welcome_relay: Option<min_lxmf::WelcomeRelayRef>,
     /// GROUP-FS F8 S2: `Some(group_id_bytes)` ⇒ peer прислал нам hint
     /// «X (sender_hash) покинул(а) группу» (`min:mls_left`). UI hint
-    /// только — receiver НЕ делает auto-Commit (нативный MLS SelfRemove
-    /// = `pub(crate)` в openmls 0.8, см. carry `[F8-mls-self-remove-propose]`).
+    /// только — receiver НЕ делает auto-Commit (Proposal'ы в `min-ratchet`
+    /// не обрабатываются, см. `GROUP-SELF-REMOVE-NO-PROPOSAL`).
     /// node.rs lookup `group_id` → если current member → emit
     /// `GroupMemberLeft`. SEC-5 strip: unverified ⇒ `None` (форж от
     /// non-member недопустим как auto-trigger UI hint'ов).
@@ -1105,7 +1117,7 @@ pub struct LxmfOutcome {
     /// сырой wire-байт; `Role::from_u8` + reserved-fail-closed = S3-handler.
     pub role_change: Option<min_lxmf::RoleChangeRef>,
     /// GROUP-ROLES S6c: `Some(MemberBlockRef)` ⇒ verified signed
-    /// `min:member_block` (admin-block/unblock, `[F10-admin-block-sync]`).
+    /// `min:member_block` (admin-block/unblock, синк между узлами).
     /// node.rs проверяет `can(actor, Kick, target)`+иерархию против локальной
     /// `RoleTable`, LWW по подписанному ts; при успехе apply+persist+emit
     /// `GroupMemberBlocked`/`GroupMemberUnblocked`, иначе fail-closed drop.
@@ -1119,8 +1131,8 @@ pub struct LxmfOutcome {
     pub resource_rhash_hex: Option<String>,
     /// UX-D-3: пакет шёл через ретрансляторы (`DataPacket.hops > 0`). UI
     /// рисует «↔↔» иконку на bubble. Source — receive-side opportunistic
-    /// path; Resource-over-Link сейчас всегда `false` (carry
-    /// `[UX-D-3-resource-via-relay]`).
+    /// path; Resource-over-Link сейчас всегда `false`
+    /// (`UX-D-3-resource-via-relay` в §Open backlog).
     pub via_relay: bool,
     /// FT-net4 bug-2/7 (Resource-over-Link follow-up): входящий signed-LXMF,
     /// собранный по Resource-over-Link (`ingest_link_lxmf`), ушёл в sealed

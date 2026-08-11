@@ -11,9 +11,10 @@
 //! 6. Alice AddGroupMember{Bob_dest} → теперь GroupMemberAdded (kp_req
 //!    fan-out → kp_resp → Welcome → Bob GroupCreated).
 //!
-//! Carry [F10-admin-block-sync]: блок per-node-local (Bob у себя НЕ знает
-//! что Alice блокировала его; для group-synced варианта нужен min:mls_block
-//! Min-ext wire-pattern, mirror min:mls_left).
+//! Блок НЕ per-node-local: GROUP-ROLES S6c рассылает действие signed
+//! `min:member_block`'ом и сводит копии per-target LWW-регистром. Эта сцена
+//! проверяет локальный эффект блока (kp_req / add_member), синк по проводу —
+//! отдельные тесты в `group_session.rs`.
 
 use std::time::Duration;
 

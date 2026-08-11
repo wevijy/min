@@ -195,7 +195,7 @@ struct PendingSyncLink {
 }
 
 /// `PKT-F10d` **G1**: незакрытый запрос на живом sync-Link'е (минимальный
-/// `outstanding_requests`, carry `[G8-outstanding-requests]`).
+/// `outstanding_requests`, теперь и с таймаутом — см. `response_wait`).
 ///
 /// Один слот, а не карта: синк строго последователен — список, потом тела.
 /// Ответ с чужим `request_id` отбрасывается, иначе поздний ответ на прошлый
@@ -1145,8 +1145,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 );
                 // GROUP-FS F6 S3: flush буферизованных app-msg'ей —
                 // повтор decrypt'а после продвинутого epoch'а. Это
-                // закрывает carry [F5-decrypt-retry-queue]: app-msg-
-                // before-commit ordering на mesh-релее.
+                // закрывает app-msg-before-commit ordering на mesh-релее.
                 let buffered = group_registry.flush_buffered_for_group(&out.group_id);
                 if !buffered.is_empty() {
                     if let Some(session) = group_registry.session_mut(&out.group_id) {
@@ -1309,7 +1308,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
 
     // (4c) GROUP-FS F8 S2: incoming min:mls_left — UI hint «sender ушёл
     // из группы». НЕ MLS-Commit; receiver НЕ продвигает epoch автоматом
-    // (carry `[F8-mls-self-remove-propose]`). Forge-protection — двойная
+    // (`GROUP-SELF-REMOVE-NO-PROPOSAL`). Forge-protection — двойная
     // проверка: (1) мы current member соответствующей группы
     // (am_member_of); (2) SEC-1 F8 hardening — sender тоже текущий член
     // (is_member по path-resolved LXMF dest_hash). SEC-5 strip уже отбросил
@@ -1363,8 +1362,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // (4d) GROUP-FS F9 S3: incoming min:mls_kicked — owner notif «вас
     // удалили из группы». Forge-protection: must be current member
     // соответствующей группы (am_member_of); SEC-5 strip уже отбросил
-    // unverified. SEC-1 P1: + sender == owner_dest_hash (carry
-    // `[F9-kicked-sender-must-be-owner]` закрыт). Fail-closed: legacy
+    // unverified. SEC-1 P1: + sender == owner_dest_hash. Fail-closed: legacy
     // entry'и без зафиксированного owner (owner_dest_hash=None из
     // V1/V2-blob'а) дропают mls_kicked, чтобы не открыть дыру на
     // обратной совместимости.
@@ -1502,7 +1500,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     }
 
     // (4d-ter) GROUP-ROLES S6c: incoming min:member_block — verified signed
-    // admin-block/unblock участника (`[F10-admin-block-sync]`). Forge/authz-
+    // admin-block/unblock участника. Forge/authz-
     // protection mirror role_change: (1) мы member группы; (2) sender path-
     // attributable; (3) can(actor, Kick, target)+иерархия enforced внутри
     // apply_member_block (actor дефолт Member ⇒ форж дропается); LWW по
@@ -1712,7 +1710,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // GROUP-FS F6 S3: decrypt fail обычно = наш epoch отстаёт
                 // от sender'а (Commit ещё не пришёл). Буферизуем ct;
                 // после следующего apply_commit'а flush повторит decrypt.
-                // Закрывает carry [F5-decrypt-retry-queue].
+                // (retry-очередь decrypt'а).
                 let now_ms = clock.unix_ms_i64();
                 group_registry.buffer_app_msg(
                     app.group_id.clone(),
@@ -3277,7 +3275,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // как раз выходит за 30 с (две последовательные подтяжки PQ-бандла), то
     // есть выселяются ВСЕ сообщения первого контакта.
     let mut delivery_kick = false;
-    // GROUP-FS F4 + [F-group-restart-restore]: MLS-группы registry создан и
+    // GROUP-FS F4: MLS-группы registry создан и
     // восстановлен (sealed mls_groups → active GroupEntry) в boot-spawn_blocking
     // выше — без этой проводки группы не переживают рестарт узла. Skip-
     // tombstone / skip-corrupt policy: warn-log + продолжаем.
@@ -3629,8 +3627,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // собеседнику заведомо не проверяется (он знает
                                                 // нас только по слим-визитке и сперва тянет наш
                                                 // бандл), поэтому одноразовый kp_req терял бы
-                                                // группу молча. Закрывает и старый carry
-                                                // `[F4-pending-invite-retry]`.
+                                                // группу молча.
                                                 let now_ms = clock.unix_ms_i64();
                                                 let due = group_registry.pending_invites_due(
                                                     now_ms,
@@ -9556,7 +9553,7 @@ async fn send_delivery_acks<T: Transport>(
 /// Resource'ом поверх того же secure-Link'а, тем же MLS-шифротекстом; тихого
 /// opportunistic-fallback'а по-прежнему нет (fail-closed цел), а честный
 /// `Failed` остался за потолком `MAX_EFFICIENT_SIZE`. Strict-explicit: требует
-/// Established, NoSession → Failed (carry [A-S4c2-auto-route] → P1b flip).
+/// Established, NoSession → Failed; авто-роутинг живёт на `SendLxmf` (P1b).
 ///
 /// P1a scope-fence: БЕЗ outbox-persist/receipts — персист secure-тела
 /// связан с retransmit-дизайном (MLS-ct нельзя хранить для replay: ratchet
@@ -10023,9 +10020,12 @@ async fn handle_command<T: Transport>(
                     Ok(t) => t,
                     // R4b-integ: вложение не влезло в opportunistic MDU →
                     // Resource-over-Link (протокол доказан 2-node e2e).
-                    // Scope-cut (advisor): HIT-only; MISS = carry
-                    // [R4b-integ-MISS]; всегда новый Link = carry
-                    // [R4b-integ-link-reuse].
+                    // HIT-only, и Link здесь всегда новый. Оба ограничения
+                    // 1-1 больше не касаются: MISS переживает вложения
+                    // (`PathWaiter` + `resume_pending_send`), а тело 1-1
+                    // перехватывает P1b и шлёт Resource поверх УЖЕ поднятого
+                    // secure-Link'а. Сюда доходит лишь channel-post с
+                    // вложением — комбинация, которую UI не порождает.
                     Err(_) if has_attach => {
                         let lxmf_wire = min_lxmf::build_with_attachments(
                             me,
@@ -11555,7 +11555,7 @@ async fn handle_command<T: Transport>(
             group_id,
             member_dest_hash,
         } => {
-            // GROUP-ROLES S6c (`[F10-admin-block-sync]`): signed admin-block.
+            // GROUP-ROLES S6c: signed admin-block.
             dispatch_member_block(
                 clock,
                 group_id,
@@ -11795,7 +11795,7 @@ async fn handle_command<T: Transport>(
     }
 }
 
-/// GROUP-ROLES S6c (`[F10-admin-block-sync]`): local admin-block/unblock как
+/// GROUP-ROLES S6c: local admin-block/unblock как
 /// signed действие. actor=self (owner-pin / локальная RoleTable);
 /// `apply_member_block` enforce'ит `can(actor, Kick, target)`+иерархию и
 /// атомарно персистит blob V6 (LWW по подписанному ts). При реальной смене

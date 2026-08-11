@@ -1,6 +1,7 @@
-//! SEC-1 F8 hardening: `min:mls_left`-handler в `node.rs:597-650` обязан
-//! отбросить hint от узла, который **не** числится текущим членом группы
-//! (carry `[F8-mls-left-spoofing]`). До F8 hardening любой verified
+//! SEC-1 F8 hardening: `min:mls_left`-handler в `node.rs` (арм `(4c)`
+//! `handle_incoming_group_meta`) обязан
+//! отбросить hint от узла, который **не** числится текущим членом группы.
+//! До F8 hardening любой verified
 //! LXMF-узел вне группы G мог послать `mls_left{group_id=G}` и
 //! спровоцировать у получателя бесполезный UI-event GroupMemberLeft
 //! о не-члене.
@@ -96,11 +97,15 @@ fn happy_path_owner_side_mls_left_from_known_member_accepted() {
 
 #[test]
 fn happy_path_welcomed_member_accepts_mls_left_from_owner() {
-    // Bob (welcomed) знает только owner_dest_hash. Production wiring
-    // в node.rs:446 кладёт туда `lxmf.source_hash` = alice.identity_hash
-    // (НЕ alice_lxmf_dest — это pre-existing F9 mixed-semantics baseline,
-    // carry `[F9-owner-hash-semantics]`). is_member должен распознать
-    // Alice через identity_hash branch.
+    // Bob (welcomed) знает только owner_dest_hash.
+    //
+    // ⚠️ Сцена проверяет ЛЕГАСИ-ветку, а не сегодняшний production. Сегодня
+    // приёмная сторона кладёт в `owner_dest_hash` LXMF delivery-dest,
+    // выведенный из pubkey проверенного anchor'а (`handle_welcome_from_creator`),
+    // а не `lxmf.source_hash`. Здесь скармливается identity_hash — тот вид
+    // хеша, который писала прежняя проводка, — и тест зелёный потому, что
+    // `is_member` терпит оба. Ветку держим намеренно (старые записи), но
+    // «так делает production» это больше не значит.
     let alice = min_identity::PrivateIdentity::generate();
     let bob = min_identity::PrivateIdentity::generate();
     let alice_dh = lxmf_dest_for(&alice);
@@ -123,8 +128,7 @@ fn happy_path_welcomed_member_accepts_mls_left_from_owner() {
         .expect("kp_resp")
         .expect("some");
 
-    // Production wiring: node.rs передаёт `Some(lxmf.source_hash)` =
-    // identity_hash отправителя welcome'а. Mirror it.
+    // Легаси-вид хеша (см. шапку теста): identity_hash отправителя welcome'а.
     bob_reg
         .handle_welcome(
             &bob,

@@ -666,8 +666,9 @@ private fun ChatHeader(
         }
         // A-S4d: Lock-icon = secure-session indicator.
         // gray=Off, animated=Pending, green=Established. Tap @ gray →
-        // EstablishSecureSession; @ animated/green → no-op (carry:
-        // явный «disable secure» — [A-S4c2-multiple-secure-per-peer]).
+        // EstablishSecureSession; @ animated/green → no-op. Явного
+        // «disable secure» нет и не будет: после PQ-BODY-1 P1b тело 1-1
+        // роутится через MLS без opportunistic-fallback'а (fail-closed).
         IconButton(
             onClick = onEstablishSecure,
             enabled = !securePending,

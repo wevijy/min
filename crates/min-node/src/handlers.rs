@@ -822,8 +822,8 @@ pub struct LinkDataOutcome {
         min_ratchet::pq_bundle::PqBundleWant,
     )>,
     /// `PKT-F10d` **G1**: пришёл REQUEST по установленному Link'у —
-    /// `(link_id, request_id, запрос)`. Carry `[G8-request-handler-registry]`
-    /// снят: caller появился, и им стал propagation-синк.
+    /// `(link_id, request_id, запрос)`. Реестра `path_hash → handler` нет:
+    /// caller ровно один — propagation-синк.
     ///
     /// `request_id` считается ЗДЕСЬ, по расшифрованным байтам
     /// (`truncated_hash(plain)`), — ровно так же, как его посчитал
@@ -840,7 +840,7 @@ pub struct LinkDataOutcome {
     )>,
     /// `PKT-F10d` **G1**: пришёл RESPONSE — `(link_id, ответ)`. Сверять
     /// `request_id` с ожидаемым обязан `node_loop`: реестр незакрытых запросов
-    /// живёт у него (carry `[G8-outstanding-requests]`).
+    /// (вместе с их таймаутом) живёт у него.
     pub response: Option<([u8; 16], min_packet::request::Response)>,
     /// `PKT-F10b-UPLOAD-REJECT-SILENT` (**нода**): заливку по этому Link'у
     /// отвергли, и причину надо назвать заливающему. Пакет собирает и шлёт
@@ -956,8 +956,7 @@ pub fn handle_incoming_link_data(
             info!(link_id = %hex::encode(link_id), "Link torn down by peer (LINKCLOSE)");
         }
         min_packet::request::REQUEST_CONTEXT => {
-            // `PKT-F10d` G1: carry `[G8-request-handler-registry]` закрыт —
-            // caller появился (propagation-синк). Реестр путей не заводится:
+            // `PKT-F10d` G1: caller — propagation-синк. Реестр путей не заводится:
             // обслуживаемый путь ровно один, и решает про него `node_loop`,
             // который знает destination'ы узла и его конфиг.
             registry.note_inbound(&link_id, now);
@@ -983,8 +982,7 @@ pub fn handle_incoming_link_data(
             }
         }
         min_packet::request::RESPONSE_CONTEXT => {
-            // `PKT-F10d` G1: carry `[G8-outstanding-requests]` закрыт в
-            // минимальном виде — реестр незакрытых запросов держит `node_loop`
+            // `PKT-F10d` G1: реестр незакрытых запросов держит `node_loop`
             // (по одному на sync-Link), здесь только разбор.
             registry.note_inbound(&link_id, now);
             match min_packet::request::Response::unpack(&plain) {

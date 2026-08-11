@@ -9,8 +9,8 @@
 //! consistency = distribution-layer concern = F6 territory (commit
 //! fan-out при последовательных add_member'ах). 2-node-gate доказывает
 //! то, что F5 заявляет — encrypt/decrypt в LXMF send path; F6 затем
-//! доказывает N-recipient consistency. См. carry
-//! `[F5-multirecipient-consistency-needs-F6]`.
+//! доказывает N-recipient consistency (`group_add_member_3node_e2e.rs`,
+//! `group_5node_capstone.rs`).
 //!
 //! Chain:
 //! - Alice (initiator) шлёт `CreateGroup{initial_members=[bob]}`

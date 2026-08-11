@@ -823,7 +823,8 @@ pub struct GroupHistoryItem {
 /// Android группирует по `peer_hash_hex` и восстанавливает чаты при старте.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct HistoryItem {
-    /// outbox.dest_hash / inbox.from_hash, hex (16-байтный LXMF dest).
+    /// outbox.dest_hash / inbox.from_hash, hex (LXMF dest = `ADDRESS_LEN`
+    /// = 24 байта ⇒ 48 символов).
     pub peer_hash_hex: String,
     /// true = отправленное (outbox), false = принятое (inbox).
     pub mine: bool,
@@ -986,7 +987,7 @@ pub struct Attachment {
 
 /// Шаг 6 S3: outbound BLE-чанк ИЗ ядра К Kotlin-радио. Kotlin
 /// long-poll'ит `recv_ble_outbound` и пишет `chunk` пиру `to`
-/// (16-байтовый identity-hash, D2) через GATT.
+/// (identity-hash шириной `ADDRESS_LEN` = 24 байта, D2) через GATT.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct BleOutboundChunk {
     pub to: Vec<u8>,
@@ -1057,7 +1058,7 @@ pub struct RosterMemberInfo {
 ///
 /// `send_ids` — по одному на успешно поставленную в очередь отправку (caller
 /// коррелирует с `SendReceipt`). `skipped_members` — **LXMF dest_hash** (hex,
-/// 32 символа) участников, которым fan-out НЕ поставился из-за переполнения
+/// 48 символов = `ADDRESS_LEN` 24 байта) участников, которым fan-out НЕ поставился из-за переполнения
 /// command-буфера (`try_send` Full): пост до них не дошёл и авто-ретрая нет ⇒
 /// UI резолвит имя по dest_hash и показывает «кому не доставлено»
 /// (`HUNT-C5-residual`). Пусто = доставлено всем. Member-side пост (не-owner)
@@ -1311,8 +1312,8 @@ pub enum NodeEvent {
         previous_membership: bool,
     },
     /// GROUP-FS F4: pending-invite истёк (1h TTL). UI рисует «не удалось
-    /// пригласить X». Owner может повторить вручную (auto-retry на path-
-    /// update = carry `[F4-pending-invite-retry]`).
+    /// пригласить X». Внутри этого часа `kp_req` повторялся автоматически
+    /// (тик 5 с), так что истечение = адресат не ответил ни разу.
     GroupMemberInviteFailed {
         group_id_hex: String,
         member_source_hash_hex: String,
@@ -3693,7 +3694,8 @@ impl NodeApi {
 
     /// GROUP-FS F11-S1: создать MLS-группу с собой как owner'ом. `name`
     /// — UI-метка (хранится только на стороне Kotlin GroupStore, не в
-    /// wire/MLS). `initial_members_hex` — LXMF dest-хеши (16-байт hex)
+    /// wire/MLS). `initial_members_hex` — LXMF dest-хеши (`ADDRESS_LEN`
+    /// = 24 байта ⇒ 48 символов hex)
     /// будущих членов; node_loop генерирует pending-invite TTL=1h и шлёт
     /// `min:kp_req` opportunistic HIT-only. Группа существует сразу после
     /// `CreateGroup` (epoch=1, members=[me]); добавление членов идёт
@@ -3865,10 +3867,12 @@ impl NodeApi {
 
     /// GROUP-FS F8 S3: добровольно покинуть MLS-группу. Local-drop +
     /// best-effort `min:mls_left` hint оставшимся через path_table.
-    /// Honest-boundary: openmls 0.8 не экспортит SelfRemove → epoch
-    /// остальных НЕ продвигается автомат-ически; owner должен вручную
-    /// сделать `remove_group_member` чтобы убрать leaf ушедшего (см.
-    /// carry `[F8-mls-self-remove-propose]`). UI на self-side получает
+    /// Honest-boundary: нативного SelfRemove мы не шлём (блокер НЕ в
+    /// openmls — `leave_group`/`leave_group_via_self_remove` там публичны, а
+    /// в `min-ratchet` нет обработки Proposal'ов, см.
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`), поэтому epoch остальных НЕ
+    /// продвигается автоматически; owner должен вручную сделать
+    /// `remove_group_member`, чтобы убрать leaf ушедшего. UI на self-side получает
     /// `GroupLeft`, на peer-side — `GroupMemberLeft`. См.
     /// `NodeCommand::LeaveGroup`.
     pub async fn leave_group(&self, group_id_hex: String) -> Result<(), FfiError> {
@@ -3879,7 +3883,8 @@ impl NodeApi {
     }
 
     /// GROUP-FS F10 S1: добавить `member_dest_hash_hex` в admin-block list
-    /// группы (per-node-local; carry `[F10-admin-block-sync]`). Idempotent.
+    /// группы. Не per-node-local: GROUP-ROLES S6c рассылает действие signed
+    /// `min:member_block`'ом и сводит копии LWW-регистром. Idempotent.
     /// Эффект: последующие `min:kp_req` от этого dest_hash silent-drop;
     /// `add_group_member` с этим dest_hash → `GroupMemberBlockedReject`.
     /// UI ack через `NodeEvent::GroupMemberBlocked`.

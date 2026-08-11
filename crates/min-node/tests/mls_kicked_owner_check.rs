@@ -1,6 +1,6 @@
-//! SEC-1 P1: `min:mls_kicked`-handler в `node.rs:617-680` обязан
-//! проверить, что `lxmf.source_hash == owner_dest_hash` группы (carry
-//! `[F9-kicked-sender-must-be-owner]`). До SEC-1 P1 любой verified
+//! SEC-1 P1: `min:mls_kicked`-handler в `node.rs` (арм `(4d)`
+//! `handle_incoming_group_meta`) обязан проверить, что
+//! `lxmf.source_hash == owner_dest_hash` группы. До SEC-1 P1 любой verified
 //! member мог forge-kick'нуть другого member'а из группы.
 //!
 //! Тест юнит-уровня: дёргаем `GroupRegistry::group_owner_dest_hash` +

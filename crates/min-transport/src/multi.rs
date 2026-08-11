@@ -119,10 +119,16 @@ impl MultiTransport {
 /// Ноль новых deps (тот же `poll_fn`-паттерн, что и в `recv`). Завершённые
 /// футуры повторно не поллятся (`done[i]`-гейт).
 ///
-/// Остаток (carry `[F12-stale-socket-cleanup]`): по-настоящему зависший iface
-/// (никогда не возвращающий) всё ещё держит общий return — полный фикс требует
-/// per-socket dead-marker skip на уровне `Iface`, чтобы не поллить мёртвый
-/// сокет вовсе. Здесь снят именно head-of-line-blocking живых-но-медленных.
+/// Здесь снят head-of-line-blocking живых-но-медленных. Зависший iface общий
+/// return больше не держит, но НЕ из-за таймаута: все четыре `broadcast`'а под
+/// этим join'ом ставят кадр в очередь **неблокирующим** `try_send` и роняют
+/// его при переполнении (`ServerSender::broadcast`, `TcpClientHandle::
+/// broadcast`, `BleTransportHandle::broadcast`, UDP-датаграмма
+/// `auto_iface`) — `F12-TX-STALL-UNBOUNDED-AWAIT`. `SEND_ENQUEUE_TIMEOUT`
+/// сюда не относится: он сторожит `send_to`/`send_to_peer`, а те через
+/// `join_sum` не идут. Цена — дропнутый кадр, а не зависший узел; счётчик
+/// дропов см. `dropped_frames`. Per-socket dead-marker (не поллить мёртвый
+/// сокет вовсе) остаётся оптимизацией, а не корректностью.
 async fn join_sum<F: Future<Output = usize>>(futs: Vec<F>) -> usize {
     let mut pinned: Vec<_> = futs.into_iter().map(Box::pin).collect();
     let mut done: Vec<Option<usize>> = vec![None; pinned.len()];
