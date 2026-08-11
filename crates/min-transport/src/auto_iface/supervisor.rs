@@ -111,6 +111,18 @@ pub fn start(
                         // датаграммы (`AutoInterface.py:365`). Реверс — тот же
                         // токен, что и multicast-анонс, только unicast'ом
                         // (`AutoInterface.py:480`).
+                        //
+                        // Расхождение с reference, ОСТАЁТСЯ открытым
+                        // (`IFACE-AUTO-REVERSE-PORT`): RNS шлёт реверс на
+                        // `unicast_discovery_port = discovery_port + 1`
+                        // (`AutoInterface.py:173,482`) и держит под него
+                        // отдельный сокет (`:255-269`), а свой multicast-сокет
+                        // биндит НА multicast-адрес (`:290-296`) — то есть
+                        // unicast на 29716 он не слышит вовсе. Мы шлём на
+                        // `discovery_port` и слушаем `[::]`, поэтому реверс
+                        // работает Min↔Min и не работает с `rnsd` в обе
+                        // стороны. Починка = второй сокет на 29717.
+
                         let hash = own_announce_token(&group_id, *own_addr.borrow());
                         let dest = SocketAddr::V6(SocketAddrV6::new(
                             peer_addr,

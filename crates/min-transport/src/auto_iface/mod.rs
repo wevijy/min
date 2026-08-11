@@ -42,7 +42,7 @@ use tokio::sync::{mpsc, RwLock};
 use tokio::task::JoinHandle;
 use tracing::info;
 
-use crate::ifac::IfacContext;
+use crate::ifac::{apply_outbound, IfacContext};
 use crate::tcp_client::IncomingPacket;
 
 pub use discovery::{
@@ -97,15 +97,8 @@ impl AutoInterfaceHandle {
         scope_id: u32,
         bytes: &[u8],
     ) -> io::Result<()> {
-        data::send_to(
-            &self.data_sock,
-            addr,
-            scope_id,
-            self.data_port,
-            bytes,
-            self.ifac.as_ref(),
-        )
-        .await
+        let framed = apply_outbound(self.ifac.as_ref(), bytes);
+        data::send_to(&self.data_sock, addr, scope_id, self.data_port, &framed).await
     }
 
     /// Послать `bytes` всем живым пирам (N unicast'ов). Возвращает список ошибок per-peer.
@@ -115,17 +108,13 @@ impl AutoInterfaceHandle {
             let map = self.live_peers.read().await;
             map.iter().map(|(a, s)| (*a, *s)).collect()
         };
+        // IFAC-обёртка одна на весь broadcast: она детерминирована от (байты,
+        // ключ), а подпись стоит дороже самой отправки.
+        let framed = apply_outbound(self.ifac.as_ref(), bytes);
         let mut errors = Vec::new();
         for (addr, scope_id) in snapshot {
-            if let Err(e) = data::send_to(
-                &self.data_sock,
-                addr,
-                scope_id,
-                self.data_port,
-                bytes,
-                self.ifac.as_ref(),
-            )
-            .await
+            if let Err(e) =
+                data::send_to(&self.data_sock, addr, scope_id, self.data_port, &framed).await
             {
                 errors.push((addr, e));
             }
@@ -146,17 +135,11 @@ impl AutoInterfaceHandle {
                 .map(|(a, s)| (*a, *s))
                 .collect()
         };
+        let framed = apply_outbound(self.ifac.as_ref(), bytes);
         let mut errors = Vec::new();
         for (addr, scope_id) in snapshot {
-            if let Err(e) = data::send_to(
-                &self.data_sock,
-                addr,
-                scope_id,
-                self.data_port,
-                bytes,
-                self.ifac.as_ref(),
-            )
-            .await
+            if let Err(e) =
+                data::send_to(&self.data_sock, addr, scope_id, self.data_port, &framed).await
             {
                 errors.push((addr, e));
             }
@@ -193,7 +176,14 @@ pub fn start_auto_interface(
     let supervisor = start_supervisor(discovery, group_id, discovery_port);
 
     let data_sock = Arc::new(data::build_data_socket(data_port)?);
-    info!(port = data_port, "auto_iface data socket bound");
+    // `ifac` в логе — по образцу `tcp_server::serve` (:260). Без него включённый
+    // IFAC был бы невидим, а его симптом коварен: discovery-плечо НЕ обёрнуто,
+    // поэтому соседи видны в пир-таблице, а данные молча не доезжают.
+    info!(
+        port = data_port,
+        ifac = ifac.is_some(),
+        "auto_iface data socket bound"
+    );
 
     // Middleware: пишет в live_peers cache И форвардит наружу.
     let live_peers: LivePeers = Arc::new(RwLock::new(HashMap::new()));

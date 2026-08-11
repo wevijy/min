@@ -14,7 +14,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
 use tracing::{trace, warn};
 
-use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
+use crate::ifac::{apply_inbound, IfacContext};
 use crate::tcp_client::{try_parse_packet, IncomingPacket};
 
 /// PQ-hybrid announce (S8c: 2016B identity ‖ ML-DSA-65 sig) даёт data-пакеты
@@ -103,28 +103,27 @@ pub(crate) async fn recv_loop(
     }
 }
 
-/// Послать `bytes` unicast'ом одному пиру.
+/// Послать готовый кадр unicast'ом одному пиру.
 ///
-/// `ifac` (`IFACE-AUTO-LIMITS` п.1): `Some` — кадр обёрнут ровно так же, как на
-/// TCP-плече (`tcp_client.rs:97`), и вырастает на размер токена; `None` —
-/// байты уходят как есть.
+/// `bytes` — уже прошедшие `ifac::apply_outbound` (`IFACE-AUTO-LIMITS` п.1).
+/// Обёртка сознательно НЕ здесь: для одних и тех же байт и ключа она
+/// детерминирована, а `broadcast` зовёт эту функцию по разу на пира — считать
+/// одну и ту же подпись N раз незачем.
 pub(crate) async fn send_to(
     sock: &UdpSocket,
     addr: Ipv6Addr,
     scope_id: u32,
     port: u16,
     bytes: &[u8],
-    ifac: Option<&IfacContext>,
 ) -> io::Result<()> {
     let dest = SocketAddr::V6(SocketAddrV6::new(addr, port, 0, scope_id));
-    let framed = apply_outbound(ifac, bytes);
-    let n = sock.send_to(&framed, dest).await?;
-    if n == framed.len() {
+    let n = sock.send_to(bytes, dest).await?;
+    if n == bytes.len() {
         Ok(())
     } else {
         Err(io::Error::new(
             io::ErrorKind::WriteZero,
-            format!("short data send: {n} of {}", framed.len()),
+            format!("short data send: {n} of {}", bytes.len()),
         ))
     }
 }
@@ -137,6 +136,9 @@ mod tests {
     use min_packet::AnnouncePacket;
 
     use super::*;
+    // TX-обёртку в проде делает `AutoInterfaceHandle` (один раз на broadcast),
+    // а не `send_to`, поэтому здесь она нужна только тесту.
+    use crate::ifac::apply_outbound;
 
     #[tokio::test]
     async fn data_socket_binds_and_roundtrips_over_loopback() {
@@ -145,7 +147,7 @@ mod tests {
         let port_b = sock_b.local_addr().unwrap().port();
 
         let loopback = "::1".parse::<Ipv6Addr>().unwrap();
-        send_to(&sock_a, loopback, 0, port_b, b"hello-min", None)
+        send_to(&sock_a, loopback, 0, port_b, b"hello-min")
             .await
             .expect("send");
 
@@ -192,17 +194,12 @@ mod tests {
         let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
         let packet = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac");
 
+        // Обёртка — там же, где её делает `AutoInterfaceHandle`: до `send_to`.
+        let framed = apply_outbound(tx_ifac.as_ref(), &packet.to_bytes());
         let loopback = "::1".parse::<Ipv6Addr>().unwrap();
-        send_to(
-            &sender,
-            loopback,
-            0,
-            listener_port,
-            &packet.to_bytes(),
-            tx_ifac.as_ref(),
-        )
-        .await
-        .expect("send");
+        send_to(&sender, loopback, 0, listener_port, &framed)
+            .await
+            .expect("send");
 
         // Доставка по loopback — суб-миллисекундная и без потерь. Берём то же
         // окно, что проверено на TCP-матрице (`tests/ifac_e2e.rs:47`): для
