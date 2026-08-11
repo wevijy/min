@@ -151,6 +151,32 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
                 .copied()
                 .unwrap_or(0.0),
         );
+        // `SIM-FIND-13-S4`: разбор эфира по классам и механизмам — медианой по
+        // seed'ам, а не разбором одиночного `--trace packets`. Аргумент «две
+        // трети радио плотной сцены суть 6.9-КБ связки ключей» держался ровно
+        // на таком одиночном разборе: величина есть, различителя в кампании
+        // нет, и «стало лучше» проверить было нечем.
+        //
+        // Ключи динамические по той же причине, что у `ctx.*`: отсутствие
+        // ключа = механизм в эфир не выходил, ноль = выходил и не набрал
+        // процента. Отсюда же и разные семантики соседних ключей, которые
+        // легко перепутать, — они НЕ синонимы:
+        //   `medium.announce_share_pct` — класс Announce, есть ВСЕГДА (0.0
+        //       когда announce не было). Его читают гейт и `run_campaign`;
+        //   `air.announce_pct`          — тот же класс, но ключа нет, если
+        //       announce не выходил в эфир;
+        //   `airctx.announce_pct`       — только ПЕРИОДИЧЕСКИЙ анонс; ответ на
+        //       path-request лежит отдельно, в `airctx.path_response_pct`.
+        for (class, pct) in &md.airtime_share_pct {
+            if let Ok(serde_json::Value::String(name)) = serde_json::to_value(class) {
+                put(&format!("air.{name}_pct"), *pct);
+            }
+        }
+        for (ctx, pct) in &md.airtime_share_by_ctx_pct {
+            if let Ok(serde_json::Value::String(name)) = serde_json::to_value(ctx) {
+                put(&format!("airctx.{name}_pct"), *pct);
+            }
+        }
     }
 
     let sum = |f: fn(&min_node::MetricsSnapshot) -> u64| -> f64 {

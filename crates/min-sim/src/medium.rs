@@ -70,7 +70,7 @@ use rand::Rng;
 use serde::Serialize;
 
 use crate::net::{NodeId, PktMeta};
-use crate::trace::PktClass;
+use crate::trace::{PktClass, PktCtx};
 
 /// Параметры общей радиосреды. `None` в [`crate::Scenario::medium`] =
 /// поведение до P1 (бесконечная ёмкость) — так сохраняется сопоставимость
@@ -258,6 +258,12 @@ pub(crate) struct RadioState {
     /// эфир платится один раз на передачу — по трейсу доля служебного
     /// трафика завышается пропорционально степени узла.
     pub airtime_by_class: BTreeMap<PktClass, u64>,
+    /// То же, но по МЕХАНИЗМУ ([`PktCtx`]). Класс `Data` — один мешок, в
+    /// котором лежит и тело сообщения, и Resource-парты PQ-бандла, и
+    /// keepalive; вопрос «сколько эфира стоят связки ключей» на уровне
+    /// класса неразрешим, и до `SIM-FIND-13-S4` на него отвечали разбором
+    /// одиночного `--trace packets`, то есть без медианы по seed'ам.
+    pub airtime_by_ctx: BTreeMap<PktCtx, u64>,
     /// Кадров, отброшенных переполнением очереди.
     pub queue_drops: u64,
     /// Кадров, предложенных передатчику (до drop-tail).
@@ -334,6 +340,12 @@ pub struct MediumReport {
     /// Доля эфира по классу кадра, %. Прямой ответ на вопрос «сколько
     /// ёмкости толпы съедает служебный трафик» — в первую очередь announce.
     pub airtime_share_pct: BTreeMap<PktClass, f64>,
+    /// Доля эфира по механизму, %. Разбирает мешок `Data` на слагаемые:
+    /// `lxmf` — тело сообщения, `resource_part`/`resource_req`/… — подтяжка
+    /// PQ-бандла, `ratchet` — handshake. Ключ появляется только у механизма,
+    /// который сцена реально исполняла: отсутствие ключа означает «не было»,
+    /// а не «не видно».
+    pub airtime_share_by_ctx_pct: BTreeMap<PktCtx, f64>,
     /// Перцентили глубины очереди на момент постановки кадра.
     pub queue_depth: Option<crate::report::LatencyStats>,
 }

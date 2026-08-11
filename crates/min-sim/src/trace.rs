@@ -34,7 +34,12 @@ use crate::report::{LatencyStats, SimReport, WorkloadReport};
 ///   аддитивное (старые поля целы), но без него весь внутрилинковый трафик
 ///   лежал в одном классе `data` и «механизм сценой не исполняется» было
 ///   неотличимо от «инструмента нет».
-pub const SCHEMA_VERSION: u32 = 5;
+/// - `6` — `SIM-FIND-13-S4`: у `medium` появилась `airtime_share_by_ctx_pct`
+///   — доля ЭФИРА по механизму. `tx_by_ctx` из схемы 5 считает передачи, а
+///   вопрос «сколько ёмкости съедают связки ключей» стоит в эфирном времени:
+///   одна 1964-байтная часть бандла и один 128-байтный keepalive — это одна
+///   передача каждая и в пятнадцать раз разный эфир.
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Канал доставки trace-событий (unbounded: писатель — файл/буфер, поток
 /// событий не должен упираться в backpressure симуляции).
@@ -445,7 +450,7 @@ mod tests {
             medium: None,
         };
         let json = serde_json::to_string(&summary).unwrap();
-        assert!(json.contains(r#""schema_version":5"#));
+        assert!(json.contains(r#""schema_version":6"#));
         assert!(!json.contains("pos"), "pos скрыт когда None");
         assert!(
             !json.contains("medium"),
@@ -519,6 +524,7 @@ mod tests {
                 busy_fraction_max: 0.4,
                 deferral_ms: 12,
                 airtime_share_pct: [(PktClass::Announce, 61.5)].into_iter().collect(),
+                airtime_share_by_ctx_pct: [(PktCtx::ResourcePart, 61.5)].into_iter().collect(),
                 queue_depth: None,
             }),
         };
@@ -532,6 +538,13 @@ mod tests {
         assert!(
             json.contains(r#""airtime_share_pct":{"announce":61.5}"#),
             "доля эфира по классам обязана доезжать до артефакта: {json}"
+        );
+        // Схема 6: разбор эфира по МЕХАНИЗМУ. Пин литералом, как у соседа
+        // выше, — переименование варианта `PktCtx` меняет `summary.json` для
+        // внешнего потребителя, и это обязано быть видно тесту, а не веб-слою.
+        assert!(
+            json.contains(r#""airtime_share_by_ctx_pct":{"resource_part":61.5}"#),
+            "доля эфира по механизмам обязана доезжать до артефакта: {json}"
         );
     }
 }
