@@ -15736,7 +15736,11 @@ mod tests {
         let now = tokio::time::Instant::now();
 
         let mut link_registry = crate::link_state::LinkRegistry::new();
-        link_registry.insert(crate::link_state::LinkSession {
+        // `LINK-COUNT-UNCAPPED`: `insert` помечен `#[must_use]` именно затем,
+        // чтобы вытеснение нельзя было проглотить молча. Здесь его не должно
+        // быть по двум независимым причинам — реестр пуст и роль Initiator
+        // вне капа, — поэтому утверждаем это, а не глушим `let _`.
+        let evicted = link_registry.insert(crate::link_state::LinkSession {
             link_id,
             derived_key: Zeroizing::new([0x33u8; 64]),
             role: crate::link_state::LinkRole::Initiator,
@@ -15749,6 +15753,10 @@ mod tests {
             rtt: None,
             responder_lp_wire: None,
         });
+        assert!(
+            evicted.is_none(),
+            "initiator-вставка в пустой реестр не должна никого вытеснять"
+        );
 
         let mut sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState> = HashMap::new();
         sync_links.insert(
