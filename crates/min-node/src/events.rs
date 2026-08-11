@@ -1227,4 +1227,12 @@ impl LxmfOutcome {
 pub struct LinkOutcome {
     pub link_id: [u8; 16],
     pub role: LinkRole,
+    /// `LINK-COUNT-UNCAPPED`: сессия, вытесненная капом непрошеных Link'ов
+    /// ради этой. `None` — место было.
+    ///
+    /// Возвращается наружу, потому что снять спутников умершего Link'а
+    /// (`resource_links`, `bundle_served`, `sync_links`, ratchet-привязку)
+    /// может только `node_loop` — он ими и владеет. Кап на реестр без этой
+    /// уборки был бы бесполезен: карты продолжили бы расти.
+    pub evicted_link_id: Option<[u8; 16]>,
 }

@@ -116,7 +116,7 @@ fn propagation_link_envelope_ingests_opaque() {
     let envelope = pq_envelope_for(&bob, bob_dest, &lxmf_raw);
 
     let mut reg = LinkRegistry::new();
-    reg.insert(session(LinkTargetKind::Propagation));
+    let _ = reg.insert(session(LinkTargetKind::Propagation));
     let mut nonce_tracker = NonceTracker::new();
 
     handle_incoming_link_data(
@@ -160,7 +160,7 @@ fn propagation_link_legacy_batch_dropped_under_cc1() {
     let (bob_dest, msgs) = two_msgs_for(&bob);
 
     let mut reg = LinkRegistry::new();
-    reg.insert(session(LinkTargetKind::Propagation));
+    let _ = reg.insert(session(LinkTargetKind::Propagation));
     let mut nonce_tracker = NonceTracker::new();
 
     handle_incoming_link_data(
@@ -191,7 +191,7 @@ fn delivery_link_data_does_not_ingest() {
     let (bob_dest, msgs) = two_msgs_for(&bob);
 
     let mut reg = LinkRegistry::new();
-    reg.insert(session(LinkTargetKind::Delivery));
+    let _ = reg.insert(session(LinkTargetKind::Delivery));
 
     let mut nonce_tracker = NonceTracker::new();
     handle_incoming_link_data(
