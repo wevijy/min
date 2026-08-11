@@ -144,6 +144,16 @@ struct PendingResourceLink {
     /// получателю флаг всегда `false`: там имя ничего не покупает, а
     /// метаданные стоили бы столько же.
     identify_on_up: bool,
+    /// `PKT-F10b-UPLOAD-REJECT-SILENT`: Link идёт к **propagation-ноде**, а не
+    /// к самому адресату.
+    ///
+    /// Различитель обязателен: та же карта `pending_links` обслуживает и прямую
+    /// 1-1 отправку крупного вложения (`handle_send_lxmf`, `resume_pending_send`),
+    /// а гейта по `target_kind` на стороне инициатора не существует — initiator-
+    /// сессия всегда заводится как `Delivery` (см. арм `LinkProof`). Без флага
+    /// пир, приславший на delivery-Link пакет с нашим reject-контекстом, хоронил
+    /// бы доставленное вложение и показывал пользователю чужой отказ ноды.
+    to_propagation_node: bool,
 }
 
 /// PQ-BODY-1 **P2-A.2**: propagation-нода инициировала direct-Link к получателю
@@ -3180,6 +3190,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState> = HashMap::new();
     let mut resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
         HashMap::new();
+    // `PKT-F10b-UPLOAD-REJECT-SILENT`: чья отправка ушла Resource'ом по этому
+    // Link'у — `(send_id, outbox_id)`.
+    //
+    // Карта нужна ровно потому, что привязка в `ResourceLinkContext`
+    // (`outgoing_ids`) снимается РАНЬШЕ, чем приходит прикладной вердикт: на
+    // Resource-proof `r.delivered` контекст удаляется целиком (см. арм
+    // `outbox_mark_delivered` ниже). Proof — транспортный («байты у меня»),
+    // отказ — прикладной («конверт не принят»), и первый обгоняет второй
+    // всегда: оба рождаются из одного `on_link_packet`, но proof уходит на
+    // сборке, а ingest происходит уже после неё. Без этой карты отказ прилетал
+    // бы «ничей».
+    //
+    // Живёт столько же, сколько Link (чистится там же, где `resource_links`, —
+    // LINKCLOSE и STALE-teardown), плюс снимается самим отказом.
+    let mut tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)> = HashMap::new();
     // ANNOUNCE-A3b: идущие подтяжки PQ-бандла, keyed by link_id. Одна карта на
     // обе фазы (ждём LP → ждём Resource): снаружи это одна операция «получить
     // PQ-ключи пира», и её исход тоже один.
@@ -4274,8 +4299,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // незавершённые исходящие Resource'ы не
                                                             // доедут. Чистим контекст + honest Failed
                                                             // (UI не виснет; advisor-обязательно),
-                                                            // отметку «бандл отдан», незакрытый `/get`
-                                                            // и secure-сессию.
+                                                            // отметку «бандл отдан», незакрытый `/get`,
+                                                            // привязку заливки и secure-сессию.
                                                             //
                                                             // `LINK-COUNT-UNCAPPED`: та же уборка, что
                                                             // на LINKCLOSE и на вытеснении капом —
@@ -4288,6 +4313,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 &mut resource_links,
                                                                 &mut bundle_served,
                                                                 &mut sync_links,
+                                                                &mut tracked_uploads,
                                                                 &mut ratchet_registry,
                                                                 &store,
                                                                 &events_tx,
@@ -5916,13 +5942,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             {
                                                                                 let policy = propagation_gate
                                                                                     .for_uploader(link_registry.verified_identity(&link_id));
-                                                                                let stored = crate::propagation::ingest_propagation_envelope(
+                                                                                let ingest = crate::propagation::ingest_propagation_envelope(
                                                                                     &store, &raw, clock.unix_ms_i64(), policy,
                                                                                 );
                                                                                 tracing::info!(
-                                                                                    stored,
+                                                                                    outcome = ?ingest,
                                                                                     "P2-A: propagation envelope via Resource ingested (opaque)"
                                                                                 );
+                                                                                // `PKT-F10b-UPLOAD-REJECT-SILENT`: живой
+                                                                                // прод-путь заливки. Resource-proof выше
+                                                                                // честен (байты приняты), но он про
+                                                                                // транспорт; принял ли конверт ПРИКЛАДНОЙ
+                                                                                // слой — отдельный ответ, и до этой правки
+                                                                                // его не было вовсе.
+                                                                                if let Some(reject) = ingest.reject() {
+                                                                                    send_upload_reject(
+                                                                                        &link_registry, &transport,
+                                                                                        link_id, reject,
+                                                                                    )
+                                                                                    .await;
+                                                                                }
                                                                             }
                                                                             // `PKT-F12-mtu-policy`: длинное 1-1 тело,
                                                                             // приехавшее Resource'ом поверх ЭТОГО же
@@ -6235,6 +6274,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 &mut resource_links,
                                                                                 &mut bundle_served,
                                                                                 &mut sync_links,
+                                                                                &mut tracked_uploads,
                                                                                 &mut ratchet_registry,
                                                                                 &store,
                                                                                 &events_tx,
@@ -6434,6 +6474,29 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             )
                                                                             .await;
                                                                         }
+                                                                        // `PKT-F10b-UPLOAD-REJECT-SILENT` (нода):
+                                                                        // заливка одним link-пакетом отвергнута —
+                                                                        // называем причину по тому же Link'у.
+                                                                        if let Some((link_id, reject)) =
+                                                                            ld_outcome.upload_reject
+                                                                        {
+                                                                            send_upload_reject(
+                                                                                &link_registry, &transport,
+                                                                                link_id, reject,
+                                                                            )
+                                                                            .await;
+                                                                        }
+                                                                        // `PKT-F10b-UPLOAD-REJECT-SILENT` (клиент):
+                                                                        // нода назвала причину отказа в нашей заливке.
+                                                                        if let Some((link_id, reject)) =
+                                                                            ld_outcome.upload_rejected
+                                                                        {
+                                                                            apply_upload_reject(
+                                                                                &store, &events_tx,
+                                                                                &mut tracked_uploads,
+                                                                                link_id, reject,
+                                                                            );
+                                                                        }
                                                                     }
                                                                 } else {
                                                                     let outcome = handle_incoming_data(
@@ -6628,6 +6691,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     &mut resource_links,
                                                                                     &mut bundle_served,
                                                                                     &mut sync_links,
+                                                                                    &mut tracked_uploads,
                                                                                     &mut ratchet_registry,
                                                                                     &store,
                                                                                     &events_tx,
@@ -6731,6 +6795,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             &mut resource_links,
                                                                             &mut bundle_served,
                                                                             &mut sync_links,
+                                                                            &mut tracked_uploads,
                                                                             &mut ratchet_registry,
                                                                             &store,
                                                                             &events_tx,
@@ -7146,6 +7211,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                         DataPacket::new_for_link(
                                                                                             link_id, payload, ctx,
                                                                                         );
+                                                                                    // `PKT-F10b-UPLOAD-REJECT-SILENT`:
+                                                                                    // запоминаем, ЧЬЯ это передача, —
+                                                                                    // прикладной отказ ноды придёт
+                                                                                    // уже после того, как привязку
+                                                                                    // снимет Resource-proof. ТОЛЬКО
+                                                                                    // для заливки на ноду: на Link'е
+                                                                                    // к адресату отказывать в заливке
+                                                                                    // некому, и запись там означала бы
+                                                                                    // «любой пир может похоронить моё
+                                                                                    // вложение одним пакетом».
+                                                                                    if pl.to_propagation_node {
+                                                                                        tracked_uploads.insert(
+                                                                                            link_id,
+                                                                                            (
+                                                                                                pl.send_id.clone(),
+                                                                                                pl.outbox_id,
+                                                                                            ),
+                                                                                        );
+                                                                                    }
                                                                                     transport
                                                                                         .broadcast(pkt.to_bytes())
                                                                                         .await;
@@ -7617,6 +7701,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 &mut resource_links,
                                                                                 &mut bundle_served,
                                                                                 &mut sync_links,
+                                                                                &mut tracked_uploads,
                                                                                 &mut ratchet_registry,
                                                                                 &store,
                                                                                 &events_tx,
@@ -7788,12 +7873,19 @@ fn forget_link_satellites(
     resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
     bundle_served: &mut std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], u8)>,
     sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
+    tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)>,
     ratchet_registry: &mut RatchetRegistry,
     store: &min_store::Store,
     events_tx: &Option<EventSink>,
     reason: &str,
 ) {
     bundle_served.retain(|(l, _)| l != link_id);
+    // `PKT-F10b-UPLOAD-REJECT-SILENT`: привязка «на этом Link'е летит заливка»
+    // — пятый спутник того же класса. По мёртвому Link'у отказ уже не придёт,
+    // а собственного срока жизни у карты нет. Заведена волной E отдельно от
+    // остальных четырёх и потому чистилась только на двух путях смерти из
+    // пяти — ровно та утечка, о которой предупреждает шапка этой функции.
+    tracked_uploads.remove(link_id);
     if sync_links.remove(link_id).is_some() {
         emit(
             events_tx,
@@ -9213,6 +9305,105 @@ fn fail_upload_attempt(
     }
 }
 
+/// `PKT-F10b-UPLOAD-REJECT-SILENT` (**нода**): назвать заливающему причину, по
+/// которой его конверт не принят.
+///
+/// Отказ едет отдельным пакетом поверх того же Link'а — так же, как у LXMF
+/// (`LXMRouter.py:2136-2138`) и по той же причине: у заливки нет REQUEST'а,
+/// значит нет и `request_id`, которым отвечает механизм `/get`
+/// (`serve_sync_request`). Link при этом НЕ рвём, в отличие от референса
+/// (`packet.link.teardown()`): у нас по одному Link'у идёт ровно одна заливка,
+/// и она уже закончилась — рвать нечего, а лишний teardown стоил бы клиенту
+/// повторного handshake'а на ровном месте.
+async fn send_upload_reject<T: Transport>(
+    link_registry: &link_state::LinkRegistry,
+    transport: &T,
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    reject: crate::propagation::UploadReject,
+) {
+    let (Some(dk), Some(session)) = (
+        link_registry.derived_key(&link_id),
+        link_registry.get(&link_id),
+    ) else {
+        warn!(
+            link_id = %hex::encode(link_id),
+            "PKT-F10b: заливка отвергнута, но Link уже мёртв — сказать некому"
+        );
+        return;
+    };
+    let pkt =
+        crate::propagation::build_upload_reject_packet(link_id, &dk, session.role.tx_dir(), reject);
+    transport.broadcast(pkt.to_bytes()).await;
+    warn!(
+        link_id = %hex::encode(link_id),
+        code = format!("0x{:02X}", reject.to_byte()),
+        "PKT-F10b: заливка отвергнута, причина названа клиенту"
+    );
+}
+
+/// `PKT-F10b-UPLOAD-REJECT-SILENT` (**клиент**): нода назвала причину отказа в
+/// нашей заливке.
+///
+/// Отличие от [`fail_upload_attempt`] (таймаут LP, RCL получателя) — там
+/// пришла ТИШИНА и судьба попытки неизвестна, поэтому `PKT-F9` и запрещает
+/// хоронить строку долговременной очереди. Здесь пришёл **ответ**: он
+/// терминален для этого плеча (повтор той же заливки на ту же ноду будет
+/// отвергнут так же), но не для сообщения — прямая доставка адресату остаётся
+/// возможной. Отсюда разделение:
+/// - строку очереди по-прежнему НЕ хороним (`outbox_mark_dead_unless_queued`);
+/// - но причину эмитим **всегда**, а не только когда строка умерла. Именно её
+///   отсутствие и есть закрываемый дефект: клиент не мог отличить «не
+///   долетело» от «не оплачено».
+///
+/// Оговорка про первый пункт, чтобы он не читался сильнее, чем есть: на
+/// сегодняшнем единственном пути заливки вызов **всегда** no-op. Офлайн-плечо
+/// кормится только строками secure-очереди, а им `msg_hash` проставлен
+/// (`handle_send_lxmf_secure_routed`, `delivery_tick`), и условие `msg_hash IS
+/// NULL` в SQL их не берёт. Вызов оставлен как выражение политики, а не как
+/// работающая ветка: появись здесь одноразовая строка — хоронить её правильно.
+///
+/// ⚠️ **Смежный дефект, который эта правка обнажает, но не лечит.** Заливка
+/// книжится `Delivered { Lxmf }` по Resource-proof'у САМОЙ НОДЫ (арм
+/// `r.delivered` → `outbox_mark_delivered`): транспортное «байты у меня»
+/// засчитывается как доставка адресату. При отказе это враньё, и `Failed`
+/// ниже — единственное, что его поправляет в UI; строка при этом остаётся
+/// `delivered` в базе, то есть прямого повтора уже не будет. Лечить это надо
+/// там, где книжится `Delivered`, а не здесь, — отдельной строкой леджера.
+fn apply_upload_reject(
+    store: &min_store::Store,
+    events_tx: &Option<EventSink>,
+    tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)>,
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    reject: crate::propagation::UploadReject,
+) {
+    // `remove`, а не `get`: повторный отказ (ретрансмит ноды) не должен эмитить
+    // `Failed` во второй раз.
+    let Some((send_id, outbox_id)) = tracked_uploads.remove(&link_id) else {
+        debug!(
+            link_id = %hex::encode(link_id),
+            "PKT-F10b: отказ на Link'е без нашей заливки — относить не к чему"
+        );
+        return;
+    };
+    match store.outbox_mark_dead_unless_queued(outbox_id, reject.reason()) {
+        Ok(dead) => debug!(
+            outbox_id,
+            dead, "PKT-F10b: заливка отвергнута нодой — судьба строки очереди"
+        ),
+        Err(e) => warn!(error = %e, outbox_id,
+            "PKT-F10b: outbox_mark_dead_unless_queued сорвался"),
+    }
+    emit(
+        events_tx,
+        NodeEvent::SendReceipt {
+            send_id,
+            status: SendStatus::Failed {
+                reason: reject.reason().to_string(),
+            },
+        },
+    );
+}
+
 /// MSGR-DELIVERY (SIM-FIND-8): пир объявился — подтянуть его строки очереди
 /// НЕМЕДЛЕННО, не дожидаясь backoff'а. Без этого сообщение, отложенное на час,
 /// пролежало бы час, хотя адресат вернулся в сеть через минуту: именно так
@@ -9921,6 +10112,9 @@ async fn handle_command<T: Transport>(
                                         Some(store),
                                     ),
                                 ),
+                                // Link к самому адресату, не к ноде: отказ в
+                                // заливке на нём смысла не имеет.
+                                to_propagation_node: false,
                                 identify_on_up: false,
                             },
                         );
@@ -12152,6 +12346,9 @@ async fn try_pq_offline_propagation<T: Transport>(
             ),
             // Не платили работой ⇒ платим именем, иначе нода нас отвергнет.
             identify_on_up: !stamped_upload,
+            // Единственный сайт, где это `true`: только сюда нода вправе
+            // ответить отказом в заливке.
+            to_propagation_node: true,
         },
     );
     info!(
@@ -12309,6 +12506,7 @@ async fn resume_pending_send<T: Transport>(
                         crate::link_budget::hops_to(&dest_hash, None, Some(store)),
                     ),
                     identify_on_up: false,
+                    to_propagation_node: false,
                 },
             );
             info!(
@@ -15640,6 +15838,15 @@ mod tests {
         let pending_link = pending_links.values().next().unwrap();
         let envelope = pending_link.lxmf_wire.clone();
         let identify_on_up = pending_link.identify_on_up;
+        // `PKT-F10b-UPLOAD-REJECT-SILENT`: пометка «Link идёт к ноде» — то
+        // единственное, что отличает заливку от прямой отправки вложения
+        // адресату по такой же карте. Снимут её — и отказ ноды станет
+        // безадресным; поставят её прямой отправке — и любой пир сможет
+        // похоронить доставленное вложение одним пакетом.
+        assert!(
+            pending_link.to_propagation_node,
+            "заливка на propagation-ноду обязана быть помечена как таковая"
+        );
 
         // Нода C прочитать НЕ может (нет B's dk) — структурно; B может.
         // Открывается и `ver=3`, и `ver=4`: штамп в AEAD-хвост не входит.
