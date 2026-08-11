@@ -198,28 +198,55 @@ impl Store {
         Ok(())
     }
 
-    /// `BUNDLE-B-LAZY-PULL`: стоит ли отметка «нужен офлайн пре-ключ» на этом
-    /// пире. Единственный гейт, пропускающий запрос части Б в эфир.
-    pub fn prekey_wanted_is_set(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<bool> {
+    /// `BUNDLE-B-LAZY-PULL`: стоит ли на этом пире **непротухшая** отметка
+    /// «нужен офлайн пре-ключ». Единственный гейт, пропускающий запрос части Б
+    /// в эфир.
+    ///
+    /// `PREKEY-WANTED-NEVER-EXPIRES`: отметка обновляется только новым
+    /// осознанным действием (`note_prekey_intent`), поэтому бессрочная отметка
+    /// означала бы, что пир, которому написали однажды, возит часть Б при
+    /// КАЖДОЙ новой привязке бандла — годы спустя. Срок годности задаёт
+    /// вызывающий: `ttl_ms` — политика узла, а не store'а (то же разделение,
+    /// что у [`Store::propagation_gc`]).
+    ///
+    /// Граница включающая: отметка ровно возраста `ttl_ms` ещё считается
+    /// намерением — иначе она и [`Store::prekey_wanted_gc`] разошлись бы на
+    /// одну миллисекунду.
+    pub fn prekey_wanted_is_set(
+        &self,
+        dest_hash: [u8; ADDRESS_LEN],
+        now_ms: i64,
+        ttl_ms: i64,
+    ) -> Result<bool> {
+        let cutoff = now_ms.saturating_sub(ttl_ms);
         let found: Option<i64> = self
             .conn
             .query_row(
-                "SELECT 1 FROM prekey_wanted WHERE dest_hash = ?1",
-                params![&dest_hash[..]],
+                "SELECT 1 FROM prekey_wanted WHERE dest_hash = ?1 AND marked_at_ms >= ?2",
+                params![&dest_hash[..], cutoff],
                 |row| row.get(0),
             )
             .optional()?;
         Ok(found.is_some())
     }
 
-    /// `BUNDLE-B-LAZY-PULL`: снять отметку. Вызывается при забывании контакта
-    /// (`forget_contact`) — иначе намерение пережило бы удаление собеседника.
-    pub fn prekey_wanted_forget(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<bool> {
+    /// `PREKEY-WANTED-NEVER-EXPIRES`: удалить отметки старше `ttl_ms`
+    /// относительно `now_ms`. Возвращает число удалённых строк.
+    ///
+    /// Решение гейт принимает и без GC ([`Store::prekey_wanted_is_set`] сам
+    /// смотрит на возраст) — эта уборка нужна ради строки, а не ради решения:
+    /// «я собирался написать по этому адресу» есть per-peer метаданные, и
+    /// хранить их дольше срока годности незачем.
+    ///
+    /// Снятие отметки при удалении контакта живёт НЕ здесь: `forget_contact`
+    /// стирает её своим SQL внутри общей транзакции wipe'а (`contact.rs`).
+    pub fn prekey_wanted_gc(&self, now_ms: i64, ttl_ms: i64) -> Result<usize> {
+        let cutoff = now_ms.saturating_sub(ttl_ms);
         let removed = self.conn.execute(
-            "DELETE FROM prekey_wanted WHERE dest_hash = ?1",
-            params![&dest_hash[..]],
+            "DELETE FROM prekey_wanted WHERE marked_at_ms < ?1",
+            params![cutoff],
         )?;
-        Ok(removed > 0)
+        Ok(removed)
     }
 
     /// ANNOUNCE-A3b: одна запись по `dest_hash`. Нужна там, где адрес уже
@@ -422,6 +449,11 @@ mod tests {
         assert!(store.known_dest_prekey([9; ADDRESS_LEN]).unwrap().is_none());
     }
 
+    /// TTL, на котором проверяется срок годности отметки. Значение
+    /// произвольное и маленькое: политика узла (`PREKEY_WANTED_TTL_MS`) здесь
+    /// ни при чём — store обязан считать по тому числу, которое ему дали.
+    const TEST_TTL_MS: i64 = 1_000;
+
     #[test]
     fn prekey_wanted_survives_the_bundle_binding_that_replaces_the_row() {
         // `BUNDLE-B-LAZY-PULL`: отметка ставится ДО того, как о пире хоть что-то
@@ -430,10 +462,14 @@ mod tests {
         // таблице обнулялась бы на каждой привязке бандла.
         let store = Store::open_in_memory().unwrap();
         let dest = [1u8; ADDRESS_LEN];
-        assert!(!store.prekey_wanted_is_set(dest).unwrap());
+        assert!(!store
+            .prekey_wanted_is_set(dest, 1_000, TEST_TTL_MS)
+            .unwrap());
 
         store.prekey_wanted_mark(dest, 1_000).unwrap();
-        assert!(store.prekey_wanted_is_set(dest).unwrap());
+        assert!(store
+            .prekey_wanted_is_set(dest, 1_000, TEST_TTL_MS)
+            .unwrap());
         // Строки о пире всё ещё нет — намерение от неё не зависит.
         assert!(store.known_dest_get(dest).unwrap().is_none());
 
@@ -442,15 +478,69 @@ mod tests {
             .known_dest_upsert(&hybrid_entry(1, 0, 100, None))
             .unwrap();
         assert!(
-            store.prekey_wanted_is_set(dest).unwrap(),
+            store
+                .prekey_wanted_is_set(dest, 1_000, TEST_TTL_MS)
+                .unwrap(),
             "привязка бандла стёрла намерение — часть Б не будет запрошена никогда"
         );
+    }
 
-        // Повторная отметка идемпотентна, снятие — одноразово.
-        store.prekey_wanted_mark(dest, 2_000).unwrap();
-        assert!(store.prekey_wanted_forget(dest).unwrap());
-        assert!(!store.prekey_wanted_forget(dest).unwrap());
-        assert!(!store.prekey_wanted_is_set(dest).unwrap());
+    /// `PREKEY-WANTED-NEVER-EXPIRES`: гейт смотрит на ВОЗРАСТ отметки, и
+    /// граница проверяется точным числом — «примерно через TTL» не отличило бы
+    /// работающий срок годности от съехавшего на порядок.
+    #[test]
+    fn prekey_wanted_expires_exactly_at_the_ttl_edge() {
+        let store = Store::open_in_memory().unwrap();
+        let dest = [1u8; ADDRESS_LEN];
+        store.prekey_wanted_mark(dest, 5_000).unwrap();
+
+        // Ровно возраст TTL — ещё намерение (граница включающая).
+        assert!(store
+            .prekey_wanted_is_set(dest, 5_000 + TEST_TTL_MS, TEST_TTL_MS)
+            .unwrap());
+        // Одной миллисекундой позже — уже нет.
+        assert!(!store
+            .prekey_wanted_is_set(dest, 5_001 + TEST_TTL_MS, TEST_TTL_MS)
+            .unwrap());
+
+        // Новое осознанное действие возвращает отметку: TTL меряет время с
+        // ПОСЛЕДНЕГО обращения к пиру, а не с первого.
+        store.prekey_wanted_mark(dest, 9_000).unwrap();
+        assert!(store
+            .prekey_wanted_is_set(dest, 9_000 + TEST_TTL_MS, TEST_TTL_MS)
+            .unwrap());
+        // И это ОБНОВЛЕНИЕ, а не вторая строка: иначе «свежая» и «протухшая»
+        // отметки одного пира сосуществовали бы, и GC чистил бы половину.
+        let rows: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM prekey_wanted", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    /// GC удаляет РОВНО протухшие строки. Контрольная рука внутри сцены —
+    /// свежая отметка соседнего пира: без неё «удалил протухшую» неотличимо от
+    /// «вычистил таблицу целиком».
+    #[test]
+    fn prekey_wanted_gc_removes_exactly_the_stale_marks() {
+        let store = Store::open_in_memory().unwrap();
+        let stale = [1u8; ADDRESS_LEN];
+        let edge = [2u8; ADDRESS_LEN];
+        let fresh = [3u8; ADDRESS_LEN];
+        let now = 10_000;
+        store
+            .prekey_wanted_mark(stale, now - TEST_TTL_MS - 1)
+            .unwrap();
+        store.prekey_wanted_mark(edge, now - TEST_TTL_MS).unwrap();
+        store.prekey_wanted_mark(fresh, now).unwrap();
+
+        assert_eq!(store.prekey_wanted_gc(now, TEST_TTL_MS).unwrap(), 1);
+        assert!(!store.prekey_wanted_is_set(stale, now, TEST_TTL_MS).unwrap());
+        assert!(store.prekey_wanted_is_set(edge, now, TEST_TTL_MS).unwrap());
+        assert!(store.prekey_wanted_is_set(fresh, now, TEST_TTL_MS).unwrap());
+
+        // Идемпотентность: протухших больше нет, вторая уборка ничего не берёт.
+        assert_eq!(store.prekey_wanted_gc(now, TEST_TTL_MS).unwrap(), 0);
     }
 
     #[test]
