@@ -76,6 +76,83 @@ tls_codec = { version = "0.4", features = ["derive"] }
 # A-S2 (PQXDH): NIST FIPS-203 ML-KEM (Kyber). Pure-Rust RustCrypto.
 ml-kem = "0.3"
 
+# E2E-DEBUG-CPU-CLIFF: криптография собирается с оптимизацией даже в debug.
+#
+# **Зачем.** В debug ML-DSA/MLS считаются на порядок дольше, и многоузловые e2e
+# на голодающем процессоре подходят к своему 60-секундному потолку ожидания.
+# Замер на `group_5node_scale` (1 ядро + 6 конкурентов, медианы 3 повторов,
+# одно окно, `docs/e2e-convergence.md` §8):
+#
+#   без строфы            34.10 с
+#   только эта строфа      6.76 с   ← 97% выигрыша
+#   все зависимости        5.79 с
+#
+# **Почему список, а не `"*"`.** `[profile.dev.package."*"]` даёт лишние 0.97 с
+# и стоит +28 с холодной сборки КАЖДОМУ (74.5 против 46.5 с) плюс +1 ГБ в
+# target — и это же прилетело бы в Android-debug `libmin_ffi.so`. Адресный
+# список стоит **+0.5 с** холодной сборки, то есть бесплатен в пределах шума.
+# Контрфакт, отделяющий причину: рука «только `rusqlite`/`libsqlite3-sys`»
+# (bundled SQLite, по которому эти тесты бьют не меньше) дала 34.49 с, то есть
+# **ноль** — цена именно криптографическая, а не в хранилище.
+#
+# **Что здесь не меняется.** `"*"`-строфы нет, поэтому members workspace'а
+# (`crates/min-*`) собираются как раньше; `debug_assertions` и
+# `overflow-checks` не трогаются нигде — `opt-level` их не переключает.
+#
+# **Как поддерживать.** Список — это «пакеты, которые считают криптографию».
+# Новая крипто-зависимость, забытая здесь, не ломает сборку, а лишь возвращает
+# тесту часть debug-цены. `opt-level = 1` против `2` не сравнивался.
+[profile.dev.package.ml-dsa]
+opt-level = 2
+[profile.dev.package.ml-kem]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
+[profile.dev.package.sha3]
+opt-level = 2
+[profile.dev.package.keccak]
+opt-level = 2
+[profile.dev.package.shake]
+opt-level = 2
+[profile.dev.package.module-lattice]
+opt-level = 2
+[profile.dev.package.hybrid-array]
+opt-level = 2
+[profile.dev.package.ed25519-dalek]
+opt-level = 2
+[profile.dev.package.curve25519-dalek]
+opt-level = 2
+[profile.dev.package.x25519-dalek]
+opt-level = 2
+[profile.dev.package.aes]
+opt-level = 2
+[profile.dev.package.cbc]
+opt-level = 2
+[profile.dev.package.hmac]
+opt-level = 2
+[profile.dev.package.hkdf]
+opt-level = 2
+[profile.dev.package.fiat-crypto]
+opt-level = 2
+[profile.dev.package.crypto-bigint]
+opt-level = 2
+[profile.dev.package.openmls]
+opt-level = 2
+[profile.dev.package.openmls_rust_crypto]
+opt-level = 2
+[profile.dev.package.openmls_traits]
+opt-level = 2
+[profile.dev.package.openmls_basic_credential]
+opt-level = 2
+[profile.dev.package.libcrux-ml-kem]
+opt-level = 2
+[profile.dev.package.libcrux-sha3]
+opt-level = 2
+[profile.dev.package.libcrux-sha2]
+opt-level = 2
+[profile.dev.package.libcrux-aesgcm]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

@@ -29,6 +29,39 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+/// Потолок ожидания одного этапа сценария (`wait_for`).
+///
+/// **Откуда 60 с.** Число историческое — выбрано «с запасом» ещё когда весь
+/// тест стоил ~4 с, и до 2026-08 ни разу не пересматривалось. Его нельзя
+/// читать как «этап обязан уложиться в минуту»: это предохранитель от
+/// зависания, а не бюджет. Реальный бюджет — время всего теста, и оно
+/// измерено:
+///
+/// | режим | wall теста |
+/// |---|---|
+/// | тихая машина | 2.7 с |
+/// | 1 ядро + 6 конкурентов (7-кратная переподписка) | 34–46 с |
+/// | то же + debug-`opt-level` на крипто-зависимостях | 6.8 с |
+///
+/// Диапазон голодающей руки — три разные сцены по фоновой нагрузке, медианы
+/// 3–4 повторов каждая (`docs/e2e-convergence.md` §8.3, §8.4). Голодающая
+/// рука между сценами не воспроизводится, тихая — воспроизводится до 0.06 с.
+/// Профильная строфа живёт в корневом `Cargo.toml`; там же замер, почему она
+/// адресная, а не `"*"`.
+///
+/// **Почему константа, а не литерал.** До этого 60 было голым литералом,
+/// повторённым пять раз, и когда на `127a5c2` тест в debug под нагрузкой
+/// подошёл к 59–62 с (замер `E2E-CONVERGENCE-7X`, §5), по коду не было видно
+/// ни что это один и тот же предохранитель, ни какой у него запас. На
+/// сегодняшнем дереве той цены уже нет — её снял `52314c6` (§8.1).
+///
+/// **Менять нельзя вслепую.** Если тест начал упираться в этот потолок —
+/// это регрессия сходимости либо голодание по процессору (см.
+/// `docs/e2e-convergence.md`), и чинить надо причину. Поднятие потолка
+/// прячет и дефект, и следующую регрессию — ровно тот исход, из-за которого
+/// задача `E2E-DEBUG-CPU-CLIFF` и заведена.
+const STAGE_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn tmp_db(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "min-group-f6-s5-{tag}-{}-{}",
@@ -219,7 +252,7 @@ async fn five_node_group_fanout() {
     for d in want_destinations {
         wait_for(
             &mut eva_rx,
-            Duration::from_secs(60),
+            STAGE_TIMEOUT,
             &format!("discovery of {}", hex::encode(d)),
             |ev| match ev {
                 NodeEvent::AnnounceReceived {
@@ -241,7 +274,7 @@ async fn five_node_group_fanout() {
         .unwrap();
     let gid = wait_for(
         &mut eva_rx,
-        Duration::from_secs(60),
+        STAGE_TIMEOUT,
         "GroupCreated on alice",
         |ev| match ev {
             NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
@@ -251,7 +284,7 @@ async fn five_node_group_fanout() {
     .await;
     wait_for(
         &mut evb_rx,
-        Duration::from_secs(60),
+        STAGE_TIMEOUT,
         "GroupCreated on bob",
         |ev| match ev {
             NodeEvent::GroupCreated { .. } => Some(()),
@@ -281,7 +314,7 @@ async fn five_node_group_fanout() {
             .unwrap();
         let got_epoch = wait_for(
             &mut eva_rx,
-            Duration::from_secs(60),
+            STAGE_TIMEOUT,
             &format!("GroupMemberAdded({_name}) on alice"),
             |ev| match ev {
                 NodeEvent::GroupMemberAdded {
@@ -321,7 +354,7 @@ async fn five_node_group_fanout() {
     ] {
         let got = wait_for(
             rx,
-            Duration::from_secs(60),
+            STAGE_TIMEOUT,
             &format!("GroupMessageReceived on {who}"),
             |ev| match ev {
                 NodeEvent::GroupMessageReceived { plaintext, .. } => Some(plaintext.clone()),
