@@ -75,6 +75,37 @@ pub const MIN_ANNOUNCE_LEN_HEADER2: usize = MIN_ANNOUNCE_LEN_HEADER1 + ADDRESS_L
 /// Алиас для обратной совместимости — равен HEADER_1 минимуму.
 pub const MIN_ANNOUNCE_LEN: usize = MIN_ANNOUNCE_LEN_HEADER1;
 
+/// Потолок `app_data` на ПРИЁМЕ — **512 байт**.
+///
+/// До этой константы верхней границы не было вовсе: [`AnnouncePacket::from_bytes`]
+/// брал весь хвост буфера, а единственной границей оказывался read-буфер
+/// транспорта — 64 КиБ у TCP (`tcp_client::MAX_PENDING_FRAME`,
+/// `tcp_server::MAX_PENDING_FRAME`), столько же у UDP-датаграммы AutoInterface и
+/// у BLE-реассемблера (`ble::fragment::MAX_REASSEMBLY_BYTES`), а у HDLC потолка
+/// кадра нет совсем. То есть чужая визитка могла принести ≈65 КиБ, которые мы
+/// скопируем в `Vec`, прогоним через Ed25519-verify (подпись покрывает
+/// `app_data`) и разложим по `PathTable`/`known_destinations`. Это remote-DoS от
+/// НЕЗНАКОМОГО узла, а не кривой ввод своего пользователя: на отправке имя и
+/// статус давно обрезаны (`min_node::profile`, 128 + 256 Б).
+///
+/// Почему 512, а не MTU-производное число. Наш собственный отправитель вправе
+/// выпустить `app_data` до **391 Б** (profile v2: тег + 2+128 имени + 2+256
+/// статуса + 2+0 пре-ключа). Потолок ниже 391 глушил бы визитки собственных
+/// пользователей с длинным именем и статусом — фикс DoS'а выключил бы сеть.
+/// 512 — ближайшая степень двойки выше 391: запас 121 Б под будущее поле
+/// профиля и при этом в 128 раз ниже прежней фактической границы в 64 КиБ
+/// (announce целиком: ≤ 711 Б против 65 536 Б). Связь с числом 391 проверяется
+/// не глазами, а тестом `min_node::profile::worst_case_profile_fits_announce_app_data_cap`
+/// — тем же приёмом, что `mtu::AEAD_WIRE_OVERHEAD` (крейт ниже по зависимостям
+/// не может сослаться на константу крейта выше).
+///
+/// Чего этот потолок НЕ обещает: что принятый announce влезет в бюджет провода.
+/// Визитка с максимальным профилем — 566 Б, а [`crate::mtu::ORIGINATOR_WIRE_MAX`]
+/// = 475, то есть релей её уже не потянет. Это отдельный дефект ОТПРАВКИ
+/// (announce-путь не зовёт `mtu::ensure_relayable`), и лечить его сужением
+/// приёмного потолка нельзя: приём обязан быть шире того, что шлют.
+pub const MAX_APP_DATA_LEN: usize = 512;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnnouncePacket {
     pub destination_hash: [u8; ADDRESS_LEN],
@@ -101,6 +132,8 @@ pub enum AnnounceParseError {
     UnexpectedContext(u8),
     #[error("неподдерживаемые flags 0x{0:02x}: Шаг 1b принимает только базовый announce без ratchet/HEADER_2")]
     UnsupportedFlags(u8),
+    #[error("app_data {got} байт превышает потолок {max}")]
+    AppDataTooLong { got: usize, max: usize },
 }
 
 impl AnnouncePacket {
@@ -246,6 +279,18 @@ impl AnnouncePacket {
         signature.copy_from_slice(&buf[cursor..cursor + SIGNATURE_LEN]);
         cursor += SIGNATURE_LEN;
 
+        // Единственное поле announce переменной длины — и до сих пор
+        // единственное без верхней границы (см. [`MAX_APP_DATA_LEN`]). Меряем
+        // хвост ПОСЛЕ курсора, а не длину всего буфера: у HEADER_2 впереди
+        // лишние `ADDRESS_LEN` байт transport_id, и потолок «по буферу» резал бы
+        // отрелеенные визитки на 24 Б раньше своих.
+        let app_data_len = buf.len() - cursor;
+        if app_data_len > MAX_APP_DATA_LEN {
+            return Err(AnnounceParseError::AppDataTooLong {
+                got: app_data_len,
+                max: MAX_APP_DATA_LEN,
+            });
+        }
         let app_data = buf[cursor..].to_vec();
 
         Ok(Self {
@@ -561,6 +606,127 @@ mod tests {
             .verify(Some(&id.mldsa_public_bytes()))
             .expect("path-response announce должен валидироваться");
         assert_eq!(verified.to_bytes(), id.public().to_bytes());
+    }
+
+    /// Граница потолка `app_data` на приёме, снятая с обеих сторон одним
+    /// тестом: 512 Б проходят, 513 отвергаются, и отказ НАЗВАН — с точными
+    /// числами, а не «какой-то ошибкой». Точные числа тут не украшение: на
+    /// `AppDataTooLong` завязан warn-лог в `try_parse_packet`, и если потолок
+    /// однажды поедет, упадёт именно этот assert, а не сеть.
+    #[test]
+    fn from_bytes_accepts_app_data_at_cap_and_rejects_one_byte_over() {
+        assert_eq!(
+            MAX_APP_DATA_LEN, 512,
+            "потолок сменился — обнови числа ниже"
+        );
+
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+
+        let at_cap = AnnouncePacket::build(
+            &id,
+            &dest,
+            make_random_hash(0x21),
+            &vec![0xAB; MAX_APP_DATA_LEN],
+        )
+        .to_bytes();
+        assert_eq!(at_cap.len(), 687, "175 Б визитки + 512 Б app_data");
+        let parsed = AnnouncePacket::from_bytes(&at_cap).expect("ровно потолок обязан пройти");
+        assert_eq!(parsed.app_data.len(), MAX_APP_DATA_LEN);
+        // Подпись покрывает app_data — принятая визитка обязана остаться валидной.
+        assert!(parsed.verify(Some(&id.mldsa_public_bytes())).is_ok());
+
+        let over = AnnouncePacket::build(
+            &id,
+            &dest,
+            make_random_hash(0x22),
+            &vec![0xAB; MAX_APP_DATA_LEN + 1],
+        )
+        .to_bytes();
+        let err = AnnouncePacket::from_bytes(&over).unwrap_err();
+        let AnnounceParseError::AppDataTooLong { got, max } = err else {
+            panic!("отказ обязан назвать причину, получено: {err}");
+        };
+        assert_eq!(got, 513);
+        assert_eq!(max, 512);
+    }
+
+    /// Потолок меряется по `app_data`, а не по длине буфера. У HEADER_2 впереди
+    /// ещё `ADDRESS_LEN` (24) байт transport_id, поэтому проверка вида
+    /// `buf.len() > MIN_ANNOUNCE_LEN_HEADER1 + MAX_APP_DATA_LEN` тихо съедала бы
+    /// 24 Б у КАЖДОЙ отрелеенной визитки — то есть ровно у тех, что пришли
+    /// издалека и нужнее всего.
+    #[test]
+    fn app_data_cap_is_measured_past_the_header2_transport_id() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let mut announce = AnnouncePacket::build(
+            &id,
+            &dest,
+            make_random_hash(0x23),
+            &vec![0xCD; MAX_APP_DATA_LEN],
+        );
+        announce.transport_id = Some([0x33; ADDRESS_LEN]);
+
+        let bytes = announce.to_bytes();
+        assert_eq!(bytes.len(), 711, "199 Б визитки с transport_id + 512 Б");
+        assert_eq!(bytes.len(), MIN_ANNOUNCE_LEN_HEADER2 + MAX_APP_DATA_LEN);
+        let parsed = AnnouncePacket::from_bytes(&bytes).expect("HEADER_2 на потолке проходит");
+        assert_eq!(parsed.app_data.len(), MAX_APP_DATA_LEN);
+        assert_eq!(parsed.transport_id, Some([0x33; ADDRESS_LEN]));
+    }
+
+    /// Свидетель самого дефекта `ANNOUNCE-APP-DATA-NO-RX-CAP`: визитка от
+    /// незнакомца на 64 КиБ — столько пропускали read-буферы всех транспортов
+    /// (TCP/UDP/BLE по 64 КиБ, HDLC вообще без потолка кадра), и ровно столько
+    /// мы прежде копировали в `Vec` и гнали через Ed25519-verify. Число 65 361 =
+    /// 64 КиБ минус 175 Б самой визитки — то, что физически доезжало.
+    #[test]
+    fn a_sixty_four_kib_announce_from_a_stranger_is_rejected_by_name() {
+        const TRANSPORT_DE_FACTO_APP_DATA: usize = 64 * 1024 - MIN_ANNOUNCE_LEN_HEADER1;
+        assert_eq!(TRANSPORT_DE_FACTO_APP_DATA, 65_361);
+
+        let stranger = PrivateIdentity::generate();
+        let dest = Destination::single_input(&stranger.public(), "min", &["chat"]).unwrap();
+        let flood = AnnouncePacket::build(
+            &stranger,
+            &dest,
+            make_random_hash(0x24),
+            &vec![0x00; TRANSPORT_DE_FACTO_APP_DATA],
+        )
+        .to_bytes();
+        assert_eq!(flood.len(), 64 * 1024, "столько пролезало в read-буфер");
+
+        let err = AnnouncePacket::from_bytes(&flood).unwrap_err();
+        let AnnounceParseError::AppDataTooLong { got, max } = err else {
+            panic!("64 КиБ обязаны быть отвергнуты по имени, получено: {err}");
+        };
+        assert_eq!(got, TRANSPORT_DE_FACTO_APP_DATA);
+        assert_eq!(max, MAX_APP_DATA_LEN);
+    }
+
+    /// Контрольная рука к трём тестам выше: наша СОБСТВЕННАЯ сегодняшняя
+    /// визитка (187 Б на проводе, `app_data` = 12 Б — замер `line_convergence`)
+    /// проходит потолок с запасом ×42. Если фикс когда-нибудь начнёт резать
+    /// свой же трафик, упадёт этот тест, а не полевая сеть.
+    #[test]
+    fn our_own_wire_announce_passes_the_cap_with_measured_margin() {
+        // 12 Б — profile v2 c 5-байтовым именем: тег + (2+5) + (2+0) + (2+0).
+        const OUR_APP_DATA_LEN: usize = 12;
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
+        let bytes = AnnouncePacket::build(
+            &id,
+            &dest,
+            make_random_hash(0x25),
+            &[0x02; OUR_APP_DATA_LEN],
+        )
+        .to_bytes();
+
+        assert_eq!(bytes.len(), 187, "визитка после слима A5");
+        let parsed = AnnouncePacket::from_bytes(&bytes).expect("своя визитка обязана проходить");
+        assert_eq!(parsed.app_data.len(), OUR_APP_DATA_LEN);
+        assert_eq!(MAX_APP_DATA_LEN / OUR_APP_DATA_LEN, 42, "запас потолка");
     }
 
     #[test]

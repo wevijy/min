@@ -27,8 +27,9 @@ const PROFILE_V1: u8 = 0x01;
 /// Тег версии профиля v2 (v1 + офлайн ML-KEM пре-ключ). Эмитится на отправку.
 const PROFILE_V2: u8 = 0x02;
 
-/// Верхняя граница display-name в байтах (DoS-cap на приём + обрезка на
-/// отправку по char-boundary).
+/// Верхняя граница display-name в байтах: обрезка по char-boundary на отправке
+/// ([`encode`]) и на приёме в legacy-ветке [`decode`] — единственной, где имя не
+/// обрамлено собственной длиной.
 const MAX_NAME_BYTES: usize = 128;
 
 /// Верхняя граница статуса в байтах (аналогично [`MAX_NAME_BYTES`]).
@@ -114,9 +115,20 @@ pub fn decode(app_data: &[u8]) -> Profile {
         }
         _ => {}
     }
-    // Тег не распознан / тело битое — legacy-fallback.
+    // Тег не распознан / тело битое — legacy-fallback. Имя обрезаем тем же
+    // потолком, что и на отправке: в этой ветке рамки полей НЕТ вообще, длина
+    // имени = длина всего чужого буфера. `min_packet::announce::MAX_APP_DATA_LEN`
+    // её уже ограничил, но своим форматом эта ветка отвечает сама — `decode`
+    // публична и зовётся по сырым чужим байтам.
+    //
+    // Ветки v1/v2 остаются без обрезки СОЗНАТЕЛЬНО: там имя обрамлено
+    // `read_field`, то есть ограничено буфером (после приёмного потолка — 508 Б),
+    // и это граница памяти, а не `MAX_NAME_BYTES`. Пир с длинным именем в v2
+    // покажется в списке контактов длиннее нашего же лимита — вопрос UI, не DoS;
+    // выносится отдельной строкой, а не чинится попутно.
+    let lossy = String::from_utf8_lossy(app_data);
     Profile {
-        name: String::from_utf8_lossy(app_data).into_owned(),
+        name: truncate_bytes(&lossy, MAX_NAME_BYTES).to_owned(),
         status: String::new(),
         mlkem_prekey: None,
     }
@@ -286,6 +298,54 @@ mod tests {
         let dec = decode(&corrupt);
         assert_eq!(dec.status, "");
         assert_eq!(dec.mlkem_prekey, None);
+    }
+
+    /// Legacy-ветка обрезает имя тем же потолком, что и отправка. До правки она
+    /// делала `from_utf8_lossy` по ВСЕМУ чужому буферу: «именем контакта»
+    /// становилось всё, что пролезло в announce (а пролезало 64 КиБ).
+    #[test]
+    fn legacy_fallback_name_is_capped_at_max_name_bytes() {
+        let legacy = "я".repeat(200); // 400 Б сырого UTF-8 без тега
+        let dec = decode(legacy.as_bytes());
+        assert_eq!(dec.name.len(), 128, "ровно потолок: 64 символа по 2 байта");
+        assert!(!dec.name.contains('\u{FFFD}'), "обрезка не рвёт UTF-8");
+        assert!(legacy.starts_with(&dec.name));
+        assert_eq!(dec.status, "");
+    }
+
+    /// Единственная не-круговая связь между приёмным потолком announce
+    /// (`min_packet`, крейт НИЖЕ по зависимостям — сослаться на нас он не
+    /// может) и тем, что наш отправитель реально способен выпустить.
+    ///
+    /// Числа выписаны явно: 1 Б тега + (2+128) имени + (2+256) статуса + (2+0)
+    /// пре-ключа = 391 Б при потолке 512. Подними [`MAX_NAME_BYTES`] или
+    /// [`MAX_STATUS_BYTES`] за этот запас — и собственные визитки перестанут
+    /// приниматься сетью; скажет об этом тест, а не пользователь.
+    #[test]
+    fn worst_case_profile_fits_announce_app_data_cap() {
+        let enc = encode(&"x".repeat(1000), &"y".repeat(1000), None);
+        assert_eq!(enc.len(), 391);
+        assert_eq!(enc.len(), 1 + 2 + MAX_NAME_BYTES + 2 + MAX_STATUS_BYTES + 2);
+        assert_eq!(min_packet::announce::MAX_APP_DATA_LEN, 512);
+        assert!(enc.len() < min_packet::announce::MAX_APP_DATA_LEN);
+
+        // Сегодняшняя реальная визитка: 12 Б app_data ⇒ 187 Б на проводе
+        // (замер `line_convergence`, см. `min_packet::announce`).
+        assert_eq!(encode("alice", "", None).len(), 12);
+        assert_eq!(
+            min_packet::announce::MIN_ANNOUNCE_LEN_HEADER1 + 12,
+            187,
+            "потолок обязан быть заведомо выше того, что мы шлём"
+        );
+
+        // Ловушка на будущее: с пре-ключом профиль в приёмный потолок НЕ лезет
+        // (1959 > 512). Сегодня это никого не задевает — announce-сайты после
+        // `ANNOUNCE-A5` передают `None`, а пре-ключ едет PQ-бандлом. Но если
+        // кто-то вернёт его в визитку, её отвергнет КАЖДЫЙ получатель, и путь
+        // не выучится нигде. Пусть об этом скажет assert, а не полевая сеть.
+        let with_prekey = encode("alice", "", Some(&vec![0u8; MLKEM1024_EK_LEN]));
+        assert_eq!(with_prekey.len(), 1580);
+        assert!(with_prekey.len() > min_packet::announce::MAX_APP_DATA_LEN);
     }
 
     #[test]
