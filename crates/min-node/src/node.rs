@@ -2491,6 +2491,13 @@ pub struct Metrics {
     /// с миллисекунд до периода `outbox_tick`, — и без счётчика «кап никогда
     /// не срабатывал» было бы неотличимо от «кап срабатывает постоянно».
     pub pending_secure_send_evicted: AtomicU64,
+    /// `LINK-COUNT-UNCAPPED`: непрошеные (responder) Link-сессии, вытесненные
+    /// по капу [`crate::link_state::MAX_RESPONDER_LINKS`].
+    ///
+    /// Ненулевое значение — это либо флуд `LinkRequest`, либо честно
+    /// исчерпанный потолок на большой сцене, и различает их только величина.
+    /// Без счётчика оба выглядели бы как «у пира почему-то отвалился Link».
+    pub responder_links_evicted: AtomicU64,
 }
 
 impl Metrics {
@@ -2539,6 +2546,7 @@ impl Metrics {
                 .load(Ordering::Relaxed),
             transport_dropped_frames: self.transport_dropped_frames.load(Ordering::Relaxed),
             pending_secure_send_evicted: self.pending_secure_send_evicted.load(Ordering::Relaxed),
+            responder_links_evicted: self.responder_links_evicted.load(Ordering::Relaxed),
         }
     }
 }
@@ -2593,6 +2601,8 @@ pub struct MetricsSnapshot {
     pub transport_dropped_frames: u64,
     /// `QUEUE-3` (см. одноимённое поле [`Metrics`]).
     pub pending_secure_send_evicted: u64,
+    /// `LINK-COUNT-UNCAPPED` (см. одноимённое поле [`Metrics`]).
+    pub responder_links_evicted: u64,
 }
 
 #[derive(Clone)]
@@ -2830,6 +2840,13 @@ impl EventSink {
         self.metrics
             .pending_secure_send_evicted
             .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `LINK-COUNT-UNCAPPED`: непрошеная Link-сессия вытеснена по капу.
+    pub fn note_responder_link_evicted(&self) {
+        self.metrics
+            .responder_links_evicted
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     /// `QUEUE-2`: снять текущие показания транспорта. Значение монотонное,
@@ -4233,42 +4250,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // R4b-integ lifetime-sync: Link мёртв →
                                                             // незавершённые исходящие Resource'ы не
                                                             // доедут. Чистим контекст + honest Failed
-                                                            // (UI не виснет; advisor-обязательно).
-                                                            // A3b: отметка «бандл на этом Link'е отдан»
-                                                            // живёт ровно столько же, сколько Link.
-                                                            bundle_served.retain(|(l, _)| l != &link_id);
-                                                            // `PKT-F10d-G1-SYNC-NO-TIMEOUT`:
-                                                            // незакрытый `/get` умирает вместе с
-                                                            // Link'ом — mirror LINKCLOSE-арма.
-                                                            // Разница только в том, кто объявил
-                                                            // Link мёртвым; для ждущего клиента
-                                                            // исход один.
-                                                            if sync_links.remove(&link_id).is_some() {
-                                                                emit(&events_tx, NodeEvent::PropagationSyncState {
-                                                                    status: crate::events::PropagationSyncStatus::Failed {
-                                                                        reason: "Link к ноде умер (STALE) до ответа".into(),
-                                                                    },
-                                                                });
-                                                            }
-                                                            if let Some(mut rctx) = resource_links.remove(&link_id) {
-                                                                for (sid, oid) in rctx.drain_outgoing() {
-                                                                    // PKT-F9: тот же принцип, что у LP-таймаута —
-                                                                    // строка очереди переживает обрыв Link'а.
-                                                                    fail_upload_attempt(
-                                                                        &store,
-                                                                        &events_tx,
-                                                                        oid,
-                                                                        sid,
-                                                                        "Resource-Link torn down (STALE)",
-                                                                        "Resource-Link torn down before delivery",
-                                                                    );
-                                                                }
-                                                            }
-                                                            // A-S4c2-link-reuse lifetime-sync: secure-сессия
-                                                            // на этом Link'е — Pending → Failed, Established
-                                                            // → detach (resume restore-LR'ом).
-                                                            note_ratchet_link_closed(
-                                                                &mut ratchet_registry, &link_id, &events_tx,
+                                                            // (UI не виснет; advisor-обязательно),
+                                                            // отметку «бандл отдан», незакрытый `/get`
+                                                            // и secure-сессию.
+                                                            //
+                                                            // `LINK-COUNT-UNCAPPED`: та же уборка, что
+                                                            // на LINKCLOSE и на вытеснении капом —
+                                                            // ОДНОЙ функцией. Три рукописные копии и
+                                                            // разошлись: в LINKCLOSE-копии не хватало
+                                                            // `resource_links`, и это была утечка,
+                                                            // которую уже некому подобрать.
+                                                            forget_link_satellites(
+                                                                &link_id,
+                                                                &mut resource_links,
+                                                                &mut bundle_served,
+                                                                &mut sync_links,
+                                                                &mut ratchet_registry,
+                                                                &store,
+                                                                &events_tx,
+                                                                "STALE",
                                                             );
                                                         }
                                                     }
@@ -6150,33 +6150,35 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         }
                                                                         // A-S4c2-link-reuse lifetime-sync:
                                                                         // peer закрыл Link (LINKCLOSE) —
-                                                                        // синхронизировать secure-сессию
-                                                                        // (mirror STALE-teardown arm).
-                                                                        // Висящие Resource-transfer'ы
-                                                                        // добьёт retry-timeout (peer silent).
+                                                                        // снять ВСЕХ спутников (mirror
+                                                                        // STALE-teardown arm).
+                                                                        //
+                                                                        // `LINK-COUNT-UNCAPPED`: до этой
+                                                                        // правки арм чистил `bundle_served`,
+                                                                        // `sync_links` и ratchet, но НЕ
+                                                                        // `resource_links` — а сессию
+                                                                        // `registry.close` уже снёс. Значит
+                                                                        // Resource-контекст оставался висеть
+                                                                        // навсегда: watchdog ходит по
+                                                                        // `link_registry`, и выселенного
+                                                                        // link_id для него не существует.
+                                                                        // Утечка без верхней границы и без
+                                                                        // срока — по записи на каждый
+                                                                        // закрытый пиром Link, то есть ею
+                                                                        // управлял кто угодно снаружи.
                                                                         if let Some(closed) =
                                                                             ld_outcome.closed_link_id
                                                                         {
-                                                                            note_ratchet_link_closed(
+                                                                            forget_link_satellites(
+                                                                                &closed,
+                                                                                &mut resource_links,
+                                                                                &mut bundle_served,
+                                                                                &mut sync_links,
                                                                                 &mut ratchet_registry,
-                                                                                &closed, &events_tx,
+                                                                                &store,
+                                                                                &events_tx,
+                                                                                "peer LINKCLOSE",
                                                                             );
-                                                                            // A3b: отметка «бандл отдан» живёт
-                                                                            // ровно столько же, сколько Link —
-                                                                            // иначе копилась бы по одному ключу
-                                                                            // на каждый закрытый пиром Link.
-                                                                            bundle_served.retain(|(l, _)| l != &closed);
-                                                                            // `PKT-F10d` G1: незакрытый `/get`
-                                                                            // умирает вместе с Link'ом. Молчать
-                                                                            // нельзя — иначе клиент ждёт ответа,
-                                                                            // которого уже некому прислать.
-                                                                            if sync_links.remove(&closed).is_some() {
-                                                                                emit(&events_tx, NodeEvent::PropagationSyncState {
-                                                                                    status: crate::events::PropagationSyncStatus::Failed {
-                                                                                        reason: "нода закрыла Link до ответа".into(),
-                                                                                    },
-                                                                                });
-                                                                            }
                                                                         }
                                                                         // ANNOUNCE-A3b: у нас просят PQ-бандл.
                                                                         // Отвечаем только за СВОЙ delivery-адрес
@@ -6551,6 +6553,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 &transport, from, &mut link_registry,
                                                                             ).await
                                                                         {
+                                                                            // `LINK-COUNT-UNCAPPED`: см.
+                                                                            // vanilla-арм ниже — restore-LR
+                                                                            // поднимает такую же непрошеную
+                                                                            // сессию и так же может выселить
+                                                                            // чужую.
+                                                                            if let Some(ev) = outcome.evicted_link_id {
+                                                                                if let Some(sink) = events_tx.as_ref() {
+                                                                                    sink.note_responder_link_evicted();
+                                                                                }
+                                                                                forget_link_satellites(
+                                                                                    &ev,
+                                                                                    &mut resource_links,
+                                                                                    &mut bundle_served,
+                                                                                    &mut sync_links,
+                                                                                    &mut ratchet_registry,
+                                                                                    &store,
+                                                                                    &events_tx,
+                                                                                    "responder cap eviction",
+                                                                                );
+                                                                            }
                                                                             if let Some(dk) = link_registry
                                                                                 .derived_key(&outcome.link_id)
                                                                             {
@@ -6633,6 +6655,27 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     &transport, from,
                                                                     &mut link_registry,
                                                                 ).await {
+                                                                    // `LINK-COUNT-UNCAPPED`: кап реестра
+                                                                    // выселил чужую сессию ради этой —
+                                                                    // снять её спутников ЗДЕСЬ. Иначе кап
+                                                                    // не давал бы ничего: `link_registry`
+                                                                    // держался бы в потолке, а
+                                                                    // `resource_links` рос бы дальше.
+                                                                    if let Some(ev) = outcome.evicted_link_id {
+                                                                        if let Some(sink) = events_tx.as_ref() {
+                                                                            sink.note_responder_link_evicted();
+                                                                        }
+                                                                        forget_link_satellites(
+                                                                            &ev,
+                                                                            &mut resource_links,
+                                                                            &mut bundle_served,
+                                                                            &mut sync_links,
+                                                                            &mut ratchet_registry,
+                                                                            &store,
+                                                                            &events_tx,
+                                                                            "responder cap eviction",
+                                                                        );
+                                                                    }
                                                                     // R4b-integ: responder готов принять
                                                                     // Resource ADV поверх этого Link (тот
                                                                     // же router, что у initiator'а).
@@ -6774,7 +6817,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         Some(dk) => {
                                                                             let link_id = prl.pending.expected_link_id;
                                                                             let now = clock.now();
-                                                                            link_registry.insert(
+                                                                            let _ = link_registry.insert(
                                                                                 link_state::LinkSession {
                                                                                     link_id,
                                                                                     derived_key: Zeroizing::new(dk),
@@ -6947,7 +6990,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             // Initiator LinkSession — watchdog/
                                                                             // keepalive + handle_incoming_link_data
                                                                             // decrypt (keepalive/linkclose).
-                                                                            link_registry.insert(
+                                                                            let _ = link_registry.insert(
                                                                                 link_state::LinkSession {
                                                                                     link_id,
                                                                                     // SEC-4: session key zeroize-on-drop.
@@ -7096,7 +7139,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         Some(dk) => {
                                                                             let link_id = dl.pending.expected_link_id;
                                                                             let now = clock.now();
-                                                                            link_registry.insert(
+                                                                            let _ = link_registry.insert(
                                                                                 link_state::LinkSession {
                                                                                     link_id,
                                                                                     derived_key: Zeroizing::new(dk),
@@ -7195,7 +7238,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         Some(dk) => {
                                                                             let link_id = sl.pending.expected_link_id;
                                                                             let now = clock.now();
-                                                                            link_registry.insert(
+                                                                            let _ = link_registry.insert(
                                                                                 link_state::LinkSession {
                                                                                     link_id,
                                                                                     derived_key: Zeroizing::new(dk),
@@ -7335,7 +7378,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         Some(dk) => {
                                                                             let link_id = pending.expected_link_id;
                                                                             let now = clock.now();
-                                                                            link_registry.insert(
+                                                                            let _ = link_registry.insert(
                                                                                 link_state::LinkSession {
                                                                                     link_id,
                                                                                     derived_key: Zeroizing::new(dk),
@@ -7479,7 +7522,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         } else {
                                                                             link_state::LinkTargetKind::Delivery
                                                                         };
-                                                                        link_registry.insert(link_state::LinkSession {
+                                                                        let pq_evicted = link_registry.insert(
+                                                                            link_state::LinkSession {
                                                                             link_id,
                                                                             derived_key: base,
                                                                             role: link_state::LinkRole::Responder,
@@ -7495,6 +7539,29 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             // не храним.
                                                                             responder_lp_wire: None,
                                                                         });
+                                                                        // `LINK-COUNT-UNCAPPED`: PQ-preauth —
+                                                                        // ВТОРАЯ дверь к непрошеной responder-
+                                                                        // сессии, и она тоже неаутентифицирована.
+                                                                        // Пропустить уборку здесь значило бы
+                                                                        // оставить ровно ту же утечку
+                                                                        // `resource_links`, что чинит слайс:
+                                                                        // реестр стоял бы в потолке, а карта
+                                                                        // росла бы дальше.
+                                                                        if let Some(ev) = pq_evicted {
+                                                                            if let Some(sink) = events_tx.as_ref() {
+                                                                                sink.note_responder_link_evicted();
+                                                                            }
+                                                                            forget_link_satellites(
+                                                                                &ev.link_id,
+                                                                                &mut resource_links,
+                                                                                &mut bundle_served,
+                                                                                &mut sync_links,
+                                                                                &mut ratchet_registry,
+                                                                                &store,
+                                                                                &events_tx,
+                                                                                "responder cap eviction",
+                                                                            );
+                                                                        }
                                                                         // R4b-integ symmetry: пир может слать
                                                                         // Resource поверх этого PQ-Link'а.
                                                                         if let Some(dk) =
@@ -7530,7 +7597,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     crate::pq_link::PqDispatch::FinishAndEstablish {
                                                                         link_id, dest_hash, base, rtt,
                                                                     } => {
-                                                                        link_registry.insert(link_state::LinkSession {
+                                                                        let _ = link_registry.insert(link_state::LinkSession {
                                                                             link_id,
                                                                             derived_key: base,
                                                                             role: link_state::LinkRole::Initiator,
@@ -7639,6 +7706,58 @@ fn note_ratchet_link_closed(
         }
         None => {}
     }
+}
+
+/// `LINK-COUNT-UNCAPPED`: снять с карт `node_loop` всё, что живёт ровно
+/// столько же, сколько сам Link.
+///
+/// Спутники заводятся на КАЖДОМ поднятом Link'е (`resource_links` — безусловно
+/// при establish, `bundle_served` — при первом запросе бандла, `sync_links` —
+/// на клиентском плече синка) и не имеют собственного срока жизни: их
+/// единственный сборщик — смерть Link'а. Пропустить хотя бы одну карту здесь
+/// значит оставить утечку, которую уже ничто не подберёт: watchdog ходит по
+/// `link_registry`, а выселенного оттуда link_id для него не существует.
+///
+/// Ровно так и протекала `resource_links` на LINKCLOSE: сессию сносил
+/// `registry.close`, соседние карты арм чистил, а Resource-контекст оставался
+/// висеть навсегда — по записи на каждый закрытый пиром Link.
+#[allow(clippy::too_many_arguments)]
+fn forget_link_satellites(
+    link_id: &[u8; min_packet::LINK_ID_LEN],
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    bundle_served: &mut std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], u8)>,
+    sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
+    ratchet_registry: &mut RatchetRegistry,
+    store: &min_store::Store,
+    events_tx: &Option<EventSink>,
+    reason: &str,
+) {
+    bundle_served.retain(|(l, _)| l != link_id);
+    if sync_links.remove(link_id).is_some() {
+        emit(
+            events_tx,
+            NodeEvent::PropagationSyncState {
+                status: crate::events::PropagationSyncStatus::Failed {
+                    reason: format!("Link к ноде умер ({reason}) до ответа"),
+                },
+            },
+        );
+    }
+    if let Some(mut rctx) = resource_links.remove(link_id) {
+        for (sid, oid) in rctx.drain_outgoing() {
+            // PKT-F9: строка очереди переживает обрыв Link'а, но молчать
+            // нельзя — иначе отправка висит в UI «в пути» вечно.
+            fail_upload_attempt(
+                store,
+                events_tx,
+                oid,
+                sid,
+                &format!("Resource-Link torn down ({reason})"),
+                "Resource-Link torn down before delivery",
+            );
+        }
+    }
+    note_ratchet_link_closed(ratchet_registry, link_id, events_tx);
 }
 
 /// A-S4c2: общий шов «поднять direct-Link под PQXDH→MLS handshake».

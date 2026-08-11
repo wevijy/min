@@ -43,6 +43,40 @@ pub const STALE_GRACE: Duration = Duration::from_secs(5);
 /// `Link.py::WATCHDOG_MAX_SLEEP = 5`.
 pub const WATCHDOG_MAX_SLEEP: Duration = Duration::from_secs(5);
 
+/// `LINK-COUNT-UNCAPPED`: сколько НЕПРОШЕНЫХ (responder-role) Link-сессий узел
+/// держит одновременно.
+///
+/// **Почему потолок вообще нужен.** Сессию с этой стороны заводит удалённый
+/// пир одним пакетом `LinkRequest`, а снимает её только watchdog — через
+/// `STALE_TIME + STALE_GRACE` = 725 с молчания. То есть установившийся размер
+/// карты равен `частота LR × 725 с` и не ограничен ничем: узел, которому шлют
+/// LR, растит не только эту карту, но и её спутников в `node_loop`
+/// (`resource_links`, `bundle_served`), заводимых на КАЖДОМ поднятом Link'е.
+///
+/// **Откуда число — замер, а не вкус.** 20 000 responder-сессий, поднятых
+/// настоящим `handle_incoming_link_request`, по дельте RSS:
+///
+/// ```text
+/// сам реестр (LinkSession, 240 Б struct)          471 Б/сессию
+/// resource_links + bundle_served (368 Б struct)   965 Б/сессию
+/// ИТОГО                                          1436 Б/сессию
+/// ```
+///
+/// (Больше `size_of` — в цену входят слот таблицы и удвоение `HashMap` при
+/// росте; это резидентная память, поэтому считаем именно её.)
+///
+/// Отсюда и опасность: `LinkRequest` весит 94 Б на проводе и покупает
+/// отправителю ~1.4 КБ чужой памяти на 725 с — усиление ~15× по байтам и
+/// неограниченное по времени. Без капа 100 МБ набираются ~70 000 сессий, то
+/// есть потоком ~96 LR/с (~9 КБ/с трафика) — цена, доступная кому угодно.
+///
+/// 256 сессий — это ~0.36 МБ по замеренной цене: потолок, незаметный даже на
+/// телефоне, и при этом 8× больше самой крупной ЗАМЕРЕННОЙ легитимной группы
+/// (~32 участника, `GROUP-WIRE-RESOURCE-CUT`) и 4× больше потолка адресатов
+/// `QUEUE-3`. Считаются только responder-сессии: исходящие Link'и заводит наш
+/// собственный код, и их число уже ограничено его же очередями.
+pub const MAX_RESPONDER_LINKS: usize = 256;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkState {
     Active,
@@ -159,8 +193,112 @@ impl LinkRegistry {
     }
 
     /// Зарегистрировать новую сессию (после успешного LR/LP handshake).
-    pub fn insert(&mut self, session: LinkSession) {
+    ///
+    /// `LINK-COUNT-UNCAPPED`: если новая сессия — **responder**-роль и
+    /// непрошеных сессий уже [`MAX_RESPONDER_LINKS`], одна вытесняется, и
+    /// возвращается сюда. Caller ОБЯЗАН снять её спутников (`resource_links`,
+    /// `bundle_served`, `sync_links`, ratchet-привязку) — иначе кап на реестр
+    /// не даёт ничего: карты `node_loop` продолжат расти.
+    ///
+    /// Возврат `Some` возможен ТОЛЬКО на responder-вставке: исходящие Link'и
+    /// заводит наш собственный код, и вытеснять их по чужому LR значило бы
+    /// отдать наши сессии тому, кто громче шлёт.
+    ///
+    /// `#[must_use]` не для красоты: проглоченный возврат = утечка спутников,
+    /// которую уже ничто не подберёт. Пусть новые call-сайты перечисляет
+    /// компилятор, а не ревью, — ровно так и была пропущена PQ-preauth-дверь.
+    #[must_use = "вытесненную сессию обязан прибрать caller (forget_link_satellites)"]
+    pub fn insert(&mut self, session: LinkSession) -> Option<LinkSession> {
+        let evicted = self
+            .responder_victim(&session)
+            .and_then(|victim| self.sessions.remove(&victim));
         self.sessions.insert(session.link_id, session);
+        evicted
+    }
+
+    /// `LINK-COUNT-UNCAPPED`: кого вытеснить ради `incoming`, если непрошеных
+    /// сессий уже [`MAX_RESPONDER_LINKS`]. `None` — место есть либо вставка
+    /// вообще не увеличивает их число.
+    ///
+    /// **Вытесняем, а не отказываем.** Отказ в `LinkRequest` по переполнению
+    /// сделал бы флуд способом ВЫДАВИТЬ чужие сессии: заняв все слоты, атакующий
+    /// закрывал бы узел для всех остальных на те же 725 с. Вытеснение оставляет
+    /// узел достижимым всегда, а цена ошибки ограничена: вытесненный пир узнаёт
+    /// о смерти Link'а своим же watchdog'ом и поднимает его заново.
+    ///
+    /// **Жертва — сначала НЕПОДТВЕРЖДЁННАЯ, среди них самая старая.**
+    ///
+    /// Первая редакция брала просто `min last_inbound` («самая молчащая»), и
+    /// посылка под этим была ЛОЖНОЙ — её сняло ревью, а не замер, поэтому она
+    /// записана здесь целиком. Рассуждение было: живой Link освежает
+    /// `last_inbound` не реже `KEEPALIVE` (360 с), а брошенная сессия только
+    /// стареет. Но во время флуда всё наоборот: сессии атакующего создаются
+    /// прямо сейчас и потому САМЫЕ СВЕЖИЕ в таблице, а легитимная сессия между
+    /// keepalive'ами молчит до 360 с. При 96 LR/с (цена, посчитанная у
+    /// [`MAX_RESPONDER_LINKS`]) весь возраст флуд-сессий укладывается в ~2.7 с,
+    /// то есть по «самой молчащей» первыми вылетали бы ровно ЛЕГИТИМНЫЕ пиры.
+    /// Вытеснение тогда защищало бы доступность не лучше отказа.
+    ///
+    /// Различитель, который действительно работает: **приходило ли по сессии
+    /// хоть что-нибудь после установки** (`last_inbound != activated_at`).
+    /// Легитимный Link поднимают, чтобы им пользоваться, и первый же входящий
+    /// пакет по нему — LRRTT инициатора сразу после handshake
+    /// (`RNS-C2-S3b`, `Link.py:440`) — переводит сессию в «подтверждённые» за
+    /// один RTT. Сессия флуда не присылает НИЧЕГО и остаётся неподтверждённой
+    /// навсегда. Поэтому:
+    ///
+    /// 1. если есть неподтверждённые — уходит самая старая из них (у неё было
+    ///    больше всего времени себя проявить, и она им не воспользовалась);
+    /// 2. если подтверждены все — только тогда самая молчащая.
+    ///
+    /// Под флудом это заставляет атакующего вытеснять СОБСТВЕННЫЕ сессии, а
+    /// сессия пира, по которой пошёл трафик, переживает шторм любой длины.
+    ///
+    /// **Вытесняем, а не отказываем** (см. выше) — тем самым узел остаётся
+    /// достижимым, а не запирается на 725 с первым же, кто занял все слоты.
+    ///
+    /// Ничья разводится по `link_id`, а НЕ порядком обхода `HashMap`: обход
+    /// недетерминирован (`SIM-FIND-2` — OsRng узла меняет его между прогонами),
+    /// и вытеснение по нему было бы невоспроизводимо.
+    fn responder_victim(&self, incoming: &LinkSession) -> Option<[u8; LINK_ID_LEN]> {
+        // Ре-вставка уже известного link_id (идемпотентный дубль LR) число
+        // сессий не растит — вытеснять не за что.
+        if incoming.role != LinkRole::Responder || self.sessions.contains_key(&incoming.link_id) {
+            return None;
+        }
+        // Один проход: и счёт непрошеных, и поиск жертвы. Отдельный
+        // кэшированный счётчик пришлось бы синхронизировать ещё в `tick` и
+        // `close` — лишний источник рассинхрона, а `n` здесь ограничен самим
+        // капом.
+        let mut live = 0usize;
+        let mut victim: Option<([u8; LINK_ID_LEN], (bool, Instant))> = None;
+        for (link_id, s) in self.sessions.iter() {
+            if s.role != LinkRole::Responder {
+                continue;
+            }
+            live += 1;
+            // `false` (не подтверждена) сортируется раньше `true` ⇒ пока в
+            // таблице есть хоть одна неподтверждённая, подтверждённые
+            // неприкосновенны.
+            let rank = (s.last_inbound != s.activated_at, s.last_inbound);
+            let better = victim.is_none_or(|(vid, vrank)| (rank, *link_id) < (vrank, vid));
+            if better {
+                victim = Some((*link_id, rank));
+            }
+        }
+        if live < MAX_RESPONDER_LINKS {
+            return None;
+        }
+        victim.map(|(link_id, _)| link_id)
+    }
+
+    /// `LINK-COUNT-UNCAPPED`: сколько сейчас непрошеных (responder) сессий.
+    /// Отдельно от [`Self::len`]: под капом ходят только они.
+    pub fn responder_len(&self) -> usize {
+        self.sessions
+            .values()
+            .filter(|s| s.role == LinkRole::Responder)
+            .count()
     }
 
     pub fn get(&self, link_id: &[u8; 16]) -> Option<&LinkSession> {
@@ -478,6 +616,45 @@ pub fn build_linkclose_packet(
 mod tests {
     use super::*;
 
+    /// `link_id` из порядкового номера: 16 сессий одной пачки должны быть
+    /// различимы, а порядок байт — предсказуем (ничья капа разводится по
+    /// `link_id`, и тест обязан знать ожидаемого победителя).
+    fn link_id_of(n: u16) -> [u8; LINK_ID_LEN] {
+        let mut link_id = [0u8; LINK_ID_LEN];
+        link_id[..2].copy_from_slice(&n.to_be_bytes());
+        link_id
+    }
+
+    fn session_of(n: u16, role: LinkRole, last_inbound: Instant) -> LinkSession {
+        LinkSession {
+            link_id: link_id_of(n),
+            derived_key: Zeroizing::new([0xCD; 64]),
+            role,
+            target_kind: LinkTargetKind::Delivery,
+            state: LinkState::Active,
+            activated_at: last_inbound,
+            last_inbound,
+            last_keepalive_sent: None,
+            verified_identity: None,
+            rtt: None,
+            responder_lp_wire: None,
+        }
+    }
+
+    /// Реестр, забитый responder-сессиями ровно до потолка. `n`-я молчит тем
+    /// дольше, чем меньше `n` (у нулевой `last_inbound == t0`).
+    fn registry_at_cap(t0: Instant) -> LinkRegistry {
+        let mut reg = LinkRegistry::new();
+        for n in 0..MAX_RESPONDER_LINKS as u16 {
+            let _ = reg.insert(session_of(
+                n,
+                LinkRole::Responder,
+                t0 + Duration::from_secs(n as u64),
+            ));
+        }
+        reg
+    }
+
     fn make_session(role: LinkRole, at: Instant) -> LinkSession {
         LinkSession {
             link_id: [0xAB; 16],
@@ -498,7 +675,7 @@ mod tests {
     fn fresh_active_session_no_actions_in_first_tick() {
         let mut reg = LinkRegistry::new();
         let t0 = Instant::now();
-        reg.insert(make_session(LinkRole::Initiator, t0));
+        let _ = reg.insert(make_session(LinkRole::Initiator, t0));
 
         let actions = reg.tick(t0);
         assert!(actions.is_empty());
@@ -509,7 +686,7 @@ mod tests {
     fn initiator_emits_keepalive_after_silence() {
         let mut reg = LinkRegistry::new();
         let t0 = Instant::now();
-        reg.insert(make_session(LinkRole::Initiator, t0));
+        let _ = reg.insert(make_session(LinkRole::Initiator, t0));
 
         // Через KEEPALIVE (360s) тишины → keepalive должен быть отправлен.
         let t1 = t0 + KEEPALIVE;
@@ -526,7 +703,7 @@ mod tests {
     fn responder_never_emits_keepalive() {
         let mut reg = LinkRegistry::new();
         let t0 = Instant::now();
-        reg.insert(make_session(LinkRole::Responder, t0));
+        let _ = reg.insert(make_session(LinkRole::Responder, t0));
 
         // Через KEEPALIVE — responder НЕ шлёт keepalive (только initiator).
         let actions = reg.tick(t0 + KEEPALIVE);
@@ -537,7 +714,7 @@ mod tests {
     fn note_inbound_resets_silence_window() {
         let mut reg = LinkRegistry::new();
         let t0 = Instant::now();
-        reg.insert(make_session(LinkRole::Initiator, t0));
+        let _ = reg.insert(make_session(LinkRole::Initiator, t0));
 
         // t0 + 200s — пришёл пакет, reset.
         let t_msg = t0 + Duration::from_secs(200);
@@ -553,7 +730,7 @@ mod tests {
     fn after_stale_time_transitions_to_stale_no_action_yet() {
         let mut reg = LinkRegistry::new();
         let t0 = Instant::now();
-        reg.insert(make_session(LinkRole::Initiator, t0));
+        let _ = reg.insert(make_session(LinkRole::Initiator, t0));
 
         // t0 + STALE_TIME (720s) — STALE состояние, но teardown ещё нет.
         let t_stale = t0 + STALE_TIME;
@@ -574,7 +751,7 @@ mod tests {
     fn after_stale_grace_emits_teardown_and_removes() {
         let mut reg = LinkRegistry::new();
         let t0 = Instant::now();
-        reg.insert(make_session(LinkRole::Responder, t0));
+        let _ = reg.insert(make_session(LinkRole::Responder, t0));
 
         // Сначала пройдём через STALE.
         reg.tick(t0 + STALE_TIME);
@@ -598,7 +775,7 @@ mod tests {
     fn note_inbound_revives_stale_session() {
         let mut reg = LinkRegistry::new();
         let t0 = Instant::now();
-        reg.insert(make_session(LinkRole::Responder, t0));
+        let _ = reg.insert(make_session(LinkRole::Responder, t0));
 
         // Тишина STALE_TIME → Stale.
         reg.tick(t0 + STALE_TIME);
@@ -617,7 +794,7 @@ mod tests {
     fn explicit_close_removes_session() {
         let mut reg = LinkRegistry::new();
         let t0 = Instant::now();
-        reg.insert(make_session(LinkRole::Initiator, t0));
+        let _ = reg.insert(make_session(LinkRole::Initiator, t0));
         assert_eq!(reg.len(), 1);
 
         let removed = reg.close(&[0xAB; 16]);
@@ -629,7 +806,7 @@ mod tests {
     fn note_keepalive_sent_postpones_next_keepalive() {
         let mut reg = LinkRegistry::new();
         let t0 = Instant::now();
-        reg.insert(make_session(LinkRole::Initiator, t0));
+        let _ = reg.insert(make_session(LinkRole::Initiator, t0));
 
         // t0 + KEEPALIVE → отправляем keepalive
         let t1 = t0 + KEEPALIVE;
@@ -651,5 +828,223 @@ mod tests {
         // так что мы попадём в STALE без emit'а keepalive. Проверяем что state стал Stale.
         let _ = reg.tick(t0 + KEEPALIVE * 2);
         assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
+    }
+
+    // --- `LINK-COUNT-UNCAPPED`: потолок непрошеных сессий ---
+
+    #[test]
+    fn responder_sessions_stop_at_the_cap_instead_of_growing_without_bound() {
+        let t0 = Instant::now();
+        let mut reg = registry_at_cap(t0);
+        assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
+
+        // Ещё десять LR подряд: каждый вытесняет ровно одну сессию, и размер
+        // реестра не меняется НИ НА ОДНУ. До капа здесь росло линейно.
+        for n in 0..10u16 {
+            let evicted = reg.insert(session_of(
+                1000 + n,
+                LinkRole::Responder,
+                t0 + Duration::from_secs(10_000 + n as u64),
+            ));
+            assert!(
+                evicted.is_some(),
+                "на полном реестре вставка обязана вытеснить (n={n})"
+            );
+            assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
+        }
+        assert_eq!(reg.len(), MAX_RESPONDER_LINKS);
+    }
+
+    #[test]
+    fn the_evicted_responder_is_the_oldest_unproven_one_not_an_arbitrary_one() {
+        let t0 = Instant::now();
+        let mut reg = registry_at_cap(t0);
+
+        let evicted = reg
+            .insert(session_of(
+                9999,
+                LinkRole::Responder,
+                t0 + Duration::from_secs(99_999),
+            ))
+            .expect("реестр полон ⇒ кап сработал");
+
+        // Нулевая молчит дольше всех (last_inbound == t0) — она и уходит.
+        assert_eq!(evicted.link_id, link_id_of(0));
+        assert!(reg.get(&link_id_of(0)).is_none(), "жертва снята с реестра");
+        assert!(
+            reg.get(&link_id_of(1)).is_some(),
+            "вторая по молчанию обязана остаться — вытесняем ОДНУ, не пачку"
+        );
+        assert!(reg.get(&link_id_of(9999)).is_some(), "новая сессия принята");
+    }
+
+    #[test]
+    fn a_tie_on_silence_is_broken_by_link_id_not_by_hashmap_traversal_order() {
+        // Все сессии с ОДНИМ `last_inbound`: разрешать ничью порядком обхода
+        // `HashMap` нельзя — он недетерминирован (`SIM-FIND-2`), и жертва
+        // менялась бы от прогона к прогону. Пять независимых реестров обязаны
+        // назвать одну и ту же.
+        let victims: Vec<[u8; LINK_ID_LEN]> = (0..5)
+            .map(|_| {
+                let t0 = Instant::now();
+                let mut reg = LinkRegistry::new();
+                for n in 1..=MAX_RESPONDER_LINKS as u16 {
+                    let _ = reg.insert(session_of(n, LinkRole::Responder, t0));
+                }
+                reg.insert(session_of(9999, LinkRole::Responder, t0))
+                    .expect("кап сработал")
+                    .link_id
+            })
+            .collect();
+
+        assert_eq!(
+            victims
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            1,
+            "жертва обязана быть воспроизводима: {victims:?}"
+        );
+        assert_eq!(
+            victims[0],
+            link_id_of(1),
+            "при ничьей уходит меньший link_id"
+        );
+    }
+
+    #[test]
+    fn a_session_that_carried_traffic_outlives_a_flood_of_fresher_silent_ones() {
+        // Регрессия на ЛОЖНУЮ посылку первой редакции: жертву выбирали по
+        // `min last_inbound`, а во время флуда сессии атакующего — самые
+        // СВЕЖИЕ, и вылетал ровно легитимный пир. Здесь легитимная сессия
+        // старая (last_inbound давно), но подтверждённая: по ней приходил
+        // трафик. Флуд-сессии моложе её на часы — и уходить обязаны они.
+        let t0 = Instant::now();
+        let mut reg = LinkRegistry::new();
+
+        // Легитимная: установлена в t0, входящий пришёл на секунду позже
+        // (LRRTT инициатора) ⇒ last_inbound != activated_at.
+        let mut proven = session_of(1, LinkRole::Responder, t0);
+        proven.last_inbound = t0 + Duration::from_secs(1);
+        let _ = reg.insert(proven);
+
+        // Потолок добираем «тихими» сессиями, каждая СВЕЖЕЕ легитимной.
+        let flood_base = t0 + Duration::from_secs(3600);
+        for n in 2..=MAX_RESPONDER_LINKS as u16 {
+            let _ = reg.insert(session_of(
+                n,
+                LinkRole::Responder,
+                flood_base + Duration::from_secs(n as u64),
+            ));
+        }
+        assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
+
+        let evicted = reg
+            .insert(session_of(
+                9999,
+                LinkRole::Responder,
+                flood_base + Duration::from_secs(99_999),
+            ))
+            .expect("реестр полон ⇒ кап сработал");
+
+        // Ушла самая старая НЕПОДТВЕРЖДЁННАЯ (n=2), а не самая молчащая (n=1).
+        assert_eq!(evicted.link_id, link_id_of(2));
+        assert!(
+            reg.get(&link_id_of(1)).is_some(),
+            "сессия, по которой шёл трафик, обязана пережить флуд"
+        );
+    }
+
+    #[test]
+    fn with_every_session_proven_the_victim_is_the_longest_silent_one() {
+        // Вторая ветка политики: неподтверждённых нет — тогда и только тогда
+        // жертва выбирается по молчанию.
+        let t0 = Instant::now();
+        let mut reg = LinkRegistry::new();
+        for n in 0..MAX_RESPONDER_LINKS as u16 {
+            let mut s = session_of(n, LinkRole::Responder, t0);
+            // Каждая что-то приняла ⇒ подтверждена; n=0 молчит дольше всех.
+            s.last_inbound = t0 + Duration::from_secs(1 + n as u64);
+            let _ = reg.insert(s);
+        }
+
+        let evicted = reg
+            .insert(session_of(
+                9999,
+                LinkRole::Responder,
+                t0 + Duration::from_secs(99_999),
+            ))
+            .expect("кап сработал");
+
+        assert_eq!(evicted.link_id, link_id_of(0));
+    }
+
+    #[test]
+    fn our_own_initiator_links_are_never_evicted_by_a_stranger_link_request() {
+        let t0 = Instant::now();
+        let mut reg = LinkRegistry::new();
+        // Три НАШИХ исходящих Link'а, молчащих дольше всех в реестре.
+        for n in 0..3u16 {
+            let _ = reg.insert(session_of(n, LinkRole::Initiator, t0));
+        }
+        for n in 100..(100 + MAX_RESPONDER_LINKS as u16) {
+            let _ = reg.insert(session_of(
+                n,
+                LinkRole::Responder,
+                t0 + Duration::from_secs(1 + n as u64),
+            ));
+        }
+
+        let evicted = reg
+            .insert(session_of(
+                9999,
+                LinkRole::Responder,
+                t0 + Duration::from_secs(99_999),
+            ))
+            .expect("непрошеных ровно потолок ⇒ кап сработал");
+
+        // Жертва — responder, ХОТЯ наши initiator'ы молчат дольше: иначе
+        // чужой флуд выдавливал бы наши собственные сессии.
+        assert_eq!(evicted.role, LinkRole::Responder);
+        for n in 0..3u16 {
+            assert!(
+                reg.get(&link_id_of(n)).is_some(),
+                "наш исходящий Link {n} обязан пережить чужой LR"
+            );
+        }
+        assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
+        assert_eq!(reg.len(), MAX_RESPONDER_LINKS + 3);
+    }
+
+    #[test]
+    fn an_initiator_link_evicts_nobody_even_with_responders_at_the_cap() {
+        let t0 = Instant::now();
+        let mut reg = registry_at_cap(t0);
+
+        let evicted = reg.insert(session_of(9999, LinkRole::Initiator, t0));
+
+        // Потолок считает ТОЛЬКО непрошеные сессии — наш исходящий Link
+        // проходит поверх него и никого не трогает.
+        assert!(evicted.is_none());
+        assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
+        assert_eq!(reg.len(), MAX_RESPONDER_LINKS + 1);
+    }
+
+    #[test]
+    fn re_inserting_a_known_link_id_at_the_cap_evicts_nobody() {
+        let t0 = Instant::now();
+        let mut reg = registry_at_cap(t0);
+
+        // Идемпотентный дубль LR (`SIM-FIND-4`) числа сессий не растит —
+        // вытеснять не за что.
+        let evicted = reg.insert(session_of(
+            5,
+            LinkRole::Responder,
+            t0 + Duration::from_secs(50_000),
+        ));
+
+        assert!(evicted.is_none());
+        assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
+        assert!(reg.get(&link_id_of(0)).is_some(), "самая молчащая цела");
     }
 }

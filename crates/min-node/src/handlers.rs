@@ -1228,7 +1228,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
 
     let now = clock.now();
     let lp_wire = lp.to_bytes();
-    link_registry.insert(link_state::LinkSession {
+    let evicted = link_registry.insert(link_state::LinkSession {
         link_id,
         derived_key,
         role: link_state::LinkRole::Responder,
@@ -1241,6 +1241,28 @@ pub async fn handle_incoming_link_request<T: Transport>(
         rtt: None,
         responder_lp_wire: Some(lp_wire.clone()),
     });
+
+    // `LINK-COUNT-UNCAPPED`: срабатывание капа — это ОДНА строка на КАЖДЫЙ
+    // чужой LR, то есть под флудом ~96 строк/с с двумя hex'ами в каждой.
+    // Поэтому `debug`, а не `warn`: иначе ограниченная по памяти атака
+    // превращалась бы в неограниченную по логу и диску. Наблюдаемость даёт
+    // счётчик `responder_links_evicted` (он же уезжает в кампанию min-sim) —
+    // прибор, а не строка в stderr, которую всё равно никто не читает.
+    //
+    // Вытесненному пиру мы НЕ шлём LINKCLOSE намеренно: teardown уходит
+    // `broadcast`'ом (см. STALE-арм `node_loop`), то есть один чужой LR
+    // порождал бы кадр ВСЕМ соседям — готовый усилитель. Пир узнаёт о смерти
+    // Link'а своим watchdog'ом, ровно для этого тот и нужен.
+    if let Some(ref v) = evicted {
+        tracing::debug!(
+            evicted_link_id = %hex::encode(v.link_id),
+            new_link_id = %hex::encode(link_id),
+            responder_links = link_registry.responder_len(),
+            cap = link_state::MAX_RESPONDER_LINKS,
+            "LINK-COUNT-UNCAPPED: потолок непрошеных Link-сессий — \
+             неподтверждённая сессия вытеснена"
+        );
+    }
 
     // SEC-7: НЕ логируем материал session-ключа (даже preview).
     info!(
@@ -1257,6 +1279,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
     Some(LinkOutcome {
         link_id,
         role: LinkRole::Responder,
+        evicted_link_id: evicted.map(|v| v.link_id),
     })
 }
 
@@ -2182,7 +2205,7 @@ mod link_context_tests {
         let key = [0x22u8; 64];
 
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(fresh_session(link_id, key));
+        let _ = registry.insert(fresh_session(link_id, key));
 
         let pkt = link_state::build_identify_packet(link_id, &key, &initiator)
             .expect("build_identify_packet");
@@ -2209,7 +2232,7 @@ mod link_context_tests {
         let key = [0x44u8; 64];
 
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(fresh_session(link_id, key));
+        let _ = registry.insert(fresh_session(link_id, key));
 
         // Сборка валидного пакета, потом порчим plaintext-подпись через
         // прямой codec — encrypt'им «битый» proof тем же session-key'ом.
@@ -2260,7 +2283,7 @@ mod link_context_tests {
         let key = [0x66u8; 64];
 
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(fresh_session(link_id, key));
+        let _ = registry.insert(fresh_session(link_id, key));
 
         // 100 байт мусора (PROOF_DATA_LEN=128, длина не сойдётся).
         let garbage = vec![0xCDu8; 100];
@@ -2312,7 +2335,7 @@ mod link_context_tests {
         let key = [0xB2u8; 64];
         let wanted = [0x77u8; ADDRESS_LEN];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(session_with_role(
+        let _ = registry.insert(session_with_role(
             link_id,
             key,
             link_state::LinkRole::Responder,
@@ -2374,7 +2397,7 @@ mod link_context_tests {
         let link_id = [0xD1u8; 16];
         let key = [0xD2u8; 64];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(session_with_role(
+        let _ = registry.insert(session_with_role(
             link_id,
             key,
             link_state::LinkRole::Responder,
@@ -2416,7 +2439,7 @@ mod link_context_tests {
         let link_id = [0xE1u8; 16];
         let key = [0xE2u8; 64];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(session_with_role(
+        let _ = registry.insert(session_with_role(
             link_id,
             key,
             link_state::LinkRole::Responder,
@@ -2459,7 +2482,7 @@ mod link_context_tests {
         let link_id = [0xE3u8; 16];
         let key = [0xE4u8; 64];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(session_with_role(
+        let _ = registry.insert(session_with_role(
             link_id,
             key,
             link_state::LinkRole::Responder,
@@ -2497,7 +2520,7 @@ mod link_context_tests {
         let link_id = [0xD3u8; 16];
         let key = [0xD4u8; 64];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(session_with_role(
+        let _ = registry.insert(session_with_role(
             link_id,
             key,
             link_state::LinkRole::Initiator,
@@ -2536,7 +2559,7 @@ mod link_context_tests {
         let link_id = [0xD5u8; 16];
         let key = [0xD6u8; 64];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(session_with_role(
+        let _ = registry.insert(session_with_role(
             link_id,
             key,
             link_state::LinkRole::Initiator,
@@ -2576,7 +2599,7 @@ mod link_context_tests {
         let link_id = [0x77u8; 16];
         let key = [0x88u8; 64];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(fresh_session(link_id, key));
+        let _ = registry.insert(fresh_session(link_id, key));
 
         let req = min_packet::request::Request {
             time_s: 1700.0,
@@ -2627,7 +2650,7 @@ mod link_context_tests {
         let link_id = [0x99u8; 16];
         let key = [0xAAu8; 64];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(fresh_session(link_id, key));
+        let _ = registry.insert(fresh_session(link_id, key));
 
         let resp = min_packet::request::Response {
             request_id: [0xBB; 16],
@@ -2663,7 +2686,7 @@ mod link_context_tests {
         let link_id = [0xBBu8; 16];
         let key = [0xCCu8; 64];
         let mut registry = link_state::LinkRegistry::new();
-        registry.insert(fresh_session(link_id, key));
+        let _ = registry.insert(fresh_session(link_id, key));
 
         // 5 байт мусора — не msgpack-array-3.
         let pkt = encrypt_link_packet(

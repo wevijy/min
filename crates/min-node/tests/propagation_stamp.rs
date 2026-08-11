@@ -103,7 +103,7 @@ fn ingest_over_link(
 ) -> usize {
     let store = Store::open_in_memory().unwrap();
     let mut reg = LinkRegistry::new();
-    reg.insert(session(verified_identity));
+    let _ = reg.insert(session(verified_identity));
     let mut nonce_tracker = NonceTracker::new();
 
     handle_incoming_link_data(

@@ -84,7 +84,7 @@ fn replay_of_same_packet_is_dropped_before_decrypt() {
     let pkt = link_datapacket(&envelope);
 
     let mut reg = LinkRegistry::new();
-    reg.insert(session());
+    let _ = reg.insert(session());
     let mut tracker = NonceTracker::new();
 
     handle_incoming_link_data(
@@ -129,7 +129,7 @@ fn legitimate_retransmit_with_fresh_iv_passes_both() {
     );
 
     let mut reg = LinkRegistry::new();
-    reg.insert(session());
+    let _ = reg.insert(session());
     let mut tracker = NonceTracker::new();
 
     handle_incoming_link_data(
@@ -184,7 +184,7 @@ fn boot_replay_from_nonce_journal_blocks_captured_packet() {
     tracker.populate_from(recent);
 
     let mut reg = LinkRegistry::new();
-    reg.insert(session());
+    let _ = reg.insert(session());
     handle_incoming_link_data(
         min_node::Clock::real(),
         &pkt,
