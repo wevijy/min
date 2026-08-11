@@ -6170,22 +6170,44 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                             }
                                                                         }
                                                                         if let Some((sid, oid)) = r.delivered {
-                                                                            if let Err(e) = store
-                                                                                .outbox_mark_delivered(
-                                                                                    oid,
-                                                                                    min_store::outbox::ProofKind::Lxmf,
-                                                                                )
-                                                                            {
-                                                                                warn!(error = %e, outbox_id = oid,
-                                                                                    "outbox_mark_delivered (resource) failed");
-                                                                            }
+                                                                            // `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`:
+                                                                            // Resource-proof доказывает, что байты
+                                                                            // приняла ДРУГАЯ СТОРОНА ЛИНКА. На прямом
+                                                                            // 1-1 пути другая сторона и есть адресат,
+                                                                            // и proof — настоящая доставка. На заливке
+                                                                            // это propagation-нода: она приняла
+                                                                            // транспорт, а прикладной исход скажет
+                                                                            // вердиктом (`apply_upload_verdict`).
+                                                                            // Различитель — `tracked_uploads`, куда
+                                                                            // строка попадает ТОЛЬКО при
+                                                                            // `pl.to_propagation_node`.
+                                                                            let is_upload_to_node =
+                                                                                tracked_uploads.contains_key(&link_id);
                                                                             resource_links.remove(&link_id);
-                                                                            emit(&events_tx, NodeEvent::SendReceipt {
-                                                                                send_id: sid,
-                                                                                status: SendStatus::Delivered {
-                                                                                    kind: min_packet::ProofKind::Lxmf,
-                                                                                },
-                                                                            });
+                                                                            if is_upload_to_node {
+                                                                                debug!(
+                                                                                    send_id = %sid,
+                                                                                    outbox_id = oid,
+                                                                                    link_id = %hex::encode(link_id),
+                                                                                    "заливка доехала до ноды транспортно; исход ждём вердиктом"
+                                                                                );
+                                                                            } else {
+                                                                                if let Err(e) = store
+                                                                                    .outbox_mark_delivered(
+                                                                                        oid,
+                                                                                        min_store::outbox::ProofKind::Lxmf,
+                                                                                    )
+                                                                                {
+                                                                                    warn!(error = %e, outbox_id = oid,
+                                                                                        "outbox_mark_delivered (resource) failed");
+                                                                                }
+                                                                                emit(&events_tx, NodeEvent::SendReceipt {
+                                                                                    send_id: sid,
+                                                                                    status: SendStatus::Delivered {
+                                                                                        kind: min_packet::ProofKind::Lxmf,
+                                                                                    },
+                                                                                });
+                                                                            }
                                                                         }
                                                                         // P2-A.2 delete-on-proof: Resource-proof
                                                                         // получателя на delivery-конверт → удаляем
@@ -9405,10 +9427,27 @@ fn apply_upload_verdict(
     };
     let reject = match verdict {
         crate::propagation::UploadVerdict::Accepted => {
-            info!(
-                outbox_id,
-                send_id = %send_id,
-                "нода приняла заливку на хранение"
+            // Терминал офлайн-пути, и он НЕ `Delivered`: конверт лежит на
+            // ноде, адресат его ещё не видел. Строка уходит из `in_flight`,
+            // чтобы delivery-тик не перезаливал уже принятое, но в
+            // `delivered_*` не повышается никогда — доказательства вручения
+            // у отправителя не появится.
+            match store.outbox_mark_stored_on_node(outbox_id) {
+                Ok(moved) => info!(
+                    outbox_id,
+                    send_id = %send_id,
+                    moved,
+                    "нода приняла заливку на хранение"
+                ),
+                Err(e) => warn!(error = %e, outbox_id,
+                    "outbox_mark_stored_on_node сорвался"),
+            }
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::StoredOnNode,
+                },
             );
             return;
         }

@@ -506,6 +506,15 @@ pub enum SendStatus {
     Resolving,
     /// Wire-байты отправлены в transport. Ждём PROOF.
     Sending,
+    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: propagation-нода приняла
+    /// конверт на хранение (вердикт `UploadVerdict::Accepted`).
+    ///
+    /// **Не `Delivered` и не ступень к нему.** Адресат заберёт конверт своим
+    /// синком, нода удалит запись delete-on-proof'ом, а до заливающего этот
+    /// факт не доезжает по построению — обратного канала нет. Раньше эта
+    /// строка книжилась `Delivered { Lxmf }` по Resource-proof'у САМОЙ ноды,
+    /// то есть транспортное «байты у меня» выдавалось за вручение адресату.
+    StoredOnNode,
     /// PROOF получен — Packet (Layer-3) или Lxmf (application).
     Delivered { kind: ProofKind },
     /// Терминальная ошибка (NoPath, exhausted retries, и т.п.).

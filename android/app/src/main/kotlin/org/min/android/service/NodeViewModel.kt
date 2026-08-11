@@ -2270,6 +2270,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
  */
 internal fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
     uniffi.min_ffi.MsgStatus.SENDING -> MsgStatus.SENDING
+    // PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF: конверт лежит на
+    // propagation-ноде, адресат его ещё не получал ⇒ НЕ DELIVERED. Своего
+    // значка («одна галочка») у этого состояния пока нет — 📱-остаток.
+    uniffi.min_ffi.MsgStatus.STORED_ON_NODE -> MsgStatus.SENDING
     uniffi.min_ffi.MsgStatus.DELIVERED -> MsgStatus.DELIVERED
     uniffi.min_ffi.MsgStatus.FAILED -> MsgStatus.FAILED
 }

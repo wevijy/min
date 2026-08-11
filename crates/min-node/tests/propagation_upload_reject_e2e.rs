@@ -65,12 +65,30 @@ fn tmp_db(tag: &str) -> std::path::PathBuf {
     dir.join("messages.db")
 }
 
-/// Что клиент узнал про свою заливку, и что осталось на ноде.
+/// Первый ТЕРМИНАЛЬНЫЙ статус, который клиент узнал про свою заливку.
+/// `Delivered` здесь — не успех, а именно та ложь, ради которой существует
+/// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: транспортный proof самой ноды,
+/// выданный за вручение адресату.
+#[derive(Debug, PartialEq, Eq)]
+enum Terminal {
+    Failed(String),
+    StoredOnNode,
+    Delivered,
+}
+
+/// Что клиент узнал про свою заливку, что осталось на ноде и что записано
+/// в его собственной очереди.
 struct Verdict {
-    /// Причина из первого `SendReceipt { status: Failed }` про НАШ send_id.
-    failure_reason: Option<String>,
+    /// Первый терминальный `SendReceipt` про НАШ send_id.
+    terminal: Option<Terminal>,
     /// Сколько конвертов легло в очередь ноды для B.
     stored_for_bob: usize,
+    /// Статус строки очереди у A после того, как всё улеглось. Читается из
+    /// БД, а не из события: `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF` держал
+    /// строку `delivered_lxmf` НАВСЕГДА (поправка жила только в транзиентном
+    /// UI-событии, потому что `outbox_mark_dead_unless_queued` берёт лишь
+    /// `msg_hash IS NULL`, а secure-очередь его проставляет).
+    outbox_status: Option<min_store::outbox::Status>,
 }
 
 /// Обе руки целиком: единственный параметр — впущен ли ключ A оператором ноды.
@@ -209,25 +227,31 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
         .await
         .expect("команда отправки ушла в node_loop");
 
-    // Ждём вердикт: либо клиент назвал причину отказа, либо окно вышло.
-    let wait_failure = async {
+    // Ждём ПЕРВЫЙ терминальный статус, каким бы он ни был. Ловить только
+    // `Failed` значило бы не увидеть главного дефекта: успешная рука отдавала
+    // `Delivered`, и тест, который его не ищет, читает ложь как молчание.
+    let wait_terminal = async {
         loop {
             match eva_rx.recv().await {
                 Some(NodeEvent::SendReceipt {
                     send_id: got,
-                    status: SendStatus::Failed { reason },
-                }) if got == send_id => break reason,
+                    status,
+                }) if got == send_id => match status {
+                    SendStatus::Failed { reason } => break Terminal::Failed(reason),
+                    SendStatus::StoredOnNode => break Terminal::StoredOnNode,
+                    SendStatus::Delivered { .. } => break Terminal::Delivered,
+                    _ => continue,
+                },
                 Some(_) => continue,
                 None => panic!("A events закрыты до вердикта"),
             }
         }
     };
-    let failure_reason = tokio::time::timeout(VERDICT_WAIT, wait_failure).await.ok();
+    let terminal = tokio::time::timeout(VERDICT_WAIT, wait_terminal).await.ok();
 
-    // Контрольная рука ждёт всё окно целиком: «Failed не пришёл» проверяемо
-    // только временем. В отвергающей руке ожидание завершилось раньше по
-    // событию, поэтому ноде нужен ещё запас на запись/отсутствие записи.
-    if failure_reason.is_some() {
+    // Дать книжке очереди улечься: событие эмитится рядом с записью, но не
+    // атомарно с ней, а читаем мы БД.
+    if terminal.is_some() {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
@@ -242,9 +266,16 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
         .expect("propagation_list_for_dest")
         .len();
 
+    let outbox_status = Store::open(&a_db, None)
+        .unwrap()
+        .outbox_get_by_send_id(&send_id)
+        .expect("outbox_get_by_send_id")
+        .map(|e| e.status);
+
     Verdict {
-        failure_reason,
+        terminal,
         stored_for_bob,
+        outbox_status,
     }
 }
 
@@ -255,13 +286,23 @@ async fn an_unpaid_upload_is_refused_with_a_named_reason_the_uploader_receives()
     let verdict = upload_scene(false).await;
 
     assert_eq!(
-        verdict.failure_reason.as_deref(),
-        Some(min_node::propagation::UploadReject::InvalidStamp.reason()),
+        verdict.terminal,
+        Some(Terminal::Failed(
+            min_node::propagation::UploadReject::InvalidStamp
+                .reason()
+                .to_string()
+        )),
         "клиент обязан УСЛЫШАТЬ отказ и назвать его причину, а не молча ждать"
     );
     assert_eq!(
         verdict.stored_for_bob, 0,
         "отвергнутый конверт в очередь ноды не лёг"
+    );
+    assert_ne!(
+        verdict.outbox_status,
+        Some(min_store::outbox::Status::DeliveredLxmf),
+        "отвергнутая заливка не имеет права остаться `delivered_lxmf` в БД: \
+         именно эта запись переживала транзиентную поправку в UI"
     );
 }
 
@@ -273,11 +314,21 @@ async fn the_same_unpaid_upload_is_accepted_when_the_operator_let_the_uploader_i
     let verdict = upload_scene(true).await;
 
     assert_eq!(
-        verdict.failure_reason, None,
-        "впущенному оператором отказывать не за что"
-    );
-    assert_eq!(
         verdict.stored_for_bob, 1,
         "конверт впущенного загружающего лёг в очередь ноды"
+    );
+    // Главное утверждение единицы: адресат B в этой сцене НЕ СУЩЕСТВУЕТ в сети
+    // ни разу, значит доставки не было ни в каком смысле. `Delivered` здесь —
+    // ложь по построению сцены, а не спорная трактовка.
+    assert_eq!(
+        verdict.terminal,
+        Some(Terminal::StoredOnNode),
+        "принятая нодой заливка обязана читаться как «лежит на ноде», а не как \
+         доставка: адресат в этой сцене не появлялся вовсе"
+    );
+    assert_eq!(
+        verdict.outbox_status,
+        Some(min_store::outbox::Status::StoredOnNode),
+        "и в БД та же правда, иначе повтор пойдёт по ложному следу"
     );
 }

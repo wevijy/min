@@ -5,6 +5,11 @@
 //! - `in_flight`         — отправлено, ждём PROOF.
 //! - `delivered_packet`  — пришёл Packet-PROOF (Layer-3).
 //! - `delivered_lxmf`    — пришёл LXMF-PROOF (app-level, финальное "доставлено").
+//! - `stored_on_node`    — propagation-нода приняла конверт на ХРАНЕНИЕ
+//!   (`PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`). Не доставка: адресат заберёт
+//!   конверт своим синком, и о том, что он это сделал, отправитель не узнаёт
+//!   вовсе — нода чистит запись delete-on-proof'ом, а обратного канала к
+//!   заливающему нет. Терминален в смысле «не перезаливать», и только.
 //! - `dead`              — exhausted MAX_ATTEMPTS, ручной resurrect нужен.
 //!
 //! Переходы:
@@ -12,6 +17,8 @@
 //!   in_flight → pending (mark_failed с Some(next_attempt_at))
 //!   in_flight → dead    (mark_failed с None)
 //!   in_flight → delivered_packet → delivered_lxmf
+//!   in_flight → stored_on_node (вердикт ноды `Accepted`; ветка офлайн-заливки,
+//!               с delivered_* не смешивается ни в одну сторону)
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
@@ -36,6 +43,10 @@ pub enum Status {
     InFlight,
     DeliveredPacket,
     DeliveredLxmf,
+    /// Конверт лежит на propagation-ноде. См. шапку модуля: это НЕ доставка,
+    /// и повышаться до `DeliveredLxmf` эта строка не будет — доказательства
+    /// вручения адресату у отправителя офлайн-пути нет по построению.
+    StoredOnNode,
     Dead,
 }
 
@@ -46,6 +57,7 @@ impl Status {
             Status::InFlight => "in_flight",
             Status::DeliveredPacket => "delivered_packet",
             Status::DeliveredLxmf => "delivered_lxmf",
+            Status::StoredOnNode => "stored_on_node",
             Status::Dead => "dead",
         }
     }
@@ -56,6 +68,7 @@ impl Status {
             "in_flight" => Self::InFlight,
             "delivered_packet" => Self::DeliveredPacket,
             "delivered_lxmf" => Self::DeliveredLxmf,
+            "stored_on_node" => Self::StoredOnNode,
             "dead" => Self::Dead,
             _ => return None,
         })
@@ -697,6 +710,12 @@ impl Store {
     /// отправить снова, и отсчитывать 7-дневный TTL от исходного момента
     /// значило бы для просроченного сообщения мгновенно вернуть «не
     /// доставлено». Возвращает `id` воскрешённой строки.
+    ///
+    /// `stored_on_node` из запрета НЕ исключён, и это решение, а не недосмотр:
+    /// конверт лежит на ноде, но адресату не вручён, поэтому явную просьбу
+    /// пользователя «отправить снова» запрещать нечем. Повторная заливка
+    /// придёт на ноду тем же конвертом и вернётся `IngestOutcome::Duplicate`
+    /// ⇒ вердикт `Accepted`, без второй записи в очереди ноды.
     pub fn outbox_revive_for_resend(&self, send_id: &str, now_ms: i64) -> Result<Option<i64>> {
         let n = self.conn.execute(
             "UPDATE outbox SET status = 'in_flight', next_attempt_at_ms = ?2, \
@@ -973,6 +992,23 @@ impl Store {
             p.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
         self.conn.execute(&sql, p_refs.as_slice())?;
         Ok(())
+    }
+
+    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: propagation-нода сказала
+    /// `Accepted` — конверт на хранении. Отдельный вызов, а НЕ третий
+    /// `ProofKind`: proof'а здесь нет вовсе, есть прикладной вердикт, и
+    /// смешать их значило бы вернуть ту же ложь другим именем.
+    ///
+    /// `in_flight` — единственный допустимый предыдущий статус: строка,
+    /// доехавшая до `delivered_*` прямым путём, вердиктом ноды понижена быть
+    /// не может (перекрёстных сцен нет, но SQL держит инвариант сам).
+    /// Возвращает `true`, если строка действительно перешла.
+    pub fn outbox_mark_stored_on_node(&self, id: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET status = 'stored_on_node' WHERE id = ?1 AND status = 'in_flight'",
+            params![id],
+        )?;
+        Ok(n > 0)
     }
 
     /// Send failed: вернуть в pending для retry, или mark dead если `None`.
@@ -1463,6 +1499,54 @@ mod tests {
         assert_eq!(after_first.status, Status::DeliveredLxmf);
         assert_eq!(after_second.status, Status::DeliveredLxmf);
         assert_eq!(after_second.attempts, after_first.attempts);
+    }
+
+    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: «принято нодой» — своя
+    /// ветка, а не ступень к доставке. Проверяется и то, чего делать НЕЛЬЗЯ:
+    /// понизить уже доставленную строку вердиктом ноды.
+    #[test]
+    fn stored_on_node_is_its_own_branch_and_never_touches_delivered() {
+        let store = Store::open_in_memory().unwrap();
+
+        let uploaded = store.outbox_insert([1; ADDRESS_LEN], b"hi", 1000).unwrap();
+        store
+            .outbox_promote_to_in_flight_until(uploaded, 31_000)
+            .unwrap();
+        assert!(store.outbox_mark_stored_on_node(uploaded).unwrap());
+        assert_eq!(
+            store.outbox_get(uploaded).unwrap().unwrap().status,
+            Status::StoredOnNode
+        );
+        // Повторный вердикт (ретрансмит ноды) ничего не меняет.
+        assert!(!store.outbox_mark_stored_on_node(uploaded).unwrap());
+
+        // И обратно: строка, доставленная прямым путём, вердиктом ноды не
+        // понижается — иначе перекрёстная сцена стёрла бы настоящий ACK.
+        let delivered = store.outbox_insert([2; ADDRESS_LEN], b"yo", 1000).unwrap();
+        store
+            .outbox_promote_to_in_flight_until(delivered, 31_000)
+            .unwrap();
+        store
+            .outbox_mark_delivered(delivered, ProofKind::Lxmf)
+            .unwrap();
+        assert!(!store.outbox_mark_stored_on_node(delivered).unwrap());
+        assert_eq!(
+            store.outbox_get(delivered).unwrap().unwrap().status,
+            Status::DeliveredLxmf
+        );
+
+        // Строка на ноде НЕ воскресает автоматикой рестарта: `resurrect`
+        // берёт только `in_flight`, иначе принятое залилось бы повторно.
+        assert_eq!(store.outbox_resurrect_in_flight(2000).unwrap(), 0);
+        assert_eq!(
+            store.outbox_get(uploaded).unwrap().unwrap().status,
+            Status::StoredOnNode
+        );
+        // А ручной повтор по кнопке — можно: адресату конверт не вручён.
+        assert!(store
+            .outbox_revive_for_resend("no-such-send-id", 3000)
+            .unwrap()
+            .is_none());
     }
 
     /// Rotate secure-сессии (A-S4c2): старый шифротекст новой сессией не

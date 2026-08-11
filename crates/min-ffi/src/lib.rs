@@ -798,6 +798,12 @@ pub enum BleIdentityBinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum MsgStatus {
     Sending,
+    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: конверт принят
+    /// propagation-нодой НА ХРАНЕНИЕ. Между `Sending` и `Delivered` и ни в
+    /// коем случае не `Delivered`: адресат конверт ещё не получал, а узнать об
+    /// этом отправителю офлайн-пути неоткуда. Рисовать это отдельным значком
+    /// («одна галочка») — 📱-остаток; сегодня UI показывает как `Sending`.
+    StoredOnNode,
     Delivered,
     Failed,
 }
@@ -914,6 +920,7 @@ fn map_status(s: min_store::outbox::Status) -> MsgStatus {
     match s {
         Status::Pending | Status::InFlight => MsgStatus::Sending,
         Status::DeliveredPacket | Status::DeliveredLxmf => MsgStatus::Delivered,
+        Status::StoredOnNode => MsgStatus::StoredOnNode,
         Status::Dead => MsgStatus::Failed,
     }
 }
@@ -960,8 +967,17 @@ pub enum SendStatus {
     Queued,
     Resolving,
     Sending,
-    Delivered { kind: FfiProofKind },
-    Failed { reason: String },
+    /// Конверт принят propagation-нодой на хранение (её прикладной вердикт,
+    /// НЕ транспортный proof). Терминальный статус офлайн-пути: следующего
+    /// события по этой строке не будет — вручение адресату отправителю не
+    /// сообщает никто.
+    StoredOnNode,
+    Delivered {
+        kind: FfiProofKind,
+    },
+    Failed {
+        reason: String,
+    },
 }
 
 impl From<CoreSendStatus> for SendStatus {
@@ -970,6 +986,7 @@ impl From<CoreSendStatus> for SendStatus {
             CoreSendStatus::Queued => SendStatus::Queued,
             CoreSendStatus::Resolving => SendStatus::Resolving,
             CoreSendStatus::Sending => SendStatus::Sending,
+            CoreSendStatus::StoredOnNode => SendStatus::StoredOnNode,
             CoreSendStatus::Delivered { kind } => SendStatus::Delivered { kind: kind.into() },
             CoreSendStatus::Failed { reason } => SendStatus::Failed { reason },
         }
