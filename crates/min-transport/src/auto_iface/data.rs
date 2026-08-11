@@ -11,9 +11,10 @@ use std::sync::Arc;
 
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{trace, warn};
 
+use crate::ifac::{apply_inbound, IfacContext};
 use crate::tcp_client::{try_parse_packet, IncomingPacket};
 
 /// PQ-hybrid announce (S8c: 2016B identity ‖ ML-DSA-65 sig) даёт data-пакеты
@@ -44,13 +45,21 @@ pub fn build_data_socket(port: u16) -> io::Result<UdpSocket> {
     UdpSocket::from_std(std_sock)
 }
 
-/// Loop: recv UDP, drop self-echo, парсим через `try_parse_packet`, эмитим вверх.
+/// Loop: recv UDP, drop self-echo, снимаем IFAC, парсим через `try_parse_packet`,
+/// эмитим вверх.
 ///
 /// Self-echo на data port'у возможен если кто-то по ошибке шлёт нам наш же адрес
-/// (например, в multi-instance dev workflow). Фильтруем явно.
+/// (например, в multi-instance dev workflow). Фильтруем явно. Адрес читаем из
+/// `watch` (`IFACE-AUTO-LIMITS` п.3) — с замороженным при старте значением
+/// после смены адреса фильтр перестал бы срабатывать.
+///
+/// `ifac` (`IFACE-AUTO-LIMITS` п.1): `None` — байты как есть, wire-поведение
+/// не меняется; `Some` — кадр без валидного токена сегмента отбрасывается
+/// молча, как в reference (`Transport.py:1390-1420`).
 pub(crate) async fn recv_loop(
     sock: Arc<UdpSocket>,
-    own_addr: Ipv6Addr,
+    own_addr: watch::Receiver<Ipv6Addr>,
+    ifac: Option<IfacContext>,
     tx: mpsc::Sender<(Ipv6Addr, u32, IncomingPacket)>,
 ) {
     let mut buf = vec![0u8; RECV_BUF];
@@ -71,12 +80,17 @@ pub(crate) async fn recv_loop(
         // и кладём в tuple — потребитель не делает второй .await на live_peers
         // lookup, recv() становится genuinely cancel-safe.
         let scope_id = src_v6.scope_id();
-        if sender == own_addr {
+        if sender == *own_addr.borrow() {
             trace!("data: self-echo dropped");
             continue;
         }
 
-        match try_parse_packet(&buf[..n]) {
+        let Some(raw) = apply_inbound(ifac.as_ref(), buf[..n].to_vec()) else {
+            trace!(%sender, len = n, "data: IFAC-токен не сошёлся, кадр не наш");
+            continue;
+        };
+
+        match try_parse_packet(&raw) {
             Some(packet) => {
                 if tx.send((sender, scope_id, packet)).await.is_err() {
                     return;
@@ -89,7 +103,12 @@ pub(crate) async fn recv_loop(
     }
 }
 
-/// Послать `bytes` unicast'ом одному пиру.
+/// Послать готовый кадр unicast'ом одному пиру.
+///
+/// `bytes` — уже прошедшие `ifac::apply_outbound` (`IFACE-AUTO-LIMITS` п.1).
+/// Обёртка сознательно НЕ здесь: для одних и тех же байт и ключа она
+/// детерминирована, а `broadcast` зовёт эту функцию по разу на пира — считать
+/// одну и ту же подпись N раз незачем.
 pub(crate) async fn send_to(
     sock: &UdpSocket,
     addr: Ipv6Addr,
@@ -111,7 +130,15 @@ pub(crate) async fn send_to(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use min_identity::{Destination, PrivateIdentity};
+    use min_packet::AnnouncePacket;
+
     use super::*;
+    // TX-обёртку в проде делает `AutoInterfaceHandle` (один раз на broadcast),
+    // а не `send_to`, поэтому здесь она нужна только тесту.
+    use crate::ifac::apply_outbound;
 
     #[tokio::test]
     async fn data_socket_binds_and_roundtrips_over_loopback() {
@@ -138,5 +165,77 @@ mod tests {
             panic!("expected v6 src")
         };
         assert_eq!(*v6.ip(), loopback);
+    }
+
+    /// IFAC-сегмент с заданным именем сети (тот же вид, что в `tests/ifac_e2e.rs`).
+    fn seg(name: &str) -> IfacContext {
+        IfacContext::new(Some(name), Some("pw"), 16)
+    }
+
+    /// Одна отправка announce'а через РЕАЛЬНЫЙ UDP по loopback: `send_to` с
+    /// одной стороны, `recv_loop` — с другой. `true` — пакет доехал наверх как
+    /// `Announce`.
+    ///
+    /// Своё эхо `recv_loop` режет по адресу отправителя, а обе стороны здесь
+    /// на `::1`, поэтому «свой» адрес в watch — заведомо чужой `fe80::dead`.
+    async fn delivered_over_udp(
+        tx_ifac: Option<IfacContext>,
+        rx_ifac: Option<IfacContext>,
+    ) -> bool {
+        let sender = build_data_socket(0).expect("bind sender");
+        let listener = Arc::new(build_data_socket(0).expect("bind listener"));
+        let listener_port = listener.local_addr().unwrap().port();
+
+        let (_addr_tx, addr_rx) = watch::channel("fe80::dead".parse::<Ipv6Addr>().unwrap());
+        let (packets_tx, mut packets_rx) = mpsc::channel(4);
+        let task = tokio::spawn(recv_loop(listener, addr_rx, rx_ifac, packets_tx));
+
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let packet = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac");
+
+        // Обёртка — там же, где её делает `AutoInterfaceHandle`: до `send_to`.
+        let framed = apply_outbound(tx_ifac.as_ref(), &packet.to_bytes());
+        let loopback = "::1".parse::<Ipv6Addr>().unwrap();
+        send_to(&sender, loopback, 0, listener_port, &framed)
+            .await
+            .expect("send");
+
+        // Доставка по loopback — суб-миллисекундная и без потерь. Берём то же
+        // окно, что проверено на TCP-матрице (`tests/ifac_e2e.rs:47`): для
+        // доставленных кейсов оно не стоит ничего (возврат по первому пакету),
+        // а дропнутые оно отделяет от «машина под нагрузкой и не успела».
+        const DELIVERY_WINDOW: Duration = Duration::from_millis(1500);
+        let outcome = tokio::time::timeout(DELIVERY_WINDOW, packets_rx.recv()).await;
+        task.abort();
+        matches!(outcome, Ok(Some((_, _, IncomingPacket::Announce(_)))))
+    }
+
+    /// `IFACE-AUTO-LIMITS` п.1 на data-плече AutoInterface: та же матрица
+    /// членства в сегменте, что у TCP (`tests/ifac_e2e.rs`), но по настоящему
+    /// UDP. Смешанный режим ОБЯЗАН не доставлять — иначе IFAC на Wi-Fi ничего
+    /// не разделяет; одинаковый — обязан.
+    #[tokio::test]
+    async fn udp_data_plane_delivers_only_inside_one_ifac_segment() {
+        assert!(
+            delivered_over_udp(None, None).await,
+            "none↔none: дефолт обязан остаться wire-совместимым"
+        );
+        assert!(
+            delivered_over_udp(Some(seg("alpha")), Some(seg("alpha"))).await,
+            "одинаковый сегмент обязан доставлять"
+        );
+        assert!(
+            !delivered_over_udp(Some(seg("alpha")), Some(seg("beta"))).await,
+            "разные сегменты: токен не сойдётся — дроп"
+        );
+        assert!(
+            !delivered_over_udp(None, Some(seg("alpha"))).await,
+            "узел без IFAC на IFAC-приёмнике: нет 0x80-флага — дроп"
+        );
+        assert!(
+            !delivered_over_udp(Some(seg("alpha")), None).await,
+            "IFAC-узел на приёмнике без IFAC: обёрнутые байты не распарсятся"
+        );
     }
 }

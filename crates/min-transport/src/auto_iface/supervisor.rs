@@ -11,15 +11,15 @@
 //! discovery-сокет (ядро различает по dest IP, нам важно лишь чтобы IPV6_MULTICAST_IF
 //! был выставлен на правильный ifindex — это уже сделано в `discovery::build_socket`).
 
-use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{SocketAddr, SocketAddrV6};
 use std::time::Instant;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use super::discovery::DiscoveryHandle;
-use super::group::{peering_hash, PEERING_HASH_LEN, PEER_JOB_INTERVAL};
+use super::discovery::{own_announce_token, DiscoveryHandle};
+use super::group::{PEERING_HASH_LEN, PEER_JOB_INTERVAL};
 use super::peer_table::{CarrierEvent, PeerEvent, PeerTable};
 
 /// Handle на supervisor: события пир-таблицы наружу + JoinHandle на координатора.
@@ -30,6 +30,10 @@ pub struct SupervisorHandle {
     pub peer_events: mpsc::Receiver<PeerEvent>,
     pub announce_task: JoinHandle<()>,
     pub recv_task: JoinHandle<()>,
+    /// `IFACE-AUTO-LIMITS` п.3: фоновое обновление собственного link-local.
+    /// Живёт в discovery, а сюда переносится по тому же правилу «все
+    /// background-задачи AutoInterface в одном handle».
+    pub address_task: JoinHandle<()>,
     pub coordinator_task: JoinHandle<()>,
 }
 
@@ -48,6 +52,8 @@ pub fn start(
     let (peer_tx, peer_rx) = mpsc::channel::<PeerEvent>(64);
     let announce_task = discovery.announce_task;
     let recv_task = discovery.recv_task;
+    let address_task = discovery.address_task;
+    let own_addr = discovery.own_addr.clone();
     let sock = discovery.sock;
 
     let coordinator_task = tokio::spawn(async move {
@@ -100,7 +106,24 @@ pub fn start(
                     }
 
                     for (peer_addr, scope_id) in outcome.reverse_targets {
-                        let hash = reverse_hash_for(&group_id, peer_addr);
+                        // Токен НАШЕГО текущего адреса, а не адреса получателя:
+                        // приёмная сторона сверяет hash с адресом отправителя
+                        // датаграммы (`AutoInterface.py:365`). Реверс — тот же
+                        // токен, что и multicast-анонс, только unicast'ом
+                        // (`AutoInterface.py:480`).
+                        //
+                        // Расхождение с reference, ОСТАЁТСЯ открытым
+                        // (`IFACE-AUTO-REVERSE-PORT`): RNS шлёт реверс на
+                        // `unicast_discovery_port = discovery_port + 1`
+                        // (`AutoInterface.py:173,482`) и держит под него
+                        // отдельный сокет (`:255-269`), а свой multicast-сокет
+                        // биндит НА multicast-адрес (`:290-296`) — то есть
+                        // unicast на 29716 он не слышит вовсе. Мы шлём на
+                        // `discovery_port` и слушаем `[::]`, поэтому реверс
+                        // работает Min↔Min и не работает с `rnsd` в обе
+                        // стороны. Починка = второй сокет на 29717.
+
+                        let hash = own_announce_token(&group_id, *own_addr.borrow());
                         let dest = SocketAddr::V6(SocketAddrV6::new(
                             peer_addr,
                             discovery_port,
@@ -125,29 +148,37 @@ pub fn start(
         peer_events: peer_rx,
         announce_task,
         recv_task,
+        address_task,
         coordinator_task,
     }
 }
 
-/// Peering hash для unicast реверса к `peer_addr`.
-///
-/// **Важно:** auth-payload реверса — это hash того адреса, КУДА мы шлём (т.е.
-/// получатель должен увидеть hash *своего* собственного адреса; это позволяет ему
-/// проверить что отправитель знает правильный group_id для этой сети).
-fn reverse_hash_for(group_id: &[u8], peer_addr: Ipv6Addr) -> [u8; PEERING_HASH_LEN] {
-    let addr_str = super::group::descope_link_local(&peer_addr.to_string());
-    peering_hash(group_id, &addr_str)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv6Addr;
+
     use super::*;
 
+    /// Токен реверса зависит от НАШЕГО адреса и ни от чего больше.
+    ///
+    /// Прежняя формулировка (`reverse_hash_for(group_id, peer_addr)`) зашивала
+    /// hash получателя, и такой кадр приёмная сторона обязана была отбросить —
+    /// см. контрфакт `discovery::tests::
+    /// a_peering_token_is_accepted_only_when_it_names_its_own_sender`. Страховка
+    /// от асимметричной слышимости не работала вовсе и молча.
     #[test]
-    fn reverse_hash_targets_peer_address() {
-        // Реверс к fe80::1 должен зашить hash *этого* адреса (а не нашего).
-        let h = reverse_hash_for(b"reticulum", "fe80::1".parse().unwrap());
+    fn a_reverse_announce_carries_the_token_of_our_own_address() {
+        let ours: Ipv6Addr = "fe80::1".parse().unwrap();
+        let token = own_announce_token(b"reticulum", ours);
+
+        // Golden RNS: SHA-256(b"reticulum" + b"fe80::1").
         let expected = "97b25576749ea936b0d8a8536ffaf442d157cf47d460dcf13c48b7bd18b6c163";
-        assert_eq!(hex::encode(h), expected);
+        assert_eq!(hex::encode(token), expected);
+        assert_eq!(token.len(), PEERING_HASH_LEN);
+
+        // И он отличается от токена получателя — ровно поэтому старый реверс
+        // гарантированно не проходил валидацию.
+        let peers_token = own_announce_token(b"reticulum", "fe80::2".parse().unwrap());
+        assert_ne!(token, peers_token);
     }
 }
