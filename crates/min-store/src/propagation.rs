@@ -269,6 +269,18 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Лежит ли конверт в очереди. Нужен там, где вставка и вытеснение идут
+    /// одним действием (`PROP-EVICT-AFTER-ACCEPT-SILENT`): после
+    /// [`Store::propagation_evict_to_fit`] «вставка удалась» уже не значит
+    /// «конверт хранится» — его мог унести тот же вызов.
+    pub fn propagation_contains(&self, transient_id: &[u8]) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM propagation_queue WHERE transient_id = ?1)",
+            [transient_id],
+            |r| r.get::<_, i64>(0),
+        )? == 1)
+    }
+
     /// TTL-eviction: удалить записи старше `ttl_ms` относительно `now_ms`
     /// (LXMF `MESSAGE_EXPIRY` = 30 дней). Возвращает число удалённых.
     pub fn propagation_gc(&self, now_ms: i64, ttl_ms: i64) -> Result<usize> {

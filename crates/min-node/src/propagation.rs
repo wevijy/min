@@ -102,11 +102,20 @@ pub enum UploadReject {
     /// `LXMPeer.ERROR_INVALID_STAMP` — тот самый код, которым LXMF отвергает
     /// неоплаченную заливку (`LXMRouter.py:2137`).
     InvalidStamp,
+    /// `PROP-EVICT-AFTER-ACCEPT-SILENT`: конверт не пережил вытеснение по
+    /// потолку очереди — он же и оказался самым тяжёлым.
+    ///
+    /// **Кода из LXMF тут нет и быть не может:** у референса «не влез» не
+    /// сигнализируется вовсе (`clean_message_store` чистит молча), поэтому
+    /// байт взят из НАШЕГО диапазона, рядом с [`UploadVerdict::Accepted`]
+    /// (`0x01`) и ниже всей таблицы ошибок LXMF.
+    QueueFull,
 }
 
 impl UploadReject {
     pub fn to_byte(self) -> u8 {
         match self {
+            UploadReject::QueueFull => 0x02,
             UploadReject::InvalidData => 0xF4,
             UploadReject::InvalidStamp => 0xF5,
         }
@@ -114,6 +123,7 @@ impl UploadReject {
 
     pub fn from_byte(b: u8) -> Option<Self> {
         match b {
+            0x02 => Some(UploadReject::QueueFull),
             0xF4 => Some(UploadReject::InvalidData),
             0xF5 => Some(UploadReject::InvalidStamp),
             _ => None,
@@ -131,6 +141,7 @@ impl UploadReject {
             UploadReject::InvalidStamp => {
                 "propagation node rejected the upload: envelope stamp not paid"
             }
+            UploadReject::QueueFull => "propagation node dropped the upload: its queue is full",
         }
     }
 }
@@ -401,6 +412,14 @@ pub fn ingest_propagation_envelope(
     // Потолки применяются ПОСЛЕ вставки (порт `clean_message_store`): решение
     // «кто лишний» принимается по весу над всей очередью, включая новичка, —
     // иначе свежий флуд всегда выигрывал бы у старых честных строк.
+    //
+    // `PROP-EVICT-AFTER-ACCEPT-SILENT`: этот же вызов может унести и сам
+    // новичок — у свежей строки возраст в весе зажат единицей, поэтому вес
+    // сводится к размеру, и крупный конверт перевешивает старую мелочь. Сама
+    // политика верна и остаётся нетронутой: защити мы новичка от конкурса,
+    // флудер вытеснял бы честные старые строки гарантированно. Врал здесь
+    // ИСХОД — `Stored` возвращался независимо от того, пережил ли конверт
+    // вытеснение. Поэтому лечим не вытеснение, а ответ клиенту.
     if stored {
         match store.propagation_evict_to_fit(
             now_ms,
@@ -412,6 +431,27 @@ pub fn ingest_propagation_envelope(
             }
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "propagation_evict_to_fit failed"),
+        }
+        // Спрашиваем хранилище, а не считаем по возвращённому числу: удалить
+        // могли и чужие строки, и нашу, и обе сразу — различить это по счётчику
+        // нельзя (`feedback_split_the_counter_before_reading_code`).
+        match store.propagation_contains(&tid) {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(
+                    tid = %hex::encode(tid),
+                    size = envelope_bytes.len(),
+                    "propagation ingest: конверт вытеснен тем же вызовом, что его принял — отказ вместо молчания"
+                );
+                return IngestOutcome::Rejected(UploadReject::QueueFull);
+            }
+            // Спросить не смогли — не выдаём догадку за факт: молчание
+            // (`NodeFault`) клиент прочитает как «повтори», а ложный `Stored`
+            // стоил бы ему сообщения.
+            Err(e) => {
+                tracing::warn!(error = %e, "propagation_contains после вытеснения сорвался");
+                return IngestOutcome::NodeFault;
+            }
         }
     }
     if stored {
@@ -678,6 +718,58 @@ mod ingest_policy_tests {
         );
     }
 
+    /// `PROP-EVICT-AFTER-ACCEPT-SILENT`: вытеснение может унести конверт ТЕМ ЖЕ
+    /// вызовом, что его принял (у свежей строки возраст в весе зажат единицей,
+    /// поэтому вес = размер). До правки функция всё равно отвечала `Stored`, и
+    /// клиент — после единицы 1 — прочитал бы это как `Accepted`, то есть
+    /// «лежит на ноде», хотя не лежит ничего.
+    ///
+    /// Политика вытеснения при этом НЕ меняется: новичок обязан участвовать в
+    /// конкурсе весов, иначе флудер гарантированно вытеснял бы честные старые
+    /// строки. Меняется только правдивость исхода.
+    #[test]
+    fn an_envelope_evicted_by_the_call_that_accepted_it_is_refused_not_stored() {
+        let store = Store::open_in_memory().unwrap();
+        let (bob, dest, _ek) = recipient();
+        let envelope = stamped_envelope(&bob, dest, &vec![b'x'; 4096], COST);
+        let gate = PropagationGate::from_config(&PropagationConfig {
+            // Потолок заведомо меньше конверта ⇒ вытеснение унесёт именно его:
+            // других строк в очереди нет вовсе.
+            max_queue_bytes: 512,
+            ..enforcing_config()
+        });
+
+        assert_eq!(
+            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            IngestOutcome::Rejected(UploadReject::QueueFull),
+            "конверта в очереди нет — значит и `Stored` быть не может"
+        );
+        assert!(
+            store.propagation_list_for_dest(&dest).unwrap().is_empty(),
+            "и хранилище подтверждает: не лёг"
+        );
+    }
+
+    /// Контрольная рука к предыдущей: тот же конверт, тот же путь, сменился
+    /// ОДИН рычаг — потолок очереди. Без неё правка «отвечать QueueFull» прошла
+    /// бы тест, отвечая отказом всегда.
+    #[test]
+    fn the_same_envelope_is_stored_when_the_ceiling_fits_it() {
+        let store = Store::open_in_memory().unwrap();
+        let (bob, dest, _ek) = recipient();
+        let envelope = stamped_envelope(&bob, dest, &vec![b'x'; 4096], COST);
+        let gate = PropagationGate::from_config(&PropagationConfig {
+            max_queue_bytes: 1024 * 1024,
+            ..enforcing_config()
+        });
+
+        assert_eq!(
+            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            IngestOutcome::Stored
+        );
+        assert_eq!(store.propagation_list_for_dest(&dest).unwrap().len(), 1);
+    }
+
     /// Заплатить меньше запрошенного не считается оплатой — иначе потолок
     /// стоимости у оператора не значил бы ничего.
     #[test]
@@ -894,6 +986,26 @@ mod upload_verdict_tests {
             None,
             "непортированный ERROR_THROTTLED обязан остаться неразобранным"
         );
+        // Наш собственный диапазон тесен (`0x01` приём, `0x02` очередь полна),
+        // и столкновение внутри него читалось бы как «принято» на отказе.
+        // Список — по вариантам енума, а не по литералам: новый отказ обязан
+        // попасть под эту руку сам, без правки теста.
+        for reject in [
+            UploadReject::QueueFull,
+            UploadReject::InvalidData,
+            UploadReject::InvalidStamp,
+        ] {
+            assert_ne!(
+                PROP_VERDICT_ACCEPTED,
+                reject.to_byte(),
+                "код приёма совпал с кодом отказа {reject:?}"
+            );
+            assert_eq!(
+                UploadVerdict::from_byte(reject.to_byte()),
+                Some(UploadVerdict::Rejected(reject)),
+                "код отказа обязан разбираться отказом, а не приёмом"
+            );
+        }
     }
 
     /// Контрольная рука к выбору байта `0x12`: он обязан не совпасть ни с одним
