@@ -4,7 +4,7 @@
 //! в `min-cli`. Новые транспорты (BLE в Шаге 6) добавляют только impl `Transport`.
 
 use min_identity::ADDRESS_LEN;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -207,6 +207,24 @@ struct SyncLinkState {
     /// здесь заводить не из чего — измерять её нечем, а выдуманное число
     /// разошлось бы с окном LP при первом же изменении `PKT-F16`.
     response_wait: Duration,
+    /// `PKT-F10d-G1-SYNC-CAP`: `transient_id`, уже запрошенные в этом синке.
+    ///
+    /// Страницу сдвигает нода (она исключает то, что уже летит по Link'у), но
+    /// полагаться на это одного клиента нельзя: СТАРАЯ нода фильтра не знает и
+    /// на повторный `List` вернёт ту же страницу. Без этого множества клиент
+    /// запрашивал бы одни и те же тела по кругу; с ним раунд, не принёсший ни
+    /// одного нового id, честно завершает синк.
+    requested: HashSet<[u8; crate::propagation_sync::TRANSIENT_ID_LEN]>,
+    /// Сколько страниц-ПРОДОЛЖЕНИЙ уже запрошено — против
+    /// [`crate::propagation_sync::MAX_SYNC_ROUNDS`]. Считается там, где
+    /// продолжение отправляется, а не там, где разбирается список: плечо
+    /// выбирается по `op` из ответа ноды, и счётчик, живущий в чужом плече,
+    /// нода могла бы не двигать вовсе.
+    list_rounds: u32,
+    /// Последняя страница пришла ПОЛНОЙ (`= MAX_SYNC_IDS`) ⇒ у ноды может быть
+    /// продолжение, и после тел стоит спросить ещё раз. Неполная страница —
+    /// «очередь кончилась», и лишний round-trip не нужен.
+    more_expected: bool,
 }
 
 /// R4b-integ: **пол** окна ожидания `LinkProof` для инициированного Resource-
@@ -7252,6 +7270,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                 awaiting: [0u8; min_packet::request::TRUNCATED_HASH_LEN],
                                                                                 awaiting_since: tokio::time::Instant::now(),
                                                                                 response_wait: sl.lp_wait,
+                                                                                requested: HashSet::new(),
+                                                                                list_rounds: 0,
+                                                                                more_expected: false,
                                                                             });
                                                                             let req = crate::propagation_sync::SyncRequest::list(sl.my_dest);
                                                                             if send_sync_request(
@@ -12541,10 +12562,22 @@ async fn serve_sync_request<T: Transport>(
 
     match parsed.op {
         SyncOp::List => {
+            // `PKT-F10d-G1-SYNC-CAP`: то, что уже летит по этому Link'у, в
+            // следующую страницу не попадает. Строку сносит только proof, а
+            // список отсортирован по размеру — без этого фильтра повторный
+            // `List` вернул бы ТЕ ЖЕ 16 записей, и продолжение синка топталось
+            // бы на первой странице.
+            let in_flight: std::collections::HashSet<Vec<u8>> = resource_links
+                .get(&link_id)
+                .map(|rctx| rctx.delivery_in_flight_ids().map(|t| t.to_vec()).collect())
+                .unwrap_or_default();
+            // Просим на `in_flight` больше: отфильтровать могут только их, и
+            // тогда полная страница всё равно наберётся, если очередь глубже.
+            let fetch_limit = MAX_SYNC_IDS.saturating_add(in_flight.len());
             let index = match store.propagation_index_for_dest(
                 &parsed.dest_hash,
                 TRANSIENT_ID_LEN,
-                MAX_SYNC_IDS,
+                fetch_limit,
             ) {
                 Ok(i) => i,
                 Err(e) => {
@@ -12559,6 +12592,9 @@ async fn serve_sync_request<T: Transport>(
                 }
             };
             if index.skipped_foreign_width > 0 {
+                // После cutover'а `0026_propagation_transient_id_cutover` таких
+                // строк быть не должно вовсе: ненулевое значение = появился
+                // новый продюсер чужой ширины (`PROP-SYNC-LEGACY-TID`).
                 warn!(
                     skipped = index.skipped_foreign_width,
                     "PKT-F10d G1: строки очереди с чужой шириной transient_id — синк их не адресует"
@@ -12567,17 +12603,20 @@ async fn serve_sync_request<T: Transport>(
             let entries: Vec<SyncEntry> = index
                 .entries
                 .iter()
+                .filter(|(tid, _)| !in_flight.contains(tid))
                 .filter_map(|(tid, size)| {
                     Some(SyncEntry {
                         transient_id: <[u8; TRANSIENT_ID_LEN]>::try_from(tid.as_slice()).ok()?,
                         size: (*size).clamp(0, u32::MAX as i64) as u32,
                     })
                 })
+                .take(MAX_SYNC_IDS)
                 .collect();
             info!(
                 link_id = %hex::encode(link_id),
                 dest = %hex::encode(parsed.dest_hash),
                 n = entries.len(),
+                in_flight = in_flight.len(),
                 "PKT-F10d G1: /get список отдан клиенту"
             );
             transport
@@ -12636,7 +12675,9 @@ async fn advance_sync_response<T: Transport>(
     clock: Clock,
 ) {
     use crate::events::PropagationSyncStatus;
-    use crate::propagation_sync::{SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS};
+    use crate::propagation_sync::{
+        SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, MAX_SYNC_ROUNDS,
+    };
 
     let Some(state) = sync_links.get(&link_id) else {
         return;
@@ -12669,36 +12710,64 @@ async fn advance_sync_response<T: Transport>(
         }
     };
     if parsed.status != SyncStatus::Ok {
-        sync_links.remove(&link_id);
-        emit(
-            events_tx,
-            fail(format!("нода отказала: {:?}", parsed.status)),
+        // `PKT-F10d-G1-NOTFOUND`: наружу уходит ДЕЙСТВИЕ, а не имя варианта.
+        // `NotFound` в UI читался как «отказ без причины», хотя причина
+        // известна точно и лечится анонсом. Машинное имя остаётся в логе.
+        warn!(
+            link_id = %hex::encode(link_id),
+            status = ?parsed.status,
+            "PKT-F10d G1: нода отказала в синке"
         );
+        sync_links.remove(&link_id);
+        emit(events_tx, fail(parsed.status.reason().to_string()));
         return;
     }
 
     match parsed.op {
         SyncOp::List => {
             let available = parsed.entries.len() as u32;
-            if parsed.entries.is_empty() {
+            // ПОЛНАЯ страница — единственный сигнал «возможно, есть ещё»:
+            // поля «сколько осталось» на проводе нет (см. `MAX_SYNC_ROUNDS`).
+            let page_was_full = parsed.entries.len() >= MAX_SYNC_IDS;
+            let (want, is_continuation): (Vec<_>, bool) = {
+                let Some(state) = sync_links.get(&link_id) else {
+                    return;
+                };
+                (
+                    parsed
+                        .entries
+                        .iter()
+                        .map(|e| e.transient_id)
+                        .filter(|tid| !state.requested.contains(tid))
+                        .take(MAX_SYNC_IDS)
+                        .collect(),
+                    state.list_rounds > 0,
+                )
+            };
+            if want.is_empty() {
+                // Либо очередь пуста, либо нода повторила уже запрошенную
+                // страницу (старая нода не исключает летящее) — в обоих
+                // случаях просить нечего, и синк на этом закончен.
                 sync_links.remove(&link_id);
+                // Пустая страница-ПРОДОЛЖЕНИЕ — артефакт протокола, а не
+                // новость: она приходит ровно тогда, когда глубина очереди
+                // кратна потолку страницы, и «доступно 0» показалось бы в UI
+                // сразу после успешно забранной почты. У ПЕРВОЙ страницы тот
+                // же ноль — настоящая новость («для вас ничего нет»).
+                if is_continuation && available == 0 {
+                    return;
+                }
                 emit(
                     events_tx,
                     NodeEvent::PropagationSyncState {
                         status: PropagationSyncStatus::Offered {
-                            available: 0,
+                            available,
                             wanted: 0,
                         },
                     },
                 );
                 return;
             }
-            let want: Vec<_> = parsed
-                .entries
-                .iter()
-                .take(MAX_SYNC_IDS)
-                .map(|e| e.transient_id)
-                .collect();
             let wanted = want.len() as u32;
             let req = SyncRequest::want(my_dest, want);
             if !send_sync_request(link_id, &req, link_registry, transport, clock, sync_links).await
@@ -12707,9 +12776,24 @@ async fn advance_sync_response<T: Transport>(
                 emit(events_tx, fail("Link исчез до запроса тел".into()));
                 return;
             }
+            if let Some(state) = sync_links.get_mut(&link_id) {
+                // Запоминаем ровно то, что уехало на провод (`SyncRequest::want`
+                // режет по своему потолку сам), иначе клиент считал бы
+                // запрошенным то, чего не просил.
+                //
+                // Честная граница: если нода часть страницы отдать не смогла
+                // (`start_send_delivery` не собрался, строку уже удалили), эти
+                // id в ЭТОМ синке больше не запрашиваются. Какие именно —
+                // сказать нечем: в ответе на `want` только счётчик
+                // (`accepted`), без списка. Слепой сброс всей страницы против
+                // ноды, которая летящее не исключает, означал бы повторный
+                // запрос уже едущих тел. Не отданное уедет следующим синком.
+                state.requested.extend(req.want.iter().copied());
+                state.more_expected = page_was_full;
+            }
             info!(
                 available,
-                wanted, "PKT-F10d G1: список получен → запрошены тела"
+                wanted, page_was_full, "PKT-F10d G1: список получен → запрошены тела"
             );
             emit(
                 events_tx,
@@ -12719,12 +12803,67 @@ async fn advance_sync_response<T: Transport>(
             );
         }
         SyncOp::Want => {
-            // Тела приедут Resource'ами и станут обычными `LxmfReceived`;
-            // здесь синк как последовательность запросов закончен.
-            sync_links.remove(&link_id);
             info!(
                 accepted = parsed.accepted,
                 "PKT-F10d G1: нода приняла запрос тел — ждём Resource"
+            );
+            // `PKT-F10d-G1-SYNC-CAP`: тела уже едут Resource'ами и станут
+            // обычными `LxmfReceived`. Если прошлая страница была полной,
+            // очередь на ноде на этом не кончилась — просим следующую по тому
+            // же Link'у, а не оставляем остаток до следующего вызова синка.
+            //
+            // Честная граница: следующая страница запрашивается по ответу на
+            // `want`, а НЕ по приезду тел — дождаться их нечем, у входящего
+            // Resource'а `transient_id` не написан. Значит запрос страницы
+            // делит Link с передачами предыдущей, и на медленном интерфейсе
+            // задержанный RESPONSE упрётся в общее окно `response_wait` (то же,
+            // что ждали LinkProof): синк скажет `Failed`, хотя уже приехавшие
+            // тела останутся. Сколько именно передач может лететь
+            // одновременно — ограничивает [`MAX_SYNC_ROUNDS`].
+            let (more, rounds) = match sync_links.get(&link_id) {
+                Some(state) => (state.more_expected, state.list_rounds),
+                None => return,
+            };
+            if !more {
+                sync_links.remove(&link_id);
+                return;
+            }
+            if rounds >= MAX_SYNC_ROUNDS {
+                warn!(
+                    rounds,
+                    cap = MAX_SYNC_ROUNDS,
+                    "PKT-F10d G1: потолок страниц одного синка — остаток заберёт следующий вызов"
+                );
+                sync_links.remove(&link_id);
+                return;
+            }
+            // Счёт страниц ведётся ЗДЕСЬ, где страница реально запрашивается, а
+            // не в List-арме. Плечо выбирается по `op` из ОТВЕТА ноды, то есть
+            // по полю, которое нода заполняет сама: нода, отвечающая `op=Want`
+            // и на список тоже, держала бы клиента в этом плече со счётчиком,
+            // навсегда застрявшим на нуле, — и продолжение стало бы вечным.
+            if let Some(state) = sync_links.get_mut(&link_id) {
+                state.list_rounds = state.list_rounds.saturating_add(1);
+            }
+            let req = SyncRequest::list(my_dest);
+            if !send_sync_request(link_id, &req, link_registry, transport, clock, sync_links).await
+            {
+                sync_links.remove(&link_id);
+                emit(
+                    events_tx,
+                    fail("Link исчез до запроса следующей страницы".into()),
+                );
+                return;
+            }
+            info!(
+                rounds,
+                "PKT-F10d G1: страница была полной → запрошена следующая"
+            );
+            emit(
+                events_tx,
+                NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::Requested,
+                },
             );
         }
     }
@@ -15169,6 +15308,119 @@ mod tests {
             authorize_sync_dest(bob_dest, Some(stranger.public_bytes()), &path_table, &store),
             SyncStatus::NoAccess,
             "доказать свой ключ ≠ владеть чужим адресом"
+        );
+    }
+
+    /// `PKT-F10d-G1-SYNC-CAP`: нода, которая на список отвечает НЕ списком, не
+    /// может водить клиента по кругу.
+    ///
+    /// Плечо продолжения выбирается по `op` **из ответа ноды** — по полю,
+    /// которое она заполняет сама. Нода, всегда отвечающая `op=Want`, держит
+    /// клиента в want-плече; если счётчик страниц живёт в чужом (list) плече,
+    /// он не двигается никогда, а `send_sync_request` каждый раз обновляет
+    /// `awaiting_since`, так что и таймаут молчания не срабатывает. Тел при
+    /// этом нет вообще: `accepted = 0`.
+    ///
+    /// Проверяется точное число раундов, а не «когда-нибудь остановится»:
+    /// потолок — это и есть проверяемая величина.
+    #[tokio::test]
+    async fn a_node_that_never_answers_with_a_list_cannot_loop_the_client() {
+        use super::{advance_sync_response, SyncLinkState};
+        use crate::propagation_sync::{SyncResponse, MAX_SYNC_ROUNDS};
+        use min_identity::{Destination, PrivateIdentity};
+        use min_transport::{Transport, TransportAddr};
+        use std::collections::{HashMap, HashSet};
+        use std::time::Duration;
+        use zeroize::Zeroizing;
+
+        struct CountingTransport(std::sync::atomic::AtomicUsize);
+        impl Transport for CountingTransport {
+            async fn broadcast(&self, _b: Vec<u8>) -> usize {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                1
+            }
+            async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+                0
+            }
+            async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+                Ok(())
+            }
+            async fn recv(&mut self) -> Option<min_transport::TransportEvent> {
+                None
+            }
+        }
+
+        let me = PrivateIdentity::generate();
+        let my_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let link_id = [0x5Cu8; min_packet::LINK_ID_LEN];
+        let now = tokio::time::Instant::now();
+
+        let mut link_registry = crate::link_state::LinkRegistry::new();
+        link_registry.insert(crate::link_state::LinkSession {
+            link_id,
+            derived_key: Zeroizing::new([0x33u8; 64]),
+            role: crate::link_state::LinkRole::Initiator,
+            target_kind: crate::link_state::LinkTargetKind::Propagation,
+            state: crate::link_state::LinkState::Active,
+            activated_at: std::time::Instant::now(),
+            last_inbound: std::time::Instant::now(),
+            last_keepalive_sent: None,
+            verified_identity: None,
+            rtt: None,
+            responder_lp_wire: None,
+        });
+
+        let mut sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState> = HashMap::new();
+        sync_links.insert(
+            link_id,
+            SyncLinkState {
+                my_dest,
+                awaiting: [0u8; min_packet::request::TRUNCATED_HASH_LEN],
+                awaiting_since: now,
+                response_wait: Duration::from_secs(30),
+                requested: HashSet::new(),
+                // Как будто первая страница пришла полной — именно с этого
+                // места клиент и начинает просить продолжение.
+                list_rounds: 0,
+                more_expected: true,
+            },
+        );
+
+        let transport = CountingTransport(std::sync::atomic::AtomicUsize::new(0));
+        let mut answers = 0usize;
+        while let Some(state) = sync_links.get(&link_id) {
+            let resp = min_packet::request::Response {
+                request_id: state.awaiting,
+                response: Some(SyncResponse::accepted(0).encode()),
+            };
+            advance_sync_response(
+                link_id,
+                &resp,
+                &mut sync_links,
+                &link_registry,
+                &transport,
+                &None,
+                Clock::default(),
+            )
+            .await;
+            answers += 1;
+            assert!(
+                answers <= MAX_SYNC_ROUNDS as usize + 1,
+                "клиент не остановился за {} ответов — продолжение не ограничено",
+                answers
+            );
+        }
+        assert_eq!(
+            answers,
+            MAX_SYNC_ROUNDS as usize + 1,
+            "ровно {MAX_SYNC_ROUNDS} продолжений, и следующий ответ снимает синк"
+        );
+        assert_eq!(
+            transport.0.load(std::sync::atomic::Ordering::Relaxed),
+            MAX_SYNC_ROUNDS as usize,
+            "в эфир ушло ровно столько запросов списка, сколько разрешено раундов"
         );
     }
 

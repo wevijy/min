@@ -214,7 +214,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 25;
+pub const LATEST_SCHEMA_VERSION: i64 = 26;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -233,6 +233,21 @@ const _: () = assert!(
     "ширина адреса изменилась: `0021_address_width_cutover.sql` написан под старую и \
      удалит корректные строки — добавьте новую миграцию-cutover"
 );
+
+/// Ширина `transient_id`, под которую написан
+/// `0026_propagation_transient_id_cutover.sql`, — та же, что кладёт живой
+/// ingest (`SHA-256(конверт)[..16]`) и что адресует клиентский синк
+/// (`min_node::propagation_sync::TRANSIENT_ID_LEN`).
+///
+/// Ловушка та же, что у [`ADDRESS_LEN_AT_MIGRATION_0021`]: литерал `16` внутри
+/// SQL — исторический факт cutover'а 32→16, и при следующей смене ширины
+/// `DELETE … WHERE length(transient_id) <> 16` снесёт на свежей БД уже
+/// КОРРЕКТНЫЕ строки. Компилятор SQL не читает, поэтому смена ширины обязана
+/// ронять сборку — но константа живёт в `min-node` (там протокол), а зависимость
+/// у нас обратная. Поэтому равенство утверждается на стороне `min-node`
+/// (`propagation_sync.rs`, `const _: () = assert!(…)`), а здесь стоит
+/// **число-якорь**, на которое та проверка ссылается.
+pub const TRANSIENT_ID_LEN_AT_MIGRATION_0026: usize = 16;
 
 /// (version, SQL) в порядке возрастания. Новая миграция = одна строка здесь
 /// (PROD-POLISH: было if-chain `if current < N { … }` на каждую).
@@ -268,6 +283,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("migrations/0024_mls_state_marker_index.sql"),
     ),
     (25, include_str!("migrations/0025_group_prejoin.sql")),
+    (
+        26,
+        include_str!("migrations/0026_propagation_transient_id_cutover.sql"),
+    ),
 ];
 
 impl Store {
