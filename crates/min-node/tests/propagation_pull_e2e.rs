@@ -303,3 +303,250 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
     std::fs::remove_dir_all(c_db.parent().unwrap()).ok();
     std::fs::remove_dir_all(b_db.parent().unwrap()).ok();
 }
+
+/// `PKT-F10d-G1-SYNC-CAP`: очередь ГЛУБЖЕ одного ответа забирается целиком за
+/// один вызов синка.
+///
+/// # Что мерялось
+///
+/// Сцена — та же, что выше, но очередь на 18 конвертов при потолке ответа
+/// `MAX_SYNC_IDS = 16`. До правки клиент получал ровно одно `Offered{16,16}`,
+/// забирал 16 тел и снимал синк: остаток лежал на ноде до **следующего**
+/// вызова `sync_propagation`, а узнать о нём было нечем — `available` считался
+/// из уже обрезанного списка, поэтому «16 из 18» и «16 из 16» выглядели
+/// одинаково. Теперь страниц две, и обе — точные числа: `(16,16)` и `(2,2)`.
+///
+/// # Контрфакт
+///
+/// Он в самих числах: сцена отличается от контрольной (тест выше, очередь на 2
+/// конверта — одна неполная страница, продолжения нет) ровно глубиной очереди.
+/// Если продолжение не работает, второе `Offered` не приходит вовсе и тест
+/// висит на 16 телах из 18; если нода не сдвигает страницу (не исключает
+/// летящее по Link'у), второе `Offered` приходит как `{16,0}` — те же 16 id, и
+/// клиент честно завершает синк, не запросив ничего нового. Оба провала
+/// различимы по значениям, а не по факту падения.
+///
+/// Пуш по-прежнему исполниться не может (B не анонсится, `rate_cap_percent=0`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
+    /// Глубина очереди: полная страница `MAX_SYNC_IDS` + остаток. Остаток
+    /// маленький намеренно — он проверяет ГРАНИЦУ страницы, а не пропускную
+    /// способность Resource-плеча (её меряет `resource_e2e`).
+    const QUEUE_DEPTH: usize = 18;
+    /// Потолок одного ответа. Дублировать
+    /// `min_node::propagation_sync::MAX_SYNC_IDS` числом нельзя — тест обязан
+    /// падать, если потолок изменится, а не молча проверять «какие-то две
+    /// страницы».
+    const PAGE: u32 = min_node::propagation_sync::MAX_SYNC_IDS as u32;
+
+    let bob = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_dest = bob_lxmf.hash;
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+
+    let (_bob_dk, bob_mlkem_ek) =
+        min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+    let seal = |body: &[u8]| {
+        min_ratchet::offline_envelope::seal_offline_envelope(
+            &bob_dest,
+            &bob.public().encryption_pub_bytes(),
+            &bob_mlkem_ek,
+            body,
+        )
+        .expect("seal ver=3 envelope")
+    };
+    let contents: Vec<Vec<u8>> = (0..QUEUE_DEPTH)
+        .map(|i| format!("deep-queue-{i:02}").into_bytes())
+        .collect();
+    let envelopes: Vec<Vec<u8>> = contents
+        .iter()
+        .enumerate()
+        .map(|(i, c)| seal(&min_lxmf::build(&alice, bob_dest, 1_700.0 + i as f64, c)))
+        .collect();
+
+    let node = PrivateIdentity::generate();
+    let c_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let c_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
+    let c_db = tmp_db("deep-c");
+    {
+        let s = Store::open(&c_db, None).unwrap();
+        for (i, envelope) in envelopes.iter().enumerate() {
+            assert!(s
+                .propagation_store(
+                    &envelope_tid(envelope),
+                    &bob_dest,
+                    envelope,
+                    1000 + i as i64,
+                    None
+                )
+                .unwrap());
+        }
+        s.known_dest_upsert(&KnownDest {
+            dest_hash: bob_dest,
+            identity_pub: bob.public().hybrid_bytes().expect("hybrid pub"),
+            next_hop: None,
+            hops: 0,
+            last_seen_ms: min_store::now_ms(),
+            mlkem_prekey: None,
+        })
+        .unwrap();
+    }
+    let mut c_config = Config::default();
+    c_config.announce.self_interval_secs = 1;
+    c_config.propagation.enabled = true;
+
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let c_addr = server.local_addr.to_string();
+    let cancel_c = CancellationToken::new();
+    let (evc_tx, mut evc_rx) = mpsc::channel::<NodeEvent>(1024);
+    let ctx_c = NodeContext {
+        clock: Default::default(),
+        identity_name: "node-c".to_string(),
+        me: node,
+        my_lxmf_dest: c_lxmf,
+        my_propagation_dest: Some(c_prop.clone()),
+        store: Store::open(&c_db, None).unwrap(),
+        seconds: 0,
+        config: c_config,
+        events_tx: Some(min_node::EventSink::test(evc_tx)),
+        shutdown: Some(cancel_c.clone()),
+        commands: None,
+    };
+    let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
+
+    let b_db = tmp_db("deep-b");
+    {
+        let s = Store::open(&b_db, None).unwrap();
+        s.known_dest_upsert(&KnownDest {
+            dest_hash: alice_lxmf.hash,
+            identity_pub: alice.public().hybrid_bytes().expect("hybrid pub"),
+            next_hop: None,
+            hops: 0,
+            last_seen_ms: min_store::now_ms(),
+            mlkem_prekey: None,
+        })
+        .unwrap();
+    }
+    let mut b_config = Config::default();
+    b_config.announce.rate_cap_percent = 0.0;
+    b_config.propagation.node_dest_hex = Some(hex::encode(c_prop.hash));
+
+    let cancel_b = CancellationToken::new();
+    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(1024);
+    let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(8);
+    let ctx_b = NodeContext {
+        clock: Default::default(),
+        identity_name: "bob".to_string(),
+        me: bob,
+        my_lxmf_dest: bob_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(&b_db, None).unwrap(),
+        seconds: 0,
+        config: b_config,
+        events_tx: Some(min_node::EventSink::test(evb_tx)),
+        shutdown: Some(cancel_b.clone()),
+        commands: Some(cmd_rx),
+    };
+    let b_client = connect_persistent(&c_addr, None)
+        .await
+        .expect("bob connect to C");
+    let jb = tokio::spawn(async move { node_loop(b_client, ctx_b).await });
+
+    let wait_c_prop_announce = async {
+        loop {
+            match evb_rx.recv().await {
+                Some(NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                }) if destination_hash == c_prop.hash => break,
+                Some(_) => continue,
+                None => panic!("B events закрыты до визитки C"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait_c_prop_announce)
+        .await
+        .expect("B услышал propagation-визитку C");
+
+    // РОВНО ОДНА команда синка на всю очередь — в этом и вся правка.
+    cmd_tx
+        .send(NodeCommand::SyncPropagation)
+        .await
+        .expect("команда синка ушла в node_loop");
+
+    let mut offered: Vec<(u32, u32)> = Vec::new();
+    let mut received: Vec<Vec<u8>> = Vec::new();
+    let wait_recv = async {
+        loop {
+            match evb_rx.recv().await {
+                Some(NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::Offered { available, wanted },
+                }) => offered.push((available, wanted)),
+                Some(NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::Failed { reason },
+                }) => panic!("синк провалился: {reason}"),
+                Some(NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::NoNode { reason },
+                }) => panic!("синку некуда идти: {reason}"),
+                Some(NodeEvent::LxmfReceived {
+                    content: got,
+                    verified,
+                    ..
+                }) => {
+                    assert!(verified, "подпись A проверена");
+                    received.push(got);
+                    if received.len() == QUEUE_DEPTH {
+                        break;
+                    }
+                }
+                Some(_) => continue,
+                None => panic!("B events закрыты до последнего LxmfReceived"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), wait_recv)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "одним синком доехало {} из {QUEUE_DEPTH} (страницы: {offered:?})",
+                received.len()
+            )
+        });
+
+    received.sort();
+    let mut expected = contents.clone();
+    expected.sort();
+    assert_eq!(received, expected, "все 18 тел доехали байт-в-байт");
+    assert_eq!(
+        offered,
+        vec![
+            (PAGE, PAGE),
+            (QUEUE_DEPTH as u32 - PAGE, QUEUE_DEPTH as u32 - PAGE)
+        ],
+        "две страницы: полная (потолок ответа) и остаток — и ни одного лишнего раунда"
+    );
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    cancel_c.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), jc).await;
+    cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), jb).await;
+
+    let mut c_initiator_links = 0usize;
+    while let Ok(ev) = evc_rx.try_recv() {
+        if let NodeEvent::LinkEstablished {
+            role: LinkRole::Initiator,
+            ..
+        } = ev
+        {
+            c_initiator_links += 1;
+        }
+    }
+    assert_eq!(
+        c_initiator_links, 0,
+        "нода не инициировала ни одного Link — почту забрал клиент, а не пуш"
+    );
+
+    std::fs::remove_dir_all(c_db.parent().unwrap()).ok();
+    std::fs::remove_dir_all(b_db.parent().unwrap()).ok();
+}

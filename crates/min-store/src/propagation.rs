@@ -41,6 +41,12 @@ pub struct PropagationEntry {
 /// Пропущенные строки возвращаются числом, а не проглатываются: у `min-store`
 /// нет логгера, и молчаливый ноль в списке читался бы как «очередь пуста»
 /// вместо «этих строк синк не адресует».
+///
+/// `PROP-SYNC-LEGACY-TID`: после cutover'а `0026_propagation_transient_id_cutover`
+/// строк чужой ширины в БД не остаётся, поэтому счётчик из «сколько мы молча
+/// теряем» превратился в **сигнализацию**: ненулевое значение означает, что
+/// появился НОВЫЙ продюсер чужой ширины (например ожил мёртвый батч-путь
+/// `min_lxmf::transient_id`), и это баг, а не наследство.
 #[derive(Debug, Clone, Default)]
 pub struct PropagationIndex {
     /// `(transient_id, msg_size)`, мелкое первым.
@@ -189,8 +195,10 @@ impl Store {
     /// ширины, что кладёт живой ingest (16 байт, первые байты
     /// `SHA-256(конверт)`), **пропускаются**: синк-протокол кодирует id
     /// фиксированной шириной, и отдать такую строку он всё равно не смог бы.
-    /// Появиться она может только из мёртвого батч-пути
-    /// (`min_lxmf::transient_id`, 32 байта) или из БД до `PKT-F10b`.
+    /// Наследство 32-байтных id мёртвого батч-пути (`min_lxmf::transient_id`)
+    /// пересчитано one-shot'ом `0026_propagation_transient_id_cutover`, так что
+    /// ненулевой `skipped_foreign_width` теперь означает нового продюсера
+    /// чужой ширины, а не старую БД.
     pub fn propagation_index_for_dest(
         &self,
         dest_hash: &[u8],
@@ -512,6 +520,100 @@ mod tests {
             idx.skipped_foreign_width, 1,
             "пропуск виден числом, а не молчанием"
         );
+    }
+
+    /// `PROP-SYNC-LEGACY-TID`: миграция 0026 пересчитывает 32-байтный
+    /// `transient_id` мёртвого батч-пути в живые 16 байт, и строка становится
+    /// видима синку.
+    ///
+    /// Ожидаемый id считается ЗДЕСЬ из хранимых байт по живому правилу
+    /// (`SHA-256(payload)[..16]`), а не берётся усечением того, что записали, —
+    /// иначе проверка была бы циклической: она подтверждала бы только то, что
+    /// `substr` умеет резать. Совпадение доказывает саму посылку миграции:
+    /// 32-байтный id был ПОЛНЫМ хешем тех же байт, а 16-байтный — его префикс.
+    ///
+    /// Контрольная рука — [`index_skips_foreign_transient_id_width`] выше: та же
+    /// строка, положенная в уже мигрированную БД (миграция one-shot и повторно
+    /// не исполняется), остаётся невидимой — `skipped_foreign_width = 1`,
+    /// `entries = 1`. Здесь после пересчёта — `0` и `2`.
+    #[test]
+    fn migration_0026_recovers_legacy_transient_id_width() {
+        use sha2::{Digest, Sha256};
+
+        // Адрес пост-0021 ширины: строки с иной уже снесены cutover'ом 16→24.
+        let dest = [0xC3u8; 24];
+        let legacy_payload = b"legacy-batch-lxmf-wire".as_slice();
+        let live_payload = b"live-envelope".as_slice();
+        let legacy_tid_32 = Sha256::digest(legacy_payload).to_vec(); // min_lxmf::transient_id
+        let live_tid_16 = Sha256::digest(live_payload)[..16].to_vec(); // живой ingest
+        let recovered_tid_16 = Sha256::digest(legacy_payload)[..16].to_vec();
+        assert_eq!(legacy_tid_32.len(), 32);
+
+        let path = {
+            let mut p = std::env::temp_dir();
+            p.push(format!(
+                "min-store-prop0026-{}-{}.db",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            p
+        };
+        let _ = std::fs::remove_file(&path);
+
+        // БД, оставленная предыдущим бинарником: схема ровно v25, в очереди обе
+        // ширины. Старая схема собирается из `MIGRATIONS`, а не из копии SQL, —
+        // копия молча разъехалась бы с реальностью.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
+            for &(version, sql) in crate::MIGRATIONS.iter().filter(|(v, _)| *v <= 25) {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    [version],
+                )
+                .unwrap();
+            }
+            for (tid, payload) in [
+                (&legacy_tid_32, legacy_payload),
+                (&live_tid_16, live_payload),
+            ] {
+                conn.execute(
+                    "INSERT INTO propagation_queue \
+                     (transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value) \
+                     VALUES (?1, ?2, ?3, 1000, ?4, NULL)",
+                    rusqlite::params![tid, dest, payload, payload.len() as i64],
+                )
+                .unwrap();
+            }
+        }
+
+        // Открытие живым кодом = прогон миграции 0026.
+        let store = Store::open(&path, None).unwrap();
+        let idx = store.propagation_index_for_dest(&dest, 16, 0).unwrap();
+        assert_eq!(
+            idx.skipped_foreign_width, 0,
+            "после пересчёта синку не видимых строк не осталось"
+        );
+        assert_eq!(idx.entries.len(), 2, "видимы ОБЕ записи, а не только живая");
+        let ids: Vec<Vec<u8>> = idx.entries.iter().map(|(t, _)| t.clone()).collect();
+        assert!(
+            ids.contains(&recovered_tid_16),
+            "восстановленный id = SHA-256(хранимых байт)[..16], как у живого ingest'а"
+        );
+        assert!(ids.contains(&live_tid_16));
+        // Конверт по восстановленному id достаётся — id не просто «стал нужной
+        // длины», он адресует ту же строку.
+        assert_eq!(
+            store
+                .propagation_get_for_dest(&recovered_tid_16, &dest)
+                .unwrap()
+                .as_deref(),
+            Some(legacy_payload)
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Достать конверт можно только по СВОЕМУ адресу: назвать чужой
