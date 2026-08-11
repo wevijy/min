@@ -17,6 +17,12 @@
 //! core-only её пересчитать нельзя. Без подтяжки у Боба сообщение приходило бы
 //! неподтверждённым, и SEC-5 срезал бы тело — пустой пузырь вместо письма.
 //!
+//! Сцена одна ([`run_lazy_pull_scene`]), рук три — они различаются ТОЛЬКО
+//! состоянием отметки намерения у Боба, то есть у отвечающей стороны:
+//! отметки нет / она свежая / она старше `PREKEY_WANTED_TTL_MS`. Средняя рука
+//! контрольная: без неё «протухшая отметка не тянет часть Б» неотличимо от
+//! «гейт не пропускает вообще ничего».
+//!
 //! Honest-boundary: «провод» = mock-BLE пара (mpsc + фрагментация), радио — 2
 //! физических устройства. Крипто, кодеки и вся проводка узла настоящие.
 
@@ -24,6 +30,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::config::Config;
+use min_node::node::PREKEY_WANTED_TTL_MS;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::known_dest::KnownDest;
 use min_store::Store;
@@ -65,8 +72,43 @@ fn seed_core_only(store: &Store, peer_pub: &PublicIdentity, dest_hash: [u8; 24])
         .unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
+/// Сколько ждём у Боба события [`NodeEvent::PqPrekeyBound`] ПОСЛЕ того, как
+/// письмо уже доставлено.
+///
+/// Решение гейта принимается раньше доставки — на привязке части А, — значит к
+/// этому моменту запрос части Б либо ушёл в эфир, либо нет, и окно покрывает
+/// лишь передачу 4963 Б по mock-BLE. Величина откалибрована рукой «свежая
+/// отметка» на той же сцене: она проходит сцену ЦЕЛИКОМ (подтяжка обеих
+/// частей, handshake, доставка) за ~2 с, то есть событие успевает прийти ещё
+/// до начала этого окна. Отсутствие события в других руках — наблюдение, а не
+/// нетерпение.
+const PREKEY_BOUND_GRACE: Duration = Duration::from_secs(15);
+
+/// Наблюдаемые исходы сцены — то, чем руки различаются. Всё, что от руки НЕ
+/// зависит (доставка, `verified`, привязка части А в обе стороны, часть Б у
+/// отправителя), проверяется внутри самой сцены: расхождение там означало бы
+/// сломанный механизм целиком, а не сработавший срок годности.
+#[derive(Debug)]
+struct SceneOutcome {
+    /// Часть Б Алисы доехала до Боба — ровно то, что решает гейт.
+    bob_stored_alice_prekey: bool,
+    /// Событие о привязке пре-ключа у Боба. Наблюдение в реальном времени:
+    /// один лишь диск после остановки узлов отвечал бы «ещё не доехало» так же,
+    /// как «не запрашивалось».
+    bob_prekey_bound_event: bool,
+    /// Считается ли отметка намерения Боба живой к концу сцены (по тому же
+    /// сроку годности, что и у гейта).
+    bob_intent_alive: bool,
+}
+
+/// Прогон сцены A4 «отправка сама добывает недостающие ключи» с заданным
+/// состоянием отметки намерения У БОБА — то есть у того, кто в этой сцене
+/// только отвечает.
+///
+/// `bob_intent_age_ms`:
+/// - `None` — отметки нет вовсе: Боб Алисе никогда не писал;
+/// - `Some(age)` — Боб когда-то ей писал, и с тех пор прошло `age`.
+async fn run_lazy_pull_scene(tag: &str, bob_intent_age_ms: Option<i64>) -> SceneOutcome {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_pub = alice.public();
@@ -81,11 +123,32 @@ async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
     let pair = mock_ble_pair();
 
     // --- node-B (адресат): знает Алису core-only ---
-    let b_db = tmp_db("b");
+    let b_db = tmp_db(&format!("b-{tag}"));
     let store_b = Store::open(&b_db, None).unwrap();
     seed_core_only(&store_b, &alice_pub, alice_dest_hash);
+    if let Some(age_ms) = bob_intent_age_ms {
+        // Боб когда-то писал Алисе: `note_prekey_intent` оставил отметку с
+        // временем ТОГО действия и с тех пор её не трогал.
+        store_b
+            .prekey_wanted_mark(alice_dest_hash, min_store::now_ms() - age_ms)
+            .unwrap();
+    }
     let cancel_b = CancellationToken::new();
-    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    // События Боба вычёрпываются в неограниченную очередь С МОМЕНТА СТАРТА и
+    // разбираются потом. Прямое чтение `evb_rx` в нужный момент выглядит проще,
+    // но пока сцена ждёт события у Алисы (до 60 с), очередь Боба никто не
+    // читает: `PqPrekeyBound` — не reliable-событие, `emit` шлёт его
+    // `try_send`'ом и при переполнении буфера ДРОПАЕТ. Уронило бы это ровно
+    // контрольную руку — ту, что отличает «TTL сработал» от «гейт мёртв».
+    let (evb_tx, mut evb_raw) = mpsc::channel::<NodeEvent>(256);
+    let (evb_all_tx, mut evb_rx) = mpsc::unbounded_channel::<NodeEvent>();
+    let drain_b = tokio::spawn(async move {
+        while let Some(ev) = evb_raw.recv().await {
+            if evb_all_tx.send(ev).is_err() {
+                break;
+            }
+        }
+    });
     let ctx_b = NodeContext {
         clock: Default::default(),
         identity_name: "bob".to_string(),
@@ -103,7 +166,7 @@ async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
     let join_b = tokio::spawn(async move { node_loop(transport_b, ctx_b).await });
 
     // --- node-A (отправитель): знает Боба ТОЛЬКО core-only ---
-    let a_db = tmp_db("a");
+    let a_db = tmp_db(&format!("a-{tag}"));
     let store_a = Store::open(&a_db, None).unwrap();
     seed_core_only(&store_a, &bob_pub, bob_dest_hash);
     assert!(
@@ -177,9 +240,17 @@ async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
     // отправителя; у core-only её пересчитать нельзя, поэтому без подтяжки на
     // стороне Боба сообщение приходило бы неподтверждённым, а SEC-5 срезал бы
     // тело — ровно это и наблюдалось до гейта отвечающего (пустой пузырь).
+    //
+    // Часть Б у Боба ловится ТУТ ЖЕ: она может привязаться и раньше письма, а
+    // цикл ниже иначе съел бы её событие и рука «свежая отметка» читалась бы
+    // как «не запрашивал».
+    let mut bob_prekey_bound_event = false;
     let received = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             match evb_rx.recv().await {
+                Some(NodeEvent::PqPrekeyBound { dest_hash }) => {
+                    bob_prekey_bound_event |= dest_hash == alice_dest_hash;
+                }
                 Some(NodeEvent::LxmfReceived {
                     source_hash,
                     content,
@@ -201,10 +272,31 @@ async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
          как принял сообщение (иначе SEC-5 срезал бы тело)"
     );
 
+    // Письмо доехало ⇒ гейт части Б у Боба уже отработал (он стоит на привязке
+    // части А, то есть строго раньше). Осталось дождаться самой передачи.
+    if !bob_prekey_bound_event {
+        bob_prekey_bound_event = tokio::time::timeout(PREKEY_BOUND_GRACE, async {
+            loop {
+                match evb_rx.recv().await {
+                    Some(NodeEvent::PqPrekeyBound { dest_hash })
+                        if dest_hash == alice_dest_hash =>
+                    {
+                        break true
+                    }
+                    Some(_) => continue,
+                    None => break false,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+    }
+
     cancel_a.cancel();
     cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(10), join_a).await;
     let _ = tokio::time::timeout(Duration::from_secs(10), join_b).await;
+    drain_b.abort();
 
     // Второй гейт слайса: офлайн PQ-путь снабжён. До A4 статический ML-KEM
     // пре-ключ приезжал ТОЛЬКО в толстой визитке; теперь его приносит бандл, и
@@ -228,30 +320,81 @@ async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
         "Боб проверил личность Алисы по её бандлу, а не по визитке"
     );
 
-    // `BUNDLE-B-LAZY-PULL`: и вот здесь симметрия КОНЧАЕТСЯ — это гейт слайса,
-    // а не побочный эффект. Бобу бандл понадобился ровно чтобы проверить
-    // подпись Алисы (`lxmf_source_hash` выводится из полной identity); писать
-    // ей он не собирался, и её офлайн пре-ключ не прочтёт никогда —
-    // единственный потребитель `known_dest_prekey` это `offline_target`, то
-    // есть запечатывание конверта ОТПРАВИТЕЛЕМ.
+    // Обратное направление: Алиса — отправитель, её намерение свежее, часть Б
+    // у неё есть (`row.mlkem_prekey == bob_prekey` выше). Это тоже свойство
+    // сцены, а не руки: сломайся оно — различие рук стало бы бессмысленным.
+    assert!(
+        reopened_a
+            .prekey_wanted_is_set(bob_dest_hash, min_store::now_ms(), PREKEY_WANTED_TTL_MS)
+            .unwrap(),
+        "отправка — осознанное действие: намерение по адресату обязано быть отмечено"
+    );
+
+    SceneOutcome {
+        bob_stored_alice_prekey: row_b.mlkem_prekey.is_some(),
+        bob_prekey_bound_event,
+        bob_intent_alive: reopened_b
+            .prekey_wanted_is_set(alice_dest_hash, min_store::now_ms(), PREKEY_WANTED_TTL_MS)
+            .unwrap(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
+    // `BUNDLE-B-LAZY-PULL`: здесь симметрия подтяжки КОНЧАЕТСЯ — это гейт
+    // слайса, а не побочный эффект. Бобу бандл понадобился ровно чтобы
+    // проверить подпись Алисы (`lxmf_source_hash` выводится из полной
+    // identity); писать ей он не собирался, и её офлайн пре-ключ не прочтёт
+    // никогда — единственный потребитель `known_dest_prekey` это
+    // `offline_target`, то есть запечатывание конверта ОТПРАВИТЕЛЕМ.
     //
     // До слайса Боб платил за часть Б 4963 Б на каждое такое знакомство. Здесь
-    // это ноль, и ноль — наблюдаемый: `is_pq_bound()` выше остаётся true, то
-    // есть часть А доехала, а не «подтяжка вообще не сработала».
+    // это ноль, и ноль — наблюдаемый: `is_pq_bound()` внутри сцены остаётся
+    // true, то есть часть А доехала, а не «подтяжка вообще не сработала».
+    let out = run_lazy_pull_scene("no-intent", None).await;
     assert!(
-        row_b.mlkem_prekey.is_none(),
+        !out.bob_stored_alice_prekey,
         "отвечающий подтянул офлайн пре-ключ отправителя — 4963 Б за байты, \
          которые он не прочтёт: гейт `prekey_wanted` не сработал"
     );
+    assert!(!out.bob_prekey_bound_event);
     assert!(
-        !reopened_b.prekey_wanted_is_set(alice_dest_hash).unwrap(),
+        !out.bob_intent_alive,
         "Боб только отвечал на входящее — намерения писать у него не возникало"
     );
+}
 
-    // Обратное направление уже проверено выше (`row.mlkem_prekey == bob_prekey`):
-    // Алиса — отправитель, её намерение отмечено, часть Б у неё есть.
+/// **Контрольная рука** к сроку годности: та же сцена, отметка поставлена
+/// только что. Без неё «протухшая отметка не тянет часть Б» неотличимо от
+/// «гейт сломан целиком» — ровно так однажды и обнулился «безопасный» фолбэк.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn responder_with_a_fresh_intent_pulls_part_b() {
+    let out = run_lazy_pull_scene("fresh-intent", Some(0)).await;
     assert!(
-        reopened_a.prekey_wanted_is_set(bob_dest_hash).unwrap(),
-        "отправка — осознанное действие: намерение по адресату обязано быть отмечено"
+        out.bob_prekey_bound_event,
+        "свежее намерение обязано пропустить часть Б — иначе меряется не срок \
+         годности, а сломанный гейт"
+    );
+    assert!(out.bob_stored_alice_prekey, "часть Б доехала и сохранена");
+    assert!(out.bob_intent_alive);
+}
+
+/// `PREKEY-WANTED-NEVER-EXPIRES`: Боб писал Алисе однажды — и с тех пор прошло
+/// больше срока годности. Отвечая ей теперь, он тянет часть А (нужна подпись)
+/// и НЕ тянет часть Б: намерение годичной давности перестало быть намерением.
+///
+/// До TTL эта отметка стояла вечно, и 4963 Б уходили при КАЖДОЙ новой привязке
+/// бандла — а привязка повторяется на каждой смене/пере-проверке личности.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn responder_intent_older_than_the_ttl_no_longer_pulls_part_b() {
+    let out = run_lazy_pull_scene("stale-intent", Some(PREKEY_WANTED_TTL_MS + 1)).await;
+    assert!(
+        !out.bob_prekey_bound_event,
+        "протухшее намерение всё ещё тянет часть Б — срок годности не применён"
+    );
+    assert!(!out.bob_stored_alice_prekey);
+    assert!(
+        !out.bob_intent_alive,
+        "отметка старше TTL обязана перестать считаться намерением"
     );
 }

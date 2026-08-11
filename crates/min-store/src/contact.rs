@@ -59,6 +59,11 @@ impl Store {
         )?;
         // `BUNDLE-B-LAZY-PULL`: намерение «мне понадобится его офлайн пре-ключ»
         // — тоже per-peer состояние, и пережить удаление контакта оно не должно.
+        // SQL здесь инлайновый, а не через метод `Store`, намеренно: транзакция
+        // держит `&mut self.conn`, и `&self`-метод внутрь неё не позовёшь, а
+        // wipe обязан быть атомарным. Отдельного `prekey_wanted_forget` не
+        // существует — единственная другая дорога к этой таблице — TTL-уборка
+        // `prekey_wanted_gc`.
         tx.execute(
             "DELETE FROM prekey_wanted WHERE dest_hash = ?",
             params![peer_hash.as_slice()],
@@ -141,6 +146,23 @@ mod tests {
         assert_eq!(count(&s, "inbox", "from_hash", &OTHER), 1);
         assert_eq!(count(&s, "outbox", "dest_hash", &OTHER), 1);
         assert_eq!(count(&s, "known_destinations", "dest_hash", &OTHER), 1);
+    }
+
+    /// Отметка «нужен его офлайн пре-ключ» — единственная строка wipe'а, у
+    /// которой нет своего счётчика в `ForgetContactStats`, поэтому её стирание
+    /// не видно из возвращаемого значения. Проверяем таблицей; контрольный
+    /// «другой» контакт держит утверждение честным (иначе `DELETE FROM
+    /// prekey_wanted` без `WHERE` прошёл бы этот тест).
+    #[test]
+    fn forget_contact_wipes_the_prekey_intent_of_that_peer_only() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.prekey_wanted_mark(PEER, 1_000).unwrap();
+        s.prekey_wanted_mark(OTHER, 1_000).unwrap();
+
+        s.forget_contact(&PEER).unwrap();
+
+        assert_eq!(count(&s, "prekey_wanted", "dest_hash", &PEER), 0);
+        assert_eq!(count(&s, "prekey_wanted", "dest_hash", &OTHER), 1);
     }
 
     #[test]

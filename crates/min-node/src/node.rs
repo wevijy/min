@@ -541,6 +541,29 @@ const EPHEMERAL_SWEEP_SECS: u64 = 60;
 /// (не per-peer/per-group — простой growth-cap, см. `inbox_gc`).
 const MESSAGE_RETENTION_KEEP_LAST: i64 = 50_000;
 
+/// `PREKEY-WANTED-NEVER-EXPIRES`: срок годности отметки «мне понадобится
+/// офлайн пре-ключ этого пира» (`prekey_wanted`).
+///
+/// Отметку ставит осознанное действие — отправка, приглашение в группу,
+/// добавление в контакты ([`note_prekey_intent`]), — и каждое следующее такое
+/// действие её обновляет. То есть TTL меряет не «когда я его добавил», а
+/// «сколько прошло с последнего раза, когда я к этому человеку обращался».
+///
+/// **Почему 90 дней.** Промах в большую сторону стоит 4963 Б части Б на каждую
+/// новую привязку бандла пира, которому мы больше не пишем. Промах в меньшую
+/// ничего не ломает и не теряет: отметка возвращается на первой же отправке, а
+/// недостающую часть Б догоняет [`plan_prekey_top_up`], пока сессия с
+/// адресатом поднята. Раз ошибка односторонне дёшева, порог взят заметно выше
+/// самого долгого срока хранения в проекте (LXMF `MESSAGE_EXPIRY` = 30 дней):
+/// переписка любой правдоподобной периодичности внутри трёх месяцев отметку не
+/// теряет, а «написал однажды три года назад» — теряет.
+///
+/// **Когда пересматривать.** `PREKEY-ROTATION`: сегодня часть Б тянется один
+/// раз на привязку, после ротации перетяжка станет регулярной — и цена
+/// длинного хвоста вырастет пропорционально числу спящих отметок. Тогда 90
+/// дней придётся укорачивать, а не удлинять.
+pub const PREKEY_WANTED_TTL_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+
 /// MSGR-EPHEMERAL: абсолютный дедлайн из относительного TTL. `None` =
 /// не истекает; `Some(s)` = `now_ms + s*1000`. E1b-node-2 = from-send
 /// (своя outbox-копия, `now`=created_at). E2 reuse = from-received
@@ -4612,6 +4635,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         Err(e) => warn!(error = %e, "propagation_gc failed"),
                                                     }
                                                 }
+                                                // `PREKEY-WANTED-NEVER-EXPIRES`: протухшие отметки намерения.
+                                                // Гейт части Б и без уборки их не пропустит (он смотрит на
+                                                // возраст), но «я собирался написать по этому адресу» —
+                                                // per-peer метаданные, и держать их вечно незачем. Cutoff
+                                                // берём с оси `min_store::now_ms()` — той же, которой отметку
+                                                // ставит `note_prekey_intent`, а НЕ с `clock`, как соседние
+                                                // GC в этом тике: под `Clock::virtual_paused` это разные оси
+                                                // со сдвигом в произвольную сторону (сегодняшняя sim-эпоха
+                                                // `SIM_WALL_EPOCH_MS` отстаёт от системных часов, то есть
+                                                // cutoff по `clock` не удалял бы НИЧЕГО, а срок годности
+                                                // молча стал бы бесконечным — ровно та беда, что чинится).
+                                                match store.prekey_wanted_gc(min_store::now_ms(), PREKEY_WANTED_TTL_MS) {
+                                                    Ok(n) if n > 0 => tracing::debug!(removed = n, "prekey_wanted GC"),
+                                                    Ok(_) => {}
+                                                    Err(e) => warn!(error = %e, "prekey_wanted_gc failed"),
+                                                }
                                                 // PROD-STORE-RETENTION: growth-cap на таблицы сообщений (gc-fns
                                                 // были реализованы ранее, но не вызывались — tick-wiring).
                                                 for (table, res) in [
@@ -5613,9 +5652,31 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                         // байты, которые не прочтёт
                                                                                         // никогда. Гейт —
                                                                                         // `prekey_wanted`.
+                                                                                        //
+                                                                                        // `PREKEY-WANTED-NEVER-EXPIRES`:
+                                                                                        // и намерение это со сроком
+                                                                                        // годности —
+                                                                                        // `PREKEY_WANTED_TTL_MS`. Сюда
+                                                                                        // приходят и по чужому поводу
+                                                                                        // (входящий handshake тянет
+                                                                                        // часть А `ToVerify`), и без
+                                                                                        // срока пир, которому мы писали
+                                                                                        // однажды, платил бы за часть Б
+                                                                                        // при каждой такой привязке.
+                                                                                        // Ось времени — `now_ms()`, та
+                                                                                        // же, которой отметку СТАВИТ
+                                                                                        // `note_prekey_intent`: под
+                                                                                        // `Clock::virtual_paused`
+                                                                                        // `clock` идёт по своей шкале, и
+                                                                                        // сравнение вышло бы между
+                                                                                        // разными часами.
                                                                                         let prekey_wanted = is_part_a
                                                                                             && store
-                                                                                                .prekey_wanted_is_set(peer)
+                                                                                                .prekey_wanted_is_set(
+                                                                                                    peer,
+                                                                                                    min_store::now_ms(),
+                                                                                                    PREKEY_WANTED_TTL_MS,
+                                                                                                )
                                                                                                 .unwrap_or(false);
                                                                                         if is_part_a && !prekey_wanted {
                                                                                             // Подтяжка КОНЧЕНА: часть А
@@ -15212,7 +15273,9 @@ mod tests {
         let n = noted(&store);
         assert!(plan_prekey_top_up(dest, &store, &core_only, n).is_none());
         assert!(
-            store.prekey_wanted_is_set(dest).unwrap(),
+            store
+                .prekey_wanted_is_set(dest, min_store::now_ms(), super::PREKEY_WANTED_TTL_MS)
+                .unwrap(),
             "намерение обязано пережить отказ от догона — иначе часть Б не \
              приедет и с обычной подтяжкой"
         );
