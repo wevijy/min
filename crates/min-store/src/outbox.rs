@@ -1658,6 +1658,55 @@ mod tests {
         );
     }
 
+    /// `DELIVERY-REDRIVE-POLICY`: узкий re-drive, а следом широкий, дают
+    /// разложение подтянутых строк без остатка — именно на этом порядке
+    /// держится метрика `node.redrive_*`, различающая руки политики. Перепутай
+    /// порядок, и широкий заберёт обе строки, а узкому не достанется ничего:
+    /// цена широкой руки станет неотличима от нуля, ничего не сломав.
+    #[test]
+    fn narrow_then_wide_redrive_splits_rows_without_remainder() {
+        let store = Store::open_in_memory().unwrap();
+        let fresh = store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
+        let retried = store.outbox_insert([1; ADDRESS_LEN], b"b", 1000).unwrap();
+        store
+            .outbox_promote_to_in_flight_until(fresh, 3_600_000)
+            .unwrap();
+        store
+            .outbox_promote_to_in_flight_until(retried, 3_600_000)
+            .unwrap();
+        // Одна строка уже провалила дедлайн ⇒ attempts > 1, ACK-окно закрыто.
+        store.outbox_reschedule_unacked(retried, 3_600_000).unwrap();
+
+        assert_eq!(
+            store
+                .outbox_redrive_retried([1; ADDRESS_LEN], 50_000)
+                .unwrap(),
+            1,
+            "узкая рука берёт только строку с закрытым ACK-окном"
+        );
+        assert_eq!(
+            store
+                .outbox_redrive_unacked([1; ADDRESS_LEN], 50_000)
+                .unwrap(),
+            1,
+            "широкой достаётся ровно остаток — строка в открытом окне"
+        );
+        assert_eq!(
+            store
+                .outbox_redrive_unacked([1; ADDRESS_LEN], 50_000)
+                .unwrap(),
+            0,
+            "подтягивать больше нечего"
+        );
+        let due: Vec<i64> = store
+            .outbox_due_unacked(50_000, 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert!(due.contains(&fresh) && due.contains(&retried));
+    }
+
     #[test]
     fn reschedule_keeps_row_in_flight_and_grows_attempts() {
         let store = Store::open_in_memory().unwrap();

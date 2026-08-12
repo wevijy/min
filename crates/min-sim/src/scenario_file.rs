@@ -101,6 +101,9 @@ pub struct LoadedScenario {
     /// offline_handoff_after_attempts` узла. Контрфакт-рука «офлайн-плечо для
     /// уже знакомого пира выключено» = порог заведомо недостижимый в сцене.
     pub offline_handoff_after_attempts: Option<u32>,
+    /// `DELIVERY-REDRIVE-POLICY`: `[outbox] redrive_on_announce` узла. Три
+    /// руки одной политики, включая контрфакт `off`.
+    pub redrive_on_announce: Option<min_node::config::RedriveOnAnnounce>,
     /// Позиции узлов (для `summary.json`), если сценарий геометрический.
     pub positions: Option<Vec<Position>>,
 }
@@ -450,6 +453,10 @@ struct NodeConfigRepr {
     /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: после скольких безответных
     /// повторов сообщение дополнительно уезжает на propagation-ноду.
     offline_handoff_after_attempts: Option<u32>,
+    /// `DELIVERY-REDRIVE-POLICY`: `all` (широкая рука, дефолт узла) | `retried`
+    /// (ACK-окно неприкосновенно) | `off` (контрфакт: announce очередь не
+    /// трогает).
+    redrive_on_announce: Option<min_node::config::RedriveOnAnnounce>,
 }
 
 impl NodeConfigRepr {
@@ -718,6 +725,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         announce_interval_secs: repr.node_config.self_announce_interval_secs,
         resource_proof_knocks: repr.node_config.resource_proof_knocks,
         offline_handoff_after_attempts: repr.node_config.offline_handoff_after_attempts,
+        redrive_on_announce: repr.node_config.redrive_on_announce,
         positions: positions_out,
     })
 }

@@ -82,6 +82,11 @@ pub const DEFAULT_OUTBOX_QUEUE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 /// именно этим и пользуется контрфакт-рука симулятора
 /// (`--set node_config.offline_handoff_after_attempts=1000`).
 pub const DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS: u32 = 1;
+
+/// `DELIVERY-REDRIVE-POLICY`: что делает announce вернувшегося пира с его
+/// строками очереди. Дефолт — [`RedriveOnAnnounce::All`], то есть поведение,
+/// которое было до появления ручки.
+pub const DEFAULT_OUTBOX_REDRIVE_ON_ANNOUNCE: RedriveOnAnnounce = RedriveOnAnnounce::All;
 /// Default `[pathfinder] retry_grace_secs` — 5s. Зеркалит `pathfinder::PATHFINDER_G`.
 pub const DEFAULT_PATHFINDER_RETRY_GRACE_SECS: u64 = 5;
 /// Default `[pathfinder] retry_jitter_ms` — 500ms. Зеркалит `pathfinder::PATHFINDER_RW_MS`.
@@ -259,6 +264,62 @@ impl Default for PathfinderConfig {
     }
 }
 
+/// `DELIVERY-REDRIVE-POLICY`: три руки одного механизма «пир объявился —
+/// не жди backoff'а».
+///
+/// Механизм существует в коде дважды и живёт по разным правилам: путь announce
+/// снимает backoff со ВСЕХ `in_flight`-строк пира, путь появления сессии — лишь
+/// с тех, что уже провалили дедлайн (`attempts > 1`). Разница ровно в строках,
+/// у которых окно ожидания ACK'а ещё не истекло: их повтор — это второй
+/// экземпляр сообщения, ACK на первое ещё в пути.
+///
+/// Какая из рук верна — вопрос замера, а не чтения кода, поэтому обе (и
+/// контрфакт «механизма нет») выведены в конфиг: `--set
+/// node_config.redrive_on_announce=retried` в кампании симулятора.
+///
+/// **Замер 2026-08-12, чем и решено.** Все руки одним бинарём, `--jobs 1`
+/// (при 8 потоках прибор врёт — `SIM-GATE-LOAD-SENSITIVITY`).
+///
+/// `lossy_sweep` (2 узла, 10% потерь, 40 прогонов на руку) — единственная
+/// сцена, где руки расходятся по ДОСТАВКЕ:
+/// ```text
+///   рука      доставка (среднее)   худший прогон   кадров
+///   all       0.987                0.950           353
+///   retried   0.932                0.733           342
+///   off       0.913                0.517           338
+/// ```
+/// Выигрыш широкой руки не в медиане (та у всех ≈0.95), а в хвосте: под
+/// потерями теряется сам ACK, и строка с ещё «открытым» окном на деле уже
+/// осиротела — узкая рука ждёт полный backoff впустую.
+///
+/// Цена широкого захвата там, где ACK доходит: `churn_cold` +26 копий тел (+14% к
+/// `ctx.ratchet`), `chat_then_peer_left` +52 кадра (одна подтянутая строка
+/// тянет за собой лишний Link-handshake и целый Resource-перенос) — при
+/// доставке 1.000 у всех трёх рук. Доставку эта цена не роняет нигде, включая
+/// плотную радио-сцену `ble_sparse` (30 узлов, коллизии 14%): 0.047 против
+/// 0.053 при перекрывающихся разбросах — руки там неотличимы.
+///
+/// Контрфакт `off` заодно доказал, что механизм нужен как таковой:
+/// `churn_direct` p95 66 с → 56 с, и это даёт уже узкая рука.
+///
+/// Отсюда дефолт остался `All`: доставка под потерями дороже лишних копий на
+/// тихой сцене. Пересматривать — тем же замером, а не рассуждением.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RedriveOnAnnounce {
+    /// Снять backoff со всех `in_flight`-строк пира, включая те, чьё ACK-окно
+    /// ещё открыто. Быстрое восстановление ценой возможных дублей на wire.
+    #[default]
+    All,
+    /// Снять backoff только со строк, уже проваливших хотя бы один дедлайн
+    /// (`attempts > 1`) — ACK-окно неприкосновенно. То же правило, что на пути
+    /// появления сессии (`PKT-F19`).
+    Retried,
+    /// Контрфакт-рука: announce очередь не трогает вовсе, работает только
+    /// лестница `delivery_backoff_ms` (30 с → 60 с → … → час).
+    Off,
+}
+
 /// Конфигурация outbox-тика. Период обработки pending-строк (retry/resurrect).
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
@@ -277,6 +338,9 @@ pub struct OutboxConfig {
     /// стерпеть, прежде чем дополнительно отдать сообщение propagation-ноде.
     /// См. [`DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS`].
     pub offline_handoff_after_attempts: u32,
+    /// `DELIVERY-REDRIVE-POLICY`: что announce пира делает с его очередью.
+    /// См. [`RedriveOnAnnounce`].
+    pub redrive_on_announce: RedriveOnAnnounce,
 }
 
 impl Default for OutboxConfig {
@@ -286,6 +350,7 @@ impl Default for OutboxConfig {
             unacked_deadline_secs: DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS,
             queue_ttl_secs: DEFAULT_OUTBOX_QUEUE_TTL_SECS,
             offline_handoff_after_attempts: DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS,
+            redrive_on_announce: DEFAULT_OUTBOX_REDRIVE_ON_ANNOUNCE,
         }
     }
 }

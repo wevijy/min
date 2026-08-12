@@ -290,6 +290,16 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         "node.opp_dropped_no_path",
         sum(|s| s.opportunistic_dropped_no_path),
     );
+    // `DELIVERY-REDRIVE-POLICY`: re-drive очереди по announce'у пира,
+    // разложенный по тому, было ли ACK-окно строки ещё открыто. Различает руки
+    // политики именно вторая половина: узкая рука её не подтягивает. Ноль в
+    // `ack_window` = руки на этой сцене неотличимы, и «дельты нет» тогда
+    // означает «сравнивать было нечего», а не «широкий захват безвреден».
+    put("node.redrive_backoff", sum(|s| s.delivery_redrive_backoff));
+    put(
+        "node.redrive_ack_window",
+        sum(|s| s.delivery_redrive_ack_window),
+    );
     // `QUEUE-2`: кадры, отброшенные самими транспортами на переполненных
     // очередях. Отвечает на «линк захлебнулся» отдельно от «соседей нет» —
     // без этого числа `sent == 0` в логах означало и то, и другое.

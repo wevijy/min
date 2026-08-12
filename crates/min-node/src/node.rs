@@ -454,6 +454,8 @@ pub(crate) struct DeliveryPolicy {
     /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: после скольких безответных
     /// повторов сообщение дополнительно уезжает на propagation-ноду.
     offline_handoff_after_attempts: u32,
+    /// `DELIVERY-REDRIVE-POLICY`: что announce пира делает с его очередью.
+    redrive_on_announce: crate::config::RedriveOnAnnounce,
 }
 
 impl DeliveryPolicy {
@@ -462,6 +464,7 @@ impl DeliveryPolicy {
             unacked_deadline_ms: (c.unacked_deadline_secs as i64).saturating_mul(1000),
             queue_ttl_ms: (c.queue_ttl_secs as i64).saturating_mul(1000),
             offline_handoff_after_attempts: c.offline_handoff_after_attempts,
+            redrive_on_announce: c.redrive_on_announce,
         }
     }
 
@@ -2547,6 +2550,19 @@ pub struct Metrics {
     /// исчерпанный потолок на большой сцене, и различает их только величина.
     /// Без счётчика оба выглядели бы как «у пира почему-то отвалился Link».
     pub responder_links_evicted: AtomicU64,
+    /// `DELIVERY-REDRIVE-POLICY`: строки очереди, снятые с backoff'а announce'ом
+    /// пира и УЖЕ провалившие хотя бы один дедлайн ACK'а (`attempts > 1`).
+    /// Их подтягивают обе руки политики — это цена, общая для любой из них.
+    pub delivery_redrive_backoff: AtomicU64,
+    /// `DELIVERY-REDRIVE-POLICY`: строки, снятые announce'ом с backoff'а, у
+    /// которых окно ожидания ACK'а ещё ОТКРЫТО (`attempts <= 1`).
+    ///
+    /// Вместе с [`Self::delivery_redrive_backoff`] раскладывает re-drive без
+    /// остатка, и различает руки политики ровно этот счётчик: узкая рука
+    /// (`RedriveOnAnnounce::Retried`) эти строки не трогает. Ноль здесь на
+    /// всей сцене означает, что руки на ней неотличимы, — а не что широкая
+    /// рука безвредна.
+    pub delivery_redrive_ack_window: AtomicU64,
 }
 
 impl Metrics {
@@ -2596,6 +2612,8 @@ impl Metrics {
             transport_dropped_frames: self.transport_dropped_frames.load(Ordering::Relaxed),
             pending_secure_send_evicted: self.pending_secure_send_evicted.load(Ordering::Relaxed),
             responder_links_evicted: self.responder_links_evicted.load(Ordering::Relaxed),
+            delivery_redrive_backoff: self.delivery_redrive_backoff.load(Ordering::Relaxed),
+            delivery_redrive_ack_window: self.delivery_redrive_ack_window.load(Ordering::Relaxed),
         }
     }
 }
@@ -2652,6 +2670,9 @@ pub struct MetricsSnapshot {
     pub pending_secure_send_evicted: u64,
     /// `LINK-COUNT-UNCAPPED` (см. одноимённое поле [`Metrics`]).
     pub responder_links_evicted: u64,
+    /// `DELIVERY-REDRIVE-POLICY` (см. одноимённые поля [`Metrics`]).
+    pub delivery_redrive_backoff: u64,
+    pub delivery_redrive_ack_window: u64,
 }
 
 #[derive(Clone)]
@@ -2896,6 +2917,21 @@ impl EventSink {
         self.metrics
             .responder_links_evicted
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `DELIVERY-REDRIVE-POLICY`: announce пира снял backoff с его строк —
+    /// разложение по тому, было ли ACK-окно строки ещё открыто.
+    pub fn note_delivery_redrive(&self, backoff: usize, ack_window: usize) {
+        if backoff > 0 {
+            self.metrics
+                .delivery_redrive_backoff
+                .fetch_add(backoff as u64, Ordering::Relaxed);
+        }
+        if ack_window > 0 {
+            self.metrics
+                .delivery_redrive_ack_window
+                .fetch_add(ack_window as u64, Ordering::Relaxed);
+        }
     }
 
     /// `QUEUE-2`: снять текущие показания транспорта. Значение монотонное,
@@ -5128,6 +5164,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                         &store,
                                                                         outcome.destination_hash,
                                                                         clock.unix_ms_i64(),
+                                                                        delivery_policy,
+                                                                        &events_tx,
                                                                     );
                                                                     // SIM-FIND-9: peer вернулся (его announce)
                                                                     // при in-flight LR — ре-шлём сохранённый LR
@@ -9479,15 +9517,55 @@ fn apply_upload_verdict(
 ///
 /// Тот же приём, что SIM-FIND-9 применил к in-flight LR (`d3905e9`), только
 /// для очереди сообщений.
-fn redrive_delivery_queue(store: &min_store::Store, peer_dest: [u8; ADDRESS_LEN], now_ms: i64) {
-    match store.outbox_redrive_unacked(peer_dest, now_ms) {
-        Ok(0) => {}
-        Ok(n) => debug!(
+///
+/// `DELIVERY-REDRIVE-POLICY`: широта захвата — ручка (`[outbox]
+/// redrive_on_announce`), потому что широкий захват берёт и строки с ещё
+/// открытым ACK-окном, а это второй экземпляр сообщения на wire.
+///
+/// Порядок вызовов внутри широкой руки не косметика: узкий `UPDATE` идёт
+/// первым и сдвигает свои строки на «сейчас», поэтому широкий, отбирающий по
+/// `next_attempt_at_ms > now`, их уже не увидит. Так два обычных запроса дают
+/// разложение re-drive'а без остатка — без третьего SQL-метода и без
+/// вычитания, которое разъехалось бы при гонке с delivery-тиком.
+fn redrive_delivery_queue(
+    store: &min_store::Store,
+    peer_dest: [u8; ADDRESS_LEN],
+    now_ms: i64,
+    policy: DeliveryPolicy,
+    events_tx: &Option<EventSink>,
+) {
+    use crate::config::RedriveOnAnnounce;
+    if policy.redrive_on_announce == RedriveOnAnnounce::Off {
+        return;
+    }
+    let backoff = match store.outbox_redrive_retried(peer_dest, now_ms) {
+        Ok(n) => n,
+        Err(e) => {
+            warn!(error = %e, "MSGR-DELIVERY: re-drive очереди сорвался");
+            return;
+        }
+    };
+    let ack_window = if policy.redrive_on_announce == RedriveOnAnnounce::All {
+        match store.outbox_redrive_unacked(peer_dest, now_ms) {
+            Ok(n) => n,
+            Err(e) => {
+                warn!(error = %e, "MSGR-DELIVERY: re-drive очереди сорвался");
+                0
+            }
+        }
+    } else {
+        0
+    };
+    if let Some(sink) = events_tx.as_ref() {
+        sink.note_delivery_redrive(backoff, ack_window);
+    }
+    if backoff + ack_window > 0 {
+        debug!(
             peer = %hex::encode(peer_dest),
-            rows = n,
+            rows_backoff = backoff,
+            rows_ack_window = ack_window,
             "MSGR-DELIVERY: пир вернулся — очередь подтянута",
-        ),
-        Err(e) => warn!(error = %e, "MSGR-DELIVERY: re-drive очереди сорвался"),
+        );
     }
 }
 
@@ -15052,6 +15130,7 @@ mod tests {
             unacked_deadline_secs: 30,
             queue_ttl_secs: 60,
             offline_handoff_after_attempts: 1,
+            redrive_on_announce: Default::default(),
         });
         assert_eq!(p.ack_deadline_at(1_000), 31_000);
         assert!(!p.queue_expired(0, 59_999));
