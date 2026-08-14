@@ -57,6 +57,28 @@ pub const MAX_HELD_PER_SENDER: usize = 8;
 /// визитка не должна стоить сообщения.
 pub const HELD_INBOUND_TTL: Duration = Duration::from_secs(480);
 
+/// Потолок ОДНОГО придержанного сообщения.
+///
+/// Считать границу картой «отправители × глубина» было бы враньём, пока
+/// придерживается только одиночный пакет: у него тело и так ≤ ~470 Б
+/// (`ORIGINATOR_WIRE_MAX`). Но то же правило теперь стоит и на
+/// Resource-over-Link, а там тело — до `MAX_EFFICIENT_SIZE` = 1 МБ, и
+/// «64 × 8» превратилось бы в **512 МБ**, которые вправе занять кто угодно
+/// без единой проверенной подписи.
+///
+/// 8 КБ — это всё, ради чего удержание существует (kp_req, Welcome, Commit,
+/// первое app-сообщение группы, первое 1-1 письмо), с запасом; вложение от
+/// неизвестного отправителя буферизовать мы не подписывались.
+pub const MAX_HELD_WIRE: usize = 8 * 1024;
+
+/// Потолок ВСЕГО придержанного, поверх поштучных капов.
+///
+/// Без него `MAX_HELD_WIRE × MAX_HELD_SENDERS × MAX_HELD_PER_SENDER` = 4 МБ,
+/// и все четыре занимает поток незнакомцев. Мегабайт — это ~2000 первых
+/// контактов одиночными пакетами, то есть с многократным запасом над
+/// сценой, ради которой очередь заведена.
+pub const MAX_HELD_BYTES: usize = 1024 * 1024;
+
 /// Что стало с попыткой придержать. Отличать отказы обязательно: «полна
 /// очередь этого отправителя» и «полна карта отправителей» лечатся разным, а
 /// одним счётчиком неразличимы (`QUEUE-1`).
@@ -69,6 +91,11 @@ pub enum HoldOutcome {
     /// Отказ: карта держит уже [`MAX_HELD_SENDERS`] отправителей, а этот —
     /// новый.
     RefusedSenders,
+    /// Отказ: одно сообщение больше [`MAX_HELD_WIRE`] — вложение от
+    /// непроверяемого отправителя.
+    RefusedTooBig,
+    /// Отказ: суммарно придержано уже [`MAX_HELD_BYTES`].
+    RefusedBytes,
 }
 
 #[derive(Debug)]
@@ -94,6 +121,12 @@ impl HeldInbound {
     /// сообщение на ещё не принятое, и под потоком незнакомцев приём вырождался
     /// бы в «доходит только последнее».
     pub fn hold(&mut self, sender: [u8; ADDRESS_LEN], wire: Vec<u8>, now: Instant) -> HoldOutcome {
+        if wire.len() > MAX_HELD_WIRE {
+            return HoldOutcome::RefusedTooBig;
+        }
+        if self.bytes() + wire.len() > MAX_HELD_BYTES {
+            return HoldOutcome::RefusedBytes;
+        }
         match self.by_sender.get_mut(&sender) {
             Some(q) => {
                 if q.wires.len() >= MAX_HELD_PER_SENDER {
@@ -152,6 +185,18 @@ impl HeldInbound {
     /// Сколько отправителей сейчас в карте.
     pub fn len(&self) -> usize {
         self.by_sender.len()
+    }
+
+    /// Сколько байт придержано суммарно. Считается обходом, а не полем-
+    /// аккумулятором: карта мала по построению (≤ 64 × 8), а расходящийся
+    /// счётчик — это тот же класс ошибок, из-за которого пишется вся эта
+    /// единица.
+    pub fn bytes(&self) -> usize {
+        self.by_sender
+            .values()
+            .flat_map(|q| q.wires.iter())
+            .map(Vec::len)
+            .sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -275,6 +320,54 @@ mod tests {
             expired,
             vec![(addr(1), 2)],
             "выброшенное считается СООБЩЕНИЯМИ, а не отправителями"
+        );
+    }
+
+    /// Правило удержания теперь стоит и на Resource-over-Link, а там тело —
+    /// до мегабайта. Без поштучного потолка «64 отправителя × 8» означало бы
+    /// **512 МБ**, которые вправе занять кто угодно без единой проверенной
+    /// подписи.
+    #[test]
+    fn an_attachment_sized_body_from_a_stranger_is_not_buffered() {
+        let mut held = HeldInbound::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            held.hold(addr(1), vec![0u8; MAX_HELD_WIRE + 1], t0),
+            HoldOutcome::RefusedTooBig
+        );
+        assert!(held.is_empty());
+        // Контроль: ровно потолок — влезает. Иначе тест мерил бы «не держим
+        // ничего», а не «не держим вложения».
+        assert_eq!(
+            held.hold(addr(1), vec![0u8; MAX_HELD_WIRE], t0),
+            HoldOutcome::Held
+        );
+        assert_eq!(held.bytes(), MAX_HELD_WIRE);
+    }
+
+    /// Поштучного потолка мало: `MAX_HELD_WIRE × 64 × 8` = 4 МБ, и все четыре
+    /// занимает поток незнакомцев.
+    #[test]
+    fn the_whole_map_has_a_byte_budget_too() {
+        let mut held = HeldInbound::default();
+        let t0 = Instant::now();
+        let mut n = 0usize;
+        for i in 0..MAX_HELD_SENDERS {
+            for _ in 0..MAX_HELD_PER_SENDER {
+                if held.hold(addr(i as u8), vec![0u8; MAX_HELD_WIRE], t0) == HoldOutcome::Held {
+                    n += 1;
+                }
+            }
+        }
+        assert!(held.bytes() <= MAX_HELD_BYTES, "бюджет обязан держаться");
+        assert_eq!(
+            n,
+            MAX_HELD_BYTES / MAX_HELD_WIRE,
+            "влезть обязано ровно столько, сколько помещается в бюджет"
+        );
+        assert_eq!(
+            held.hold(addr(0), vec![0u8; MAX_HELD_WIRE], t0),
+            HoldOutcome::RefusedBytes
         );
     }
 

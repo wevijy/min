@@ -2553,6 +2553,10 @@ pub struct Metrics {
     /// причине, по которой они разделены у отправки: одна значит «этот
     /// собеседник шумит», другая — «приём захлебнулся незнакомцами».
     pub held_inbound_refused_senders: AtomicU64,
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее НЕ придержано по размеру —
+    /// либо само оно больше `MAX_HELD_WIRE` (вложение от непроверяемого
+    /// отправителя), либо исчерпан бюджет карты `MAX_HELD_BYTES`.
+    pub held_inbound_refused_size: AtomicU64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: придержанные входящие, выброшенные по
     /// сроку годности (`HELD_INBOUND_TTL`) — визитка отправителя так и не
     /// приехала. Считаются СООБЩЕНИЯ, не отправители.
@@ -2649,6 +2653,7 @@ impl Metrics {
                 .load(Ordering::Relaxed),
             held_inbound_refused_depth: self.held_inbound_refused_depth.load(Ordering::Relaxed),
             held_inbound_refused_senders: self.held_inbound_refused_senders.load(Ordering::Relaxed),
+            held_inbound_refused_size: self.held_inbound_refused_size.load(Ordering::Relaxed),
             held_inbound_expired: self.held_inbound_expired.load(Ordering::Relaxed),
             transport_dropped_frames: self.transport_dropped_frames.load(Ordering::Relaxed),
             pending_secure_send_evicted: self.pending_secure_send_evicted.load(Ordering::Relaxed),
@@ -2710,6 +2715,7 @@ pub struct MetricsSnapshot {
     pub opportunistic_dropped_expired: u64,
     pub held_inbound_refused_depth: u64,
     pub held_inbound_refused_senders: u64,
+    pub held_inbound_refused_size: u64,
     pub held_inbound_expired: u64,
     /// `QUEUE-2` (см. одноимённое поле [`Metrics`]).
     pub transport_dropped_frames: u64,
@@ -3026,14 +3032,14 @@ impl EventSink {
 
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее не удалось придержать.
     pub fn note_held_inbound_refused(&self, outcome: crate::held_inbound::HoldOutcome) {
+        use crate::held_inbound::HoldOutcome as H;
         let counter = match outcome {
-            crate::held_inbound::HoldOutcome::Held => return,
-            crate::held_inbound::HoldOutcome::RefusedDepth => {
-                &self.metrics.held_inbound_refused_depth
-            }
-            crate::held_inbound::HoldOutcome::RefusedSenders => {
-                &self.metrics.held_inbound_refused_senders
-            }
+            H::Held => return,
+            H::RefusedDepth => &self.metrics.held_inbound_refused_depth,
+            H::RefusedSenders => &self.metrics.held_inbound_refused_senders,
+            // Обе причины размерные, и лечатся они одним — «кто-то шлёт
+            // слишком много»; какая именно, говорит `?held` в логе.
+            H::RefusedTooBig | H::RefusedBytes => &self.metrics.held_inbound_refused_size,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
