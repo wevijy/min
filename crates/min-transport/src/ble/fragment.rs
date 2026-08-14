@@ -59,6 +59,24 @@ pub const MAX_REASSEMBLY_BYTES: usize = 64 * 1024;
 /// reassembly-RTT с запасом (сверено с `multi::TUNNEL_TTL`).
 pub const PARTIAL_BUFFER_TTL: Duration = Duration::from_secs(30);
 
+/// `BLE-REASM-CHIMERA-ON-LOSS`: допустимый разрыв между СОСЕДНИМИ фрагментами
+/// одного пакета. Больше — буфер считается брошенным, и пришедший фрагмент
+/// начинает новый пакет.
+///
+/// Зачем отдельно от [`PARTIAL_BUFFER_TTL`] (30 с): тот про возраст буфера и
+/// про память, этот — про склейку. Фрагменты одного пакета уходят в радио
+/// подряд одним вызовом отправки, поэтому секундный разрыв между ними означает
+/// не «медленно», а «прежний пакет уже не доедет».
+///
+/// **2 секунды — с запасом к худшему случаю BLE**, а не «на глаз»: минимальный
+/// GATT-MTU 23 даёт payload 18 Б, то есть 500-байтовый пакет режется на 28
+/// фрагментов; при connection-интервале 30 мс и одной нотификации на интервал
+/// это ≈840 мс на весь пакет. Правило закрывает не всё: два пакета, посланные
+/// подряд ВНУТРИ этого окна, при потере последнего фрагмента у первого
+/// по-прежнему склеиваются — идентификатора пакета на проводе нет, и локально
+/// этот случай неразличим ничем (остаток заведён строкой в §Open backlog).
+pub const INTER_FRAGMENT_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Идентификатор отправителя для реассембли. Шаг 6: 16-байтовый
 /// identity-hash пира (D2 — peer ключуется по identity, НЕ MAC).
 pub type SenderId = [u8; ADDRESS_LEN];
@@ -165,9 +183,12 @@ pub enum FragError {
 
 #[derive(Debug)]
 struct Buffer {
-    total: u16,
     /// Момент первого фрагмента этого буфера — база TTL для `sweep` (C3).
     started: Instant,
+    /// `BLE-REASM-CHIMERA-ON-LOSS`: момент ПОСЛЕДНЕГО принятого фрагмента —
+    /// база [`INTER_FRAGMENT_TIMEOUT`]. Отдельно от `started`: тот про
+    /// возраст буфера целиком, этот — про разрыв между соседними фрагментами.
+    last_seen: Instant,
     fragments: BTreeMap<u16, Vec<u8>>,
     /// Сумма длин уже принятых payload'ов — для [`MAX_REASSEMBLY_BYTES`]
     /// (растущий счётчик, чтобы не пересчитывать по `fragments` на каждый вход).
@@ -247,18 +268,29 @@ impl BleReassembler {
         }
 
         let buf = self.buffers.entry(key).or_insert_with(|| Buffer {
-            total,
             started: now,
+            last_seen: now,
             fragments: BTreeMap::new(),
             bytes: 0,
         });
 
-        // total-mismatch внутри буфера ⇒ сброс + пере-инициализация
-        // (источник: «Fragment total mismatch ... triggers discarding»).
-        if buf.total != total {
-            *buf = Buffer {
+        // `BLE-REASM-CHIMERA-ON-LOSS`, второй различитель — ВРЕМЯ. Фрагменты
+        // одного пакета уходят в радио подряд, одним вызовом отправки; разрыв
+        // в секунды означает, что прежний пакет уже не доедет, а пришедшее —
+        // начало следующего. Без этого правила чужой ПОСЛЕДНИЙ фрагмент
+        // садится ровно в дыру от своего потерянного последнего, и локально
+        // эти два случая неразличимы ничем, кроме паузы.
+        if now.saturating_duration_since(buf.last_seen) > INTER_FRAGMENT_TIMEOUT
+            && !buf.fragments.is_empty()
+        {
+            tracing::debug!(
+                gap_ms = now.saturating_duration_since(buf.last_seen).as_millis(),
                 total,
+                "ble: разрыв между фрагментами — прежний буфер сброшен"
+            );
+            *buf = Buffer {
                 started: now,
+                last_seen: now,
                 fragments: BTreeMap::new(),
                 bytes: 0,
             };
@@ -287,6 +319,7 @@ impl BleReassembler {
                     });
                 }
                 buf.bytes += data.len();
+                buf.last_seen = now;
                 buf.fragments.insert(seq, data.to_vec());
             }
         }
@@ -378,6 +411,118 @@ mod tests {
             Ok(Some(vec![0xB0, 0xB1]))
         );
         assert_eq!(reasm.buffer_count_for_peer(peer_b), 0);
+    }
+
+    /// `BLE-REASM-CHIMERA-ON-LOSS`: два пакета ОДНОГО размера от одного пира
+    /// не имеют права дополнить друг друга, если радио потеряло у каждого
+    /// разные фрагменты.
+    ///
+    /// Сцена детерминированная и построенная, а не выпавшая: буфер ключуется
+    /// `(sender_id, total)`, отдельного идентификатора пакета на проводе нет,
+    /// поэтому недостающий фрагмент пакета A может приехать из пакета B.
+    /// Конфликт по одинаковому `seq` реассемблер ловит и сегодня — а вот
+    /// НЕПЕРЕСЕКАЮЩИЕСЯ наборы (у A уцелели 0 и 1, у B — только 2) собирались
+    /// в химеру, которая уходила дальше по стеку как настоящий пакет.
+    #[test]
+    fn interleaved_packets_of_equal_total_do_not_form_a_chimera() {
+        let peer: SenderId = [0xCC; ADDRESS_LEN];
+        let mut reasm = BleReassembler::new();
+        let t0 = Instant::now();
+
+        // Пакет A (total=3): доехали 0 и 1, фрагмент 2 съело радио.
+        assert_eq!(
+            reasm.receive_fragment_at(&build_fragment(TYPE_START, 0, 3, &[0xA0]), peer, t0),
+            Ok(None)
+        );
+        assert_eq!(
+            reasm.receive_fragment_at(
+                &build_fragment(TYPE_CONTINUE, 1, 3, &[0xA1]),
+                peer,
+                t0 + Duration::from_millis(30)
+            ),
+            Ok(None)
+        );
+
+        // Пакет B (total=3) — СЛЕДУЮЩАЯ отправка, через паузу: его 0 и 1 съело
+        // радио, доехал только последний. Раньше он садился в дыру от A.
+        // Пауза отсчитывается от ПОСЛЕДНЕГО принятого фрагмента (t0+30 мс),
+        // а не от начала буфера — иначе окно закрывается на 30 мс раньше.
+        let out = reasm.receive_fragment_at(
+            &build_fragment(TYPE_END, 2, 3, &[0xB2]),
+            peer,
+            t0 + Duration::from_millis(30) + INTER_FRAGMENT_TIMEOUT + Duration::from_millis(1),
+        );
+        assert!(
+            !matches!(out, Ok(Some(_))),
+            "склеен пакет из фрагментов ДВУХ разных: {out:?}"
+        );
+
+        // Огрызок первого пакета не пережил паузу: буфер начат заново и держит
+        // ровно один фрагмент НОВОГО пакета, а не смесь двух.
+        assert_eq!(reasm.buffer_count_for_peer(peer), 1);
+    }
+
+    /// `BLE-REASM-CHIMERA-ON-LOSS`, дыра В СЕРЕДИНЕ: чужой фрагмент не имеет
+    /// права её заполнить — различитель тот же, пауза.
+    ///
+    /// Порядок различителем быть НЕ может: сборка out-of-order документирована
+    /// эталоном (`ble_fragment_compat::reassemble_out_of_order_and_types`) и
+    /// входит в BLE-interop red-line — попытка требовать порядок ломает её.
+    #[test]
+    fn middle_gap_is_not_filled_by_a_foreign_fragment_after_a_pause() {
+        let peer: SenderId = [0xDD; ADDRESS_LEN];
+        let mut reasm = BleReassembler::new();
+        let t0 = Instant::now();
+
+        assert_eq!(
+            reasm.receive_fragment_at(&build_fragment(TYPE_START, 0, 3, &[0xA0]), peer, t0),
+            Ok(None)
+        );
+        assert_eq!(
+            reasm.receive_fragment_at(
+                &build_fragment(TYPE_END, 2, 3, &[0xA2]),
+                peer,
+                t0 + Duration::from_millis(30)
+            ),
+            Ok(None),
+            "out-of-order внутри одного пакета обязан собираться — это red-line"
+        );
+        // seq=1 своего пакета съело радио; через паузу приходит seq=1 ЧУЖОГО.
+        let out = reasm.receive_fragment_at(
+            &build_fragment(TYPE_CONTINUE, 1, 3, &[0xB1]),
+            peer,
+            t0 + Duration::from_millis(30) + INTER_FRAGMENT_TIMEOUT + Duration::from_millis(1),
+        );
+        assert_eq!(out, Ok(None), "склейка через паузу: {out:?}");
+        assert_eq!(reasm.buffer_count_for_peer(peer), 1, "начат новый буфер");
+    }
+
+    /// Что правило НЕ закрывает, зафиксировано тестом, а не умолчанием: два
+    /// пакета подряд внутри [`INTER_FRAGMENT_TIMEOUT`] при потере последнего
+    /// фрагмента у первого по-прежнему склеиваются. Идентификатора пакета на
+    /// проводе нет, локально этот случай неотличим от продолжения — закрытие
+    /// требует поля в заголовке, то есть решения по BLE-wire (§Open backlog).
+    #[test]
+    fn back_to_back_packets_within_the_window_still_merge_known_residue() {
+        let peer: SenderId = [0xEE; ADDRESS_LEN];
+        let mut reasm = BleReassembler::new();
+        let t0 = Instant::now();
+
+        assert_eq!(
+            reasm.receive_fragment_at(&build_fragment(TYPE_START, 0, 2, &[0xA0]), peer, t0),
+            Ok(None)
+        );
+        // Последний фрагмент A потерян; фрагмент B приходит сразу же.
+        let out = reasm.receive_fragment_at(
+            &build_fragment(TYPE_END, 1, 2, &[0xB1]),
+            peer,
+            t0 + Duration::from_millis(10),
+        );
+        assert_eq!(
+            out,
+            Ok(Some(vec![0xA0, 0xB1])),
+            "остаток осознан: внутри окна склейка ещё возможна"
+        );
     }
 
     /// `clear_peer` на пустом/незнакомом пире — no-op.
