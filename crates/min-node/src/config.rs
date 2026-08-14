@@ -362,6 +362,15 @@ impl Default for OutboxConfig {
 /// рука замера, а не как режим для продакшна.
 pub const DEFAULT_RATCHET_HANDSHAKE_FAIL_FAST: bool = true;
 
+/// `COLD-START-STALL-UNDER-LOSS`: сколько ЕЩЁ ждать после исчерпания
+/// ретрансмитов стадии, прежде чем снять запись.
+///
+/// Ноль по умолчанию, и это не «на всякий случай»: ручка нужна двум замерам —
+/// фиктивной руке (снос в те же ~29 с, что и TTL: она отделяет «разблокировали
+/// очередь» от «пересдали жребий потерь») и медленным каналам, где ответ пира
+/// физически не успевает в окно стадии.
+pub const DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS: u64 = 0;
+
 /// Настройки 1-1 secure-сессии (MLS-handshake).
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
@@ -371,17 +380,22 @@ pub struct RatchetConfig {
     /// `RATCHET_PENDING_TTL` = 30 с.
     ///
     /// **Замер, ради которого ручка появилась** (`lossy_sweep`, 2 узла, 10%
-    /// потерь, 60 с, `--jobs 1`): стадия сдавалась через 7 с, запись жила 30 с,
-    /// и в оставшиеся ~23 с КАЖДЫЙ send к этому пиру получал `AlreadyInFlight`
+    /// потерь, 60 с, `--jobs 1`): последний ретрансмит стадии уходил на ~7-й
+    /// секунде, мёртвой она становилась на ~11-й, а запись жила до 30 с — и в
+    /// оставшиеся ~19 с КАЖДЫЙ send к этому пиру получал `AlreadyInFlight`
     /// и молча оставался в очереди. На прогонах, где это случалось дважды,
     /// прогон уходил в полное молчание: `e2e.silent` 60 из 60 при `failed` = 0.
     pub handshake_fail_fast: bool,
+    /// `COLD-START-STALL-UNDER-LOSS`: отсрочка сноса после исчерпания стадии.
+    /// См. [`DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS`].
+    pub handshake_stage_grace_secs: u64,
 }
 
 impl Default for RatchetConfig {
     fn default() -> Self {
         Self {
             handshake_fail_fast: DEFAULT_RATCHET_HANDSHAKE_FAIL_FAST,
+            handshake_stage_grace_secs: DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS,
         }
     }
 }

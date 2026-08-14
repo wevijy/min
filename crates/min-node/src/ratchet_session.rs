@@ -86,10 +86,24 @@ fn hs_retransmit_due(now: Instant, last_sent: Instant, attempts: u32) -> bool {
 ///
 /// Дословно то же условие, по которому [`Entry::Established`] выбрасывает
 /// `welcome_retx`; здесь оно применяется к самому handshake'у.
-fn hs_stage_exhausted(now: Instant, last_sent: Instant, attempts: u32) -> bool {
+/// Почему запись снята [`RatchetRegistry::gc_expired`]. Различитель нужен не
+/// отчёту, а пользователю: `Ttl` — handshake действительно не состоялся, честный
+/// `Failed` на экран; `StageExhausted` — стадия сдалась, очередь тут же поднимет
+/// новую попытку, и ошибка в UI была бы ложной. Раньше оба случая летели в UI
+/// одним текстом «timeout (>30s без завершения)», и с fail-fast он стал вдвойне
+/// неверен (`COLD-START-STALL-UNDER-LOSS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpiredBy {
+    /// Запись старше [`RATCHET_PENDING_TTL`].
+    Ttl,
+    /// Стадия handshake'а исчерпала ретрансмиты (+ отсрочка, если задана).
+    StageExhausted,
+}
+
+fn hs_stage_exhausted(now: Instant, last_sent: Instant, attempts: u32, grace: Duration) -> bool {
     attempts >= HS_RETRANSMIT_MAX_ATTEMPTS
         && now.saturating_duration_since(last_sent)
-            >= HS_RETRANSMIT_BASE * (1u32 << (HS_RETRANSMIT_MAX_ATTEMPTS - 1))
+            >= HS_RETRANSMIT_BASE * (1u32 << (HS_RETRANSMIT_MAX_ATTEMPTS - 1)) + grace
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -387,6 +401,10 @@ pub struct RatchetRegistry {
     /// замера (`SIM-AB-SPLIT-NO-CONFIG-LEVER`: две руки обязаны выбираться
     /// конфигом, а не пересборкой).
     handshake_fail_fast: bool,
+    /// `COLD-START-STALL-UNDER-LOSS`: отсрочка сноса после исчерпания стадии
+    /// (`0` — снимать сразу). Нужна фиктивной руке замера и медленным каналам,
+    /// где ответ пира не успевает в окно стадии.
+    hs_stage_grace: Duration,
     /// Сколько handshake'ов снято именно по исчерпанию ретрансмитов. Без
     /// этого счётчика руки замера неразличимы: обе дают «сессии нет».
     hs_exhausted: u64,
@@ -400,6 +418,9 @@ impl RatchetRegistry {
             my_dest_hash,
             clock: Clock::real(),
             handshake_fail_fast: crate::config::DEFAULT_RATCHET_HANDSHAKE_FAIL_FAST,
+            hs_stage_grace: Duration::from_secs(
+                crate::config::DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS,
+            ),
             hs_exhausted: 0,
         }
     }
@@ -412,6 +433,11 @@ impl RatchetRegistry {
     /// `COLD-START-STALL-UNDER-LOSS`: включить/выключить fail-fast (см. поле).
     pub fn set_handshake_fail_fast(&mut self, on: bool) {
         self.handshake_fail_fast = on;
+    }
+
+    /// `COLD-START-STALL-UNDER-LOSS`: отсрочка сноса после исчерпания стадии.
+    pub fn set_handshake_stage_grace(&mut self, grace: Duration) {
+        self.hs_stage_grace = grace;
     }
 
     /// Сколько handshake'ов снято по исчерпанию ретрансмитов за время жизни
@@ -1287,7 +1313,7 @@ impl RatchetRegistry {
         acts
     }
 
-    pub fn gc_expired(&mut self, now: Instant) -> Vec<[u8; ADDRESS_LEN]> {
+    pub fn gc_expired(&mut self, now: Instant) -> Vec<([u8; ADDRESS_LEN], ExpiredBy)> {
         // Rekey-слоты (rotate при живой Established): expired → ТИХИЙ clear,
         // БЕЗ Failed-эвента и БЕЗ попадания в возвращаемый Vec — сессия
         // работает, ошибка для UI была бы ложной. Peer ре-инициирует сам.
@@ -1316,14 +1342,16 @@ impl RatchetRegistry {
             }
         }
         // `COLD-START-STALL-UNDER-LOSS`: стадия, исчерпавшая ретрансмиты, мертва
-        // ЗАДОЛГО до TTL. Замер сцены `lossy_sweep`: стадия сдаётся через 7 с
-        // (1+2+4), а запись жила до 30 с — и все эти 23 с каждый новый send
-        // получал `AlreadyInFlight` и молча оставался в очереди. Это и был
+        // ЗАДОЛГО до TTL. Арифметика окна: последний ретрансмит уходит на ~7-й
+        // секунде (1+2+4), мёртвой стадия объявляется ещё через окно 4 с, то
+        // есть на ~11-й, а запись жила до 30 с — и все эти ~19 с каждый новый
+        // send получал `AlreadyInFlight` и молча оставался в очереди. Это и был
         // «холодный старт в молчание»: не отказ, а окно без единой попытки.
         // Правило зеркалит уже существующее для `welcome_retx` (см. выше).
         let fail_fast = self.handshake_fail_fast;
+        let grace = self.hs_stage_grace;
         let mut exhausted_now = 0u64;
-        let expired: Vec<[u8; ADDRESS_LEN]> = self
+        let expired: Vec<([u8; ADDRESS_LEN], ExpiredBy)> = self
             .entries
             .iter()
             .filter_map(|(dest, entry)| {
@@ -1338,7 +1366,7 @@ impl RatchetRegistry {
                         ..
                     } => (
                         *started_at,
-                        hs_stage_exhausted(now, *last_hs_sent, *hs_attempts),
+                        hs_stage_exhausted(now, *last_hs_sent, *hs_attempts, grace),
                     ),
                     Entry::PendingInitiator { started_at, .. } => (*started_at, false),
                     Entry::PendingResponder {
@@ -1348,7 +1376,7 @@ impl RatchetRegistry {
                         ..
                     } => (
                         *started_at,
-                        hs_stage_exhausted(now, *last_hs_sent, *hs_attempts),
+                        hs_stage_exhausted(now, *last_hs_sent, *hs_attempts, grace),
                     ),
                     _ => return None,
                 };
@@ -1356,12 +1384,13 @@ impl RatchetRegistry {
                 let by_stage = fail_fast && stage_dead;
                 if by_stage && !by_ttl {
                     exhausted_now += 1;
+                    return Some((*dest, ExpiredBy::StageExhausted));
                 }
-                (by_ttl || by_stage).then_some(*dest)
+                by_ttl.then_some((*dest, ExpiredBy::Ttl))
             })
             .collect();
         self.hs_exhausted += exhausted_now;
-        for dest in &expired {
+        for (dest, _) in &expired {
             if let Some(e) = self.entries.remove(dest) {
                 match e {
                     Entry::PendingInitiator {
@@ -2761,7 +2790,7 @@ mod tests {
             *started_at = Instant::now() - Duration::from_secs(120);
         }
         let expired = alice.gc_expired(Instant::now());
-        assert_eq!(expired, vec![bob_dest]);
+        assert_eq!(expired, vec![(bob_dest, ExpiredBy::Ttl)]);
         assert!(!alice.is_established(&bob_dest));
     }
 
@@ -2811,8 +2840,9 @@ mod tests {
         let (expired_on, counted_on, reg_on) = arm(true);
         assert_eq!(
             expired_on,
-            vec![bob_dest],
-            "исчерпавшая ретрансмиты стадия обязана сниматься до TTL"
+            vec![(bob_dest, ExpiredBy::StageExhausted)],
+            "исчерпавшая ретрансмиты стадия обязана сниматься до TTL, и причина \
+             обязана отличаться от TTL — по ней UI решает, показывать ли ошибку"
         );
         assert_eq!(counted_on, 1, "счётчик обязан различать причину снятия");
         assert!(
@@ -2826,6 +2856,37 @@ mod tests {
             "с выключенным fail-fast запись обязана досидеть до TTL — это контрфактная рука"
         );
         assert_eq!(counted_off, 0);
+
+        // Третья рука — отсрочка. Она же фиктивная рука замера (снос примерно
+        // тогда же, когда его сделал бы TTL) и запас для медленных каналов, где
+        // ответ пира физически не успевает в окно стадии.
+        let mut with_grace = RatchetRegistry::new(alice_dest);
+        with_grace.set_handshake_stage_grace(Duration::from_secs(18));
+        with_grace
+            .start_initiator(bob_dest, &alice_pid)
+            .expect("start");
+        let now = Instant::now();
+        if let Some(Entry::PendingInitiator {
+            link_id: lid,
+            bundle_plain,
+            last_hs_sent,
+            hs_attempts,
+            started_at,
+            ..
+        }) = with_grace.entries.get_mut(&bob_dest)
+        {
+            *lid = Some(link_id);
+            *bundle_plain = Some(vec![0xAA; 8]);
+            *hs_attempts = HS_RETRANSMIT_MAX_ATTEMPTS;
+            *last_hs_sent = now
+                - HS_RETRANSMIT_BASE * (1u32 << (HS_RETRANSMIT_MAX_ATTEMPTS - 1))
+                - Duration::from_millis(1);
+            *started_at = now;
+        }
+        assert!(
+            with_grace.gc_expired(now).is_empty(),
+            "с отсрочкой запись обязана дожить: окно стадии ещё не закрыто"
+        );
     }
 
     /// A-S4c2-link-reuse: Link умер во время handshake → PendingAborted,

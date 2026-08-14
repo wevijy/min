@@ -3299,6 +3299,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
     ratchet_registry.set_clock(clock);
     ratchet_registry.set_handshake_fail_fast(config.ratchet.handshake_fail_fast);
+    ratchet_registry.set_handshake_stage_grace(std::time::Duration::from_secs(
+        config.ratchet.handshake_stage_grace_secs,
+    ));
     let mut pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink> =
         HashMap::new();
     // S6-A4c: pre-Link PQ-handshake состояние (фрагментация + DoS-guard +
@@ -4316,14 +4319,33 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         reason: "no path к peer (PathRequest timeout)".into(),
                                                     });
                                                 }
-                                                // A-S4c2: gc_expired эвиктит Pending* старше RATCHET_PENDING_TTL.
+                                                // A-S4c2: gc_expired эвиктит Pending* старше RATCHET_PENDING_TTL
+                                                // ЛИБО исчерпавшие ретрансмиты стадии
+                                                // (`COLD-START-STALL-UNDER-LOSS`).
                                                 let now_std = clock.now();
                                                 let expired_sessions = ratchet_registry.gc_expired(now_std);
-                                                for dest_hash in expired_sessions {
-                                                    emit(&events_tx, NodeEvent::SecureSessionFailed {
-                                                        dest_hash,
-                                                        reason: "ratchet handshake timeout (>30s без завершения)".into(),
-                                                    });
+                                                for (dest_hash, why) in expired_sessions {
+                                                    match why {
+                                                        crate::ratchet_session::ExpiredBy::Ttl => {
+                                                            emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                                                dest_hash,
+                                                                reason: "ratchet handshake timeout (>30s без завершения)"
+                                                                    .into(),
+                                                            });
+                                                        }
+                                                        // `COLD-START-STALL-UNDER-LOSS`: стадия сдалась, но это
+                                                        // не отказ — очередь тут же поднимет новую попытку.
+                                                        // `SecureSessionFailed` доезжает до Android и печатает
+                                                        // тост «Secure session: …», то есть ошибка на экране
+                                                        // появлялась бы РОВНО там, где переустановка успешна.
+                                                        crate::ratchet_session::ExpiredBy::StageExhausted => {
+                                                            tracing::debug!(
+                                                                dest = %hex::encode(dest_hash),
+                                                                "COLD-START: стадия handshake'а исчерпала \
+                                                                 ретрансмиты — запись снята под новую попытку"
+                                                            );
+                                                        }
+                                                    }
                                                 }
                                                 // `COLD-START-STALL-UNDER-LOSS`: часть снятых выше умерла
                                                 // не по TTL, а по исчерпанию ретрансмитов стадии.

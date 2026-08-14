@@ -107,6 +107,9 @@ pub struct LoadedScenario {
     /// `COLD-START-STALL-UNDER-LOSS`: `[ratchet] handshake_fail_fast` узла.
     /// `false` = контрфактная рука: handshake досиживает 30-секундный TTL.
     pub handshake_fail_fast: Option<bool>,
+    /// `COLD-START-STALL-UNDER-LOSS`: `[ratchet] handshake_stage_grace_secs`.
+    /// Фиктивная рука замера и запас для медленных каналов.
+    pub handshake_stage_grace_secs: Option<u64>,
     /// Позиции узлов (для `summary.json`), если сценарий геометрический.
     pub positions: Option<Vec<Position>>,
 }
@@ -464,6 +467,8 @@ struct NodeConfigRepr {
     /// ретрансмитов стадии (дефолт `true`) либо досиживать TTL (`false` —
     /// контрфактная рука замера).
     handshake_fail_fast: Option<bool>,
+    /// `COLD-START-STALL-UNDER-LOSS`: отсрочка сноса после исчерпания стадии.
+    handshake_stage_grace_secs: Option<u64>,
 }
 
 impl NodeConfigRepr {
@@ -734,6 +739,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         offline_handoff_after_attempts: repr.node_config.offline_handoff_after_attempts,
         redrive_on_announce: repr.node_config.redrive_on_announce,
         handshake_fail_fast: repr.node_config.handshake_fail_fast,
+        handshake_stage_grace_secs: repr.node_config.handshake_stage_grace_secs,
         positions: positions_out,
     })
 }

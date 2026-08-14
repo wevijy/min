@@ -91,6 +91,13 @@ pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     if let Some(fail_fast) = loaded.handshake_fail_fast {
         config.ratchet.handshake_fail_fast = fail_fast;
     }
+    // Фиктивная рука: `--set node_config.handshake_stage_grace_secs=18` сносит
+    // запись примерно тогда же, когда её снял бы TTL, — тот же лишний снос и
+    // рестарт, но без выигрыша по разблокировке очереди. Отделяет механизм от
+    // простой пересдачи жребия потерь.
+    if let Some(grace) = loaded.handshake_stage_grace_secs {
+        config.ratchet.handshake_stage_grace_secs = grace;
+    }
     config
 }
 
