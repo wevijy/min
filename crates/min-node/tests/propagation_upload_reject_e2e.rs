@@ -56,10 +56,20 @@ const UPLOAD_STAMP_COST: u32 = 4;
 const VERDICT_WAIT: Duration = Duration::from_secs(25);
 
 fn tmp_db(tag: &str) -> std::path::PathBuf {
+    // Различитель пути — не только роль узла. Обе руки сцены живут в ОДНОМ
+    // процессе и стартуют параллельно, поэтому `pid` у них общий, а `now_ms`
+    // совпадает, стоит машине быть занятой: путь совпал ⇒ БД одна на двоих ⇒
+    // вторая рука падает на `UNIQUE constraint failed: outbox.send_id`
+    // (`send_id` в сцене — фиксированный литерал). Замерено: 0 падений из 4
+    // прогонов `cargo test -p min-node` без соседнего тест-бинарника и 2 из 3
+    // с ним. Счётчик уникален внутри процесса и потому чинит именно это, не
+    // полагаясь на разрешение часов.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "min-f10b-reject-{tag}-{}-{}",
+        "min-f10b-reject-{tag}-{}-{}-{}",
         std::process::id(),
-        min_store::now_ms()
+        min_store::now_ms(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join("messages.db")
