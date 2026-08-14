@@ -2543,6 +2543,12 @@ pub struct Metrics {
     /// с миллисекунд до периода `outbox_tick`, — и без счётчика «кап никогда
     /// не срабатывал» было бы неотличимо от «кап срабатывает постоянно».
     pub pending_secure_send_evicted: AtomicU64,
+    /// `COLD-START-STALL-UNDER-LOSS`: handshake'и, снятые по исчерпанию
+    /// ретрансмитов стадии, а не по 30-секундному TTL.
+    ///
+    /// Различитель рук замера: с выключенным fail-fast счётчик остаётся нулём,
+    /// и «сессия не поднялась» в обеих руках выглядело бы одинаково.
+    pub ratchet_hs_exhausted: AtomicU64,
     /// `LINK-COUNT-UNCAPPED`: непрошеные (responder) Link-сессии, вытесненные
     /// по капу [`crate::link_state::MAX_RESPONDER_LINKS`].
     ///
@@ -2612,6 +2618,7 @@ impl Metrics {
             transport_dropped_frames: self.transport_dropped_frames.load(Ordering::Relaxed),
             pending_secure_send_evicted: self.pending_secure_send_evicted.load(Ordering::Relaxed),
             responder_links_evicted: self.responder_links_evicted.load(Ordering::Relaxed),
+            ratchet_hs_exhausted: self.ratchet_hs_exhausted.load(Ordering::Relaxed),
             delivery_redrive_backoff: self.delivery_redrive_backoff.load(Ordering::Relaxed),
             delivery_redrive_ack_window: self.delivery_redrive_ack_window.load(Ordering::Relaxed),
         }
@@ -2670,6 +2677,8 @@ pub struct MetricsSnapshot {
     pub pending_secure_send_evicted: u64,
     /// `LINK-COUNT-UNCAPPED` (см. одноимённое поле [`Metrics`]).
     pub responder_links_evicted: u64,
+    /// `COLD-START-STALL-UNDER-LOSS` (см. одноимённое поле [`Metrics`]).
+    pub ratchet_hs_exhausted: u64,
     /// `DELIVERY-REDRIVE-POLICY` (см. одноимённые поля [`Metrics`]).
     pub delivery_redrive_backoff: u64,
     pub delivery_redrive_ack_window: u64,
@@ -2910,6 +2919,15 @@ impl EventSink {
         self.metrics
             .pending_secure_send_evicted
             .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `COLD-START-STALL-UNDER-LOSS`: опубликовать накопленное реестром число
+    /// handshake'ов, снятых по исчерпанию ретрансмитов. Счётчик кумулятивный,
+    /// поэтому `store`, а не `fetch_add`: реестр — его единственный владелец.
+    pub fn set_ratchet_hs_exhausted(&self, total: u64) {
+        self.metrics
+            .ratchet_hs_exhausted
+            .store(total, Ordering::Relaxed);
     }
 
     /// `LINK-COUNT-UNCAPPED`: непрошеная Link-сессия вытеснена по капу.
@@ -3280,6 +3298,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
     ratchet_registry.set_clock(clock);
+    ratchet_registry.set_handshake_fail_fast(config.ratchet.handshake_fail_fast);
     let mut pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink> =
         HashMap::new();
     // S6-A4c: pre-Link PQ-handshake состояние (фрагментация + DoS-guard +
@@ -4305,6 +4324,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         dest_hash,
                                                         reason: "ratchet handshake timeout (>30s без завершения)".into(),
                                                     });
+                                                }
+                                                // `COLD-START-STALL-UNDER-LOSS`: часть снятых выше умерла
+                                                // не по TTL, а по исчерпанию ретрансмитов стадии.
+                                                if let Some(sink) = events_tx.as_ref() {
+                                                    sink.set_ratchet_hs_exhausted(
+                                                        ratchet_registry.hs_exhausted(),
+                                                    );
                                                 }
                                             }
 

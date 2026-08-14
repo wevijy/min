@@ -81,6 +81,17 @@ fn hs_retransmit_due(now: Instant, last_sent: Instant, attempts: u32) -> bool {
         && now.saturating_duration_since(last_sent) >= HS_RETRANSMIT_BASE * (1u32 << attempts)
 }
 
+/// `COLD-START-STALL-UNDER-LOSS`: стадия исчерпала ретрансмиты и её последнее
+/// окно тоже вышло — ждать от неё больше нечего.
+///
+/// Дословно то же условие, по которому [`Entry::Established`] выбрасывает
+/// `welcome_retx`; здесь оно применяется к самому handshake'у.
+fn hs_stage_exhausted(now: Instant, last_sent: Instant, attempts: u32) -> bool {
+    attempts >= HS_RETRANSMIT_MAX_ATTEMPTS
+        && now.saturating_duration_since(last_sent)
+            >= HS_RETRANSMIT_BASE * (1u32 << (HS_RETRANSMIT_MAX_ATTEMPTS - 1))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RatchetSessionError {
     #[error("ratchet wrap/unwrap: {0}")]
@@ -370,6 +381,15 @@ pub struct RatchetRegistry {
     /// (сигнатуры `start_initiator`/`on_link_message` не раздуваем — 17+
     /// call-сайтов).
     clock: Clock,
+    /// `COLD-START-STALL-UNDER-LOSS`: снимать ли handshake сразу, как только
+    /// его стадия исчерпала ретрансмиты, не досиживая до
+    /// [`RATCHET_PENDING_TTL`]. Выключатель существует ради контрфактной руки
+    /// замера (`SIM-AB-SPLIT-NO-CONFIG-LEVER`: две руки обязаны выбираться
+    /// конфигом, а не пересборкой).
+    handshake_fail_fast: bool,
+    /// Сколько handshake'ов снято именно по исчерпанию ретрансмитов. Без
+    /// этого счётчика руки замера неразличимы: обе дают «сессии нет».
+    hs_exhausted: u64,
 }
 
 impl RatchetRegistry {
@@ -379,12 +399,25 @@ impl RatchetRegistry {
             link_to_dest: HashMap::new(),
             my_dest_hash,
             clock: Clock::real(),
+            handshake_fail_fast: crate::config::DEFAULT_RATCHET_HANDSHAKE_FAIL_FAST,
+            hs_exhausted: 0,
         }
     }
 
     /// SIM-1 S1b: инъекция источника времени (node_loop, после конструкции).
     pub fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;
+    }
+
+    /// `COLD-START-STALL-UNDER-LOSS`: включить/выключить fail-fast (см. поле).
+    pub fn set_handshake_fail_fast(&mut self, on: bool) {
+        self.handshake_fail_fast = on;
+    }
+
+    /// Сколько handshake'ов снято по исчерпанию ретрансмитов за время жизни
+    /// реестра (метрика `node.ratchet_hs_exhausted`).
+    pub fn hs_exhausted(&self) -> u64 {
+        self.hs_exhausted
     }
 
     /// `true` ⇒ есть Established-сессия c этим peer'ом.
@@ -1282,19 +1315,52 @@ impl RatchetRegistry {
                 self.link_to_dest.remove(&lid);
             }
         }
+        // `COLD-START-STALL-UNDER-LOSS`: стадия, исчерпавшая ретрансмиты, мертва
+        // ЗАДОЛГО до TTL. Замер сцены `lossy_sweep`: стадия сдаётся через 7 с
+        // (1+2+4), а запись жила до 30 с — и все эти 23 с каждый новый send
+        // получал `AlreadyInFlight` и молча оставался в очереди. Это и был
+        // «холодный старт в молчание»: не отказ, а окно без единой попытки.
+        // Правило зеркалит уже существующее для `welcome_retx` (см. выше).
+        let fail_fast = self.handshake_fail_fast;
+        let mut exhausted_now = 0u64;
         let expired: Vec<[u8; ADDRESS_LEN]> = self
             .entries
             .iter()
-            .filter_map(|(dest, entry)| match entry {
-                Entry::PendingInitiator { started_at, .. }
-                | Entry::PendingResponder { started_at, .. }
-                    if now.duration_since(*started_at) > RATCHET_PENDING_TTL =>
-                {
-                    Some(*dest)
+            .filter_map(|(dest, entry)| {
+                let (started_at, stage_dead) = match entry {
+                    // Pre-LP initiator стадии не имеет: его окно — `lp_wait`
+                    // в node_loop, а не ретрансмиты стадии.
+                    Entry::PendingInitiator {
+                        started_at,
+                        bundle_plain: Some(_),
+                        last_hs_sent,
+                        hs_attempts,
+                        ..
+                    } => (
+                        *started_at,
+                        hs_stage_exhausted(now, *last_hs_sent, *hs_attempts),
+                    ),
+                    Entry::PendingInitiator { started_at, .. } => (*started_at, false),
+                    Entry::PendingResponder {
+                        started_at,
+                        last_hs_sent,
+                        hs_attempts,
+                        ..
+                    } => (
+                        *started_at,
+                        hs_stage_exhausted(now, *last_hs_sent, *hs_attempts),
+                    ),
+                    _ => return None,
+                };
+                let by_ttl = now.duration_since(started_at) > RATCHET_PENDING_TTL;
+                let by_stage = fail_fast && stage_dead;
+                if by_stage && !by_ttl {
+                    exhausted_now += 1;
                 }
-                _ => None,
+                (by_ttl || by_stage).then_some(*dest)
             })
             .collect();
+        self.hs_exhausted += exhausted_now;
         for dest in &expired {
             if let Some(e) = self.entries.remove(dest) {
                 match e {
@@ -2697,6 +2763,69 @@ mod tests {
         let expired = alice.gc_expired(Instant::now());
         assert_eq!(expired, vec![bob_dest]);
         assert!(!alice.is_established(&bob_dest));
+    }
+
+    /// `COLD-START-STALL-UNDER-LOSS`: стадия, исчерпавшая ретрансмиты, мертва —
+    /// и снимается сразу, а не досиживает `RATCHET_PENDING_TTL`.
+    ///
+    /// Тест двурукий намеренно: с выключенным fail-fast запись обязана
+    /// остаться. Именно эти 23 с между «стадия сдалась» (7 с) и «TTL истёк»
+    /// (30 с) и были окном, в котором каждый send получал `AlreadyInFlight`,
+    /// а прогон уходил в молчание.
+    #[test]
+    fn exhausted_handshake_stage_expires_before_ttl() {
+        let (alice_pid, alice_dest, _) = make("lxmf");
+        let (_, bob_dest, _) = make("lxmf");
+        let link_id = [0xE1u8; LINK_ID_LEN];
+
+        let arm = |fail_fast: bool| {
+            let mut alice = RatchetRegistry::new(alice_dest);
+            alice.set_handshake_fail_fast(fail_fast);
+            alice.start_initiator(bob_dest, &alice_pid).expect("start");
+            // Пост-LP initiator: Link поднят, BUNDLE ушёл, ретрансмиты
+            // исчерпаны, последнее окно вышло. `started_at` СВЕЖИЙ — TTL тут
+            // ни при чём, и это ровно то, что различает руки.
+            let now = Instant::now();
+            if let Some(Entry::PendingInitiator {
+                link_id: lid,
+                bundle_plain,
+                last_hs_sent,
+                hs_attempts,
+                started_at,
+                ..
+            }) = alice.entries.get_mut(&bob_dest)
+            {
+                *lid = Some(link_id);
+                *bundle_plain = Some(vec![0xAA; 8]);
+                *hs_attempts = HS_RETRANSMIT_MAX_ATTEMPTS;
+                *last_hs_sent = now
+                    - HS_RETRANSMIT_BASE * (1u32 << (HS_RETRANSMIT_MAX_ATTEMPTS - 1))
+                    - Duration::from_millis(1);
+                *started_at = now;
+            }
+            alice.link_to_dest.insert(link_id, bob_dest);
+            let expired = alice.gc_expired(now);
+            (expired, alice.hs_exhausted(), alice)
+        };
+
+        let (expired_on, counted_on, reg_on) = arm(true);
+        assert_eq!(
+            expired_on,
+            vec![bob_dest],
+            "исчерпавшая ретрансмиты стадия обязана сниматься до TTL"
+        );
+        assert_eq!(counted_on, 1, "счётчик обязан различать причину снятия");
+        assert!(
+            !reg_on.link_to_dest.contains_key(&link_id),
+            "mapping снятого link'а не должен пережить запись"
+        );
+
+        let (expired_off, counted_off, _) = arm(false);
+        assert!(
+            expired_off.is_empty(),
+            "с выключенным fail-fast запись обязана досидеть до TTL — это контрфактная рука"
+        );
+        assert_eq!(counted_off, 0);
     }
 
     /// A-S4c2-link-reuse: Link умер во время handshake → PendingAborted,

@@ -324,6 +324,11 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         "node.responder_links_evicted",
         sum(|s| s.responder_links_evicted),
     );
+    // `COLD-START-STALL-UNDER-LOSS`: handshake'и, снятые по исчерпанию
+    // ретрансмитов стадии, а не по 30-секундному TTL. Это и есть различитель
+    // двух рук: с `handshake_fail_fast=false` счётчик обязан остаться нулём,
+    // и без него «сессия не поднялась» в обеих руках выглядит одинаково.
+    put("node.ratchet_hs_exhausted", sum(|s| s.ratchet_hs_exhausted));
 
     // Средняя степень узла: для геометрических сценариев это и есть
     // плотность толпы — без неё точки развёртки по площади нечитаемы.

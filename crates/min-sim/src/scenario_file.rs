@@ -104,6 +104,9 @@ pub struct LoadedScenario {
     /// `DELIVERY-REDRIVE-POLICY`: `[outbox] redrive_on_announce` узла. Три
     /// руки одной политики, включая контрфакт `off`.
     pub redrive_on_announce: Option<min_node::config::RedriveOnAnnounce>,
+    /// `COLD-START-STALL-UNDER-LOSS`: `[ratchet] handshake_fail_fast` узла.
+    /// `false` = контрфактная рука: handshake досиживает 30-секундный TTL.
+    pub handshake_fail_fast: Option<bool>,
     /// Позиции узлов (для `summary.json`), если сценарий геометрический.
     pub positions: Option<Vec<Position>>,
 }
@@ -457,6 +460,10 @@ struct NodeConfigRepr {
     /// (ACK-окно неприкосновенно) | `off` (контрфакт: announce очередь не
     /// трогает).
     redrive_on_announce: Option<min_node::config::RedriveOnAnnounce>,
+    /// `COLD-START-STALL-UNDER-LOSS`: снимать handshake по исчерпанию
+    /// ретрансмитов стадии (дефолт `true`) либо досиживать TTL (`false` —
+    /// контрфактная рука замера).
+    handshake_fail_fast: Option<bool>,
 }
 
 impl NodeConfigRepr {
@@ -726,6 +733,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         resource_proof_knocks: repr.node_config.resource_proof_knocks,
         offline_handoff_after_attempts: repr.node_config.offline_handoff_after_attempts,
         redrive_on_announce: repr.node_config.redrive_on_announce,
+        handshake_fail_fast: repr.node_config.handshake_fail_fast,
         positions: positions_out,
     })
 }

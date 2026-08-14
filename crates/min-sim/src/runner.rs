@@ -85,6 +85,12 @@ pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     if let Some(policy) = loaded.redrive_on_announce {
         config.outbox.redrive_on_announce = policy;
     }
+    // `COLD-START-STALL-UNDER-LOSS`: контрфактная рука —
+    // `--set node_config.handshake_fail_fast=false` возвращает прежнее
+    // поведение (стадия сдалась за 7 с, запись живёт до 30 с).
+    if let Some(fail_fast) = loaded.handshake_fail_fast {
+        config.ratchet.handshake_fail_fast = fail_fast;
+    }
     config
 }
 

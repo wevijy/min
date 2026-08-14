@@ -117,6 +117,8 @@ pub struct Config {
     #[serde(default)]
     pub outbox: OutboxConfig,
     #[serde(default)]
+    pub ratchet: RatchetConfig,
+    #[serde(default)]
     pub propagation: PropagationConfig,
     #[serde(default)]
     pub interface: HashMap<String, InterfaceConfig>,
@@ -351,6 +353,35 @@ impl Default for OutboxConfig {
             queue_ttl_secs: DEFAULT_OUTBOX_QUEUE_TTL_SECS,
             offline_handoff_after_attempts: DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS,
             redrive_on_announce: DEFAULT_OUTBOX_REDRIVE_ON_ANNOUNCE,
+        }
+    }
+}
+
+/// `COLD-START-STALL-UNDER-LOSS`: снимать ли handshake сразу по исчерпании
+/// ретрансмитов его стадии. Дефолт — да; `false` оставлен как контрфактная
+/// рука замера, а не как режим для продакшна.
+pub const DEFAULT_RATCHET_HANDSHAKE_FAIL_FAST: bool = true;
+
+/// Настройки 1-1 secure-сессии (MLS-handshake).
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields, default)]
+pub struct RatchetConfig {
+    /// `COLD-START-STALL-UNDER-LOSS`: считать handshake мёртвым, как только
+    /// его стадия исчерпала ретрансмиты (1+2+4 с), не досиживая
+    /// `RATCHET_PENDING_TTL` = 30 с.
+    ///
+    /// **Замер, ради которого ручка появилась** (`lossy_sweep`, 2 узла, 10%
+    /// потерь, 60 с, `--jobs 1`): стадия сдавалась через 7 с, запись жила 30 с,
+    /// и в оставшиеся ~23 с КАЖДЫЙ send к этому пиру получал `AlreadyInFlight`
+    /// и молча оставался в очереди. На прогонах, где это случалось дважды,
+    /// прогон уходил в полное молчание: `e2e.silent` 60 из 60 при `failed` = 0.
+    pub handshake_fail_fast: bool,
+}
+
+impl Default for RatchetConfig {
+    fn default() -> Self {
+        Self {
+            handshake_fail_fast: DEFAULT_RATCHET_HANDSHAKE_FAIL_FAST,
         }
     }
 }
