@@ -1,0 +1,419 @@
+//! `GROUP-META-CLEAR-LXMF`: **что о группе узнаёт релей, не имея ни одного
+//! ключа.**
+//!
+//! Запись бэклога утверждала: групповая мета едет «signed clear LXMF», а
+//! потому «состав группы и факт приглашения видны любому релею на пути».
+//! Инструмента, который бы это ПОКАЗАЛ, не было ни одного — а без него ноль
+//! в отчёте читается как «не видно», хотя означает «не смотрели».
+//!
+//! Релей здесь моделируется буквально: ему дают ровно те байты, что уходят в
+//! `transport.broadcast`, и НИ ОДНОГО ключа. Три разных вопроса, которые
+//! запись смешивала в один:
+//!
+//! | вопрос | чем меряем | что вышло |
+//! |---|---|---|
+//! | видно ли СОДЕРЖИМОЕ (кто кого зовёт, состав) | поиск известных байт в проводе | **нет**, всё запечатано AEAD'ом |
+//! | видно ли КЛАСС пакета | длина против полосы обычной переписки | **да**, класс вне полосы 1-1 |
+//! | видно ли, КЕМ адресат приходится группе | длина и ЧИСЛО пакетов на адресата | **да**, по обоим |
+//!
+//! То есть вывод записи держится, а названная в ней причина — нет: дело не в
+//! открытом тексте (его нет), а в длине и числе пакетов. Эти два числа
+//! шифрованием не лечатся: XChaCha20 поточный (`ciphertext.len() ==
+//! plaintext.len()`), набивки в конверте нет.
+//!
+//! Контрольные руки обязательны в каждом замере: в первом — тот же поиск по
+//! НЕзашифрованному LXMF (иначе «не нашли» неотличимо от «искали не то»), во
+//! втором — `kp_req`, который в полосу 1-1 попадает (иначе полоса могла бы
+//! оказаться выдуманно узкой).
+//!
+//! Honest-boundary: меряется провод, а не эфир. Тайминги, порядок отправки и
+//! радио-отпечаток интерфейса — вне этого инструмента.
+
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+use min_node::group_session::GroupRegistry;
+use min_packet::{DataPacket, CONTEXT_NONE};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Ровно то, что делает `send_opportunistic` после проверки `is_pq_bound`:
+/// шифрование к получателю + `DataPacket` + байты в эфир.
+fn on_the_wire(
+    recipient: &min_identity::PublicIdentity,
+    dest_hash: [u8; ADDRESS_LEN],
+    signed_lxmf: &[u8],
+) -> Vec<u8> {
+    let envelope = min_crypto::encrypt(recipient, signed_lxmf);
+    DataPacket::new(dest_hash, envelope, CONTEXT_NONE).to_bytes()
+}
+
+fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+    Destination::single_input(&id.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash
+}
+
+/// Настоящие MLS-артефакты: Alice заводит группу с Bob'ом, затем добавляет
+/// Carol. Меряется ЗАЛП добавления Carol — Welcome ей, Commit и
+/// welcome_relay Bob'у.
+struct Invite {
+    alice: PrivateIdentity,
+    bob: PrivateIdentity,
+    carol_dest: [u8; ADDRESS_LEN],
+    bob_kp: Vec<u8>,
+    welcome: Vec<u8>,
+    commit: Vec<u8>,
+    group_id: Vec<u8>,
+}
+
+fn real_invite() -> Invite {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let carol = PrivateIdentity::generate();
+    let bob_id: [u8; ADDRESS_LEN] = bob.public().hash();
+    let carol_id: [u8; ADDRESS_LEN] = carol.public().hash();
+
+    let mut alice_store = min_store::Store::open_in_memory().unwrap();
+    let mut alice_reg = GroupRegistry::new();
+    let gid = alice_reg
+        .create_group(&alice, &[bob_id], &mut alice_store, 1_000)
+        .unwrap();
+
+    let mut bob_reg = GroupRegistry::new();
+    let bob_kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .unwrap();
+    alice_reg
+        .handle_kp_response(bob_id, &bob_kp, &mut alice_store)
+        .unwrap()
+        .unwrap();
+
+    // Commit появляется только со второго члена: без Carol'ы у Bob'а не было
+    // бы настоящего Commit'а, и залп мерился бы на заготовке.
+    let mut carol_reg = GroupRegistry::new();
+    alice_reg
+        .register_pending_invite(&alice, &gid, carol_id, 2_000)
+        .unwrap();
+    let carol_kp = carol_reg
+        .handle_kp_request(&carol, alice.public().hash(), 1_000)
+        .unwrap();
+    let out = alice_reg
+        .handle_kp_response(carol_id, &carol_kp, &mut alice_store)
+        .unwrap()
+        .unwrap();
+
+    Invite {
+        alice,
+        bob,
+        carol_dest: Destination::single_input(&carol.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash,
+        bob_kp,
+        welcome: out.welcome_bytes,
+        commit: out.commit_bytes,
+        group_id: gid,
+    }
+}
+
+/// Пакеты ЗАЛПА add-member — теми же builder'ами и с тем же anchor'ом, что и
+/// арм `kp_resp` в `node_loop` (`node.rs:833`: `owner_pubkey` берётся
+/// `public_hybrid_bytes`, 2016 Б; на 64-байтном ключе замер вышел бы втрое
+/// меньше настоящего).
+///
+/// Возвращает `(класс, адресат, провод)`: адресат нужен третьему замеру —
+/// вопрос там не «какой длины пакет», а «делит ли провод ПОЛУЧАТЕЛЕЙ».
+fn burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> {
+    let bob_dest = lxmf_dest(&inv.bob);
+    let bob_pub = inv.bob.public();
+    let owner_pubkey = inv.alice.public_hybrid_bytes();
+    let owner_sig = inv
+        .alice
+        .sign(&min_node::node::welcome_owner_anchor_msg(&inv.welcome));
+
+    vec![
+        (
+            "welcome→новичок",
+            inv.carol_dest,
+            on_the_wire(
+                &bob_pub,
+                inv.carol_dest,
+                &min_lxmf::build_mls_welcome_anchored(
+                    &inv.alice,
+                    inv.carol_dest,
+                    1.0,
+                    &inv.welcome,
+                    &owner_pubkey,
+                    &owner_sig,
+                ),
+            ),
+        ),
+        (
+            "commit→старый",
+            bob_dest,
+            on_the_wire(
+                &bob_pub,
+                bob_dest,
+                &min_lxmf::build_mls_commit(&inv.alice, bob_dest, 1.0, &inv.commit),
+            ),
+        ),
+        (
+            "relay→старый",
+            bob_dest,
+            on_the_wire(
+                &bob_pub,
+                bob_dest,
+                &min_lxmf::build_mls_welcome_relay_anchored(
+                    &inv.alice,
+                    bob_dest,
+                    1.0,
+                    &inv.carol_dest,
+                    &inv.welcome,
+                    &inv.group_id,
+                    &owner_pubkey,
+                    &owner_sig,
+                ),
+            ),
+        ),
+    ]
+}
+
+/// Мета-пакеты ВНЕ залпа: рукопожатие приглашения.
+fn handshake_wires(inv: &Invite) -> Vec<(&'static str, Vec<u8>)> {
+    let bob_dest = lxmf_dest(&inv.bob);
+    let alice_dest = lxmf_dest(&inv.alice);
+    vec![
+        (
+            "kp_req",
+            on_the_wire(
+                &inv.bob.public(),
+                bob_dest,
+                &min_lxmf::build_kp_request(&inv.alice, bob_dest, 1.0),
+            ),
+        ),
+        (
+            "kp_resp",
+            on_the_wire(
+                &inv.alice.public(),
+                alice_dest,
+                &min_lxmf::build_kp_response(&inv.bob, alice_dest, 1.0, &inv.bob_kp),
+            ),
+        ),
+    ]
+}
+
+/// Контрольная рука: обычная 1-1 переписка тем же отправителем тому же
+/// получателю. Длина провода для текста в `n` байт.
+fn one_to_one_wire_len(alice: &PrivateIdentity, bob: &PrivateIdentity, n: usize) -> usize {
+    let (wire, _) = min_node::sender::build_lxmf_datapacket(
+        alice,
+        &bob.public(),
+        lxmf_dest(bob),
+        b"",
+        &vec![b'a'; n],
+        1.0,
+        None,
+        None,
+    )
+    .unwrap();
+    wire.len()
+}
+
+/// Полоса длин, достижимых обычным 1-1 сообщением в ОДНОМ пакете.
+fn one_to_one_band(inv: &Invite) -> BTreeSet<usize> {
+    let ceiling = min_packet::mtu::ORIGINATOR_WIRE_MAX;
+    let mut band = BTreeSet::new();
+    let mut n = 0usize;
+    loop {
+        let len = one_to_one_wire_len(&inv.alice, &inv.bob, n);
+        if len > ceiling {
+            break;
+        }
+        band.insert(len);
+        n += 1;
+    }
+    band
+}
+
+/// **Замер 1: содержимое не видно.** Это и есть опровержение записи: «clear
+/// LXMF» — имя send-пути (мимо PQXDH-сессии), а не свойство провода.
+/// `send_opportunistic` шифрует `min_crypto::encrypt`'ом, и релей не достаёт
+/// из пакета ни group_id, ни Welcome, ни адрес второго участника.
+#[test]
+fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
+    let inv = real_invite();
+    let bob_dest = lxmf_dest(&inv.bob);
+    let alice_dest = lxmf_dest(&inv.alice);
+
+    // Адрес ПОЛУЧАТЕЛЯ пакета из поиска исключён намеренно: на проводе он
+    // обязан быть, иначе пакет некому вручить, и ровно так же выглядит любое
+    // 1-1 сообщение. Всё остальное в списке — уже про группу.
+    let hunt = |wire: &[u8], addressee: [u8; ADDRESS_LEN]| -> Vec<&'static str> {
+        let needles: Vec<(&'static str, Vec<u8>)> = vec![
+            ("адрес новичка", inv.carol_dest.to_vec()),
+            ("адрес старого члена", bob_dest.to_vec()),
+            ("адрес владельца", alice_dest.to_vec()),
+            ("group_id", inv.group_id.clone()),
+            ("welcome_bytes[..32]", inv.welcome[..32].to_vec()),
+            ("commit_bytes[..32]", inv.commit[..32].to_vec()),
+            ("keypackage[..32]", inv.bob_kp[..32].to_vec()),
+        ];
+        needles
+            .into_iter()
+            .filter(|(_, n)| n.as_slice() != addressee.as_slice())
+            .filter(|(_, n)| wire.windows(n.len()).any(|w| w == n.as_slice()))
+            .map(|(what, _)| what)
+            .collect()
+    };
+
+    for (class, addressee, wire) in burst_wires(&inv) {
+        let seen = hunt(&wire, addressee);
+        assert!(
+            seen.is_empty(),
+            "залп, класс {class}: релей без ключей вычитал из провода {seen:?}"
+        );
+    }
+    for (class, wire) in handshake_wires(&inv) {
+        let addressee = if class == "kp_req" {
+            bob_dest
+        } else {
+            alice_dest
+        };
+        let seen = hunt(&wire, addressee);
+        assert!(
+            seen.is_empty(),
+            "рукопожатие, класс {class}: релей без ключей вычитал из провода {seen:?}"
+        );
+    }
+
+    // Контроль различителя: искать умеем. Тот же поиск по НЕзашифрованному
+    // LXMF находит всё — значит пустые списки выше означают «запечатано», а
+    // не «искали не тем поиском».
+    let plain = min_lxmf::build_mls_welcome_relay_anchored(
+        &inv.alice,
+        bob_dest,
+        1.0,
+        &inv.carol_dest,
+        &inv.welcome,
+        &inv.group_id,
+        &inv.alice.public_hybrid_bytes(),
+        &inv.alice
+            .sign(&min_node::node::welcome_owner_anchor_msg(&inv.welcome)),
+    );
+    for (what, needle) in [
+        ("group_id", inv.group_id.clone()),
+        ("welcome_bytes[..32]", inv.welcome[..32].to_vec()),
+        ("адрес новичка", inv.carol_dest.to_vec()),
+    ] {
+        assert!(
+            plain.windows(needle.len()).any(|w| w == needle.as_slice()),
+            "контроль поиска провалился: «{what}» не найден даже в открытом \
+             LXMF — значит пустые списки выше ничего не доказывают"
+        );
+    }
+}
+
+/// **Замер 2: класс пакета виден по размеру.** Пин открытой строки
+/// `GROUP-META-SIZE-CLASS-VISIBLE`.
+///
+/// Обычное 1-1 сообщение одним пакетом живёт в узкой полосе (потолок —
+/// `ORIGINATOR_WIRE_MAX`), а групповая мета втрое длиннее и в неё физически
+/// не влезает. Значит по одному размеру релей отличает «групповое» от
+/// «переписка», ничего не расшифровывая.
+///
+/// Тест **фиксирует дефект**, а не его отсутствие: позеленевшее «влезло»
+/// здесь означало бы, что мету увели на Resource-over-Link и строку пора
+/// закрывать.
+#[test]
+fn group_meta_is_a_different_size_class_than_ordinary_traffic() {
+    let inv = real_invite();
+    let band = one_to_one_band(&inv);
+    let lo = *band.iter().next().unwrap();
+    let hi = *band.iter().next_back().unwrap();
+    println!("полоса обычного 1-1 одним пакетом: {lo}..={hi} байт");
+
+    for (class, _, wire) in burst_wires(&inv) {
+        println!("{class:>16}: {:>5} байт", wire.len());
+        assert!(
+            !band.contains(&wire.len()),
+            "{class} ({} Б) вдруг попал в полосу 1-1 — если это правда, \
+             GROUP-META-SIZE-CLASS-VISIBLE пора закрывать",
+            wire.len()
+        );
+    }
+
+    let hs = handshake_wires(&inv);
+    let len_of = |name: &str| {
+        hs.iter()
+            .find(|(c, _)| *c == name)
+            .map(|(_, w)| w.len())
+            .expect("класс построен")
+    };
+    let (kp_req_len, kp_resp_len) = (len_of("kp_req"), len_of("kp_resp"));
+    println!("{:>16}: {kp_resp_len:>5} байт", "kp_resp");
+    assert!(
+        !band.contains(&kp_resp_len),
+        "kp_resp ({kp_resp_len} Б) внутри полосы 1-1 — замер устарел"
+    );
+
+    // Контрольная рука полосы: `kp_req` в неё ПОПАДАЕТ. Без этого «всё вне
+    // полосы» могло бы означать просто выдуманно узкую полосу.
+    println!(
+        "{:>16}: {kp_req_len:>5} байт (контроль — внутри полосы)",
+        "kp_req"
+    );
+    assert!(
+        band.contains(&kp_req_len),
+        "контроль полосы провалился: даже kp_req ({kp_req_len} Б) вне \
+         {lo}..={hi} — полоса измерена неверно"
+    );
+}
+
+/// **Замер 3: залп сортирует своих получателей — и по длине, и по ЧИСЛУ
+/// пакетов.** Пин открытой строки `GROUP-BURST-SORTS-RECIPIENTS`.
+///
+/// Это настоящий предмет записи. Целого залпа в mesh'е не видит никто, но
+/// свой кусок видит каждый узел на пути — и кусок сам себя называет: новичку
+/// уезжает ОДИН пакет одной длины, старому члену — ДВА пакета двух других
+/// длин.
+///
+/// Второй различитель замерен отдельно не для полноты: он объясняет, почему
+/// одна набивка до общей длины дефект НЕ закрывает — уравняв длины, она
+/// оставляет счёт пакетов нетронутым (1 против 2).
+#[test]
+fn the_burst_sorts_its_recipients_by_size_and_by_packet_count() {
+    let inv = real_invite();
+    let wires = burst_wires(&inv);
+
+    let mut per_recipient: BTreeMap<[u8; ADDRESS_LEN], Vec<usize>> = BTreeMap::new();
+    for (class, dest, wire) in &wires {
+        println!(
+            "{class:>16} → {}: {:>5} байт",
+            hex::encode(dest),
+            wire.len()
+        );
+        per_recipient.entry(*dest).or_default().push(wire.len());
+    }
+
+    let sizes: BTreeSet<usize> = wires.iter().map(|(_, _, w)| w.len()).collect();
+    assert_eq!(
+        sizes.len(),
+        wires.len(),
+        "длины пакетов залпа перестали различаться ({sizes:?}) — первый из \
+         двух различителей закрыт, поправь GROUP-BURST-SORTS-RECIPIENTS"
+    );
+
+    let counts: BTreeSet<usize> = per_recipient.values().map(|v| v.len()).collect();
+    assert_eq!(
+        counts,
+        BTreeSet::from([1, 2]),
+        "число пакетов на адресата: {counts:?}. Ожидалось 1 у новичка и 2 у \
+         старого члена — если сравнялось, второй различитель закрыт"
+    );
+    assert_eq!(
+        per_recipient
+            .get(&inv.carol_dest)
+            .map(|v| v.len())
+            .expect("новичку залп что-то шлёт"),
+        1,
+        "новичок перестал быть единственным получателем ОДНОГО пакета — \
+         счёт больше не выдаёт его"
+    );
+}
