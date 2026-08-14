@@ -4,9 +4,17 @@
 //! «пришло unverified от X», но не его тело. Защита от content-injection
 //! якобы от контакта (активный MITM до шифрования announce).
 //!
-//! Сценарий: alice шлёт LXMF ноде Bob, но Bob НЕ знает alice (alice'а в
-//! `PathTable` нет) ⇒ `source_pub.is_none()` ⇒ `verified=false`. Без SEC-5
-//! fix content ушёл бы наверх.
+//! Сценарий: у ноды ЕСТЬ проверенный ключ на адрес отправителя, но подпись
+//! пришедшего сообщения к нему не сходится ⇒ `verified=false`. Без SEC-5 fix
+//! content ушёл бы наверх.
+//!
+//! `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: раньше сцена собиралась ПУСТОЙ
+//! `PathTable` — «отправителя не знаем вовсе». Этот случай до SEC-5 больше не
+//! доходит: непроверяемого отправителя приём **придерживает** до привязки
+//! (`handlers.rs`, ветка `needs_bundle`), иначе групповое сообщение
+//! уничтожалось молча — замер 3 срыва из 20. Предмет теста от этого не
+//! сдвинулся, а стал точнее: SEC-5 защищает от content-injection якобы от
+//! контакта, то есть ровно от случая «ключ у нас есть, подпись чужая».
 
 use min_crypto::encrypt as identity_encrypt;
 use min_identity::ADDRESS_LEN;
@@ -43,10 +51,26 @@ fn unverified_lxmf_strips_content_and_attachments() {
     let node = PrivateIdentity::generate();
     let node_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
 
-    // Alice сгенерирована, НО в PathTable не положена ⇒ source_pub=None ⇒
-    // verified=false (для verified=true путь сравнения см. recipient_lxmf_*
-    // тесты в propagation_node.rs).
+    // Alice подписывает сообщение, а в PathTable на ЕЁ адресе лежит проверенный
+    // ключ mallory — состояние «ключ на этот адрес у нас есть, подпись к нему
+    // не сходится». Это и есть подделка под контакт (для verified=true путь
+    // сравнения см. recipient_lxmf_* тесты в propagation_node.rs).
     let alice = PrivateIdentity::generate();
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+    let mallory = PrivateIdentity::generate();
+    let mut table = PathTable::new();
+    table.record(
+        &min_packet::AnnouncePacket::build(&alice, &alice_lxmf, [0x42; 10], b""),
+        mallory.public(),
+    );
+    assert!(
+        table
+            .get(&alice_lxmf.hash)
+            .is_some_and(|e| e.public_identity.is_pq_bound()),
+        "заготовка теста: ключ обязан быть привязанным, иначе сработает \
+         удержание, а не SEC-5"
+    );
+
     let raw = min_lxmf::build_with_ttl(
         &alice,
         node_lxmf.hash,
@@ -62,14 +86,14 @@ fn unverified_lxmf_strips_content_and_attachments() {
         &node,
         &node_lxmf.hash,
         None, // delivery-dest, не propagation
-        &PathTable::new(),
+        &table,
         Some(&store),
         true, // FT-net4: background_delivery (store не залочен в тесте)
         &no_stamp_gate(),
     );
 
     let lxmf = out.lxmf.expect("LxmfOutcome эмитится и для unverified");
-    assert!(!lxmf.verified, "PathTable пуст ⇒ verified=false");
+    assert!(!lxmf.verified, "подпись не сходится с ключом ⇒ verified=false");
     // Metadata сохранены (caller-aware что пришло от X). source_hash =
     // delivery-dest отправителя (python-LXMF compat), не identity-hash.
     assert_eq!(

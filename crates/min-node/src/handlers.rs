@@ -474,12 +474,26 @@ pub fn handle_incoming_data(
     // отправителю УЖЕ ушёл, то есть он считает доставленным то, что мы
     // выбросили. Поэтому выходим до любых побочных эффектов: без proof'а
     // отправитель повторит, а к повтору бандл будет подтянут.
-    if !verified && source_pub.as_ref().is_some_and(|p| !p.is_pq_bound()) {
+    //
+    // `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: условие покрывает и третий случай —
+    // отправителя, которого мы не знаем ВОВСЕ. Раньше он единственный шёл
+    // дальше, и там его добивал SEC-5: `LxmfOutcome::from_parsed` при
+    // `verified = false` обнуляет все поля, включая `group_msg`, — а у
+    // группового fan-out'а повтора нет, так что сообщение исчезало навсегда,
+    // причём с уже отправленным proof'ом. Порядок «пакет от соседа приехал
+    // раньше визитки его автора» в mesh'е обычный, а не краевой: замер на
+    // `group_member_relay_offline_owner` давал 3 срыва из 20.
+    //
+    // Проверенная подделка (`source_pub` привязан, подпись не сошлась) сюда НЕ
+    // попадает — иначе очередь придержанных набивалась бы чужим мусором.
+    if !verified && !source_pub.as_ref().is_some_and(|p| p.is_pq_bound()) {
         out.proofs.clear();
         out.needs_bundle = Some((lxmf.source_hash, plaintext.clone()));
         tracing::debug!(
             source = %hex::encode(lxmf.source_hash),
-            "A5: отправитель известен только core-only — тянем бандл, сообщение не принимаем"
+            known = source_pub.is_some(),
+            "A5: отправитель непроверяем (не знаем вовсе либо core-only) — \
+             сообщение придержано до привязки"
         );
         return out;
     }
@@ -1567,13 +1581,26 @@ mod envelope_prefix_collision_tests {
             "заготовка теста: пакет обязан выглядеть конвертом"
         );
 
+        // `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: визитка Alice кладётся в таблицу
+        // ЯВНО. Раньше здесь стояла пустая `PathTable`, и тест проходил только
+        // потому, что сообщение от неизвестного отправителя шло дальше (с
+        // обнулённым SEC-5 телом). Предмет теста — коллизия первого байта, а не
+        // приём от незнакомца, поэтому сцена собирается той же, какой её видит
+        // узел на практике: автор известен и проверяем.
+        let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let mut table = PathTable::new();
+        table.record(
+            &min_packet::AnnouncePacket::build(&alice, &alice_lxmf, [0x11; 10], b""),
+            alice.public(),
+        );
+
         let out = handle_incoming_data(
             Clock::real(),
             &data,
             &bob,
             &bob_lxmf.hash,
             None,
-            &PathTable::new(),
+            &table,
             Some(&store),
             true,
             &no_stamp_gate(),
@@ -1589,6 +1616,73 @@ mod envelope_prefix_collision_tests {
                 .hash
         );
         assert_eq!(lxmf.timestamp, 1700.0);
+    }
+}
+
+#[cfg(test)]
+mod unknown_source_tests {
+    //! `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: отправитель, которого мы ещё НЕ
+    //! знаем вовсе (в `path_table` записи нет), — третий случай приёма, и до
+    //! этой правки единственный, у которого не было ни удержания, ни повтора.
+    //!
+    //! Два соседних случая разобраны: знаем и проверили ⇒ принимаем; знаем
+    //! только по слим-визитке ⇒ [`DataOutcome::needs_bundle`], сообщение ждёт
+    //! привязки и разбирается заново. А «не знаем совсем» проваливалось в
+    //! `verified = false`, где `LxmfOutcome::from_parsed` обнуляет ВСЕ поля —
+    //! включая `group_msg`. Групповое сообщение исчезало молча, повтора у
+    //! оппортунистического fan-out'а нет, и отправителю при этом уже уходил
+    //! proof: потеря выглядела доставкой.
+    //!
+    //! Порядок событий в mesh'е делает это обычным, а не краевым: пакет
+    //! приходит по TCP/BLE от соседа сразу, а визитка отправителя — своим
+    //! тиком (до секунды позже). Замер на `group_member_relay_offline_owner`:
+    //! 3 срыва из 20 прогонов до правки.
+    use super::*;
+    use min_identity::{Destination, PrivateIdentity};
+
+    #[test]
+    fn group_app_msg_from_unknown_source_is_held_not_destroyed() {
+        let sender = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
+
+        let group_id = [0x5au8; 16];
+        let ciphertext = vec![0xC1u8; 64];
+        let wire =
+            min_lxmf::build_mls_app_msg(&sender, my_lxmf.hash, 1700.0, &group_id, &ciphertext);
+        let token = min_crypto::encrypt(&me.public(), &wire);
+        let data = min_packet::DataPacket::new(my_lxmf.hash, token, min_packet::CONTEXT_NONE);
+
+        // Ключевое условие сцены: таблица путей ПУСТА — визитка отправителя
+        // ещё не доехала.
+        let out = handle_incoming_data(
+            Clock::real(),
+            &data,
+            &me,
+            &my_lxmf.hash,
+            None,
+            &PathTable::new(),
+            Some(&store),
+            true,
+            &no_stamp_gate(),
+        );
+
+        assert!(
+            out.needs_bundle.is_some(),
+            "сообщение от неизвестного отправителя обязано быть придержано до \
+             привязки, а не разобрано наполовину"
+        );
+        assert!(
+            out.proofs.is_empty(),
+            "подтверждать приём того, что мы не приняли, значит показать \
+             отправителю доставку вместо потери"
+        );
+        assert!(
+            out.lxmf.is_none(),
+            "наверх не уходит пустышка: все поля всё равно были бы обнулены \
+             SEC-5, а group_msg — потерян"
+        );
     }
 }
 
