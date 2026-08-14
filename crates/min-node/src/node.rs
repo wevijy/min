@@ -293,19 +293,6 @@ const RATCHET_LINK_TTL_BASE: Duration = Duration::from_secs(10);
 /// (сторожит `same_hops_gap_is_under_shortest_retransmit`).
 const LR_ANNOUNCE_RESEND_MIN_GAP: Duration = Duration::from_millis(600);
 
-/// ANNOUNCE-A5: сколько отправителей одновременно могут ждать своего бандла.
-/// Каждая запись — один расшифрованный LXMF (единицы КБ).
-///
-/// `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: прежде здесь стояло «попасть в неё
-/// может только тот, чей адрес мы уже знаем из визитки». Это больше не так —
-/// ждать привязки стал и отправитель, не известный вовсе, иначе его сообщение
-/// уничтожалось молча. Заполнить карту теперь можно без предварительной
-/// визитки, поэтому потолок — единственная граница: 64 записи, вставка при
-/// заполнении ОТКАЗЫВАЕТ (не вытесняет), так что уже принятые в ожидание
-/// сообщения поток незнакомцев не уничтожает, а под потоком поведение
-/// вырождается ровно в прежнее — «не приняли».
-const MAX_AWAITING_SENDER_BUNDLE: usize = 64;
-
 /// ANNOUNCE-A5: сколько оппортунистических отправок держим на одного адресата,
 /// пока тянется его бандл. Первый контакт — это единицы сообщений (kp_req,
 /// Welcome, первое app-сообщение группы); потолок нужен, чтобы очередь не
@@ -321,6 +308,20 @@ const MAX_BLOCKED_SENDS_PER_PEER: usize = 8;
 /// поэтому 64 — это «две крупные группы разом», с запасом над замеренным
 /// потолком Welcome'а (~32 члена, `GROUP-WIRE-RESOURCE-CUT`).
 const MAX_BLOCKED_SEND_PEERS: usize = 64;
+
+/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: сколько ждём бандл адресата, прежде чем
+/// признать придержанные ему отправки потерянными.
+///
+/// Потеря пути карту уже чистит (`PqReadiness::Unknown` в
+/// [`drive_blocked_sends`]), а вот «путь есть, а бандла нет» не кончалось
+/// никогда: подтяжка умирает по `PQ_BUNDLE_PULL_TTL` (30 с) и тут же
+/// запускается снова — и так до конца процесса, за счёт эфира.
+///
+/// Величина взята у той работы, ради которой очередь и существует: первый
+/// контакт живёт `PENDING_INVITE_TTL_MS` (1 ч), после чего приглашение
+/// объявляется несостоявшимся. Очередь не должна переживать то, что она несёт.
+const BLOCKED_SEND_TTL: Duration =
+    Duration::from_millis(crate::group_session::PENDING_INVITE_TTL_MS as u64);
 
 /// `QUEUE-3`: сколько адресатов держим в быстрой RAM-очереди 1-1, ждущей
 /// Established-сессии.
@@ -2535,6 +2536,27 @@ pub struct Metrics {
     /// `remove` молча. Считается ЧИСЛО ВЫБРОШЕННЫХ ОТПРАВОК, а не число
     /// пиров — иначе «потеряли одну» и «потеряли восемь» снова слились бы.
     pub opportunistic_dropped_no_path: AtomicU64,
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: очередь придержанных отправок выброшена
+    /// по сроку годности — пир известен, но бандла так и не дал.
+    ///
+    /// Отдельно от [`Self::opportunistic_dropped_no_path`] намеренно: «путь
+    /// пропал» лечится маршрутом, «пир не отдаёт бандл» — самим пиром, и одним
+    /// счётчиком они неразличимы.
+    pub opportunistic_dropped_expired: AtomicU64,
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее НЕ придержано, потому что у
+    /// этого отправителя уже полная очередь (`MAX_HELD_PER_SENDER`).
+    pub held_inbound_refused_depth: AtomicU64,
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее НЕ придержано, потому что карта
+    /// держит уже `MAX_HELD_SENDERS` отправителей, а этот — новый.
+    ///
+    /// Причины разделены с [`Self::held_inbound_refused_depth`] по той же
+    /// причине, по которой они разделены у отправки: одна значит «этот
+    /// собеседник шумит», другая — «приём захлебнулся незнакомцами».
+    pub held_inbound_refused_senders: AtomicU64,
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: придержанные входящие, выброшенные по
+    /// сроку годности (`HELD_INBOUND_TTL`) — визитка отправителя так и не
+    /// приехала. Считаются СООБЩЕНИЯ, не отправители.
+    pub held_inbound_expired: AtomicU64,
     /// `QUEUE-2`: зеркало [`Transport::dropped_frames`] — кадры, отброшенные
     /// транспортами на переполненных очередях, суммарно за жизнь узла.
     ///
@@ -2622,6 +2644,12 @@ impl Metrics {
             opportunistic_dropped_no_path: self
                 .opportunistic_dropped_no_path
                 .load(Ordering::Relaxed),
+            opportunistic_dropped_expired: self
+                .opportunistic_dropped_expired
+                .load(Ordering::Relaxed),
+            held_inbound_refused_depth: self.held_inbound_refused_depth.load(Ordering::Relaxed),
+            held_inbound_refused_senders: self.held_inbound_refused_senders.load(Ordering::Relaxed),
+            held_inbound_expired: self.held_inbound_expired.load(Ordering::Relaxed),
             transport_dropped_frames: self.transport_dropped_frames.load(Ordering::Relaxed),
             pending_secure_send_evicted: self.pending_secure_send_evicted.load(Ordering::Relaxed),
             responder_links_evicted: self.responder_links_evicted.load(Ordering::Relaxed),
@@ -2678,6 +2706,11 @@ pub struct MetricsSnapshot {
     pub opportunistic_dropped_overflow: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).
+    pub opportunistic_dropped_expired: u64,
+    pub held_inbound_refused_depth: u64,
+    pub held_inbound_refused_senders: u64,
+    pub held_inbound_expired: u64,
     /// `QUEUE-2` (см. одноимённое поле [`Metrics`]).
     pub transport_dropped_frames: u64,
     /// `QUEUE-3` (см. одноимённое поле [`Metrics`]).
@@ -2977,6 +3010,42 @@ impl EventSink {
         }
         self.metrics
             .opportunistic_dropped_no_path
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: очередь придержанных отправок выброшена
+    /// по сроку годности. `count` — сколько отправок в ней лежало.
+    pub fn note_opportunistic_dropped_expired(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .opportunistic_dropped_expired
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее не удалось придержать.
+    pub fn note_held_inbound_refused(&self, outcome: crate::held_inbound::HoldOutcome) {
+        let counter = match outcome {
+            crate::held_inbound::HoldOutcome::Held => return,
+            crate::held_inbound::HoldOutcome::RefusedDepth => {
+                &self.metrics.held_inbound_refused_depth
+            }
+            crate::held_inbound::HoldOutcome::RefusedSenders => {
+                &self.metrics.held_inbound_refused_senders
+            }
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: придержанные входящие выброшены по сроку
+    /// годности. `count` — СООБЩЕНИЯ, не отправители.
+    pub fn note_held_inbound_expired(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .held_inbound_expired
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 }
@@ -3286,14 +3355,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // обе фазы (ждём LP → ждём Resource): снаружи это одна операция «получить
     // PQ-ключи пира», и её исход тоже один.
     let mut bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull> = HashMap::new();
-    // ANNOUNCE-A5: расшифрованный LXMF от отправителя, чью личность ещё нечем
-    // проверить, — ждёт его PQ-бандла. Один слот на адрес (свежий вытесняет
-    // старый) и потолок на карту: это буфер первого контакта, а не очередь.
-    let mut awaiting_sender_bundle: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
+    // ANNOUNCE-A5: расшифрованные LXMF от отправителей, чью личность ещё нечем
+    // проверить, — ждут их PQ-бандлов. Границы карты (глубина, число
+    // отправителей, срок годности) названы и наблюдаемы — см.
+    // `crate::held_inbound`.
+    let mut awaiting_sender_bundle = crate::held_inbound::HeldInbound::default();
     // ANNOUNCE-A5: оппортунистические отправки, придержанные до подтяжки
     // бандла адресата (шифровать нечем — ключ конверта солится адресом).
     // Разбирается на `PqBundleBound`.
     let mut blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: когда по каждому адресату впервые
+    // придержали. Отдельная карта, а не поле в `blocked_sends`: тип очереди
+    // проходит через полтора десятка сигнатур, и ради одной метки времени
+    // трогать их все — цена без содержания. Ведёт её один
+    // `drive_blocked_sends`, которому и без того видно всё множество ключей.
+    let mut blocked_since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> = HashMap::new();
     // ANNOUNCE-A3b (сторона отвечающего): на каких Link'ах бандл уже отдан.
     // Повтор запроса на том же Link'е — идемпотентный no-op, а не вторая
     // передача 6.9 КБ: потерю чинит ARQ самого Resource'а, а не повторный
@@ -3801,6 +3877,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     &mut store,
                                                     &transport,
                                                     &events_tx,
+                                                    &mut blocked_since,
+                                                    tokio::time::Instant::now(),
                                                 )
                                                 .await;
                                             }
@@ -4156,6 +4234,24 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             reason: "bundle pull timeout".to_string(),
                                                         });
                                                     }
+                                                }
+                                                // `A5-OPPORTUNISTIC-HOLD-LIMITS`: двигатель
+                                                // придержанных ВХОДЯЩИХ. Живёт в этом же тике, а не
+                                                // в своём: он догоняет чужую привязку и ждёт чужую
+                                                // визитку — обе приходят по эфиру, и полсекунды
+                                                // задержки против них ничего не значат. Своего
+                                                // арма не завожу намеренно: в покое карта пуста, а
+                                                // лишний таймер будит узел.
+                                                if !awaiting_sender_bundle.is_empty() {
+                                                    drive_held_inbound(
+                                clock,
+                                                        &mut awaiting_sender_bundle,
+                                                        &me, &path_table, &mut store, &transport,
+                                                        &events_tx, &mut group_registry,
+                                                        &mut blocked_sends, &mut bundle_pulls,
+                                                        background_delivery, now,
+                                                    )
+                                                    .await;
                                                 }
                                                 // SIM-FIND-13-S3: повтор ЗАПРОСА бандла с тем же
                                                 // backoff'ом, что у LR. Запрос — 26 Б в одном
@@ -5950,46 +6046,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                         // сообщение от каждого
                                                                                         // нового собеседника
                                                                                         // терялось бы навсегда.
-                                                                                        if let Some(wire) =
-                                                                                            awaiting_sender_bundle.remove(&peer)
-                                                                                        {
-                                                                                            if let Some(lxmf) =
-                                                                                                crate::handlers::ingest_link_lxmf(
-                                                                                                    clock, &wire, &path_table,
-                                                                                                    Some(&store), &me,
-                                                                                                    background_delivery, None,
-                                                                                                )
-                                                                                            {
-                                                                                                let relay_pkts =
-                                                                                                    prepare_relay_packets(
-                                                                                                        clock, &lxmf, &store, &me,
-                                                                                                    );
-                                                                                                let consumed =
-                                                                                                    handle_incoming_group_meta(
-                                                                                                        clock, &events_tx,
-                                                                                                        &mut store, &me,
-                                                                                                        &transport, &path_table,
-                                                                                                        &mut group_registry,
-                                                                                                        &lxmf,
-                                                                                                        &mut blocked_sends,
-                                                                                                    )
-                                                                                                    .await;
-                                                                                                if !consumed {
-                                                                                                    emit_lxmf_or_apply_receipt(
-                                                                                                        clock, &events_tx,
-                                                                                                        &store, &me, lxmf,
-                                                                                                    );
-                                                                                                }
-                                                                                                broadcast_relay_packets(
-                                                                                                    relay_pkts, &transport,
-                                                                                                )
-                                                                                                .await;
-                                                                                                info!(
-                                                                                                    peer = %hex::encode(peer),
-                                                                                                    "A5: придержанное сообщение разобрано после привязки"
-                                                                                                );
-                                                                                            }
-                                                                                        }
+                                                                                        replay_held_inbound(
+                                                                                            clock, peer,
+                                                                                            awaiting_sender_bundle
+                                                                                                .take(&peer),
+                                                                                            &me, &path_table,
+                                                                                            &mut store, &transport,
+                                                                                            &events_tx,
+                                                                                            &mut group_registry,
+                                                                                            &mut blocked_sends,
+                                                                                            background_delivery,
+                                                                                        )
+                                                                                        .await;
                                                                                     }
                                                                                     Err(e) => {
                                                                                         warn!(
@@ -6229,6 +6297,31 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     rhash_hex,
                                                                                 )
                                                                             {
+                                                                                // `A5-OPPORTUNISTIC-HOLD-LIMITS`:
+                                                                                // отправителя нечем проверить —
+                                                                                // придерживаем ровно так же, как
+                                                                                // одиночный пакет. Наверх этот
+                                                                                // исход не отдаём: тело у него
+                                                                                // срезано SEC-5, и пользователь
+                                                                                // увидел бы пустой пузырь.
+                                                                                if lxmf.needs_bundle {
+                                                                                    let held = awaiting_sender_bundle.hold(
+                                                                                        lxmf.source_hash,
+                                                                                        lxmf_bytes.clone(),
+                                                                                        tokio::time::Instant::now(),
+                                                                                    );
+                                                                                    if held != crate::held_inbound::HoldOutcome::Held {
+                                                                                        if let Some(sink) = &events_tx {
+                                                                                            sink.note_held_inbound_refused(held);
+                                                                                        }
+                                                                                        warn!(
+                                                                                            source = %hex::encode(lxmf.source_hash),
+                                                                                            ?held,
+                                                                                            "A5-HOLD: Resource-over-Link НЕ придержан — \
+                                                                                             сообщение ПОТЕРЯНО"
+                                                                                        );
+                                                                                    }
+                                                                                } else {
                                                                                 let relay_pkts =
                                                                                     prepare_relay_packets(clock, &lxmf, &store, &me);
                                                                                 let consumed = handle_incoming_group_meta(
@@ -6264,6 +6357,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                                     relay_pkts, &transport,
                                                                                 )
                                                                                 .await;
+                                                                                }
                                                                             }
                                                                             }
                                                                             }
@@ -6657,13 +6751,27 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     // core-only есть адрес и ключ ядра, у
                                                                     // незнакомца нет ни того, ни другого —
                                                                     // `pq_readiness` отдаёт `Unknown`, и запись
-                                                                    // ждёт его визитки (тик ≤ секунды).
+                                                                    // ждёт его визитки. Дождаться её и запустить
+                                                                    // подтяжку — работа `drive_held_inbound`:
+                                                                    // здесь попытка ОДНА, и для незнакомца она
+                                                                    // заведомо пустая.
                                                                     if let Some((src, wire)) = outcome.needs_bundle {
-                                                                        if awaiting_sender_bundle.len()
-                                                                            < MAX_AWAITING_SENDER_BUNDLE
-                                                                            || awaiting_sender_bundle.contains_key(&src)
-                                                                        {
-                                                                            awaiting_sender_bundle.insert(src, wire);
+                                                                        let held = awaiting_sender_bundle.hold(
+                                                                            src, wire,
+                                                                            tokio::time::Instant::now(),
+                                                                        );
+                                                                        if held != crate::held_inbound::HoldOutcome::Held {
+                                                                            if let Some(sink) = &events_tx {
+                                                                                sink.note_held_inbound_refused(held);
+                                                                            }
+                                                                            warn!(
+                                                                                source = %hex::encode(src),
+                                                                                ?held,
+                                                                                senders = awaiting_sender_bundle.len(),
+                                                                                "A5-HOLD: входящее НЕ придержано — \
+                                                                                 сообщение ПОТЕРЯНО (повтора у этого \
+                                                                                 потока нет)"
+                                                                            );
                                                                         }
                                                                         if let PqReadiness::NeedsBundle(core_pub) =
                                                                             pq_readiness(&src, &path_table, &store)
@@ -13523,6 +13631,19 @@ async fn ingest_secure_app_body<T: Transport>(
     ) else {
         return;
     };
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: на secure-пути этого быть не должно —
+    // сессия поднимается только после привязки пира (A4), — но «не должно»
+    // и «не бывает» это разные утверждения. Наверх непроверяемый исход не
+    // отдаём (пустой пузырь), и молча не роняем: если сюда дошло, сломан
+    // инвариант, а не сообщение.
+    if lxmf.needs_bundle {
+        warn!(
+            peer = %hex::encode(peer_dest),
+            "A5-HOLD: secure-путь отдал непроверяемого отправителя — \
+             инвариант A4 нарушен, сообщение НЕ принято"
+        );
+        return;
+    }
     // MSGR-DELIVERY (SIM-FIND-8): сообщение легло на диск (inbox либо
     // sealed-спул при запертом DEK) ⇒ подтверждаем. Условия: тело непустое
     // (meta — read/react/typing — в очереди отправителя не лежат), подпись
@@ -14021,6 +14142,164 @@ async fn replay_outbox_at_startup<T: Transport>(
     }
 }
 
+/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: разобрать заново всё, что придерживалось до
+/// привязки `peer`.
+///
+/// Хвост разбора тот же, что у обычного приёма, и он вынесен ровно по той же
+/// причине, что и [`ingest_secure_app_body`]: вторая инлайн-копия разошлась бы
+/// с первой на ближайшей правке, и разошлась бы молча. Вызывающих двое —
+/// привязка по событию и двигатель, который догоняет привязку, случившуюся
+/// без него.
+#[allow(clippy::too_many_arguments)]
+async fn replay_held_inbound<T: Transport>(
+    clock: Clock,
+    peer: [u8; ADDRESS_LEN],
+    wires: Vec<Vec<u8>>,
+    me: &PrivateIdentity,
+    path_table: &PathTable,
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    background_delivery: bool,
+) {
+    if wires.is_empty() {
+        return;
+    }
+    let total = wires.len();
+    let mut parsed = 0usize;
+    for wire in wires {
+        let Some(lxmf) = crate::handlers::ingest_link_lxmf(
+            clock,
+            &wire,
+            path_table,
+            Some(store),
+            me,
+            background_delivery,
+            None,
+        ) else {
+            continue;
+        };
+        // Привязка была — и всё-таки не проверяется. Значит бандл принадлежал
+        // не тому, кто это письмо подписал. Наверх не отдаём (это был бы
+        // пустой пузырь) и обратно в очередь НЕ кладём: там оно ждало бы
+        // привязки, которая уже случилась.
+        if lxmf.needs_bundle {
+            warn!(
+                peer = %hex::encode(peer),
+                "A5: придержанное так и не проверяется после привязки — НЕ принято"
+            );
+            continue;
+        }
+        parsed += 1;
+        let relay_pkts = prepare_relay_packets(clock, &lxmf, store, me);
+        let consumed = handle_incoming_group_meta(
+            clock,
+            events_tx,
+            store,
+            me,
+            transport,
+            path_table,
+            group_registry,
+            &lxmf,
+            blocked_sends,
+        )
+        .await;
+        if !consumed {
+            emit_lxmf_or_apply_receipt(clock, events_tx, store, me, lxmf);
+        }
+        broadcast_relay_packets(relay_pkts, transport).await;
+    }
+    info!(
+        peer = %hex::encode(peer),
+        total,
+        parsed,
+        "A5: придержанное разобрано после привязки"
+    );
+}
+
+/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: двигатель очереди придержанных ВХОДЯЩИХ.
+///
+/// Симметричен [`drive_blocked_sends`], и его отсутствие было дырой ровно в том
+/// месте, ради которого очередь и заводилась. Придержать входящее приём стал и
+/// от отправителя, не известного ВОВСЕ (`A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`), —
+/// а подтянуть его бандл в тот момент было НЕ С ЧЕГО: `pq_readiness` отдаёт
+/// `Unknown`, пока нет ни адреса, ни core-ключа. Попытка подтяжки стояла
+/// одна-единственная, на месте приёма, и для этого случая она заведомо пустая:
+/// пришедшая позже визитка отправителя ничего не запускала, и сообщение лежало
+/// до конца процесса.
+///
+/// Три исхода — те же три, что у отправки, и по той же причине: `Bound`
+/// означает, что событие привязки уже прошло мимо нас (пир мог привязаться по
+/// чужому поводу), и ждать его второй раз нечего.
+#[allow(clippy::too_many_arguments)]
+async fn drive_held_inbound<T: Transport>(
+    clock: Clock,
+    held: &mut crate::held_inbound::HeldInbound,
+    me: &PrivateIdentity,
+    path_table: &PathTable,
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    background_delivery: bool,
+    now: tokio::time::Instant,
+) {
+    // Срок годности — первым: разбирать то, что уже никого не дождётся, смысла
+    // нет, а слот освободить надо.
+    for (peer, dropped) in held.expire(now, crate::held_inbound::HELD_INBOUND_TTL) {
+        if let Some(sink) = events_tx {
+            sink.note_held_inbound_expired(dropped);
+        }
+        warn!(
+            source = %hex::encode(peer),
+            dropped,
+            "A5-HOLD: визитка отправителя так и не приехала — придержанное ПОТЕРЯНО"
+        );
+    }
+    for peer in held.senders() {
+        match pq_readiness(&peer, path_table, store) {
+            PqReadiness::Bound(_) => {
+                replay_held_inbound(
+                    clock,
+                    peer,
+                    held.take(&peer),
+                    me,
+                    path_table,
+                    store,
+                    transport,
+                    events_tx,
+                    group_registry,
+                    blocked_sends,
+                    background_delivery,
+                )
+                .await;
+            }
+            PqReadiness::NeedsBundle(core_pub) => {
+                // Входящее письмо: нужна подпись отправителя, а не его пре-ключ
+                // (`BUNDLE-B-LAZY-PULL`) — намерение отмечаем как `ToVerify`.
+                let noted = note_prekey_intent(store, peer, PullIntent::ToVerify);
+                initiate_bundle_pull(
+                    peer,
+                    core_pub,
+                    PqBundleWant::Verify,
+                    noted,
+                    transport,
+                    bundle_pulls,
+                    events_tx,
+                )
+                .await;
+            }
+            // О пире по-прежнему не известно ничего — тянуть не с чего, ждём
+            // визитку до срока годности.
+            PqReadiness::Unknown => {}
+        }
+    }
+}
+
 /// `A5-PULL-STARTS-ON-A-TIMER`: есть ли придержанный адресат, по которому
 /// подтяжка ещё НЕ идёт.
 ///
@@ -14054,6 +14333,7 @@ fn blocked_send_needs_pull(
 /// миллисекунды: в приложении столько же ждало каждое первое сообщение новому
 /// собеседнику. Теперь двигатель свой и быстрый, а частота повтора `kp_req`
 /// осталась прежней.
+#[allow(clippy::too_many_arguments)]
 async fn drive_blocked_sends<T: Transport>(
     blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
@@ -14062,7 +14342,41 @@ async fn drive_blocked_sends<T: Transport>(
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: когда по каждому адресату впервые
+    // придержали. Ведётся ЗДЕСЬ, потому что это единственное место, которому
+    // видно всё множество ключей разом: постановка в очередь живёт в
+    // `send_opportunistic`, у неё карты времён нет и протаскивать её через
+    // четыре десятка вызовов не за что.
+    blocked_since: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+    now: tokio::time::Instant,
 ) {
+    // Метки заводим до обхода, снимаем — после: ключ, ушедший из очереди на
+    // этом же проходе, не должен оставить за собой вечную метку.
+    for peer in blocked_sends.keys() {
+        blocked_since.entry(*peer).or_insert(now);
+    }
+    // Срок годности: пир известен, а бандла нет и нет. Отдельная ветка от
+    // `Unknown` ниже намеренно — там «пути не стало», здесь «пир не отдаёт
+    // ключи», и лечится это разным.
+    for peer in blocked_sends.keys().copied().collect::<Vec<_>>() {
+        let expired = blocked_since
+            .get(&peer)
+            .is_some_and(|since| now.saturating_duration_since(*since) >= BLOCKED_SEND_TTL);
+        if !expired {
+            continue;
+        }
+        let dropped = blocked_sends.remove(&peer).map(|q| q.len()).unwrap_or(0);
+        if dropped > 0 {
+            if let Some(sink) = events_tx {
+                sink.note_opportunistic_dropped_expired(dropped);
+            }
+            tracing::warn!(
+                dest_hash = %hex::encode(peer),
+                dropped,
+                "A5-HOLD: бандл адресата так и не приехал — придержанные отправки ПОТЕРЯНЫ"
+            );
+        }
+    }
     for peer in blocked_sends.keys().copied().collect::<Vec<_>>() {
         match pq_readiness(&peer, path_table, store) {
             PqReadiness::NeedsBundle(core_pub) => {
@@ -14118,6 +14432,8 @@ async fn drive_blocked_sends<T: Transport>(
             }
         }
     }
+    // Метка живёт ровно столько же, сколько очередь, которую она датирует.
+    blocked_since.retain(|peer, _| blocked_sends.contains_key(peer));
 }
 
 /// REFACTOR-2: best-effort opportunistic LXMF hint send. Encrypts the already
@@ -14454,6 +14770,8 @@ mod queue1_blocked_send_drops {
             &mut store,
             &t,
             &events_tx,
+            &mut HashMap::new(),
+            tokio::time::Instant::now(),
         )
         .await;
 
@@ -14526,11 +14844,100 @@ mod queue1_blocked_send_drops {
             &mut store,
             &NullTransport,
             &events_tx,
+            &mut HashMap::new(),
+            tokio::time::Instant::now(),
         )
         .await;
 
         assert!(blocked.is_empty());
         assert_eq!(metrics.snapshot().opportunistic_dropped_no_path, 0);
+    }
+
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: пир известен, а бандла нет и нет.
+    /// Раньше эта очередь не кончалась никогда: подтяжка умирала по
+    /// `PQ_BUNDLE_PULL_TTL` и тут же запускалась снова, до конца процесса.
+    ///
+    /// Рука до срока годности — контрольная: без неё «очередь снята по TTL»
+    /// было бы неотличимо от «снята вообще любым проходом двигателя».
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_whose_peer_never_binds_expires_and_says_so() {
+        let (dest, peer) = core_only_peer();
+        let (events_tx, metrics) = sink_with_metrics();
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        let t = NullTransport;
+        for i in 0..3u8 {
+            send_opportunistic(&t, dest, &peer, &[i; 32], &mut blocked, &events_tx).await;
+        }
+
+        // Пир известен по core-ключам — то есть НЕ `Unknown`: путь на месте,
+        // не приезжает именно бандл.
+        let mut path_table = PathTable::new();
+        path_table.record(
+            &min_packet::AnnouncePacket {
+                destination_hash: dest,
+                public_key: [0u8; 64],
+                name_hash: [0u8; 10],
+                random_hash: [0u8; 10],
+                signature: [0u8; 64],
+                app_data: Vec::new(),
+                hops: 0,
+                transport_id: None,
+                is_path_response: false,
+            },
+            peer.clone(),
+        );
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut bundle_pulls = HashMap::new();
+        let mut since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> = HashMap::new();
+        let t0 = tokio::time::Instant::now();
+        use super::BLOCKED_SEND_TTL;
+        use std::time::Duration;
+
+        // Первый проход датирует очередь; последний перед сроком — контрольная
+        // рука, без неё «снято по сроку» неотличимо от «снято любым проходом».
+        for at in [t0, t0 + BLOCKED_SEND_TTL - Duration::from_secs(1)] {
+            drive_blocked_sends(
+                &mut blocked,
+                &mut bundle_pulls,
+                &path_table,
+                &mut store,
+                &t,
+                &events_tx,
+                &mut since,
+                at,
+            )
+            .await;
+            assert_eq!(
+                blocked.get(&dest).map(Vec::len),
+                Some(3),
+                "до срока годности очередь обязана лежать на месте"
+            );
+            assert_eq!(metrics.snapshot().opportunistic_dropped_expired, 0);
+        }
+
+        drive_blocked_sends(
+            &mut blocked,
+            &mut bundle_pulls,
+            &path_table,
+            &mut store,
+            &t,
+            &events_tx,
+            &mut since,
+            t0 + BLOCKED_SEND_TTL,
+        )
+        .await;
+        assert!(blocked.is_empty(), "по сроку годности очередь снята");
+        assert_eq!(
+            metrics.snapshot().opportunistic_dropped_expired,
+            3,
+            "считаются ОТПРАВКИ, а не пиры"
+        );
+        assert_eq!(
+            metrics.snapshot().opportunistic_dropped_no_path,
+            0,
+            "причина не должна утечь в счётчик потери пути: это разные болезни"
+        );
+        assert!(since.is_empty(), "метка не переживает очередь");
     }
 
     // ---- `QUEUE-3`: потолки быстрой очереди 1-1 (единственная карта узла,
@@ -14859,6 +15266,7 @@ mod tests {
             title: Vec::new(),
             content: content.to_vec(),
             verified: true,
+            needs_bundle: false,
             reply_quote: None,
             delivery_ack: None,
             image: None,
@@ -15045,6 +15453,7 @@ mod tests {
             title: Vec::new(),
             content: Vec::new(),
             verified,
+            needs_bundle: false,
             reply_quote: None,
             delivery_ack: None,
             image: None,
@@ -15092,6 +15501,7 @@ mod tests {
             title: Vec::new(),
             content: Vec::new(),
             verified: true,
+            needs_bundle: false,
             reply_quote: None,
             delivery_ack: None,
             image: None,

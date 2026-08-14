@@ -13,6 +13,7 @@ pub mod config;
 pub mod events;
 pub mod group_session;
 pub mod handlers;
+pub mod held_inbound;
 pub mod link_budget;
 pub mod link_initiator;
 pub mod link_restore;

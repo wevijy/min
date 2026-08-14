@@ -724,6 +724,32 @@ pub fn ingest_link_lxmf(
         None => false,
     };
 
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`, смежная половина: то же правило, что у
+    // одиночного пакета (`handle_incoming_data`), третьей точкой входа.
+    //
+    // Link классический, и Resource по нему может прислать тот, чью подпись
+    // проверить нечем: незнакомец либо пир, известный только по слим-визитке.
+    // Здесь такое письмо доезжало наверх с телом, СРЕЗАННЫМ SEC-5, — то есть
+    // пользователь видел пустой пузырь, а сообщение при этом было потеряно
+    // навсегда. Правило одно на оба приёма: непроверяемая личность — повод
+    // подтянуть бандл, а не принять сообщение наполовину.
+    //
+    // Проверенная подделка (привязанный отправитель, подпись не сошлась) сюда
+    // НЕ попадает — её исход остаётся прежним (SEC-5-срез), иначе очередь
+    // придержанных набивалась бы чужим мусором.
+    if !verified && !source_pub.as_ref().is_some_and(|p| p.is_pq_bound()) {
+        warn!(
+            source = %hex::encode(lxmf.source_hash),
+            known = source_pub.is_some(),
+            "A5: Resource-over-Link от непроверяемого отправителя — \
+             придержан до привязки"
+        );
+        let mut out = LxmfOutcome::from_parsed(lxmf, false);
+        out.needs_bundle = true;
+        out.resource_rhash_hex = resource_rhash_hex;
+        return Some(out);
+    }
+
     if verified {
         // MSGR-READ/REACT: meta-сообщения НЕ попадают в inbox (см.
         // handle_incoming_data — тот же скип-критерий).
@@ -1710,6 +1736,50 @@ mod unknown_source_tests {
             out.lxmf.is_none(),
             "наверх не уходит пустышка: все поля всё равно были бы обнулены \
              SEC-5, а group_msg — потерян"
+        );
+    }
+
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`, смежная половина того же правила.
+    ///
+    /// Link классический ⇒ Resource может прислать и тот, чью подпись
+    /// проверить нечем. Такое письмо доезжало наверх обычным исходом, но с
+    /// телом, срезанным SEC-5: пользователь видел ПУСТОЙ ПУЗЫРЬ, а само
+    /// сообщение исчезало — повторов у Resource-плеча нет.
+    #[test]
+    fn resource_over_link_from_an_unknown_sender_is_held_not_shown_empty() {
+        let sender = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let raw = min_lxmf::build(&sender, my_lxmf.hash, 1700.0, b"the body you must not show");
+
+        // Таблица путей пуста — отправителя не знаем вовсе.
+        let out = ingest_link_lxmf(
+            Clock::real(),
+            &raw,
+            &PathTable::new(),
+            Some(&store),
+            &me,
+            true,
+            None,
+        )
+        .expect("исход обязан быть — молчаливый drop скрыл бы причину");
+
+        assert!(
+            out.needs_bundle,
+            "Resource от непроверяемого отправителя обязан быть помечен к \
+             придерживанию, а не отдан наверх"
+        );
+        assert!(!out.verified);
+        assert!(
+            out.content.is_empty(),
+            "тело у непроверенного среза́ется SEC-5 — именно поэтому такой \
+             исход нельзя показывать пользователю"
+        );
+        assert_eq!(
+            store.inbox_list(10).unwrap().len(),
+            0,
+            "непринятое сообщение не должно оставлять строки в истории"
         );
     }
 }

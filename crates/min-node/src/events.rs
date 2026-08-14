@@ -970,6 +970,15 @@ pub struct LxmfOutcome {
     pub title: Vec<u8>,
     pub content: Vec<u8>,
     pub verified: bool,
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: отправителя нечем проверить (не знаем
+    /// вовсе либо знаем только по core-ключам) ⇒ сообщение НЕ принято, его
+    /// надо придержать до привязки бандла и разобрать заново.
+    ///
+    /// Пара к [`DataOutcome::needs_bundle`], но без байтов: у Resource-плеча
+    /// исходный wire остаётся у вызывающего, и второй копии тела здесь не
+    /// нужно. `true` ⇒ наверх этот исход отдавать НЕЛЬЗЯ: тело у него срезано
+    /// SEC-5, и пользователь увидел бы пустой пузырь вместо письма.
+    pub needs_bundle: bool,
     /// MSGR-REPLY R2: декодированная цитата (`lxmf.reply_quote`).
     pub reply_quote: Option<String>,
     /// MSGR-ATTACH R4b: `lxmf.image` (`fields[0x06]`).
@@ -1177,6 +1186,7 @@ impl LxmfOutcome {
                 title: lxmf.title,
                 content: lxmf.content,
                 verified: true,
+                needs_bundle: false,
                 reply_quote: lxmf.reply_quote,
                 image: lxmf.image,
                 files: lxmf.files,
@@ -1217,6 +1227,7 @@ impl LxmfOutcome {
                 title: Vec::new(),
                 content: Vec::new(),
                 verified: false,
+                needs_bundle: false,
                 reply_quote: None,
                 image: None,
                 files: Vec::new(),
