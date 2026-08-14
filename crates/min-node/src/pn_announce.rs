@@ -224,5 +224,14 @@ mod tests {
     fn pn_app_data_is_small() {
         assert_eq!(encode(true, u64::MAX, u32::MAX, "").len(), PN_MIN_LEN);
         assert!(encode(true, 1, 10, &"x".repeat(200)).len() <= PN_MIN_LEN + MAX_NODE_NAME_BYTES);
+        // `ANNOUNCE-SEND-NO-MTU-GATE`: второй продюсер `app_data` визитки —
+        // и его худший случай в бюджет провода влезает (175 + 144 = 319 при
+        // 475). Проверяется здесь, а не глазами: у профиля пользователя тот же
+        // расчёт разошёлся с бюджетом на 91 Б и стоил дефекта.
+        let worst = PN_MIN_LEN + MAX_NODE_NAME_BYTES;
+        assert!(
+            min_packet::announce::MIN_ANNOUNCE_LEN_HEADER1 + worst
+                <= min_packet::mtu::ORIGINATOR_WIRE_MAX
+        );
     }
 }

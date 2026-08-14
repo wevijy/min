@@ -3426,7 +3426,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
         tokio::select! {
                                             _ = announce_tick.tick() => {
-                                                let raw = build_self_announce(&me, &announce_app_data, &my_lxmf_dest).to_bytes();
+                                                let raw = crate::handlers::announce_wire_observed(
+                                                    &build_self_announce(&me, &announce_app_data, &my_lxmf_dest),
+                                                    "self-tick",
+                                                );
                                                 let bytes = raw.len() as u64;
                                                 let now = clock.now();
                                                 if !announce_limiter.can_send(now, bytes) {
@@ -3453,7 +3456,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         &config.propagation, &identity_name, clock,
                                                     );
                                                     let praw =
-                                                        build_self_announce(&me, &pn_app_data, prop_dest).to_bytes();
+                                                        crate::handlers::announce_wire_observed(
+                                                            &build_self_announce(&me, &pn_app_data, prop_dest),
+                                                            "propagation-tick",
+                                                        );
                                                     let pbytes = praw.len() as u64;
                                                     let pnow = clock.now();
                                                     if !announce_limiter.can_send(pnow, pbytes) {
@@ -7001,10 +7007,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     // байт-идентичен тиковой визитке, и на
                                                                     // трассе «ответ на запрос пути» был
                                                                     // неотличим от периодического announce.
-                                                                    let raw = build_path_response_announce(
-                                                                        &me, &pr_app_data, dest,
-                                                                    )
-                                                                    .to_bytes();
+                                                                    let raw = crate::handlers::announce_wire_observed(
+                                                                        &build_path_response_announce(
+                                                                            &me, &pr_app_data, dest,
+                                                                        ),
+                                                                        "path-response",
+                                                                    );
                                                                     let bytes = raw.len() as u64;
                                                                     if announce_limiter.can_send(now_pr, bytes) {
                                                                         let n = transport.broadcast(raw).await;
@@ -10794,7 +10802,10 @@ async fn handle_command<T: Transport>(
             // Self-announce через общий `announce_limiter` (инвариант "rate-cap
             // общий", node.rs тик/propagation) — не плодим uncapped announce.
             let now_rc = clock.now();
-            let raw = build_self_announce(me, announce_app_data, my_lxmf_dest).to_bytes();
+            let raw = crate::handlers::announce_wire_observed(
+                &build_self_announce(me, announce_app_data, my_lxmf_dest),
+                "resolve-contact",
+            );
             let bytes = raw.len() as u64;
             let n_ann = if announce_limiter.can_send(now_rc, bytes) {
                 let n = transport.broadcast(raw).await;

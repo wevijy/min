@@ -93,7 +93,10 @@ fn unverified_lxmf_strips_content_and_attachments() {
     );
 
     let lxmf = out.lxmf.expect("LxmfOutcome эмитится и для unverified");
-    assert!(!lxmf.verified, "подпись не сходится с ключом ⇒ verified=false");
+    assert!(
+        !lxmf.verified,
+        "подпись не сходится с ключом ⇒ verified=false"
+    );
     // Metadata сохранены (caller-aware что пришло от X). source_hash =
     // delivery-dest отправителя (python-LXMF compat), не identity-hash.
     assert_eq!(

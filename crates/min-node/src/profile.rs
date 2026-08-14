@@ -35,6 +35,25 @@ const MAX_NAME_BYTES: usize = 128;
 /// Верхняя граница статуса в байтах (аналогично [`MAX_NAME_BYTES`]).
 const MAX_STATUS_BYTES: usize = 256;
 
+/// Служебные байты профиля v2: тег + три длины `u16`.
+const PROFILE_V2_OVERHEAD: usize = 1 + 2 + 2 + 2;
+
+/// `ANNOUNCE-SEND-NO-MTU-GATE`: сколько `app_data` влезает в визитку, которую
+/// релей ещё способен переретранслировать.
+///
+/// Оба прежних потолка (128 имени + 256 статуса) выбирались против ПРИЁМНОГО
+/// потолка `announce::MAX_APP_DATA_LEN` = 512, и в него они влезали — 391 Б.
+/// Но приёмный потолок отвечает на другой вопрос: он про чужой пакет. Бюджет
+/// провода строже: визитка целиком = 175 Б шапки + `app_data`, а релею нужно
+/// уложиться в [`min_packet::mtu::ORIGINATOR_WIRE_MAX`] = 475 Б (MTU минус
+/// байт IFAC минус 24 Б transport_id, которые релей ДОПИСЫВАЕТ). 175 + 391 =
+/// 566 — на 91 Б больше, чем мы сами готовы утащить дальше.
+///
+/// Считается из констант, а не пишется числом: подвинется MTU или шапка
+/// визитки — подвинется и бюджет, а не разъедется с ними молча.
+const ANNOUNCE_APP_DATA_BUDGET: usize =
+    min_packet::mtu::ORIGINATOR_WIRE_MAX - min_packet::announce::MIN_ANNOUNCE_LEN_HEADER1;
+
 /// Профиль пира, извлечённый из announce `app_data`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Profile {
@@ -77,8 +96,23 @@ fn write_field(out: &mut Vec<u8>, bytes: &[u8]) {
 /// одинаковом входе.
 pub fn encode(name: &str, status: &str, mlkem_prekey: Option<&[u8]>) -> Vec<u8> {
     let name = truncate_bytes(name, MAX_NAME_BYTES).as_bytes();
-    let status = truncate_bytes(status, MAX_STATUS_BYTES).as_bytes();
     let prekey = mlkem_prekey.unwrap_or(&[]);
+    // `ANNOUNCE-SEND-NO-MTU-GATE`: статус берёт то, что осталось от бюджета
+    // провода после имени и пре-ключа. Режется именно он: имя — это то, по чему
+    // собеседника узнают, а статус — приписка. Бюджет считается от ФАКТИЧЕСКОЙ
+    // длины имени, а не от его потолка, поэтому у обычного пользователя с
+    // коротким именем статус не укорачивается вовсе.
+    //
+    // Пре-ключ в бюджет НЕ входит намеренно: он длиной 1568 Б, и никакая
+    // обрезка статуса визитку с ним в бюджет не вернёт (ловушка на этот случай
+    // — в `worst_case_profile_fits_announce_app_data_cap`). Вычитать его
+    // значило бы молча стирать статус там, где это ничего не спасает —
+    // проверено тестом `round_trip_name_status_prekey`, который на такой
+    // редакции покраснел.
+    let status_budget = ANNOUNCE_APP_DATA_BUDGET
+        .saturating_sub(PROFILE_V2_OVERHEAD + name.len())
+        .min(MAX_STATUS_BYTES);
+    let status = truncate_bytes(status, status_budget).as_bytes();
     let mut out = Vec::with_capacity(1 + 2 + name.len() + 2 + status.len() + 2 + prekey.len());
     out.push(PROFILE_V2);
     write_field(&mut out, name);
@@ -317,17 +351,30 @@ mod tests {
     /// (`min_packet`, крейт НИЖЕ по зависимостям — сослаться на нас он не
     /// может) и тем, что наш отправитель реально способен выпустить.
     ///
-    /// Числа выписаны явно: 1 Б тега + (2+128) имени + (2+256) статуса + (2+0)
-    /// пре-ключа = 391 Б при потолке 512. Подними [`MAX_NAME_BYTES`] или
-    /// [`MAX_STATUS_BYTES`] за этот запас — и собственные визитки перестанут
-    /// приниматься сетью; скажет об этом тест, а не пользователь.
+    /// Числа выписаны явно: 1 Б тега + (2+128) имени + (2+165) статуса + (2+0)
+    /// пре-ключа = 300 Б при приёмном потолке 512. Подними [`MAX_NAME_BYTES`]
+    /// за этот запас — и собственные визитки перестанут приниматься сетью;
+    /// скажет об этом тест, а не пользователь.
+    ///
+    /// `ANNOUNCE-SEND-NO-MTU-GATE`: было 391 Б, потому что статус резался
+    /// потолком 256, выбранным против приёмного потолка. Теперь его режет
+    /// БЮДЖЕТ ПРОВОДА ([`ANNOUNCE_APP_DATA_BUDGET`] = 300), и худший случай
+    /// упирается ровно в него — а `worst_case_announce_fits_the_relay_budget`
+    /// сторожит это со стороны собранного пакета.
     #[test]
     fn worst_case_profile_fits_announce_app_data_cap() {
         let enc = encode(&"x".repeat(1000), &"y".repeat(1000), None);
-        assert_eq!(enc.len(), 391);
-        assert_eq!(enc.len(), 1 + 2 + MAX_NAME_BYTES + 2 + MAX_STATUS_BYTES + 2);
+        assert_eq!(enc.len(), 300);
+        assert_eq!(enc.len(), ANNOUNCE_APP_DATA_BUDGET);
+        assert_eq!(enc.len(), PROFILE_V2_OVERHEAD + MAX_NAME_BYTES + 165);
         assert_eq!(min_packet::announce::MAX_APP_DATA_LEN, 512);
         assert!(enc.len() < min_packet::announce::MAX_APP_DATA_LEN);
+
+        // Короткое имя статус НЕ укорачивает: бюджет считается от фактической
+        // длины имени, поэтому обычный пользователь прежних 256 Б не теряет.
+        let short_name = encode("ann", &"y".repeat(1000), None);
+        assert_eq!(short_name.len(), PROFILE_V2_OVERHEAD + 3 + MAX_STATUS_BYTES);
+        assert!(min_packet::announce::MIN_ANNOUNCE_LEN_HEADER1 + short_name.len() <= 475);
 
         // Сегодняшняя реальная визитка: 12 Б app_data ⇒ 187 Б на проводе
         // (замер `line_convergence`, см. `min_packet::announce`).
@@ -346,6 +393,26 @@ mod tests {
         let with_prekey = encode("alice", "", Some(&vec![0u8; MLKEM1024_EK_LEN]));
         assert_eq!(with_prekey.len(), 1580);
         assert!(with_prekey.len() > min_packet::announce::MAX_APP_DATA_LEN);
+    }
+
+    /// `ANNOUNCE-SEND-NO-MTU-GATE`: вторая не-круговая связь — между профилем и
+    /// БЮДЖЕТОМ ПРОВОДА. Приёмный потолок (512) отвечает на другой вопрос: он
+    /// про чужой пакет. А здесь проверяется наш собственный: визитку, которую
+    /// мы способны выпустить, обязан утащить релей.
+    #[test]
+    fn worst_case_announce_fits_the_relay_budget() {
+        let me = min_identity::PrivateIdentity::generate();
+        let dest =
+            min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let app_data = encode(&"x".repeat(1000), &"y".repeat(1000), None);
+        let wire = min_packet::AnnouncePacket::build(&me, &dest, [0x11; 10], &app_data).to_bytes();
+        assert!(
+            min_packet::mtu::ensure_relayable(&wire).is_ok(),
+            "визитка максимального профиля — {} Б при бюджете {} Б: мы способны \
+             выпустить announce, который сами же не переретранслируем",
+            wire.len(),
+            min_packet::mtu::ORIGINATOR_WIRE_MAX,
+        );
     }
 
     #[test]

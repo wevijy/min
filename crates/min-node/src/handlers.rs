@@ -83,6 +83,34 @@ pub fn build_path_response_announce(
     answer
 }
 
+/// `ANNOUNCE-SEND-NO-MTU-GATE`: собрать провод визитки, **зафиксировав** выход
+/// за бюджет релея.
+///
+/// До этой правки путь announce не звал `mtu::ensure_relayable` ни разу — ни
+/// тик, ни ответ на path-request, ни визитка propagation-узла. Гарантию даёт не
+/// эта проверка, а бюджет профиля (`profile::ANNOUNCE_APP_DATA_BUDGET`,
+/// сторожится `worst_case_announce_fits_the_relay_budget`); здесь — сторож на
+/// случай нового поля в `app_data`: тогда в логе будет причина, а не молчаливая
+/// невидимость узла за первым же релеем.
+///
+/// Почему не отказ, а запись в лог: своя визитка — единственный способ быть
+/// найденным. Уронить её отправку значит выключить узел из сети ради того,
+/// чтобы он не отправил слишком длинный пакет. Тот же выбор и по той же
+/// причине, что у [`crate::sender`] на пути обычного сообщения.
+pub fn announce_wire_observed(packet: &AnnouncePacket, path: &'static str) -> Vec<u8> {
+    let wire = packet.to_bytes();
+    if let Err(e) = min_packet::mtu::ensure_relayable(&wire) {
+        warn!(
+            path,
+            len = e.len,
+            budget = e.max,
+            "ANNOUNCE-SEND-NO-MTU-GATE: своя визитка за бюджетом релея — \
+             по TCP/BLE уедет, но за первым же релеем не пройдёт MTU 500"
+        );
+    }
+    wire
+}
+
 /// Загрузить snapshot known_destinations с диска и засеять in-RAM PathTable.
 /// Записи старше DEFAULT_PATH_TTL пропускаются (de facto startup-GC).
 pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut PathTable) {
