@@ -109,12 +109,14 @@ enum Command {
         /// Поднять TCP-сервер и слушать входящих peer'ов. Mutually exclusive c `--server`/`--auto`.
         #[arg(long, conflicts_with_all = ["server", "auto"])]
         listen: Option<String>,
-        /// Запустить AutoInterface (multicast peer discovery). Требует `--device`.
+        /// Запустить AutoInterface (multicast peer discovery). Интерфейс
+        /// подбирается автоматически; `--device` — если надо задать вручную.
         /// Mutually exclusive c `--server` и `--listen`.
-        #[arg(long, default_value_t = false, requires = "device",
-              conflicts_with_all = ["server", "listen"])]
+        #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen"])]
         auto: bool,
         /// Имя сетевого интерфейса для AutoInterface (например, `wlan0`).
+        /// `IFACE-AUTO-LIMITS` п.2: не обязателен — без него интерфейс
+        /// выбирается сам (`iface::select_auto_interface`).
         #[arg(long)]
         device: Option<String>,
         /// Aspect destination для LXMF (по умолчанию "delivery", совместимо с Sideband/Columba).
@@ -205,12 +207,9 @@ async fn main() -> Result<()> {
         } => match (server, listen, auto) {
             (Some(s), None, false) => run_client(identity, s, aspect, seconds, &cfg).await,
             (None, Some(l), false) => run_server(identity, l, aspect, seconds, cfg.clone()).await,
-            (None, None, true) => {
-                let dev = device.expect("clap requires=device garantees Some");
-                run_auto(identity, dev, aspect, seconds, cfg.clone()).await
-            }
+            (None, None, true) => run_auto(identity, device, aspect, seconds, cfg.clone()).await,
             (None, None, false) => Err(anyhow::anyhow!(
-                "одно из --server, --listen или --auto --device обязательно"
+                "одно из --server, --listen или --auto обязательно"
             )),
             _ => unreachable!("clap conflicts_with_all предотвращает комбинации"),
         },
@@ -592,11 +591,12 @@ async fn run_server(
 /// (Link layer и path-request resolver проектировались под TCP-флоу; адаптация под UDP — 3e+).
 async fn run_auto(
     identity_name: String,
-    device: String,
+    device: Option<String>,
     aspect: String,
     seconds: u64,
     app_cfg: Config,
 ) -> Result<()> {
+    use min_transport::auto_iface::iface::find_auto_interface;
     use min_transport::auto_iface::{
         compute_multicast_group, find_link_local, start_auto_interface, DiscoveryConfig,
         MulticastAddressType, MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
@@ -613,8 +613,17 @@ async fn run_auto(
     let store_p = store_path(&identity_name)?;
     let store = min_node::node::open_store(&store_p)?;
 
-    let (own_addr, ifindex) =
-        find_link_local(&device).with_context(|| format!("find link-local IPv6 on {device}"))?;
+    // `IFACE-AUTO-LIMITS` п.2: имя интерфейса больше не обязано приходить от
+    // человека. Явный `--device` остаётся и имеет приоритет — это эквивалент
+    // `allowed_interfaces` эталона.
+    let (device, own_addr, ifindex) = match device {
+        Some(name) => {
+            let (addr, idx) = find_link_local(&name)
+                .with_context(|| format!("find link-local IPv6 on {name}"))?;
+            (name, addr, idx)
+        }
+        None => find_auto_interface().context("подобрать интерфейс для AutoInterface")?,
+    };
 
     let mcast_addr = compute_multicast_group(
         DEFAULT_GROUP_ID,

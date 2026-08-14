@@ -15,9 +15,16 @@
 //!   слышать друг друга. Discovery-плечо (peering hash) IFAC'ом НЕ оборачивается
 //!   — так же в reference: там оборачивается `Transport`, а не peering-протокол
 //!   интерфейса (`Transport.py:1042-1069` vs `AutoInterface.py:477-494`).
-//! - п.2 Multi-interface auto-detect — **открыт**: мы по-прежнему требуем явный
-//!   `--device <ifname>`, тогда как reference перебирает все интерфейсы
-//!   (`AutoInterface.py:215-250`) с `ignored_interfaces`/`allowed_interfaces`.
+//! - п.2 Auto-detect — **закрыт** 2026-08-14: `iface::select_auto_interface` +
+//!   `iface::find_auto_interface`, `--device` стал необязательным. Правило
+//!   выбора — чистая функция над списком кандидатов (тестируется на
+//!   синтетическом списке, а не только на машине автора). Отличие от эталона
+//!   осознанное: добавлен отсев `IFF_POINTOPOINT` (у эталона его нет, а VPN
+//!   называется как угодно — фильтр по именам его не ловит) и списки имён
+//!   сделаны префиксами (`rmnet` вместо `rmnet0`..`rmnet7`).
+//!   **Остаток — «multi»**: эталон адаптирует ВСЕ пригодные интерфейсы сразу
+//!   (`AutoInterface.py:215-250`), мы выбираем один. Отдельная строка
+//!   `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
 //! - п.3 Link-local address refresh — **закрыт**: `iface::LinkLocalWatcher` +
 //!   `iface::spawn_address_refresh`, адрес раздаётся через `watch`.
 //! - п.4 Multicast echo carrier-loss detection — **закрыт** 2026-08-07:
