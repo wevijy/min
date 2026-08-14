@@ -320,6 +320,15 @@ const MAX_BLOCKED_SEND_PEERS: usize = 64;
 /// Величина взята у той работы, ради которой очередь и существует: первый
 /// контакт живёт `PENDING_INVITE_TTL_MS` (1 ч), после чего приглашение
 /// объявляется несостоявшимся. Очередь не должна переживать то, что она несёт.
+/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: как часто двигатель придержанных ВХОДЯЩИХ
+/// перепроверяет, не приехала ли визитка отправителя.
+///
+/// Не период тика, в котором он живёт (`PATH_RETRY_TICK_MS` = 500 мс), а свой
+/// пол: каждый проход стоит `pq_readiness` на каждого придержанного, а ждём мы
+/// событие с периодом 240 с. Привязка, которая УЖЕ случилась, разбирается не
+/// здесь, а в арме `PqBundleBound` — мгновенно.
+const HELD_INBOUND_DRIVE_INTERVAL: Duration = Duration::from_secs(2);
+
 const BLOCKED_SEND_TTL: Duration =
     Duration::from_millis(crate::group_session::PENDING_INVITE_TTL_MS as u64);
 
@@ -3366,6 +3375,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // отправителей, срок годности) названы и наблюдаемы — см.
     // `crate::held_inbound`.
     let mut awaiting_sender_bundle = crate::held_inbound::HeldInbound::default();
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: когда двигатель придержанных входящих
+    // проходил в последний раз. `- INTERVAL`, чтобы первый же непустой тик
+    // сработал сразу, а не через паузу.
+    let mut held_driven_at = tokio::time::Instant::now() - HELD_INBOUND_DRIVE_INTERVAL;
     // ANNOUNCE-A5: оппортунистические отправки, придержанные до подтяжки
     // бандла адресата (шифровать нечем — ключ конверта солится адресом).
     // Разбирается на `PqBundleBound`.
@@ -4248,7 +4261,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // задержки против них ничего не значат. Своего
                                                 // арма не завожу намеренно: в покое карта пуста, а
                                                 // лишний таймер будит узел.
-                                                if !awaiting_sender_bundle.is_empty() {
+                                                //
+                                                // Реже, чем сам тик: каждый проход стоит
+                                                // `pq_readiness` (чтение `known_dest`) на КАЖДОГО
+                                                // придержанного отправителя, а ждём мы визитку с
+                                                // периодом 240 с — полусекундная точность тут не
+                                                // покупает ничего. Срочный случай (привязка уже
+                                                // случилась) идёт не сюда, а в арм `PqBundleBound`,
+                                                // и он мгновенный.
+                                                if !awaiting_sender_bundle.is_empty()
+                                                    && now.saturating_duration_since(held_driven_at)
+                                                        >= HELD_INBOUND_DRIVE_INTERVAL
+                                                {
+                                                    held_driven_at = now;
                                                     drive_held_inbound(
                                 clock,
                                                         &mut awaiting_sender_bundle,
