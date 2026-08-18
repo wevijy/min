@@ -347,6 +347,7 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.delete_target_ts.is_some()
         || lxmf.typing
         || lxmf.noss.is_some()
+        || lxmf.nofwd.is_some()
         || lxmf.ss_taken
         // Roster: членство и модерация.
         || lxmf.role_change.is_some()
@@ -1923,7 +1924,9 @@ mod channel_post_tests {
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), alice.public());
 
-        let raw = min_lxmf::build_screen_policy(&alice, bob_lxmf.hash, 1.0, true);
+        // FWD-POLICY (единица 15): политика чата едет ОДНИМ пакетом с обоими
+        // флагами — проверяем именно его, а не старую однофлаговую форму.
+        let raw = min_lxmf::build_screen_policy(&alice, bob_lxmf.hash, 1.0, true, true);
         let (wire, _) =
             crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
                 .unwrap();
@@ -1943,6 +1946,11 @@ mod channel_post_tests {
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
         assert_eq!(lxmf.noss, Some(true), "policy сохранена для emit");
+        assert_eq!(
+            lxmf.nofwd,
+            Some(true),
+            "запрет выноса доехал тем же пакетом"
+        );
         let inbox = store.inbox_list(10).unwrap();
         assert!(
             inbox.is_empty(),

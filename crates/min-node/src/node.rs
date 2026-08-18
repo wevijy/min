@@ -1844,10 +1844,19 @@ fn emit_lxmf_or_apply_receipt(
                 NodeEvent::ScreenPolicyReceived {
                     peer_hash: lxmf.source_hash,
                     no_screenshot,
+                    // FWD-POLICY: ключа нет (старый клиент) ⇒ «не просил».
+                    no_forward: lxmf.nofwd.unwrap_or(false),
                 },
             );
             return;
         }
+        // FWD-POLICY (единица 15): пакет с ОДНИМ лишь `min:nofwd` (без
+        // `min:noss`) событием не становится намеренно. Эмитить его пришлось
+        // бы с `no_screenshot: false`, то есть молча СНЯТЬ у пира политику
+        // скриншотов, которой он не касался. Наш отправитель всегда шлёт оба
+        // флага одним пакетом; одиночный флаг — чужая реализация, и она
+        // получает честный молчаливый дроп, а не побочный эффект. В inbox он
+        // при этом не попадёт: `carries_meta_payload` знает про `nofwd`.
         // SCRSEC-2 уведомление: peer сделал скриншот (min:ss_taken).
         if lxmf.ss_taken {
             emit(
@@ -11189,6 +11198,7 @@ async fn handle_command<T: Transport>(
         NodeCommand::SendScreenPolicy {
             peer_hash,
             no_screenshot,
+            no_forward,
         } => {
             // SCRSEC-2 A: meta-LXMF с текущей политикой A. HIT-only
             // opportunistic (volatile sync); path-miss → silent drop.
@@ -11204,7 +11214,8 @@ async fn handle_command<T: Transport>(
             };
             let recipient_pub = path_entry.public_identity.clone();
             let now_f64 = clock.unix_secs_f64();
-            let signed_lxmf = min_lxmf::build_screen_policy(me, peer_hash, now_f64, no_screenshot);
+            let signed_lxmf =
+                min_lxmf::build_screen_policy(me, peer_hash, now_f64, no_screenshot, no_forward);
             send_opportunistic(
                 transport,
                 peer_hash,
@@ -15363,6 +15374,7 @@ mod tests {
             mls_kicked: None,
             qr_invite_token: None,
             noss: None,
+            nofwd: None,
             ss_taken: false,
             role_change: None,
             member_block: None,
@@ -15550,6 +15562,7 @@ mod tests {
             mls_kicked: None,
             qr_invite_token: None,
             noss: None,
+            nofwd: None,
             ss_taken: false,
             role_change: None,
             member_block: None,
@@ -15601,6 +15614,7 @@ mod tests {
             mls_kicked: None,
             qr_invite_token: None,
             noss: None,
+            nofwd: None,
             ss_taken: false,
             role_change: None,
             member_block: None,

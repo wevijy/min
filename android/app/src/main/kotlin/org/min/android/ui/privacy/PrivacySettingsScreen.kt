@@ -54,6 +54,8 @@ fun PrivacySettingsScreen(
     var readReceipts by remember { mutableStateOf(MinApp.from(ctx).sendReadReceipts) }
     // MSGR-TYPING: «неписалка» (единица 14) — соседняя строка к нечиталке.
     var typingMarkers by remember { mutableStateOf(MinApp.from(ctx).sendTypingMarkers) }
+    // FWD-POLICY (единица 15): «не выносить мои сообщения из чата» (default OFF).
+    var askNoFwd by remember { mutableStateOf(MinApp.from(ctx).askNoForward) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -135,6 +137,18 @@ fun PrivacySettingsScreen(
                 // команду мы просто не пошлём.
                 MinApp.from(ctx).sendTypingMarkers = on
                 typingMarkers = on
+            }
+            ToggleRow(
+                MinIcons.Bookmark,
+                MaterialTheme.colorScheme.error,
+                R.string.s_ask_nofwd,
+                R.string.s_ask_nofwd_sub,
+                askNoFwd,
+            ) { on ->
+                // Только persist: политика уедет пиру при следующем открытии
+                // чата тем же пакетом, что просьба про скриншоты (mirror A).
+                MinApp.from(ctx).askNoForward = on
+                askNoFwd = on
             }
         }
     }

@@ -131,6 +131,13 @@ const MIN_TYPING_KEY: &str = "min:typing";
 /// экран этого чата; камера/чужой клиент обходят (как секретные чаты
 /// Telegram). Verified-only (SEC-5 strip).
 const MIN_NOSS_KEY: &str = "min:noss";
+/// FWD-POLICY (единица 15): кооперативная просьба «не выноси мои сообщения
+/// из этого чата» — не сохранять их себе и не пересылать. Значение — bool
+/// (`true` = просить, `false` = снять), едет в ТОМ ЖЕ policy-сообщении, что
+/// [`MIN_NOSS_KEY`]: политика чата одна, и слать два пакета на каждое
+/// открытие чата вместо одного было бы платой ни за что. Отсутствие ключа
+/// (старый клиент) ⇒ `None` ⇒ «не просил». Verified-only (SEC-5 strip).
+const MIN_NOFWD_KEY: &str = "min:nofwd";
 /// SCRSEC-2 (уведомление): «я сделал скриншот нашего чата» —
 /// boolean-marker (mirror `min:typing`). Receiver → строка «N сделал
 /// скриншот». Срабатывает только когда экран НЕ заблокирован (иначе скрин
@@ -547,6 +554,11 @@ pub struct LxmfMessage {
     /// малформ (forward-compat: не bool ⇒ `None`). Empty content/title.
     /// Receiver персистит per-conversation и FLAG_SECURE'ит экран этого чата.
     pub noss: Option<bool>,
+    /// FWD-POLICY (единица 15): `Some(true/false)` ⇒ peer сообщил политику
+    /// «не выноси мои сообщения из чата». Едет в том же policy-сообщении, что
+    /// [`Fields::noss`]. `None` — ключа не было (старый клиент / обычное
+    /// сообщение / не bool) ⇒ читается как «не просил».
+    pub nofwd: Option<bool>,
     /// SCRSEC-2 уведомление: `true` ⇒ peer сделал скриншот нашего чата
     /// (boolean-marker, mirror `typing`). Empty content/title. Receiver emit'ит
     /// `ScreenshotTaken`, НЕ inbox_insert. Forward-compat: нет/не bool ⇒ `false`.
@@ -915,10 +927,12 @@ pub fn build_screen_policy(
     destination_hash: [u8; DESTINATION_LEN],
     timestamp: f64,
     no_screenshot: bool,
+    no_forward: bool,
 ) -> Vec<u8> {
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         noss: Some(no_screenshot),
+        nofwd: Some(no_forward),
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)
@@ -1482,6 +1496,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         mls_kicked: p.fields.mls_kicked,
         qr_invite_token: p.fields.qr_invite_token,
         noss: p.fields.noss,
+        nofwd: p.fields.nofwd,
         ss_taken: p.fields.ss_taken,
         role_change: p.fields.role_change,
         member_block: p.fields.member_block,
@@ -1688,6 +1703,8 @@ struct EncodePayloadArgs<'a> {
     qr_invite_token: Option<&'a [u8]>,
     mls_welcome_owner_override: Option<&'a [u8; DESTINATION_LEN]>,
     noss: Option<bool>,
+    /// FWD-POLICY: второй флаг того же policy-сообщения (см. `MIN_NOFWD_KEY`).
+    nofwd: Option<bool>,
     ss_taken: bool,
     /// GROUP-ROLES S2: `(group_id, target_dest_hash, new_role u8)`.
     role_change: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], u8)>,
@@ -1729,6 +1746,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         qr_invite_token,
         mls_welcome_owner_override,
         noss,
+        nofwd,
         ss_taken,
         role_change,
         member_block,
@@ -1868,6 +1886,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         + u32::from(kicked.is_some())
         + u32::from(qr_tok.is_some())
         + u32::from(noss.is_some())
+        + u32::from(nofwd.is_some())
         + u32::from(ss_taken)
         + u32::from(role_chg.is_some())
         + u32::from(mb_chg.is_some())
@@ -2106,6 +2125,13 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
             rmp::encode::write_str(&mut buf, MIN_ACK_KEY).expect("write min:ack key");
             rmp::encode::write_bin(&mut buf, h).expect("write min:ack value");
         }
+        // FWD-POLICY (27-й min:-key): nofwd — bool политики. В САМОМ конце
+        // meta-map ⇒ все прежние комбинации, включая одиночный min:noss,
+        // остаются байт-идентичны (regression-safe, как каждый ключ до него).
+        if let Some(b) = nofwd {
+            rmp::encode::write_str(&mut buf, MIN_NOFWD_KEY).expect("write min:nofwd key");
+            rmp::encode::write_bool(&mut buf, b).expect("write min:nofwd value");
+        }
     }
     buf
 }
@@ -2140,6 +2166,7 @@ struct MinFields {
     mls_kicked: Option<Vec<u8>>,
     qr_invite_token: Option<Vec<u8>>,
     noss: Option<bool>,
+    nofwd: Option<bool>,
     ss_taken: bool,
     role_change: Option<RoleChangeRef>,
     member_block: Option<MemberBlockRef>,
@@ -2234,6 +2261,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.mls_kicked = m.mls_kicked;
             out.qr_invite_token = m.qr_invite_token;
             out.noss = m.noss;
+            out.nofwd = m.nofwd;
             out.ss_taken = m.ss_taken;
             out.role_change = m.role_change;
             out.member_block = m.member_block;
@@ -2383,6 +2411,9 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
             // SCRSEC-2 A: bool политики (true/false). Не bool ⇒ None
             // (forward-compat: чужой клиент с min:noss=str игнорируется).
             out.noss = parse_bool_slice(val);
+        } else if key == MIN_NOFWD_KEY.as_bytes() {
+            // FWD-POLICY: bool политики. Не bool ⇒ None (forward-compat).
+            out.nofwd = parse_bool_slice(val);
         } else if key == MIN_SS_TAKEN_KEY.as_bytes() {
             // SCRSEC-2 уведомление: ожидаем bool true (mirror min:typing).
             out.ss_taken = parse_bool_slice(val).unwrap_or(false);
@@ -3896,13 +3927,74 @@ mod tests {
         let alice = PrivateIdentity::generate();
         let bob_dest = [3u8; DESTINATION_LEN];
         for want in [true, false] {
-            let w = build_screen_policy(&alice, bob_dest, 1.0, want);
+            let w = build_screen_policy(&alice, bob_dest, 1.0, want, false);
             let m = parse(&w).expect("parse screen_policy");
             assert_eq!(m.noss, Some(want));
             assert!(m.title.is_empty() && m.content.is_empty());
             // SEC-5 surface: meta-only, не задеваем соседние маркеры.
             assert!(!m.ss_taken && !m.typing);
             verify(&m, &alice.public(), &w).expect("verify signature");
+        }
+    }
+
+    // --- FWD-POLICY (единица 15): min:nofwd в том же policy-сообщении ---
+
+    /// РУКА «ПОСЛЕ»: оба флага политики доезжают независимо друг от друга.
+    /// Четыре комбинации, чтобы «доехало» не спуталось с «совпало».
+    #[test]
+    fn policy_carries_both_flags_independently() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; DESTINATION_LEN];
+        for noss in [true, false] {
+            for nofwd in [true, false] {
+                let w = build_screen_policy(&alice, bob_dest, 1.0, noss, nofwd);
+                let m = parse(&w).expect("parse policy");
+                assert_eq!(m.noss, Some(noss), "screen-policy испорчена");
+                assert_eq!(m.nofwd, Some(nofwd), "forward-policy испорчена");
+                assert!(m.title.is_empty() && m.content.is_empty());
+                verify(&m, &alice.public(), &w).expect("verify signature");
+            }
+        }
+    }
+
+    /// РУКА «ДО»: пакет старого клиента — тот же policy БЕЗ ключа `min:nofwd`
+    /// (ровно то, что собирал прежний builder: `nofwd` по умолчанию `None`).
+    /// Читается как «не просил», а не как «просил false» и не как ошибка.
+    #[test]
+    fn arm_before_policy_without_the_key_reads_as_not_asked() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; DESTINATION_LEN];
+        let payload = encode_payload(EncodePayloadArgs {
+            timestamp: 1.0,
+            noss: Some(true),
+            ..Default::default()
+        });
+        let w = assemble_signed_wire(&alice, bob_dest, &payload);
+        assert!(
+            !w.windows(9).any(|s| s == b"min:nofwd"),
+            "рука «до» обязана быть без нового ключа — иначе она не «до»"
+        );
+        let m = parse(&w).expect("parse old policy");
+        assert_eq!(m.noss, Some(true), "старый флаг читается как раньше");
+        assert_eq!(m.nofwd, None, "нового ключа не было ⇒ None");
+    }
+
+    /// КОНТРОЛЬ: новый ключ не появляется в пакетах, которые его не несут —
+    /// обычное сообщение, typing и уведомление о скриншоте остаются прежними
+    /// (mirror `no_kp_keys_byte_identical_to_pre_f3`).
+    #[test]
+    fn control_nofwd_key_absent_from_other_builders() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; DESTINATION_LEN];
+        let plain = build(&alice, bob_dest, 1.0, b"hi");
+        let typing = build_typing(&alice, bob_dest, 1.0);
+        let ss = build_screenshot_taken(&alice, bob_dest, 1.0);
+        for w in [&plain, &typing, &ss] {
+            assert!(
+                !w.windows(9).any(|s| s == b"min:nofwd"),
+                "ключ политики не должен протекать в чужие пакеты"
+            );
+            assert_eq!(parse(w).expect("parse").nofwd, None);
         }
     }
 

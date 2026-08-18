@@ -1340,6 +1340,11 @@ pub enum NodeEvent {
     ScreenPolicyReceived {
         peer_hash_hex: String,
         no_screenshot: bool,
+        /// FWD-POLICY (единица 15): второй флаг того же policy-сообщения —
+        /// peer просит не выносить его сообщения из чата. UI прячет действия,
+        /// которые копируют чужое сообщение наружу (сегодня это «Сохранить в
+        /// избранное»). Старый клиент флага не шлёт ⇒ `false`.
+        no_forward: bool,
     },
     /// SCRSEC-2 уведомление: peer сделал скриншот нашего чата. UI показывает
     /// строку «N сделал скриншот». Verified-only.
@@ -1740,9 +1745,11 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::ScreenPolicyReceived {
             peer_hash,
             no_screenshot,
+            no_forward,
         } => NodeEvent::ScreenPolicyReceived {
             peer_hash_hex: hex::encode(peer_hash),
             no_screenshot,
+            no_forward,
         },
         CoreEvent::ScreenshotTaken { peer_hash } => NodeEvent::ScreenshotTaken {
             peer_hash_hex: hex::encode(peer_hash),
@@ -3791,11 +3798,13 @@ impl NodeApi {
         &self,
         peer_hash_hex: String,
         no_screenshot: bool,
+        no_forward: bool,
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         self.dispatch_command(CoreCommand::SendScreenPolicy {
             peer_hash,
             no_screenshot,
+            no_forward,
         })
         .await
     }

@@ -62,6 +62,7 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.connStatusOf
 import org.min.android.peerTypingVisible
+import org.min.android.saveOutOfChatAllowed
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
@@ -395,7 +396,18 @@ fun ChatScreen(
                         // Единица 12: «Сохранить в избранное» — в любом чате,
                         // кроме самого «Избранного», и только у строки с
                         // текстом (сохранять нечего у пустой с вложением).
-                        onSave = if (!isSaved && msg.text.isNotBlank()) {
+                        // Единица 15 (FWD-POLICY): «Сохранить в избранное» —
+                        // единственное действие в Min, копирующее ЧУЖОЕ
+                        // сообщение за пределы этого чата. Если собеседник
+                        // попросил не выносить (`min:nofwd`), пункт прячется
+                        // для ЕГО сообщений; свои собственные человек
+                        // сохраняет всегда — его просьба не про них.
+                        onSave = if (!isSaved && msg.text.isNotBlank() &&
+                            saveOutOfChatAllowed(
+                                mine = msg.mine,
+                                peerAskedNoForward = peerHashHex in ui.noForwardPeers,
+                            )
+                        ) {
                             { nodeVm.saveNote(msg.text) }
                         } else null,
                         // PROD-ANDROID-ATTACH-RAM: ленивый загрузчик байт

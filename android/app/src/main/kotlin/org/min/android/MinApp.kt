@@ -299,6 +299,18 @@ class MinApp : Application() {
         get() = prefs.getBoolean(KEY_SEND_TYPING, true)
         set(value) = prefs.edit().putBoolean(KEY_SEND_TYPING, value).apply()
 
+    /**
+     * FWD-POLICY (единица 15): «просить собеседников не выносить мои
+     * сообщения из чата». Default **OFF**, в отличие от просьбы про
+     * скриншоты: эта политика ОТНИМАЕТ у собеседника действие, которое у
+     * него сегодня есть («Сохранить в избранное» на моём сообщении), и
+     * включать такое за человека молча нельзя. Едет пиру тем же пакетом,
+     * что политика скриншотов — на открытии чата и при флипе тогла.
+     */
+    var askNoForward: Boolean
+        get() = prefs.getBoolean(KEY_ASK_NO_FORWARD, false)
+        set(value) = prefs.edit().putBoolean(KEY_ASK_NO_FORWARD, value).apply()
+
     // MSGR-PROFILE: sealed (SEC-1c) ProfileStore для self-статуса активной
     // identity — тот же namespace "profile.*", что IdentityScreen/NodeViewModel
     // (Keystore AES-256-GCM). Читается на re-push статуса после старта узла.
@@ -406,6 +418,7 @@ class MinApp : Application() {
         const val KEY_BACKGROUND_RESEND = "background_resend" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_TYPING = "send_typing_markers" // MSGR-TYPING (default ON)
+        const val KEY_ASK_NO_FORWARD = "ask_no_forward" // FWD-POLICY (default OFF)
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default OFF)
         const val KEY_BLE_ON = "ble_on" // FT-net4 bug-3 (default OFF)
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)

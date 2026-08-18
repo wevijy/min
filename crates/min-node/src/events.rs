@@ -248,6 +248,10 @@ pub enum NodeEvent {
     ScreenPolicyReceived {
         peer_hash: [u8; ADDRESS_LEN],
         no_screenshot: bool,
+        /// FWD-POLICY (единица 15): второй флаг того же policy-сообщения —
+        /// «не выноси мои сообщения из чата». Старый клиент ключа не шлёт ⇒
+        /// `false` («не просил»), поэтому поле не `Option`.
+        no_forward: bool,
     },
     /// SCRSEC-2 уведомление: peer сделал скриншот нашего чата (`min:ss_taken`).
     /// UI показывает строку «N сделал скриншот». Verified-only (SEC-5 strip).
@@ -773,6 +777,10 @@ pub enum NodeCommand {
     SendScreenPolicy {
         peer_hash: [u8; ADDRESS_LEN],
         no_screenshot: bool,
+        /// FWD-POLICY (единица 15): едет тем же пакетом, что `no_screenshot`
+        /// — политика чата одна, а два пакета на каждое открытие чата были бы
+        /// платой ни за что.
+        no_forward: bool,
     },
     /// SCRSEC-2 уведомление: сообщить пиру «я сделал скриншот»
     /// (`min:ss_taken=true`). HIT-only opportunistic (mirror SendTyping).
@@ -1140,6 +1148,10 @@ pub struct LxmfOutcome {
     /// node.rs эмитит `ScreenPolicyReceived`, НЕ inbox_insert. SEC-5 strip:
     /// unverified ⇒ `None` (нельзя форжем навязать чужой клиент FLAG_SECURE).
     pub noss: Option<bool>,
+    /// FWD-POLICY (единица 15): `Some(true/false)` ⇒ peer прислал политику
+    /// «не выноси мои сообщения из чата» (`min:nofwd`, тот же пакет, что
+    /// `noss`). SEC-5 strip: unverified ⇒ `None`.
+    pub nofwd: Option<bool>,
     /// SCRSEC-2 уведомление: `true` ⇒ peer сделал скриншот (`min:ss_taken`).
     /// node.rs эмитит `ScreenshotTaken`, НЕ inbox_insert. SEC-5 strip:
     /// unverified ⇒ `false` (нельзя форжем приписать пиру скриншот).
@@ -1230,6 +1242,7 @@ impl LxmfOutcome {
                 mls_kicked: lxmf.mls_kicked,
                 qr_invite_token: lxmf.qr_invite_token,
                 noss: lxmf.noss,
+                nofwd: lxmf.nofwd,
                 ss_taken: lxmf.ss_taken,
                 role_change: lxmf.role_change,
                 member_block: lxmf.member_block,
@@ -1271,6 +1284,7 @@ impl LxmfOutcome {
                 mls_kicked: None,
                 qr_invite_token: None,
                 noss: None,
+                nofwd: None,
                 ss_taken: false,
                 role_change: None,
                 member_block: None,

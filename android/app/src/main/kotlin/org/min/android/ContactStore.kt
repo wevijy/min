@@ -26,6 +26,7 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun mutedKey(hash: String) = "contact.$hash.muted"
     private fun blockedKey(hash: String) = "contact.$hash.blocked"
     private fun nossKey(hash: String) = "contact.$hash.noss"
+    private fun nofwdKey(hash: String) = "contact.$hash.nofwd"
     private fun cachedStatusKey(hash: String) = "contact.$hash.cached_status"
     private fun unverifiedAckKey(hash: String) = "contact.$hash.unverified_ack"
 
@@ -186,6 +187,24 @@ class ContactStore(private val prefs: ContactPrefs) {
      */
     fun peerNoScreenshot(hash: String): Boolean = prefs.getString(nossKey(hash)) == "1"
 
+    /**
+     * FWD-POLICY (единица 15): попросил ли ЭТОТ собеседник не выносить его
+     * сообщения из чата (`min:nofwd`, тот же пакет политики, что `noss`).
+     * При `true` UI прячет действия, копирующие его сообщение наружу
+     * (сегодня — «Сохранить в избранное»). Привязано к dest-hash, как всё
+     * остальное; sealed at-rest (SEC-1c).
+     */
+    fun peerNoForward(hash: String): Boolean = prefs.getString(nofwdKey(hash)) == "1"
+
+    /** Сохранить/снять nofwd-политику пира (из `ScreenPolicyReceived`). */
+    fun setPeerNoForward(hash: String, noForward: Boolean) {
+        if (noForward) {
+            prefs.putString(nofwdKey(hash), "1")
+        } else {
+            prefs.remove(nofwdKey(hash))
+        }
+    }
+
     /** Сохранить/снять noss-политику пира (из `ScreenPolicyReceived`). */
     fun setPeerNoScreenshot(hash: String, noScreenshot: Boolean) {
         if (noScreenshot) {
@@ -210,6 +229,7 @@ class ContactStore(private val prefs: ContactPrefs) {
         prefs.remove(mutedKey(hash))
         prefs.remove(blockedKey(hash))
         prefs.remove(nossKey(hash))
+        prefs.remove(nofwdKey(hash))
         prefs.remove(cachedStatusKey(hash))
         prefs.remove(unverifiedAckKey(hash))
     }

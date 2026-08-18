@@ -215,6 +215,14 @@ data class NodeUiState(
      */
     val noScreenshotPeers: Set<String> = emptySet(),
     /**
+     * FWD-POLICY (единица 15): peer_hash_hex'и собеседников, попросивших не
+     * выносить их сообщения из чата (`min:nofwd`, тот же пакет политики).
+     * Чат с пиром из этого set'а прячет действия, копирующие ЕГО сообщение
+     * наружу — сегодня это «Сохранить в избранное». Hydrate из
+     * [ContactStore.peerNoForward]; reducer `ScreenPolicyReceived` обновляет.
+     */
+    val noForwardPeers: Set<String> = emptySet(),
+    /**
      * GROUP-leave-wire/GROUP-remove-wire S3: монотонный счётчик инкрементов
      * на любое incoming roster-membership-change событие. RosterViewScreen /
      * MembersDialog подписываются на этот tick для повторного
@@ -873,6 +881,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             if (nossPeers.isNotEmpty()) {
                 _state.update { it.copy(noScreenshotPeers = it.noScreenshotPeers + nossPeers) }
             }
+            // FWD-POLICY: то же для запрета выноса — иначе чат открылся бы с
+            // доступным «Сохранить в избранное» до первого live-пакета.
+            val nofwdPeers = items.asSequence()
+                .map { it.peerHashHex }
+                .distinct()
+                .filter { contactStore.peerNoForward(it) }
+                .toSet()
+            if (nofwdPeers.isNotEmpty()) {
+                _state.update { it.copy(noForwardPeers = it.noForwardPeers + nofwdPeers) }
+            }
             // items уже отсортированы по timestamp ASC (FFI).
             // PROD-ANDROID-CONC: мутации msgMap/chatMap/nearbyMap (и чтение их
             // в nameFor) обязаны идти на Main — иначе гонка с reduce(), который
@@ -1390,12 +1408,20 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // FLAG_SECURE (DisposableEffect keyed на membership в set'е).
                 val peer = ev.peerHashHex
                 contactStore.setPeerNoScreenshot(peer, ev.noScreenshot)
+                // FWD-POLICY: второй флаг того же пакета. Снятие так же
+                // обязано доезжать, как и установка (revocation).
+                contactStore.setPeerNoForward(peer, ev.noForward)
                 _state.update { st ->
                     st.copy(
                         noScreenshotPeers = if (ev.noScreenshot) {
                             st.noScreenshotPeers + peer
                         } else {
                             st.noScreenshotPeers - peer
+                        },
+                        noForwardPeers = if (ev.noForward) {
+                            st.noForwardPeers + peer
+                        } else {
+                            st.noForwardPeers - peer
                         },
                     )
                 }
@@ -1775,6 +1801,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (contactStore.peerNoScreenshot(peerHashHex)) {
             _state.update { it.copy(noScreenshotPeers = it.noScreenshotPeers + peerHashHex) }
         }
+        // FWD-POLICY: тот же довод, что выше — до live-пакета решение
+        // принимается по persisted-метке.
+        if (contactStore.peerNoForward(peerHashHex)) {
+            _state.update { it.copy(noForwardPeers = it.noForwardPeers + peerHashHex) }
+        }
         sendScreenPolicyTo(peerHashHex)
     }
 
@@ -1789,10 +1820,15 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * `false` ⇒ снять. HIT-only opportunistic; failure silently dropped.
      */
     private fun sendScreenPolicyTo(peerHashHex: String) {
-        val ask = getApplication<MinApp>().askNoScreenshot
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val app = getApplication<MinApp>()
+        val ask = app.askNoScreenshot
+        // FWD-POLICY (единица 15): второй флаг едет ТЕМ ЖЕ пакетом — политика
+        // чата одна, а два пакета на каждое открытие чата стоили бы вдвое
+        // дороже ни за что.
+        val askNoFwd = app.askNoForward
+        val nodeApi = app.nodeApi
         viewModelScope.launchFfi("sendScreenPolicy") {
-            nodeApi.sendScreenPolicy(peerHashHex, ask)
+            nodeApi.sendScreenPolicy(peerHashHex, ask, askNoFwd)
         }
     }
 
