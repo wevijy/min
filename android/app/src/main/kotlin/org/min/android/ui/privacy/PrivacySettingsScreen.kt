@@ -52,6 +52,8 @@ fun PrivacySettingsScreen(
     // MSGR-DELIVERY: «Досылка в фоне» (исходящие) + «Отметки о прочтении».
     var bgResend by remember { mutableStateOf(MinApp.from(ctx).backgroundResend) }
     var readReceipts by remember { mutableStateOf(MinApp.from(ctx).sendReadReceipts) }
+    // MSGR-TYPING: «неписалка» (единица 14) — соседняя строка к нечиталке.
+    var typingMarkers by remember { mutableStateOf(MinApp.from(ctx).sendTypingMarkers) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -120,6 +122,19 @@ fun PrivacySettingsScreen(
                 // узел уведомлять не нужно — команду мы просто не пошлём.
                 MinApp.from(ctx).sendReadReceipts = on
                 readReceipts = on
+            }
+            ToggleRow(
+                MinIcons.Chat,
+                MaterialTheme.minColors.accent,
+                R.string.s_typing,
+                R.string.s_typing_sub,
+                typingMarkers,
+            ) { on ->
+                // MSGR-TYPING: гейт отправки стоит в NodeViewModel, показ
+                // чужого индикатора — в ChatScreen; узел уведомлять не о чем,
+                // команду мы просто не пошлём.
+                MinApp.from(ctx).sendTypingMarkers = on
+                typingMarkers = on
             }
         }
     }

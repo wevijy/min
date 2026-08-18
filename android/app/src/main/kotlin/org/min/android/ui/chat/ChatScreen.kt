@@ -61,6 +61,7 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.connStatusOf
+import org.min.android.peerTypingVisible
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
@@ -254,7 +255,14 @@ fun ChatScreen(
             peerStatus = peerStatus,
             verified = verified,
             conn = connStatusOf(ui.peers.size, ui.nodeRunning),
-            isPeerTyping = peerHashHex in ui.typingPeers,
+            // Единица 14: тумблер «неписалка» взаимный — выключив его,
+            // человек не видит и чужой индикатор. Читается на каждой
+            // перекомпозиции: настройка живёт на соседнем экране, и к
+            // возвращению в чат значение уже новое.
+            isPeerTyping = peerTypingVisible(
+                enabled = MinApp.from(ctx).sendTypingMarkers,
+                peerIsTyping = peerHashHex in ui.typingPeers,
+            ),
             ttlSel = ttlSel,
             ttlMenuOpen = ttlMenuOpen,
             onTtlMenuOpen = { ttlMenuOpen = it },

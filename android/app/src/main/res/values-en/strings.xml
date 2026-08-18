@@ -150,6 +150,8 @@
     <string name="s_bg_resend_sub">Keep sending undelivered messages while the app is in the background — they go out as soon as the recipient is online</string>
     <string name="s_read_receipts">Read receipts</string>
     <string name="s_read_receipts_sub">Let others see that you read their messages. If off, you will not see receipts on yours either</string>
+    <string name="s_typing">Typing indicator</string>
+    <string name="s_typing_sub">Let others see that you are typing. If off, you will not see when others are typing either</string>
 
     <!-- net settings -->
     <string name="net_title">Network</string>

@@ -33,6 +33,7 @@ import org.min.android.SealingContactPrefs
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
 import org.min.android.R
+import org.min.android.typingMarkerLeaves
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
@@ -1740,7 +1741,19 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun sendTyping(peerHashHex: String) {
         val now = System.currentTimeMillis()
         val last = lastTypingSentMs[peerHashHex] ?: 0L
-        if (now - last < TYPING_SEND_DEBOUNCE_MS) return
+        // Единица 14: тумблер «неписалка». Гейт стоит здесь, а не в core —
+        // как у отметок о прочтении: не отправить надёжнее, чем отправить и
+        // просить получателя не показывать. Решение — чистая функция, чтобы
+        // обе руки замера считались тестом, а не глазами на устройстве.
+        if (!typingMarkerLeaves(
+                enabled = getApplication<MinApp>().sendTypingMarkers,
+                nowMs = now,
+                lastSentMs = last,
+                debounceMs = TYPING_SEND_DEBOUNCE_MS,
+            )
+        ) {
+            return
+        }
         lastTypingSentMs[peerHashHex] = now
         val nodeApi = getApplication<MinApp>().nodeApi
         viewModelScope.launchFfi("sendTyping") { nodeApi.sendTyping(peerHashHex) }
