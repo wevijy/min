@@ -202,6 +202,16 @@ object MinIcons {
         moveTo(12f, 18f); verticalLineTo(22f)
     }
 
+    /** Единица 11: канцелярская кнопка — «чат закреплён вверху ленты».
+     *  Шляпка + прижимная планка + игла; тот же line-стиль, что соседи
+     *  (в core-наборе Material `PushPin` нет, а extended в проект не тянем). */
+    val Pin: ImageVector = stroke("pin") {
+        moveTo(9f, 3f); lineTo(15f, 3f)
+        moveTo(10f, 3f); lineTo(10f, 9f); lineTo(7f, 12.5f); lineTo(17f, 12.5f)
+        lineTo(14f, 9f); lineTo(14f, 3f)
+        moveTo(12f, 12.5f); lineTo(12f, 20f)
+    }
+
     val Check2: ImageVector = stroke("check2") {
         moveTo(2f, 12f); lineTo(6f, 16f); lineTo(13f, 9f)
         moveTo(11f, 16f); lineTo(22f, 5f)

@@ -244,6 +244,10 @@
     <string name="msg_status_failed">Not delivered</string>
     <string name="msg_status_waiting">Waiting for recipient</string>
     <string name="msg_retry_hint">Tap to send again</string>
+    <!-- Единица 11: закрепление чата вверху ленты (device-local). -->
+    <string name="chat_pin">Pin to top</string>
+    <string name="chat_unpin">Unpin</string>
+    <string name="chat_pinned_cd">Pinned</string>
     <string name="chat_block_contact">Block</string>
     <string name="chat_rename_contact">Rename</string>
     <string name="chat_rename_dialog_title">Rename contact</string>

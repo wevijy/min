@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.min.android.ChatPinStore
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
 import org.min.android.GroupReducer
@@ -36,6 +37,7 @@ import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
 import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.chats.orderedForFeed
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.AttachmentBlob
@@ -174,6 +176,15 @@ data class NodeUiState(
      * Persisted в sealed-prefs ([ContactStore.isBlocked]).
      */
     val blocked: Set<String> = emptySet(),
+    /**
+     * Единица 11: `FeedItem.stableKey`'и закреплённых чатов — держатся
+     * блоком вверху ленты. Живёт в state (а не читается из prefs прямо
+     * в агрегаторе), потому что `unifiedFeed` пересчитывается ТОЛЬКО на
+     * изменение `_state`: иначе тап «Закрепить» ничего бы не сдвинул до
+     * следующего входящего события. Persisted в sealed-prefs
+     * ([org.min.android.ChatPinStore]).
+     */
+    val pinnedChats: Set<String> = emptySet(),
     /**
      * MSGR-CHANNEL UI-3: map roster_id_hex → posts (oldest-first).
      * Reducer ChannelPostReceived аппендит; live-only (нет persistence
@@ -329,42 +340,40 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     // SEC-1c: значения запечатаны at-rest через [SealingContactPrefs]
     // (Keystore AES-256-GCM, [PrefSealer]); legacy plaintext мигрирует
     // прозрачно при первом чтении.
-    private val contactStore = ContactStore(
-        SealingContactPrefs(
-            object : ContactPrefs {
-                private val p = getApplication<Application>()
-                    .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-                override fun getString(key: String): String? = p.getString(key, null)
-                override fun putString(key: String, value: String) {
-                    p.edit().putString(key, value).apply()
-                }
-                override fun remove(key: String) {
-                    p.edit().remove(key).apply()
-                }
-            },
-            PrefSealer,
-        ),
-    )
+    private val contactStore = ContactStore(sealedPrefs())
 
     /**
      * GROUP-FS F11-S2: UI-метаданные MLS-групп (имя/role/members) поверх
      * тех же sealed prefs. Namespace "group.*" — не пересекается с "contact.*".
      */
-    private val groupStore = GroupStore(
-        SealingContactPrefs(
-            object : ContactPrefs {
-                private val p = getApplication<Application>()
-                    .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-                override fun getString(key: String): String? = p.getString(key, null)
-                override fun putString(key: String, value: String) {
-                    p.edit().putString(key, value).apply()
-                }
-                override fun remove(key: String) {
-                    p.edit().remove(key).apply()
-                }
-            },
-            PrefSealer,
-        ),
+    private val groupStore = GroupStore(sealedPrefs())
+
+    /**
+     * Единица 11: закреплённые чаты. Namespace `chats.pinned` — не
+     * пересекается ни с `contact.*`, ни с `group.*`.
+     */
+    private val chatPinStore = ChatPinStore(sealedPrefs())
+
+    /**
+     * SEC-1c: общий backing device-local меток — тот же prefs-файл, что у
+     * [MinApp] (ключи namespaced, коллизий нет), значения запечатаны
+     * Keystore-ключом ([PrefSealer]), legacy plaintext мигрирует прозрачно
+     * при первом чтении. Единица 11 свела сюда две дословные копии этого
+     * анонимного объекта: дописывать рядом третью было уже нечестно.
+     */
+    private fun sealedPrefs(): ContactPrefs = SealingContactPrefs(
+        object : ContactPrefs {
+            private val p = getApplication<Application>()
+                .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
+            override fun getString(key: String): String? = p.getString(key, null)
+            override fun putString(key: String, value: String) {
+                p.edit().putString(key, value).apply()
+            }
+            override fun remove(key: String) {
+                p.edit().remove(key).apply()
+            }
+        },
+        PrefSealer,
     )
 
     /**
@@ -393,6 +402,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(wifiOn = wifi, bleOn = ble, tcpOn = tcp, nodeRunning = true)
                 }
             }
+        }
+        // Единица 11: закрепления читаются ОДНИМ значением до первого
+        // кадра ленты — иначе после рестарта чат уезжал бы вниз и прыгал
+        // вверх, когда гидрация доедет.
+        chatPinStore.pinned().takeIf { it.isNotEmpty() }?.let { pins ->
+            _state.update { it.copy(pinnedChats = pins) }
         }
         loadHistory()
         refreshGroups()
@@ -454,6 +469,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     subtitle = c.lastText,
                     lastActivityMs = c.lastMs,
                     unread = c.unread,
+                    pinned = FeedItem.directKey(c.peerHashHex) in st.pinnedChats,
                 )
             }
         val groups = st.groups.asSequence().map { g ->
@@ -465,6 +481,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 subtitle = last?.text.orEmpty(),
                 lastActivityMs = last?.timeMs ?: 0L,
                 unread = 0,
+                pinned = FeedItem.groupKey(g.groupIdHex) in st.pinnedChats,
             )
         }
         val channels = st.rosters.asSequence().map { r ->
@@ -476,11 +493,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 subtitle = last?.content.orEmpty(),
                 lastActivityMs = last?.timeMs ?: r.joinedAtMs,
                 unread = 0,
+                pinned = FeedItem.channelKey(r.rosterIdHex) in st.pinnedChats,
             )
         }
-        return (direct + groups + channels)
-            .sortedByDescending { it.lastActivityMs }
-            .toList()
+        return (direct + groups + channels).toList().orderedForFeed()
     }
 
     /**
@@ -1003,6 +1019,22 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         contactStore.setTtlSeconds(hash, secs)
     }
 
+    /**
+     * Единица 11: закрепить/открепить чат ленты по его `stableKey`
+     * (1:1, группа или канал — механизм один). Пишет в sealed prefs и
+     * двигает `state.pinnedChats`, от которого пересчитывается лента.
+     * Ничего не уходит в сеть: собеседник не узнаёт, что его закрепили.
+     */
+    fun setChatPinned(stableKey: String, pinned: Boolean) {
+        chatPinStore.setPinned(stableKey, pinned)
+        _state.update {
+            it.copy(
+                pinnedChats = if (pinned) it.pinnedChats + stableKey
+                else it.pinnedChats - stableKey,
+            )
+        }
+    }
+
     /** MSGR-BLOCK (mute-only): заглушены ли missed-нотификации контакта. */
     fun isContactMuted(hash: String): Boolean = contactStore.isMuted(hash)
 
@@ -1044,6 +1076,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             getApplication<MinApp>().nodeApi.forgetContact(hash)
         }
         contactStore.forget(hash)
+        // Единица 11: закрепление живёт в своём хранилище (ключ ленты, а не
+        // dest-hash) — `ContactStore.forget` его не видит. Без этой строки
+        // заново добавленный контакт воскресал бы уже закреплённым.
+        setChatPinned(FeedItem.directKey(hash), false)
         msgMap.remove(hash)
         chatMap.remove(hash)
         nearbyMap.remove(hash)

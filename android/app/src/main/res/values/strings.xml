@@ -246,6 +246,10 @@
     <string name="msg_status_failed">Не доставлено</string>
     <string name="msg_status_waiting">Ждёт адресата</string>
     <string name="msg_retry_hint">Нажмите, чтобы отправить снова</string>
+    <!-- Единица 11: закрепление чата вверху ленты (device-local). -->
+    <string name="chat_pin">Закрепить</string>
+    <string name="chat_unpin">Открепить</string>
+    <string name="chat_pinned_cd">Закреплён</string>
     <string name="chat_block_contact">Заблокировать</string>
     <string name="chat_rename_contact">Переименовать</string>
     <string name="chat_rename_dialog_title">Переименовать контакт</string>

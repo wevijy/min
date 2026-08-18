@@ -292,6 +292,9 @@ fun ChatListScreen(
                             is FeedItem.Direct -> DirectRow(
                                 item = item,
                                 onOpen = { onOpenChat(item.peerHashHex, item.title) },
+                                onTogglePin = {
+                                    nodeVm.setChatPinned(item.stableKey, !item.pinned)
+                                },
                                 onRename = { newName ->
                                     nodeVm.setContactName(item.peerHashHex, newName)
                                 },
@@ -306,11 +309,17 @@ fun ChatListScreen(
                                 item = item,
                                 icon = MinIcons.Nearby,
                                 onClick = { onOpenGroup(item.groupIdHex, item.title) },
+                                onTogglePin = {
+                                    nodeVm.setChatPinned(item.stableKey, !item.pinned)
+                                },
                             )
                             is FeedItem.Channel -> FeedRow(
                                 item = item,
                                 icon = MinIcons.Chat,
                                 onClick = { onOpenChannel(item.rosterIdHex, item.title) },
+                                onTogglePin = {
+                                    nodeVm.setChatPinned(item.stableKey, !item.pinned)
+                                },
                             )
                         }
                     }
@@ -338,6 +347,7 @@ fun ChatListScreen(
 private fun DirectRow(
     item: FeedItem.Direct,
     onOpen: () -> Unit,
+    onTogglePin: () -> Unit,
     onRename: (String) -> Unit,
     onBlock: () -> Unit,
     onDelete: () -> Unit,
@@ -408,6 +418,7 @@ private fun DirectRow(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (item.pinned) PinMark()
                 val time = formatChatTime(item.lastActivityMs)
                 if (time.isNotEmpty()) {
                     Text(
@@ -436,6 +447,13 @@ private fun DirectRow(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
         ) {
+            PinMenuItem(
+                pinned = item.pinned,
+                onClick = {
+                    menuOpen = false
+                    onTogglePin()
+                },
+            )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.chat_rename_contact)) },
                 onClick = {
@@ -462,67 +480,125 @@ private fun DirectRow(
 }
 
 /**
- * UX-unified: общий рендер для group/channel FeedItem. Без long-press
- * меню (rename/block — внутри своих detail-экранов). Type-иконка — слева,
+ * UX-unified: общий рендер для group/channel FeedItem. Type-иконка — слева,
  * квадратный bg с rounded corners, чтобы отличаться от круглого Avatar
  * у 1:1.
+ *
+ * Единица 11: long-press появился и здесь — ровно с одним пунктом,
+ * закреплением. Rename/block по-прежнему живут внутри detail-экранов;
+ * закрепление — свойство ЛЕНТЫ, а не собеседника, и группа с каналом
+ * стоят в той же ленте, что 1:1.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FeedRow(
     item: FeedItem,
     icon: ImageVector,
     onClick: () -> Unit,
+    onTogglePin: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Row(
             modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { menuOpen = true },
+                )
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    item.title,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    item.subtitle.ifBlank { "—" },
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (item.pinned) PinMark()
+                val time = formatChatTime(item.lastActivityMs)
+                if (time.isNotEmpty()) {
+                    Text(
+                        time,
+                        color = MaterialTheme.minColors.text2,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
         }
-        Column(
-            modifier = Modifier.weight(1f),
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
         ) {
-            Text(
-                item.title,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                item.subtitle.ifBlank { "—" },
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        val time = formatChatTime(item.lastActivityMs)
-        if (time.isNotEmpty()) {
-            Text(
-                time,
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.labelSmall,
+            PinMenuItem(
+                pinned = item.pinned,
+                onClick = {
+                    menuOpen = false
+                    onTogglePin()
+                },
             )
         }
     }
+}
+
+/**
+ * Единица 11: один пункт меню на все три вида чатов. Текст переключается
+ * («Закрепить» ↔ «Открепить») — отдельного индикатора состояния в меню
+ * нет, состояние читается по строке, которую пункт предлагает сделать.
+ */
+@Composable
+private fun PinMenuItem(pinned: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                stringResource(if (pinned) R.string.chat_unpin else R.string.chat_pin),
+            )
+        },
+        onClick = onClick,
+    )
+}
+
+/** Единица 11: метка «закреплён» в правой колонке строки ленты. */
+@Composable
+private fun PinMark() {
+    Icon(
+        MinIcons.Pin,
+        contentDescription = stringResource(R.string.chat_pinned_cd),
+        tint = MaterialTheme.minColors.text2,
+        modifier = Modifier.size(14.dp),
+    )
 }
 
 /**

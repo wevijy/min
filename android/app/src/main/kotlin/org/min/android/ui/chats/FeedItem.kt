@@ -25,6 +25,13 @@ sealed class FeedItem {
     /** Непрочитанные. Для group/channel честный 0 (не трекаем). */
     abstract val unread: Int
 
+    /**
+     * Единица 11: чат закреплён вверху ленты. Живёт в
+     * [org.min.android.ChatPinStore] (device-local, ничего не уходит в
+     * сеть), в ленту приезжает через `NodeUiState.pinnedChats`.
+     */
+    abstract val pinned: Boolean
+
     @Immutable
     data class Direct(
         val peerHashHex: String,
@@ -32,8 +39,9 @@ sealed class FeedItem {
         override val subtitle: String,
         override val lastActivityMs: Long,
         override val unread: Int,
+        override val pinned: Boolean = false,
     ) : FeedItem() {
-        override val stableKey: String get() = "d:$peerHashHex"
+        override val stableKey: String get() = directKey(peerHashHex)
     }
 
     @Immutable
@@ -43,8 +51,9 @@ sealed class FeedItem {
         override val subtitle: String,
         override val lastActivityMs: Long,
         override val unread: Int,
+        override val pinned: Boolean = false,
     ) : FeedItem() {
-        override val stableKey: String get() = "g:$groupIdHex"
+        override val stableKey: String get() = groupKey(groupIdHex)
     }
 
     @Immutable
@@ -54,7 +63,36 @@ sealed class FeedItem {
         override val subtitle: String,
         override val lastActivityMs: Long,
         override val unread: Int,
+        override val pinned: Boolean = false,
     ) : FeedItem() {
-        override val stableKey: String get() = "c:$rosterIdHex"
+        override val stableKey: String get() = channelKey(rosterIdHex)
+    }
+
+    /**
+     * Единица 11: сборка `stableKey` вынесена из `get()`-ов, потому что
+     * этот же ключ теперь строит не только лента — по нему `ChatPinStore`
+     * помнит закрепление, а `NodeViewModel.forgetContact` его снимает.
+     * Дублировать литерал `"d:"` по трём файлам = молча разъехаться на
+     * первом же переименовании.
+     */
+    companion object {
+        fun directKey(peerHashHex: String): String = "d:$peerHashHex"
+        fun groupKey(groupIdHex: String): String = "g:$groupIdHex"
+        fun channelKey(rosterIdHex: String): String = "c:$rosterIdHex"
     }
 }
+
+/**
+ * Единица 11: порядок ленты. Закреплённые — блоком сверху, внутри блока
+ * и под ним по-прежнему по времени последней активности (desc).
+ *
+ * Без единого закрепления функция обязана давать РОВНО тот же список, что
+ * прежняя строка `sortedByDescending { it.lastActivityMs }` — это
+ * контрольная рука замера (`FeedOrderTest`), а не пожелание: закрепление
+ * не должно молча перетасовать ленту тем, кто им не пользуется.
+ */
+fun List<FeedItem>.orderedForFeed(): List<FeedItem> =
+    sortedWith(
+        compareByDescending<FeedItem> { it.pinned }
+            .thenByDescending { it.lastActivityMs },
+    )
