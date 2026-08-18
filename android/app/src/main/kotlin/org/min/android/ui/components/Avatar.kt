@@ -1,9 +1,6 @@
 package org.min.android.ui.components
 
 import android.graphics.BitmapFactory
-import android.graphics.ImageDecoder
-import android.net.Uri
-import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -22,7 +19,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -35,37 +31,24 @@ import kotlinx.coroutines.withContext
  * hue = (code0*37 + code1*7) % 360, s=30%, gradient hsl(h,32%) → hsl(h+25,22%)
  * под 135° (top-left → bottom-right). Инициал — первая буква/цифра, белый.
  *
- * MSGR-PROFILE: [imageUri] — локально выбранное фото профиля (content-URI).
- * Когда задано И картинка декодируется — рендерим фото (crop в круг); иначе
- * fallback на имя-дериватив (инициал+градиент). [hueOverride] перебивает hue.
- * Декод — off-main (produceState + Dispatchers.IO); при ошибке/недоступном
- * URI тихо падаем на инициал-аватар (не роняем UI).
+ * MSGR-PROFILE: [photo] — фото БАЙТАМИ (WebP; своё из `ProfileStore`, чужое
+ * из `min:avatar`). Единица 16 заменила ими content-URI: грант picker'а
+ * живёт до перезапуска, и фото молча превращалось в инициал. Когда байты
+ * заданы и декодируются — рендерим фото (crop в круг); иначе fallback на
+ * имя-дериватив (инициал+градиент). [hueOverride] перебивает hue. Декод —
+ * off-main (produceState + Dispatchers.IO); битые байты ⇒ инициал.
  */
 @Composable
-fun Avatar(name: String, size: Dp = 40.dp, hueOverride: Int? = null, imageUri: String? = null) {
-    val ctx = LocalContext.current
+fun Avatar(name: String, size: Dp = 40.dp, hueOverride: Int? = null, photo: ByteArray? = null) {
     // См. LINT-APP-GATE-8-ERRORS: `ProduceStateDoesNotAssignValue` не понимает
-    // перегрузку `produceState` с ключами (сужено пятью руками). `imageUri` —
-    // ключ по существу: без него фото не перезагрузится при смене URI.
+    // перегрузку `produceState` с ключами (сужено пятью руками). Ключ — сами
+    // байты: без него фото не перерисуется при смене аватара.
     @Suppress("ProduceStateDoesNotAssignValue")
-    val photo: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, imageUri) {
-        value = imageUri?.let { raw ->
+    val bitmap: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, photo) {
+        value = photo?.takeIf { it.isNotEmpty() }?.let { bytes ->
             withContext(Dispatchers.IO) {
                 runCatching {
-                    val uri = Uri.parse(raw)
-                    val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        val src = ImageDecoder.createSource(ctx.contentResolver, uri)
-                        ImageDecoder.decodeBitmap(src) { decoder, _, _ ->
-                            // Софт-аллокатор: hardware-bitmap не всегда рисуется
-                            // в Compose Image на всех устройствах.
-                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                        }
-                    } else {
-                        ctx.contentResolver.openInputStream(uri)?.use {
-                            BitmapFactory.decodeStream(it)
-                        }
-                    }
-                    bmp?.asImageBitmap()
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                 }.getOrNull()
             }
         }
@@ -84,7 +67,7 @@ fun Avatar(name: String, size: Dp = 40.dp, hueOverride: Int? = null, imageUri: S
             .background(Brush.linearGradient(listOf(c1, c2))),
         contentAlignment = Alignment.Center,
     ) {
-        val bmp = photo
+        val bmp = bitmap
         if (bmp != null) {
             Image(
                 bitmap = bmp,

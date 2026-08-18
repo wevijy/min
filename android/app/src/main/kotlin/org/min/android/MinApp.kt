@@ -365,6 +365,13 @@ class MinApp : Application() {
     }
 
     /**
+     * MSGR-PROFILE (единица 16): микро-аватар активной identity — байты,
+     * которые уезжают пиру на открытии чата (`min:avatar`). `null` — фото не
+     * задано. Тот же источник, что рисует экран профиля.
+     */
+    fun myAvatarBytes(): ByteArray? = activeIdentity?.let { profileStore.avatarPhoto(it) }
+
+    /**
      * FT-net4 bug-3: целевой набор транспортов (тогглы Wi-Fi/BLE) персистится,
      * чтобы START_STICKY-рестарт сервиса (null-intent) и cold-start процесса
      * могли пере-армировать транспорт без ручного тапа. Источник истины —

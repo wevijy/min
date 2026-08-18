@@ -348,6 +348,7 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.typing
         || lxmf.noss.is_some()
         || lxmf.nofwd.is_some()
+        || lxmf.avatar.is_some()
         || lxmf.ss_taken
         // Roster: членство и модерация.
         || lxmf.role_change.is_some()

@@ -40,6 +40,7 @@
     <string name="profile_avatar_color">Цвет аватара</string>
     <string name="profile_set_photo">Выбрать фото</string>
     <string name="profile_clear_photo">Убрать фото</string>
+    <string name="profile_photo_too_big">Не удалось сжать фото до размера, который уходит по сети одним пакетом. Попробуйте другое изображение</string>
 
     <!-- chats placeholder + temp nav -->
     <string name="chats_title">Чаты</string>

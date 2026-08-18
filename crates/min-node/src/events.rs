@@ -256,6 +256,14 @@ pub enum NodeEvent {
     /// SCRSEC-2 уведомление: peer сделал скриншот нашего чата (`min:ss_taken`).
     /// UI показывает строку «N сделал скриншот». Verified-only (SEC-5 strip).
     ScreenshotTaken { peer_hash: [u8; ADDRESS_LEN] },
+    /// MSGR-PROFILE (единица 16): peer прислал свой микро-аватар
+    /// (`min:avatar`, WebP ≤ `min_lxmf::MAX_AVATAR_BYTES`). UI кладёт его в
+    /// карточку контакта и рисует вместо инициала. Verified-only (SEC-5
+    /// strip): иначе чужой мог бы подменить фото контакта.
+    AvatarReceived {
+        peer_hash: [u8; ADDRESS_LEN],
+        avatar: Vec<u8>,
+    },
     /// FT-net4 bug-2/7 (sealed inbound spool, M4): входящее DM пришло, пока
     /// DEK залочен (приложение свёрнуто), и ушло в sealed spool. Контент НЕ
     /// несём (он доедет в чат на drain после unlock) — только `source_hash`
@@ -785,6 +793,15 @@ pub enum NodeCommand {
     /// SCRSEC-2 уведомление: сообщить пиру «я сделал скриншот»
     /// (`min:ss_taken=true`). HIT-only opportunistic (mirror SendTyping).
     SendScreenshotTaken { peer_hash: [u8; ADDRESS_LEN] },
+    /// MSGR-PROFILE (единица 16): послать пиру свой микро-аватар
+    /// (`min:avatar`). HIT-only opportunistic, как и вся мета: аватар
+    /// волатилен (пришлём снова на следующем открытии чата), в propagation
+    /// его сваливать незачем. Длиннее `min_lxmf::MAX_AVATAR_BYTES` — не наш
+    /// случай: отправляющая сторона обязана уложиться сама.
+    SendAvatar {
+        peer_hash: [u8; ADDRESS_LEN],
+        avatar: Vec<u8>,
+    },
     /// GROUP-leave-wire: послать owner'у сигнал «я выхожу из roster R».
     /// Caller (Android) уже выполнил локально `roster_delete(R)` — node.rs
     /// здесь ТОЛЬКО строит meta-LXMF и broadcast'ит, без self-mutation.
@@ -1152,6 +1169,10 @@ pub struct LxmfOutcome {
     /// «не выноси мои сообщения из чата» (`min:nofwd`, тот же пакет, что
     /// `noss`). SEC-5 strip: unverified ⇒ `None`.
     pub nofwd: Option<bool>,
+    /// MSGR-PROFILE: `Some(bytes)` ⇒ peer прислал микро-аватар (`min:avatar`).
+    /// node.rs эмитит `AvatarReceived`, НЕ inbox_insert. SEC-5 strip:
+    /// unverified ⇒ `None` (нельзя форжем подменить фото контакта).
+    pub avatar: Option<Vec<u8>>,
     /// SCRSEC-2 уведомление: `true` ⇒ peer сделал скриншот (`min:ss_taken`).
     /// node.rs эмитит `ScreenshotTaken`, НЕ inbox_insert. SEC-5 strip:
     /// unverified ⇒ `false` (нельзя форжем приписать пиру скриншот).
@@ -1243,6 +1264,7 @@ impl LxmfOutcome {
                 qr_invite_token: lxmf.qr_invite_token,
                 noss: lxmf.noss,
                 nofwd: lxmf.nofwd,
+                avatar: lxmf.avatar,
                 ss_taken: lxmf.ss_taken,
                 role_change: lxmf.role_change,
                 member_block: lxmf.member_block,
@@ -1285,6 +1307,7 @@ impl LxmfOutcome {
                 qr_invite_token: None,
                 noss: None,
                 nofwd: None,
+                avatar: None,
                 ss_taken: false,
                 role_change: None,
                 member_block: None,

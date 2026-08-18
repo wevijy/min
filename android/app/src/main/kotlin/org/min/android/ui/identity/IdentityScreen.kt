@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.ContactPrefs
+import org.min.android.encodeAvatar
 import org.min.android.MinApp
 import org.min.android.PrefSealer
 import org.min.android.ProfileStore
@@ -129,14 +130,30 @@ private fun IdentityBody(
     var statusDraft by remember(name) { mutableStateOf(profileStore.statusText(name) ?: "") }
     var savedStatus by remember(name) { mutableStateOf(profileStore.statusText(name)) }
     var hueOverride by remember(name) { mutableStateOf(profileStore.avatarHueOverride(name)) }
-    var avatarUri by remember(name) { mutableStateOf(profileStore.avatarImageUri(name)) }
+    // Единица 16: фото живёт БАЙТАМИ. Прежняя схема (сохранить content-URI)
+    // измерена и опровергнута: грант photo-picker'а исчезает вместе с
+    // процессом, и после перезапуска фото молча становилось инициалом.
+    var avatarPhoto by remember(name) { mutableStateOf(profileStore.avatarPhoto(name)) }
+    var avatarTooBig by remember(name) { mutableStateOf(false) }
+    val avatarCap = remember { MinApp.from(appContext).nodeApi.avatarMaxBytes().toInt() }
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
         if (uri != null) {
-            val s = uri.toString()
-            avatarUri = s
-            profileStore.setAvatarImageUri(name, s)
+            // Читаем байты СРАЗУ, пока грант жив, и сжимаем под потолок
+            // провода: тот же аватар уезжает пиру (`min:avatar`).
+            val raw = runCatching {
+                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            val encoded = raw?.let { encodeAvatar(it, avatarCap) }
+            if (encoded != null) {
+                avatarPhoto = encoded
+                avatarTooBig = false
+                profileStore.setAvatarPhoto(name, encoded)
+            } else {
+                // Честный отказ вместо тихого «ничего не произошло».
+                avatarTooBig = true
+            }
         }
     }
     Column(
@@ -176,7 +193,7 @@ private fun IdentityBody(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Avatar(name = name, size = 92.dp, hueOverride = hueOverride, imageUri = avatarUri)
+            Avatar(name = name, size = 92.dp, hueOverride = hueOverride, photo = avatarPhoto)
             Spacer(Modifier.height(14.dp))
             Text(
                 name,
@@ -267,12 +284,12 @@ private fun IdentityBody(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                if (avatarUri != null) {
+                if (avatarPhoto != null) {
                     Spacer(Modifier.width(4.dp))
                     TextButton(
                         onClick = {
-                            avatarUri = null
-                            profileStore.setAvatarImageUri(name, null)
+                            avatarPhoto = null
+                            profileStore.setAvatarPhoto(name, null)
                         },
                     ) {
                         Text(
@@ -281,6 +298,17 @@ private fun IdentityBody(
                         )
                     }
                 }
+            }
+            // Единица 16: честный отказ. Аватар обязан уехать ОДНИМ пакетом,
+            // и если даже 24×24 не влезло — молчать нельзя, иначе «нажал, а
+            // ничего не произошло».
+            if (avatarTooBig) {
+                Text(
+                    stringResource(R.string.profile_photo_too_big),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
         }
         Spacer(Modifier.height(12.dp))

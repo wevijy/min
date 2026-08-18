@@ -13,14 +13,20 @@ package org.min.android
  * identity свой профиль. При переименовании профиль переносится на новое
  * имя ([migrate], вызывается из `IdentityViewModel.renameProfile`).
  *
- * Фото хранится как строка content-URI (байты НЕ копируются) — рендер-слой
- * сам загружает её при наличии image-loader (см. [org.min.android.ui.components.Avatar]).
+ * Фото хранится **байтами** (WebP, base64 в sealed-prefs). Прежняя схема —
+ * строка content-URI — измерена и опровергнута единицей 16: URI из
+ * photo-picker'а выдаётся с ВРЕМЕННЫМ грантом, и после перезапуска
+ * приложения чтение падает (`SecurityException: does not have permission to
+ * access picker uri`), а фото молча превращается обратно в инициал. Те же
+ * байты уезжают пиру (`min:avatar`), поэтому источник у фото один.
  */
 class ProfileStore(private val prefs: ContactPrefs) {
 
     private fun statusKey(id: String) = "profile.$id.status"
     private fun hueKey(id: String) = "profile.$id.hue"
+    /// Ключ прежней (опровергнутой) схемы — остался ради очистки в [clear].
     private fun avatarUriKey(id: String) = "profile.$id.avatar_uri"
+    private fun avatarPhotoKey(id: String) = "profile.$id.avatar_webp"
 
     /** Статус-текст профиля, либо `null` если не задан. */
     fun statusText(id: String): String? = prefs.getString(statusKey(id))
@@ -52,16 +58,21 @@ class ProfileStore(private val prefs: ContactPrefs) {
         }
     }
 
-    /** Локально выбранное фото профиля как content-URI, либо `null`. */
-    fun avatarImageUri(id: String): String? = prefs.getString(avatarUriKey(id))
+    /**
+     * Фото профиля байтами (WebP ≤ потолка провода) либо `null`. Битая
+     * base64-строка читается как «фото нет» — экран не роняем.
+     */
+    fun avatarPhoto(id: String): ByteArray? {
+        val raw = prefs.getString(avatarPhotoKey(id)) ?: return null
+        return runCatching { java.util.Base64.getDecoder().decode(raw) }.getOrNull()
+    }
 
-    /** Задать/очистить URI фото. blank/`null` — удалить запись. */
-    fun setAvatarImageUri(id: String, uri: String?) {
-        val trimmed = uri?.trim()
-        if (trimmed.isNullOrEmpty()) {
-            prefs.remove(avatarUriKey(id))
+    /** Задать/очистить фото профиля. `null`/пустой массив — удалить запись. */
+    fun setAvatarPhoto(id: String, bytes: ByteArray?) {
+        if (bytes == null || bytes.isEmpty()) {
+            prefs.remove(avatarPhotoKey(id))
         } else {
-            prefs.putString(avatarUriKey(id), trimmed)
+            prefs.putString(avatarPhotoKey(id), java.util.Base64.getEncoder().encodeToString(bytes))
         }
     }
 
@@ -70,6 +81,7 @@ class ProfileStore(private val prefs: ContactPrefs) {
         prefs.remove(statusKey(id))
         prefs.remove(hueKey(id))
         prefs.remove(avatarUriKey(id))
+        prefs.remove(avatarPhotoKey(id))
     }
 
     /**
@@ -82,7 +94,7 @@ class ProfileStore(private val prefs: ContactPrefs) {
         if (oldId == newId) return
         statusText(oldId)?.let { setStatusText(newId, it) }
         avatarHueOverride(oldId)?.let { setAvatarHueOverride(newId, it) }
-        avatarImageUri(oldId)?.let { setAvatarImageUri(newId, it) }
+        avatarPhoto(oldId)?.let { setAvatarPhoto(newId, it) }
         clear(oldId)
     }
 }

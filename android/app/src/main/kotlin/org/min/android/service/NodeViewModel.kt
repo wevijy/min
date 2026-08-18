@@ -223,6 +223,12 @@ data class NodeUiState(
      */
     val noForwardPeers: Set<String> = emptySet(),
     /**
+     * MSGR-PROFILE (единица 16): микро-аватары собеседников (WebP-байты из
+     * `min:avatar`). Ключ — peer_hash_hex. Hydrate из
+     * [ContactStore.peerAvatar]; reducer `AvatarReceived` обновляет.
+     */
+    val peerAvatars: Map<String, ByteArray> = emptyMap(),
+    /**
      * GROUP-leave-wire/GROUP-remove-wire S3: монотонный счётчик инкрементов
      * на любое incoming roster-membership-change событие. RosterViewScreen /
      * MembersDialog подписываются на этот tick для повторного
@@ -891,6 +897,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             if (nofwdPeers.isNotEmpty()) {
                 _state.update { it.copy(noForwardPeers = it.noForwardPeers + nofwdPeers) }
             }
+            // MSGR-PROFILE: аватары собеседников из sealed-prefs — список
+            // чатов обязан открыться с фото, а не с инициалами до первого
+            // live-пакета.
+            val avatars = items.asSequence()
+                .map { it.peerHashHex }
+                .distinct()
+                .mapNotNull { h -> contactStore.peerAvatar(h)?.let { h to it } }
+                .toMap()
+            if (avatars.isNotEmpty()) {
+                _state.update { it.copy(peerAvatars = it.peerAvatars + avatars) }
+            }
             // items уже отсортированы по timestamp ASC (FFI).
             // PROD-ANDROID-CONC: мутации msgMap/chatMap/nearbyMap (и чтение их
             // в nameFor) обязаны идти на Main — иначе гонка с reduce(), который
@@ -1426,6 +1443,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
+            is NodeEvent.AvatarReceived -> {
+                // MSGR-PROFILE: фото контакта живёт в его карточке, а не в
+                // переписке — persist (sealed) + реактивная карта для UI.
+                val peer = ev.peerHashHex
+                contactStore.setPeerAvatar(peer, ev.avatar)
+                _state.update { st -> st.copy(peerAvatars = st.peerAvatars + (peer to ev.avatar)) }
+            }
             is NodeEvent.ScreenshotTaken -> {
                 // SCRSEC-2 M3: peer сделал скриншот нашего чата. Вставляем
                 // сервис-строку в ленту (verified-only гарантирован SEC-5).
@@ -1807,6 +1831,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(noForwardPeers = it.noForwardPeers + peerHashHex) }
         }
         sendScreenPolicyTo(peerHashHex)
+        sendMyAvatarTo(peerHashHex)
     }
 
     /** SCRSEC-2 A: ChatScreen закрыт — снять активного пира. */
@@ -1830,6 +1855,19 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launchFfi("sendScreenPolicy") {
             nodeApi.sendScreenPolicy(peerHashHex, ask, askNoFwd)
         }
+    }
+
+    /**
+     * MSGR-PROFILE (единица 16): послать пиру свой микро-аватар на открытии
+     * чата (та же точка, что политика чата). Фото нет — не шлём ничего:
+     * пустой аватар и отсутствие аватара это одно состояние, и заводить для
+     * него пакет незачем. Узел сам отбросит перебор потолка (громкий warn),
+     * но сюда байты приходят уже сжатыми под тот же потолок.
+     */
+    private fun sendMyAvatarTo(peerHashHex: String) {
+        val bytes = getApplication<MinApp>().myAvatarBytes() ?: return
+        val nodeApi = getApplication<MinApp>().nodeApi
+        viewModelScope.launchFfi("sendAvatar") { nodeApi.sendAvatar(peerHashHex, bytes) }
     }
 
     /**

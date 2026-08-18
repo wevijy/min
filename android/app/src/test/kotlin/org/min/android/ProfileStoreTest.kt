@@ -1,5 +1,6 @@
 package org.min.android
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -22,10 +23,10 @@ class ProfileStoreTest {
         val s = ProfileStore(FakeProfilePrefs())
         s.setStatusText("id", "online")
         s.setAvatarHueOverride("id", 120)
-        s.setAvatarImageUri("id", "content://x")
+        s.setAvatarPhoto("id", byteArrayOf(1, 2, 3))
         assertEquals("online", s.statusText("id"))
         assertEquals(120, s.avatarHueOverride("id"))
-        assertEquals("content://x", s.avatarImageUri("id"))
+        assertArrayEquals(byteArrayOf(1, 2, 3), s.avatarPhoto("id"))
     }
 
     @Test
@@ -41,18 +42,33 @@ class ProfileStoreTest {
         val s = ProfileStore(prefs)
         s.setStatusText("old", "online")
         s.setAvatarHueOverride("old", 200)
-        s.setAvatarImageUri("old", "content://photo")
+        s.setAvatarPhoto("old", byteArrayOf(9, 9))
 
         s.migrate("old", "new")
 
         // Новый ключ получил все поля...
         assertEquals("online", s.statusText("new"))
         assertEquals(200, s.avatarHueOverride("new"))
-        assertEquals("content://photo", s.avatarImageUri("new"))
+        assertArrayEquals(byteArrayOf(9, 9), s.avatarPhoto("new"))
         // ...а старый очищен полностью (баг: rename терял профиль).
         assertNull(s.statusText("old"))
         assertNull(s.avatarHueOverride("old"))
-        assertNull(s.avatarImageUri("old"))
+        assertNull(s.avatarPhoto("old"))
+    }
+
+    /**
+     * Единица 16: старая запись `avatar_uri` больше не источник фото —
+     * она была неисполнимым обещанием (грант picker'а живёт до перезапуска).
+     * Осталась ровно в одном качестве: [ProfileStore.clear] её вычищает.
+     */
+    @Test
+    fun legacy_uri_entry_is_only_cleaned_never_read() {
+        val prefs = FakeProfilePrefs()
+        val s = ProfileStore(prefs)
+        prefs.map["profile.id.avatar_uri"] = "content://media/picker/1"
+        assertNull("URI больше не считается фото", s.avatarPhoto("id"))
+        s.clear("id")
+        assertNull(prefs.map["profile.id.avatar_uri"])
     }
 
     @Test
@@ -70,6 +86,6 @@ class ProfileStoreTest {
         s.migrate("old", "new")
         assertEquals("hi", s.statusText("new"))
         assertNull(s.avatarHueOverride("new"))
-        assertNull(s.avatarImageUri("new"))
+        assertNull(s.avatarPhoto("new"))
     }
 }

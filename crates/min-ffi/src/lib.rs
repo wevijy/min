@@ -1346,6 +1346,13 @@ pub enum NodeEvent {
         /// избранное»). Старый клиент флага не шлёт ⇒ `false`.
         no_forward: bool,
     },
+    /// MSGR-PROFILE (единица 16): peer прислал свой микро-аватар (WebP,
+    /// ≤ `min_lxmf::MAX_AVATAR_BYTES`). UI кладёт его в карточку контакта и
+    /// рисует вместо инициала. Verified-only.
+    AvatarReceived {
+        peer_hash_hex: String,
+        avatar: Vec<u8>,
+    },
     /// SCRSEC-2 уведомление: peer сделал скриншот нашего чата. UI показывает
     /// строку «N сделал скриншот». Verified-only.
     ScreenshotTaken {
@@ -1750,6 +1757,10 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             peer_hash_hex: hex::encode(peer_hash),
             no_screenshot,
             no_forward,
+        },
+        CoreEvent::AvatarReceived { peer_hash, avatar } => NodeEvent::AvatarReceived {
+            peer_hash_hex: hex::encode(peer_hash),
+            avatar,
         },
         CoreEvent::ScreenshotTaken { peer_hash } => NodeEvent::ScreenshotTaken {
             peer_hash_hex: hex::encode(peer_hash),
@@ -3807,6 +3818,26 @@ impl NodeApi {
             no_forward,
         })
         .await
+    }
+
+    /// MSGR-PROFILE (единица 16): послать пиру свой микро-аватар. Потолок
+    /// (`avatar_max_bytes`) — геометрия ОДНОГО пакета, а не вкус: Resource-путь
+    /// в v1 не построен, значит фото обязано уехать одним opportunistic-
+    /// пакетом. Перебор потолка узел не отправит вовсе (громкий warn).
+    pub async fn send_avatar(
+        &self,
+        peer_hash_hex: String,
+        avatar: Vec<u8>,
+    ) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        self.dispatch_command(CoreCommand::SendAvatar { peer_hash, avatar })
+            .await
+    }
+
+    /// MSGR-PROFILE: потолок аватара на проводе в байтах — чтобы Kotlin жал
+    /// картинку под ТУ ЖЕ границу, а не под свою копию числа.
+    pub fn avatar_max_bytes(&self) -> u32 {
+        min_node::MAX_AVATAR_BYTES as u32
     }
 
     /// SCRSEC-2 уведомление: сообщить пиру «я сделал скриншот нашего чата».

@@ -27,6 +27,7 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun blockedKey(hash: String) = "contact.$hash.blocked"
     private fun nossKey(hash: String) = "contact.$hash.noss"
     private fun nofwdKey(hash: String) = "contact.$hash.nofwd"
+    private fun avatarKey(hash: String) = "contact.$hash.avatar_webp"
     private fun cachedStatusKey(hash: String) = "contact.$hash.cached_status"
     private fun unverifiedAckKey(hash: String) = "contact.$hash.unverified_ack"
 
@@ -196,6 +197,25 @@ class ContactStore(private val prefs: ContactPrefs) {
      */
     fun peerNoForward(hash: String): Boolean = prefs.getString(nofwdKey(hash)) == "1"
 
+    /**
+     * MSGR-PROFILE (единица 16): микро-аватар собеседника (WebP-байты из
+     * `min:avatar`). Привязан к dest-hash, как всё остальное; sealed at-rest
+     * (SEC-1c). Битая base64 читается как «фото нет» — не роняем список.
+     */
+    fun peerAvatar(hash: String): ByteArray? {
+        val raw = prefs.getString(avatarKey(hash)) ?: return null
+        return runCatching { java.util.Base64.getDecoder().decode(raw) }.getOrNull()
+    }
+
+    /** Сохранить/снять аватар пира (из `AvatarReceived`). */
+    fun setPeerAvatar(hash: String, bytes: ByteArray?) {
+        if (bytes == null || bytes.isEmpty()) {
+            prefs.remove(avatarKey(hash))
+        } else {
+            prefs.putString(avatarKey(hash), java.util.Base64.getEncoder().encodeToString(bytes))
+        }
+    }
+
     /** Сохранить/снять nofwd-политику пира (из `ScreenPolicyReceived`). */
     fun setPeerNoForward(hash: String, noForward: Boolean) {
         if (noForward) {
@@ -230,6 +250,7 @@ class ContactStore(private val prefs: ContactPrefs) {
         prefs.remove(blockedKey(hash))
         prefs.remove(nossKey(hash))
         prefs.remove(nofwdKey(hash))
+        prefs.remove(avatarKey(hash))
         prefs.remove(cachedStatusKey(hash))
         prefs.remove(unverifiedAckKey(hash))
     }

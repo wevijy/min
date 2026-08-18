@@ -1857,6 +1857,19 @@ fn emit_lxmf_or_apply_receipt(
         // флага одним пакетом; одиночный флаг — чужая реализация, и она
         // получает честный молчаливый дроп, а не побочный эффект. В inbox он
         // при этом не попадёт: `carries_meta_payload` знает про `nofwd`.
+        // MSGR-PROFILE (единица 16): peer прислал микро-аватар (min:avatar).
+        // Как и политика — не строка в inbox, а событие: фото контакта живёт
+        // в его карточке, а не в переписке.
+        if let Some(avatar) = lxmf.avatar.clone() {
+            emit(
+                tx,
+                NodeEvent::AvatarReceived {
+                    peer_hash: lxmf.source_hash,
+                    avatar,
+                },
+            );
+            return;
+        }
         // SCRSEC-2 уведомление: peer сделал скриншот (min:ss_taken).
         if lxmf.ss_taken {
             emit(
@@ -11195,6 +11208,48 @@ async fn handle_command<T: Transport>(
                 "SendTyping: sent opportunistic",
             );
         }
+        NodeCommand::SendAvatar { peer_hash, avatar } => {
+            // MSGR-PROFILE (единица 16): микро-аватар — meta-LXMF, HIT-only
+            // opportunistic (mirror SendScreenPolicy). Перебор потолка
+            // отсекаем ЗДЕСЬ и громко: пакет без байт доехал бы к пиру
+            // «пустым аватаром», и он бы не понял, что фото не влезло.
+            if avatar.len() > min_lxmf::MAX_AVATAR_BYTES || avatar.is_empty() {
+                tracing::warn!(
+                    peer = %hex::encode(peer_hash),
+                    len = avatar.len(),
+                    cap = min_lxmf::MAX_AVATAR_BYTES,
+                    "SendAvatar: аватар вне потолка — не отправлен",
+                );
+                return;
+            }
+            let path_entry = match path_table.get(&peer_hash) {
+                Some(p) => p,
+                None => {
+                    tracing::debug!(
+                        peer = %hex::encode(peer_hash),
+                        "SendAvatar: no path — silent drop",
+                    );
+                    return;
+                }
+            };
+            let recipient_pub = path_entry.public_identity.clone();
+            let now_f64 = clock.unix_secs_f64();
+            let signed_lxmf = min_lxmf::build_avatar(me, peer_hash, now_f64, &avatar);
+            send_opportunistic(
+                transport,
+                peer_hash,
+                &recipient_pub,
+                &signed_lxmf,
+                blocked_sends,
+                events_tx,
+            )
+            .await;
+            tracing::debug!(
+                peer = %hex::encode(peer_hash),
+                len = avatar.len(),
+                "SendAvatar: sent opportunistic",
+            );
+        }
         NodeCommand::SendScreenPolicy {
             peer_hash,
             no_screenshot,
@@ -15375,6 +15430,7 @@ mod tests {
             qr_invite_token: None,
             noss: None,
             nofwd: None,
+            avatar: None,
             ss_taken: false,
             role_change: None,
             member_block: None,
@@ -15563,6 +15619,7 @@ mod tests {
             qr_invite_token: None,
             noss: None,
             nofwd: None,
+            avatar: None,
             ss_taken: false,
             role_change: None,
             member_block: None,
@@ -15615,6 +15672,7 @@ mod tests {
             qr_invite_token: None,
             noss: None,
             nofwd: None,
+            avatar: None,
             ss_taken: false,
             role_change: None,
             member_block: None,

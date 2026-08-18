@@ -7,6 +7,11 @@
 //! caller (CLI или Kotlin/JNI) передаёт построенный transport и identity,
 //! `node_loop` владеет event-loop'ом и shared state'ом.
 
+/// MSGR-PROFILE (единица 16): потолок микро-аватара на проводе. Реэкспорт,
+/// а не копия числа: `min-ffi` (и через него Kotlin) обязан жать картинку под
+/// ТУ ЖЕ границу, из которой считался бюджет пакета в `min-lxmf`.
+pub use min_lxmf::MAX_AVATAR_BYTES;
+
 pub mod announce_rate;
 pub mod clock;
 pub mod config;

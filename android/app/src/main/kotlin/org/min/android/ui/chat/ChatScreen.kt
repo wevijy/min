@@ -252,6 +252,8 @@ fun ChatScreen(
         val securePending = ui.securePending.contains(peerHashHex)
         ChatHeader(
             peerName = peerName,
+            // Единица 16: фото собеседника, если он его прислал.
+            peerPhoto = ui.peerAvatars[peerHashHex],
             isSaved = isSaved,
             peerStatus = peerStatus,
             verified = verified,
@@ -599,6 +601,7 @@ fun ChatScreen(
 @Composable
 private fun ChatHeader(
     peerName: String,
+    peerPhoto: ByteArray?,
     // Единица 12: «Избранное». Собеседника нет ⇒ нет ни статуса связи, ни
     // сверки, ни защищённой сессии, ни исчезающих сообщений. Показывать эти
     // элементы значило бы обещать несуществующее — тот же класс, что снимала
@@ -635,7 +638,7 @@ private fun ChatHeader(
         IconButton(onClick = onBack) {
             Icon(MinIcons.Back, "Назад", tint = MaterialTheme.colorScheme.onSurface)
         }
-        Avatar(name = peerName, size = 38.dp)
+        Avatar(name = peerName, size = 38.dp, photo = peerPhoto)
         Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

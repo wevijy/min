@@ -306,6 +306,9 @@ fun ChatListScreen(
                         when (item) {
                             is FeedItem.Direct -> DirectRow(
                                 item = item,
+                                // Единица 16: микро-аватар собеседника, если
+                                // он его прислал (`min:avatar`).
+                                photo = ui.peerAvatars[item.peerHashHex],
                                 onOpen = { onOpenChat(item.peerHashHex, item.title) },
                                 onTogglePin = {
                                     nodeVm.setChatPinned(item.stableKey, !item.pinned)
@@ -361,6 +364,7 @@ fun ChatListScreen(
 @Composable
 private fun DirectRow(
     item: FeedItem.Direct,
+    photo: ByteArray?,
     onOpen: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: (String) -> Unit,
@@ -412,7 +416,7 @@ private fun DirectRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Avatar(name = item.title, size = 46.dp)
+            Avatar(name = item.title, size = 46.dp, photo = photo)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     item.title,

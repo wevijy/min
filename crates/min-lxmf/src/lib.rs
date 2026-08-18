@@ -138,6 +138,30 @@ const MIN_NOSS_KEY: &str = "min:noss";
 /// открытие чата вместо одного было бы платой ни за что. Отсутствие ключа
 /// (старый клиент) ⇒ `None` ⇒ «не просил». Verified-only (SEC-5 strip).
 const MIN_NOFWD_KEY: &str = "min:nofwd";
+/// MSGR-PROFILE (единица 15+1): микро-аватар владельца — WebP-байты, которые
+/// пир кладёт себе как фото контакта. Едет отдельным пустым meta-LXMF на
+/// открытии чата (mirror `min:noss`), в announce ему места нет: бюджет
+/// визитки — 300 Б на ВЕСЬ app_data.
+const MIN_AVATAR_KEY: &str = "min:avatar";
+
+/// Потолок аватара на проводе, в байтах.
+///
+/// Выведен из геометрии ОДНОГО opportunistic-пакета, а не из вкуса. Замер
+/// (`probe`-прогон единицы 16): пустой meta-LXMF = 142 Б, ключ + msgpack-bin
+/// шапка ≈ 14 Б, а под открытый текст SINGLE-пакета остаётся
+/// `min_packet::mtu::ENCRYPTED_MDU` = 375 Б. Отсюда предел ≈ 219 Б; берём
+/// **208** — с запасом на разброс msgpack-обрамления. Тест
+/// `avatar_at_the_cap_fits_a_single_packet` (min-node, где доступны обе
+/// константы) не даёт числу разъехаться с MTU молча.
+///
+/// Что это значит для картинки — тоже замер, и он дважды опроверг ожидания.
+/// На хосте (PIL) WebP 16×16 давал 74–114 Б, и казалось, что влезет даже
+/// 48×48. На УСТРОЙСТВЕ кодировщик Android другой: WebP имеет пол ≈ 570 Б
+/// при ЛЮБОМ размере и качестве (16×16 q20 → 566 Б), JPEG ≈ 790 Б, и только
+/// **PNG** ужимается по-настоящему: 16×16 RGB565 → 193 Б, 32×32 → 309 Б.
+/// Поэтому аватар по сети — это PNG 16×16 (в круге 46 dp он размытый, и это
+/// честная цена одного пакета при MTU 500 без Resource'а).
+pub const MAX_AVATAR_BYTES: usize = 208;
 /// SCRSEC-2 (уведомление): «я сделал скриншот нашего чата» —
 /// boolean-marker (mirror `min:typing`). Receiver → строка «N сделал
 /// скриншот». Срабатывает только когда экран НЕ заблокирован (иначе скрин
@@ -559,6 +583,11 @@ pub struct LxmfMessage {
     /// [`Fields::noss`]. `None` — ключа не было (старый клиент / обычное
     /// сообщение / не bool) ⇒ читается как «не просил».
     pub nofwd: Option<bool>,
+    /// MSGR-PROFILE: `Some(bytes)` ⇒ peer прислал свой микро-аватар (WebP,
+    /// не длиннее [`MAX_AVATAR_BYTES`]). Длиннее потолка / не bin ⇒ `None`
+    /// (приёмный кап — на разборе, чтобы чужой клиент не заставил нас
+    /// держать в памяти что попало). Empty content/title.
+    pub avatar: Option<Vec<u8>>,
     /// SCRSEC-2 уведомление: `true` ⇒ peer сделал скриншот нашего чата
     /// (boolean-marker, mirror `typing`). Empty content/title. Receiver emit'ит
     /// `ScreenshotTaken`, НЕ inbox_insert. Forward-compat: нет/не bool ⇒ `false`.
@@ -933,6 +962,26 @@ pub fn build_screen_policy(
         timestamp,
         noss: Some(no_screenshot),
         nofwd: Some(no_forward),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// MSGR-PROFILE (единица 16): «пустой» LXMF с микро-аватаром отправителя
+/// `fields[0xFD]={"min:avatar": <webp bytes>}`. Title/content пустые.
+/// Шлётся на открытии чата (mirror [`build_screen_policy`]); `avatar` длиннее
+/// [`MAX_AVATAR_BYTES`] обрезке НЕ подлежит — такой вызов бессмыслен, поэтому
+/// байты просто не попадут в пакет (см. `encode_payload`), и получатель
+/// увидит пустой meta-LXMF. Отправляющая сторона обязана уложиться сама.
+pub fn build_avatar(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    avatar: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        avatar: Some(avatar),
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)
@@ -1497,6 +1546,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         qr_invite_token: p.fields.qr_invite_token,
         noss: p.fields.noss,
         nofwd: p.fields.nofwd,
+        avatar: p.fields.avatar,
         ss_taken: p.fields.ss_taken,
         role_change: p.fields.role_change,
         member_block: p.fields.member_block,
@@ -1705,6 +1755,8 @@ struct EncodePayloadArgs<'a> {
     noss: Option<bool>,
     /// FWD-POLICY: второй флаг того же policy-сообщения (см. `MIN_NOFWD_KEY`).
     nofwd: Option<bool>,
+    /// MSGR-PROFILE: микро-аватар (WebP, ≤ [`MAX_AVATAR_BYTES`]).
+    avatar: Option<&'a [u8]>,
     ss_taken: bool,
     /// GROUP-ROLES S2: `(group_id, target_dest_hash, new_role u8)`.
     role_change: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], u8)>,
@@ -1747,6 +1799,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         mls_welcome_owner_override,
         noss,
         nofwd,
+        avatar,
         ss_taken,
         role_change,
         member_block,
@@ -1887,6 +1940,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         + u32::from(qr_tok.is_some())
         + u32::from(noss.is_some())
         + u32::from(nofwd.is_some())
+        + u32::from(avatar.is_some_and(|a| a.len() <= MAX_AVATAR_BYTES))
         + u32::from(ss_taken)
         + u32::from(role_chg.is_some())
         + u32::from(mb_chg.is_some())
@@ -2132,6 +2186,14 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
             rmp::encode::write_str(&mut buf, MIN_NOFWD_KEY).expect("write min:nofwd key");
             rmp::encode::write_bool(&mut buf, b).expect("write min:nofwd value");
         }
+        // MSGR-PROFILE (28-й min:-key): avatar — bin WebP, не длиннее
+        // MAX_AVATAR_BYTES. Перебор потолка НЕ обрезается: обрезанный WebP —
+        // это битая картинка, а не маленькая, и получателю от неё пользы нет.
+        // Такой аватар просто не выписывается (счётчик выше знает об этом).
+        if let Some(a) = avatar.filter(|a| a.len() <= MAX_AVATAR_BYTES) {
+            rmp::encode::write_str(&mut buf, MIN_AVATAR_KEY).expect("write min:avatar key");
+            rmp::encode::write_bin(&mut buf, a).expect("write min:avatar value");
+        }
     }
     buf
 }
@@ -2167,6 +2229,7 @@ struct MinFields {
     qr_invite_token: Option<Vec<u8>>,
     noss: Option<bool>,
     nofwd: Option<bool>,
+    avatar: Option<Vec<u8>>,
     ss_taken: bool,
     role_change: Option<RoleChangeRef>,
     member_block: Option<MemberBlockRef>,
@@ -2262,6 +2325,7 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out.qr_invite_token = m.qr_invite_token;
             out.noss = m.noss;
             out.nofwd = m.nofwd;
+            out.avatar = m.avatar;
             out.ss_taken = m.ss_taken;
             out.role_change = m.role_change;
             out.member_block = m.member_block;
@@ -2414,6 +2478,11 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
         } else if key == MIN_NOFWD_KEY.as_bytes() {
             // FWD-POLICY: bool политики. Не bool ⇒ None (forward-compat).
             out.nofwd = parse_bool_slice(val);
+        } else if key == MIN_AVATAR_KEY.as_bytes() {
+            // MSGR-PROFILE: ПРИЁМНЫЙ кап. Чужой клиент волен прислать что
+            // угодно — длиннее потолка не берём вовсе, а не обрезаем: аватар
+            // либо целый, либо его нет.
+            out.avatar = parse_avatar_slice(val);
         } else if key == MIN_SS_TAKEN_KEY.as_bytes() {
             // SCRSEC-2 уведомление: ожидаем bool true (mirror min:typing).
             out.ss_taken = parse_bool_slice(val).unwrap_or(false);
@@ -2707,6 +2776,20 @@ fn parse_qr_invite_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     }
     let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
     if raw.len() != QR_INVITE_TOKEN_LEN {
+        return None;
+    }
+    Some(raw)
+}
+
+/// MSGR-PROFILE: `bin` микро-аватара → байты. Приёмный кап: длиннее
+/// [`MAX_AVATAR_BYTES`] не берём ВОВСЕ (аватар либо целый, либо его нет);
+/// DoS-cap стоит до чтения, как у остальных bin-полей.
+fn parse_avatar_slice(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() > MAX_AVATAR_BYTES + 16 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
+    if raw.len() > MAX_AVATAR_BYTES || raw.is_empty() {
         return None;
     }
     Some(raw)
@@ -3935,6 +4018,56 @@ mod tests {
             assert!(!m.ss_taken && !m.typing);
             verify(&m, &alice.public(), &w).expect("verify signature");
         }
+    }
+
+    // --- MSGR-PROFILE (единица 16): min:avatar, микро-аватар по сети ---
+
+    /// РУКА «ПОСЛЕ»: аватар в пределах потолка доезжает байт-в-байт.
+    #[test]
+    fn avatar_roundtrip_within_cap() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; DESTINATION_LEN];
+        let webp: Vec<u8> = (0..MAX_AVATAR_BYTES as u8).collect();
+        let w = build_avatar(&alice, bob_dest, 1.0, &webp);
+        let m = parse(&w).expect("parse avatar");
+        assert_eq!(m.avatar.as_deref(), Some(webp.as_slice()));
+        assert!(m.title.is_empty() && m.content.is_empty());
+        verify(&m, &alice.public(), &w).expect("verify signature");
+    }
+
+    /// ПРИЁМНЫЙ КАП: на байт длиннее потолка — аватара нет вовсе. Не обрезаем:
+    /// обрезанный WebP это битая картинка, а не маленькая.
+    #[test]
+    fn avatar_over_the_cap_is_dropped_not_truncated() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; DESTINATION_LEN];
+        let too_big = vec![7u8; MAX_AVATAR_BYTES + 1];
+        let w = build_avatar(&alice, bob_dest, 1.0, &too_big);
+        let m = parse(&w).expect("parse");
+        assert_eq!(m.avatar, None, "перебор потолка ⇒ поля нет");
+        assert!(
+            !w.windows(10).any(|s| s == b"min:avatar"),
+            "и на провод такой аватар не выписывается"
+        );
+    }
+
+    /// КОНТРОЛЬ: ключ не протекает в соседние пакеты, а пустой аватар — не
+    /// аватар (иначе «фото есть, но нулевой длины» стало бы отдельным
+    /// состоянием, которое нечем отличить от «фото нет»).
+    #[test]
+    fn control_avatar_key_absent_elsewhere_and_empty_is_none() {
+        let alice = PrivateIdentity::generate();
+        let bob_dest = [3u8; DESTINATION_LEN];
+        for w in [
+            build(&alice, bob_dest, 1.0, b"hi"),
+            build_typing(&alice, bob_dest, 1.0),
+            build_screen_policy(&alice, bob_dest, 1.0, true, true),
+        ] {
+            assert!(!w.windows(10).any(|s| s == b"min:avatar"));
+            assert_eq!(parse(&w).expect("parse").avatar, None);
+        }
+        let empty = build_avatar(&alice, bob_dest, 1.0, &[]);
+        assert_eq!(parse(&empty).expect("parse").avatar, None);
     }
 
     // --- FWD-POLICY (единица 15): min:nofwd в том же policy-сообщении ---
