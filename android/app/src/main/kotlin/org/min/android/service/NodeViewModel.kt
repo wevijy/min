@@ -186,6 +186,14 @@ data class NodeUiState(
      */
     val pinnedChats: Set<String> = emptySet(),
     /**
+     * Единица 12: адрес чата «Избранное» = собственный LXMF-адрес доставки
+     * (`NodeApi.savedChatHash`). Живёт в состоянии, а не в поле VM, по той же
+     * причине, что и [pinnedChats]: `unifiedFeed` пересчитывается ТОЛЬКО на
+     * изменение `_state`, а адрес приезжает асинхронно — заголовок «Избранное»
+     * иначе появился бы лишь при следующем событии. `null` = ещё не загружен.
+     */
+    val savedChatHash: String? = null,
+    /**
      * MSGR-CHANNEL UI-3: map roster_id_hex → posts (oldest-first).
      * Reducer ChannelPostReceived аппендит; live-only (нет persistence
      * до R-S4 carry). Channel-view экран читает по rosterIdHex.
@@ -418,6 +426,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
+                // Единица 12: на СВЕЖЕМ онбординге init отработал раньше, чем
+                // появилась identity, и `loadMyDestHash` вышел по своему гарду
+                // — кнопка «Избранное» была невидима до перезапуска (поймано
+                // смоком). Появление binder'а = момент `bindNode()` после
+                // онбординга, повторяем ровно один раз.
+                if (_state.value.savedChatHash == null) loadMyDestHash()
                 binder.events.collect { ev -> reduce(ev) }
             }
         }
@@ -465,7 +479,15 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             .map { c ->
                 FeedItem.Direct(
                     peerHashHex = c.peerHashHex,
-                    title = c.name.ifBlank { c.peerHashHex.take(8) },
+                    // Единица 12: чат с собственным адресом — «Избранное».
+                    // Подмена именно здесь, а не в `nameFor`: адрес приезжает
+                    // асинхронно, и лента обязана перерисоваться, когда он
+                    // приехал (см. `NodeUiState.savedChatHash`).
+                    title = if (c.peerHashHex.equals(st.savedChatHash, ignoreCase = true)) {
+                        getApplication<Application>().getString(R.string.saved_title)
+                    } else {
+                        c.name.ifBlank { c.peerHashHex.take(8) }
+                    },
                     subtitle = c.lastText,
                     lastActivityMs = c.lastMs,
                     unread = c.unread,
@@ -520,8 +542,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadMyDestHash() {
         val identity = getApplication<MinApp>().activeIdentity ?: return
         viewModelScope.launchFfi("loadMyDestHash") {
-            myDestHashHex = getApplication<MinApp>().nodeApi
+            val hex = getApplication<MinApp>().nodeApi
                 .identityLoad(identity).destinationHashHex
+            myDestHashHex = hex
+            // Единица 12: тот же адрес — ключ чата «Избранное».
+            _state.update { it.copy(savedChatHash = hex) }
         }
     }
 
@@ -954,11 +979,22 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     // Приоритет (advisor): live nearby-announce > сохранённый alias >
     // имя из сессионного чата > hex-заглушка.
     private fun nameFor(hash: String): String =
-        nearbyMap[hash]?.name
-            ?: contactStore.nameFor(hash)
-            ?: contactStore.cachedName(hash) // FT-net3 bug-3a: переживает рестарт
-            ?: chatMap[hash]?.name
-            ?: hash.take(8)
+        // Единица 12: собственный адрес — это «Избранное», и имя обязано быть
+        // одним во ВСЕХ местах, а не только в ленте: результаты поиска и
+        // превью чата берут имя отсюда, и без этой строки заметка находилась
+        // в чате с восемью hex-символами вместо названия (поймано смоком).
+        // Подмена в ленте (`computeUnifiedFeed`) при этом остаётся: адрес
+        // приезжает асинхронно, и превью, построенные до него, иначе так и
+        // остались бы с hex'ом до перезапуска.
+        if (hash.equals(myDestHashHex, ignoreCase = true)) {
+            getApplication<Application>().getString(R.string.saved_title)
+        } else {
+            nearbyMap[hash]?.name
+                ?: contactStore.nameFor(hash)
+                ?: contactStore.cachedName(hash) // FT-net3 bug-3a: переживает рестарт
+                ?: chatMap[hash]?.name
+                ?: hash.take(8)
+        }
 
     /** UX-B: сохранённый alias контакта (для NewChatDialog confirm). */
     fun contactName(hash: String): String? = contactStore.nameFor(hash)
@@ -1964,6 +2000,91 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Единица 12 («Избранное»): сохранить заметку себе.
+     *
+     * Путь НЕ через [send]: заметка не адресована никому и по проводу не
+     * едет, а главное — она обязана сохраняться при выключенном транспорте,
+     * когда узел не запущен и командная запись до БД не доходит вовсе
+     * (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`). Поэтому store-direct
+     * `savedAdd`, а после — перечитать историю, чтобы заметка появилась в
+     * ленте тем же путём, что и всё остальное.
+     */
+    fun saveNote(text: String) {
+        if (text.isBlank()) return
+        val identity = getApplication<MinApp>().activeIdentity ?: return
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val api = getApplication<MinApp>().nodeApi
+                    // Адрес берём у Rust'а, а не из [myDestHashHex]: он
+                    // приезжает асинхронно и на первой заметке может быть
+                    // пуст, а промахнуться адресом = увести заметку в чат,
+                    // которого на экране нет.
+                    api.savedAdd(identity, text) to api.savedChatHash(identity)
+                }
+            }
+                .onSuccess { (sendId, me) ->
+                    // Дописываем в ленту руками — как [send]. Повторный
+                    // `loadHistory()` тут нельзя: он не чистит `msgMap`, а
+                    // дописывает, то есть удвоил бы всю переписку.
+                    val now = System.currentTimeMillis()
+                    msgMap.getOrPut(me) { mutableListOf() }.add(
+                        ChatMsg(
+                            id = sendId,
+                            mine = true,
+                            text = text,
+                            timeMs = now,
+                            sendId = sendId,
+                            status = MsgStatus.LOCAL,
+                        ),
+                    )
+                    chatMap[me] = ChatPreview(
+                        me,
+                        getApplication<Application>().getString(R.string.saved_title),
+                        text,
+                        now,
+                        0,
+                    )
+                    publish()
+                }
+                .onFailure { e ->
+                    Timber.w(e, "savedAdd failed")
+                    _state.update { it.copy(error = e.message) }
+                }
+        }
+    }
+
+    /** Единица 12: удалить заметку «Избранного» по её `sendId`. */
+    fun deleteNote(sendId: String) {
+        val identity = getApplication<MinApp>().activeIdentity ?: return
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    getApplication<MinApp>().nodeApi.savedDelete(identity, sendId)
+                }
+            }
+                .onSuccess { removed ->
+                    if (!removed) return@onSuccess
+                    val me = myDestHashHex ?: return@onSuccess
+                    msgMap[me]?.removeAll { it.sendId == sendId }
+                    val left = msgMap[me]
+                    if (left.isNullOrEmpty()) {
+                        msgMap.remove(me)
+                        chatMap.remove(me)
+                    } else {
+                        val last = left.last()
+                        chatMap[me] = chatMap[me]?.copy(
+                            lastText = last.text,
+                            lastMs = last.timeMs,
+                        ) ?: return@onSuccess
+                    }
+                    publish()
+                }
+                .onFailure { e -> Timber.w(e, "savedDelete failed") }
+        }
+    }
+
+    /**
      * MSGR-READ: пользователь открыл чат с peer'ом → послать read-receipt.
      * FFI сам достанет cursor (MAX lxmf_timestamp_f64 из inbox по peer'у)
      * и пошлёт opportunistic empty-content LXMF. NotRunning / inbox пуст
@@ -2313,6 +2434,9 @@ internal fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
     uniffi.min_ffi.MsgStatus.STORED_ON_NODE -> MsgStatus.SENDING
     uniffi.min_ffi.MsgStatus.DELIVERED -> MsgStatus.DELIVERED
     uniffi.min_ffi.MsgStatus.FAILED -> MsgStatus.FAILED
+    // Единица 12: заметка «Избранного». Своё значение, а не DELIVERED —
+    // доставки не было, и пузырь обязан промолчать (см. Bubble).
+    uniffi.min_ffi.MsgStatus.LOCAL -> MsgStatus.LOCAL
 }
 
 /**

@@ -212,6 +212,14 @@ object MinIcons {
         moveTo(12f, 12.5f); lineTo(12f, 20f)
     }
 
+    /** Единица 12: закладка — вход в «Избранное». Тот же line-стиль, что
+     *  у соседей; в core-наборе Material `Bookmark` заливной, а extended в
+     *  проект не тянем (см. [Pin]). */
+    val Bookmark: ImageVector = stroke("bookmark") {
+        moveTo(6f, 3f); lineTo(18f, 3f); lineTo(18f, 21f)
+        lineTo(12f, 16f); lineTo(6f, 21f); lineTo(6f, 3f)
+    }
+
     val Check2: ImageVector = stroke("check2") {
         moveTo(2f, 12f); lineTo(6f, 16f); lineTo(13f, 9f)
         moveTo(11f, 16f); lineTo(22f, 5f)

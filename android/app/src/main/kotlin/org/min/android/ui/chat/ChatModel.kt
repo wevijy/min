@@ -15,7 +15,12 @@ import androidx.compose.runtime.Immutable
  * перезапуска пузырь показывает `SENDING`, пока узел не откажет офлайн-плечу
  * снова (`OFFLINE-WAIT-NOT-DURABLE`).
  */
-enum class MsgStatus { SENDING, WAITING, DELIVERED, FAILED }
+/**
+ * `LOCAL` (единица 12) — заметка в «Избранном». По проводу не ехала,
+ * состояния доставки у неё НЕТ, поэтому пузырь не рисует ни часов, ни
+ * галочек: любой значок из этого ряда был бы враньём про доставку.
+ */
+enum class MsgStatus { SENDING, WAITING, DELIVERED, FAILED, LOCAL }
 
 /**
  * Одно сообщение чата (in-memory, Phase 4e — не персистится между запусками).

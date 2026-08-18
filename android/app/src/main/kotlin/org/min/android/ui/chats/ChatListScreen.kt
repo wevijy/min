@@ -210,6 +210,21 @@ fun ChatListScreen(
                     tint = MaterialTheme.colorScheme.onBackground,
                 )
             }
+            // Единица 12: вход в «Избранное». Отдельная кнопка, а не строка
+            // ленты: пустое «Избранное» в ленту не попадает (чата без
+            // сообщений в истории нет), и завести его строкой ради
+            // обнаружимости значило бы держать в списке чат, который у
+            // большинства навсегда останется пустым.
+            val savedTitle = stringResource(R.string.saved_title)
+            ui.savedChatHash?.let { savedHash ->
+                IconButton(onClick = { onOpenChat(savedHash, savedTitle) }) {
+                    Icon(
+                        MinIcons.Bookmark,
+                        contentDescription = stringResource(R.string.saved_open),
+                        tint = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+            }
         }
         if (searchOpen) {
             OutlinedTextField(

@@ -82,6 +82,11 @@ fun ChatScreen(
     // (ui.nearby пересобирается на приёме).
     val peerStatus = remember(peerHashHex, ui.nearby) { nodeVm.peerStatus(peerHashHex) }
     val messages = ui.messages[peerHashHex].orEmpty()
+    // Единица 12: «Избранное» — тот же экран, но с собственным адресом.
+    // Отправки здесь нет: заметка кладётся в БД напрямую (store-direct),
+    // потому что она никому не адресована и обязана сохраняться даже когда
+    // транспорт выключен и узел не запущен.
+    val isSaved = peerHashHex.equals(ui.savedChatHash, ignoreCase = true)
     // UI-REDESIGN M2: подписи date-pill разделителей.
     val todayStr = stringResource(R.string.chat_date_today)
     val yesterdayStr = stringResource(R.string.chat_date_yesterday)
@@ -226,6 +231,7 @@ fun ChatScreen(
         val securePending = ui.securePending.contains(peerHashHex)
         ChatHeader(
             peerName = peerName,
+            isSaved = isSaved,
             peerStatus = peerStatus,
             verified = verified,
             conn = connStatusOf(ui.peers.size, ui.nodeRunning),
@@ -258,7 +264,7 @@ fun ChatScreen(
         // SEC-15 TOFU: баннер доверия для неверифицированного контакта. При
         // коллизии имени (другой контакт носит то же имя) эскалируем в
         // предупреждение о подмене. Тап по баннеру ведёт на QR-сверку.
-        if (!verified) {
+        if (!verified && !isSaved) {
             val collision = remember(peerHashHex, verifyRev, ui.nearby, ui.chats) {
                 nodeVm.nameCollision(peerHashHex)
             }
@@ -326,8 +332,20 @@ fun ChatScreen(
                         onEdit = if (msg.mine && msg.lxmfTimestampF64 != null) {
                             { editingMsg = msg }
                         } else null,
-                        onDelete = if (msg.mine && msg.lxmfTimestampF64 != null) {
-                            { nodeVm.sendDeleteMessage(peerHashHex, msg.lxmfTimestampF64) }
+                        onDelete = when {
+                            // Единица 12: заметку удаляем локально по sendId —
+                            // wire-путь `sendDeleteMessage` здесь неприменим
+                            // (у заметки нет wire-ts и нет адресата).
+                            isSaved -> msg.sendId?.let { sid -> { nodeVm.deleteNote(sid) } }
+                            msg.mine && msg.lxmfTimestampF64 != null ->
+                                { { nodeVm.sendDeleteMessage(peerHashHex, msg.lxmfTimestampF64) } }
+                            else -> null
+                        },
+                        // Единица 12: «Сохранить в избранное» — в любом чате,
+                        // кроме самого «Избранного», и только у строки с
+                        // текстом (сохранять нечего у пустой с вложением).
+                        onSave = if (!isSaved && msg.text.isNotBlank()) {
+                            { nodeVm.saveNote(msg.text) }
                         } else null,
                         // PROD-ANDROID-ATTACH-RAM: ленивый загрузчик байт
                         // вложения (Bubble зовёт лишь когда есть вложение без
@@ -392,7 +410,8 @@ fun ChatScreen(
                 draft = it
                 // MSGR-TYPING: пнуть marker (debounced в ViewModel).
                 // Только при непустом draft — пустое = «стёр», не печатает.
-                if (it.isNotEmpty()) nodeVm.sendTyping(peerHashHex)
+                // Единица 12: в «Избранном» некому показывать «печатает».
+                if (it.isNotEmpty() && !isSaved) nodeVm.sendTyping(peerHashHex)
             },
             attachMenu = attachMenu,
             onAttachMenu = { attachMenu = it },
@@ -405,7 +424,19 @@ fun ChatScreen(
             },
             onPickFile = { pickFile.launch("*/*") },
             onVoice = { showVoiceDialog = true },
+            attachAllowed = !isSaved,
+            hint = if (isSaved) {
+                stringResource(R.string.saved_hint)
+            } else {
+                stringResource(R.string.chat_input)
+            },
             onSend = {
+                if (isSaved) {
+                    nodeVm.saveNote(draft.trim())
+                    draft = ""
+                    pendingReply = null
+                    return@ChatInputBar
+                }
                 // MSGR-DELIVERY: единый путь отправки. Развилка «есть сессия →
                 // sendSecure, иначе send» осталась от A-S4d и после флипа
                 // дефолта (PQ-BODY-1 P1b) стала вредной: `sendSecure` не
@@ -499,6 +530,11 @@ fun ChatScreen(
 @Composable
 private fun ChatHeader(
     peerName: String,
+    // Единица 12: «Избранное». Собеседника нет ⇒ нет ни статуса связи, ни
+    // сверки, ни защищённой сессии, ни исчезающих сообщений. Показывать эти
+    // элементы значило бы обещать несуществующее — тот же класс, что снимала
+    // единица 10 с режимом `auto`.
+    isSaved: Boolean,
     peerStatus: String?,
     verified: Boolean,
     conn: ConnStatus,
@@ -543,7 +579,7 @@ private fun ChatHeader(
                 }
             }
             // MSGR-PROFILE: статус пира из announce (под именем, если задан).
-            if (!peerStatus.isNullOrBlank()) {
+            if (!peerStatus.isNullOrBlank() && !isSaved) {
                 Text(
                     text = peerStatus,
                     color = MaterialTheme.minColors.text2,
@@ -555,7 +591,16 @@ private fun ChatHeader(
             // MSGR-TYPING: индикатор "X печатает…" вместо conn-статуса
             // когда peer активно набирает (8s visibility). Заменяет
             // строку, чтобы не плодить три line в header'е.
-            if (isPeerTyping) {
+            if (isSaved) {
+                // Ни «онлайн», ни «офлайн» — связи здесь нет по построению.
+                // Текст НЕ повторяет подпись поля ввода: две одинаковые
+                // строки на экране — шум, а сказать тут есть что своё.
+                Text(
+                    text = stringResource(R.string.saved_subtitle),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            } else if (isPeerTyping) {
                 Text(
                     text = stringResource(R.string.chat_typing),
                     color = MaterialTheme.minColors.ok,
@@ -591,7 +636,7 @@ private fun ChatHeader(
                 }
             }
         }
-        Box {
+        if (!isSaved) Box {
             val ttlActive = ttlSel != null
             IconButton(onClick = { onTtlMenuOpen(true) }) {
                 Icon(
@@ -657,19 +702,21 @@ private fun ChatHeader(
                 )
             }
         }
-        IconButton(onClick = onVerify) {
-            Icon(
-                MinIcons.Shield,
-                "Сверка безопасности",
-                tint = MaterialTheme.colorScheme.onSurface,
-            )
+        if (!isSaved) {
+            IconButton(onClick = onVerify) {
+                Icon(
+                    MinIcons.Shield,
+                    stringResource(R.string.chat_verify_cd),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
         }
         // A-S4d: Lock-icon = secure-session indicator.
         // gray=Off, animated=Pending, green=Established. Tap @ gray →
         // EstablishSecureSession; @ animated/green → no-op. Явного
         // «disable secure» нет и не будет: после PQ-BODY-1 P1b тело 1-1
         // роутится через MLS без opportunistic-fallback'а (fail-closed).
-        IconButton(
+        if (!isSaved) IconButton(
             onClick = onEstablishSecure,
             enabled = !securePending,
         ) {
@@ -701,6 +748,14 @@ private fun ChatInputBar(
     onPickFile: () -> Unit,
     onVoice: () -> Unit,
     onSend: () -> Unit,
+    // Единица 12: вложения в «Избранном» не поддержаны — путь картинки и
+    // файла идёт через `send`, то есть через провод и через узел, а у заметки
+    // ни адресата, ни узла нет. Скрепку прячем, а не оставляем кнопку,
+    // которая молча ничего не сделает; поддержка вложений — честный остаток.
+    attachAllowed: Boolean,
+    // Единица 12: подпись поля ввода. В «Избранном» это «Заметка себе…» —
+    // единственный видимый признак того, что текст никуда не уедет.
+    hint: String,
 ) {
     Row(
         modifier = Modifier
@@ -712,7 +767,7 @@ private fun ChatInputBar(
             .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box {
+        if (attachAllowed) Box {
             IconButton(onClick = { onAttachMenu(true) }) {
                 Icon(MinIcons.Paperclip, null, tint = MaterialTheme.minColors.text2)
             }
@@ -747,7 +802,7 @@ private fun ChatInputBar(
             value = draft,
             onValueChange = onDraftChange,
             modifier = Modifier.weight(1f),
-            placeholder = { Text(stringResource(R.string.chat_input)) },
+            placeholder = { Text(hint) },
             maxLines = 4,
             shape = RoundedCornerShape(20.dp),
             colors = TextFieldDefaults.colors(

@@ -86,6 +86,10 @@ fun Bubble(
     onEdit: (() -> Unit)? = null,
     // MSGR-EDITDEL B5: callback на «Удалить» (после confirm).
     onDelete: (() -> Unit)? = null,
+    // Единица 12: «Сохранить в избранное» — положить текст этой строки
+    // заметкой себе. `null` ⇒ item скрыт (в самом «Избранном» сохранять
+    // заметку в себя же бессмысленно, и там же `onDelete` — уже локальный).
+    onSave: (() -> Unit)? = null,
     // PROD-ANDROID-ATTACH-RAM: ленивый загрузчик байт вложения этой строки
     // (ChatScreen биндит к nodeVm.loadAttachment(peer, mine, lxmfTs)).
     // `null` ⇒ нет ленивого пути (legacy/нет lxmfTs) — рендерим только
@@ -350,7 +354,9 @@ fun Bubble(
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.labelSmall,
                 )
-                if (mine) {
+                // Единица 12: у заметки «Избранного» состояния доставки не
+                // существует — весь ряд значков для неё выключен целиком.
+                if (mine && msg.status != MsgStatus.LOCAL) {
                     // MSGR-DELIVERY: четыре различимых состояния вместо одной
                     // галочки, менявшей только оттенок (серый/зелёный/синий
                     // «чек» пользователь читал как один и тот же значок):
@@ -429,6 +435,15 @@ fun Bubble(
                         onClick = {
                             menuOpen = false
                             onEdit.invoke()
+                        },
+                    )
+                }
+                if (onSave != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.saved_save_message)) },
+                        onClick = {
+                            menuOpen = false
+                            onSave.invoke()
                         },
                     )
                 }

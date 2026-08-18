@@ -26,6 +26,12 @@ class StatusMappingTest {
         assertEquals(MsgStatus.FAILED, mapStatus(FfiMsgStatus.FAILED))
     }
 
+    /** Единица 12: заметка «Избранного» — своё значение, не DELIVERED. */
+    @Test
+    fun local_maps_to_local() {
+        assertEquals(MsgStatus.LOCAL, mapStatus(FfiMsgStatus.LOCAL))
+    }
+
     @Test
     fun every_ffi_variant_is_covered() {
         // when() в mapStatus exhaustive — упадёт компиляцией при новом
@@ -37,6 +43,7 @@ class StatusMappingTest {
         // гейт единицы гонял только assemble+lint, Kotlin-юниты не запускал
         // никто. Расхождение нашлось, когда гейт расширили до
         // `testDebugUnitTest` (единица 10).
-        assertEquals(4, FfiMsgStatus.entries.size)
+        // Пятый вариант — `Local` (заметка «Избранного», единица 12).
+        assertEquals(5, FfiMsgStatus.entries.size)
     }
 }

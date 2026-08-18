@@ -48,6 +48,13 @@ pub enum Status {
     /// вручения адресату у отправителя офлайн-пути нет по построению.
     StoredOnNode,
     Dead,
+    /// Единица 12 («Избранное»): строка создана на этом устройстве и по
+    /// проводу НЕ ехала — заметка себе. Отдельный статус, а не
+    /// `DeliveredLxmf`, именно потому, что доставки не было: перепись чужого
+    /// статуса ради экономии enum'а — ровно та ложь в данных, которую цикл
+    /// снимал в единицах 9 и 10. Ни один двигатель очереди её не видит: все
+    /// они фильтруют `pending`/`in_flight` явным списком.
+    Local,
 }
 
 impl Status {
@@ -59,6 +66,7 @@ impl Status {
             Status::DeliveredLxmf => "delivered_lxmf",
             Status::StoredOnNode => "stored_on_node",
             Status::Dead => "dead",
+            Status::Local => "local",
         }
     }
 
@@ -70,6 +78,7 @@ impl Status {
             "delivered_lxmf" => Self::DeliveredLxmf,
             "stored_on_node" => Self::StoredOnNode,
             "dead" => Self::Dead,
+            "local" => Self::Local,
             _ => return None,
         })
     }
@@ -694,6 +703,52 @@ impl Store {
             "UPDATE outbox SET attempts = attempts + 1, next_attempt_at_ms = ?2 \
              WHERE id = ?1 AND status = 'in_flight'",
             params![id, next_attempt_at_ms],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Единица 12 («Избранное»): заметка себе. Строка выглядит как исходящее
+    /// сообщение (чтобы `history`/`search_messages` показали её без единой
+    /// новой выборки и без новой таблицы), но статус — [`Status::Local`],
+    /// поэтому её не подберёт ни один двигатель очереди: `outbox_list_pending`
+    /// и `claim_due` фильтруют `status = 'pending'`, redrive/resurrect —
+    /// `'in_flight'`, а `outbox_revive_for_resend` дополнительно требует
+    /// `msg_hash IS NOT NULL` (у заметки его нет и взяться ему неоткуда).
+    ///
+    /// `payload` пуст осознанно: колонка `NOT NULL`, а wire-байтов у заметки
+    /// не существует — она никуда не ехала. Пустой blob честнее, чем
+    /// сохранённый «как будто кадр».
+    pub fn outbox_insert_local_note(
+        &self,
+        send_id: &str,
+        dest_hash: [u8; ADDRESS_LEN],
+        content: &[u8],
+        now_ms: i64,
+    ) -> Result<i64> {
+        let sealed_payload = self.seal_col(&[])?;
+        let sealed_content = self.seal_col(content)?;
+        self.conn.execute(
+            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
+             next_attempt_at_ms, send_id, content) \
+             VALUES (?1, ?2, 'local', 0, ?3, ?3, ?4, ?5)",
+            params![
+                &dest_hash[..],
+                sealed_payload,
+                now_ms,
+                send_id,
+                sealed_content,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Единица 12: удалить заметку по `send_id`. Гейт `status = 'local'` —
+    /// не оптимизация, а предохранитель: тем же вызовом нельзя снести
+    /// настоящее сообщение, даже если `send_id` пришёл чужой.
+    pub fn outbox_delete_local(&self, send_id: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "DELETE FROM outbox WHERE send_id = ?1 AND status = 'local'",
+            params![send_id],
         )?;
         Ok(n > 0)
     }
@@ -2606,5 +2661,133 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Единица 12 («Избранное»): заметка себе живёт в outbox со статусом
+    // `local`. Замер тремя руками на ОДНОЙ сцене (один стор, один адрес):
+    // рука «до» — заметка отправкой; рука «после» — заметка `local`;
+    // контрольная рука — обычное сообщение, которое обязано остаться в
+    // очереди отправки, иначе «после» ломает продукт, а не чинит.
+    // ------------------------------------------------------------------
+
+    /// РУКА «ДО»: единственный доступный сегодня способ «сохранить себе» —
+    /// отправить сообщение на собственный адрес. Строка встаёт `pending`,
+    /// то есть уезжает в эфир на ближайшем тике доставки.
+    #[test]
+    fn arm_before_note_to_self_goes_into_the_send_queue() {
+        let store = Store::open_in_memory().unwrap();
+        let me = [0x5A; ADDRESS_LEN];
+        store
+            .outbox_insert_with_send_id("snd-1", me, b"wire", None, "заметка".as_bytes(), 1000)
+            .unwrap();
+        let pending = store.outbox_list_pending(2000, 10).unwrap();
+        assert_eq!(
+            pending.len(),
+            1,
+            "рука «до»: заметка стоит в очереди отправки"
+        );
+        assert_eq!(pending[0].status, Status::Pending);
+    }
+
+    /// РУКА «ПОСЛЕ»: та же заметка, тот же адрес — но её не видит ни один
+    /// двигатель очереди, при этом она есть в ленте (`outbox_list_lite`).
+    #[test]
+    fn arm_after_local_note_is_invisible_to_every_queue_engine() {
+        let mut store = Store::open_in_memory().unwrap();
+        let me = [0x5A; ADDRESS_LEN];
+        store
+            .outbox_insert_local_note("note-1", me, "заметка".as_bytes(), 1000)
+            .unwrap();
+
+        assert!(
+            store.outbox_list_pending(2000, 10).unwrap().is_empty(),
+            "отправитель не должен видеть заметку"
+        );
+        assert!(
+            store.outbox_claim_due(2000, 10).unwrap().is_empty(),
+            "claim_due не должен видеть заметку"
+        );
+        assert_eq!(
+            store.outbox_resurrect_in_flight(2000).unwrap(),
+            0,
+            "resurrect не должен трогать заметку"
+        );
+        assert_eq!(
+            store.outbox_revive_for_resend("note-1", 2000).unwrap(),
+            None,
+            "ручной повтор не должен воскрешать заметку"
+        );
+        assert!(
+            !store.outbox_has_unacked(me).unwrap(),
+            "заметка не является неподтверждённым сообщением"
+        );
+
+        let feed = store.outbox_list_lite(10).unwrap();
+        assert_eq!(feed.len(), 1, "но в ленте она есть");
+        assert_eq!(feed[0].status, Status::Local);
+        assert_eq!(feed[0].content.as_deref(), Some("заметка".as_bytes()));
+    }
+
+    /// КОНТРОЛЬНАЯ РУКА: обычное сообщение соседу по-прежнему уходит в
+    /// очередь. Без неё «пусто в pending» одинаково означало бы и «заметки
+    /// не отправляются», и «сломана отправка вообще».
+    #[test]
+    fn control_arm_ordinary_message_still_queues() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .outbox_insert_local_note("note-1", [0x5A; ADDRESS_LEN], "заметка".as_bytes(), 1000)
+            .unwrap();
+        store
+            .outbox_insert_with_send_id(
+                "snd-1",
+                [0xBB; ADDRESS_LEN],
+                b"wire",
+                None,
+                "письмо".as_bytes(),
+                1000,
+            )
+            .unwrap();
+        let pending = store.outbox_list_pending(2000, 10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].dest_hash, [0xBB; ADDRESS_LEN]);
+    }
+
+    /// Удаление заметки не может снести настоящее сообщение, даже если
+    /// `send_id` пришёл чужой: гейт `status = 'local'` в самом DELETE.
+    #[test]
+    fn delete_local_refuses_a_real_message() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .outbox_insert_with_send_id(
+                "snd-1",
+                [0xBB; ADDRESS_LEN],
+                b"wire",
+                None,
+                "письмо".as_bytes(),
+                1000,
+            )
+            .unwrap();
+        store
+            .outbox_insert_local_note("note-1", [0x5A; ADDRESS_LEN], "заметка".as_bytes(), 1000)
+            .unwrap();
+
+        assert!(
+            !store.outbox_delete_local("snd-1").unwrap(),
+            "чужой send_id"
+        );
+        assert_eq!(store.outbox_list_lite(10).unwrap().len(), 2);
+
+        assert!(store.outbox_delete_local("note-1").unwrap());
+        let left = store.outbox_list_lite(10).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].send_id.as_deref(), Some("snd-1"));
+    }
+
+    /// Статус переживает круг «строка → строка»: если `parse` не знает
+    /// `local`, чтение ленты падает, а не молча теряет заметку.
+    #[test]
+    fn local_status_roundtrips_through_text() {
+        assert_eq!(Status::parse(Status::Local.as_str()), Some(Status::Local));
     }
 }

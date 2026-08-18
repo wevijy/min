@@ -853,6 +853,11 @@ pub enum MsgStatus {
     StoredOnNode,
     Delivered,
     Failed,
+    /// Единица 12 («Избранное»): заметка себе. По проводу не ехала, поэтому
+    /// у неё НЕТ состояния доставки — UI обязан не рисовать ни галочек, ни
+    /// часов. Отдельное значение, а не `Delivered`: перепись чужого статуса
+    /// была бы ложью в данных ровно того класса, что снимали единицы 9 и 10.
+    Local,
 }
 
 /// F5-group-history-ffi: одна строка истории группы из `group_inbox`
@@ -969,6 +974,7 @@ fn map_status(s: min_store::outbox::Status) -> MsgStatus {
         Status::DeliveredPacket | Status::DeliveredLxmf => MsgStatus::Delivered,
         Status::StoredOnNode => MsgStatus::StoredOnNode,
         Status::Dead => MsgStatus::Failed,
+        Status::Local => MsgStatus::Local,
     }
 }
 
@@ -2852,6 +2858,58 @@ impl NodeApi {
             .map_err(|e| FfiError::InvalidArgument(format!("invite encode: {e}")))
     }
 
+    /// Единица 12 («Избранное»): сохранить заметку себе. Строка ложится в
+    /// `outbox` со статусом `local` и адресом СВОЕЙ же LXMF-доставки, поэтому
+    /// «Избранное» — обычный 1:1-чат для `history`/`search_messages`, а не
+    /// четвёртая сущность ленты и не новая таблица.
+    ///
+    /// Путь store-direct, как `history`: **node loop не нужен**. Это не
+    /// удобство, а требование — заметка обязана сохраняться на выключенном
+    /// транспорте, иначе она унаследует `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
+    /// (без единого включённого транспорта узел не стартует, и запись через
+    /// `dispatch_command` не доходит до БД вовсе).
+    ///
+    /// Возвращает `send_id` заметки — по нему её потом удаляет
+    /// [`Self::saved_delete`].
+    pub fn saved_add(&self, identity: String, text: String) -> Result<String, FfiError> {
+        if text.trim().is_empty() {
+            return Err(FfiError::InvalidArgument("empty note".into()));
+        }
+        let me = self.saved_dest_hash(&identity)?;
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_copy())
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let send_id = format!("note-{}", generate_send_id());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        store
+            .outbox_insert_local_note(&send_id, me, text.as_bytes(), now_ms)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(send_id)
+    }
+
+    /// Единица 12: удалить заметку по `send_id`. `false` = такой заметки нет
+    /// (в том числе если `send_id` указывает на настоящее сообщение — гейт
+    /// `status = 'local'` стоит в самом DELETE, а не здесь).
+    pub fn saved_delete(&self, identity: String, send_id: String) -> Result<bool, FfiError> {
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_copy())
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        store
+            .outbox_delete_local(&send_id)
+            .map_err(|e| FfiError::Store(e.to_string()))
+    }
+
+    /// Единица 12: адрес чата «Избранное» = собственный LXMF-адрес доставки.
+    /// Тот же самый, что отдаёт `identity_load().destination_hash_hex`, — и
+    /// это заморожено тестом: разъедься они, заметки уехали бы в чат, которого
+    /// нет на экране.
+    pub fn saved_chat_hash(&self, identity: String) -> Result<String, FfiError> {
+        Ok(hex::encode(self.saved_dest_hash(&identity)?))
+    }
+
     /// Перестроить историю чатов из on-device `messages.db`. Node loop НЕ
     /// обязан работать — read-only путь, открывает Store напрямую. `limit` —
     /// кап на каждую таблицу (inbox/outbox) отдельно. Возвращает плоский
@@ -4333,6 +4391,18 @@ impl NodeApi {
     /// возвращает `NotRunning` если узел не запущен; lock-aware методы с
     /// best-effort семантикой (`lock_dek`/`unlock_dek`) держат собственный
     /// `if let Some(state)` и НЕ используют этот helper.
+    /// Единица 12: собственный LXMF dest-hash по имени identity.
+    fn saved_dest_hash(&self, identity: &str) -> Result<[u8; ADDRESS_LEN], FfiError> {
+        let path = self.identity_path(identity)?;
+        if !path.exists() {
+            return Err(FfiError::NotFound(identity.to_string()));
+        }
+        let id = self.read_identity(&path)?;
+        let dest = Destination::single_input(&id.public(), LXMF_APP, LXMF_ASPECTS)
+            .map_err(|e| FfiError::Identity(format!("lxmf destination: {e}")))?;
+        parse_dest_hash(&dest.hex_hash())
+    }
+
     async fn dispatch_command(&self, cmd: CoreCommand) -> Result<(), FfiError> {
         let guard = self.state.lock().await;
         let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
