@@ -161,6 +161,10 @@
     <string name="net_nearby_label">Рядом</string>
     <string name="net_transport_off_hint">Включите Wi-Fi или Bluetooth, чтобы находить устройства рядом</string>
 
+    <string name="net_relay_label">Помощь сети</string>
+    <string name="net_relay_title">Передавать чужие сообщения</string>
+    <string name="net_relay_sub">Ваш телефон будет пересылать сообщения соседей дальше по сети — так связь доходит туда, куда напрямую не достаёт. Расходует батарею и трафик. Читать чужие сообщения телефон при этом не может.</string>
+
     <string name="net_nodes_label">Узлы подключения</string>
     <string name="net_node_add">Добавить узел</string>
     <string name="net_node_connected">Подключён</string>

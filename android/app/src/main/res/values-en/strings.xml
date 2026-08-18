@@ -161,6 +161,10 @@
     <string name="net_nearby_label">Nearby</string>
     <string name="net_transport_off_hint">Turn on Wi-Fi or Bluetooth to find nearby devices</string>
 
+    <string name="net_relay_label">Help the network</string>
+    <string name="net_relay_title">Relay other people\'s messages</string>
+    <string name="net_relay_sub">Your phone will pass neighbours\' messages further along the network, so it reaches places a direct link cannot. Uses battery and data. Your phone still cannot read those messages.</string>
+
     <string name="net_nodes_label">Connection nodes</string>
     <string name="net_node_add">Add node</string>
     <string name="net_node_connected">Connected</string>

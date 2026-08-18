@@ -31,6 +31,12 @@ class StatusMappingTest {
         // when() в mapStatus exhaustive — упадёт компиляцией при новом
         // FFI-варианте; этот тест фиксирует намерение «маппинг тотален».
         FfiMsgStatus.entries.forEach { mapStatus(it) }
-        assertEquals(3, FfiMsgStatus.entries.size)
+        // Четвёртый вариант — `StoredOnNode` (конверт принят propagation-нодой
+        // на хранение, `dd16dee`); UI показывает его как SENDING, своего значка
+        // пока нет. Литерал стоял `3` и был красным с того самого коммита:
+        // гейт единицы гонял только assemble+lint, Kotlin-юниты не запускал
+        // никто. Расхождение нашлось, когда гейт расширили до
+        // `testDebugUnitTest` (единица 10).
+        assertEquals(4, FfiMsgStatus.entries.size)
     }
 }

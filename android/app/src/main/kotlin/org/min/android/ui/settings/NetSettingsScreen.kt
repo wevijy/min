@@ -61,6 +61,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
 
     var nodes by remember { mutableStateOf(app.nodeAddresses) }
     var addNodeOpen by remember { mutableStateOf(false) }
+    // Единица 10: «передавать чужие сообщения» (relay). Default OFF.
+    var relay by remember { mutableStateOf(app.relayForwarding) }
 
     // Активный TCP-узел = lastNodeAddress при включённом tcpOn (зелёная точка).
     val activeNode = if (ui.tcpOn) app.lastNodeAddress?.trim() else null
@@ -89,6 +91,22 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     on = ui.bleOn,
                     onToggle = { nodeVm.setTransport(wifi = ui.wifiOn, ble = it) },
                 )
+            }
+
+            // ── ПОМОЩЬ СЕТИ ─────────────────────────────────────────────
+            SectionLabel(stringResource(R.string.net_relay_label))
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                RelayRow(on = relay) { want ->
+                    // Порядок важен: сеттер переписывает config.toml, и только
+                    // потом рестарт узла — `start_combined` перечитывает файл.
+                    // При выключенных транспортах узел стоит, рестарта нет, и
+                    // настройка сама поднимется при следующем старте.
+                    app.relayForwarding = want
+                    relay = want
+                    if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
+                        nodeVm.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
+                    }
+                }
             }
 
             // ── УЗЛЫ ПОДКЛЮЧЕНИЯ ────────────────────────────────────────
@@ -303,6 +321,73 @@ private fun AddDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.net_add_cancel)) }
         },
     )
+}
+
+/**
+ * Единица 10: тоггл релея. Отдельная строка (а не третий [TransportRow]) —
+ * это не транспорт, а роль узла в сети, и она требует подписи: включённый
+ * релей тратит батарею и трафик на чужие сообщения.
+ *
+ * Разметка своя, а не [org.min.android.ui.components.MinRow]: тот режет
+ * подпись в ОДНУ строку с многоточием. Смок это и поймал — дамп uiautomator
+ * показывал текст целиком (он берёт семантику, а не отрисовку), а на экране
+ * от предупреждения оставалось «Ваш телефон будет пересылать сообщения…»,
+ * то есть ровно цена решения и пропадала. Сам `maxLines` у общего
+ * компонента не трогаем: он стоит на всех экранах, и подписи там
+ * однострочные нарочно.
+ *
+ * Состояний ровно два. Третий вариант `TransportMode::Auto` наружу не
+ * выводится сознательно: в коде он неотличим от `on` (нет обещанного
+ * условия «на зарядке»), и пункт меню обещал бы несуществующее поведение.
+ */
+@Composable
+private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    if (on) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                    } else {
+                        MaterialTheme.minColors.surface2
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                MinIcons.ViaRelay,
+                null,
+                tint = if (on) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.minColors.text3
+                },
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                stringResource(R.string.net_relay_title),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                stringResource(R.string.net_relay_sub),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        Toggle(on = on, enabled = true, onChange = onToggle)
+    }
 }
 
 @Composable

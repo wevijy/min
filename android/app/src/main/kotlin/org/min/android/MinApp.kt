@@ -177,7 +177,31 @@ class MinApp : Application() {
         get() = prefs.getString(KEY_PROP_NODE, null)
         set(value) {
             prefs.edit().putString(KEY_PROP_NODE, value).apply()
-            NodeConfig.write(filesDir, value)
+            NodeConfig.write(filesDir, value, relayForwarding)
+        }
+
+    /**
+     * Единица 10: «передавать чужие сообщения» — узел работает ретранслятором
+     * для соседей (`[transport] mode = "on"`, Rust `TransportMode`). Default
+     * OFF: threat-model §Слой 2 не даёт форвардить чужой трафик без явного
+     * согласия, и это же экономит батарею.
+     *
+     * Живёт в `config.toml`, а не в FFI-команде, потому что `node_loop` читает
+     * режим из `Config` при старте: сеттер пишет файл, а применение — рестарт
+     * узла ([org.min.android.service.NodeViewModel.setTransport] делает
+     * bare-stop + `start_combined`, который перечитывает конфиг). Побочный
+     * плюс перед рантайм-командой: настройка переживает рестарт сервиса сама,
+     * без re-push (ср. [backgroundDelivery]).
+     *
+     * Режим `auto` наружу НЕ выводим: в коде он неотличим от `on` (замер
+     * единицы 10), обещанного батарейного условия нет — см. докблок
+     * `TransportMode::Auto` и строку `TRANSPORT-AUTO-NO-BATTERY-GATE`.
+     */
+    var relayForwarding: Boolean
+        get() = prefs.getBoolean(KEY_RELAY_FORWARDING, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_RELAY_FORWARDING, value).apply()
+            NodeConfig.write(filesDir, propagationNodeHex, value)
         }
 
     /**
@@ -367,6 +391,7 @@ class MinApp : Application() {
         const val KEY_ASK_NOSS = "ask_no_screenshot" // SCRSEC-2 A (default ON)
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
+        const val KEY_RELAY_FORWARDING = "relay_forwarding" // единица 10 (default OFF)
         const val KEY_BACKGROUND_RESEND = "background_resend" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default OFF)

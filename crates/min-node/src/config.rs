@@ -164,8 +164,19 @@ pub enum TransportMode {
     /// Никогда не форвардим чужой трафик (default, threat-model §Слой 2).
     #[default]
     Off,
-    /// Релей-mode при `на зарядке + Wi-Fi + battery > 50%` (Briar pattern).
-    /// На Linux dev (нет battery API) — behaves as `Off`.
+    /// **Сегодня неотличим от [`TransportMode::On`].** Условие Briar-паттерна
+    /// («на зарядке + Wi-Fi + battery > 50%») не реализовано нигде: режим
+    /// проверяется ровно двумя сравнениями `!= Off` в `node_loop`, батарейного
+    /// API узел не видит вовсе. Прежний докблок обещал ещё и «на Linux dev
+    /// behaves as Off» — замер единицы 10 (сцена `ble_relay_e2e`, три руки на
+    /// одной сцене): `on` доставляет за 1.82 с, `auto` — за те же 1.82 с,
+    /// `off` не доставляет (30 с таймаут, A не узнаёт C). То есть обещание
+    /// было ложным в обе стороны.
+    ///
+    /// Вариант оставлен принимаемым — конфиг с `mode = "auto"` не должен
+    /// внезапно перестать парситься, — но в UI НЕ выводится: тоггл предлагает
+    /// только два состояния, которые реально различаются. Само условие
+    /// заведено строкой `TRANSPORT-AUTO-NO-BATTERY-GATE`.
     Auto,
     /// Всегда форвардим (явный opt-in).
     On,
@@ -793,6 +804,29 @@ mod tests {
         assert_eq!(cfg.path.ttl_secs, 3600);
         let wlan0 = cfg.interface.get("wlan0").expect("wlan0 section");
         assert_eq!(wlan0.mode, InterfaceMode::Full);
+    }
+
+    /// Кросс-язычный контракт: `config.toml` на Android пишет Kotlin
+    /// (`NodeConfig.toml`), читает этот парсер. Здесь заморожен ТОЧНЫЙ текст,
+    /// который эмитит writer — иначе смена формата на одной стороне тихо
+    /// уводит настройку в дефолт, а увидит это только пользователь на
+    /// устройстве. Зеркальный пин — `NodeConfigTest.toml_matches_rust_contract`;
+    /// расхождение красит именно его.
+    #[test]
+    fn android_writer_toml_parses() {
+        let relay_only = "[transport]\nmode = \"on\"\n";
+        let cfg: Config = toml::from_str(relay_only).unwrap();
+        assert_eq!(cfg.transport.mode, TransportMode::On);
+
+        let both = "[propagation]\nnode_dest_hex = \"aabb\"\n\n[transport]\nmode = \"on\"\n";
+        let cfg: Config = toml::from_str(both).unwrap();
+        assert_eq!(cfg.transport.mode, TransportMode::On);
+        assert_eq!(cfg.propagation.node_dest_hex.as_deref(), Some("aabb"));
+
+        // Выключенный релей = отсутствие секции (writer её не пишет), а не
+        // `mode = "off"`: пустой файл обязан означать ровно дефолты.
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.transport.mode, TransportMode::Off);
     }
 
     #[test]

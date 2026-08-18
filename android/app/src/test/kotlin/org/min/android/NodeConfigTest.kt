@@ -18,24 +18,66 @@ class NodeConfigTest {
 
     @Test
     fun blank_or_null_hex_yields_empty_toml() {
-        assertEquals("", NodeConfig.toml(null))
-        assertEquals("", NodeConfig.toml(""))
-        assertEquals("", NodeConfig.toml("   "))
+        assertEquals("", NodeConfig.toml(null, relayForwarding = false))
+        assertEquals("", NodeConfig.toml("", relayForwarding = false))
+        assertEquals("", NodeConfig.toml("   ", relayForwarding = false))
     }
 
     @Test
     fun hex_yields_propagation_section() {
         val hex = addrHex()
-        val out = NodeConfig.toml(hex)
+        val out = NodeConfig.toml(hex, relayForwarding = false)
         assertTrue(out.contains("[propagation]"))
         assertTrue(out.contains("node_dest_hex = \"$hex\""))
     }
 
     @Test
     fun hex_is_trimmed() {
-        val out = NodeConfig.toml("  deadbeef  ")
+        val out = NodeConfig.toml("  deadbeef  ", relayForwarding = false)
         assertTrue(out.contains("node_dest_hex = \"deadbeef\""))
         assertFalse(out.contains(" deadbeef "))
+    }
+
+    /**
+     * Единица 10, кросс-язычный контракт. Заморожен ТОЧНЫЙ текст: его парсит
+     * Rust (`min-node::config::tests::android_writer_toml_parses` держит те же
+     * литералы). Проверка `contains` здесь не годится — расхождение формата
+     * (лишний пробел, другой регистр значения, потерянный перевод строки)
+     * уводит настройку в дефолт молча, и увидел бы это только пользователь.
+     */
+    @Test
+    fun toml_matches_rust_contract() {
+        assertEquals(
+            "[transport]\nmode = \"on\"\n",
+            NodeConfig.toml(null, relayForwarding = true),
+        )
+        assertEquals(
+            "[propagation]\nnode_dest_hex = \"aabb\"\n\n[transport]\nmode = \"on\"\n",
+            NodeConfig.toml("aabb", relayForwarding = true),
+        )
+    }
+
+    /**
+     * Выключенный релей = отсутствие секции, а не `mode = "off"`: Rust-дефолт
+     * и так `Off`. Пустой файл обязан означать ровно «все дефолты».
+     */
+    @Test
+    fun relay_off_writes_no_transport_section() {
+        assertEquals("", NodeConfig.toml(null, relayForwarding = false))
+        assertFalse(NodeConfig.toml(addrHex(), relayForwarding = false).contains("[transport]"))
+    }
+
+    /**
+     * Файл переписывается целиком, поэтому две настройки обязаны уживаться:
+     * запись одной не смеет стирать другую. Это и есть причина, по которой
+     * обе приходят одним вызовом.
+     */
+    @Test
+    fun two_settings_coexist_in_one_file() {
+        val hex = addrHex()
+        val out = NodeConfig.toml(hex, relayForwarding = true)
+        assertTrue(out.contains("node_dest_hex = \"$hex\""))
+        assertTrue(out.contains("mode = \"on\""))
     }
 
     @Test
@@ -58,13 +100,14 @@ class NodeConfigTest {
         }
         try {
             val hex = addrHex("aabbccddeeff00112233445566778899")
-            NodeConfig.write(dir, hex)
+            NodeConfig.write(dir, hex, relayForwarding = true)
             val f = File(dir, NodeConfig.FILE_NAME)
             assertTrue(f.exists())
             assertTrue(f.readText().contains(hex))
+            assertTrue(f.readText().contains("[transport]"))
 
-            // Очистка настройки → файл перезаписан пустым (Rust defaults).
-            NodeConfig.write(dir, null)
+            // Очистка настроек → файл перезаписан пустым (Rust defaults).
+            NodeConfig.write(dir, null, relayForwarding = false)
             assertEquals("", f.readText())
         } finally {
             dir.deleteRecursively()
