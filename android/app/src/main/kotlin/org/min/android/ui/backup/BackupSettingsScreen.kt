@@ -48,6 +48,7 @@ import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.BackupContent
 import uniffi.min_ffi.BackupSecret
+import uniffi.min_ffi.backupBlobIsAndGate
 import uniffi.min_ffi.backupExport
 import uniffi.min_ffi.backupImportApply
 import uniffi.min_ffi.backupImportParse
@@ -59,9 +60,10 @@ private const val MAX_BACKUP_BYTES = 256L * 1024 * 1024
 
 /**
  * IDEXPORT #3-S3 — экран backup. **Экспорт:** обязательный
- * acknowledge + (если задан recovery-пароль #1) проверка его перед
- * выдачей файла → force-strong backup-пароль → SAF-файл. **Импорт:**
- * SAF-файл → секрет (пароль ИЛИ 12 слов) → M2 fingerprint-сверка →
+ * acknowledge (в т.ч. «пароль невосстановим») + (если задан
+ * recovery-пароль #1) проверка его перед выдачей файла →
+ * backup-пароль по политике → SAF-файл. **Импорт:** SAF-файл → секрет
+ * (AND-gate: пароль И слова; legacy V1: любой один) → M2 fingerprint-сверка →
  * Refuse если аккаунт уже есть (только явная «Стереть и восстановить»
  * с двойным подтверждением). Brick-критичная последовательность —
  * [BackupRestore] (advisor-чекпоинт).
@@ -160,6 +162,10 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     // ── Import pipeline state ──
     var importSecret by remember { mutableStateOf(false) }
     var importBlob by remember { mutableStateOf<ByteArray?>(null) }
+    // AND-gate (V2) спрашивает оба фактора сразу; legacy V1 — прежний
+    // выбор «пароль ИЛИ слова». Версия читается из заголовка файла, а не
+    // угадывается по неудачной попытке.
+    var importAndGate by remember { mutableStateOf(true) }
     var parsed by remember { mutableStateOf<BackupContent?>(null) }
     var showWipe by remember { mutableStateOf(false) }
     val openLauncher = rememberLauncherForActivityResult(
@@ -175,6 +181,9 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             if (bytes == null) {
                 note = ctx.getString(R.string.backup_too_big)
             } else {
+                importAndGate = withContext(Dispatchers.IO) {
+                    runCatching { backupBlobIsAndGate(bytes) }.getOrDefault(true)
+                }
                 importBlob = bytes
                 importSecret = true
             }
@@ -307,6 +316,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     // ── Import dialogs ──
     if (importSecret) {
         SecretDialog(
+            andGate = importAndGate,
             onSubmit = { secret ->
                 importSecret = false
                 val blob = importBlob ?: return@SecretDialog
@@ -376,6 +386,15 @@ private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {
         text = {
             Column {
                 Text(stringResource(R.string.backup_warn_body))
+                // AND-gate стоит невосстановимости пароля — сказать это
+                // ДО создания копии, а не после потери (решение автора
+                // 2026-08-12, цена названа явно).
+                Text(
+                    stringResource(R.string.backup_warn_lost),
+                    color = MaterialTheme.minColors.warn,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = ack, onCheckedChange = { ack = it })
                     Text(stringResource(R.string.backup_warn_ack))
@@ -473,39 +492,73 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
 }
 
 @Composable
-private fun SecretDialog(onSubmit: (BackupSecret) -> Unit, onDismiss: () -> Unit) {
+private fun SecretDialog(
+    andGate: Boolean,
+    onSubmit: (BackupSecret) -> Unit,
+    onDismiss: () -> Unit,
+) {
     var useMnemonic by remember { mutableStateOf(false) }
     var value by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var words by remember { mutableStateOf("") }
+    val ready = if (andGate) pass.isNotBlank() && words.isNotBlank() else value.isNotBlank()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.backup_secret_title)) },
+        title = {
+            Text(
+                stringResource(
+                    if (andGate) R.string.backup_secret_both_title else R.string.backup_secret_title,
+                ),
+            )
+        },
         text = {
-            Column(modifier = Modifier.selectableGroup()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = !useMnemonic, onClick = { useMnemonic = false; value = "" })
-                    Text(stringResource(R.string.backup_secret_pass))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = useMnemonic, onClick = { useMnemonic = true; value = "" })
-                    Text(stringResource(R.string.backup_secret_mnem))
-                }
-                if (useMnemonic) {
+            if (andGate) {
+                Column {
+                    Text(
+                        stringResource(R.string.backup_secret_both_hint),
+                        color = MaterialTheme.minColors.text3,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    PassField(pass, { pass = it }, stringResource(R.string.recovery_pw_label))
                     OutlinedTextField(
-                        value = value,
-                        onValueChange = { value = it.take(256) },
+                        value = words,
+                        onValueChange = { words = it.take(256) },
                         label = { Text(stringResource(R.string.backup_mnem_label)) },
                         singleLine = false,
                     )
-                } else {
-                    PassField(value, { value = it }, stringResource(R.string.recovery_pw_label))
+                }
+            } else {
+                // Legacy V1 (OR-gate): файл открывает любой ОДИН фактор.
+                Column(modifier = Modifier.selectableGroup()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = !useMnemonic, onClick = { useMnemonic = false; value = "" })
+                        Text(stringResource(R.string.backup_secret_pass))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = useMnemonic, onClick = { useMnemonic = true; value = "" })
+                        Text(stringResource(R.string.backup_secret_mnem))
+                    }
+                    if (useMnemonic) {
+                        OutlinedTextField(
+                            value = value,
+                            onValueChange = { value = it.take(256) },
+                            label = { Text(stringResource(R.string.backup_mnem_label)) },
+                            singleLine = false,
+                        )
+                    } else {
+                        PassField(value, { value = it }, stringResource(R.string.recovery_pw_label))
+                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(enabled = value.isNotBlank(), onClick = {
+            TextButton(enabled = ready, onClick = {
                 onSubmit(
-                    if (useMnemonic) BackupSecret.Mnemonic(value.trim())
-                    else BackupSecret.Passphrase(value),
+                    when {
+                        andGate -> BackupSecret.Both(pass, words.trim())
+                        useMnemonic -> BackupSecret.Mnemonic(value.trim())
+                        else -> BackupSecret.Passphrase(value)
+                    },
                 )
             }) { Text(stringResource(R.string.backup_open)) }
         },

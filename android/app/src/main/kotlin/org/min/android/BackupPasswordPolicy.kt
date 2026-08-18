@@ -4,15 +4,21 @@ package org.min.android
  * IDEXPORT #3 — политика backup-пароля. Чистые функции, plain-JVM
  * unit-тестируемо (как [RecoveryPasswordPolicy]/[AppLockCrypto]).
  *
- * Строже #1 ([RecoveryPasswordPolicy] ≥8+≥2): blast-radius backup'а =
- * ВЕСЬ архив (identity + DEK + messages.db) на ЛЮБОМ устройстве,
- * навсегда. Порог = **≥14 символов И ≥3 из 4 классов**. Зеркалит
- * Rust-guard `min_ffi::ensure_strong_backup_passphrase` (defense-in-
- * depth: UI пре-валидация + Rust финальная проверка). zxcvbn НЕ тянем.
+ * Порог = **≥10 символов И ≥2 из 4 классов** — ослаблен с ≥14/≥3
+ * осознанно (decided 2026-08-12 просил «небольшой» пароль) и ровно на одну
+ * ступень: в AND-gate копию открывает пара «пароль + мнемоника», и когда
+ * мнемоника у атакующего уже есть, вся стойкость держится на пароле.
+ * Замер перебора (Argon2id m=19456 t=2 p=1, 87 догадок/с на ядро) по полу
+ * политики: ≥8/≥2 — 19 дней на ферме 10^4 ядер, ≥10/≥2 — 67 лет. Ниже
+ * этой ступени гейт ломается за недели.
+ *
+ * Зеркалит Rust-guard `min_ffi::ensure_strong_backup_passphrase`
+ * (defense-in-depth: UI пре-валидация + Rust финальная проверка).
+ * zxcvbn НЕ тянем.
  */
 object BackupPasswordPolicy {
-    const val MIN_LEN = 14
-    private const val MIN_CLASSES = 3
+    const val MIN_LEN = 10
+    private const val MIN_CLASSES = 2
 
     private fun classesOf(pw: String): Int {
         var lower = false

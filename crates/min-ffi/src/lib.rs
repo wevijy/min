@@ -246,7 +246,7 @@ pub fn recovery_unwrap_dek(blob: Vec<u8>, password: String) -> Result<Vec<u8>, F
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// IDEXPORT #3 — зашифрованный OR-gate backup (passphrase ЛИБО мнемоника)
+// IDEXPORT #3 — зашифрованный AND-gate backup (passphrase И мнемоника)
 // ──────────────────────────────────────────────────────────────────────
 
 impl From<backup::BackupError> for FfiError {
@@ -257,6 +257,14 @@ impl From<backup::BackupError> for FfiError {
             // restore (UI трактует как «не тот пароль/мнемоника»).
             B::WrongPassphrase => FfiError::InvalidArgument("wrong backup passphrase".into()),
             B::WrongMnemonic => FfiError::InvalidArgument("wrong backup mnemonic".into()),
+            // AND-gate: который из двух неверен — blob не знает (одно
+            // плечо, один HMAC), и UI обязан сказать «пароль ИЛИ слова».
+            B::WrongFactors => {
+                FfiError::InvalidArgument("wrong backup passphrase or mnemonic".into())
+            }
+            B::NeedBothFactors => {
+                FfiError::InvalidArgument("backup needs both passphrase and mnemonic".into())
+            }
             B::NotBackup | B::UnsupportedVersion(_) | B::Corrupt => {
                 FfiError::InvalidArgument(err.to_string())
             }
@@ -280,6 +288,10 @@ impl From<backup::BackupError> for FfiError {
 /// || db`. `entropy_len` валидируется на decode (16/32 разрешены).
 const BACKUP_BUNDLE_VER_V1: u8 = 1;
 const BACKUP_BUNDLE_VER_V2: u8 = 2;
+/// Пол политики backup-пароля (см. `ensure_strong_backup_passphrase`).
+/// Зеркалится Kotlin'ом (`BackupPasswordPolicy`) — defense-in-depth.
+const BACKUP_PASS_MIN_LEN: usize = 10;
+const BACKUP_PASS_MIN_CLASSES: usize = 2;
 /// Кап имени identity в bundle (anti-DoS на decode: HMAC уже валиден,
 /// но дешёвая страховка от сюрприза-аллокации на битом-но-валидном blob).
 const BACKUP_NAME_MAX: usize = 256;
@@ -289,11 +301,21 @@ const BACKUP_BUNDLE_HEAD_V1: usize = 1 + mnemonic::ENTROPY_LEN + 32 + 2;
 /// || name_len(u16)` = 36; полный = 36 + entropy_len.
 const BACKUP_BUNDLE_HEAD_V2_MIN: usize = 1 + 1 + 32 + 2;
 
-/// Секрет восстановления (OR-gate: вызывающий выбирает ровно один путь).
+/// Секрет восстановления.
+///
+/// [`BackupSecret::Both`] — единственный путь для V2 (AND-gate) и он же
+/// работает на legacy V1. Одиночные варианты остались ТОЛЬКО ради V1:
+/// на V2-файле они отказывают `NeedBothFactors`. Спросить у пользователя
+/// ровно то, что откроет ИМЕННО этот файл, помогает
+/// [`backup_blob_is_and_gate`].
 #[derive(uniffi::Enum)]
 pub enum BackupSecret {
+    /// V1 legacy: только backup-пароль.
     Passphrase { passphrase: String },
+    /// V1 legacy: только мнемоника.
     Mnemonic { phrase: String },
+    /// V2 AND-gate (и V1 тоже — там берётся passphrase-плечо).
+    Both { passphrase: String, phrase: String },
 }
 
 /// Результат phase-1 ([`backup_import_parse`]) — расшифрованное
@@ -326,9 +348,26 @@ fn validate_identity_name(name: &str) -> Result<(), FfiError> {
     Ok(())
 }
 
-/// Force-strong для #3: blast-radius backup'а = ВЕСЬ архив
-/// (identity+DEK+messages.db) ⇒ строже #1 (`RecoveryPasswordPolicy`
-/// ≥8+≥2). ≥14 символов + ≥3 из 4 классов. zxcvbn НЕ тянем.
+/// Политика backup-пароля. Порог выбран **замером**, а не на глаз.
+///
+/// В AND-gate (V2) сценарий, ради которого сменён формат, — «файл утёк И
+/// мнемоника известна». В нём вся стойкость держится ровно на пароле:
+/// атакующий платит один Argon2id (`m=19456, t=2, p=1`) за догадку.
+/// Замер на десктопе — **87 догадок/с на ядро**; отсюда время перебора
+/// ПОЛА политики (самого слабого пароля, который она пропустит):
+///
+/// | пол политики | 1 ядро | ферма 10^4 ядер |
+/// |---|---|---|
+/// | ≥8 симв., ≥2 класса | 516 лет | **19 дней** |
+/// | ≥10 симв., ≥2 класса | 668 732 года | **67 лет** |
+/// | ≥14 симв., ≥3 класса (было) | 10^15 лет | 10^11 лет |
+///
+/// Взят **≥10 символов + ≥2 из 4 классов** — самая слабая ступень,
+/// переживающая ферму. Ослабление против прежних ≥14+≥3 сознательное
+/// (decided 2026-08-12 просил «небольшой» пароль); ступенью ниже гейт
+/// ломается за недели, поэтому «ещё короче» — уже не размен, а отказ от
+/// защиты. Обратное направление (есть файл и пароль, нет мнемоники)
+/// упирается в 2^128 и от этой политики не зависит. zxcvbn НЕ тянем.
 fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
     let len = p.chars().count();
     let lower = p.chars().any(|c| c.is_lowercase());
@@ -341,9 +380,9 @@ fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
         .into_iter()
         .filter(|present| *present)
         .count();
-    if len < 14 || classes < 3 {
+    if len < BACKUP_PASS_MIN_LEN || classes < BACKUP_PASS_MIN_CLASSES {
         return Err(FfiError::InvalidArgument(
-            "backup passphrase too weak: need >=14 chars and >=3 of \
+            "backup passphrase too weak: need >=10 chars and >=2 of \
              {lowercase, uppercase, digit, symbol}"
                 .into(),
         ));
@@ -493,9 +532,11 @@ fn backup_bundle_decode_v2(buf: &[u8]) -> Result<BundleParts, FfiError> {
     })
 }
 
-/// IDEXPORT #3 export — собрать OR-gate backup identity `name`.
+/// IDEXPORT #3 export — собрать **AND-gate** backup identity `name`.
 /// `device_dek` (Kotlin из Keystore) распечатывает `<name>.seed`.
-/// Восстановление: backup-паролем ЛИБО 12-словной мнемоникой identity.
+/// Восстановление требует И backup-пароля, И мнемоники identity: утёкший
+/// файл бесполезен без пароля владельца. Цена — потеря пароля убивает
+/// копию даже при целой мнемонике (решение автора 2026-08-12).
 ///
 /// **Контракт:** узел для `name` ДОЛЖЕН быть остановлен (или применён
 /// T5 `journal_mode=DELETE`) — `messages.db` читается как файл, WAL-хвост
@@ -551,6 +592,20 @@ pub fn backup_export(
     backup::wrap(&bundle, &passphrase, &entropy_v).map_err(FfiError::from)
 }
 
+fn phrase_entropy(phrase: &str) -> Result<Vec<u8>, FfiError> {
+    mnemonic::phrase_to_entropy(phrase)
+        .map(|e| e.to_vec())
+        .map_err(|e| FfiError::InvalidArgument(format!("invalid mnemonic: {e}")))
+}
+
+/// `true` — копия требует ОБОИХ факторов (формат V2). UI спрашивает по
+/// этому ответу: два поля для V2, прежний выбор «пароль или слова» для
+/// legacy V1. Читает только заголовок, секретов не трогает.
+#[uniffi::export]
+pub fn backup_blob_is_and_gate(blob: Vec<u8>) -> Result<bool, FfiError> {
+    backup::is_and_gate(&blob).map_err(FfiError::from)
+}
+
 /// IDEXPORT #3 restore phase-1 — расшифровать backup БЕЗ записи на диск.
 /// Kotlin: показать `identity` (M2 fingerprint-confirm) → записать
 /// `dek` в Keystore → [`backup_import_apply`]. Two-phase устраняет
@@ -562,9 +617,19 @@ pub fn backup_import_parse(blob: Vec<u8>, secret: BackupSecret) -> Result<Backup
             backup::unwrap_with_passphrase(&blob, &passphrase)?
         }
         BackupSecret::Mnemonic { phrase } => {
-            let entropy = mnemonic::phrase_to_entropy(&phrase)
-                .map_err(|e| FfiError::InvalidArgument(format!("invalid mnemonic: {e}")))?;
+            let entropy = phrase_entropy(&phrase)?;
             backup::unwrap_with_mnemonic(&blob, &entropy)?
+        }
+        // Оба фактора открывают файл любой версии: V2 — единственным
+        // AND-плечом, V1 — passphrase-плечом (мнемоника там избыточна,
+        // но спрашивать её отдельно ради legacy-файла не нужно).
+        BackupSecret::Both { passphrase, phrase } => {
+            let entropy = phrase_entropy(&phrase)?;
+            if backup::is_and_gate(&blob)? {
+                backup::unwrap_and(&blob, &passphrase, &entropy)?
+            } else {
+                backup::unwrap_with_passphrase(&blob, &passphrase)?
+            }
         }
     };
     let parts = backup_bundle_decode(&bundle)?;
@@ -4773,15 +4838,20 @@ mod backup_tests {
     }
 
     #[test]
-    fn strong_passphrase_policy() {
-        // >=14 символов + >=3 классов — ок.
-        assert!(ensure_strong_backup_passphrase("Abcdefg1!hijkl").is_ok());
-        // 13 символов — слишком коротко (даже при 4 классах).
-        assert!(ensure_strong_backup_passphrase("Abc1!Abc1!Abc").is_err());
-        // 14+, но всего 2 класса (lower+upper).
-        assert!(ensure_strong_backup_passphrase("Abcdefghijklmn").is_err());
+    fn backup_passphrase_policy_floor() {
+        // Пол политики: ровно 10 символов, ровно 2 класса.
+        assert!(ensure_strong_backup_passphrase("abcdefghi1").is_ok());
+        // 9 символов — ступенью ниже пола.
+        assert!(ensure_strong_backup_passphrase("abcdefgh1").is_err());
+        // 10+ символов, но ОДИН класс.
+        assert!(ensure_strong_backup_passphrase("abcdefghij").is_err());
+        // Ослабление против прежних >=14/>=3 — осознанное и проверяемое:
+        // эти два прежняя политика отвергала, нынешняя принимает.
+        assert!(ensure_strong_backup_passphrase("Abc1!Abc1!Abc").is_ok());
+        assert!(ensure_strong_backup_passphrase("Abcdefghijklmn").is_ok());
         // Длина считается по символам (Unicode), не по байтам.
         assert!(ensure_strong_backup_passphrase("Пароль1!Пароль").is_ok());
+        assert!(ensure_strong_backup_passphrase("Пароль12").is_err());
     }
 
     #[test]

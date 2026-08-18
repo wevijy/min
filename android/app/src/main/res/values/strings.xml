@@ -346,23 +346,26 @@
     <string name="backup_share_fail">Не удалось поделиться резервной копией</string>
     <string name="backup_import">Восстановить из копии</string>
     <string name="backup_import_sub">Выбрать файл резервной копии</string>
-    <string name="backup_footer">Этот файл + (пароль ИЛИ ваши 12 слов) = полный доступ ко всем перепискам на любом устройстве, навсегда. Храните как пароль. Совет: задайте пароль восстановления — экспорт будет дополнительно за ним.</string>
+    <string name="backup_footer">Этот файл + пароль + ваши слова = полный доступ ко всем перепискам на любом устройстве, навсегда. Нужны все три, но храните файл как пароль. Совет: задайте пароль восстановления — экспорт будет дополнительно за ним.</string>
     <string name="backup_warn_title">Это опасный файл</string>
-    <string name="backup_warn_body">Резервная копия содержит ключи ко ВСЕМ вашим перепискам. Кто угодно с этим файлом и паролем (или вашими 12 словами) прочитает всё, на любом устройстве, навсегда.</string>
-    <string name="backup_warn_ack">Понимаю: храню этот файл как пароль</string>
+    <string name="backup_warn_body">Резервная копия содержит ключи ко ВСЕМ вашим перепискам. Открыть её можно только паролем И вашими словами вместе — одного файла мало.</string>
+    <string name="backup_warn_lost">Пароль восстановить нельзя. Забудете — копия мертва, даже если слова целы. Запасного входа нет по замыслу.</string>
+    <string name="backup_warn_ack">Понимаю: без пароля копию не открыть никому, включая меня</string>
     <string name="backup_continue">Продолжить</string>
     <string name="backup_recovery_title">Подтвердите паролем восстановления</string>
     <string name="backup_recovery_hint">Экспорт защищён вашим паролем восстановления. Введите его.</string>
     <string name="backup_pw_title">Пароль резервной копии</string>
-    <string name="backup_pw_policy">Минимум 14 символов и 3+ типа (строчные/ПРОПИСНЫЕ/цифры/символы)</string>
+    <string name="backup_pw_policy">Минимум 10 символов и 2+ типа (строчные/ПРОПИСНЫЕ/цифры/символы)</string>
     <string name="backup_save_name">min-backup.mbk</string>
     <string name="backup_exported">Резервная копия сохранена</string>
     <string name="backup_export_fail">Не удалось создать резервную копию</string>
     <string name="backup_too_big">Файл слишком большой для резервной копии</string>
     <string name="backup_secret_title">Чем восстановить</string>
+    <string name="backup_secret_both_title">Пароль и слова</string>
+    <string name="backup_secret_both_hint">Эта копия открывается только двумя факторами сразу.</string>
     <string name="backup_secret_pass">Паролем резервной копии</string>
     <string name="backup_secret_mnem">12 словами (мнемоника)</string>
-    <string name="backup_mnem_label">12 слов через пробел</string>
+    <string name="backup_mnem_label">Слова через пробел (12 или 24)</string>
     <string name="backup_open">Открыть</string>
     <string name="backup_bad">Неверный пароль/мнемоника или повреждённый файл</string>
     <string name="backup_confirm_title">Это ваш аккаунт?</string>

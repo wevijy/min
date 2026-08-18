@@ -7,11 +7,14 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.min_ffi.BackupSecret
+import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
+import uniffi.min_ffi.backupBlobIsAndGate
 import uniffi.min_ffi.backupExport
 import uniffi.min_ffi.backupImportApply
 import uniffi.min_ffi.backupImportParse
@@ -74,8 +77,8 @@ class BackupRestoreInstrumentedTest {
     }
 
     @Test
-    fun restore_invariant_via_passphrase_and_mnemonic_through_real_keystore() {
-        val pass = "S4-Itest-Backup!99" // ≥14, 4 класса (force-strong #3)
+    fun restore_invariant_via_and_gate_through_real_keystore() {
+        val pass = "S4-Itest-Backup!99" // ≥10, ≥2 класса — с запасом
         val dek = ByteArray(32) { (it * 7 + 3).toByte() }
 
         // Создать model-A identity под device-DEK (sealed .identity+.seed).
@@ -84,12 +87,13 @@ class BackupRestoreInstrumentedTest {
         assertEquals(12, phrase.split(" ").size)
 
         val blob = backupExport(dir.absolutePath, "alice", dek, pass)
-        assertTrue("OR-gate envelope", blob.take(4).toByteArray()
+        assertTrue("backup envelope", blob.take(4).toByteArray()
             .contentEquals("MNB1".toByteArray()))
+        assertTrue("экспорт выпускает AND-gate", backupBlobIsAndGate(blob))
 
-        // ── restore через passphrase (после wipe = «новое устройство») ──
+        // ── restore обоими факторами (после wipe = «новое устройство») ──
         wipeDir()
-        val cP = backupImportParse(blob, BackupSecret.Passphrase(pass))
+        val cP = backupImportParse(blob, BackupSecret.Both(pass, phrase))
         assertEquals(created.destinationHashHex, cP.identity.destinationHashHex)
 
         // 🔑 Реальный Keystore DEK-handoff: backup-DEK через боевой
@@ -110,16 +114,19 @@ class BackupRestoreInstrumentedTest {
         assertEquals("мнемоника воспроизводится байт-идентично",
             phrase, NodeApi(dir.absolutePath, reloaded).identityMnemonic("alice"))
 
-        // ── restore ТОЛЬКО мнемоникой (OR-gate, без пароля) ──
-        wipeDir()
-        val cM = backupImportParse(blob, BackupSecret.Mnemonic(phrase))
-        assertEquals(created.destinationHashHex, cM.identity.destinationHashHex)
-        IdentityDek.store(ctx, cM.dek)
-        val reloadedM = IdentityDek.load(ctx)!!
-        backupImportApply(dir.absolutePath, cM, true)
-        assertEquals("dest_hash инвариант (мнемоника)",
-            created.destinationHashHex,
-            NodeApi(dir.absolutePath, reloadedM).identityLoad("alice").destinationHashHex)
+        // ── одиночные факторы больше не открывают (на боевом .so) ──
+        for (single in listOf(
+            BackupSecret.Passphrase(pass),
+            BackupSecret.Mnemonic(phrase),
+        )) {
+            try {
+                backupImportParse(blob, single)
+                fail("одиночный фактор не должен открывать AND-gate: $single")
+            } catch (e: FfiException) {
+                assertTrue("ожидали отказ про оба фактора: ${e.message}",
+                    e.message?.contains("both") == true)
+            }
+        }
 
         // Sanity: blob НЕ содержит сырой DEK/мнемонику-энтропию.
         assertNotEquals(0, blob.size)

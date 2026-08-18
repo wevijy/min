@@ -1,15 +1,17 @@
 //! IDEXPORT #3-S2 — integration: export → parse → apply на нативном
-//! таргете. Доказывает OR-gate (passphrase И мнемоника независимо),
-//! инвариант dest_hash после restore и читаемость sealed messages.db
-//! под backup-DEK. Kotlin-сторона (UI/Keystore-handoff) — S3.
+//! таргете. Доказывает **AND-gate** (открывает только пара «пароль +
+//! мнемоника»; ни один фактор в одиночку не открывает), инвариант
+//! dest_hash после restore и читаемость sealed messages.db под
+//! backup-DEK. Kotlin-сторона (UI/Keystore-handoff) — S3.
 
 use min_ffi::{
-    backup_export, backup_import_apply, backup_import_parse, BackupSecret, FfiError, NodeApi,
+    backup_blob_is_and_gate, backup_export, backup_import_apply, backup_import_parse, BackupSecret,
+    FfiError, NodeApi,
 };
 use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 
-/// ≥14 символов, 4 класса — проходит force-strong #3.
+/// ≥14 символов, 4 класса — с запасом проходит политику (пол ≥10/≥2).
 const PASS: &str = "S3cure-Backup-Pass!2026";
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -25,7 +27,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn export_import_roundtrip_via_passphrase_and_mnemonic() {
+fn and_gate_opens_by_both_factors_and_by_neither_alone() {
     let src = temp_dir("src");
     let dek = vec![0x33u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
@@ -55,14 +57,19 @@ fn export_import_roundtrip_via_passphrase_and_mnemonic() {
         PASS.into(),
     )
     .unwrap();
-    assert!(blob.starts_with(b"MNB1"), "OR-gate envelope marker");
+    assert!(blob.starts_with(b"MNB1"), "backup envelope marker");
+    assert!(
+        backup_blob_is_and_gate(blob.clone()).unwrap(),
+        "экспорт обязан выпускать ТОЛЬКО AND-gate"
+    );
 
-    // ── restore через passphrase в ЧИСТЫЙ каталог ──
-    let dst = temp_dir("dst-p");
+    // ── рука 1: оба фактора — единственная, что восстанавливает ──
+    let dst = temp_dir("dst-both");
     let parsed = backup_import_parse(
         blob.clone(),
-        BackupSecret::Passphrase {
+        BackupSecret::Both {
             passphrase: PASS.into(),
+            phrase: phrase.clone(),
         },
     )
     .unwrap();
@@ -88,29 +95,49 @@ fn export_import_roundtrip_via_passphrase_and_mnemonic() {
         assert_eq!(rows[0].content, b"secret-body".to_vec());
     }
 
-    // ── restore ТОЛЬКО мнемоникой (OR-gate, без пароля) ──
-    let dst2 = temp_dir("dst-m");
-    let p2 = backup_import_parse(
-        blob,
+    // ── рука 2: ТОЛЬКО пароль (прежний OR-gate путь) ──
+    let only_pass = backup_import_parse(
+        blob.clone(),
+        BackupSecret::Passphrase {
+            passphrase: PASS.into(),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&only_pass, FfiError::InvalidArgument(m) if m.contains("both")),
+        "пароль в одиночку больше не открывает: {only_pass:?}"
+    );
+
+    // ── рука 3: ТОЛЬКО мнемоника — ровно утечка, ради которой смена ──
+    let only_mnem = backup_import_parse(
+        blob.clone(),
         BackupSecret::Mnemonic {
             phrase: phrase.clone(),
         },
     )
-    .unwrap();
-    assert_eq!(p2.identity.identity_hash_hex, created.identity_hash_hex);
-    backup_import_apply(dst2.to_string_lossy().into_owned(), p2, false).unwrap();
-    let rapi2 = NodeApi::new(dst2.to_string_lossy().into_owned(), Some(dek)).unwrap();
-    assert_eq!(
-        rapi2
-            .identity_load("alice".into())
-            .unwrap()
-            .identity_hash_hex,
-        created.identity_hash_hex
+    .unwrap_err();
+    assert!(
+        matches!(&only_mnem, FfiError::InvalidArgument(m) if m.contains("both")),
+        "мнемоника в одиночку больше не открывает: {only_mnem:?}"
     );
 
+    // ── рука 4: верная мнемоника + НЕ тот пароль (утёкший файл) ──
+    let leaked = backup_import_parse(
+        blob,
+        BackupSecret::Both {
+            passphrase: "Wrong-Pass-9999!".into(),
+            phrase,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&leaked, FfiError::InvalidArgument(m) if m.contains("passphrase or mnemonic")),
+        "файл + мнемоника без пароля не читаются: {leaked:?}"
+    );
+
+    drop(dek);
     std::fs::remove_dir_all(&src).ok();
     std::fs::remove_dir_all(&dst).ok();
-    std::fs::remove_dir_all(&dst2).ok();
 }
 
 #[test]
@@ -136,16 +163,14 @@ fn sec17_high_security_24word_backup_roundtrips() {
         PASS.into(),
     )
     .unwrap();
-    assert!(
-        blob.starts_with(b"MNB1"),
-        "OR-gate envelope marker (V1 outer)"
-    );
+    assert!(blob.starts_with(b"MNB1"), "backup envelope marker");
 
     let dst = temp_dir("hs-dst");
     let parsed = backup_import_parse(
         blob.clone(),
-        BackupSecret::Passphrase {
+        BackupSecret::Both {
             passphrase: PASS.into(),
+            phrase: phrase.clone(),
         },
     )
     .unwrap();
@@ -181,19 +206,24 @@ fn wrong_secret_rejected_as_invalid_argument() {
     )
     .unwrap();
 
+    let phrase = api.identity_mnemonic("z".into()).unwrap();
+
+    // Верная мнемоника, битый пароль.
     let e1 = backup_import_parse(
         blob.clone(),
-        BackupSecret::Passphrase {
+        BackupSecret::Both {
             passphrase: "Wrong-Pass-9999!".into(),
+            phrase: phrase.clone(),
         },
     )
     .unwrap_err();
     assert!(matches!(e1, FfiError::InvalidArgument(_)), "got {e1:?}");
 
-    // Валидная по checksum, но ЧУЖАЯ мнемоника → WrongMnemonic.
+    // Верный пароль, валидная по checksum, но ЧУЖАЯ мнемоника.
     let e2 = backup_import_parse(
-        blob,
-        BackupSecret::Mnemonic {
+        blob.clone(),
+        BackupSecret::Both {
+            passphrase: PASS.into(),
             phrase: "legal winner thank year wave sausage worth useful \
                      legal winner thank yellow"
                 .into(),
@@ -202,23 +232,55 @@ fn wrong_secret_rejected_as_invalid_argument() {
     .unwrap_err();
     assert!(matches!(e2, FfiError::InvalidArgument(_)), "got {e2:?}");
 
+    // Контроль: та же сцена с ОБОИМИ верными факторами открывается —
+    // значит отказы выше про секрет, а не про сломанный blob.
+    backup_import_parse(
+        blob,
+        BackupSecret::Both {
+            passphrase: PASS.into(),
+            phrase,
+        },
+    )
+    .unwrap();
+
     std::fs::remove_dir_all(&src).ok();
 }
 
 #[test]
-fn weak_export_passphrase_rejected() {
+fn passphrase_policy_floor_is_ten_chars_two_classes() {
+    // Пол политики — не вкус, а замер (см. docblock
+    // `ensure_strong_backup_passphrase`): ступенью ниже (≥8/≥2) перебор
+    // AND-плеча занимает ~19 дней на ферме, на выбранной — ~67 лет.
     let src = temp_dir("weak");
     let dek = vec![2u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
     api.identity_create("w".into(), false, false).unwrap();
-    let err = backup_export(
-        src.to_string_lossy().into_owned(),
-        "w".into(),
-        dek,
-        "short1!".into(),
-    )
-    .unwrap_err();
-    assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
+
+    let export = |pw: &str| {
+        backup_export(
+            src.to_string_lossy().into_owned(),
+            "w".into(),
+            dek.clone(),
+            pw.into(),
+        )
+    };
+
+    // рука: пароль → принят?
+    for (pw, want_ok, why) in [
+        ("short1!", false, "7 символов — короче пола"),
+        ("abcdefghij", false, "10 символов, но ОДИН класс"),
+        ("abcdefghi1", true, "ровно пол: 10 символов, 2 класса"),
+        ("Passw0rd-2026", true, "с запасом"),
+        ("S3cure-Backup-Pass!2026", true, "прежний force-strong"),
+    ] {
+        assert_eq!(export(pw).is_ok(), want_ok, "{pw:?}: {why}");
+    }
+
+    // Прежняя политика (≥14/≥3) отвергала бы эти два — ослабление
+    // осознанное и проверяемое, а не побочный эффект.
+    assert!(export("abcdefghi1").is_ok());
+    assert!(export("Passw0rd-2026").is_ok());
+
     std::fs::remove_dir_all(&src).ok();
 }
 
@@ -237,8 +299,10 @@ fn apply_refuses_existing_then_force_overwrites() {
     .unwrap();
 
     let dst = temp_dir("ov-dst");
-    let secret = || BackupSecret::Passphrase {
+    let phrase = created.mnemonic.clone().expect("create returns mnemonic");
+    let secret = || BackupSecret::Both {
         passphrase: PASS.into(),
+        phrase: phrase.clone(),
     };
     let p1 = backup_import_parse(blob.clone(), secret()).unwrap();
     backup_import_apply(dst.to_string_lossy().into_owned(), p1, false).unwrap();
