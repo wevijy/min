@@ -972,6 +972,13 @@ pub enum SendStatus {
     /// события по этой строке не будет — вручение адресату отправителю не
     /// сообщает никто.
     StoredOnNode,
+    /// `PREKEY-NO-USER-SURFACE`: прямой путь не сложился, офлайн-плечо не
+    /// собралось — письмо ждёт возвращения адресата. Не ошибка и не конец:
+    /// строка живёт в очереди до `queue_ttl_secs` (7 суток) и уедет сама.
+    /// UI обязан отличать это от `Sending`: раньше оба выглядели часами «в
+    /// пути», и разницы между «отправляем прямо сейчас» и «ждём неделю» у
+    /// пользователя не было.
+    WaitingForPeer,
     Delivered {
         kind: FfiProofKind,
     },
@@ -987,6 +994,7 @@ impl From<CoreSendStatus> for SendStatus {
             CoreSendStatus::Resolving => SendStatus::Resolving,
             CoreSendStatus::Sending => SendStatus::Sending,
             CoreSendStatus::StoredOnNode => SendStatus::StoredOnNode,
+            CoreSendStatus::WaitingForPeer => SendStatus::WaitingForPeer,
             CoreSendStatus::Delivered { kind } => SendStatus::Delivered { kind: kind.into() },
             CoreSendStatus::Failed { reason } => SendStatus::Failed { reason },
         }

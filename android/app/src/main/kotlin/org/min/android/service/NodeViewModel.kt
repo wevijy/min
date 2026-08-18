@@ -1174,6 +1174,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 val st = when (ev.status) {
                     is SendStatus.Delivered -> MsgStatus.DELIVERED
                     is SendStatus.Failed -> MsgStatus.FAILED
+                    is SendStatus.WaitingForPeer -> MsgStatus.WAITING
                     else -> MsgStatus.SENDING
                 }
                 msgMap.values.forEach { list ->

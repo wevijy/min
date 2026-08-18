@@ -2530,6 +2530,16 @@ pub struct Metrics {
     /// бывает», а не как «различить нечем»
     /// (`feedback_no_instrument_reads_as_coverage`).
     pub offline_seal_no_prekey: AtomicU64,
+    /// `PREKEY-NO-USER-SURFACE`: сколько раз наружу ушло «письмо ждёт
+    /// адресата» (`SendStatus::WaitingForPeer`).
+    ///
+    /// Отдельно от [`Self::offline_seal_no_prekey`] и шире его: тот именной и
+    /// отвечает за ОДНУ из пяти причин отказа офлайн-плеча, а на свежей
+    /// установке стоит другая (`NoNode` — ноды в конфиге нет). Замер единицы 7:
+    /// обе руки снаружи давали одно и то же, но именной счётчик у руки без
+    /// ноды — ноль, и в отчёте кампании это читалось как «писем не ждало».
+    /// Здесь считаются все пять причин одним числом.
+    pub offline_wait_surfaced: AtomicU64,
     /// `QUEUE-1`: оппортунистическая отправка выброшена, потому что очередь
     /// придержанных к этому пиру уже полна (`MAX_BLOCKED_SENDS_PER_PEER`).
     ///
@@ -2651,6 +2661,7 @@ impl Metrics {
             resource_tx_started: self.resource_tx_started.load(Ordering::Relaxed),
             resource_tx_readvertised: self.resource_tx_readvertised.load(Ordering::Relaxed),
             offline_seal_no_prekey: self.offline_seal_no_prekey.load(Ordering::Relaxed),
+            offline_wait_surfaced: self.offline_wait_surfaced.load(Ordering::Relaxed),
             opportunistic_dropped_overflow: self
                 .opportunistic_dropped_overflow
                 .load(Ordering::Relaxed),
@@ -2716,6 +2727,7 @@ pub struct MetricsSnapshot {
     pub resource_tx_readvertised: u64,
     /// `BUNDLE-B-LAZY-PULL` (см. одноимённое поле [`Metrics`]).
     pub offline_seal_no_prekey: u64,
+    pub offline_wait_surfaced: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_overflow: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
@@ -3091,6 +3103,14 @@ fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
             ..
         } => {
             sink.metrics.tx.fetch_add(1, Ordering::Relaxed);
+        }
+        NodeEvent::SendReceipt {
+            status: SendStatus::WaitingForPeer,
+            ..
+        } => {
+            sink.metrics
+                .offline_wait_surfaced
+                .fetch_add(1, Ordering::Relaxed);
         }
         NodeEvent::BackgroundMessageSpooled { .. } => {
             sink.metrics.spooled.fetch_add(1, Ordering::Relaxed);
@@ -9239,6 +9259,26 @@ async fn delivery_tick<T: Transport>(
                     reason = why.as_str(),
                     "hand-off на propagation-ноду не собран — строка остаётся в очереди",
                 );
+                // `PREKEY-NO-USER-SURFACE`: то же самое — наружу. До этой
+                // строки состояние «письмо ждёт адресата» жило только в
+                // `debug!` и в счётчике, а последним событием оставался
+                // `Queued`, выданный при постановке в очередь.
+                //
+                // Эмитим на КАЖДОМ отказе, а не однократно: события
+                // транзиентны, историю чата UI поднимает из БД, где ждущая
+                // строка неотличима от отправляемой (обе `in_flight`).
+                // Повтор — то, что чинит пузырь после перезапуска приложения,
+                // и цена его мала: отказ случается раз в попытку
+                // офлайн-плеча (замер — 3 за 45 с), а не раз в тик.
+                if let Some(send_id) = row.send_id.clone() {
+                    emit(
+                        events_tx,
+                        NodeEvent::SendReceipt {
+                            send_id,
+                            status: SendStatus::WaitingForPeer,
+                        },
+                    );
+                }
             }
             let handoff = target.ok().zip(load_queued_message(&store, row.id));
             if let Some((target, msg)) = handoff {

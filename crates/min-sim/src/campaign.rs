@@ -272,6 +272,14 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         "node.offline_seal_no_prekey",
         sum(|s| s.offline_seal_no_prekey),
     );
+    // `PREKEY-NO-USER-SURFACE`: сколько раз наружу ушло «письмо ждёт
+    // адресата». Шире строки выше: та считает ОДНУ из пяти причин отказа
+    // плеча, а на сцене без propagation-ноды стоит другая (`NoNode`) — и до
+    // этого числа кампания её вообще не видела.
+    put(
+        "node.offline_wait_surfaced",
+        sum(|s| s.offline_wait_surfaced),
+    );
     // PKT-F16: окна ожидания LinkProof, истёкшие впустую. Отделяет «дальний
     // handshake отвалился по дедлайну» от «пакет потерялся» — снаружи оба
     // выглядят одинаково, а лечатся по-разному.

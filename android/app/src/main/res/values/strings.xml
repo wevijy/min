@@ -240,6 +240,7 @@
     <string name="msg_status_delivered">Доставлено</string>
     <string name="msg_status_read">Прочитано</string>
     <string name="msg_status_failed">Не доставлено</string>
+    <string name="msg_status_waiting">Ждёт адресата</string>
     <string name="msg_retry_hint">Нажмите, чтобы отправить снова</string>
     <string name="chat_block_contact">Заблокировать</string>
     <string name="chat_rename_contact">Переименовать</string>

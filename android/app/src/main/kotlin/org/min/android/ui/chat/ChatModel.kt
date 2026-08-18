@@ -2,8 +2,20 @@ package org.min.android.ui.chat
 
 import androidx.compose.runtime.Immutable
 
-/** Статус исходящего сообщения (сводится из SendReceipt). */
-enum class MsgStatus { SENDING, DELIVERED, FAILED }
+/**
+ * Статус исходящего сообщения (сводится из SendReceipt).
+ *
+ * `WAITING` — `PREKEY-NO-USER-SURFACE`: прямой путь не сложился, офлайн-плечо
+ * не собралось, письмо ждёт возвращения адресата (до 7 суток). Отдельно от
+ * `SENDING` потому, что раньше оба состояния рисовались одними часами: «шлём
+ * прямо сейчас» и «ждём неделю» пользователь различить не мог.
+ *
+ * Приходит только живым событием: история чата поднимается из `messages.db`,
+ * где ждущая строка неотличима от отправляемой (обе `in_flight`) ⇒ после
+ * перезапуска пузырь показывает `SENDING`, пока узел не откажет офлайн-плечу
+ * снова (`OFFLINE-WAIT-NOT-DURABLE`).
+ */
+enum class MsgStatus { SENDING, WAITING, DELIVERED, FAILED }
 
 /**
  * Одно сообщение чата (in-memory, Phase 4e — не персистится между запусками).

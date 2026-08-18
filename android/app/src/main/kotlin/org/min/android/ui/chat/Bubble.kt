@@ -364,12 +364,17 @@ fun Bubble(
                     val read = showRead && msg.readAtMs != null
                     val icon = when {
                         msg.status == MsgStatus.FAILED -> MinIcons.Warning
+                        msg.status == MsgStatus.WAITING -> MinIcons.PeerAway
                         msg.status == MsgStatus.SENDING -> MinIcons.Clock
                         read -> MinIcons.Check2
                         else -> MinIcons.Check1
                     }
                     val c = when {
                         msg.status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
+                        // `WAITING` — не ошибка: письмо живо и уедет само.
+                        // Тот же нейтральный оттенок, что у «в пути»; вся
+                        // разница несётся глифом.
+                        msg.status == MsgStatus.WAITING -> MaterialTheme.minColors.text2
                         msg.status == MsgStatus.SENDING -> MaterialTheme.minColors.text2
                         read -> MaterialTheme.colorScheme.primary
                         deliveryDetailed -> MaterialTheme.minColors.ok
@@ -378,6 +383,8 @@ fun Bubble(
                     val desc = when {
                         msg.status == MsgStatus.FAILED ->
                             stringResource(R.string.msg_status_failed)
+                        msg.status == MsgStatus.WAITING ->
+                            stringResource(R.string.msg_status_waiting)
                         msg.status == MsgStatus.SENDING ->
                             stringResource(R.string.msg_status_pending)
                         read -> stringResource(R.string.msg_status_read)
