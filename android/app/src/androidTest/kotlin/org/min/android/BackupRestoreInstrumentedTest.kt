@@ -11,10 +11,8 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.min_ffi.BackupSecret
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
-import uniffi.min_ffi.backupBlobIsAndGate
 import uniffi.min_ffi.backupExport
 import uniffi.min_ffi.backupImportApply
 import uniffi.min_ffi.backupImportParse
@@ -78,7 +76,7 @@ class BackupRestoreInstrumentedTest {
 
     @Test
     fun restore_invariant_via_and_gate_through_real_keystore() {
-        val pass = "S4-Itest-Backup!99" // ≥10, ≥2 класса — с запасом
+        val pass = "S4-Itest-Backup!99" // ≥12, ≥2 класса — с запасом
         val dek = ByteArray(32) { (it * 7 + 3).toByte() }
 
         // Создать model-A identity под device-DEK (sealed .identity+.seed).
@@ -89,11 +87,11 @@ class BackupRestoreInstrumentedTest {
         val blob = backupExport(dir.absolutePath, "alice", dek, pass)
         assertTrue("backup envelope", blob.take(4).toByteArray()
             .contentEquals("MNB1".toByteArray()))
-        assertTrue("экспорт выпускает AND-gate", backupBlobIsAndGate(blob))
+        assertEquals("экспорт выпускает только AND-gate раскладку", 2, blob[4].toInt())
 
         // ── restore обоими факторами (после wipe = «новое устройство») ──
         wipeDir()
-        val cP = backupImportParse(blob, BackupSecret.Both(pass, phrase))
+        val cP = backupImportParse(blob, pass, phrase)
         assertEquals(created.destinationHashHex, cP.identity.destinationHashHex)
 
         // 🔑 Реальный Keystore DEK-handoff: backup-DEK через боевой
@@ -114,17 +112,18 @@ class BackupRestoreInstrumentedTest {
         assertEquals("мнемоника воспроизводится байт-идентично",
             phrase, NodeApi(dir.absolutePath, reloaded).identityMnemonic("alice"))
 
-        // ── одиночные факторы больше не открывают (на боевом .so) ──
-        for (single in listOf(
-            BackupSecret.Passphrase(pass),
-            BackupSecret.Mnemonic(phrase),
+        // ── одиночные факторы не открывают (на боевом .so) ──
+        for ((label, p, m) in listOf(
+            Triple("только пароль", pass, ""),
+            Triple("только слова", "", phrase),
+            Triple("слова + чужой пароль", "Wrong-Pass-9999!", phrase),
         )) {
             try {
-                backupImportParse(blob, single)
-                fail("одиночный фактор не должен открывать AND-gate: $single")
+                backupImportParse(blob, p, m)
+                fail("не должно открываться: $label")
             } catch (e: FfiException) {
-                assertTrue("ожидали отказ про оба фактора: ${e.message}",
-                    e.message?.contains("both") == true)
+                assertTrue("ожидали отказ по секрету ($label): ${e.message}",
+                    e.message?.contains("mnemonic") == true)
             }
         }
 

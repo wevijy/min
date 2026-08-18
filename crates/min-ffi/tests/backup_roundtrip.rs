@@ -4,14 +4,11 @@
 //! dest_hash после restore и читаемость sealed messages.db под
 //! backup-DEK. Kotlin-сторона (UI/Keystore-handoff) — S3.
 
-use min_ffi::{
-    backup_blob_is_and_gate, backup_export, backup_import_apply, backup_import_parse, BackupSecret,
-    FfiError, NodeApi,
-};
+use min_ffi::{backup_export, backup_import_apply, backup_import_parse, FfiError, NodeApi};
 use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 
-/// ≥14 символов, 4 класса — с запасом проходит политику (пол ≥10/≥2).
+/// ≥14 символов, 4 класса — с запасом проходит политику (пол ≥12/≥2).
 const PASS: &str = "S3cure-Backup-Pass!2026";
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -58,21 +55,11 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
     )
     .unwrap();
     assert!(blob.starts_with(b"MNB1"), "backup envelope marker");
-    assert!(
-        backup_blob_is_and_gate(blob.clone()).unwrap(),
-        "экспорт обязан выпускать ТОЛЬКО AND-gate"
-    );
+    assert_eq!(blob[4], 2, "экспорт выпускает только AND-gate раскладку");
 
     // ── рука 1: оба фактора — единственная, что восстанавливает ──
     let dst = temp_dir("dst-both");
-    let parsed = backup_import_parse(
-        blob.clone(),
-        BackupSecret::Both {
-            passphrase: PASS.into(),
-            phrase: phrase.clone(),
-        },
-    )
-    .unwrap();
+    let parsed = backup_import_parse(blob.clone(), PASS.into(), phrase.clone()).unwrap();
     assert_eq!(parsed.name, "alice");
     assert_eq!(parsed.identity.identity_hash_hex, created.identity_hash_hex);
     assert_eq!(parsed.dek, dek, "DEK-handoff: байт-идентичен исходному");
@@ -95,44 +82,27 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
         assert_eq!(rows[0].content, b"secret-body".to_vec());
     }
 
-    // ── рука 2: ТОЛЬКО пароль (прежний OR-gate путь) ──
-    let only_pass = backup_import_parse(
-        blob.clone(),
-        BackupSecret::Passphrase {
-            passphrase: PASS.into(),
-        },
-    )
-    .unwrap_err();
-    assert!(
-        matches!(&only_pass, FfiError::InvalidArgument(m) if m.contains("both")),
-        "пароль в одиночку больше не открывает: {only_pass:?}"
-    );
-
-    // ── рука 3: ТОЛЬКО мнемоника — ровно утечка, ради которой смена ──
-    let only_mnem = backup_import_parse(
-        blob.clone(),
-        BackupSecret::Mnemonic {
-            phrase: phrase.clone(),
-        },
-    )
-    .unwrap_err();
-    assert!(
-        matches!(&only_mnem, FfiError::InvalidArgument(m) if m.contains("both")),
-        "мнемоника в одиночку больше не открывает: {only_mnem:?}"
-    );
-
-    // ── рука 4: верная мнемоника + НЕ тот пароль (утёкший файл) ──
-    let leaked = backup_import_parse(
-        blob,
-        BackupSecret::Both {
-            passphrase: "Wrong-Pass-9999!".into(),
-            phrase,
-        },
-    )
-    .unwrap_err();
+    // ── рука 2: верная мнемоника + НЕ тот пароль (утёкший файл) ──
+    // Ровно сценарий, ради которого построен AND-gate.
+    let leaked =
+        backup_import_parse(blob.clone(), "Wrong-Pass-9999!".into(), phrase.clone()).unwrap_err();
     assert!(
         matches!(&leaked, FfiError::InvalidArgument(m) if m.contains("passphrase or mnemonic")),
         "файл + мнемоника без пароля не читаются: {leaked:?}"
+    );
+
+    // ── рука 3: верный пароль + пустые слова ──
+    let no_words = backup_import_parse(blob.clone(), PASS.into(), String::new()).unwrap_err();
+    assert!(
+        matches!(&no_words, FfiError::InvalidArgument(_)),
+        "без слов не открывается: {no_words:?}"
+    );
+
+    // ── рука 4: пустой пароль + верные слова ──
+    let no_pass = backup_import_parse(blob, String::new(), phrase).unwrap_err();
+    assert!(
+        matches!(&no_pass, FfiError::InvalidArgument(m) if m.contains("passphrase or mnemonic")),
+        "без пароля не открывается: {no_pass:?}"
     );
 
     drop(dek);
@@ -166,14 +136,7 @@ fn sec17_high_security_24word_backup_roundtrips() {
     assert!(blob.starts_with(b"MNB1"), "backup envelope marker");
 
     let dst = temp_dir("hs-dst");
-    let parsed = backup_import_parse(
-        blob.clone(),
-        BackupSecret::Both {
-            passphrase: PASS.into(),
-            phrase: phrase.clone(),
-        },
-    )
-    .unwrap();
+    let parsed = backup_import_parse(blob.clone(), PASS.into(), phrase.clone()).unwrap();
     assert_eq!(
         parsed.entropy.len(),
         32,
@@ -209,48 +172,32 @@ fn wrong_secret_rejected_as_invalid_argument() {
     let phrase = api.identity_mnemonic("z".into()).unwrap();
 
     // Верная мнемоника, битый пароль.
-    let e1 = backup_import_parse(
-        blob.clone(),
-        BackupSecret::Both {
-            passphrase: "Wrong-Pass-9999!".into(),
-            phrase: phrase.clone(),
-        },
-    )
-    .unwrap_err();
+    let e1 =
+        backup_import_parse(blob.clone(), "Wrong-Pass-9999!".into(), phrase.clone()).unwrap_err();
     assert!(matches!(e1, FfiError::InvalidArgument(_)), "got {e1:?}");
 
     // Верный пароль, валидная по checksum, но ЧУЖАЯ мнемоника.
     let e2 = backup_import_parse(
         blob.clone(),
-        BackupSecret::Both {
-            passphrase: PASS.into(),
-            phrase: "legal winner thank year wave sausage worth useful \
-                     legal winner thank yellow"
-                .into(),
-        },
+        PASS.into(),
+        "legal winner thank year wave sausage worth useful \
+         legal winner thank yellow"
+            .into(),
     )
     .unwrap_err();
     assert!(matches!(e2, FfiError::InvalidArgument(_)), "got {e2:?}");
 
     // Контроль: та же сцена с ОБОИМИ верными факторами открывается —
     // значит отказы выше про секрет, а не про сломанный blob.
-    backup_import_parse(
-        blob,
-        BackupSecret::Both {
-            passphrase: PASS.into(),
-            phrase,
-        },
-    )
-    .unwrap();
+    backup_import_parse(blob, PASS.into(), phrase).unwrap();
 
     std::fs::remove_dir_all(&src).ok();
 }
 
 #[test]
-fn passphrase_policy_floor_is_ten_chars_two_classes() {
-    // Пол политики — не вкус, а замер (см. docblock
-    // `ensure_strong_backup_passphrase`): ступенью ниже (≥8/≥2) перебор
-    // AND-плеча занимает ~19 дней на ферме, на выбранной — ~67 лет.
+fn passphrase_policy_floor_is_twelve_chars_two_classes() {
+    // Порог назван автором 2026-08-18 («можно 12 или 14»), взят меньший.
+    // Замер пола — в docblock `ensure_strong_backup_passphrase`.
     let src = temp_dir("weak");
     let dek = vec![2u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
@@ -268,8 +215,9 @@ fn passphrase_policy_floor_is_ten_chars_two_classes() {
     // рука: пароль → принят?
     for (pw, want_ok, why) in [
         ("short1!", false, "7 символов — короче пола"),
-        ("abcdefghij", false, "10 символов, но ОДИН класс"),
-        ("abcdefghi1", true, "ровно пол: 10 символов, 2 класса"),
+        ("abcdefghij1", false, "11 символов — ступенью ниже пола"),
+        ("abcdefghijkl", false, "12 символов, но ОДИН класс"),
+        ("abcdefghijk1", true, "ровно пол: 12 символов, 2 класса"),
         ("Passw0rd-2026", true, "с запасом"),
         ("S3cure-Backup-Pass!2026", true, "прежний force-strong"),
     ] {
@@ -278,7 +226,7 @@ fn passphrase_policy_floor_is_ten_chars_two_classes() {
 
     // Прежняя политика (≥14/≥3) отвергала бы эти два — ослабление
     // осознанное и проверяемое, а не побочный эффект.
-    assert!(export("abcdefghi1").is_ok());
+    assert!(export("abcdefghijk1").is_ok());
     assert!(export("Passw0rd-2026").is_ok());
 
     std::fs::remove_dir_all(&src).ok();
@@ -300,20 +248,16 @@ fn apply_refuses_existing_then_force_overwrites() {
 
     let dst = temp_dir("ov-dst");
     let phrase = created.mnemonic.clone().expect("create returns mnemonic");
-    let secret = || BackupSecret::Both {
-        passphrase: PASS.into(),
-        phrase: phrase.clone(),
-    };
-    let p1 = backup_import_parse(blob.clone(), secret()).unwrap();
+    let p1 = backup_import_parse(blob.clone(), PASS.into(), phrase.clone()).unwrap();
     backup_import_apply(dst.to_string_lossy().into_owned(), p1, false).unwrap();
 
-    let p2 = backup_import_parse(blob.clone(), secret()).unwrap();
+    let p2 = backup_import_parse(blob.clone(), PASS.into(), phrase.clone()).unwrap();
     let err = backup_import_apply(dst.to_string_lossy().into_owned(), p2, false).unwrap_err();
     assert!(matches!(err, FfiError::AlreadyExists(_)), "got {err:?}");
 
     // force=true перезаписывает чисто; identity тот же (детерминирован
     // entropy) — dest_hash инвариант держится.
-    let p3 = backup_import_parse(blob, secret()).unwrap();
+    let p3 = backup_import_parse(blob, PASS.into(), phrase).unwrap();
     backup_import_apply(dst.to_string_lossy().into_owned(), p3, true).unwrap();
     let rapi = NodeApi::new(dst.to_string_lossy().into_owned(), Some(dek)).unwrap();
     assert_eq!(

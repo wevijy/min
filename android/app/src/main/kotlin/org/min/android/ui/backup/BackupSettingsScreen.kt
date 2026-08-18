@@ -10,13 +10,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,8 +45,6 @@ import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.BackupContent
-import uniffi.min_ffi.BackupSecret
-import uniffi.min_ffi.backupBlobIsAndGate
 import uniffi.min_ffi.backupExport
 import uniffi.min_ffi.backupImportApply
 import uniffi.min_ffi.backupImportParse
@@ -62,8 +58,8 @@ private const val MAX_BACKUP_BYTES = 256L * 1024 * 1024
  * IDEXPORT #3-S3 — экран backup. **Экспорт:** обязательный
  * acknowledge (в т.ч. «пароль невосстановим») + (если задан
  * recovery-пароль #1) проверка его перед выдачей файла →
- * backup-пароль по политике → SAF-файл. **Импорт:** SAF-файл → секрет
- * (AND-gate: пароль И слова; legacy V1: любой один) → M2 fingerprint-сверка →
+ * backup-пароль по политике → SAF-файл. **Импорт:** SAF-файл → пароль И
+ * слова (оба обязательны) → M2 fingerprint-сверка →
  * Refuse если аккаунт уже есть (только явная «Стереть и восстановить»
  * с двойным подтверждением). Brick-критичная последовательность —
  * [BackupRestore] (advisor-чекпоинт).
@@ -162,10 +158,6 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     // ── Import pipeline state ──
     var importSecret by remember { mutableStateOf(false) }
     var importBlob by remember { mutableStateOf<ByteArray?>(null) }
-    // AND-gate (V2) спрашивает оба фактора сразу; legacy V1 — прежний
-    // выбор «пароль ИЛИ слова». Версия читается из заголовка файла, а не
-    // угадывается по неудачной попытке.
-    var importAndGate by remember { mutableStateOf(true) }
     var parsed by remember { mutableStateOf<BackupContent?>(null) }
     var showWipe by remember { mutableStateOf(false) }
     val openLauncher = rememberLauncherForActivityResult(
@@ -181,9 +173,6 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             if (bytes == null) {
                 note = ctx.getString(R.string.backup_too_big)
             } else {
-                importAndGate = withContext(Dispatchers.IO) {
-                    runCatching { backupBlobIsAndGate(bytes) }.getOrDefault(true)
-                }
                 importBlob = bytes
                 importSecret = true
             }
@@ -316,14 +305,13 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     // ── Import dialogs ──
     if (importSecret) {
         SecretDialog(
-            andGate = importAndGate,
-            onSubmit = { secret ->
+            onSubmit = { pass, words ->
                 importSecret = false
                 val blob = importBlob ?: return@SecretDialog
                 busy = true
                 scope.launch {
                     val res = withContext(Dispatchers.IO) {
-                        runCatching { backupImportParse(blob, secret) }
+                        runCatching { backupImportParse(blob, pass, words) }
                     }
                     busy = false
                     res.onSuccess { parsed = it }
@@ -465,6 +453,14 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
         title = { Text(stringResource(R.string.backup_pw_title)) },
         text = {
             Column {
+                // Замер: счётчик классов пропускает «Пароль123!» (≈10 минут
+                // перебора на ферме), а длинную фразу из слов — не пропускает
+                // без цифры. Подсказка ведёт туда, где стойкость реальна.
+                Text(
+                    stringResource(R.string.backup_pw_hint),
+                    color = MaterialTheme.minColors.text3,
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 PassField(pw, { pw = it }, stringResource(R.string.recovery_pw_label))
                 PassField(confirm, { confirm = it }, stringResource(R.string.recovery_pw_confirm))
                 val err = when {
@@ -492,75 +488,33 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
 }
 
 @Composable
-private fun SecretDialog(
-    andGate: Boolean,
-    onSubmit: (BackupSecret) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var useMnemonic by remember { mutableStateOf(false) }
-    var value by remember { mutableStateOf("") }
+private fun SecretDialog(onSubmit: (String, String) -> Unit, onDismiss: () -> Unit) {
     var pass by remember { mutableStateOf("") }
     var words by remember { mutableStateOf("") }
-    val ready = if (andGate) pass.isNotBlank() && words.isNotBlank() else value.isNotBlank()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                stringResource(
-                    if (andGate) R.string.backup_secret_both_title else R.string.backup_secret_title,
-                ),
-            )
-        },
+        title = { Text(stringResource(R.string.backup_secret_title)) },
         text = {
-            if (andGate) {
-                Column {
-                    Text(
-                        stringResource(R.string.backup_secret_both_hint),
-                        color = MaterialTheme.minColors.text3,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    PassField(pass, { pass = it }, stringResource(R.string.recovery_pw_label))
-                    OutlinedTextField(
-                        value = words,
-                        onValueChange = { words = it.take(256) },
-                        label = { Text(stringResource(R.string.backup_mnem_label)) },
-                        singleLine = false,
-                    )
-                }
-            } else {
-                // Legacy V1 (OR-gate): файл открывает любой ОДИН фактор.
-                Column(modifier = Modifier.selectableGroup()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = !useMnemonic, onClick = { useMnemonic = false; value = "" })
-                        Text(stringResource(R.string.backup_secret_pass))
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = useMnemonic, onClick = { useMnemonic = true; value = "" })
-                        Text(stringResource(R.string.backup_secret_mnem))
-                    }
-                    if (useMnemonic) {
-                        OutlinedTextField(
-                            value = value,
-                            onValueChange = { value = it.take(256) },
-                            label = { Text(stringResource(R.string.backup_mnem_label)) },
-                            singleLine = false,
-                        )
-                    } else {
-                        PassField(value, { value = it }, stringResource(R.string.recovery_pw_label))
-                    }
-                }
+            Column {
+                Text(
+                    stringResource(R.string.backup_secret_hint),
+                    color = MaterialTheme.minColors.text3,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                PassField(pass, { pass = it }, stringResource(R.string.recovery_pw_label))
+                OutlinedTextField(
+                    value = words,
+                    onValueChange = { words = it.take(256) },
+                    label = { Text(stringResource(R.string.backup_mnem_label)) },
+                    singleLine = false,
+                )
             }
         },
         confirmButton = {
-            TextButton(enabled = ready, onClick = {
-                onSubmit(
-                    when {
-                        andGate -> BackupSecret.Both(pass, words.trim())
-                        useMnemonic -> BackupSecret.Mnemonic(value.trim())
-                        else -> BackupSecret.Passphrase(value)
-                    },
-                )
-            }) { Text(stringResource(R.string.backup_open)) }
+            TextButton(
+                enabled = pass.isNotBlank() && words.isNotBlank(),
+                onClick = { onSubmit(pass, words.trim()) },
+            ) { Text(stringResource(R.string.backup_open)) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
