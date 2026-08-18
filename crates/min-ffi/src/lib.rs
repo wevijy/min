@@ -3030,6 +3030,38 @@ impl NodeApi {
             .collect())
     }
 
+    /// Единица 13: тот же поиск, но ВНУТРИ одного чата. Сужение делает Store
+    /// (до отсечения по `limit`) — фильтровать глобальную выдачу на стороне
+    /// UI нельзя: `limit` режет её по времени поверх всех чатов, и совпадение
+    /// нужного чата пропадает, стоит соседнему чату набрать `limit` свежих
+    /// (замер `arm_before_narrowing_outside_loses_the_chat` в min-store).
+    /// `peer_hash_hex` — тот же ключ чата, что у `history()`.
+    pub fn search_messages_in_chat(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+        query: String,
+        limit: u32,
+    ) -> Result<Vec<SearchHit>, FfiError> {
+        let peer = parse_dest_hash(&peer_hash_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_copy())
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let hits = store
+            .search_messages_in_chat(peer, &query, limit as usize)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(hits
+            .into_iter()
+            .map(|h| SearchHit {
+                peer_hash_hex: hex::encode(h.peer_hash),
+                mine: h.mine,
+                text: String::from_utf8_lossy(&h.text).into_owned(),
+                timestamp_ms: h.timestamp_ms,
+                lxmf_timestamp_f64: h.lxmf_timestamp_f64,
+            })
+            .collect())
+    }
+
     /// PROD-ANDROID-ATTACH-RAM: лениво загрузить байты вложения ОДНОЙ строки
     /// истории по `(peer_hash_hex, mine, lxmf_ts_f64)`. `mine=true` → outbox,
     /// иначе inbox (резолвер `(dest/from_hash, lxmf_timestamp_f64)` — тот же,

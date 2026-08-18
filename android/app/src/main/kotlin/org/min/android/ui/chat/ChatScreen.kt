@@ -61,6 +61,7 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.connStatusOf
+import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MinIcons
@@ -172,6 +173,24 @@ fun ChatScreen(
     var attachMenu by remember { mutableStateOf(false) }
     var showVoiceDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    // Единица 13: поиск ВНУТРИ этого чата. Состояние per-chat (ключ
+    // peerHashHex), как ttlSel — смена чата обязана его сбрасывать.
+    var searchOpen by rememberSaveable(peerHashHex) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(peerHashHex) { mutableStateOf("") }
+    var searchHits by remember(peerHashHex) {
+        mutableStateOf<List<MsgSearchResult>>(emptyList())
+    }
+    // Debounce как в списке чатов: decode-on-query расшифровывает тела, дёргать
+    // FFI на каждый символ дорого.
+    LaunchedEffect(searchQuery, peerHashHex) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) {
+            searchHits = emptyList()
+        } else {
+            kotlinx.coroutines.delay(250)
+            searchHits = nodeVm.searchInChat(peerHashHex, q)
+        }
+    }
 
     LaunchedEffect(peerHashHex) {
         nodeVm.markRead(peerHashHex)
@@ -252,6 +271,11 @@ fun ChatScreen(
             },
             secureEstablished = secureEstablished,
             securePending = securePending,
+            searchOpen = searchOpen,
+            onSearchToggle = {
+                searchOpen = !searchOpen
+                if (!searchOpen) searchQuery = ""
+            },
             onBack = onBack,
             onVerify = onVerify,
             onEstablishSecure = {
@@ -260,6 +284,14 @@ fun ChatScreen(
                 }
             },
         )
+
+        if (searchOpen) {
+            ChatSearchBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                onClear = { searchQuery = "" },
+            )
+        }
 
         // SEC-15 TOFU: баннер доверия для неверифицированного контакта. При
         // коллизии имени (другой контакт носит то же имя) эскалируем в
@@ -271,7 +303,18 @@ fun ChatScreen(
             ChatTrustBanner(collision = collision, onVerify = onVerify)
         }
 
-        if (messages.isEmpty()) {
+        if (searchOpen && searchQuery.isNotBlank()) {
+            // Режим результатов: лента чата заменяется совпадениями. Ни
+            // подсветки, ни перехода к сообщению в ленте в v1 нет — совпадение
+            // читается прямо в строке результата (честный остаток назван в
+            // отчёте единицы 13).
+            ChatSearchResults(
+                hits = searchHits,
+                todayStr = todayStr,
+                yesterdayStr = yesterdayStr,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        } else if (messages.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     stringResource(R.string.chat_empty),
@@ -359,100 +402,106 @@ fun ChatScreen(
             }
         }
 
-        // MSGR-REPLY R3: полоска цитаты над composer. pendingReply
-        // усекается в send() (single-cap) — здесь ellipsize в 1 строку.
-        pendingReply?.let { quote ->
-            val cancelDesc = stringResource(R.string.chat_reply_cancel)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(start = 12.dp, end = 4.dp, top = 6.dp)
-                    .height(IntrinsicSize.Min),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
+        // Единица 13: в режиме поиска composer скрыт целиком. Оставить его
+        // значило бы дать отправить сообщение в чат, ленты которого сейчас
+        // не видно: пузырь ушёл бы в невидимую ленту, а на экране не
+        // изменилось бы ничего — «сообщение исчезло» на ровном месте.
+        if (!searchOpen) {
+            // MSGR-REPLY R3: полоска цитаты над composer. pendingReply
+            // усекается в send() (single-cap) — здесь ellipsize в 1 строку.
+            pendingReply?.let { quote ->
+                val cancelDesc = stringResource(R.string.chat_reply_cancel)
+                Row(
                     modifier = Modifier
-                        .width(3.dp)
-                        .fillMaxHeight()
-                        .background(
-                            MaterialTheme.colorScheme.primary,
-                            RoundedCornerShape(2.dp),
-                        ),
-                )
-                Text(
-                    text = quote,
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 8.dp),
-                )
-                IconButton(onClick = { pendingReply = null }) {
-                    Text(
-                        "✕",
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.semantics {
-                            contentDescription = cancelDesc
-                        },
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(start = 12.dp, end = 4.dp, top = 6.dp)
+                        .height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .background(
+                                MaterialTheme.colorScheme.primary,
+                                RoundedCornerShape(2.dp),
+                            ),
                     )
+                    Text(
+                        text = quote,
+                        color = MaterialTheme.minColors.text2,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 8.dp),
+                    )
+                    IconButton(onClick = { pendingReply = null }) {
+                        Text(
+                            "✕",
+                            color = MaterialTheme.minColors.text2,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.semantics {
+                                contentDescription = cancelDesc
+                            },
+                        )
+                    }
                 }
             }
+            // input — UI-REDESIGN M2: glass-pill (design-track). Извлечён в
+            // ChatInputBar (FT-QR-STARTCHAT-CRASH register-pressure, см. header).
+            ChatInputBar(
+                draft = draft,
+                onDraftChange = {
+                    draft = it
+                    // MSGR-TYPING: пнуть marker (debounced в ViewModel).
+                    // Только при непустом draft — пустое = «стёр», не печатает.
+                    // Единица 12: в «Избранном» некому показывать «печатает».
+                    if (it.isNotEmpty() && !isSaved) nodeVm.sendTyping(peerHashHex)
+                },
+                attachMenu = attachMenu,
+                onAttachMenu = { attachMenu = it },
+                onPickImage = {
+                    pickImage.launch(
+                        PickVisualMediaRequest(
+                            ActivityResultContracts.PickVisualMedia.ImageOnly,
+                        ),
+                    )
+                },
+                onPickFile = { pickFile.launch("*/*") },
+                onVoice = { showVoiceDialog = true },
+                attachAllowed = !isSaved,
+                hint = if (isSaved) {
+                    stringResource(R.string.saved_hint)
+                } else {
+                    stringResource(R.string.chat_input)
+                },
+                onSend = {
+                    if (isSaved) {
+                        nodeVm.saveNote(draft.trim())
+                        draft = ""
+                        pendingReply = null
+                        return@ChatInputBar
+                    }
+                    // MSGR-DELIVERY: единый путь отправки. Развилка «есть сессия →
+                    // sendSecure, иначе send» осталась от A-S4d и после флипа
+                    // дефолта (PQ-BODY-1 P1b) стала вредной: `sendSecure` не
+                    // заводит строку в очереди, поэтому сообщения, отправленные по
+                    // живой сессии, не имели ни статуса доставки, ни повтора, ни
+                    // записи в истории. `send` шифрует ровно так же (core сам
+                    // роутит 1-1 в secure, fail-closed) и вдобавок умеет вложения.
+                    // SEC-15: обёрнуто в guardedSend (диалог перед 1-й отправкой
+                    // неверифицированному контакту).
+                    guardedSend {
+                        nodeVm.send(peerHashHex, draft.trim(), pendingReply)
+                        draft = ""
+                        pendingReply = null
+                    }
+                },
+            )
         }
-        // input — UI-REDESIGN M2: glass-pill (design-track). Извлечён в
-        // ChatInputBar (FT-QR-STARTCHAT-CRASH register-pressure, см. header).
-        ChatInputBar(
-            draft = draft,
-            onDraftChange = {
-                draft = it
-                // MSGR-TYPING: пнуть marker (debounced в ViewModel).
-                // Только при непустом draft — пустое = «стёр», не печатает.
-                // Единица 12: в «Избранном» некому показывать «печатает».
-                if (it.isNotEmpty() && !isSaved) nodeVm.sendTyping(peerHashHex)
-            },
-            attachMenu = attachMenu,
-            onAttachMenu = { attachMenu = it },
-            onPickImage = {
-                pickImage.launch(
-                    PickVisualMediaRequest(
-                        ActivityResultContracts.PickVisualMedia.ImageOnly,
-                    ),
-                )
-            },
-            onPickFile = { pickFile.launch("*/*") },
-            onVoice = { showVoiceDialog = true },
-            attachAllowed = !isSaved,
-            hint = if (isSaved) {
-                stringResource(R.string.saved_hint)
-            } else {
-                stringResource(R.string.chat_input)
-            },
-            onSend = {
-                if (isSaved) {
-                    nodeVm.saveNote(draft.trim())
-                    draft = ""
-                    pendingReply = null
-                    return@ChatInputBar
-                }
-                // MSGR-DELIVERY: единый путь отправки. Развилка «есть сессия →
-                // sendSecure, иначе send» осталась от A-S4d и после флипа
-                // дефолта (PQ-BODY-1 P1b) стала вредной: `sendSecure` не
-                // заводит строку в очереди, поэтому сообщения, отправленные по
-                // живой сессии, не имели ни статуса доставки, ни повтора, ни
-                // записи в истории. `send` шифрует ровно так же (core сам
-                // роутит 1-1 в secure, fail-closed) и вдобавок умеет вложения.
-                // SEC-15: обёрнуто в guardedSend (диалог перед 1-й отправкой
-                // неверифицированному контакту).
-                guardedSend {
-                    nodeVm.send(peerHashHex, draft.trim(), pendingReply)
-                    draft = ""
-                    pendingReply = null
-                }
-            },
-        )
 
         // MSGR-EDITDEL B5: Edit-диалог (открывается из Bubble long-press →
         // «Изменить»). Pre-fill текущим editContent ?: text; save → sendEdit.
@@ -547,6 +596,11 @@ private fun ChatHeader(
     onMutedToggle: () -> Unit,
     secureEstablished: Boolean,
     securePending: Boolean,
+    // Единица 13: поиск по этому чату. Есть и в «Избранном» — заметки ищутся
+    // ровно тем же путём, что переписка (единица 12 положила их в outbox
+    // именно ради этого).
+    searchOpen: Boolean,
+    onSearchToggle: () -> Unit,
     onBack: () -> Unit,
     onVerify: () -> Unit,
     onEstablishSecure: () -> Unit,
@@ -635,6 +689,17 @@ private fun ChatHeader(
                     )
                 }
             }
+        }
+        IconButton(onClick = onSearchToggle) {
+            Icon(
+                MinIcons.Search,
+                stringResource(R.string.chat_search_cd),
+                tint = if (searchOpen) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
         }
         if (!isSaved) Box {
             val ttlActive = ttlSel != null
@@ -953,6 +1018,108 @@ private fun DatePill(label: String) {
         }
     }
 }
+
+/**
+ * Единица 13: строка поиска под шапкой чата. Своё поле, а не переиспользование
+ * composer'а: у них разная судьба текста (запрос никуда не отправляется) и
+ * разное состояние. Крестик очищает запрос, но режим не закрывает — закрытие
+ * живёт на той же иконке в шапке, что и открытие.
+ */
+@Composable
+private fun ChatSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    val clearDesc = stringResource(R.string.search_clear)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(start = 12.dp, end = 6.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            placeholder = { Text(stringResource(R.string.chat_search_hint)) },
+            shape = RoundedCornerShape(20.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
+        if (query.isNotEmpty()) {
+            IconButton(onClick = onClear) {
+                Text(
+                    "✕",
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { contentDescription = clearDesc },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Единица 13: совпадения поиска по одному чату. Выдача приходит из Store уже
+ * суженной по чату (`searchInChat`) — фильтровать её здесь нельзя: лимит
+ * отсекает выдачу ДО фильтра, и совпадение теряется, стоит соседнему чату
+ * набрать лимит свежих (замер `arm_before_narrowing_outside_loses_the_chat`).
+ * Отдельный composable — ради register-pressure ChatScreen (ART-лимит 256).
+ */
+@Composable
+private fun ChatSearchResults(
+    hits: List<MsgSearchResult>,
+    todayStr: String,
+    yesterdayStr: String,
+    modifier: Modifier = Modifier,
+) {
+    if (hits.isEmpty()) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Text(
+                stringResource(R.string.search_no_results),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        return
+    }
+    val youPrefix = stringResource(R.string.search_you_prefix)
+    LazyColumn(modifier = modifier) {
+        itemsIndexed(hits, key = { i, h -> "$i:${h.timeMs}:${h.mine}" }) { _, hit ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    dateLabel(hit.timeMs, todayStr, yesterdayStr) + " · " + timeLabel(hit.timeMs),
+                    color = MaterialTheme.minColors.text3,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Text(
+                    if (hit.mine) "$youPrefix ${hit.text}" else hit.text,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.minColors.border)
+        }
+    }
+}
+
+/** Час:минута локальной зоны — подпись строки результата поиска. */
+private fun timeLabel(ms: Long): String =
+    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+        .format(java.util.Date(ms))
 
 /** Один ли календарный день у двух epoch-ms таймстампов (локальная зона). */
 private fun sameDay(a: Long, b: Long): Boolean {

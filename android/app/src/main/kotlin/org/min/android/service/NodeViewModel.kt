@@ -976,6 +976,34 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Единица 13: поиск ВНУТРИ одного чата. Сужение делает Rust-слой, а не
+     * фильтр над выдачей [searchMessages]: `SEARCH_LIMIT` отсекает глобальную
+     * выдачу по времени поверх всех чатов, поэтому фильтрация снаружи теряет
+     * совпадение нужного чата, стоит соседнему набрать лимит свежих (замер
+     * `arm_before_narrowing_outside_loses_the_chat` в min-store). Остальное —
+     * как у глобального поиска: off-Main, read-only, свежие-первыми.
+     */
+    suspend fun searchInChat(peerHashHex: String, query: String): List<MsgSearchResult> {
+        if (query.isBlank()) return emptyList()
+        val identity = getApplication<MinApp>().activeIdentity ?: return emptyList()
+        val hits = withContext(Dispatchers.IO) {
+            runCatching {
+                getApplication<MinApp>().nodeApi
+                    .searchMessagesInChat(identity, peerHashHex, query, SEARCH_LIMIT)
+            }.onFailure { Timber.w(it, "in-chat search failed") }.getOrNull()
+        } ?: return emptyList()
+        return hits.map {
+            MsgSearchResult(
+                peerHashHex = it.peerHashHex,
+                peerName = nameFor(it.peerHashHex),
+                mine = it.mine,
+                text = it.text,
+                timeMs = it.timestampMs,
+            )
+        }
+    }
+
     // Приоритет (advisor): live nearby-announce > сохранённый alias >
     // имя из сессионного чата > hex-заглушка.
     private fun nameFor(hash: String): String =
