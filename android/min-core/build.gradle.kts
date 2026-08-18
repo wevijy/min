@@ -28,6 +28,11 @@ dependencies {
     // UniFFI 0.31.1 Kotlin runtime; @aar — Android-вариант с нативными либами.
     implementation("net.java.dev.jna:jna:5.14.0@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
+    // `LINT-UNIFFI-CLEANER`: Android-вариант UniffiCleaner (см.
+    // crates/min-ffi/uniffi.toml) генерится с `@RequiresApi`, а модуль тянул
+    // только JNA + korutiny. Версия совпадает с той, что уже приезжала сюда
+    // транзитивно, — новый артефакт не заводим.
+    implementation("androidx.annotation:annotation:1.8.1")
 }
 
 // Repo root = на уровень выше android/ (rootProject = android/).
@@ -66,8 +71,13 @@ val generateBindings by tasks.registering(Exec::class) {
         "--language", "kotlin",
         "--out-dir", "android/min-core/src/main/kotlin",
     )
-    // Up-to-date: bindings зависят от arm64-.so; выход = сгенерированный пакет uniffi/.
+    // Up-to-date: bindings зависят от arm64-.so И от конфига генератора; выход =
+    // сгенерированный пакет uniffi/. Без второго входа правка `uniffi.toml`
+    // молча не применялась бы на инкрементальной сборке: таск оставался бы
+    // UP-TO-DATE, а `.kt` — прежним, то есть «починено» было бы неотличимо от
+    // «не пересобралось».
     inputs.file(jniLibsDir.resolve("arm64-v8a/libmin_ffi.so")).withPropertyName("arm64So")
+    inputs.file(repoRoot.resolve("crates/min-ffi/uniffi.toml")).withPropertyName("uniffiConfig")
     outputs.dir(file("src/main/kotlin/uniffi")).withPropertyName("generatedBindings")
 }
 
