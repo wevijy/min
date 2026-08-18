@@ -181,6 +181,9 @@
     <string name="svc_stop">Stop</string>
     <string name="svc_channel">Min background activity</string>
 
+    <!-- MSGR-NOTIFY: missed messages (separate channel, heads-up) -->
+    <string name="msgs_channel">New messages</string>
+    <string name="msgs_notif_text">Missed messages: %1$d</string>
     <!-- MSGR-NOTIFY N3: InboxStyle per-sender line — "name (count)" -->
     <string name="msgs_notif_line">%1$s (%2$d)</string>
     <!-- MSGR-NOTIFY lock-redaction: generic text while app-lock is locked -->

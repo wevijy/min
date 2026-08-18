@@ -22,10 +22,17 @@
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <!-- pre-12 BLE-скан требует FINE_LOCATION (maxSdk 30 — на 12+ не нужен). -->
+    <!-- pre-12 BLE-скан требует FINE_LOCATION (maxSdk 30 — на 12+ не нужен).
+         `CoarseFineLocation` требует пары FINE+COARSE «на Android 12 и выше» —
+         ровно там, где этого разрешения у нас уже НЕТ: `maxSdkVersion=30`
+         снимает его с API 31+. Правило `maxSdkVersion` не читает, поэтому
+         глушим точечно, а не добавляем ненужное разрешение в список, который
+         видит пользователь. Проверка на будущее: снимите `maxSdkVersion` —
+         и правило станет применимо по существу. -->
     <uses-permission
         android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="30" />
+        android:maxSdkVersion="30"
+        tools:ignore="CoarseFineLocation" />
     <!-- API34+ FGS-тип для удержания BLE-соединений. -->
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -112,8 +119,14 @@
         <!-- PROD-ANDROID-FGS: androidx.profileinstaller авто-добавляет
              exported-receiver (App Startup baseline-profile). Нам он не нужен
              и расширяет attack-surface в release ⇒ убираем при manifest-merge. -->
+        <!-- `MissingClass` здесь ложное: имя — селектор manifest-merge, а не
+             ссылка из кода. `androidx.profileinstaller` лежит только на
+             RUNTIME-classpath (транзитивно), а lint резолвит по COMPILE — и
+             класса не находит. Что удаление работает, видно по итогу: в
+             merged-манифесте receiver'ов ноль. -->
         <receiver
             android:name="androidx.profileinstaller.ProfileInstallReceiver"
-            tools:node="remove" />
+            tools:node="remove"
+            tools:ignore="MissingClass" />
     </application>
 </manifest>

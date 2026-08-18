@@ -44,6 +44,10 @@ import kotlinx.coroutines.withContext
 @Composable
 fun Avatar(name: String, size: Dp = 40.dp, hueOverride: Int? = null, imageUri: String? = null) {
     val ctx = LocalContext.current
+    // См. LINT-APP-GATE-8-ERRORS: `ProduceStateDoesNotAssignValue` не понимает
+    // перегрузку `produceState` с ключами (сужено пятью руками). `imageUri` —
+    // ключ по существу: без него фото не перезагрузится при смене URI.
+    @Suppress("ProduceStateDoesNotAssignValue")
     val photo: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, imageUri) {
         value = imageUri?.let { raw ->
             withContext(Dispatchers.IO) {

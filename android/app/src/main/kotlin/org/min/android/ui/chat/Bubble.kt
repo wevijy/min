@@ -168,6 +168,12 @@ fun Bubble(
                 // off-screen бабблы байт/битмап не держат — OOM-fix). Decode
                 // keyed by msg.id (пере-decode только при смене пузыря/прихода).
                 if (msg.imageBytes != null || msg.imageType != null) {
+                    // См. LINT-APP-GATE-8-ERRORS: правило `ProduceStateDoesNotAssignValue`
+                    // не понимает перегрузку `produceState` с ключами — сужено пятью
+                    // руками (без ключа не падает, с ключом падает при любом типе и
+                    // любой форме вызова). Ключ обязателен по существу: пере-decode
+                    // при смене пузыря. Глушим правило, а не выкидываем ключ.
+                    @Suppress("ProduceStateDoesNotAssignValue")
                     val imgBytes: ByteArray? = if (msg.imageBytes != null) {
                         msg.imageBytes
                     } else {
@@ -177,6 +183,7 @@ fun Bubble(
                     }
                     // Decode off the composition thread (Dispatchers.Default) —
                     // BitmapFactory на больших образах блокировал кадр (PROD-POLISH).
+                    @Suppress("ProduceStateDoesNotAssignValue")
                     val bmp = produceState<ImageBitmap?>(
                         initialValue = null,
                         key1 = msg.id,
@@ -216,6 +223,7 @@ fun Bubble(
                     // (produceState, только on-screen); обычный file-chip байты
                     // НЕ грузит вовсе (показывает имя+размер).
                     val kb = (((msg.fileBytes?.size ?: msg.fileSize) ?: 0) + 1023) / 1024
+                    @Suppress("ProduceStateDoesNotAssignValue")
                     val voiceBytes: ByteArray? = when {
                         !isVoice -> null
                         msg.fileBytes != null -> msg.fileBytes
