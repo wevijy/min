@@ -74,11 +74,23 @@ pub const ML_DSA_65_PUB_LEN: usize = 1952;
 /// WIRE-CRYPTO-2 S8: длина подписи ML-DSA-65 — 3309 байт.
 pub const ML_DSA_65_SIG_LEN: usize = 3309;
 
+/// Длина публичного ключа X25519 — 32 байта. Это же и ширина «первой
+/// половины» core-pubkey (`pubkey64[..32]`), которая до этого жила голым
+/// литералом в срезах.
+pub const X25519_PUB_LEN: usize = 32;
+/// Длина публичного ключа Ed25519 — 32 байта («вторая половина» core-pubkey,
+/// `pubkey64[32..]`).
+pub const ED25519_PUB_LEN: usize = 32;
+/// Длина подписи Ed25519 — 64 байта. Фиксирована алгоритмом; единственный
+/// источник для всех слоёв (`min-packet` announce/proof/identify/link,
+/// `min-crypto` group, `min-lxmf`), где она раньше объявлялась заново.
+pub const ED25519_SIG_LEN: usize = 64;
+
 /// Длина classic-части публичной identity: X25519 pub (32) ‖ Ed25519 pub (32).
 ///
 /// ANNOUNCE-A2: это же и длина **core-only** persist-представления — записи
 /// о пире, чей PQ-ключ ещё не получен (см. [`PublicIdentity::from_stored_bytes`]).
-pub const CORE_PUBLIC_LEN: usize = 64;
+pub const CORE_PUBLIC_LEN: usize = X25519_PUB_LEN + ED25519_PUB_LEN;
 /// Длина hybrid-представления публичной identity: core (64) ‖ ML-DSA-65 pub (1952).
 pub const HYBRID_PUBLIC_LEN: usize = CORE_PUBLIC_LEN + ML_DSA_65_PUB_LEN;
 /// HKDF-info для деривации ML-DSA seed из Ed25519 sign-seed (domain-separation).
@@ -253,17 +265,25 @@ impl PrivateIdentity {
         Zeroizing::new(self.sign_key.to_bytes())
     }
 
+    /// Общий примитив: HKDF-expand 32 байт из Ed25519 sign-seed под заданным
+    /// `info` (domain-separation). Единственная реализация — [`mldsa_signing_key`]
+    /// и [`Self::mlkem_derivation_seed`] отличаются только доменом.
+    fn derive_seed32(&self, info: &[u8]) -> Zeroizing<[u8; 32]> {
+        let sign_seed = self.sign_key_bytes();
+        let mut seed = Zeroizing::new([0u8; 32]);
+        Hkdf::<Sha256>::new(None, &sign_seed[..])
+            .expand(info, &mut seed[..])
+            .expect("HKDF expand 32B всегда успешен");
+        seed
+    }
+
     /// WIRE-CRYPTO-2 S8: детерминированный ML-DSA-65 signing-key, деривованный
     /// из Ed25519 sign-seed через HKDF. Тот же seed уже запечатан at-rest и в
     /// мнемонике ⇒ PQ-ключ воссоздаётся без нового key-material (zero blast-
     /// radius по identity-at-rest/recovery/FFI). Ключ транзитный (живёт на
     /// время операции); feature `zeroize` ml-dsa даёт zero-on-drop seed'а.
     fn mldsa_signing_key(&self) -> ml_dsa::SigningKey<ml_dsa::MlDsa65> {
-        let sign_seed = self.sign_key_bytes();
-        let mut seed = Zeroizing::new([0u8; 32]);
-        Hkdf::<Sha256>::new(None, &sign_seed[..])
-            .expand(MLDSA_SEED_INFO, &mut seed[..])
-            .expect("HKDF expand 32B всегда успешен");
+        let seed = self.derive_seed32(MLDSA_SEED_INFO);
         let xi = ml_dsa::Seed::try_from(&seed[..]).expect("seed ровно 32 байта");
         ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&xi)
     }
@@ -305,12 +325,7 @@ impl PrivateIdentity {
     /// `ml-kem` (иначе цикл `min-ratchet`↔`min-identity`) — keygen делает
     /// вызывающий из min-ratchet. Zeroizing — зануляется по drop.
     pub fn mlkem_derivation_seed(&self) -> Zeroizing<[u8; 32]> {
-        let sign_seed = self.sign_key_bytes();
-        let mut seed = Zeroizing::new([0u8; 32]);
-        Hkdf::<Sha256>::new(None, &sign_seed[..])
-            .expand(MLKEM_SEED_INFO, &mut seed[..])
-            .expect("HKDF expand 32B всегда успешен");
-        seed
+        self.derive_seed32(MLKEM_SEED_INFO)
     }
 }
 

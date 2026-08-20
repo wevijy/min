@@ -19,10 +19,10 @@ pub const LR_CONTEXT_NONE: u8 = 0x00;
 /// Context-байт LP-пакета: LRPROOF (`Packet.LRPROOF = 0xFF`).
 pub const LRPROOF_CONTEXT: u8 = 0xFF;
 
-const ECPUB_LEN: usize = 32;
+const ECPUB_LEN: usize = min_identity::X25519_PUB_LEN;
 /// `signalling_bytes` всегда 3 байта.
 pub const SIGNALLING_LEN: usize = 3;
-const SIG_LEN: usize = 64;
+const SIG_LEN: usize = min_identity::ED25519_SIG_LEN;
 /// S6-A4: длина ML-KEM-1024 encapsulation-key в PQ-LinkRequest.
 pub const MLKEM_EK_LEN: usize = 1568;
 /// S6-A4: длина ML-KEM-1024 ciphertext в PQ-LinkProof.
@@ -43,7 +43,7 @@ pub const MLDSA_SIG_LEN: usize = ML_DSA_65_SIG_LEN; // 3309
 /// за адресом при следующем изменении ширины.
 pub const LINK_ID_LEN: usize = 16;
 
-const LR_HEADER_LEN: usize = 1 + 1 + ADDRESS_LEN + 1; // 27
+const LR_HEADER_LEN: usize = crate::mtu::HEADER_MINSIZE_SINGLE; // 27
 const LR_PAYLOAD_MIN: usize = ECPUB_LEN * 2; // 64
 const LR_PAYLOAD_MAX: usize = ECPUB_LEN * 2 + SIGNALLING_LEN; // 67
 /// A-S1-persist-startup-wiring S2: размер restore-marker'а в LR-payload =
@@ -62,7 +62,7 @@ const _: () = assert!(
         && LR_PAYLOAD_RESTORE_MAX == LR_PAYLOAD_MAX + RESTORE_MARKER_LEN,
 );
 
-const LP_HEADER_LEN: usize = 1 + 1 + LINK_ID_LEN + 1; // 19
+const LP_HEADER_LEN: usize = crate::mtu::HEADER_MINSIZE_LINK; // 19
 const LP_PAYLOAD_MIN: usize = SIG_LEN + ECPUB_LEN; // 96
 const LP_PAYLOAD_MAX: usize = SIG_LEN + ECPUB_LEN + SIGNALLING_LEN; // 99
 

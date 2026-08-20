@@ -48,9 +48,9 @@ pub const CONTEXT_LINKCLOSE: u8 = 0xFC;
 /// SINGLE — eph_pub (≥73); общий пол принимает оба. Было 96 (AES-256-CBC
 /// IV+block+HMAC+wrapper) — устарело после hard-cutover'а на AEAD (резало
 /// Link-REQ/keepalive < 115B → тихий drop на `from_bytes`).
-const MIN_TOKEN_LEN: usize = 1 + 24 + 16;
+const MIN_TOKEN_LEN: usize = mtu::AEAD_WIRE_OVERHEAD;
 /// Байты до адресного поля: `flags(1) + hops(1)`.
-const PRE_TARGET_LEN: usize = 2;
+use mtu::PRE_TARGET_LEN;
 
 /// Адресат data-пакета: одно поле на wire, два несовместимых смысла.
 ///

@@ -57,9 +57,9 @@ use thiserror::Error;
 
 use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
 
-pub const PUBLIC_KEY_LEN: usize = 64;
+pub const PUBLIC_KEY_LEN: usize = min_identity::CORE_PUBLIC_LEN;
 pub const RANDOM_HASH_LEN: usize = 10;
-pub const SIGNATURE_LEN: usize = 64;
+pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
 pub const CONTEXT_NONE: u8 = 0x00;
 /// `Packet.PATH_RESPONSE = 0x0B` — announce, отправленный в ответ на path-request.
 /// Wire-формат идентичен обычному announce; различается только байт context.

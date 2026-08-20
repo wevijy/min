@@ -65,11 +65,6 @@ pub const MAX_PARTS: usize = MAX_EFFICIENT_SIZE / SDU_MIN;
 /// следующий читатель не «починил» расхождение обратно.
 pub const SDU: usize = min_packet::mtu::LINK_MDU;
 
-/// `Identity.HASHLENGTH // 8` — длина `full_hash` (SHA-256), байт.
-pub const HASH_LEN: usize = 32;
-/// `Reticulum.TRUNCATED_HASHLENGTH // 8` — `truncated_hash`, байт.
-pub const TRUNCATED_HASH_LEN: usize = 16;
-
 // ───────────────────── Window (Resource.py:57-99) ─────────────────
 /// `WINDOW` — стартовый размер окна.
 pub const WINDOW: usize = 4;

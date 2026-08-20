@@ -45,7 +45,7 @@ pub const PROOF_CONTEXT_PACKET: u8 = 0x00;
 /// Context-byte для application-level PROOF (LXMF parsed и валидно).
 pub const PROOF_CONTEXT_LXMF: u8 = 0xFE;
 
-pub const SIGNATURE_LEN: usize = 64;
+pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
 pub const PROOF_PACKET_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1 + SIGNATURE_LEN; // 83
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

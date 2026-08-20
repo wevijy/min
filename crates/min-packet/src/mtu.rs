@@ -52,11 +52,11 @@ pub const MTU: usize = RNS_MTU as usize;
 /// может быть поднят с IFAC уже после того, как пакет собран.
 pub const IFAC_MIN_SIZE: usize = 1;
 
-/// Байты заголовка до адресного поля: `flags(1) + hops(1)`
-/// (зеркало `data::PRE_TARGET_LEN`).
-const PRE_TARGET_LEN: usize = 2;
+/// Байты заголовка до адресного поля: `flags(1) + hops(1)`.
+/// Единственное объявление — `data`/`link`/`path` берут его отсюда.
+pub const PRE_TARGET_LEN: usize = 2;
 /// Байт `context` после адресного поля.
-const CONTEXT_LEN: usize = 1;
+pub const CONTEXT_LEN: usize = 1;
 
 /// Сколько байт дописывает транзитный узел, переписывая HEADER_1 → HEADER_2
 /// (`transport_id`).

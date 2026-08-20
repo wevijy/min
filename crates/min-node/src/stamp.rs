@@ -52,9 +52,7 @@ const WB_CHUNK: usize = 256;
 /// у LXMF её платит десктопный демон, у нас телефон.
 pub const MIN_ACCEPTED_COST: u32 = 13;
 
-fn full_hash(data: &[u8]) -> [u8; 32] {
-    Sha256::digest(data).into()
-}
+use min_identity::full_hash;
 
 /// `RNS.vendor.umsgpack.packb(n)` для неотрицательных int — байт-в-байт.
 ///

@@ -48,11 +48,7 @@ pub enum RequestCodecError {
 /// (`SHA-256(path.encode('utf-8'))[:16]`) и для `request_id`
 /// (`SHA-256(packed_request)[:16]`).
 pub fn truncated_hash(data: &[u8]) -> [u8; TRUNCATED_HASH_LEN] {
-    use sha2::{Digest, Sha256};
-    let full = Sha256::digest(data);
-    let mut out = [0u8; TRUNCATED_HASH_LEN];
-    out.copy_from_slice(&full[..TRUNCATED_HASH_LEN]);
-    out
+    min_identity::truncated_hash(data)
 }
 
 /// Распарсенный REQUEST-payload: `[time, path_hash16, data]`.

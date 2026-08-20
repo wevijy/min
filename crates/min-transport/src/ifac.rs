@@ -15,8 +15,8 @@
 //! timing-side-channel на проверке MAC. См. `IMPROVEMENTS` NOTE-IFAC-CT.
 
 use min_crypto::hkdf_kdf;
+use min_identity::full_hash;
 use min_identity::PrivateIdentity;
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 /// Соль IFAC-KDF. Протокол-константа Reticulum (`Reticulum.py:149`,
@@ -25,11 +25,6 @@ pub const IFAC_SALT: [u8; 32] = [
     0xad, 0xf5, 0x4d, 0x88, 0x2c, 0x9a, 0x9b, 0x80, 0x77, 0x1e, 0xb4, 0x99, 0x5d, 0x70, 0x2d, 0x4a,
     0x3e, 0x73, 0x33, 0x91, 0xb2, 0xa0, 0xf5, 0x3f, 0x41, 0x6d, 0x9f, 0x90, 0x7e, 0x55, 0xcf, 0xf8,
 ];
-
-/// `RNS.Identity.full_hash` — полный SHA-256 (`Identity.py:350`).
-fn full_hash(data: &[u8]) -> [u8; 32] {
-    Sha256::digest(data).into()
-}
 
 /// Вывести 64-байтовый IFAC-ключ из имени сети и/или passphrase сегмента.
 ///

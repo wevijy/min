@@ -25,7 +25,7 @@ use crate::consts::{
     MAX_ADV_RETRIES, MAX_EFFICIENT_SIZE, MAX_PROOF_KNOCKS, MAX_RETRIES, PART_RTX_TIMEOUT,
     STATUS_ADVERTISED, STATUS_AWAITING_PROOF, STATUS_COMPLETE, STATUS_FAILED,
 };
-use crate::hash::{expected_proof, map_hash, resource_hash, resource_truncated_hash};
+use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{pack_resource_hmu, ResourceAdvertisement, ResourceReq};
 use min_packet::{COLLISION_GUARD_SIZE, HASHMAP_MAX_LEN, MAPHASH_LEN, RANDOM_HASH_SIZE};
 use thiserror::Error;
@@ -186,7 +186,6 @@ impl ResourceSender {
 
         // hash/proof над ОРИГИНАЛЬНЫМ payload (`:441-443`).
         let hash = resource_hash(original, resource_random).to_vec();
-        let _trunc = resource_truncated_hash(original, resource_random);
         let exp_proof = expected_proof(original, &hash).to_vec();
 
         // hashmap: map_hash каждого sdu-среза ШИФРОТЕКСТА + collision-guard.

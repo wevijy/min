@@ -35,7 +35,7 @@ const NAME_HASH_LEN: usize = 10;
 pub const TAG_LEN: usize = 16;
 /// Context для path-request — NONE (0x00). PATH_RESPONSE context (0x0B) ставится на announce-response.
 pub const PATH_REQUEST_CONTEXT: u8 = 0x00;
-const HEADER1_OVERHEAD: usize = 1 + 1 + ADDRESS_LEN + 1; // 27
+const HEADER1_OVERHEAD: usize = crate::mtu::HEADER_MINSIZE_SINGLE; // 27
 
 /// Полное имя PLAIN destination для path-request (`Transport.APP_NAME + ".path.request"`).
 pub const PATH_REQUEST_FULL_NAME: &str = "rnstransport.path.request";

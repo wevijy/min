@@ -29,10 +29,10 @@ use thiserror::Error;
 pub const LINKIDENTIFY_CONTEXT: u8 = 0xFB;
 
 /// Длина `pubkey64` = X25519_pub(32) + Ed25519_pub(32).
-pub const PUBKEY_LEN: usize = 64;
+pub const PUBKEY_LEN: usize = min_identity::CORE_PUBLIC_LEN;
 
 /// Длина Ed25519-подписи.
-pub const SIGNATURE_LEN: usize = 64;
+pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
 
 /// Длина wire-payload = pubkey64 ‖ signature.
 pub const PROOF_DATA_LEN: usize = PUBKEY_LEN + SIGNATURE_LEN;
