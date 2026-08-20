@@ -42,7 +42,7 @@ pub const ENVELOPE_STAMP_LEN: usize = 32;
 /// ([`min_identity::ADDRESS_LEN`]); держится локальной константой, чтобы
 /// wire-layout читался без прыжка в другой крейт.
 const DEST_HASH_LEN: usize = min_identity::ADDRESS_LEN;
-const EPH_PUB_LEN: usize = 32;
+const EPH_PUB_LEN: usize = min_identity::X25519_PUB_LEN;
 /// Минимальная длина wire-заголовка: prefix(1) + ver(1) + dest_hash + eph_pub(32).
 /// Дальше идёт opaque-хвост, его длину знает только recipient-side.
 pub const PROPAGATION_ENVELOPE_HEADER_LEN: usize = 1 + 1 + DEST_HASH_LEN + EPH_PUB_LEN;

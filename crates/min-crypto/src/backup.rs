@@ -51,7 +51,6 @@
 //! Параметры Argon2id ОБЯЗАНЫ совпадать с [`crate::recovery`] (OWASP
 //! Password Storage Cheat Sheet, mobile-минимум): `m=19456 KiB, t=2, p=1`.
 
-use argon2::{Algorithm, Argon2, Params, Version};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use thiserror::Error;
@@ -66,7 +65,7 @@ const MAGIC: [u8; 4] = *b"MNB1";
 /// Единственная поддерживаемая раскладка: одно плечо, ключ от обоих
 /// факторов. `1` навсегда занят до-релизным OR-gate и не переиспользуется.
 const VERSION: u8 = 2;
-const SALT_LEN: usize = 16;
+use crate::pwkdf::SALT_LEN;
 /// MAGIC(4) + VERSION(1) + salt(16) + arm_len(u16) = 23.
 const HEADER_LEN: usize = 4 + 1 + SALT_LEN + 2;
 
@@ -76,11 +75,6 @@ const BACKUP_CONTENT_DOMAIN: &[u8] = b"min-backup-content-v1";
 const BACKUP_WRAP_DOMAIN: &[u8] = b"min-backup-wrap-and-v2";
 /// HKDF-info, под которым Argon2id-выход смешивается с entropy.
 const AND_KEK_INFO: &[u8] = b"min-backup-and-kek-v2";
-
-// OWASP Argon2id mobile-минимум — ОБЯЗАНЫ совпадать с recovery.rs.
-const ARGON2_M_COST: u32 = 19_456;
-const ARGON2_T_COST: u32 = 2;
-const ARGON2_P_COST: u32 = 1;
 
 #[derive(Debug, Error)]
 pub enum BackupError {
@@ -96,16 +90,10 @@ pub enum BackupError {
     Kdf(String),
 }
 
-/// Argon2id(пароль, соль) → 32-байтовый промежуточный ключ в
-/// [`Zeroizing`]. Параметры идентичны [`crate::recovery`].
+/// Argon2id(пароль, соль) → 32-байтовый промежуточный ключ. Тонкий делегат
+/// к [`crate::pwkdf`] — параметры и реализация общие с [`crate::recovery`].
 fn argon2id_kek(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; DEK_LEN]>, BackupError> {
-    let params = Params::new(ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST, Some(DEK_LEN))
-        .map_err(|e| BackupError::Kdf(e.to_string()))?;
-    let a2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut kek = Zeroizing::new([0u8; DEK_LEN]);
-    a2.hash_password_into(password, salt, &mut kek[..])
-        .map_err(|e| BackupError::Kdf(e.to_string()))?;
-    Ok(kek)
+    crate::pwkdf::argon2id_kek(password, salt).map_err(BackupError::Kdf)
 }
 
 /// KEK плеча: **оба** фактора обязательны. Знание одного не сокращает
@@ -119,10 +107,11 @@ fn wrap_kek(
     let mut ikm = Zeroizing::new(Vec::with_capacity(DEK_LEN + mnemonic_entropy.len()));
     ikm.extend_from_slice(&pass_kek[..]);
     ikm.extend_from_slice(mnemonic_entropy);
-    let derived = hkdf_kdf::derive(&ikm, Some(salt), AND_KEK_INFO, DEK_LEN);
-    let mut kek = Zeroizing::new([0u8; DEK_LEN]);
-    kek.copy_from_slice(&derived);
-    Ok(kek)
+    Ok(hkdf_kdf::derive_array::<DEK_LEN>(
+        &ikm,
+        Some(salt),
+        AND_KEK_INFO,
+    ))
 }
 
 /// Запечатать `content` под AND-gate. Свежие криптослучайные CEK и соль

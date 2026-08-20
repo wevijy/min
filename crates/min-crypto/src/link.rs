@@ -10,11 +10,10 @@
 //! Полученный `derived_key` совместим с `min_crypto::Token::new` —
 //! см. `RNS/Link.py::encrypt` (`Token(self.derived_key).encrypt`).
 
-use zeroize::Zeroize;
-
 use crate::aead::{self, AeadError};
-use crate::hkdf_kdf::derive;
+use crate::hkdf_kdf::derive_array;
 use crate::suite::CryptoSuite;
+use zeroize::Zeroizing;
 
 /// Длина derived session key для `MODE_AES256_CBC` (наш default).
 pub const SESSION_KEY_LEN_AES256: usize = 64;
@@ -34,12 +33,8 @@ const LINK_AAD_LEN: usize = 16 + 1 + 1;
 /// surgical-вывод под-ключа (как wrapper выводил mac-key), ортогональный
 /// wire-layout. `base` уже link-bound (HKDF из `shared‖link_id`), поэтому
 /// salt не нужен.
-fn derive_link_aead_key(base: &[u8; SESSION_KEY_LEN_AES256]) -> [u8; 32] {
-    let mut raw = derive(base, None, LINK_AEAD_INFO, 32);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&raw);
-    raw.zeroize();
-    out
+fn derive_link_aead_key(base: &[u8; SESSION_KEY_LEN_AES256]) -> Zeroizing<[u8; 32]> {
+    derive_array::<32>(base, None, LINK_AEAD_INFO)
 }
 
 /// Собрать Link-AAD: `link_id(16) ‖ dir(1) ‖ flags(1)`.
@@ -76,10 +71,9 @@ pub fn seal_link(
     flags: u8,
     plain: &[u8],
 ) -> Vec<u8> {
-    let mut key = derive_link_aead_key(base);
+    let key = derive_link_aead_key(base);
     let aad = link_aad(link_id, dir, flags);
     let sealed = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, &aad, plain);
-    key.zeroize();
 
     let mut wire = Vec::with_capacity(1 + sealed.len());
     wire.push(flags);
@@ -106,9 +100,8 @@ pub fn open_link(
     }
     let flags = wire[0];
     let aad = link_aad(link_id, dir, flags);
-    let mut key = derive_link_aead_key(base);
+    let key = derive_link_aead_key(base);
     let res = aead::open(&key, &aad, &wire[1..]);
-    key.zeroize();
     Ok((flags, res?))
 }
 
@@ -140,13 +133,9 @@ pub fn derive_session_key(
     shared_x25519: &[u8; 32],
     link_id: &[u8; 16],
 ) -> [u8; SESSION_KEY_LEN_AES256] {
-    let mut bytes = derive(shared_x25519, Some(link_id), b"", SESSION_KEY_LEN_AES256);
-    let mut out = [0u8; SESSION_KEY_LEN_AES256];
-    out.copy_from_slice(&bytes);
-    // SEC-zeroize: занулить intermediate HKDF-выход после копии в out.
-    // out (legitimate output) не меняется.
-    bytes.zeroize();
-    out
+    // Публичная сигнатура остаётся сырым массивом (8 внешних call-сайтов);
+    // intermediate зануляется типом Zeroizing внутри derive_array.
+    *derive_array::<SESSION_KEY_LEN_AES256>(shared_x25519, Some(link_id), b"")
 }
 
 #[cfg(test)]

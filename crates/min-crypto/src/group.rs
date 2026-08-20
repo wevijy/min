@@ -13,10 +13,10 @@
 
 use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use thiserror::Error;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::aead::{self, AeadError};
-use crate::hkdf_kdf::derive;
+use crate::hkdf_kdf::derive_array;
 use crate::suite::CryptoSuite;
 use crate::token::TokenError;
 
@@ -48,13 +48,9 @@ impl GroupSecret {
 
     /// WIRE-CRYPTO-2 S5: вывести 32B XChaCha20-ключ из 64B PSK (HKDF,
     /// domain-sep [`GROUP_AEAD_INFO`]). salt не нужен — PSK уже общий секрет.
-    /// Caller обязан `zeroize()` результат после использования (как Link).
-    fn aead_key(&self) -> [u8; 32] {
-        let mut raw = derive(&self.0[..], None, GROUP_AEAD_INFO, 32);
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&raw);
-        raw.zeroize();
-        out
+    /// Зануление — свойство типа ([`Zeroizing`]), caller ничего не должен.
+    fn aead_key(&self) -> Zeroizing<[u8; 32]> {
+        derive_array::<32>(&self.0[..], None, GROUP_AEAD_INFO)
     }
 }
 
@@ -71,7 +67,7 @@ impl core::fmt::Debug for GroupSecret {
 const CHANNEL_AUTHOR_SIG_DOMAIN: &[u8] = b"min:chan:authsig:v1";
 
 /// Длина Ed25519-подписи автора (префикс inner-blob'а).
-const AUTHOR_SIG_LEN: usize = 64;
+const AUTHOR_SIG_LEN: usize = min_identity::ED25519_SIG_LEN;
 
 /// Ошибка открытия авторского сообщения канала.
 #[derive(Debug, Error)]
@@ -117,15 +113,13 @@ pub fn seal_channel_message(
     let mut inner = Vec::with_capacity(AUTHOR_SIG_LEN + payload.len());
     inner.extend_from_slice(&sig);
     inner.extend_from_slice(payload);
-    let mut key = secret.aead_key();
-    let wire = aead::seal(
+    let key = secret.aead_key();
+    aead::seal(
         CryptoSuite::XChaChaPqHybrid,
         &key,
         channel_dest_hash,
         &inner,
-    );
-    key.zeroize();
-    wire
+    )
 }
 
 /// Открыть и проверить авторское сообщение канала: `Token(psk)`-decrypt,
@@ -141,9 +135,8 @@ pub fn open_channel_message(
     channel_dest_hash: &[u8; ADDRESS_LEN],
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, ChannelMsgError> {
-    let mut key = secret.aead_key();
+    let key = secret.aead_key();
     let res = aead::open(&key, channel_dest_hash, ciphertext);
-    key.zeroize();
     let inner = res?;
     if inner.len() < AUTHOR_SIG_LEN {
         return Err(ChannelMsgError::TooShort(inner.len()));
@@ -164,7 +157,7 @@ pub fn open_channel_message(
 const GROUP_MSG_SIG_DOMAIN: &[u8] = b"min:group:authsig:v1";
 
 /// Длина встроенного `PublicIdentity` отправителя (X25519‖Ed25519).
-const SENDER_PUB_LEN: usize = 64;
+const SENDER_PUB_LEN: usize = min_identity::CORE_PUBLIC_LEN;
 
 /// Открытое групповое сообщение: проверенный отправитель + payload.
 /// RORO — получатель не знает отправителя заранее, получает его на
@@ -223,10 +216,8 @@ pub fn seal_group_message(
     inner.extend_from_slice(&sender_pub);
     inner.extend_from_slice(&sig);
     inner.extend_from_slice(payload);
-    let mut key = secret.aead_key();
-    let wire = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, group_dest_hash, &inner);
-    key.zeroize();
-    wire
+    let key = secret.aead_key();
+    aead::seal(CryptoSuite::XChaChaPqHybrid, &key, group_dest_hash, &inner)
 }
 
 /// Открыть и проверить сообщение группы: `Token(psk)`-decrypt →
@@ -242,9 +233,8 @@ pub fn open_group_message(
     group_dest_hash: &[u8; ADDRESS_LEN],
     ciphertext: &[u8],
 ) -> Result<GroupMessage, ChannelMsgError> {
-    let mut key = secret.aead_key();
+    let key = secret.aead_key();
     let res = aead::open(&key, group_dest_hash, ciphertext);
-    key.zeroize();
     let inner = res?;
     if inner.len() < SENDER_PUB_LEN + AUTHOR_SIG_LEN {
         return Err(ChannelMsgError::TooShort(inner.len()));
@@ -322,9 +312,8 @@ mod aead_forge_tests {
         inner.extend_from_slice(&bob.public().to_bytes()); // sender_pub = Bob
         inner.extend_from_slice(&[0u8; AUTHOR_SIG_LEN]); // подпись, которой Боб не давал
         inner.extend_from_slice(b"i am totally bob");
-        let mut key = secret.aead_key();
+        let key = secret.aead_key();
         let forged = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, &DH, &inner);
-        key.zeroize();
         assert!(matches!(
             open_group_message(&secret, &DH, &forged),
             Err(ChannelMsgError::BadAuthorSignature)
@@ -336,9 +325,8 @@ mod aead_forge_tests {
     #[test]
     fn truncated_inner_rejected() {
         let secret = GroupSecret::from_bytes(&PSK).unwrap();
-        let mut key = secret.aead_key();
+        let key = secret.aead_key();
         let short = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, &DH, &[0u8; 100]);
-        key.zeroize();
         assert!(matches!(
             open_group_message(&secret, &DH, &short),
             Err(ChannelMsgError::TooShort(100))

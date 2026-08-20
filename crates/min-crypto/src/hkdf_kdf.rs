@@ -6,6 +6,7 @@
 
 use hkdf::Hkdf;
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 pub fn derive(
     input_keying_material: &[u8],
@@ -22,6 +23,29 @@ pub fn derive(
     let hk = Hkdf::<Sha256>::new(Some(salt_slice), input_keying_material);
     let mut out = vec![0u8; length];
     hk.expand(info, &mut out).expect("HKDF expand length valid");
+    out
+}
+
+/// [`derive`] с длиной, известной на этапе компиляции: результат сразу
+/// фиксированным массивом в [`Zeroizing`], без промежуточного `Vec`.
+///
+/// До этого шесть сайтов повторяли танец «derive → Vec → copy_from_slice →
+/// (иногда) zeroize», и зануление держалось вниманием автора на каждом
+/// сайте. Здесь оно — свойство типа.
+pub fn derive_array<const N: usize>(
+    input_keying_material: &[u8],
+    salt: Option<&[u8]>,
+    info: &[u8],
+) -> Zeroizing<[u8; N]> {
+    let zero_salt = [0u8; 32];
+    let salt_slice: &[u8] = match salt {
+        Some(s) if !s.is_empty() => s,
+        _ => &zero_salt,
+    };
+    let hk = Hkdf::<Sha256>::new(Some(salt_slice), input_keying_material);
+    let mut out = Zeroizing::new([0u8; N]);
+    hk.expand(info, &mut out[..])
+        .expect("HKDF expand length valid");
     out
 }
 
@@ -47,6 +71,13 @@ mod tests {
         let a = derive(&[1u8; 32], Some(&[2u8; 16]), b"", 64);
         let b = derive(&[1u8; 32], Some(&[3u8; 16]), b"", 64);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn derive_array_matches_derive() {
+        let a = derive_array::<32>(&[1u8; 32], Some(&[2u8; 16]), b"info");
+        let b = derive(&[1u8; 32], Some(&[2u8; 16]), b"info", 32);
+        assert_eq!(&a[..], &b[..]);
     }
 
     #[test]

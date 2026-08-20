@@ -21,6 +21,7 @@ pub mod identity_crypto;
 pub mod link;
 pub mod pkcs7;
 pub mod propagation;
+mod pwkdf;
 pub mod recovery;
 pub mod suite;
 pub mod token;

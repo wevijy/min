@@ -22,7 +22,6 @@
 //! старый blob распознаётся по магии и расшифровывается старыми
 //! параметрами).
 
-use argon2::{Algorithm, Argon2, Params, Version};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use thiserror::Error;
@@ -34,18 +33,12 @@ use crate::at_rest::{self, DEK_LEN};
 /// at-rest `MNK1` и несёт версию параметров Argon2id.
 const MAGIC: [u8; 4] = *b"MNR1";
 const VERSION: u8 = 1;
-const SALT_LEN: usize = 16;
+use crate::pwkdf::SALT_LEN;
 const HEADER_LEN: usize = 4 + 1 + SALT_LEN; // MAGIC(4) + VERSION(1) + salt(16)
 
 /// HKDF-домен внутреннего `at_rest`-Token'а. Изолирует recovery-обёрнутый
 /// DEK от identity (`min-identity-at-rest-v1`) и store (`min-store-blob-v1`).
 const RECOVERY_DOMAIN: &[u8] = b"min-recovery-dek-v1";
-
-// OWASP Password Storage Cheat Sheet — Argon2id mobile-минимум.
-// m=19456 KiB (~19 MiB), t=2, p=1. Сменить ⇒ MNR2 (см. модуль-док).
-const ARGON2_M_COST: u32 = 19_456;
-const ARGON2_T_COST: u32 = 2;
-const ARGON2_P_COST: u32 = 1;
 
 #[derive(Debug, Error)]
 pub enum RecoveryError {
@@ -59,17 +52,11 @@ pub enum RecoveryError {
     Kdf(String),
 }
 
-/// Argon2id(пароль, соль) → 32-байтовый KEK. Результат в [`Zeroizing`] —
-/// зануляется при выходе из области видимости (advisor #4: иначе «zeroize
-/// DEK in-memory» из плана = ложь).
+/// Argon2id(пароль, соль) → 32-байтовый KEK. Тонкий делегат к
+/// [`crate::pwkdf`] — параметры и реализация общие с [`crate::backup`].
+/// Результат в [`Zeroizing`] (advisor #4: иначе «zeroize DEK in-memory» = ложь).
 fn derive_kek(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; DEK_LEN]>, RecoveryError> {
-    let params = Params::new(ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST, Some(DEK_LEN))
-        .map_err(|e| RecoveryError::Kdf(e.to_string()))?;
-    let a2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut kek = Zeroizing::new([0u8; DEK_LEN]);
-    a2.hash_password_into(password, salt, &mut kek[..])
-        .map_err(|e| RecoveryError::Kdf(e.to_string()))?;
-    Ok(kek)
+    crate::pwkdf::argon2id_kek(password, salt).map_err(RecoveryError::Kdf)
 }
 
 /// Запечатать `dek` под `password`. Свежая криптослучайная соль на
@@ -111,7 +98,7 @@ pub fn unwrap(blob: &[u8], password: &str) -> Result<[u8; DEK_LEN], RecoveryErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use argon2::{AssociatedData, ParamsBuilder};
+    use argon2::{Algorithm, Argon2, AssociatedData, ParamsBuilder, Version};
 
     fn dek() -> [u8; DEK_LEN] {
         let mut d = [0u8; DEK_LEN];

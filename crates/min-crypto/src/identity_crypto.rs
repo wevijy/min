@@ -20,10 +20,10 @@ use x25519_dalek::{PublicKey as X25519Pub, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::{self, AeadError, AEAD_MIN_WIRE_LEN};
-use crate::hkdf_kdf::derive;
+use crate::hkdf_kdf::derive_array;
 use crate::suite::CryptoSuite;
 
-const EPHEMERAL_PUB_LEN: usize = 32;
+const EPHEMERAL_PUB_LEN: usize = min_identity::X25519_PUB_LEN;
 const MIN_ENVELOPE_LEN: usize = EPHEMERAL_PUB_LEN + AEAD_MIN_WIRE_LEN;
 /// Domain-separation info для HKDF: отделяет AEAD-ключ от прежнего CBC-ключа
 /// (был `info=b""`, L=64) и от propagation/at_rest доменов.
@@ -96,9 +96,7 @@ pub fn decrypt(
 /// HKDF-SHA256 → 32-байтный AEAD-ключ. 32 (не 64 как в прежнем CBC+HMAC):
 /// AEAD не нуждается в отдельном HMAC-ключе.
 fn derive_key32(shared: &[u8], salt: &[u8]) -> Zeroizing<[u8; 32]> {
-    let d = Zeroizing::new(derive(shared, Some(salt), KDF_INFO, 32));
-    let arr: [u8; 32] = d.as_slice().try_into().expect("derive(...,32) → 32 байта");
-    Zeroizing::new(arr)
+    derive_array::<32>(shared, Some(salt), KDF_INFO)
 }
 
 #[cfg(test)]
