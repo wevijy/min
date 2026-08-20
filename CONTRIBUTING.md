@@ -17,10 +17,25 @@ things work; `docs/archive/` is history and is explicitly **not** current.
 Every change must pass, at the final commit:
 
 ```bash
-cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
-cargo test --workspace
+scripts/gate.sh rust     # fmt --check, then clippy -D warnings, then test --workspace
 ```
+
+That one script is what a hook runs and what CI will run, so there is only ever
+one definition of "green". Individual stages: `scripts/gate.sh fmt|clippy|test`,
+and `scripts/gate.sh android` for the Android half.
+
+Install the hooks once:
+
+```bash
+scripts/install-hooks.sh   # sets core.hooksPath to the versioned .githooks/
+```
+
+`pre-commit` checks formatting only — it compiles nothing and costs about a
+second. `pre-push` runs the full Rust gate; since the project has no remote yet
+(a deliberate decision, see `ROADMAP.md`), that hook is dormant for now, so run
+`scripts/gate.sh rust` yourself before calling work done.
+
+The stages are, explicitly:
 
 `cargo test --workspace` specifically — not `cargo check`, and not
 `cargo test -p <crate>`. A narrow run has repeatedly missed breakage in

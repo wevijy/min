@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# The full Rust gate before anything leaves this machine.
+#
+# NOTE: this project has no git remote yet by deliberate decision (see
+# ROADMAP.md), so this hook does not fire today — it is here so that the day a
+# remote appears, unreviewed work cannot be the first thing to reach it. Until
+# then the pre-commit hook and `scripts/gate.sh rust` are what actually run.
+#
+# Skip once with `git push --no-verify`.
+set -uo pipefail
+TREE="$(git rev-parse --show-toplevel)" || exit 0
+exec "$TREE/scripts/gate.sh" rust

@@ -17,10 +17,25 @@ Min ещё до релиза и движется быстро. **Единств�
 Каждое изменение на финальном коммите обязано проходить:
 
 ```bash
-cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
-cargo test --workspace
+scripts/gate.sh rust     # fmt --check, затем clippy -D warnings, затем test --workspace
 ```
+
+Этот же скрипт зовут хуки и будет звать CI — чтобы определение «зелено» было
+одно на всех. По отдельности: `scripts/gate.sh fmt|clippy|test`, а для
+Android-половины — `scripts/gate.sh android`.
+
+Хуки ставятся один раз:
+
+```bash
+scripts/install-hooks.sh   # core.hooksPath → версионируемый .githooks/
+```
+
+`pre-commit` проверяет только форматирование: он ничего не компилирует и стоит
+около секунды. `pre-push` гоняет полный Rust-гейт, но remote'а у проекта пока
+нет сознательно (см. `ROADMAP.md`), так что этот хук сейчас спит — прогоняйте
+`scripts/gate.sh rust` руками, прежде чем считать работу законченной.
+
+Стадии, если по существу:
 
 Именно `cargo test --workspace` — не `cargo check` и не `cargo test -p <крейт>`.
 Узкий прогон уже не раз пропускал поломку в крейтах, которые всего лишь

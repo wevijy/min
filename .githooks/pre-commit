@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Cheap check on every commit: formatting only. It compiles nothing, so it
+# costs about a second and catches the gate failure that happens most often.
+#
+# The heavy half (clippy + workspace tests) runs in pre-push. Run it yourself
+# with `scripts/gate.sh rust` before you consider work finished.
+#
+# Skip once with `git commit --no-verify` when you genuinely need to.
+set -uo pipefail
+TREE="$(git rev-parse --show-toplevel)" || exit 0
+exec "$TREE/scripts/gate.sh" fmt
